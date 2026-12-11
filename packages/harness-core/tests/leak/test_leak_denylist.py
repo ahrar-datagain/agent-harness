@@ -1,0 +1,368 @@
+"""The deny-list (S10): every spelling of a planted name is caught, locally and through the sealed list in CI, and the
+name is never printed anywhere. Every name here is a random string made at test time."""
+
+import logging
+import random
+import re
+import secrets
+import string
+from pathlib import Path
+
+import pytest
+
+from harness_core.errors import render
+from harness_core.leak import (
+    STRICT,
+    Denylist,
+    LeakError,
+    Ruleset,
+    Salt,
+    SealedDenylist,
+    scan_fields,
+    scan_text,
+)
+
+R = random.Random(secrets.randbits(64))
+
+
+def word(n: int = 7) -> str:
+    return "".join(R.choice(string.ascii_lowercase) for _ in range(n))
+
+
+def salt() -> Salt:
+    return Salt(secrets.token_bytes(32))
+
+
+def deny_positions(rs: Ruleset, text: str) -> set[tuple[int, int]]:
+    return {
+        (h.line, h.col) for h in scan_text(rs, text, path="doc").hits if h.is_denylist
+    }
+
+
+def printed_nothing(blob: str, *names: str) -> bool:
+    low = blob.casefold()
+    return not any(n.casefold() in low for n in names)
+
+
+def test_every_spelling_is_caught_locally() -> None:
+    a, b = word(), word()
+    rs = Ruleset.local(Denylist.parse(f"{a} {b}\n"))
+    forms = {
+        "camel": f"{a.capitalize()}{b.capitalize()}Board",
+        "lower camel": f"{a}{b.capitalize()}Service",
+        "snake": f"{a}_{b}_app",
+        "kebab": f"logs-{a}-{b}",
+        "glued": f"x{a}{b}y",
+        "dotted": f"io.{a}.{b}.Main",
+        "upper": f"{a.upper()}_{b.upper()}",
+        "spaced": f"the {a} {b} team",
+        "path": f"src/{a}/{b}/x.py",
+    }
+    for name, form in forms.items():
+        text = f"line one\n  {form}\n"
+        assert deny_positions(rs, text), name
+
+
+def test_a_crossing_match_must_start_and_end_on_token_boundaries() -> None:
+    a, b = word(6), word(6)
+    rs = Ruleset.local(Denylist.parse(a + b + "\n"))
+    assert deny_positions(rs, f"{a} {b}\n") == {
+        (1, 1)
+    }  # n-gram rule: whole tokens across the space
+    assert (
+        deny_positions(rs, f"q{a} {b}\n") == set()
+    )  # starts inside a token and crosses the space
+    assert (
+        deny_positions(rs, f"{a} {b}q\n") == set()
+    )  # ends inside a token and crosses the space
+    assert deny_positions(rs, f"q{a}{b}q\n") == {
+        (1, 2)
+    }  # inside one run: the substring rule
+
+
+def test_a_match_crosses_one_separator_at_most() -> None:
+    a, b = (
+        "cla" + "ude",
+        "swi" + "tch",
+    )  # built from parts: no such literal in the repository
+    s = salt()
+    plain = Denylist.parse(f"{a}-{b}\n")
+    local = Ruleset.local(plain)
+    ci = Ruleset.ci(SealedDenylist.parse(plain.seal(s)), s)
+    hits = [
+        f"{a}-{b}",
+        f"{a}_{b}",
+        f"{a} {b}",
+        f"{a}.{b}",
+        f"{a}/{b}",
+        a.capitalize() + b.capitalize(),
+    ]
+    misses = [
+        f'"{a}", "{b}"',
+        f'"{a}","{b}"',
+        f"{a}, {b}",
+        f"{a}__{b}",
+        f"{a}  {b}",
+        f"{a}('{b}')",
+    ]
+    for form in hits:
+        text = f"x {form} y\n"
+        assert deny_positions(local, text) == {(1, 3)}, form
+        assert deny_positions(ci, text) == {(1, 3)}, form
+    for form in misses:
+        text = f"x {form} y\n"
+        assert deny_positions(local, text) == set(), form
+        assert deny_positions(ci, text) == set(), form
+
+
+def test_no_four_gram_cap() -> None:
+    parts = [word(4) for _ in range(6)]
+    rs = Ruleset.local(Denylist.parse(" ".join(parts) + "\n"))
+    assert deny_positions(rs, "a " + " ".join(parts) + " b\n") == {(1, 3)}
+    assert deny_positions(rs, "-".join(p.capitalize() for p in parts) + "\n") == {
+        (1, 1)
+    }
+
+
+def test_case_and_unicode_normal_forms() -> None:
+    base = word(5)
+    rs = Ruleset.local(Denylist.parse(base + "é" + "\n"))  # composed e-acute
+    assert deny_positions(rs, "x " + base.upper() + "É" + " y\n") == {
+        (1, 3)
+    }  # decomposed, upper case
+    sharp = word(5)
+    rs = Ruleset.local(Denylist.parse(sharp + "ss\n"))
+    assert deny_positions(rs, sharp + "ß\n") == {(1, 1)}  # casefold: sharp s == ss
+
+
+def test_regex_entries_are_local() -> None:
+    a = word()
+    rs = Ruleset.local(Denylist.parse(f"re:\\b{a}-[0-9]+\\b\n"))
+    assert deny_positions(rs, f"x {a.upper()}-42 y\n") == {(1, 3)}
+
+
+@pytest.mark.parametrize(
+    ("line", "code"),
+    [
+        ("re:", "leak_denylist_bad_line"),
+        ("re:({w}", "leak_denylist_bad_regex"),
+        ("re:x*", "leak_denylist_regex_matches_empty"),
+        ("ab", "leak_denylist_entry_too_short"),
+        ("--", "leak_denylist_entry_too_short"),
+    ],
+)
+def test_bad_lines_are_refused_with_their_line_number_only(
+    line: str, code: str
+) -> None:
+    secret_word = word(9)
+    text = f"# comment\n{secret_word}\n{line.format(w=secret_word)}\n"
+    with pytest.raises(LeakError) as err:
+        Denylist.parse(text)
+    e = err.value
+    assert e.code == code
+    assert e.detail.get("line") == 3
+    shown = "\n".join([str(e), repr(e), render(e)])
+    ok = printed_nothing(shown, secret_word)
+    assert ok, "an error printed a deny-list entry"
+    assert e.__cause__ is None and (e.__context__ is None or e.__suppress_context__)
+
+
+def test_missing_file_is_an_error_for_the_caller(tmp_path: Path) -> None:
+    with pytest.raises(LeakError) as err:
+        Denylist.load(tmp_path / "absent.txt")
+    assert err.value.code == "leak_denylist_missing"
+
+
+def test_sealed_format(tmp_path: Path) -> None:
+    names = [word(6), word(8) + " " + word(5), word(11)]
+    plain = Denylist.parse("\n".join(names) + "\nre:\\bzz[0-9]\\b\n")
+    s = salt()
+    sealed_text = plain.seal(s)
+    lines = sealed_text.splitlines()
+    header = re.fullmatch(
+        r"# agent-harness leak-denylist\.sealed v1 salt-id=([0-9a-f]{16}) q=(\d+) entries=3 regex-local-only=1",
+        lines[0],
+    )
+    assert header is not None and header.group(1) == s.id and int(header.group(2)) == 6
+    body = lines[1:]
+    assert body == sorted(body) and len(body) == 3
+    for line in body:
+        assert re.fullmatch(
+            r"hmac-sha256:[0-9a-f]{64}:[1-9]\d*:[1-9]\d*:[0-9a-f]{8}", line
+        )
+    ok = printed_nothing(sealed_text, *[n.replace(" ", "") for n in names], *names)
+    assert ok, "the sealed file holds plaintext"
+    lengths = sorted(int(line.split(":")[3]) for line in body)
+    assert lengths == sorted(len(n.replace(" ", "")) for n in names)
+    path = tmp_path / "leak-denylist.sealed"
+    path.write_text(sealed_text)
+    loaded = SealedDenylist.load(path)
+    assert (
+        loaded.salt_id == s.id
+        and loaded.regex_local_only == 1
+        and len(loaded.entries()) == 3
+    )
+
+
+def corpus(a: str, b: str, c: str) -> str:
+    return (
+        "\n".join(
+            [
+                "header line",
+                f"  {a.capitalize()}{b.capitalize()}Board = 1",
+                f"use {a}_{b}_app here",
+                f"logs-{a}-{b} and {a} {b} spaced",
+                f"glued x{a}{b}y and q{a} {b} not",
+                f"{c}2 and {c.upper()}",
+                "nothing here",
+                f"path/{a}{b}/{c}/end",
+            ]
+        )
+        + "\n"
+    )
+
+
+def test_ci_sealed_matching_equals_local_on_changed_text(tmp_path: Path) -> None:
+    a, b, c = word(6), word(5), word(9)
+    plain_path = tmp_path / "leak-denylist.txt"
+    plain_path.write_text(f"{a} {b}\n{c}\n")
+    s = salt()
+    sealed_path = tmp_path / "leak-denylist.sealed"
+    sealed_path.write_text(Denylist.load(plain_path).seal(s))
+    local = Ruleset.local(Denylist.load(plain_path))
+    plain_path.unlink()  # CI never has the plaintext list
+    ci = Ruleset.ci(SealedDenylist.load(sealed_path), s)
+    text = corpus(a, b, c)
+    local_hits = deny_positions(local, text)
+    ci_hits = deny_positions(ci, text)
+    assert local_hits and local_hits == ci_hits
+    assert all(
+        h.pattern_id.startswith("denylist:S")
+        for h in scan_text(ci, text).hits
+        if h.is_denylist
+    )
+
+
+def test_ci_unchanged_blobs_use_the_ngram_rule_only() -> None:
+    a, b = word(6), word(6)
+    s = salt()
+    ci = Ruleset.ci(SealedDenylist.parse(Denylist.parse(a + b + "\n").seal(s)), s)
+    spaced = f"x {a} {b} y"
+    glued = f"x q{a}{b}q y"
+    assert ci.spans(spaced, substring=False) and ci.spans(glued, substring=False) == []
+    assert ci.spans(glued, substring=True)
+
+
+def test_ci_refuses_a_list_sealed_with_another_salt() -> None:
+    sealed = SealedDenylist.parse(Denylist.parse(word() + "\n").seal(salt()))
+    with pytest.raises(LeakError) as err:
+        Ruleset.ci(sealed, salt())
+    assert err.value.code == "leak_sealed_salt_mismatch"
+
+
+def test_ci_notes_regex_entries_checked_locally_only() -> None:
+    s = salt()
+    sealed = SealedDenylist.parse(
+        Denylist.parse(f"{word()}\nre:\\bq{word()}\\b\nre:\\bx{word()}\\b\n").seal(s)
+    )
+    result = scan_text(Ruleset.ci(sealed, s), "nothing\n")
+    assert result.notes == ("2 regex entries are checked locally only",)
+
+
+def test_regex_only_list() -> None:
+    s = salt()
+    plain = Denylist.parse(f"re:\\b{word()}\\b\n")
+    sealed = SealedDenylist.parse(plain.seal(s))
+    assert len(sealed.entries()) == 0 and sealed.regex_local_only == 1
+    assert scan_text(Ruleset.ci(sealed, s), "text\n").ok
+
+
+@pytest.mark.parametrize(
+    ("bad", "code"),
+    [
+        ("", "leak_sealed_bad_line"),
+        ("hmac-sha256:" + "0" * 64 + ":1:5:00000000\n", "leak_sealed_bad_line"),
+        (
+            "# agent-harness leak-denylist.sealed v1 salt-id="
+            + "0" * 16
+            + " q=3 entries=2 regex-local-only=0\n"
+            "hmac-sha256:" + "1" * 64 + ":1:5:00000000\n",
+            "leak_sealed_bad_header",
+        ),
+    ],
+)
+def test_bad_sealed_files(bad: str, code: str) -> None:
+    with pytest.raises(LeakError) as err:
+        SealedDenylist.parse(bad)
+    assert err.value.code == code
+
+
+def test_salts() -> None:
+    with pytest.raises(LeakError) as err:
+        Salt(b"short")
+    assert err.value.code == "leak_salt_too_short"
+    with pytest.raises(LeakError) as err:
+        Salt.from_hex("zz" * 20)
+    assert err.value.code == "leak_salt_not_hex"
+    key = secrets.token_bytes(32)
+    s = Salt.from_hex(key.hex())
+    ok = printed_nothing(repr(s), key.hex())
+    assert ok and len(s.id) == 16
+
+
+def test_the_name_is_never_printed(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, c = word(8), word(6), word(10)
+    caplog.set_level(logging.DEBUG)
+    plain = Denylist.parse(f"{a} {b}\n{c}\nre:\\b{c}x\\b\n")
+    s = salt()
+    ci = Ruleset.ci(SealedDenylist.parse(plain.seal(s)), s)
+    local = Ruleset.local(plain)
+    text = corpus(a, b, c)
+    shown: list[str] = [repr(plain), repr(local), repr(ci), repr(s), plain.seal(s)]
+    for rs in (local, ci):
+        for result in (
+            scan_text(rs, text, path=f"docs/{a}{b}/notes.md"),
+            scan_fields(
+                rs, {f"label-{c}": [f"{a}-{b}", {"note": f"{c} here"}]}, path="ticket"
+            ),
+        ):
+            assert result.hits
+            shown += [repr(result), str(result)]
+            for hit in result.hits:
+                shown += [hit.render(), repr(hit), hit.fix(), hit.path, hit.pattern_id]
+                assert f"{a}{b}" not in hit.path.casefold()
+    out = capsys.readouterr()
+    shown += [out.out, out.err, caplog.text]
+    ok = printed_nothing("\n".join(shown), a + b, c, f"{a} {b}")
+    assert ok, "a deny-list name reached output, a repr, a path or a log"
+    assert caplog.records == []
+
+
+def test_hit_paths_redact_segments_holding_a_name() -> None:
+    a = word(9)
+    rs = Ruleset.local(Denylist.parse(a + "\n"))
+    hits = scan_text(rs, f"x {a}\n", path=f"docs/{a}-notes/readme.md").hits
+    assert {h.path for h in hits} == {"docs/<redacted>/readme.md"}
+
+
+def test_class_off_with_a_list_is_refused() -> None:
+    with pytest.raises(LeakError) as err:
+        Ruleset.local(Denylist.parse(word() + "\n"), classes=STRICT - {"denylist"})
+    assert err.value.code == "leak_denylist_class_off"
+
+
+def test_ruleset_hash_changes_with_the_list_and_the_classes() -> None:
+    a = word()
+    base = Ruleset.local(Denylist.parse(a + "\n")).hash
+    assert (
+        base == Ruleset.local(Denylist.parse(f"# moved\n{a}\n")).hash
+    )  # content, not line numbers
+    assert base != Ruleset.local(Denylist.parse(a + "x\n")).hash
+    assert (
+        base
+        != Ruleset.local(
+            Denylist.parse(a + "\n"), classes=STRICT - {"person.email"}
+        ).hash
+    )

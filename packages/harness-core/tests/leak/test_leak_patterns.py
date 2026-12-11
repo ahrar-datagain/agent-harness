@@ -1,0 +1,312 @@
+"""G.1 built-in classes: each red on a value planted at test time, each green on placeholders, documentation
+addresses and example domains; the two profiles; the noreply allow set; window widths.
+
+No literal in this file matches a pattern: every red value is built by concatenation at run time.
+"""
+
+import importlib
+import random
+import re
+import secrets
+import string
+from typing import Any
+
+import pytest
+
+from harness_core.leak import (
+    ALL_CLASSES,
+    NOREPLY_ROLE_ADDRESSES,
+    PRODUCT,
+    PROFILES,
+    STRICT,
+    Ruleset,
+    scan_text,
+)
+from harness_core.leak.builtins import VALUE_RULES
+from harness_core.leak.text import MAX_BUILTIN_WIDTH, OVERLAP_BYTES
+
+R = random.Random(secrets.randbits(64))
+ALNUM = string.ascii_letters + string.digits
+H = "/" + "home"
+U = "/" + "Users"
+
+
+def rnd(n: int, alphabet: str = ALNUM) -> str:
+    return "".join(R.choice(alphabet) for _ in range(n))
+
+
+def word(n: int = 10) -> str:
+    return rnd(n, string.ascii_lowercase)
+
+
+def mixed(n: int) -> str:
+    """Random alphanumerics with at least one digit, one lower and one upper letter."""
+    return (
+        rnd(n - 3)
+        + R.choice(string.digits)
+        + R.choice(string.ascii_lowercase)
+        + R.choice(string.ascii_uppercase)
+    )
+
+
+def hexgroup(n: int = 4) -> str:
+    return rnd(n, "0123456789abcdef")
+
+
+def octet() -> int:
+    return R.randint(1, 254)
+
+
+def public_ip() -> str:
+    return f"{R.choice([34, 52, 81, 145])}.{octet()}.{octet()}.{octet()}"
+
+
+def red_values() -> list[tuple[str, str]]:
+    """(class, planted value) for every value class."""
+    return [
+        ("token.prefixed", word(4) + "_live_" + mixed(24)),
+        ("token.prefixed", word(3) + "_sess_" + mixed(30)),
+        ("token.prefixed", word(3) + "_test" + mixed(20)),
+        ("token.anthropic", "s" + "k-ant-api03-" + rnd(60, ALNUM + "-_")),
+        ("token.openai", "s" + "k-proj-" + rnd(40)),
+        ("token.openai", "s" + "k-" + rnd(48)),
+        ("token.github", "gh" + "p_" + rnd(36)),
+        ("token.github", "github" + "_pat_" + rnd(60)),
+        (
+            "token.aws",
+            "AK" + "IA" + rnd(15, string.ascii_uppercase + string.digits) + "Q",
+        ),
+        ("token.slack", "xo" + "xb-" + rnd(24)),
+        ("token.stripe", "s" + "k_live_" + rnd(24)),
+        ("token.google", "AI" + "za" + rnd(35)),
+        ("token.brave", "BS" + "A" + mixed(27)),
+        ("token.pem", "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----"),
+        ("token.generic", 'api_key = "' + mixed(32) + '"'),
+        ("token.generic", "PASSWORD=" + mixed(24)),
+        ("token.dsn", "postgres" + "://app:" + mixed(18) + "@db.internal/x"),
+        ("addr.ipv4_private", f"10.{octet()}.{octet()}.{octet()}"),
+        ("addr.ipv4_private", f"192.168.{octet()}.{octet()}"),
+        ("addr.ipv4_private", f"172.{R.randint(16, 31)}.{octet()}.{octet()}"),
+        ("addr.ipv4_tailnet", f"100.{R.randint(64, 127)}.{octet()}.{octet()}"),
+        ("addr.ipv6_private", "fd" + f"7a:115c:a1e0::{hexgroup()}"),
+        (
+            "addr.ipv6_private",
+            "fd" + ":".join([hexgroup(2)] + [hexgroup(4) for _ in range(7)]),
+        ),
+        ("addr.ipv6_private", "fc" + f"00::{hexgroup()}:{hexgroup()}"),
+        ("addr.ipv6_private", "fe" + f"80::{hexgroup()}%eth0"),
+        (
+            "addr.ipv6_private",
+            "FE" + "80:0000:0000:0000:0202:B3FF:FE1E:" + hexgroup(4).upper(),
+        ),
+        ("addr.ipv6_private", "::" + f"ffff:10.{octet()}.{octet()}.{octet()}"),
+        ("addr.ipv6_private", "::" + "ffff:c0a8:" + hexgroup(4)),
+        (
+            "addr.ipv6_private",
+            "0:0:0:0:0:" + f"ffff:172.{R.randint(16, 31)}.{octet()}.{octet()}",
+        ),
+        (
+            "addr.tailnet_host",
+            f"{word(6)}.tail{rnd(6, string.ascii_lowercase + string.digits)}.ts.net",
+        ),
+        ("path.home", f"{H}/{word(7)}/project"),
+        ("path.home", f"{U}/{word(7)}/Library"),
+        ("path.home", "C:" + "\\" + "Users" + "\\" + word(7) + "\\AppData"),
+        ("path.uid_runtime", "/run/user/" + str(R.randint(1000, 60000)) + "/bus"),
+        ("person.email", f"{word(6)}.{word(5)}@{word(8)}.io"),
+        ("ref.t3", "t3-" + "thread://v2/" + rnd(8, "0123456789abcdef")),
+        ("ref.t3", "thread:" + "delegated-task:" + word(8)),
+        ("ref.t3", "mcp:" + "launch:" + rnd(8, "0123456789abcdef")),
+    ]
+
+
+def found(rs: Ruleset, text: str) -> set[tuple[int, int, str]]:
+    return {(h.line, h.col, h.pattern_id) for h in scan_text(rs, text, path="t").hits}
+
+
+@pytest.mark.parametrize("case", range(len(red_values())))
+def test_each_class_red_at_its_line_and_column(case: int) -> None:
+    cls, value = red_values()[case]
+    pad = " " * R.randint(0, 9)
+    text = f"first line\n{pad}x = {value} ;\nlast\n"
+    col = len(pad) + len("x = ") + 1
+    hits = found(Ruleset.local(), text)
+    assert (2, col, cls) in hits, (
+        f"{cls} missed"
+    )  # the message names the class, never the value
+
+
+def test_an_interface_address_with_its_prefix_is_still_a_host() -> None:
+    rs = Ruleset.local()
+    v4 = f"192.168.{octet()}.{R.randint(1, 254)}/24"
+    v6 = "fd" + f"12::{R.randint(1, 9)}/64"
+    assert {p for _, _, p in found(rs, f"addr {v4}\n")} == {"addr.ipv4_private"}
+    assert {p for _, _, p in found(rs, f"addr {v6}\n")} == {"addr.ipv6_private"}
+
+
+def test_ipv4_target_only_in_address_positions() -> None:
+    ip = public_ip()
+    rs = Ruleset.local()
+    assert "addr.ipv4_target" in {p for _, _, p in found(rs, f"ssh admin@{ip}\n")}
+    assert "addr.ipv4_target" in {
+        p for _, _, p in found(rs, f"curl http://{ip}:8080/\n")
+    }
+    assert "addr.ipv4_target" in {p for _, _, p in found(rs, f"ssh -p 22 {ip}\n")}
+    assert found(rs, f"resolver {ip} and dns\n") == set()
+
+
+GREEN = [
+    word(4) + "_live_<token>",
+    "check_live_reload_works_2024 and is_test_case_for_the_parser_v2",
+    "unit_test_ab12cd unit_test_ab12cd34ef56gh unit_test_ParseJsonBody2Quickly",
+    "s" + "k-ant-<your key>",
+    "ri" + "s" + "k-assessment-framework-for-everyone-in-the-company-today",
+    "gh" + "p_<token>",
+    "AK" + "IA" + "IOSFODNN7" + "EXAMPLE",
+    "token = get_token()",
+    'password = os.environ["APP_PASSWORD_2"]',
+    'api_key: "<your-api-key>"',
+    "secret = settings.SECRET_KEY_VALUE_2",
+    '"token": "abcdefghijklmnopqrstuvwxyz"',
+    "postgres" + "://<user>:<password>@db/x",
+    "postgres" + "://${DB_USER}:${DB_PASSWORD}@db/x",
+    "postgres" + "://db.internal/app",
+    "192.0.2.10 198.51.100.7 203.0.113.5 127.0.0.1 0.0.0.0 255.255.255.255",
+    "v10.1.2.3 and version 10.1.2.3 and Version: 192.168.1.1 and version=100.64.1.1",
+    "1.2.3.4.5 is a long dotted number",
+    "2001:db8::1 2001:0db8:0000:0000:0000:0000:0000:0001 ::1 [::1]:8080 ::ffff:8.8.8.8",
+    "std::vector fd12: fe:80:00:11:22:33 feed::1 0xfd00:1 a:b:c deadbeeffd12::1",
+    "networks: 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10 fd00::/8",
+    "<tailnet-host> and *.ts.net",
+    f"{H}/<user>/x {H}/example/x {H}/runner/work {H}/linuxbrew/.linuxbrew {U}/Shared/x",
+    f"$HOME/x ~/x {H}/$USER/x {H}/${{USER}}/x https://example.com{H}/someone",
+    "/run/user/$UID/bus /run/user/<uid>/bus",
+    "a@example.com x@sub.example.org 12345+bot@users.noreply.github.com user@host.test",
+    "Co-Authored-By: Claude <noreply@anthropic.com> and noreply@github.com",
+    "git@github.com:acme/example.git and icon@2x.png",
+    "t3-" + "thread://v2/<thread>",
+]
+
+
+@pytest.mark.parametrize("text", GREEN)
+def test_green_placeholders_documentation_values_and_versions(text: str) -> None:
+    assert found(Ruleset.local(), text + "\n") == set()
+
+
+def test_noreply_role_addresses_are_exactly_the_ruled_set() -> None:
+    assert NOREPLY_ROLE_ADDRESSES == {"noreply@anthropic.com", "noreply@github.com"}
+    other = "no" + "reply@" + word(8) + ".com"
+    assert any(p == "person.email" for _, _, p in found(Ruleset.local(), other))
+
+
+def test_profiles_are_the_documented_sets() -> None:
+    assert STRICT == ALL_CLASSES
+    assert PROFILES == {"strict": STRICT, "product": PRODUCT}
+    expected_product = {
+        "token.prefixed",
+        "token.anthropic",
+        "token.openai",
+        "token.github",
+        "token.aws",
+        "token.slack",
+        "token.stripe",
+        "token.google",
+        "token.brave",
+        "token.pem",
+        "token.generic",
+        "token.dsn",
+        "path.home",
+        "path.uid_runtime",
+        "addr.ipv4_tailnet",
+        "addr.ipv6_private",
+        "addr.tailnet_host",
+        "ref.t3",
+        "file.env",
+        "file.credential_location",
+        "file.local_state",
+        "file.db_dump",
+        "binary.not_allowed",
+        "binary.store",
+        "denylist",
+    }
+    assert set(PRODUCT) == expected_product
+    assert STRICT - PRODUCT == {
+        "person.email",
+        "addr.ipv4_private",
+        "addr.ipv4_target",
+        "file.generic_name",
+        "file.browser_profile",
+        "file.export",
+    }
+
+
+def test_product_profile_skips_ordinary_product_content() -> None:
+    rs = Ruleset.local(classes=PRODUCT)
+    text = (
+        f"support: {word(6)}@{word(8)}.io\n"
+        f"db: 10.{octet()}.{octet()}.{octet()}\n"
+        f"ssh deploy@{public_ip()}\n"
+    )
+    assert found(rs, text) == set()
+    assert rs.path_hits("config/settings.toml") == []
+    assert rs.path_hits("locales/en/auth.json") == []
+    secret = "gh" + "p_" + rnd(36)
+    assert "token.github" in {p for _, _, p in found(rs, f"x {secret}\n")}
+    assert "path.home" in {p for _, _, p in found(rs, f"{H}/{word(6)}/x\n")}
+
+
+def test_unknown_class_refused() -> None:
+    from harness_core.leak import LeakError
+
+    with pytest.raises(LeakError) as err:
+        Ruleset.local(classes=frozenset({"token.github", "token." + word(5)}))
+    assert err.value.code == "leak_unknown_class"
+
+
+PATH_CASES = [
+    ("file.env", ".env", True),
+    ("file.env", "deploy/.env.production", True),
+    ("file.env", "service/service.env", True),
+    ("file.env", ".env.example", False),
+    ("file.env", ".env.sample", False),
+    ("file.credential_location", "x/.codex/auth.json", True),
+    ("file.credential_location", "x/.claude/.credentials.json", True),
+    ("file.credential_location", "x/.ssh/id_ed25519", True),
+    ("file.credential_location", "x/.t3/userdata/secrets/a", True),
+    ("file.credential_location", "x/.claude.json", True),
+    ("file.credential_location", "docs/ssh.md", False),
+    ("file.generic_name", "locales/en/auth.json", True),
+    ("file.generic_name", "auth-prod.json", True),
+    ("file.generic_name", "authors.json", False),
+    ("file.generic_name", "settings.toml", True),
+    ("file.generic_name", "settings.example.toml", False),
+    ("file.generic_name", "lane/compact/x.md", True),
+    ("file.generic_name", "Caddyfile", True),
+    ("file.browser_profile", "chrome/profile/Cookies", True),
+    ("file.local_state", "data/app.sqlite", True),
+    ("file.local_state", "data/app.db-wal", True),
+    ("file.local_state", "docs/state.md", False),
+    ("file.db_dump", "db-dumps/x.sql", True),
+    ("file.db_dump", "backup.dump", True),
+    ("file.export", "lanes/l1/exports/a.txt", True),
+    ("file.export", "lanes/exports.md", False),
+]
+
+
+@pytest.mark.parametrize(("cls", "path", "hit"), PATH_CASES)
+def test_path_classes(cls: str, path: str, hit: bool) -> None:
+    assert (cls in Ruleset.local().path_hits(path)) is hit
+
+
+def _max_width(rx: re.Pattern[str]) -> int:
+    """The regex engine's own width analysis (test-only use of its private parser)."""
+    parse: Any = getattr(importlib.import_module("re._parser"), "parse")
+    width: tuple[int, int] = parse(rx.pattern, rx.flags).getwidth()
+    return width[1]
+
+
+def test_every_builtin_span_regex_is_bounded_below_the_window_overlap() -> None:
+    assert MAX_BUILTIN_WIDTH < OVERLAP_BYTES
+    for rule in VALUE_RULES:
+        for rx in rule.regexes:
+            assert _max_width(rx) <= MAX_BUILTIN_WIDTH, rule.classes

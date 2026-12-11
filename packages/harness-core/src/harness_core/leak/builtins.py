@@ -1,0 +1,750 @@
+"""The built-in patterns (G.1): value rules, path rules, their class ids and the two profiles.
+
+Every value rule is linear in the text: it either starts with a literal (so ``re`` uses its fast literal search) or is
+found by a literal anchor and checked in a bounded window around it. No rule backtracks over a long alphanumeric run.
+Every rule's widest match is at most `text.MAX_BUILTIN_WIDTH` characters (tested), which keeps window seams safe.
+
+Prefixes that the repository's own privacy check greps for are written in escaped form here (a one-character class),
+so this file never holds the literal prefix it detects. No rule names a particular product or service of ours: a
+vendor-prefixed live key is caught by its shape (`token.prefixed`), and a dev's own product, tool and host names belong
+on their deny-list.
+
+Every class has a fix hint; none of them ever repeats a matched value.
+"""
+
+import hashlib
+import ipaddress
+import math
+import re
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from typing import Final, cast
+
+type Span = tuple[int, int, str]
+"""(start, end, class id) of one match, as offsets into the text given."""
+
+type Finder = Callable[[str], Iterable[Span]]
+
+# --- class ids -------------------------------------------------------------------------------------------------------
+
+TOKEN_CLASSES: Final = (
+    "token.prefixed",
+    "token.anthropic",
+    "token.openai",
+    "token.github",
+    "token.aws",
+    "token.slack",
+    "token.stripe",
+    "token.google",
+    "token.brave",
+    "token.pem",
+    "token.generic",
+    "token.dsn",
+)
+VALUE_CLASSES: Final = (
+    *TOKEN_CLASSES,
+    "addr.ipv4_private",
+    "addr.ipv4_tailnet",
+    "addr.ipv6_private",
+    "addr.ipv4_target",
+    "addr.tailnet_host",
+    "path.home",
+    "path.uid_runtime",
+    "person.email",
+    "ref.t3",
+)
+PATH_CLASSES: Final = (
+    "file.env",
+    "file.credential_location",
+    "file.generic_name",
+    "file.browser_profile",
+    "file.local_state",
+    "file.db_dump",
+    "file.export",
+)
+BINARY_CLASSES: Final = ("binary.not_allowed", "binary.store")
+DENYLIST_CLASS: Final = "denylist"
+SCAN_IDS: Final = (
+    "scan.unreadable",
+    "scan.unsupported",
+    "scan.encrypted",
+    "scan.archive_cycle",
+    "scan.archive_bomb",
+    "scan.object_missing",
+    "scan.not_regular",
+)
+"""Findings about input the engine could not scan. They are not a class a profile can turn off: an input that cannot
+be read is always refused."""
+
+ALL_CLASSES: Final = frozenset(
+    (*VALUE_CLASSES, *PATH_CLASSES, *BINARY_CLASSES, DENYLIST_CLASS)
+)
+
+STRICT: Final = ALL_CLASSES
+"""Every class: the harness repository and outbound agent text (ticket fields, checkpoints, PR bodies)."""
+
+PRODUCT: Final = frozenset(
+    (
+        *TOKEN_CLASSES,
+        "path.home",
+        "path.uid_runtime",
+        "addr.ipv4_tailnet",
+        "addr.ipv6_private",
+        "addr.tailnet_host",
+        "ref.t3",
+        "file.env",
+        "file.credential_location",
+        "file.local_state",
+        "file.db_dump",
+        *BINARY_CLASSES,
+        DENYLIST_CLASS,
+    )
+)
+"""A dev's own product repositories: secrets, the dev's login and home, tailnet addresses, T3 references, credential
+files in their known locations, local stores, binaries and the deny-list. Not: email addresses, RFC 1918 or public
+addresses, or generic file names, which product code holds for ordinary reasons."""
+
+PROFILES: Final = {"strict": STRICT, "product": PRODUCT}
+
+FIX_HINTS: Final = {
+    "token": "remove the secret and rotate it; read it from the environment or a secret store at run time",
+    "addr": "replace the address with a placeholder (<server>, <tailnet-host>) or an RFC 5737 address",
+    "path": "replace the home or runtime path with $HOME, ~ or <user>",
+    "person": "replace the address with one at example.com, or a GitHub noreply address",
+    "ref": "remove the T3 thread or environment reference",
+    "file": "do not commit or publish this file; keep it local (and list it in .gitignore)",
+    "binary": "list the file in leak-allow-binary with a reason, or do not commit it; never commit a real store",
+    "denylist": "remove the name; check your deny-list entry with `harness leak denylist which <id>`",
+    "scan": "the engine could not read this input, so it cannot vouch for it: remove it or make it readable",
+}
+
+
+def fix_hint(pattern_id: str) -> str:
+    """The fix for a pattern id, value-free."""
+    family = pattern_id.split(":", 1)[0].split(".", 1)[0]
+    return FIX_HINTS.get(family, FIX_HINTS["scan"])
+
+
+# --- shared checks ---------------------------------------------------------------------------------------------------
+
+_PLACEHOLDER_WORDS: Final = frozenset(
+    (
+        "password",
+        "pass",
+        "passwd",
+        "pwd",
+        "secret",
+        "changeme",
+        "example",
+        "redacted",
+        "none",
+        "null",
+        "xxx",
+        "token",
+    )
+)
+
+
+def _placeholder(value: str) -> bool:
+    v = value.strip()
+    if not v or v[0] in "<$%{*":
+        return True
+    low = v.lower()
+    return low in _PLACEHOLDER_WORDS or set(low) <= set("x*.-_")
+
+
+def _entropy(value: str) -> float:
+    n = len(value)
+    counts: dict[str, int] = {}
+    for c in value:
+        counts[c] = counts.get(c, 0) + 1
+    return -sum((k / n) * math.log2(k / n) for k in counts.values())
+
+
+def _word_char(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def _regex(
+    rx: re.Pattern[str],
+    cls: str,
+    check: Callable[[str, re.Match[str]], bool] | None = None,
+    *,
+    word_start: bool = False,
+) -> Finder:
+    """A finder for one regex. ``word_start`` asks for a word boundary before the match:
+    checked here rather than as a leading ``\\b``, which would stop ``re`` from using its
+    fast literal-prefix search (measured: 30x slower on 10 MB)."""
+
+    def find(text: str) -> Iterator[Span]:
+        for m in rx.finditer(text):
+            s = m.start()
+            if word_start and s > 0 and _word_char(text[s - 1]):
+                continue
+            if check is None or check(text, m):
+                yield (s, m.end(), cls)
+
+    return find
+
+
+# --- tokens ----------------------------------------------------------------------------
+
+_PREFIXED: Final = re.compile(
+    r"_(?:live|test|sess|verify|mcp|mcr)[_-]?(?P<tail>[A-Za-z0-9_-]{12,128})"
+)
+_PREFIX_REVERSED: Final = re.compile(r"[a-z]{2,8}")
+_HEX_KEY: Final = re.compile(r"[0-9a-f]{32,}")
+_CAMEL_WORDS: Final = re.compile(r"(?:[A-Z][a-z]+|[0-9]+)+")
+_ANTHROPIC: Final = re.compile(r"s[k]-ant-[A-Za-z0-9_-]{20,255}")
+_OPENAI: Final = re.compile(
+    r"s[k]-(?:proj-[A-Za-z0-9_-]{20,255}|[A-Za-z0-9_-]{40,255})"
+)
+_GITHUB_CLASSIC: Final = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,255}")
+_GITHUB_FINE: Final = re.compile(r"github_pat_[A-Za-z0-9_]{40,255}")
+_AWS: Final = re.compile(r"A[KS]IA[0-9A-Z]{16}(?![0-9A-Za-z])")
+_SLACK: Final = re.compile(r"xox[baposr]-[A-Za-z0-9-]{10,255}")
+_STRIPE_SECRET: Final = re.compile(r"s[k]_live_[A-Za-z0-9]{16,255}")
+_STRIPE_RESTRICTED: Final = re.compile(r"r[k]_live_[A-Za-z0-9]{16,255}")
+_GOOGLE: Final = re.compile(r"AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
+_BRAVE: Final = re.compile(r"BSA[A-Za-z0-9_-]{20,40}(?![A-Za-z0-9_-])")
+_PEM: Final = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_GENERIC: Final = re.compile(
+    r"(?i)(?<![A-Za-z0-9])"
+    r"(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?key|client[_-]?secret"
+    r"|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key"
+    r"|token|secret|password|passwd|pwd)"
+    r"[\"']?[ \t]{0,8}(?::=|=>|:|=)[ \t]{0,8}"
+    r"(?P<q>[\"']?)(?P<v>[A-Za-z0-9/_+=.\-]{16,4096})"
+)
+_SCHEME_SEP: Final = re.compile("://")
+_SCHEME_REVERSED: Final = re.compile(
+    r"(?:lqsergtsop|sergtsop|lqsym|bdairam|ssider|sider|vrs\+bdognom|bdognom"
+    r"|spqma|pqma|lqssm|revreslqs)",
+    re.IGNORECASE,
+)
+_USERINFO: Final = re.compile(r"(?P<u>[^/\s:@]{1,256}):(?P<p>[^/\s@]{1,1024})@")
+_ATTRIBUTE_PATH: Final = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
+)
+
+
+def _aws_ok(_text: str, m: re.Match[str]) -> bool:
+    return not m.group().endswith("EXAMPLE")  # AWS's documentation keys end so
+
+
+def _brave_ok(_text: str, m: re.Match[str]) -> bool:
+    tail = m.group()[3:]
+    has_digit = any(c.isdigit() for c in tail)
+    return (
+        has_digit and any(c.islower() for c in tail) and any(c.isupper() for c in tail)
+    )
+
+
+def _generic_ok(text: str, m: re.Match[str]) -> bool:
+    value = m.group("v")
+    quote = m.group("q")
+    after = text[m.end() : m.end() + 1]
+    if quote and after != quote:
+        return False  # a sentence or an expression, not one quoted literal
+    if not quote and (after in ("(", "[") or _ATTRIBUTE_PATH.fullmatch(value)):
+        return False  # a call, an index or an attribute path
+    low = value.lower()
+    if any(word in low for word in ("example", "placeholder", "changeme", "your")):
+        return False
+    has_digit = any(c.isdigit() for c in value)
+    has_alpha = any(c.isalpha() for c in value)
+    return has_digit and has_alpha and _entropy(value) >= 3.0
+
+
+def _find_prefixed(text: str) -> Iterator[Span]:
+    """A vendor-prefixed live or test key: ``<2-8 lowercase>_live_<random>`` (also ``_test``,
+    ``_sess``, ``_verify``, ``_mcp``, ``_mcr``). Anchored on the literal kind; the prefix is
+    read backwards. The tail must look random (mixed case with a digit, or 32 or more hex
+    digits; 3.5 bits a character; few underscores), so a snake_case identifier is not a key.
+    Vendor rules with a known prefix come first and win at the same place."""
+    for m in _PREFIXED.finditer(text):
+        i = m.start()
+        prefix = _PREFIX_REVERSED.match(text[max(0, i - 8) : i][::-1])
+        if prefix is None:
+            continue
+        start = i - prefix.end()
+        if start > 0 and _word_char(text[start - 1]):
+            continue
+        tail = m.group("tail")
+        if tail.count("_") * 8 > len(tail) or _entropy(tail) < 3.5:
+            continue
+        mixed_case = (
+            any(c.isdigit() for c in tail)
+            and any(c.islower() for c in tail)
+            and any(c.isupper() for c in tail)
+        )
+        if _CAMEL_WORDS.fullmatch(tail):
+            continue  # unit_test_HttpClient2Retry: an identifier, not a key
+        if mixed_case or _HEX_KEY.fullmatch(tail.replace("_", "").replace("-", "")):
+            yield (start, m.end(), "token.prefixed")
+
+
+def _find_dsn(text: str) -> Iterator[Span]:
+    """``scheme://user:password@``, anchored on ``://``; the scheme is read backwards."""
+    for m in _SCHEME_SEP.finditer(text):
+        i = m.start()
+        scheme = _SCHEME_REVERSED.match(text[max(0, i - 16) : i][::-1])
+        if scheme is None:
+            continue
+        start = i - scheme.end()
+        if start > 0 and _word_char(text[start - 1]):
+            continue
+        info = _USERINFO.match(text, m.end())
+        if info is None or _placeholder(info.group("p")):
+            continue
+        yield (start, info.end(), "token.dsn")
+
+
+# --- addresses -------------------------------------------------------------------------
+
+_IPV4_TAIL: Final = re.compile(r"\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})")
+_VERSION_BEFORE: Final = re.compile(r"(?i)(?:\bv|\bversion)[ \t]*[:=]?[ \t]*$")
+_SSH_BEFORE: Final = re.compile(r"\bssh\b")
+_DOC_NETS: Final = ((192, 0, 2), (198, 51, 100), (203, 0, 113))
+
+
+_CIDR: Final = re.compile(r"/(\d{1,3})(?!\d)")
+
+
+def _network_literal(text: str, end: int, address: str) -> bool:
+    """``address/prefix`` naming a whole network (host bits zero, e.g. ``10.0.0.0/8`` or
+    ``fc00::/7``) describes a range, not a host, so it is not a private value. A host address
+    written with its prefix (host bits set) still is."""
+    m = _CIDR.match(text, end)
+    if m is None:
+        return False
+    try:
+        ipaddress.ip_network(f"{address}/{m.group(1)}", strict=True)
+    except ValueError:
+        return False
+    return True
+
+
+def _ipv4_class(octets: tuple[int, int, int, int]) -> str | None:
+    a, b, c, _ = octets
+    if max(octets) > 255:
+        return None
+    if (a, b, c) in _DOC_NETS or a in (0, 127) or a >= 224 or (a, b) == (169, 254):
+        return "green"
+    if a == 10 or (a == 172 and 16 <= b <= 31) or (a, b) == (192, 168):
+        return "addr.ipv4_private"
+    if a == 100 and 64 <= b <= 127:
+        return "addr.ipv4_tailnet"
+    return "public"
+
+
+def _find_ipv4(text: str) -> Iterator[Span]:
+    """Dotted quads, anchored on the literal ``.b.c.d`` tail (fast); the first octet is
+    read backwards. Never part of a longer dotted number or a word; never a version."""
+    for m in _IPV4_TAIL.finditer(text):
+        i = m.start()
+        start = i
+        while start > 0 and i - start < 3 and text[start - 1].isdigit():
+            start -= 1
+        if start == i:
+            continue
+        before = text[start - 1] if start > 0 else ""
+        after = text[m.end() : m.end() + 2]
+        if before == "." or (before and _word_char(before)):
+            continue
+        if after[:1] and (
+            _word_char(after[0]) or (after[0] == "." and after[1:2].isdigit())
+        ):
+            continue
+        if _VERSION_BEFORE.search(text[max(0, start - 24) : start]):
+            continue  # "v10.1.2.3", "version 10.1.2.3": a version, never an address
+        octets = (int(text[start:i]), int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        cls = _ipv4_class(octets)
+        if cls in (None, "green") or _network_literal(
+            text, m.end(), text[start : m.end()]
+        ):
+            continue
+        if cls == "public":
+            line_start = text.rfind("\n", 0, start) + 1
+            prefix = text[max(line_start, start - 512) : start]
+            if not (
+                prefix.endswith("://")
+                or prefix.endswith("@")
+                or _SSH_BEFORE.search(prefix)
+            ):
+                continue
+            cls = "addr.ipv4_target"
+        yield (start, m.end(), cls)
+
+
+_IPV6_ANCHOR: Final = re.compile(r"[fF][cCdDeE][0-9a-fA-F]{2}:|:[fF]{4}:")
+_IPV6_CHARS: Final = frozenset("0123456789abcdefABCDEF:.")
+_IPV6_ZONE: Final = re.compile(r"%[0-9A-Za-z._~-]{1,32}")
+_IPV6_MAX: Final = 45
+_IPV6_CAUGHT: Final = (
+    ipaddress.IPv6Network("fc00::/7"),  # unique local, the tailnet range among them
+    ipaddress.IPv6Network("fe80::/10"),  # link-local
+)
+_IPV4_PRIVATE_NETS: Final = tuple(
+    ipaddress.IPv4Network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+)
+
+
+def _ipv6_address(candidate: str) -> ipaddress.IPv6Address | None:
+    for form in (candidate, candidate.rstrip(".:")):
+        try:
+            return ipaddress.IPv6Address(form)
+        except ValueError:
+            continue
+    return None
+
+
+def _find_ipv6(text: str) -> Iterator[Span]:
+    """Private IPv6: unique local (fc00::/7) and link-local (fe80::/10) addresses, zone ids
+    included, and IPv4-mapped forms of private IPv4. Anchored on a first group ``fc..``-``fe..``
+    or on ``:ffff:``; the whole address around the anchor is read and parsed, compressed or
+    expanded. Documentation (2001:db8::/32) and loopback addresses never match."""
+    if ":" not in text:
+        return
+    covered = -1
+    for m in _IPV6_ANCHOR.finditer(text):
+        if m.start() < covered:
+            continue
+        start = m.start()
+        while (
+            start > 0
+            and m.start() - start < _IPV6_MAX
+            and text[start - 1] in _IPV6_CHARS
+        ):
+            start -= 1
+        end = m.end()
+        while end < len(text) and end - start < _IPV6_MAX and text[end] in _IPV6_CHARS:
+            end += 1
+        covered = end
+        if start > 0 and _word_char(text[start - 1]):
+            continue
+        address = _ipv6_address(text[start:end])
+        zone = _IPV6_ZONE.match(text, end)
+        stop = zone.end() if zone else end
+        if address is None or (stop < len(text) and _word_char(text[stop])):
+            continue
+        if _network_literal(text, stop, str(address)):
+            continue
+        mapped = address.ipv4_mapped
+        if any(address in net for net in _IPV6_CAUGHT) or (
+            mapped is not None and any(mapped in net for net in _IPV4_PRIVATE_NETS)
+        ):
+            yield (start, stop, "addr.ipv6_private")
+
+
+_TSNET: Final = re.compile(r"\.ts\.net(?![A-Za-z0-9-])", re.IGNORECASE)
+_TAIL_REVERSED: Final = re.compile(
+    r"[a-z0-9]{1,32}liat\.[a-z0-9-]{1,63}", re.IGNORECASE
+)
+
+
+def _find_tailnet_host(text: str) -> Iterator[Span]:
+    for m in _TSNET.finditer(text):
+        i = m.start()
+        r = _TAIL_REVERSED.match(text[max(0, i - 100) : i][::-1])
+        if r:
+            yield (i - r.end(), m.end(), "addr.tailnet_host")
+
+
+# --- home and runtime paths ------------------------------------------------------------
+# The roots are written with a one-character class so this file never holds them.
+
+_NAME: Final = r"(?P<name>[^/\s\"'`<>$:;,|(){}\[\]\\*?]{1,255})"
+_HOME_LINUX: Final = re.compile(r"/hom[e]/" + _NAME)
+_HOME_MAC: Final = re.compile(r"/User[s]/" + _NAME)
+_WINDOWS_HOME: Final = re.compile(r"Users\\{1,2}(?P<name>[^\\/\s\"'<>$%:;,|*?]{1,255})")
+_DRIVE_BEFORE: Final = re.compile(r"\\{1,2}:[A-Za-z](?![A-Za-z0-9_])")
+_HOME_ALLOWED: Final = frozenset(("example", "runner"))
+_HOME_ALLOWED_LINUX: Final = frozenset(("linuxbrew",))
+_HOME_ALLOWED_MAC: Final = frozenset(("Shared",))
+_WINDOWS_ALLOWED: Final = frozenset(
+    ("example", "runner", "Public", "Default", "All Users")
+)
+_UID_RUNTIME: Final = re.compile(r"/run/user/\d{1,10}(?!\w)")
+
+
+def _path_start_ok(text: str, start: int) -> bool:
+    """An absolute path starts the token: not inside a URL path or after ~, $ or a word."""
+    return start == 0 or not (_word_char(text[start - 1]) or text[start - 1] in ".~$/")
+
+
+def _home_checker(allowed: frozenset[str]) -> Callable[[str, re.Match[str]], bool]:
+    def ok(text: str, m: re.Match[str]) -> bool:
+        if not _path_start_ok(text, m.start()):
+            return False
+        name = m.group("name")
+        if name in _HOME_ALLOWED or name in allowed:
+            return False
+        return not (name[0] == "%" or set(name) <= {"."})
+
+    return ok
+
+
+def _find_windows_home(text: str) -> Iterator[Span]:
+    """``C:\\Users\\<name>`` (or JSON-escaped): anchored on ``Users``, the drive read
+    backwards; the span starts at the drive letter."""
+    for m in _WINDOWS_HOME.finditer(text):
+        drive = _DRIVE_BEFORE.match(text[max(0, m.start() - 4) : m.start()][::-1])
+        if drive is None:
+            continue
+        name = m.group("name")
+        if name in _WINDOWS_ALLOWED or set(name) <= {"."}:
+            continue
+        yield (m.start() - drive.end(), m.end(), "path.home")
+
+
+def _uid_ok(text: str, m: re.Match[str]) -> bool:
+    return _path_start_ok(text, m.start())
+
+
+# --- people and threads ----------------------------------------------------------------
+
+_AT: Final = re.compile("@")
+_LOCAL_REVERSED: Final = re.compile(r"[A-Za-z0-9._%+\-]{1,64}")
+_DOMAIN: Final = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}[A-Za-z]{2,24}(?![A-Za-z0-9-])"
+)
+_EXAMPLE_DOMAINS: Final = ("example.com", "example.org", "example.net")
+_RESERVED_TLDS: Final = frozenset(("example", "invalid", "test", "localhost"))
+_IMAGE_TLDS: Final = frozenset(
+    ("png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "avif", "bmp")
+)
+NOREPLY_ROLE_ADDRESSES: Final = frozenset(
+    ("noreply@anthropic.com", "noreply@github.com")
+)
+"""Vendor role addresses that are not people: Claude Code's default commit trailer and
+GitHub's. Every ``*@users.noreply.github.com`` address passes
+too. Every other address is a hit (strict profile)."""
+_NOREPLY_DOMAIN: Final = "users.noreply.github.com"
+
+
+def _email_allowed(local: str, domain: str, after: str) -> bool:
+    d = domain.lower()
+    if f"{local.lower()}@{d}" in NOREPLY_ROLE_ADDRESSES:
+        return True
+    if d == _NOREPLY_DOMAIN or d.endswith("." + _NOREPLY_DOMAIN):
+        return True
+    if any(d == e or d.endswith("." + e) for e in _EXAMPLE_DOMAINS):
+        return True
+    tld = d.rsplit(".", 1)[-1]
+    if tld in _RESERVED_TLDS or tld in _IMAGE_TLDS:
+        return True
+    return local == "git" and after == ":"  # an ssh remote, git@host:org/repo
+
+
+def _find_email(text: str) -> Iterator[Span]:
+    for at in _AT.finditer(text):
+        i = at.start()
+        lm = _LOCAL_REVERSED.match(text[max(0, i - 64) : i][::-1])
+        dm = _DOMAIN.match(text, i + 1)
+        if not lm or not dm:
+            continue
+        local = lm.group()[::-1]
+        domain = dm.group()
+        if _email_allowed(local, domain, text[dm.end() : dm.end() + 1]):
+            continue
+        yield (i - len(local), dm.end(), "person.email")
+
+
+_T3_LINK: Final = re.compile(r"t3-[a-z]{1,16}://v\d{1,4}/(?=[^\s<>\"'`])")
+_T3_TASK: Final = re.compile(r"(?:thread|node):delegated-task:")
+_T3_LAUNCH: Final = re.compile(r"mcp:launch:[0-9a-f]{8}")
+
+# --- the value rules, in priority order ------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ValueRule:
+    """A value rule: the classes it can report, how it finds them, and the regexes it
+    uses (for the width test)."""
+
+    classes: tuple[str, ...]
+    find: Finder
+    regexes: tuple[re.Pattern[str], ...]
+    helpers: tuple[re.Pattern[str], ...] = ()
+    """Regexes run only on a bounded slice around a match (not width-limited)."""
+
+
+def _rule(
+    cls: str,
+    rx: re.Pattern[str],
+    check: Callable[[str, re.Match[str]], bool] | None = None,
+    *,
+    word_start: bool = True,
+) -> ValueRule:
+    return ValueRule((cls,), _regex(rx, cls, check, word_start=word_start), (rx,))
+
+
+VALUE_RULES: Final = (
+    _rule("token.anthropic", _ANTHROPIC),
+    _rule("token.openai", _OPENAI),
+    _rule("token.github", _GITHUB_CLASSIC),
+    _rule("token.github", _GITHUB_FINE),
+    _rule("token.aws", _AWS, _aws_ok),
+    _rule("token.slack", _SLACK),
+    _rule("token.stripe", _STRIPE_SECRET),
+    _rule("token.stripe", _STRIPE_RESTRICTED),
+    _rule("token.google", _GOOGLE),
+    _rule("token.brave", _BRAVE, _brave_ok),
+    _rule("token.pem", _PEM, word_start=False),
+    ValueRule(("token.prefixed",), _find_prefixed, (_PREFIXED, _PREFIX_REVERSED)),
+    ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
+    _rule("token.generic", _GENERIC, _generic_ok, word_start=False),
+    ValueRule(
+        ("addr.ipv4_private", "addr.ipv4_tailnet", "addr.ipv4_target"),
+        _find_ipv4,
+        (_IPV4_TAIL,),
+        (_VERSION_BEFORE, _SSH_BEFORE),
+    ),
+    ValueRule(("addr.ipv6_private",), _find_ipv6, (_IPV6_ANCHOR, _IPV6_ZONE)),
+    ValueRule(("addr.tailnet_host",), _find_tailnet_host, (_TSNET, _TAIL_REVERSED)),
+    _rule(
+        "path.home", _HOME_LINUX, _home_checker(_HOME_ALLOWED_LINUX), word_start=False
+    ),
+    _rule("path.home", _HOME_MAC, _home_checker(_HOME_ALLOWED_MAC), word_start=False),
+    ValueRule(("path.home",), _find_windows_home, (_WINDOWS_HOME,), (_DRIVE_BEFORE,)),
+    _rule("path.uid_runtime", _UID_RUNTIME, _uid_ok, word_start=False),
+    ValueRule(("person.email",), _find_email, (_AT, _LOCAL_REVERSED, _DOMAIN)),
+    _rule("ref.t3", _T3_LINK),
+    _rule("ref.t3", _T3_TASK),
+    _rule("ref.t3", _T3_LAUNCH),
+)
+
+# --- path rules ------------------------------------------------------------------------------------------------------
+
+_ENV_EXAMPLES: Final = frozenset((".env.example", ".env.sample"))
+_CREDENTIAL_DIRS: Final = frozenset((".ssh", ".aws", ".kube"))
+_CREDENTIAL_SEQUENCES: Final = (
+    (".t3", "userdata", "secrets"),
+    (".t3", "userdata", "relay-clients"),
+    (".t3", "userdata", "device"),
+)
+_CREDENTIAL_FILES: Final = (
+    (".codex", "auth.json"),
+    (".codex", "config.toml"),
+    (".claude", ".credentials.json"),
+)
+_CREDENTIAL_NAMES: Final = frozenset((".claude.json", "antigravity-oauth-token"))
+_GENERIC_NAMES: Final = frozenset(
+    (
+        "auth.json",
+        "credentials.json",
+        "api-token",
+        "caddyfile",
+        "projects.toml",
+        "settings.toml",
+        "keep",
+        "state.json",
+        "fired.log",
+    )
+)
+_AUTH_JSON: Final = re.compile(r"auth[._-][^/]*\.json")
+_LOCAL_STATE_SUFFIXES: Final = tuple(
+    f"{ext}{tail}"
+    for ext in (".sqlite", ".sqlite3", ".db")
+    for tail in ("", "-wal", "-shm", "-journal")
+)
+
+
+def _has_sequence(dirs: tuple[str, ...], seq: tuple[str, ...]) -> bool:
+    n = len(seq)
+    return any(dirs[i : i + n] == seq for i in range(len(dirs) - n + 1))
+
+
+def path_classes(path: str) -> list[str]:
+    """The path classes a repository-relative or archive-member path falls in (case-insensitive names)."""
+    parts = tuple(
+        p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")
+    )
+    if not parts:
+        return []
+    name = parts[-1]
+    dirs = parts[:-1]
+    found: list[str] = []
+    if (name.startswith(".env") and name not in _ENV_EXAMPLES) or name == "service.env":
+        found.append("file.env")
+    if (
+        any(d in _CREDENTIAL_DIRS for d in dirs)
+        or any(_has_sequence(dirs, s) for s in _CREDENTIAL_SEQUENCES)
+        or any(parts[-len(s) :] == s for s in _CREDENTIAL_FILES)
+        or name in _CREDENTIAL_NAMES
+    ):
+        found.append("file.credential_location")
+    if (
+        name in _GENERIC_NAMES
+        or _AUTH_JSON.fullmatch(name)
+        or (dirs[-1:] == ("compact",) and name.endswith(".md"))
+    ):
+        found.append("file.generic_name")
+    if "profile" in dirs:
+        found.append("file.browser_profile")
+    if name.endswith(_LOCAL_STATE_SUFFIXES):
+        found.append("file.local_state")
+    if "db-dumps" in dirs or name.endswith(".dump"):
+        found.append("file.db_dump")
+    if any(
+        dirs[i] == "lanes" and dirs[i + 2] == "exports" for i in range(len(dirs) - 2)
+    ):
+        found.append("file.export")
+    return found
+
+
+SQLITE_MAGIC: Final = b"SQLite format 3\x00"
+
+
+def _canonical(value: object) -> str:
+    """A text form that is the same in every process: sets and dicts are sorted, since
+    their order follows the per-process string hash seed."""
+    if isinstance(value, (set, frozenset)):
+        members = cast(Iterable[object], value)
+        return "{" + ",".join(sorted(_canonical(v) for v in members)) + "}"
+    if isinstance(value, dict):
+        mapping = cast(dict[object, object], value)
+        items = sorted((_canonical(k), _canonical(v)) for k, v in mapping.items())
+        return "{" + ",".join(f"{k}:{v}" for k, v in items) + "}"
+    if isinstance(value, (tuple, list)):
+        sequence = cast(Iterable[object], value)
+        return "(" + ",".join(_canonical(v) for v in sequence) + ")"
+    return repr(value)
+
+
+def _digest() -> str:
+    h = hashlib.sha256(b"agent-harness/leak/builtins/v1\0")
+    for rule in VALUE_RULES:
+        h.update(",".join(rule.classes).encode())
+        for rx in (*rule.regexes, *rule.helpers):
+            h.update(b"\0" + rx.pattern.encode() + b"\0" + str(rx.flags).encode())
+    for part in (
+        _ENV_EXAMPLES,
+        _CREDENTIAL_DIRS,
+        _CREDENTIAL_SEQUENCES,
+        _CREDENTIAL_FILES,
+        _CREDENTIAL_NAMES,
+        _GENERIC_NAMES,
+        _AUTH_JSON.pattern,
+        _LOCAL_STATE_SUFFIXES,
+        _HOME_ALLOWED,
+        _HOME_ALLOWED_LINUX,
+        _HOME_ALLOWED_MAC,
+        _WINDOWS_ALLOWED,
+        NOREPLY_ROLE_ADDRESSES,
+        _EXAMPLE_DOMAINS,
+        _RESERVED_TLDS,
+        _IMAGE_TLDS,
+        _PLACEHOLDER_WORDS,
+        SQLITE_MAGIC,
+        STRICT,
+        PRODUCT,
+    ):
+        h.update(b"\0" + _canonical(part).encode())
+    return h.hexdigest()
+
+
+BUILTIN_DIGEST: Final = _digest()
+"""sha256 over every built-in rule, list and profile: any edit changes the ruleset hash, with no manual version bump."""

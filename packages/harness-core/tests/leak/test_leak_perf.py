@@ -1,0 +1,113 @@
+"""Cost: matching is linear in the text. A 10 MB input scans within a stated time, an
+adversarial input scales linearly, and CI's sealed matching stays under 10 s per MB of changed text with 30
+distinct entry lengths. The measured times are printed."""
+
+import random
+import secrets
+import string
+import time
+
+import pytest
+
+from harness_core.leak import Denylist, Ruleset, Salt, SealedDenylist, scan_text
+from harness_core.leak.ac import Automaton
+
+R = random.Random(secrets.randbits(64))
+ALNUM = string.ascii_letters + string.digits
+TEN_MB_BUDGET_S = 10.0
+"""Measured about 2.5 s on an 18-core Linux host (one thread, CPython 3.15); the budget leaves room for load."""
+CI_BUDGET_S_PER_MB = 10.0
+
+
+def word(n: int) -> str:
+    return "".join(R.choice(string.ascii_lowercase) for _ in range(n))
+
+
+def mixed_text(size: int) -> str:
+    parts: list[str] = []
+    n = 0
+    while n < size:
+        k = R.random()
+        if k < 0.01:
+            piece = "".join(
+                R.choice(ALNUM) for _ in range(4000)
+            )  # a minified-looking long run
+        elif k < 0.02:
+            piece = "café naïve über"
+        else:
+            piece = "".join(R.choice(ALNUM) for _ in range(R.randint(2, 12)))
+        parts.append(piece)
+        parts.append(R.choice(" _-./\n(),:=\"'"))
+        n += len(piece) + 1
+    return "".join(parts)[:size]
+
+
+def thirty_lengths() -> Denylist:
+    return Denylist.parse("\n".join(word(5 + i) for i in range(30)) + "\n")
+
+
+def timed(rs: Ruleset, text: str) -> float:
+    start = time.perf_counter()
+    scan_text(rs, text)
+    return time.perf_counter() - start
+
+
+def test_ten_megabytes_within_budget(capsys: pytest.CaptureFixture[str]) -> None:
+    text = mixed_text(10_000_000)
+    rs = Ruleset.local(thirty_lengths())
+    took = timed(rs, text)
+    with capsys.disabled():
+        print(f"\n[perf] local scan, 10 MB, 30 entries + built-ins: {took:.2f} s")
+    assert took < TEN_MB_BUDGET_S
+
+
+def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -> None:
+    unit = (
+        "a" * 5000
+        + " "
+        + "x@" * 500
+        + " "
+        + "1." * 500
+        + " "
+        + "://" * 300
+        + " "
+        + "fd12:" * 300
+        + " "
+        + "/" * 500
+        + "\n"
+    )
+    small = unit * (1_000_000 // len(unit))
+    large = small * 4
+    rs = Ruleset.local(thirty_lengths())
+    timed(rs, small[:10000])  # warm
+    t1 = min(timed(rs, small) for _ in range(2))
+    t4 = min(timed(rs, large) for _ in range(2))
+    with capsys.disabled():
+        print(
+            f"\n[perf] adversarial 1 MB {t1:.2f} s, 4 MB {t4:.2f} s, ratio {t4 / t1:.2f}"
+        )
+    assert t4 / t1 < 6.0
+
+
+def test_ci_sealed_cost_per_changed_megabyte(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    salt = Salt(secrets.token_bytes(32))
+    rs = Ruleset.ci(SealedDenylist.parse(thirty_lengths().seal(salt)), salt)
+    text = mixed_text(1_000_000)
+    took = timed(rs, text)
+    with capsys.disabled():
+        print(f"\n[perf] CI sealed scan, 1 MB changed text, |L| = 30: {took:.2f} s")
+    assert took < CI_BUDGET_S_PER_MB
+
+
+def test_automaton_finds_exactly_what_a_naive_search_finds() -> None:
+    patterns = sorted({word(R.randint(2, 6)).encode() for _ in range(60)})
+    data = "".join(R.choice("abcdef") for _ in range(20000)).encode()
+    expected = {
+        (i + len(p), n)
+        for n, p in enumerate(patterns)
+        for i in range(len(data) - len(p) + 1)
+        if data[i : i + len(p)] == p
+    }
+    assert set(Automaton(patterns).find(data)) == expected
