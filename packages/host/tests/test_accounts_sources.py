@@ -1,0 +1,596 @@
+"""Sources, the usage key, counts, the dry-run runner and the CLI, on fakes built here (no real accounts or tools)."""
+
+import datetime as dt
+import json
+import os
+import pickle
+import sys
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from harness_host.accounts.__main__ import main
+from harness_host.accounts._files import exclusive_lock
+from harness_host.accounts.planner import OUTSIDE
+from harness_host.accounts.policy import ProviderPolicy, load_policy
+from harness_host.accounts.proc import HttpResult, ProcResult, http_request, run
+from harness_host.accounts.readings import Status
+from harness_host.accounts.runner import Env, assemble, collect, restore, run_dry
+from harness_host.accounts.sources.t3cache import parse_snapshot, read_snapshot
+from harness_host.accounts.sources.usage_cache import (
+    UsageKey,
+    fetch_usage_doc,
+    read_key,
+)
+from harness_host.accounts.sources.usage_command import run_usage_command
+from harness_host.accounts.sources.usage_doc import (
+    DocProblem,
+    UsageDoc,
+    parse_usage_doc,
+)
+
+NOW = 1_900_000_000.0
+KEY = "planted-test-key-" + "k" * 24
+TOOL = "/opt/usage-tool/bin/usage-tool"
+
+
+def iso(t: float) -> str:
+    return dt.datetime.fromtimestamp(t, dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+def email(n: str) -> str:
+    return f"{n}@example.invalid"
+
+
+def snapshot_json(
+    who: str | None, weekly: float, *, age: float = 30, signed_in: bool = True
+) -> dict[str, object]:
+    auth: dict[str, object] = {
+        "status": "authenticated" if signed_in else "unauthenticated",
+        "type": "t",
+    }
+    if who is not None:
+        auth["email"] = who
+    window = {
+        "id": "seven_day",
+        "kind": "weekly",
+        "label": "W",
+        "windowDurationMins": 10080,
+        "usedPercent": weekly,
+        "resetsAt": iso(NOW + 86400),
+    }
+    scoped = dict(window, id="seven_day_model", usedPercent=0)
+    return {
+        "version": "0.0.0-test",
+        "instanceId": "inst",
+        "checkedAt": iso(NOW - age),
+        "auth": auth,
+        "usageLimits": {"checkedAt": iso(NOW - age), "windows": [window, scoped]},
+    }
+
+
+def entry(
+    who: str,
+    status: str = "ok",
+    *,
+    weekly: float | None = 10,
+    in_use: bool = False,
+    asked: bool = True,
+    cause: str | None = None,
+    retry: float | None = None,
+) -> dict[str, object]:
+    windows = [
+        {
+            "kind": "weekly",
+            "used_pct": weekly,
+            "resets_at": iso(NOW + 86400),
+            "scope": None,
+        }
+    ]
+    return {
+        "account": who,
+        "in_use": in_use,
+        "status": status,
+        "asked": asked,
+        "cause": cause,
+        "read_at": iso(NOW - 60),
+        "retry_after_s": retry,
+        "limit_reached": False,
+        "windows": windows if status == "ok" and weekly is not None else [],
+    }
+
+
+def doc_bytes(*entries: dict[str, object]) -> bytes:
+    return json.dumps(
+        {
+            "schema": "agent-harness/usage/1",
+            "read_at": iso(NOW - 5),
+            "accounts": list(entries),
+        }
+    ).encode()
+
+
+def doc_of(*entries: dict[str, object]) -> UsageDoc:
+    parsed = parse_usage_doc(doc_bytes(*entries))
+    assert isinstance(parsed, UsageDoc)
+    return parsed
+
+
+def provider(text: str, name: str = "claude") -> ProviderPolicy:
+    p = load_policy(text).provider(name)
+    assert p is not None
+    return p
+
+
+def policy_text(
+    claude: Sequence[str],
+    codex: Sequence[str] = (),
+    anti: Sequence[str] = (),
+    *,
+    claude_sources: str = 'in_use = "t3"\nusage_url = "http://127.0.0.1:9/usage"\n',
+    codex_sources: str = f'in_use = "usage"\nusage_command = ["{TOOL}", "--json"]\n',
+) -> str:
+    out = 'schema = "agent-harness/accounts/1"\ntimezone = "UTC"\n[claude]\nmode = "switch"\n'
+    if claude_sources:
+        out += "[claude.sources]\n" + claude_sources
+    out += "".join(
+        f'[[claude.accounts]]\naccount = "{a}"\nreserve_pct = 10\n' for a in claude
+    )
+    if codex:
+        out += '[codex]\nmode = "swap"\n' + (
+            "[codex.sources]\n" + codex_sources if codex_sources else ""
+        )
+        out += "".join(f'[[codex.accounts]]\naccount = "{a}"\n' for a in codex)
+    if anti:
+        out += '[antigravity]\nmode = "report"\n' + "".join(
+            f'[[antigravity.accounts]]\naccount = "{a}"\n' for a in anti
+        )
+    return out
+
+
+def t3_home(tmp: Path, claude_in_use: str, codex_in_use: str | None = None) -> Path:
+    home = tmp / "t3"
+    (home / "caches").mkdir(parents=True)
+    (home / "caches" / "claudeAgent.json").write_text(
+        json.dumps(snapshot_json(claude_in_use, 40))
+    )
+    if codex_in_use:
+        (home / "caches" / "codex.json").write_text(
+            json.dumps(snapshot_json(codex_in_use, 10))
+        )
+    return home
+
+
+def key_file(tmp: Path, mode: int = 0o600) -> Path:
+    f = tmp / "usage-key"
+    f.write_text(KEY + "\n")
+    f.chmod(mode)
+    return f
+
+
+class FakeHttp:
+    """Counts calls; answers every GET with `body`."""
+
+    def __init__(self, body: bytes, status: int = 200, key: bool = False) -> None:
+        self.body, self.status, self.key = body, status, key
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(
+        self,
+        host: str,
+        port: int,
+        method: str,
+        path: str,
+        *,
+        headers: Mapping[str, str],
+        deadline: float,
+        **_: object,
+    ) -> HttpResult:
+        self.calls.append((method, path))
+        assert host in ("127.0.0.1", "localhost", "::1")
+        if self.key:
+            assert headers["Authorization"] == "Bearer " + KEY
+        return HttpResult(self.status, self.body if self.status == 200 else b"{}")
+
+
+class FakeRunner:
+    def __init__(self, stdout: bytes = b"", code: int = 0) -> None:
+        self.stdout, self.code = stdout, code
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout_s: float,
+        env: Mapping[str, str] | None = None,
+    ) -> ProcResult:
+        self.calls.append(tuple(argv))
+        assert timeout_s > 0
+        return ProcResult(self.code, self.stdout)
+
+
+class FakeClock:
+    """Wall time that moves only when the runner waits."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def time(self) -> float:
+        return self.now
+
+    def wait(self, stop: threading.Event, seconds: float) -> bool:
+        self.now += seconds
+        return stop.is_set()
+
+
+def env_for(home: Path, http: FakeHttp, runner: FakeRunner | None = None) -> Env:
+    clock = FakeClock()
+    return Env(
+        t3_home=home,
+        clock=clock.time,
+        wait=clock.wait,
+        runner=runner or FakeRunner(),
+        http=http,
+    )
+
+
+def _mono() -> float:
+    return time.monotonic()
+
+
+# ---- T3's snapshot ----
+
+
+def test_t3_snapshot_and_its_shape_guard(tmp_path: Path) -> None:
+    snap = parse_snapshot("claude", snapshot_json(email("a"), 40))
+    assert snap.identity == email("a") and snap.signed_in and snap.problem is None
+    assert [(w.kind, w.used_pct, w.scope) for w in snap.windows] == [
+        ("weekly", 40, None),
+        ("weekly", 0, "seven_day_model"),
+    ]
+    assert email("a") not in repr(snap)
+    bad = parse_snapshot("claude", {"auth": "nope", "other": email("b")})
+    assert (
+        bad.problem == "t3_cache_shape"
+        and bad.shape is not None
+        and email("b") not in bad.shape
+    )
+    assert read_snapshot("claude", tmp_path).problem == "t3_cache_missing"
+
+
+# ---- the usage document ----
+
+
+def test_usage_document_parse_and_refusals() -> None:
+    doc = doc_of(
+        entry(email("a"), in_use=True),
+        entry(email("b"), "rate_limited", retry=30),
+        entry(email("c"), "no_reading", asked=False, cause="nothing_cached"),
+    )
+    a, b, c = doc.accounts
+    assert (
+        a.in_use
+        and a.status is Status.OK
+        and a.windows[0].kind == "weekly"
+        and a.read_at == NOW - 60
+    )
+    assert b.status is Status.RATE_LIMITED and b.retry_after_s == 30
+    assert c.asked is False and c.cause == "nothing_cached"
+    assert email("a") not in repr(a)
+    loose = doc_of(entry(email("d"), "auth_broken", cause=f"refused for {email('d')}"))
+    assert loose.accounts[0].cause == "unspecified"  # a cause is a code, never a value
+    wrong = [
+        b"not json",
+        json.dumps({"schema": "other/1", "read_at": iso(NOW), "accounts": []}).encode(),
+        doc_bytes(entry(email("e"), "sideways")),
+        doc_bytes(
+            dict(entry(email("f")), windows=[{"kind": "weekly", "used_pct": 150}])
+        ),
+        doc_bytes(
+            dict(entry(email("g")), windows=[{"kind": "monthly", "used_pct": 1}])
+        ),
+    ]
+    codes = [p.code for p in map(parse_usage_doc, wrong) if isinstance(p, DocProblem)]
+    assert codes == ["usage_document_not_json"] + ["usage_document_shape"] * 4
+    shaped = parse_usage_doc(wrong[2])
+    assert (
+        isinstance(shaped, DocProblem)
+        and shaped.shape is not None
+        and email("e") not in shaped.shape
+    )
+    big = parse_usage_doc(b" " * (1024 * 1024 + 1))
+    assert isinstance(big, DocProblem) and big.code == "usage_document_too_large"
+
+
+# ---- the usage key ----
+
+
+def test_usage_key_rules(tmp_path: Path) -> None:
+    good = read_key(key_file(tmp_path))
+    assert isinstance(good, UsageKey)
+    assert (
+        KEY not in repr(good) and KEY not in str(good) and KEY not in f"{good!r} {good}"
+    )
+    with pytest.raises(TypeError):
+        pickle.dumps(good)
+    assert read_key(tmp_path / "missing") == "usage_key_missing"
+    loose = tmp_path / "loose"
+    loose.write_text(KEY)
+    loose.chmod(0o644)
+    assert read_key(loose) == "usage_key_unsafe"
+    link = tmp_path / "link"
+    link.symlink_to(key_file(tmp_path))
+    assert read_key(link) == "usage_key_unsafe"
+    assert read_key(tmp_path) == "usage_key_unsafe"
+
+
+def test_the_key_goes_only_in_the_header_of_a_real_request(tmp_path: Path) -> None:
+    seen: list[str] = []
+    status = [200]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(f"{self.path} {self.headers.get('Authorization')}")
+            body = doc_bytes(entry(email("b")))
+            self.send_response(status[0])
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/usage/doc?all=1"
+        doc = fetch_usage_doc(
+            url, str(key_file(tmp_path)), deadline=_mono() + 10, http=http_request
+        )
+        assert isinstance(doc, UsageDoc) and doc.accounts[0].identity == email("b")
+        assert seen == [f"/usage/doc?all=1 Bearer {KEY}"]
+        status[0] = 401
+        rejected = fetch_usage_doc(url, str(key_file(tmp_path)), deadline=_mono() + 10)
+        assert (
+            isinstance(rejected, DocProblem) and rejected.code == "usage_key_rejected"
+        )
+        down = fetch_usage_doc("http://127.0.0.1:9/usage", None, deadline=_mono() + 5)
+        assert isinstance(down, DocProblem) and down.code == "usage_source_unreachable"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---- the usage command ----
+
+
+def test_a_usage_command_runs_without_a_shell_and_is_checked() -> None:
+    script = "import sys; sys.stdout.write(sys.argv[1])"
+    doc = run_usage_command(
+        [sys.executable, "-I", "-c", script, doc_bytes(entry(email("a"))).decode()],
+        deadline=_mono() + 30,
+        now_monotonic=_mono,
+        runner=run,
+    )
+    assert isinstance(doc, UsageDoc) and doc.accounts[0].identity == email("a")
+    failed = run_usage_command(
+        [TOOL],
+        deadline=_mono() + 30,
+        now_monotonic=_mono,
+        runner=FakeRunner(b"", code=3),
+    )
+    assert isinstance(failed, DocProblem) and failed.code == "usage_command_failed"
+    slow = run_usage_command(
+        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+        deadline=_mono() + 6.5,
+        now_monotonic=_mono,
+        runner=run,
+    )
+    assert isinstance(slow, DocProblem) and slow.code == "usage_command_timed_out"
+
+
+# ---- assembling one provider ----
+
+
+def test_assemble_statuses_and_the_in_use_cross_check() -> None:
+    names = ["acct-a", "acct-b", "acct-c", "acct-d", "acct-e", "acct-f", "acct-g"]
+    p = provider(policy_text(names))
+    snap = parse_snapshot("claude", snapshot_json("acct-a", 40, age=10))
+    doc = doc_of(
+        entry("acct-b", weekly=10),
+        entry("acct-c", "auth_broken", cause="usage_401"),
+        entry("acct-d", "unknown_outcome", cause="refresh_outcome_unknown"),
+        entry("acct-e", "rate_limited", retry=100),
+        entry("acct-f", "no_reading", asked=False, cause="nothing_cached"),
+    )
+    readings, in_use = assemble(p, snap, doc, NOW, 660)
+    by = {r.account: r for r in readings}
+    assert in_use.account == "acct-a" and in_use.certain
+    assert by["acct-a"].status is Status.OK and by["acct-a"].source == "t3"
+    assert by["acct-b"].status is Status.OK and by["acct-b"].observed_at == NOW - 60
+    assert (
+        by["acct-c"].status is Status.AUTH_BROKEN
+        and by["acct-d"].status is Status.UNKNOWN_OUTCOME
+    )
+    assert (
+        by["acct-e"].status is Status.RATE_LIMITED and by["acct-e"].retry_after_s == 100
+    )
+    assert (
+        by["acct-f"].status is Status.NO_READING and not by["acct-f"].counts_as_failure
+    )
+    assert by["acct-g"].cause == "unknown_to_tools"
+    listed = doc_of(
+        entry("acct-a"), entry("acct-b")
+    )  # the tool lists T3's account as one not in use
+    _, disagree = assemble(p, snap, listed, NOW, 660)
+    assert not disagree.certain and disagree.cause == "t3_and_usage_disagree"
+    stale = parse_snapshot("claude", snapshot_json("acct-a", 40, age=2000))
+    assert assemble(p, stale, doc, NOW, 660)[1].cause == "t3_identity_stale"
+    outside = parse_snapshot("claude", snapshot_json(email("someone"), 40, age=10))
+    r_out, iu_out = assemble(p, outside, doc, NOW, 660)
+    assert iu_out.account == OUTSIDE and all(
+        email("someone") not in json.dumps(r.to_json()) for r in r_out
+    )
+    failed = assemble(p, snap, DocProblem("usage_source_unreachable"), NOW, 660)[0]
+    assert {r.cause for r in failed if r.account != "acct-a"} == {"source_failed"}
+
+
+def test_the_in_use_account_from_the_usage_document() -> None:
+    p = provider(policy_text([], ["acct-x", "acct-y", "acct-z"]), "codex")
+    doc = doc_of(
+        entry("acct-x", in_use=True),
+        entry("acct-y", "in_use_unreadable", cause="token_expired"),
+        entry("acct-z", "no_reading", asked=False, cause="token_expired"),
+    )
+    snap = parse_snapshot("codex", snapshot_json("acct-x", 10, age=10))
+    readings, in_use = assemble(p, snap, doc, NOW, 660)
+    by = {r.account: r for r in readings}
+    assert in_use.account == "acct-x" and in_use.certain and in_use.source == "usage"
+    assert by["acct-x"].source == "usage" and by["acct-x"].status is Status.OK
+    assert (
+        by["acct-y"].status is Status.NO_READING and not by["acct-y"].counts_as_failure
+    )
+    other = parse_snapshot("codex", snapshot_json("acct-y", 10, age=10))
+    assert not assemble(p, other, doc, NOW, 660)[1].certain
+    idle = doc_of(
+        entry("acct-x", "in_use_unreadable", in_use=True, cause="token_expired")
+    )
+    assert {r.account: r.status for r in assemble(p, snap, idle, NOW, 660)[0]}[
+        "acct-x"
+    ] is Status.IN_USE_UNREADABLE
+
+
+def test_no_source_configured_is_loud(tmp_path: Path) -> None:
+    f = tmp_path / "accounts.toml"
+    f.write_text(policy_text(["acct-a", "acct-b"], claude_sources=""))
+    log = tmp_path / "log.jsonl"
+    http = FakeHttp(b"")
+    assert run_dry(f, log, env_for(tmp_path, http), max_checks=1) == 0
+    rec = json.loads(log.read_bytes())
+    assert {r["cause"] for r in rec["readings"]} == {"no_source_configured"}
+    assert any(a["cause"] == "no_source_configured" for a in rec["alerts_new"])
+    assert rec["decisions"][0]["action"] == "alert" and http.calls == []
+
+
+# ---- counts, at 1 account and at 12 ----
+
+
+def test_counts_at_1_and_12_accounts(tmp_path: Path) -> None:
+    one = load_policy(policy_text(["acct-a"]))
+    (tmp_path / "1").mkdir()
+    http1, run1 = FakeHttp(doc_bytes()), FakeRunner()
+    env1 = env_for(t3_home(tmp_path / "1", "acct-a"), http1, run1)
+    c1 = collect(one, env1, NOW, _mono() + 60)
+    assert len(c1.readings) == 1 and env1.calls == {
+        "t3_snapshot_read": 1,
+        "usage_url": 1,
+    }
+    assert http1.calls == [("GET", "/usage")] and run1.calls == []
+
+    claude = [f"acct-a{i}" for i in range(6)]
+    codex = [f"acct-c{i}" for i in range(3)]
+    anti = [f"acct-g{i}" for i in range(3)]
+    twelve = load_policy(policy_text(claude, codex, anti))
+    http12 = FakeHttp(
+        doc_bytes(*(entry(a, weekly=10 * i) for i, a in enumerate(claude[1:])))
+    )
+    run12 = FakeRunner(
+        doc_bytes(*(entry(c, in_use=(i == 0)) for i, c in enumerate(codex)))
+    )
+    (tmp_path / "12").mkdir()
+    env12 = env_for(t3_home(tmp_path / "12", claude[0], codex[0]), http12, run12)
+    c12 = collect(twelve, env12, NOW, _mono() + 60)
+    assert len(c12.readings) == 12  # one reading per account per check
+    assert env12.calls == {"t3_snapshot_read": 2, "usage_url": 1, "usage_command": 1}
+    assert http12.calls == [("GET", "/usage")]  # one document for all six accounts
+    assert run12.calls == [(TOOL, "--json")]
+
+
+# ---- the runner ----
+
+
+def test_run_once_logs_one_line_and_never_the_key(tmp_path: Path) -> None:
+    sources = f'in_use = "t3"\nusage_url = "http://127.0.0.1:9/usage"\nusage_key_file = "{key_file(tmp_path)}"\n'
+    policy = tmp_path / "accounts.toml"
+    policy.write_text(policy_text(["acct-a", "acct-b"], claude_sources=sources))
+    log = tmp_path / "state" / "dry-run.jsonl"
+    env = env_for(
+        t3_home(tmp_path, "acct-a"), FakeHttp(doc_bytes(entry("acct-b")), key=True)
+    )
+    assert run_dry(policy, log, env, max_checks=1) == 0
+    raw = log.read_bytes()
+    assert raw.count(b"\n") == 1 and KEY.encode() not in raw
+    rec = json.loads(raw)
+    assert rec["dry_run"] is True and rec["outside_calls_by_runner"] == 0
+    assert {r["account"]: r["status"] for r in rec["readings"]} == {
+        "acct-a": "ok",
+        "acct-b": "ok",
+    }
+    assert (
+        rec["decisions"][0]["action"] == "stay" and rec["next_wake_epoch"] == NOW + 300
+    )
+    assert (
+        oct(log.stat().st_mode & 0o777) == "0o600"
+        and oct(log.parent.stat().st_mode & 0o777) == "0o700"
+    )
+    (tmp_path / "r").mkdir()
+    rejected = env_for(t3_home(tmp_path / "r", "acct-a"), FakeHttp(b"", status=401))
+    assert run_dry(policy, log, rejected, max_checks=1) == 0
+    second = json.loads(log.read_bytes().splitlines()[-1])
+    assert any(a["cause"] == "usage_key_rejected" for a in second["alerts_new"])
+    assert KEY.encode() not in log.read_bytes()
+
+
+def test_restart_reads_the_state_back_and_one_runner_per_log(tmp_path: Path) -> None:
+    policy = tmp_path / "accounts.toml"
+    policy.write_text(policy_text(["acct-a", "acct-b"]))
+    log = tmp_path / "dry-run.jsonl"
+    env = env_for(
+        t3_home(tmp_path, "acct-a"),
+        FakeHttp(doc_bytes(entry("acct-b", "auth_broken", cause="dead"))),
+    )
+    run_dry(policy, log, env, max_checks=2)
+    state = restore(log)
+    assert state.checks == 2 and len(state.book.series("claude", "acct-a")) == 2
+    assert any(k.endswith("/auth_broken") for k in state.alerts_active)
+    run_dry(policy, log, env, max_checks=1)
+    third = json.loads(log.read_bytes().splitlines()[-1])
+    assert (
+        third["check"] == 3 and third["alerts_new"] == []
+    )  # deduplicated across a restart
+    with exclusive_lock(log.with_name(log.name + ".lock")):
+        assert run_dry(policy, log, env, max_checks=1) == 75
+
+
+def test_cli_refuses_anything_but_a_dry_run_and_checks_policies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    f = tmp_path / "accounts.toml"
+    f.write_text(policy_text(["acct-a"]))
+    assert main(["run", "--policy", str(f), "--log", str(tmp_path / "l")]) == 64
+    assert not (tmp_path / "l").exists()
+    assert main(["plan", "--check", str(f)]) == 0
+    f.write_text(policy_text(["acct-a", "acct-a"]))
+    assert main(["plan", "--check", str(f)]) == 1
+    assert "account_duplicate" in capsys.readouterr().out
+
+
+def test_a_subprocess_is_killed_whole_at_its_limit(tmp_path: Path) -> None:
+    marker = tmp_path / "grandchild-alive"
+    result = run(["sh", "-c", f"sleep 5 & echo $! > {marker}; wait"], timeout_s=0.5)
+    assert result.timed_out
+    pid = int(marker.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        threading.Event().wait(0.02)
+    else:
+        raise AssertionError("the grandchild outlived the limit")
