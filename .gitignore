@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+
+# uv (uv.lock is tracked)
+.venv/
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Private or local files that must never be committed. This is only a first guard; the leak check is the real one.
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+*-wal
+*-shm
+project.local.toml
+leak-denylist.txt

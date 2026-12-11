@@ -1,0 +1,59 @@
+# The workspace root. It is not a package: it depends on every member, so a plain `uv sync` or `uv run`
+# installs the whole workspace. tests/test_workspace.py keeps the list below in step with packages/*.
+[project]
+name = "agent-harness"
+version = "0.0.0"
+description = "Workspace root for the agent harness."
+requires-python = ">=3.15,<3.16"
+dependencies = [
+    "harness-agentd",
+    "harness-cli",
+    "harness-core",
+    "harness-evidence",
+    "harness-guardd",
+    "harness-host",
+    "harness-tickets",
+]
+
+[dependency-groups]
+dev = [
+    "pyright[nodejs]==1.1.414",
+    "pytest==9.2.0",
+    "ruff==0.17.7",
+]
+
+[tool.uv]
+package = false
+required-version = ">=0.13.7"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+harness-agentd = { workspace = true }
+harness-cli = { workspace = true }
+harness-core = { workspace = true }
+harness-evidence = { workspace = true }
+harness-guardd = { workspace = true }
+harness-host = { workspace = true }
+harness-tickets = { workspace = true }
+
+[tool.ruff]
+target-version = "py315"
+src = ["packages/*/src"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+
+[tool.pyright]
+include = ["packages", "tests"]
+pythonVersion = "3.15"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "tests"]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]

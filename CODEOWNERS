@@ -1,0 +1,11 @@
+# Code owners for the agent harness.
+#
+# Changes to the team layer, to this file and to CI need a review from the team's maintainers.
+# The repository owner adds the handles. List a GitHub team handle (@ORG/TEAM), never a personal account,
+# and never list individual developers here.
+#
+# Until the handles are added, every line below stays commented out, so this file assigns no owners.
+#
+# /team/        @ORG/TEAM
+# /CODEOWNERS   @ORG/TEAM
+# /.github/     @ORG/TEAM
