@@ -1,0 +1,553 @@
+"""Private files: owner-only directories and files, one atomic write, one lock, and one locked JSON state file.
+
+- `ensure_private_dir`: a real directory owned by this user, mode 0700. Never follows a symlink.
+- `open_private_append`: an ``O_APPEND`` descriptor on a regular 0600 file owned by this user, with one link.
+- `atomic_write`: temp file in the same directory, fsync, rename over the target, fsync the directory. The mode given
+  is kept exactly. On any failure the temp file is removed and the target is untouched.
+- `exclusive_lock`: ``flock`` on a dedicated lock file that is never renamed or removed, entered through a turnstile so
+  the lock is handed on fairly. The kernel releases both when the holder's descriptor closes, including when the holder
+  dies, so there is never a stale lock to clean.
+- `update_state`: read-modify-write of a small JSON file under `exclusive_lock`, written through `atomic_write`.
+
+Every failure is a value-free `HarnessError`.
+"""
+
+import contextlib
+import copy
+import errno
+import fcntl
+import json
+import os
+import random
+import re
+import secrets
+import stat
+import sys
+import threading
+import time
+from collections.abc import Callable, Generator
+from pathlib import Path
+from typing import Final
+
+from harness_core.clock import SYSTEM, Clock
+from harness_core.errors import HarnessError, os_error
+
+__all__ = [
+    "DIR_MODE",
+    "FILE_MODE",
+    "JSON",
+    "atomic_write",
+    "ensure_private_dir",
+    "exclusive_lock",
+    "open_private_append",
+    "read_state",
+    "sweep_stale_temps",
+    "update_state",
+]
+
+type JSON = None | bool | int | float | str | list[JSON] | dict[str, JSON]
+
+DIR_MODE: Final = 0o700
+FILE_MODE: Final = 0o600
+
+_CLOEXEC: Final = getattr(os, "O_CLOEXEC", 0)
+_NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
+_DIRECTORY: Final = getattr(os, "O_DIRECTORY", 0)
+_NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
+_TEMP_RE: Final = re.compile(r"\..+\.(?:[0-9a-f]{16}|locked)\.tmp")
+_LOCK_MAX_DELAY_S: Final = 0.005
+
+
+def _unsafe(path: str | os.PathLike[str], reason: str) -> HarnessError:
+    return HarnessError("file_unsafe", paths=[path], detail={"reason": reason})
+
+
+def _open_dir_nofollow(path: str) -> int:
+    return os.open(path, os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC | _NONBLOCK)
+
+
+def _hold_dir(path: str, *, create: bool) -> None:
+    """Make ``path`` a real 0700 directory owned by us: create it, narrow it, or refuse it."""
+    for _ in range(2):
+        try:
+            fd = _open_dir_nofollow(path)
+        except FileNotFoundError:
+            if not create:
+                raise HarnessError("file_not_found", paths=[path]) from None
+            try:
+                os.mkdir(path, DIR_MODE)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise os_error("file", exc, paths=[path]) from None
+            continue
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise _unsafe(
+                    path, "symlink" if os.path.islink(path) else "not_dir"
+                ) from None
+            raise os_error("file", exc, paths=[path]) from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode):
+                raise _unsafe(path, "not_dir")
+            if info.st_uid != os.geteuid():
+                raise _unsafe(path, "owner")
+            mode = stat.S_IMODE(info.st_mode)
+            if mode != DIR_MODE:
+                if mode & DIR_MODE != DIR_MODE and mode & 0o077 == 0:
+                    # Narrower than 0700 for its owner: someone made it so on purpose. Never reopen it.
+                    raise HarnessError(
+                        "file_permission_denied",
+                        paths=[path],
+                        detail={"reason": "mode"},
+                    )
+                os.fchmod(fd, DIR_MODE)
+        except OSError as exc:
+            raise os_error("file", exc, paths=[path]) from None
+        finally:
+            os.close(fd)
+        return
+    raise HarnessError("file_unsafe", paths=[path], detail={"reason": "race"})
+
+
+def _create_parent(path: str) -> None:
+    """Create a missing directory above the held base with mode 0700; never change an existing one."""
+    if os.path.isdir(path):
+        return
+    parent = os.path.dirname(path)
+    if parent and parent != path:
+        _create_parent(parent)
+    try:
+        os.mkdir(path, DIR_MODE)
+    except FileExistsError:
+        return
+    except OSError as exc:
+        raise os_error("file", exc, paths=[path]) from None
+    try:
+        fd = _open_dir_nofollow(path)
+        try:
+            os.fchmod(fd, DIR_MODE)  # exactly 0700, whatever the umask
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise os_error("file", exc, paths=[path]) from None
+
+
+def ensure_private_dir(
+    path: str | os.PathLike[str], *, base: str | os.PathLike[str] | None = None
+) -> Path:
+    """Make ``path`` a real directory owned by this user, mode 0700, and return it.
+
+    Every directory from ``base`` (default: ``path`` itself) down to ``path`` is held to 0700: created so, narrowed
+    if it is ours and wider, refused if it is a symlink, not a directory or someone else's (``file_unsafe``), or if
+    it is ours but narrower than 0700 (``file_permission_denied``: someone made it read-only). Missing directories
+    above ``base`` are created 0700; existing ones are never changed."""
+    target = os.path.normpath(os.path.abspath(path))
+    top = os.path.normpath(os.path.abspath(base)) if base is not None else target
+    if target != top and not target.startswith(top.rstrip(os.sep) + os.sep):
+        raise HarnessError(
+            "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
+        )
+    held = [target]
+    current = target
+    while current != top:
+        current = os.path.dirname(current)
+        held.append(current)
+    above = os.path.dirname(top)
+    if above and above != top:
+        _create_parent(above)
+    for directory in reversed(held):
+        _hold_dir(directory, create=True)
+    return Path(target)
+
+
+def _check_regular(
+    fd: int, path: str | os.PathLike[str], *, mode: int = FILE_MODE
+) -> os.stat_result:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise _unsafe(path, "not_regular")
+    if info.st_uid != os.geteuid():
+        raise _unsafe(path, "owner")
+    if info.st_nlink != 1:
+        raise _unsafe(path, "links")
+    if stat.S_IMODE(info.st_mode) != mode:
+        os.fchmod(fd, mode)
+    return info
+
+
+def open_private_append(path: str | os.PathLike[str]) -> int:
+    """An ``O_RDWR | O_APPEND`` descriptor on ``path``, created 0600 if missing. The parent must exist. It is
+    readable so the journal can check the last byte before it appends; every write still goes to the end.
+
+    Refuses a symlink, a non-regular file, another user's file and a file with more than one link (``file_unsafe``);
+    narrows a wider mode to 0600. The caller closes the descriptor."""
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | _CLOEXEC | _NOFOLLOW | _NONBLOCK
+    try:
+        fd = os.open(path, flags, FILE_MODE)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _unsafe(path, "symlink") from None
+        if exc.errno in (errno.ENXIO, errno.EISDIR):
+            raise _unsafe(path, "not_regular") from None
+        raise os_error("file", exc, paths=[path]) from None
+    try:
+        _check_regular(fd, path)
+    except HarnessError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise os_error("file", exc, paths=[path]) from None
+    return fd
+
+
+def _sync(fd: int) -> None:
+    """Flush a file or directory to stable storage. macOS needs ``F_FULLFSYNC``: its ``fsync`` may leave data in the
+    drive's cache. A filesystem that refuses ``F_FULLFSYNC`` gets ``fsync``, the strongest it offers."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if sys.platform == "darwin" and full is not None:
+        try:
+            fcntl.fcntl(fd, full)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
+                raise
+    os.fsync(fd)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def atomic_write(
+    path: str | os.PathLike[str],
+    data: bytes,
+    *,
+    mode: int = FILE_MODE,
+    durable: bool = True,
+    replace: bool = True,
+    _temp_name: str | None = None,
+) -> bool:
+    """Write ``data`` to ``path`` so a reader sees the old file or the new one, never a part.
+
+    A temp file ``.<name>.<16 hex>.tmp`` is created in the same directory with ``mode`` (kept exactly, whatever the
+    umask), written, fsynced, renamed over ``path``, and then the directory is fsynced. Every step uses one directory
+    descriptor, so a path swapped between steps cannot redirect the write. ``durable=False`` skips both fsyncs (for
+    trigger files). ``replace=False`` creates ``path`` only if it does not exist, by an exclusive link, and returns
+    ``False`` if it did. On any failure the temp file is removed, the target is untouched, and a value-free error is
+    raised: ``file_no_space``, ``file_permission_denied``, ``file_not_found``, ``file_unsafe`` or ``file_io_error``."""
+    if mode & ~0o777:
+        raise HarnessError("file_mode_invalid")
+    target = os.path.abspath(path)
+    parent, name = os.path.split(target)
+    temp = (
+        _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
+    )
+    try:
+        dfd = os.open(parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC)
+    except OSError as exc:
+        raise os_error("file", exc, paths=[parent]) from None
+    fd = -1
+    created = True
+    try:
+        if _temp_name is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp, dir_fd=dfd)
+        fd = os.open(
+            temp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | _NOFOLLOW,
+            mode,
+            dir_fd=dfd,
+        )
+        os.fchmod(fd, mode)
+        _write_all(fd, data)
+        if durable:
+            _sync(fd)
+        os.close(fd)
+        fd = -1
+        if replace:
+            os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        else:
+            try:
+                os.link(
+                    temp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False
+                )
+            except FileExistsError:
+                created = False
+            os.unlink(temp, dir_fd=dfd)
+        if durable:
+            _sync(dfd)
+    except BaseException as exc:
+        if fd >= 0:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(temp, dir_fd=dfd)
+        if isinstance(exc, OSError):
+            raise os_error("file", exc, paths=[target]) from None
+        if isinstance(exc, NotImplementedError):
+            raise HarnessError("file_unsupported", paths=[target]) from None
+        raise
+    finally:
+        os.close(dfd)
+    return created
+
+
+def sweep_stale_temps(
+    directory: str | os.PathLike[str],
+    *,
+    min_age_s: float = 3600.0,
+    clock: Clock = SYSTEM,
+) -> int:
+    """Remove temp files that `atomic_write` left behind when a writer was killed, and return how many.
+
+    Only names of the exact temp form (``.<name>.<16 hex>.tmp`` or ``.<name>.locked.tmp``), regular, ours, and last
+    changed at least ``min_age_s`` ago. A live write takes milliseconds, so an hour old is never a live one."""
+    cutoff = clock.now_ns() / 1_000_000_000 - min_age_s
+    removed = 0
+    euid = os.geteuid()
+    try:
+        entries = list(os.scandir(directory))
+    except OSError as exc:
+        raise os_error("file", exc, paths=[directory]) from None
+    for entry in entries:
+        if not _TEMP_RE.fullmatch(entry.name):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+            if (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == euid
+                and info.st_mtime <= cutoff
+            ):
+                os.unlink(entry.path)
+                removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise os_error("file", exc, paths=[entry.path]) from None
+    return removed
+
+
+def _lock_failed(lock_path: str | os.PathLike[str], exc: OSError) -> HarnessError:
+    return HarnessError(
+        "state_lock_failed",
+        paths=[lock_path],
+        detail={"errno": errno.errorcode.get(exc.errno or 0, "E0")},
+    )
+
+
+def _open_lock_file(path: str | os.PathLike[str]) -> tuple[int, os.stat_result]:
+    """Open (creating 0600) a lock or turnstile file: a regular file, ours, one link, never a symlink."""
+    flags = os.O_RDWR | os.O_CREAT | _CLOEXEC | _NOFOLLOW | _NONBLOCK
+    try:
+        fd = os.open(path, flags, FILE_MODE)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _unsafe(path, "symlink") from None
+        raise _lock_failed(path, exc) from None
+    try:
+        info = _check_regular(fd, path)
+    except HarnessError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise os_error("state", exc, paths=[path]) from None
+    return fd, info
+
+
+def _flock(
+    fd: int,
+    lock_path: str | os.PathLike[str],
+    start: float,
+    deadline: float | None,
+    *,
+    block: bool,
+) -> None:
+    """Take an exclusive flock on ``fd``: in the kernel without a limit when ``block``; otherwise polling every 1 to 5
+    ms, with jitter, until ``deadline`` (``None``: no limit). ``state_lock_busy`` reports the wait since ``start``."""
+    if block:
+        try:
+            fcntl.flock(
+                fd, fcntl.LOCK_EX
+            )  # an interrupted wait is retried by Python itself
+        except OSError as exc:
+            raise _lock_failed(lock_path, exc) from None
+        return
+    delay = 0.001
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                waited = round((now - start) * 1000)
+                raise HarnessError(
+                    "state_lock_busy", paths=[lock_path], detail={"waited_ms": waited}
+                ) from None
+            pause = delay * (0.5 + random.random())
+            time.sleep(pause if deadline is None else min(pause, deadline - now))
+            delay = min(delay * 2, _LOCK_MAX_DELAY_S)
+        except InterruptedError:
+            continue
+        except OSError as exc:
+            raise _lock_failed(lock_path, exc) from None
+
+
+# The locks held in this process, by (device, inode) of the lock file and the holding thread. Only a nested
+# acquisition by the holding thread could wait on itself, so only that is refused; another thread has its own
+# descriptor, conflicts like another process, and waits its turn.
+_held: set[tuple[int, int, int]] = set()
+_held_guard = threading.Lock()
+
+
+def _forget_held_in_child() -> None:
+    """A forked child is a new holder context: it starts with no held locks and a fresh guard (the parent's guard
+    may have been taken by a thread that does not exist in the child)."""
+    global _held, _held_guard
+    _held = set()
+    _held_guard = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_forget_held_in_child)
+
+
+@contextlib.contextmanager
+def exclusive_lock(
+    lock_path: str | os.PathLike[str], *, timeout_s: float | None = 5.0
+) -> Generator[None]:
+    """Hold an exclusive ``flock`` on ``lock_path`` (created 0600, never removed) for the ``with`` block.
+
+    **Fair hand-off.** A waiter first takes the turnstile ``<lock_path>.turn``, then the lock, then drops the
+    turnstile, always in that order. A process that has just released the lock must pass the turnstile again, which
+    the next waiter holds, so it cannot take the lock straight back; waiters only compete with one another, all
+    polling the turnstile the same way (every 1 to 5 ms, with jitter).
+
+    ``timeout_s`` is one budget for the turnstile and the lock together; past it, ``state_lock_busy`` with the total
+    ``waited_ms``. ``timeout_s=0`` tries once. ``timeout_s=None`` waits without a limit (the turnstile holder waits on
+    the lock in the kernel): use it only where something else bounds the run, never in a hook.
+
+    A nested acquisition of the same lock file by the thread that holds it is refused at once with
+    ``state_lock_reentrant``: it could only wait on itself. Another thread of the same process waits its turn like
+    another process. Both files are flocks, so a holder that dies releases them.
+
+    **Fork.** A child forked without exec starts with no held locks. If it was forked inside the ``with`` block it
+    shares the parent's open lock description, so the lock stays held until both have closed it or one unlocks it;
+    the child's own `exclusive_lock` on that file waits (or is busy), it is not refused as re-entry."""
+    fd, info = _open_lock_file(lock_path)
+    try:
+        key = (info.st_dev, info.st_ino, threading.get_ident())
+        with _held_guard:
+            if key in _held:
+                raise HarnessError("state_lock_reentrant", paths=[lock_path])
+        start = time.monotonic()
+        deadline = start + max(0.0, timeout_s) if timeout_s is not None else None
+        turn, _ = _open_lock_file(f"{os.fspath(lock_path)}.turn")
+        try:
+            _flock(turn, lock_path, start, deadline, block=False)
+            _flock(fd, lock_path, start, deadline, block=timeout_s is None)
+        finally:
+            os.close(turn)  # releases the turnstile, whether the lock was taken or not
+        with _held_guard:
+            _held.add(key)
+        try:
+            yield
+        finally:
+            with _held_guard:
+                _held.discard(key)
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _read_json(path: str, default: JSON) -> tuple[bool, JSON]:
+    """``(exists, value)``. A missing file gives a copy of ``default``; anything unreadable is loud."""
+    try:
+        fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
+    except FileNotFoundError:
+        return False, copy.deepcopy(default)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _unsafe(path, "symlink") from None
+        raise os_error("state", exc, paths=[path]) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _unsafe(path, "not_regular")
+        if info.st_uid != os.geteuid():
+            raise _unsafe(path, "owner")
+        chunks: list[bytes] = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    except OSError as exc:
+        raise os_error("state", exc, paths=[path]) from None
+    finally:
+        os.close(fd)
+    try:
+        text = b"".join(chunks).decode("utf-8")
+        value: JSON = json.loads(text)
+    except UnicodeDecodeError:
+        raise HarnessError(
+            "state_file_invalid", paths=[path], detail={"reason": "utf8"}
+        ) from None
+    except json.JSONDecodeError as exc:
+        raise HarnessError(
+            "state_file_invalid",
+            paths=[path],
+            detail={"reason": "json", "line": exc.lineno, "col": exc.colno},
+        ) from None
+    return True, value
+
+
+def read_state(path: str | os.PathLike[str], *, default: JSON = None) -> JSON:
+    """Read a state file written by `update_state`, without the lock. Safe, because writes only rename complete
+    files into place. Missing gives a copy of ``default`` (``{}`` when ``None``); a corrupt file is
+    ``state_file_invalid``, never the default."""
+    return _read_json(os.path.abspath(path), {} if default is None else default)[1]
+
+
+def update_state(
+    path: str | os.PathLike[str],
+    fn: Callable[[JSON], JSON],
+    *,
+    default: JSON = None,
+    mode: int = FILE_MODE,
+    timeout_s: float | None = 5.0,
+) -> JSON:
+    """Read-modify-write a JSON state file under an exclusive lock, and return the new value.
+
+    The lock is ``.<name>.lock`` beside the file. ``fn`` gets a copy of the current value (a copy of ``default``, or
+    ``{}``, when the file is missing). If it returns an equal value nothing is written; otherwise the value is written
+    as sorted, indented UTF-8 JSON through `atomic_write`, under the lock, with the fixed temp name
+    ``.<name>.locked.tmp`` (a stale one from a dead holder is replaced). An exception in ``fn`` writes nothing. A
+    corrupt file raises ``state_file_invalid`` and is never reset. A value JSON cannot hold raises
+    ``state_value_invalid``. ``timeout_s`` is `exclusive_lock`'s (``None``: no limit)."""
+    target = os.path.abspath(path)
+    parent, name = os.path.split(target)
+    start: JSON = {} if default is None else default
+    with exclusive_lock(os.path.join(parent, f".{name}.lock"), timeout_s=timeout_s):
+        exists, old = _read_json(target, start)
+        new = fn(copy.deepcopy(old))
+        if exists and new == old:
+            return new
+        if not exists and new == old and new == start:
+            return new
+        try:
+            text = (
+                json.dumps(
+                    new, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
+                )
+                + "\n"
+            )
+            data = text.encode("utf-8")
+        except TypeError, ValueError:
+            raise HarnessError("state_value_invalid", paths=[target]) from None
+        atomic_write(target, data, mode=mode, _temp_name=f".{name}.locked.tmp")
+        return new
