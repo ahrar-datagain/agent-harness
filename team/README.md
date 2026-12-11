@@ -14,4 +14,4 @@ This folder holds the team's shared rules and way of working: the floor that eve
   CI checks. After review by the team's maintainers (see `CODEOWNERS`), it ships in a release, and each developer
   installs that release. The next session start says what changed.
 
-No rules are defined yet.
+See the [role and effort guide](rules.md) and the [opt-in model preset](presets/models.toml).
