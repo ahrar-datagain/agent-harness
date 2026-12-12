@@ -18,6 +18,7 @@ class Refusal(NamedTuple):
     gitdir: Path
     common: Path
     staged: bool = False
+    substitution: bool = False
 
 
 def temporary(folder: Path) -> bool:
@@ -158,6 +159,15 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
     if len(args) < 2 and "--tags" in flags:
         return False
     remote = args[0] if args else "origin"
+    implicit = "HEAD"
+    if len(args) < 2:
+        target = os.fsdecode(
+            git(cwd, "rev-parse", "--symbolic-full-name", "@{push}")
+        ).strip()
+        if target.startswith("refs/remotes/"):
+            upstream, _, branch = target.removeprefix("refs/remotes/").partition("/")
+            if branch and (not args or upstream == remote):
+                remote, implicit = upstream, branch
     protected = {"main", "master"}
     if remote and not remote.startswith("-") and ":" not in remote:
         prefix = f"refs/remotes/{remote}/"
@@ -165,7 +175,7 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
         if ref.startswith(prefix):
             protected.add(ref[len(prefix) :])
     head = None
-    for spec in args[1:] or ["HEAD"]:
+    for spec in args[1:] or [implicit]:
         if not (force or spec.startswith(("+", ":"))):
             continue
         src, colon, dst = spec.removeprefix("+").partition(":")
@@ -191,6 +201,8 @@ def _rule(
         or "-n" in flags
         and verb in ("add", "clean", "push")
     ):
+        return None
+    if verb in ("restore", "add") and flags & {"-p", "--patch", "-i", "--interactive"}:
         return None
     names = words + paths
     broad = bool(_SWEEP.intersection(names))
@@ -248,7 +260,7 @@ def decide(
     """First definite refusal in a shared checkout, or None for unknown and safe calls."""
     fresh: set[Path] = set()
     try:
-        for cwd, argv in calls(command, Path(folder)):
+        for cwd, argv, substitution in calls(command, Path(folder)):
             verb = argv[0]
             if verb in ("init", "clone"):
                 options = iter(argv[1:])
@@ -285,7 +297,12 @@ def decide(
                 continue
             repo = repository(cwd)
             if repo:
-                hit = Refusal(rule, *repo, staged=bool(flags & {"--staged", "-S"}))
+                hit = Refusal(
+                    rule,
+                    *repo,
+                    staged=bool(flags & {"--staged", "-S"}),
+                    substitution=substitution,
+                )
                 if not allowed or not allowed(hit):
                     return hit
     except ValueError, IndexError, OSError, RecursionError, subprocess.TimeoutExpired:

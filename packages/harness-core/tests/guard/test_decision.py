@@ -142,6 +142,7 @@ def shared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 "origin topic +main",
             )
         ],
+        ("stash", 'git commit -m "fix: stop using `git stash`"'),
         ("reset", "git reset --hard"),
         ("reset", "git reset HEAD --hard"),
         *[
@@ -163,6 +164,15 @@ def shared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 'echo "$(git add .)"',
                 "git \\\nadd .",
                 "git init && git add .",
+                "timeout 60 git add -A",
+                "timeout -k 5 60 git add -A",
+                "/usr/bin/timeout --signal=KILL --kill-after 5s 1m git add .",
+                "time git add .",
+                "time -p git add .",
+                "nice -n 10 git add -A",
+                "nice -19 timeout -s TERM 60 git add .",
+                "nohup git add -A",
+                "case x in x) true;; esac; git add -A",
                 "cat <<EOF\nexample\nEOF\ngit add .",
                 "(cd /tmp); git add .",
                 "git add . > /dev/null",
@@ -192,6 +202,15 @@ def test_refuse(shared: Path, rule: str, command: str) -> None:
         "git add -- -A",
         "git add -- 'git reset --hard'",
         "git add --dry-run .",
+        "git restore -p .",
+        "git add -p .",
+        "git add --patch .",
+        "git restore --patch .",
+        "time -f 'git add -A' echo ok",
+        "timeout -k 5 10 echo git add .",
+        "sudo git add .",
+        "xargs git add .",
+        "git commit -m 'fix: stop using `git stash`'",
         "git add -nA",
         "git commit -n -m 'git add -A'",
         "git commit -m 'git reset --hard'",
@@ -282,3 +301,38 @@ def test_no_git_for_unrelated_or_scoped(
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     assert decide("git commit -m x -- a", shared) is None
     assert decide("git status && git diff", shared) is None
+
+
+def test_implicit_push(shared: Path) -> None:
+    def local(*args: str, data: bytes = b"") -> bytes:
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=example",
+                "-c",
+                "user.email=example@users.noreply.github.com",
+                *args,
+            ],
+            cwd=shared,
+            input=data,
+            check=True,
+            capture_output=True,
+            timeout=5,
+        ).stdout.strip()
+
+    tree = local("mktree")
+    oid = local("commit-tree", tree.decode(), "-m", "example").decode()
+    local("symbolic-ref", "HEAD", "refs/heads/topic")
+    local("update-ref", "refs/heads/topic", oid)
+    local("update-ref", "refs/remotes/acme/main", oid)
+    local("remote", "add", "acme", "../example")
+    local("config", "branch.topic.remote", "acme")
+    local("config", "branch.topic.merge", "refs/heads/main")
+    local("config", "push.default", "upstream")
+    assert (
+        local("rev-parse", "--symbolic-full-name", "@{push}")
+        == b"refs/remotes/acme/main"
+    )
+    assert decide("git push --force", shared)
+    assert not decide("git push --force acme topic", shared)

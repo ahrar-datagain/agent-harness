@@ -51,7 +51,7 @@ def _scan(
         elif quote != "'" and (c == "`" or c == "$" and text.startswith("(", pos)):
             close = ")" if c == "$" else "`"
             children, pos = _scan(text, pos + (c == "$"), close)
-            commands.extend([([], "("), *children, ([], ")")])
+            commands.extend([([], "$("), *children, ([], ")")])
             word += "$()"
             started = True
         elif quote:
@@ -131,20 +131,60 @@ def _git(args: list[str], cwd: Path | None) -> tuple[Path | None, list[str]]:
     return cwd, args[i:]
 
 
-def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
+_OPTIONS = {
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "nice": {"-n", "--adjustment"},
+    "nohup": set[str](),
+}
+
+
+def _unwrap(args: list[str]) -> list[str]:
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
+            return []
+        if arg in (
+            "env",
+            "command",
+            "exec",
+            "!",
+            "if",
+            "then",
+            "do",
+            "else",
+            "{",
+        ) or re.match(r"[a-zA-Z_]\w*=", arg):
+            i += 1
+            continue
+        name = os.path.basename(arg)
+        if name not in _OPTIONS:
+            break
+        i += 1
+        while i < len(args) and args[i].startswith("-"):
+            opt = args[i]
+            i += 1
+            if opt == "--":
+                break
+            if opt in ("--help", "--version"):
+                return []
+            if opt in _OPTIONS[name]:
+                i += 1
+        if name == "timeout":
+            i += 1
+    return args[i:]
+
+
+def calls(
+    command: str, folder: Path, substitution: bool = False
+) -> Iterator[tuple[Path, list[str], bool]]:
     """Track cd and -C in each scope. An unknown cwd stays unknown until an absolute cd."""
     commands, _ = _scan(command)
     cwd: Path | None = folder
-    stack: list[Path | None] = []
+    stack: list[tuple[Path | None, bool]] = []
     for args, op in commands:
-        while args and (
-            args[0] in ("env", "command", "exec", "!", "if", "then", "do", "else", "{")
-            or re.match(r"[a-zA-Z_]\w*=", args[0])
-        ):
-            if args[0].startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
-                args = []
-                break
-            args = args[1:]
+        args = _unwrap(args)
         if args:
             name = os.path.basename(args[0])
             if name == "cd" and op not in ("|", "&"):
@@ -156,15 +196,16 @@ def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
             elif name == "git":
                 path, argv = _git(args[1:], cwd)
                 if path is not None and argv:
-                    yield path, argv
+                    yield path, argv, substitution
             elif name in ("bash", "sh", "dash", "zsh", "ksh") and cwd is not None:
                 for i, arg in enumerate(args[1:], 2):
                     if not arg.startswith("-"):
                         break
                     if "c" in arg and not arg.startswith("--") and i < len(args):
-                        yield from calls(args[i], cwd)
+                        yield from calls(args[i], cwd, substitution)
                         break
-        if op == "(":
-            stack.append(cwd)
-        elif op == ")":
-            cwd = stack.pop()
+        if op in ("(", "$("):
+            stack.append((cwd, substitution))
+            substitution = substitution or op == "$("
+        elif op == ")" and stack:
+            cwd, substitution = stack.pop()
