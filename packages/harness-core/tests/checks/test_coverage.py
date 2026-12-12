@@ -296,6 +296,7 @@ class Authority:
         )
         return (
             self.binding == binding == outcome.binding
+            and outcome.dynamic is (plan.dynamic is not None)
             and outcome.expected == expected
             and outcome.required == expected.difference(plan.optional)
             and outcome.xfailed.issubset(plan.expected_failures)
@@ -967,6 +968,7 @@ def dynamic(workers: int, size: int = 1000) -> Data:
             "shard": shard,
             "discovery_digest": fingerprint,
             "ran": len(part),
+            "expect_zero": not part,
             "attempts": [[case, 1, "passed"] for case in part],
         }
         for i, shard in enumerate(step["plan"])
@@ -1204,6 +1206,8 @@ def test_whole_entry_guard(
             else clock.ManualClock(USE_S * 10**9),
         )
 
+    if boundary == "clock" and reason is not None:
+        reason = "clock_unavailable"
     if reason is None:
         with pytest.raises(KeyboardInterrupt):
             check()
@@ -1498,3 +1502,152 @@ def test_wrong_type_and_verifier_returning_none_hold() -> None:
         "inconsistent",
     )
     assert authority.calls == 1
+
+
+def failed_with_exception(empty: bool) -> Data:
+    step = sample("06.n.declared-empty" if empty else "06.n.optional-covered")
+    lane = step["reports"][0]
+    lane["attempts"][0][2] = "failed"
+    lane.update(exit=1, report_exit=1)
+    if not empty:
+        step["plan"]["a"].append("three")
+        step["waivers"][0]["alternate"] = "three"
+        lane["discovered"].append("three")
+        lane["selected"].append("three")
+        lane["attempts"].append(["three", 1, "passed"])
+        lane["ran"] += 1
+    return step
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+@pytest.mark.parametrize(
+    "reason", ["expired-waiver", "invalid-waiver", "empty-approval", "count-mismatch"]
+)
+def test_late_refusal_retains_failures(entry: str, reason: str) -> None:
+    step = failed_with_exception(reason == "empty-approval")
+    clean = decide(step)
+    assert (clean.status, clean.verdict, clean.reason) == ("complete", "hold", "failed")
+    if entry == "reader":
+        if reason == "empty-approval":
+            step["empty"][0]["approved_s"] = START_S
+        elif reason == "expired-waiver":
+            step["waivers"][0]["expires_s"] = USE_S
+        elif reason == "invalid-waiver":
+            step["waivers"][0]["alternate"] = "one"
+        else:
+            step["reports"][0]["ran"] += 1
+        result = decide(step)
+    else:
+        if reason == "empty-approval":
+            (part,) = clean.empty_partitions
+            changed = replace(
+                clean,
+                empty_partitions=(
+                    replace(part, approved_at=clock.utc_stamp(START_S * 10**9)),
+                ),
+            )
+        elif reason == "expired-waiver":
+            step["now_s"] = step["waivers"][0]["expires_s"]
+            changed = clean
+        elif reason == "invalid-waiver":
+            (w,) = clean.waivers
+            changed = replace(clean, waivers=(replace(w, alternate=digest("one")),))
+        else:
+            (g,) = clean.gates
+            changed = replace(clean, gates=(replace(g, tests_ran=g.tests_ran + 1),))
+        result = decide(step, changed)
+    assert (result.status, result.verdict, result.reason) == ("invalid", "hold", reason)
+    assert result.failed == clean.failed == {digest("one")}
+    assert result.attempts == clean.attempts and len(result.gates) == len(clean.gates)
+    assert {reason, "failed", "nonzero-exit"} <= set(result.issues)
+
+
+def test_idle_dynamic_workers_have_no_static_approval() -> None:
+    step = dynamic(4, 2)
+    assert [gate(row).verdict for row in step["reports"]] == ["ok"] * 4
+    result = decide(step)
+    assert (result.status, result.verdict, result.reason) == ("complete", "allow", None)
+    assert len(result.gates) == 4 and len(result.executed) == 2
+    assert not result.empty_partitions and not result.deselected
+    assert decide(dynamic(4, 2), result) == result
+
+
+@pytest.mark.parametrize(
+    "fault", ["exit", "misleading-zero", "lost", "unapproved-static", "zero-run"]
+)
+def test_idle_worker_cannot_supply_a_missing_pass(fault: str) -> None:
+    step = dynamic(4, 2)
+    if fault == "unapproved-static":
+        step = sample("06.n.declared-empty")
+        step["empty"] = []
+        reason = "empty-approval"
+    elif fault == "lost":
+        step["reports"][0].update(attempts=[], ran=0, expect_zero=True)
+        reason = "partition-mismatch"
+    elif fault == "zero-run":
+        step["reports"][-1]["expect_zero"] = False
+        reason = "empty"
+    else:
+        step["reports"][-1].update(
+            exit=1, report_exit=1, expect_zero=fault == "misleading-zero"
+        )
+        reason = "unattributed-exit"
+    expect_hold(step, reason)
+
+
+def test_dynamic_flag_is_pinned_and_exact() -> None:
+    step = sample()
+    original = decide(step)
+    assert original.dynamic is False
+    expect_hold(step, "unverified", receipt=replace(original, dynamic=True))
+    forged: Any = 1
+    expect_hold(step, "inconsistent", receipt=replace(original, dynamic=forged))
+    assert decide(dynamic(4, 2)).dynamic is True
+
+
+def test_dynamic_pool_cannot_waive_members_or_static_approvals() -> None:
+    step = dynamic(4, 2)
+    step["reports"][0]["expect_zero"] = True
+    expect_hold(step, "empty-approval")
+    step = dynamic(4, 2)
+    step["empty"] = sample("06.n.declared-empty")["empty"]
+    expect_hold(step, "empty-approval")
+    step = dynamic(4, 2)
+    step["reports"][0]["ran"] = 2
+    expect_hold(step, "count-mismatch")
+
+
+def test_late_expiry_never_copies_invalid_diagnostics() -> None:
+    step = failed_with_exception(False)
+    result = decide(step)
+    step["now_s"] = step["waivers"][0]["expires_s"]
+    forged = replace(result, failed=frozenset({digest("forged")}))
+    held = decide(step, forged)
+    assert (held.status, held.verdict, held.reason) == (
+        "invalid",
+        "hold",
+        "inconsistent",
+    )
+    assert not held.attempts and not held.failed and not held.gates
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+def test_clock_oserror_uses_shared_code(entry: str) -> None:
+    class Broken(clock.ManualClock):
+        def now_ns(self) -> int:
+            raise OSError("sensitive content")
+
+    pin, adapter, authority = prepare(sample())
+    if entry == "reader":
+        result = c.check_coverage(
+            pin, adapter=adapter, verifier=authority, clock=Broken(0)
+        )
+    else:
+        original = run_source(pin, adapter, authority)
+        result = c.verify_coverage(pin, original, verifier=authority, clock=Broken(0))
+    assert (result.status, result.verdict, result.reason) == (
+        "invalid",
+        "hold",
+        "clock_unavailable",
+    )
+    assert "sensitive content" not in repr(result)

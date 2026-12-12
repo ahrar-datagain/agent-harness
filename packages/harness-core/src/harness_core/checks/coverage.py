@@ -75,6 +75,7 @@ class CoverageOutcome:
     status: Status
     verdict: Literal["allow", "hold"]
     reason: str | None
+    dynamic: bool = False
     issues: tuple[str, ...] = ()
     expected: frozenset[Digest] = frozenset()
     required: frozenset[Digest] = frozenset()
@@ -205,6 +206,13 @@ class CoverageBatch:
 
 
 class CoverageAdapter(Protocol):
+    """Emit one lane per real process exit, even with internal distribution.
+
+    Only independent worker exits can back separate lanes. In a pinned dynamic
+    pool the adapter marks a successful idle lane expect_zero. Static partitions
+    need prior, explicit approval instead.
+    """
+
     def read(self, binding: CoverageBinding, /) -> CoverageBatch | None: ...
 
 
@@ -258,9 +266,7 @@ def _stamp(value: object) -> bool:
 
 
 def _now(clock: clocks.Clock) -> Stamp:
-    ns = clock.now_ns()
-    _require(type(ns) is int, "unavailable")
-    return clocks.utc_stamp(ns)
+    return clocks.utc_stamp(clocks.read_ns(clock=clock))
 
 
 def _binding(binding: CoverageBinding) -> None:
@@ -378,6 +384,8 @@ class _Trace:
         deselected: frozenset[Digest],
         waivers: tuple[OptionalSkip, ...],
         empty: tuple[EmptyPartition, ...],
+        *,
+        dynamic: bool,
     ) -> CoverageOutcome:
         return CoverageOutcome(
             binding=binding,
@@ -402,6 +410,7 @@ class _Trace:
             gates=tuple(self.gates.values()),
             waivers=waivers,
             empty_partitions=empty,
+            dynamic=dynamic,
         )
 
 
@@ -424,7 +433,9 @@ def _exceptions(result: CoverageOutcome, now: Stamp) -> frozenset[Digest]:
         )
         approved.add(part.shard)
     _require(
-        approved == {lane.lane for lane in result.gates if lane.expect_zero},
+        not approved
+        if result.dynamic
+        else approved == {lane.lane for lane in result.gates if lane.expect_zero},
         "empty-approval",
     )
     waived: set[Digest] = set()
@@ -466,8 +477,8 @@ def _exceptions(result: CoverageOutcome, now: Stamp) -> frozenset[Digest]:
 
 def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcome:
     """Derive the same decision from normalized or already materialized rows."""
-    waived = _exceptions(result, now)
     zero = False
+    wrong_count = False
     nonzero = False
     unattributed = False
     uncounted = False
@@ -475,7 +486,7 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         if gate.count_source == "none":
             uncounted = True
         else:
-            _count(gate.tests_ran, trace.ran[gate.lane])
+            wrong_count |= gate.tests_ran != trace.ran[gate.lane]
         zero |= not gate.expect_zero and not trace.ran[gate.lane]
         nonzero |= gate.exit != 0
         unattributed |= gate.exit != 0 and gate.lane not in trace.red
@@ -495,9 +506,19 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         issues.append("nonzero-exit")
     if issues:
         result = replace(result, verdict="hold", reason=issues[0], issues=tuple(issues))
+    # All diagnostics above came from validated attempts and gates. A late
+    # refusal must not erase them or return a malformed approval as evidence.
+    try:
+        waived = _exceptions(result, now)
+    except _Refusal as exc:
+        return _hold(
+            exc.reason, exc.status, replace(result, waivers=(), empty_partitions=())
+        )
     result = replace(result, waived=waived)
     if unattributed:
         return _hold("unattributed-exit", result=result)
+    if wrong_count:
+        return _hold("count-mismatch", result=result)
     if uncounted:
         return _hold("unproven", "pending", result)
     if not result.executed:
@@ -508,6 +529,8 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         return _hold("removed", result=result)
     if result.deselected:
         return _hold("deselected", result=result)
+    if result.dynamic and result.selected != result.executed:
+        return _hold("partition-mismatch", result=result)
     if result.selected != trace.last.keys():
         return _hold("incomplete", result=result)
     if result.skipped != waived or result.missing != waived:
@@ -736,6 +759,7 @@ class _Reader:
                 frozenset(self.deselected),
                 (),
                 (),
+                dynamic=self.shared is not None,
             )
             return _hold(exc.reason, exc.status, partial)
         result = self.trace.outcome(
@@ -748,6 +772,7 @@ class _Reader:
             frozenset(self.deselected),
             inventory.waivers,
             inventory.empty_partitions,
+            dynamic=self.shared is not None,
         )
         if self.plan.keys() != self.trace.gates.keys():
             return _hold("missing-shard", result=result)
@@ -767,8 +792,8 @@ class _Reader:
 
 def _receipt(
     binding: CoverageBinding, result: CoverageOutcome, clock: clocks.Clock
-) -> None:
-    _require(type(result) is CoverageOutcome)
+) -> CoverageOutcome:
+    _require(type(result) is CoverageOutcome and type(result.dynamic) is bool)
     _require(
         type(result.status) is str
         and result.status in get_args(Status)
@@ -815,10 +840,10 @@ def _receipt(
     for gate in result.gates:
         trace.gate(gate)
     for row in result.attempts:
-        trace.add(row, dynamic=False, no_retry=False)
+        trace.add(row, dynamic=result.dynamic, no_retry=False)
     if result.status != "complete":
         _require(result.verdict == "hold" and result.reason is not None)
-        return
+        return result
     _require(
         result.binding is not None
         and result.required <= result.expected
@@ -835,9 +860,17 @@ def _receipt(
         result.deselected,
         result.waivers,
         result.empty_partitions,
+        dynamic=result.dynamic,
+    )
+    # Never carry a caller's fabricated detail sets through a later refusal.
+    _require(
+        candidate
+        == replace(result, verdict="allow", reason=None, issues=(), waived=frozenset())
     )
     checked = _judge(candidate, trace, _now(clock))
-    _require(checked == result)
+    if checked.status == "complete":
+        _require(checked == result)
+    return checked
 
 
 def _authenticate(
@@ -898,8 +931,8 @@ def verify_coverage(
     """Reconcile in memory, then authenticate once against the receiver's current pins."""
     try:
         _binding(binding)
-        _receipt(binding, outcome, clock)
-        return _authenticate(binding, outcome, verifier, clock)
+        checked = _receipt(binding, outcome, clock)
+        return _authenticate(binding, checked, verifier, clock)
     except _Refusal as exc:
         return _hold(exc.reason, exc.status)
     except HarnessError as exc:
