@@ -8,10 +8,9 @@ Terms:
 - **fold**: drop invisible formatting, then NFKC, then casefold, then keep only alphanumeric characters. An entry's normal form is ``fold(entry)``;
   every separator-joined spelling of it (``a-b``, ``a_b``, ``a.b``, ``aB``, ``a b``) folds to the same key.
 - **glued stream**: a text's lines, each folded (whitespace removed too), joined with ``\\n``.
-- **join**: what lies between two neighbouring glued characters in the original line. A match may only cross joins
-  that are empty (a camelCase or digit boundary, or one word) or exactly one separator from ``-``, ``_``, ``.``,
-  ``/``, colon, at sign, tab and space (`JOIN_SEPARATORS`). So ``a-b``, ``a_b``, ``a.b``, ``a/b``, ``a b`` and ``aB`` join two words, while
-  quotes, commas, brackets or two separators in a row (``"a", "b"``, ``a, b``, ``a__b``) never do.
+- **join**: what lies between two neighbouring glued characters in the original line. Empty, one separator and
+  runs of blanks are always eligible. Other joins must match the entry's own punctuation at that offset, ignoring
+  blanks and folding quote and dash styles. A match may not combine punctuation from different entries.
 - **substring rule**: a match that crosses no space or tab may start and end anywhere (a name glued into a longer word).
 - **n-gram rule**: a match that crosses a space or tab must start at a token start and end at a token end.
 - **token**: camelCase parts, digit runs and runs of other letters (`TOKEN_RE`).
@@ -79,7 +78,8 @@ def _normalize(text: str) -> str:
     if text.isascii():
         return text
     clean = _NON_ASCII.sub(lambda m: "" if _ignored(m[0]) else m[0], text)
-    return unicodedata.normalize("NFKC", clean)
+    # U+02BC is a modifier letter, so make it a quote before tokenization.
+    return unicodedata.normalize("NFKC", clean).replace("ʼ", "'")
 
 
 def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
@@ -149,7 +149,30 @@ def _fold_char(c: str) -> str:
 
 
 JOIN_SEPARATORS: Final = frozenset("-_./:@ \t")
-"""The only characters that may join two words of a deny-list match, one at a time."""
+"""A single one of these may join any two letters, regardless of entry spelling."""
+
+_QUOTES: Final = str.maketrans(
+    {
+        **dict.fromkeys("‘’‚‛‹›", "'"),
+        **dict.fromkeys("“”„‟«»", '"'),
+    }
+)
+
+
+def _punctuation(gap: str) -> str:
+    """The gap has already passed through the same normalization as its letters."""
+    return "".join(
+        "-" if c == "−" or unicodedata.category(c) == "Pd" else c
+        for c in gap.translate(_QUOTES)
+        if not c.isspace()
+    )
+
+
+type Profile = frozenset[str]
+
+
+def _join_key(offset: int, value: str) -> str:
+    return f"{offset}:{value}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +180,7 @@ class GluedLine:
     """One line's glued characters, with where each came from: built only for lines that hold a candidate match.
 
     ``cols[k]`` and the exclusive stop give original columns of glued character ``k``. ``bad[k]`` counts the joins
-    before glued characters 1..k that no match may cross; ``spaces[k]`` counts those that are a space or tab. ``starts`` are
+    before glued characters 1..k that need entry evidence in `gaps`. `spaces[k]` counts joins containing blanks. ``starts`` are
     the glued indices where a token starts; ``ends`` the glued indices (exclusive) where a token ends.
     """
 
@@ -166,11 +189,13 @@ class GluedLine:
     stops: tuple[int, ...]
     bad: tuple[int, ...]
     spaces: tuple[int, ...]
+    gaps: tuple[tuple[int, str], ...]
     starts: frozenset[int]
     ends: frozenset[int]
 
     @classmethod
-    def build(cls, line: str) -> Self:
+    def build(cls, line: str, *, capture: set[str] | None = None) -> Self:
+        """Optionally capture an entry's own joins, including generic single separators."""
         raw = line
         line = _normalize(raw)
         first: set[int] = set()
@@ -186,6 +211,7 @@ class GluedLine:
         starts: set[int] = set()
         ends: set[int] = set()
         gap: list[str] = []
+        gaps: list[tuple[int, str]] = []
         columns = _source_columns(raw, line)
         for i, c in enumerate(line):
             start, stop = next(columns)
@@ -193,24 +219,34 @@ class GluedLine:
             if not f:
                 gap.append(c)
                 continue
-            if i in first:
+            # A combining mark can casefold to a letter, e.g. U+0345.
+            if i in first or not c.isalnum():
                 starts.add(len(chars))
             for j, x in enumerate(f):
                 if not chars:
                     bad.append(0)
                     spaces.append(0)
                 else:
-                    joined = "" if j else "".join(gap)
-                    crossable = not joined or (
-                        len(joined) == 1 and joined in JOIN_SEPARATORS
-                    )
-                    bad.append(bad[-1] + (0 if crossable else 1))
-                    spaces.append(spaces[-1] + (1 if joined in (" ", "\t") else 0))
+                    blank = False
+                    if gap and not j:
+                        joined = "".join(gap)
+                        blank = joined.isspace()
+                        if not blank and (
+                            capture is not None or joined not in JOIN_SEPARATORS
+                        ):
+                            blank = any(c.isspace() for c in joined)
+                            punctuation = _punctuation(joined)
+                            if capture is not None:
+                                capture.add(_join_key(len(chars), punctuation))
+                            if joined not in JOIN_SEPARATORS:
+                                gaps.append((len(chars), punctuation))
+                    bad.append(len(gaps))
+                    spaces.append(spaces[-1] + blank)
                 chars.append(x)
                 cols.append(start)
                 stops.append(stop)
             gap = []
-            if i in last:
+            if i in last or not c.isalnum():
                 ends.add(len(chars))
         return cls(
             "".join(chars),
@@ -218,21 +254,24 @@ class GluedLine:
             tuple(stops),
             tuple(bad),
             tuple(spaces),
+            tuple(gaps),
             frozenset(starts),
             frozenset(ends),
         )
 
-    def allows(self, a: int, b: int, *, substring: bool) -> bool:
-        """Whether glued span ``[a, b)`` counts as a match. It may cross only crossable joins. Crossing a space or tab, it
-        must start at a token start and end at a token end (the n-gram rule); otherwise it may lie anywhere (the
-        substring rule) when ``substring`` is on, and must be whole tokens when it is off (CI's unchanged blobs)."""
+    def token_bounds(self, a: int, b: int, *, substring: bool) -> bool:
+        """Crossing any blank requires whole tokens, even in a punctuated join."""
         if b > len(self.text) or a >= b:
             return False
-        if self.bad[b - 1] - self.bad[a]:
-            return False
-        if substring and self.spaces[b - 1] == self.spaces[a]:
-            return True
-        return a in self.starts and b in self.ends
+        return (substring and self.spaces[b - 1] == self.spaces[a]) or (
+            a in self.starts and b in self.ends
+        )
+
+    def required(self, a: int, b: int) -> Iterator[str]:
+        """Only joins that cannot be crossed by default need verification."""
+        for n in range(self.bad[a], self.bad[b - 1]):
+            offset, value = self.gaps[n]
+            yield _join_key(offset - a, value)
 
 
 def newline_offsets(text: str) -> list[int]:

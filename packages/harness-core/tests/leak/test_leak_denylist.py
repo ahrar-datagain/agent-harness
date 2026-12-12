@@ -21,6 +21,7 @@ from harness_core.leak import (
     scan_fields,
     scan_text,
 )
+from harness_core.leak.text import OVERLAP_BYTES, SEGMENT_BYTES
 
 R = random.Random(secrets.randbits(64))
 
@@ -93,6 +94,8 @@ def test_a_match_crosses_one_separator_at_most() -> None:
         f"{a}-{b}",
         f"{a}_{b}",
         f"{a} {b}",
+        f"{a}  {b}",
+        f"{a}\t \t{b}",
         f"{a}.{b}",
         f"{a}/{b}",
         a.capitalize() + b.capitalize(),
@@ -102,7 +105,6 @@ def test_a_match_crosses_one_separator_at_most() -> None:
         f'"{a}","{b}"',
         f"{a}, {b}",
         f"{a}__{b}",
-        f"{a}  {b}",
         f"{a}('{b}')",
     ]
     for form in hits:
@@ -180,7 +182,7 @@ def test_sealed_format(tmp_path: Path) -> None:
     sealed_text = plain.seal(s)
     lines = sealed_text.splitlines()
     header = re.fullmatch(
-        r"# agent-harness leak-denylist\.sealed v2 salt-id=([0-9a-f]{16}) q=(\d+) entries=3 regex-local-only=1",
+        r"# agent-harness leak-denylist\.sealed v3 salt-id=([0-9a-f]{16}) q=(\d+) entries=3 regex-local-only=1",
         lines[0],
     )
     assert header is not None and header.group(1) == s.id and int(header.group(2)) == 6
@@ -188,7 +190,7 @@ def test_sealed_format(tmp_path: Path) -> None:
     assert body == sorted(body) and len(body) == 3
     for line in body:
         assert re.fullmatch(
-            r"hmac-sha256:[0-9a-f]{64}:[1-9]\d*:[1-9]\d*:[0-9a-f]{8}", line
+            r"hmac-sha256:[0-9a-f]{64}:[1-9]\d*:[1-9]\d*:[0-9a-f]{8}:-", line
         )
     ok = printed_nothing(sealed_text, *[n.replace(" ", "") for n in names], *names)
     assert ok, "the sealed file holds plaintext"
@@ -283,10 +285,10 @@ def test_regex_only_list() -> None:
         ("", "leak_sealed_bad_line"),
         ("hmac-sha256:" + "0" * 64 + ":1:5:00000000\n", "leak_sealed_bad_line"),
         (
-            "# agent-harness leak-denylist.sealed v2 salt-id="
+            "# agent-harness leak-denylist.sealed v3 salt-id="
             + "0" * 16
             + " q=3 entries=2 regex-local-only=0\n"
-            "hmac-sha256:" + "1" * 64 + ":1:5:00000000\n",
+            "hmac-sha256:" + "1" * 64 + ":1:5:00000000:-\n",
             "leak_sealed_bad_header",
         ),
     ],
@@ -422,11 +424,226 @@ def test_compatibility_fold_when_sealing_and_overlapping_offsets() -> None:
         ]
 
 
-def test_new_seals_require_v2_and_old_seals_require_plaintext() -> None:
+@pytest.mark.parametrize("old", ["v1", "v2"])
+def test_new_seals_require_v3_and_old_seals_require_plaintext(old: str) -> None:
     plain = Denylist.parse(word())
     sealed = plain.seal(salt())
-    stale = sealed.replace(" v2 ", " v1 ", 1)
+    stale = sealed.replace(" v3 ", f" {old} ", 1)
     with pytest.raises(LeakError) as err:
         SealedDenylist.parse(stale)
     assert err.value.code == "leak_sealed_reseal_from_plaintext"
-    assert sealed.startswith("# agent-harness leak-denylist.sealed v2 ")
+    assert sealed.startswith("# agent-harness leak-denylist.sealed v3 ")
+
+
+def both(entries: str) -> tuple[Ruleset, Ruleset]:
+    plain = Denylist.parse(entries)
+    key = salt()
+    return Ruleset.local(plain), Ruleset.ci(SealedDenylist.parse(plain.seal(key)), key)
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        " & ",
+        "'",
+        ", ",
+        " (",
+        ". ",
+        ' " ',
+        "  ",
+        "  \t",
+        " — ",
+        " - ",
+        "_",
+        "/",
+        ":",
+        "@",
+        "--",
+        "__",
+        "  +  ",
+        "!",
+        " \u00a0",
+        "・",
+        "，",
+        "☃",
+        " + / ",
+        "\u200d",
+        "（）",
+        "‘",
+        "’",
+        "“",
+        "”",
+    ],
+)
+def test_join_round_trip(separator: str) -> None:
+    a, b, c = word(), word(), "北部"
+    original = a + separator + b + separator + c
+    for rs in both(original):
+        for text in (original, original.upper(), a + b + c, f"{a}.{b} {c}"):
+            assert deny_positions(rs, "X " + text) == {(1, 3)}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "\u0345" * 3,
+        "\u0345 alpha",
+        "कंपनी एबीसी",
+        "café's Στρατος 账号",
+        "A.C.M.E. 北部",
+        "α (βγ)",
+        "عربيَّة ۳",
+        "a\u0301, bß",
+        "a’bcde",
+        'synthetic "private" example',
+    ],
+)
+def test_exact_unicode_entry(value: str) -> None:
+    for rs in both(value):
+        assert deny_positions(rs, value) == {(1, 1)}
+
+
+@pytest.mark.parametrize(
+    ("join", "alternative"),
+    [
+        (" & ", "&"),
+        (" & ", "  &  "),
+        ("'", "’"),
+        ("’", "'"),
+        ("ʼ", "'"),
+        ("‹", "'"),
+        ("»", '"'),
+        (' " ', "“"),
+        ("”", '"'),
+        ("-", " — "),
+        ("‐", "-"),
+        ("–", "−"),
+        (". ", "．"),
+        (",", "  , "),
+    ],
+)
+def test_corresponding_join(join: str, alternative: str) -> None:
+    left, right = word(), word()
+    for rs in both(left + join + right):
+        value = left.upper() + alternative + right.upper()
+        assert deny_positions(rs, value) == {(1, 1)}
+        assert not deny_positions(rs, left + '", "' + right)
+        for crossed in (left + "  " + right, left + " " + join + " " + right):
+            assert not deny_positions(rs, "q" + crossed)
+            assert not deny_positions(rs, crossed + "q")
+
+
+def test_same_fold_different_profiles() -> None:
+    a, b, c = word(), word(), word()
+    one = a + "&" + b + "(" + c
+    two = a + "," + b + ")" + c
+    mixed = a + "&" + b + ")" + c
+    plain = a + b + c
+    assert (
+        Ruleset.local(Denylist.parse(one)).hash
+        != Ruleset.local(Denylist.parse(two)).hash
+    )
+    for rs in both("\n".join((plain, one, two, one))):
+        for value in (one, two, plain, a + "-" + b + ")" + c):
+            assert len(rs.spans(value)) == 1
+        assert not rs.spans(mixed)
+        assert not rs.spans(a + "(" + b + "&" + c)
+        assert not rs.spans(a + "__" + b + c)
+        assert not rs.spans(a + "\n" + b + c)
+        assert deny_positions(rs, one + "\n" + mixed + "\n" + two) == {(1, 1), (3, 1)}
+    assert (
+        Ruleset.local(Denylist.parse(plain + "\n" + one)).spans(one)[0][-1]
+        == "denylist:L2"
+    )
+
+
+def test_sealed_profiles_are_opaque_and_validated() -> None:
+    a, b = word(), word()
+    key = salt()
+    a_list = Denylist.parse(a + "☃" + b + "\n" + a + "," + b)
+    sealed = a_list.seal(key)
+    assert "☃" not in sealed and "," not in sealed
+    assert len(SealedDenylist.parse(sealed).entries()) == 2
+    assert a_list.seal(key) == Denylist.parse(a + "," + b + "\n" + a + "☃" + b).seal(
+        key
+    )
+    assert a_list.seal(key) != Denylist.parse(a + "&" + b).seal(key)
+    for broken in (sealed.rstrip()[:-1], sealed + sealed.splitlines()[1] + "\n"):
+        with pytest.raises(LeakError, match="leak_sealed_bad_line"):
+            SealedDenylist.parse(broken)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["re:a{99999999999999999999}", "re:" + "(" * 1500 + "abc" + ")" * 1500, "—&…"],
+)
+def test_invalid_line_reports_position_only(line: str) -> None:
+    with pytest.raises(LeakError) as err:
+        Denylist.parse("# note\n\n" + line)
+    assert err.value.detail["line"] == 3 and line not in render(err.value)
+
+
+def test_literal_width_uses_stream_overlap() -> None:
+    value = "abc" + "_" * (OVERLAP_BYTES - 6) + "def"
+    prefix = "." * (SEGMENT_BYTES - OVERLAP_BYTES // 2)
+    for rs in both(value):
+        assert deny_positions(rs, prefix + value) == {(1, len(prefix) + 1)}
+    for extra in ("x", "é", "xxx"):
+        with pytest.raises(LeakError) as err:
+            Denylist.parse("# note\n" + value + extra)
+        assert (
+            err.value.code == "leak_denylist_entry_too_long"
+            and err.value.detail["line"] == 2
+        )
+        assert err.value.detail["max_bytes"] == OVERLAP_BYTES
+
+
+def test_long_name_uses_short_prefilter_and_full_mac() -> None:
+    literal = "a" * OVERLAP_BYTES
+    key = salt()
+    sealed = SealedDenylist.parse(Denylist.parse(literal).seal(key))
+    assert sealed.q <= 32
+    ci = Ruleset.ci(sealed, key, classes=frozenset({"denylist"}))
+    assert ci.spans(literal)
+    assert not ci.spans(literal[:-1] + "b")
+
+
+def test_join_tags_are_bound_to_entry_and_offset() -> None:
+    a, b, c = word(), word(), word()
+    key = salt()
+
+    def tags(name: str) -> str:
+        return Denylist.parse(name).seal(key).strip().rsplit(":", 1)[1]
+
+    assert tags(a + "'" + b + c) == tags(a + "’" + b + c)
+    assert tags(a + "'" + b + c) != tags(a + b + "'" + c)
+    assert tags(a + "'" + b + c) != tags(a + "'" + b + c + "x")
+
+
+def test_property_mixed_spellings() -> None:
+    rng = random.Random(20261212)
+    tokens = ["É", "3", "ß", "भारतीय", "東京", "فارسی", "i\u0307", "Κ", "０", "K", "①"]
+    joins = [
+        ". ",
+        "\t ",
+        " + ",
+        "-",
+        "__",
+        ":",
+        "\u200d",
+        " ! ",
+        '", "',
+        "’",
+        "·",
+        " （",
+    ]
+    names: list[str] = []
+    for i in range(500):
+        name = f"example{i}z"
+        for _ in range(rng.randrange(1, 5)):
+            name += rng.choice(joins) + rng.choice(tokens)
+        names.append(name)
+    for rs in both("\n".join(names)):
+        assert deny_positions(rs, "\n".join(names)) == {
+            (i, 1) for i in range(1, len(names) + 1)
+        }

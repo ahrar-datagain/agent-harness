@@ -2,9 +2,8 @@
 matcher that applies them to one piece of text. Immutable once built, so one ruleset serves many threads or calls.
 
 **Local deny-list matching** is one Aho-Corasick pass over the glued stream (`text.glue`). A candidate counts when it
-crosses only one-separator joins and, if it crosses a space, starts and ends on token boundaries (`text.GluedLine`):
-that is G.1's sub-token, n-gram and substring matching, from one pass, O(text + candidates), with no limit on how many
-tokens an entry has.
+crosses generic joins or the entry's own joins and, across a blank, spans whole tokens (`text.GluedLine`):
+that is G.1's sub-token, n-gram and substring matching, from one pass. Only candidates crossing unusual joins require profile comparison.
 
 **CI matching** has no plaintext. Per position of the glued stream it takes the ``q``-character slice, computes its
 keyed prefix fingerprint once per distinct slice, and only where the fingerprint names entries does it HMAC the
@@ -29,12 +28,13 @@ from .builtins import (
     ValueRule,
     path_classes,
 )
-from .denylist import Denylist, Salt, SealedDenylist
+from .denylist import PREFIX_CHARS, Denylist, Salt, SealedDenylist
 from .model import LeakError
-from .text import GluedLine, glue, newline_offsets
+from .text import GluedLine, Profile, glue, newline_offsets
 
-# Earlier versions cached partial CI scans as full scans. Never reuse those rows.
-ENGINE_VERSION: Final = "2"
+# Old scan results did not check each literal's punctuation.
+ENGINE_VERSION: Final = "3"
+type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 
 type Mode = Literal["local", "ci"]
@@ -57,7 +57,7 @@ class Ruleset:
         "_ci_lengths",
         "_ci_macs",
         "_has_denylist",
-        "_local_ids",
+        "_local_profiles",
         "_local_lengths",
         "_q",
         "_regexes",
@@ -99,11 +99,11 @@ class Ruleset:
             if set(rule.classes) & classes
         )
         self._automaton: Automaton | None = None
-        self._local_ids: tuple[str, ...] = ()
+        self._local_profiles: tuple[Profiles, ...] = ()
         self._local_lengths: tuple[int, ...] = ()
         self._regexes: tuple[tuple[str, re.Pattern[str]], ...] = ()
         self._salt = salt
-        self._ci_macs: dict[str, str] = {}
+        self._ci_macs: dict[str, Profiles] = {}
         self._ci_lengths: dict[str, tuple[int, ...]] = {}
         self._q = 0
         notes: list[str] = []
@@ -116,18 +116,29 @@ class Ruleset:
             "allow=" + self._allow.canonical(),
         ]
         if denylist is not None:
-            literals = denylist.literals()
+            literals: dict[str, Profiles] = {}
+            for (line, normal), profile in zip(
+                denylist.literals(), denylist.profiles(), strict=True
+            ):
+                literals.setdefault(normal, []).append((f"denylist:L{line}", profile))
             if literals:
                 self._automaton = Automaton(
-                    [normal.encode("utf-8", "surrogatepass") for _, normal in literals]
+                    [normal.encode("utf-8", "surrogatepass") for normal in literals]
                 )
-                self._local_ids = tuple(f"denylist:L{line}" for line, _ in literals)
-                self._local_lengths = tuple(len(normal) for _, normal in literals)
+                self._local_profiles = tuple(literals.values())
+                self._local_lengths = tuple(map(len, literals))
             self._regexes = tuple(
                 (f"denylist:L{line}", rx) for line, rx in denylist.regexes()
             )
             parts.append(
-                "literals=" + "\x1f".join(sorted(normal for _, normal in literals))
+                "literals="
+                + repr(
+                    sorted(
+                        (normal, sorted(profile))
+                        for normal, rows in literals.items()
+                        for _, profile in rows
+                    )
+                )
             )
             parts.append(
                 "regexes="
@@ -139,8 +150,10 @@ class Ruleset:
             if sealed.salt_id != salt.id:
                 raise LeakError("leak_sealed_salt_mismatch", rule="S10")
             lengths: dict[str, set[int]] = {}
-            for n, (mac, length, fp) in enumerate(sealed.entries(), start=1):
-                self._ci_macs[mac] = f"denylist:S{n}"
+            for n, ((mac, length, fp), profile) in enumerate(
+                zip(sealed.entries(), sealed.profiles(), strict=True), start=1
+            ):
+                self._ci_macs.setdefault(mac, []).append((f"denylist:S{n}", profile))
                 lengths.setdefault(fp, set()).add(length)
             self._ci_lengths = {fp: tuple(sorted(ls)) for fp, ls in lengths.items()}
             self._q = sealed.q
@@ -229,6 +242,29 @@ class Ruleset:
 
     # --- the deny-list matchers ----------------------------------------------------------------------------------------
 
+    def _literal_id(
+        self,
+        line: GluedLine,
+        a: int,
+        b: int,
+        profiles: Profiles,
+        mac: str | None = None,
+    ) -> str | None:
+        # Keep the ordinary path constant-time. All exceptions must belong
+        # to one spelling, even if several profiles have the same letters.
+        if line.bad[b - 1] == line.bad[a]:
+            return profiles[0][0]
+        if not any(profile for _, profile in profiles):
+            return None
+        joins = line.required(a, b)
+        if mac is None:
+            required = frozenset(joins)
+        else:
+            salt = self._salt
+            assert salt is not None
+            required = frozenset(salt.join_mac(mac, join) for join in joins)
+        return next((pid for pid, profile in profiles if required <= profile), None)
+
     def _local_literals(self, text: str) -> list[Span]:
         automaton = self._automaton
         assert automaton is not None
@@ -267,10 +303,10 @@ class Ruleset:
                     byte_pos += 1
                 b = char_pos
             a = b - self._local_lengths[n]
-            if line.allows(a, b, substring=True):
-                out.append(
-                    (ts + line.cols[a], ts + line.stops[b - 1], self._local_ids[n])
-                )
+            if line.token_bounds(a, b, substring=True):
+                pid = self._literal_id(line, a, b, self._local_profiles[n])
+                if pid is not None:
+                    out.append((ts + line.cols[a], ts + line.stops[b - 1], pid))
         return out
 
     def _sealed(self, text: str, substring: bool) -> list[Span]:
@@ -317,22 +353,28 @@ class Ruleset:
             a = p - gs
             for length in lengths:
                 b = a + length
-                if not line.allows(a, b, substring=substring):
+                if not line.token_bounds(a, b, substring=substring):
                     continue
                 piece = glued[p : p + length]
                 if piece in macs:
-                    pid = macs[piece]
+                    mac = macs[piece]
                 else:
                     h = entry_hasher.copy()
                     h.update(piece.encode("utf-8", "surrogatepass"))
-                    pid = self._ci_macs.get(h.hexdigest())
-                    macs[piece] = pid
-                if pid is not None:
-                    out.append((ts + line.cols[a], ts + line.stops[b - 1], pid))
+                    digest = h.hexdigest()
+                    mac = digest if digest in self._ci_macs else None
+                    # Long negative candidates can share a prefix and still
+                    # differ at every offset. Do not retain all their tails.
+                    if mac is not None or length <= PREFIX_CHARS:
+                        macs[piece] = mac
+                if mac is not None:
+                    pid = self._literal_id(line, a, b, self._ci_macs[mac], mac)
+                    if pid is not None:
+                        out.append((ts + line.cols[a], ts + line.stops[b - 1], pid))
         return out
 
     def __repr__(self) -> str:
         return (
-            f"Ruleset(mode={self.mode}, classes={len(self.classes)}, local_literals={len(self._local_ids)},"
+            f"Ruleset(mode={self.mode}, classes={len(self.classes)}, local_literals={len(self._local_profiles)},"
             f" regexes={len(self._regexes)}, sealed={len(self._ci_macs)})"
         )
