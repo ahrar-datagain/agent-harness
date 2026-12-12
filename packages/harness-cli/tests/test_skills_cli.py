@@ -312,3 +312,35 @@ def test_cli_tool_inventory(
     if not accepted:
         assert "skill_tool_reference" in err and not out
         assert text not in err and str(tmp_path) not in err
+
+
+def test_copy_required_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    directory = tmp_path / "home"
+    args = [
+        "--release-root",
+        str(ROOT),
+        "--pin",
+        pin,
+        "--home",
+        "example=" + str(directory),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--json",
+    ]
+    assert harness_cli.main(["skills", "repair", *args]) == 0
+    capsys.readouterr()
+    args.append("--copy")
+    assert harness_cli.main(["skills", "check", *args]) == 3
+    data = json.loads(capsys.readouterr().out)
+    assert not data["ok"]
+    row = data["rows"][0]
+    assert (row["state"], row["reason"]) == ("layout_mismatch", "skill_copy_required")
+    assert row["observations"]["files_present"]["outcome"] == "failed"
+    assert (directory / "centaur").is_symlink()
+    assert harness_cli.main(["skills", "check", "--repair", *args]) == 0
+    row = json.loads(capsys.readouterr().out)["rows"][0]
+    assert (row["before"], row["state"]) == ("layout_mismatch", "ok")
+    assert not (directory / "centaur").is_symlink()
+    assert harness_cli.main(["skills", "check", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]

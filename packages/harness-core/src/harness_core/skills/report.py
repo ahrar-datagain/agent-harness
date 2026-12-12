@@ -13,6 +13,7 @@ type State = Literal[
     "drifted",
     "broken_link",
     "stale_link",
+    "layout_mismatch",
     "incomplete",
     "unverifiable",
 ]

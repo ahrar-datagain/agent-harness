@@ -78,6 +78,10 @@ def _sources(
     return issues
 
 
+def _needs_copy(dest: Destination, obj: Identity) -> bool:
+    return dest.mode == "copy" and obj.mode == "link"
+
+
 def _classify(
     dest: Destination,
     obj: Identity | None,
@@ -103,6 +107,8 @@ def _classify(
             except FileNotFoundError:
                 return Status("broken_link", "skill_target_missing")
             return Status("incomplete", issue)
+        if _needs_copy(dest, obj):
+            return Status("layout_mismatch", "skill_copy_required")
         return Status("ok")
     mismatch = visit.compare(dest.path, spec.release_id, spec.skills[dest.path.name])
     return Status("drifted", mismatch) if mismatch else Status("ok")
@@ -143,6 +149,7 @@ def _process(
                 and (
                     record.pending.aborting
                     or old not in (record.identity, record.pending.old)
+                    or (old != record.identity and _needs_copy(dest, record.identity))
                 )
             ):
                 # The previous process may have stopped before it could record
@@ -180,8 +187,7 @@ def _process(
                 if any(_sources(dest.source.parents[1], spec, visit).values()):
                     raise HarnessError("skill_source_changed")
 
-            convert = old is not None and old.mode == "link" and dest.mode == "copy"
-            if before.state == "ok" and not pending and not convert:
+            if before.state == "ok" and not pending:
                 if (
                     record
                     and old == record.identity
@@ -200,6 +206,20 @@ def _process(
             backup = install.install(
                 dest, old, record, spec, visit, clock, verify_source, discovery
             )
+            if record and record.pending and _needs_copy(dest, record.identity):
+                # The prior process already published its link. Finish its
+                # exchange checks before converting that exact link under this lock.
+                verify_source()
+                install.install(
+                    dest,
+                    record.identity,
+                    replace(record, pending=None),
+                    spec,
+                    visit,
+                    clock,
+                    verify_source,
+                    discovery,
+                )
             action = (
                 "recovered"
                 if pending

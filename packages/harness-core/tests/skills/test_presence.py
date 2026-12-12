@@ -579,8 +579,50 @@ def test_existing_managed_link_can_be_converted_to_copy(
     home = skills.Home("example", tmp_path / "home")
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     copy = skills.Home("example", home.skills_dir, "copy")
-    assert skills.repair(release, [copy], state_dir=state, pin=pin).ok
-    assert not (home.skills_dir / "example").is_symlink()
+    link = home.skills_dir / "example"
+    original = link.lstat()
+    before = skills.check(release, [copy], state_dir=state, pin=pin)
+    row = before.rows[0]
+    assert not before.ok and row.state == "layout_mismatch"
+    assert row.reason == "skill_copy_required" and row.action == "none"
+    assert row.observations["files_present"].outcome == "failed"
+    assert row.observations["skill_discovered"].outcome == "unmeasured"
+    assert link.lstat() == original and link.is_symlink()
+    repaired = skills.repair(release, [copy], state_dir=state, pin=pin)
+    assert repaired.ok and repaired.rows[0].before == row.state
+    assert repaired.rows[0].before_reason == row.reason
+    assert not link.is_symlink() and link.is_dir()
+    assert skills.check(release, [copy], state_dir=state, pin=pin).ok
+    assert (
+        skills.repair(release, [copy], state_dir=state, pin=pin).rows[0].action
+        == "none"
+    )
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_copy_required_during_link_recovery(
+    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    from harness_core.skills import install, swap
+
+    pin = publish(release)
+    state = tmp_path / "state"
+    home = skills.Home("example", tmp_path / "home")
+    copy = skills.Home("example", home.skills_dir, "copy")
+    dest = home.skills_dir / "example"
+
+    def interrupt(stage: Path, path: Path, new: str, old: str | None) -> None:
+        if published:
+            swap.publish(stage, path, new, old)
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as changes:
+        changes.setattr(install, "publish", interrupt)
+        assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
+    assert dest.is_symlink() == published
+    recovered = skills.repair(release, [copy], state_dir=state, pin=pin)
+    assert recovered.ok and dest.is_dir() and not dest.is_symlink()
+    assert skills.check(release, [copy], state_dir=state, pin=pin).ok
 
 
 def test_single_file_manifest(release: Path, tmp_path: Path) -> None:
