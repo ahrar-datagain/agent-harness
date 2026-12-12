@@ -12,6 +12,7 @@ _COMMANDS = {
     "rules": ("harness_cli.rules", "run"),
     "skills": ("harness_cli.skills", "run"),
     "leak": ("harness_cli.leak", "run"),
+    "guard": ("harness_cli.guard", "run"),
     "board": ("harness_core.publication", "board_main"),
 }
 
