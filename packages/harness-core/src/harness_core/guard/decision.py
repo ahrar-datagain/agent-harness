@@ -1,6 +1,7 @@
 """Identify broad operations before consulting the local repository. No writes or network."""
 
 import os
+import re
 import signal
 import subprocess
 from collections.abc import Callable
@@ -115,7 +116,9 @@ _LONG = {
     "--repo",
     "--recurse-submodules",
 }
-_SWEEP = {".", "./", ":/", ":/.", "*", "./*", ":/*", ":(top)*", "**"}
+# A path made only of current/parent components, optionally ending in a
+# wildcard, names no particular file or folder. Git's top magic can stand alone.
+_SWEEP = re.compile(r"(?::/|:\(top\))?(?:\.{1,2}/+)*(?:\.{1,2}|\*{1,2})/*")
 
 
 def _parse(verb: str, args: list[str]) -> tuple[set[str], list[str], list[str]]:
@@ -152,6 +155,11 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
     force = bool(
         flags & {"-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d"}
     )
+    if "--prune" in flags and any(
+        spec.removeprefix("+").rpartition(":")[2] in ("*", "refs/*", "refs/heads/*")
+        for spec in args[1:]
+    ):
+        return True
     if not force and not any(s.startswith(("+", ":")) for s in args[1:]):
         return False
     if "--mirror" in flags or force and flags & {"--all", "--branches"}:
@@ -176,6 +184,11 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
             protected.add(ref[len(prefix) :])
     head = None
     for spec in args[1:] or [implicit]:
+        if spec in (":", "+:"):
+            # Matching branches. A bare colon alone does not force an update.
+            if force or spec == "+:":
+                return True
+            continue
         if not (force or spec.startswith(("+", ":"))):
             continue
         src, colon, dst = spec.removeprefix("+").partition(":")
@@ -188,7 +201,7 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
                     .removeprefix("refs/heads/")
                 )
             branch = head
-        if branch in protected or branch == "*":
+        if branch in protected or branch in ("*", "refs/*"):
             return True
     return False
 
@@ -205,7 +218,7 @@ def _rule(
     if verb in ("restore", "add") and flags & {"-p", "--patch", "-i", "--interactive"}:
         return None
     names = words + paths
-    broad = bool(_SWEEP.intersection(names))
+    broad = any(name in (":/", ":(top)") or _SWEEP.fullmatch(name) for name in names)
     force = bool(flags & {"-f", "--force", "--discard-changes"})
     match verb:
         case "add" | "commit":

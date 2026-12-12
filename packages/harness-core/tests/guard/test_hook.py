@@ -122,7 +122,10 @@ def test_failure_modes(tmp_path: Path) -> None:
 def test_all_advice_is_harmless_when_copied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(hook, "_changes", lambda hit: "")
+    def unchanged(hit: Refusal) -> str:
+        return ""
+
+    monkeypatch.setattr(hook, "_changes", unchanged)
     commands: set[str] = set()
     for rule in decision.RULES:
         hit = Refusal(rule, tmp_path, tmp_path, tmp_path)
