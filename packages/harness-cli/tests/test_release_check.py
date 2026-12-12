@@ -203,6 +203,7 @@ def test_history_includes_superseded_files_identities_and_messages(
 def test_worker_environment_does_not_inherit_the_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: bool
 ) -> None:
+    import os
     import sys
     from collections.abc import Sequence
 
@@ -218,6 +219,7 @@ def test_worker_environment_does_not_inherit_the_caller(
 
         monkeypatch.setattr(release_check, "execute", platform_launch)
 
+    monkeypatch.setenv("PATH", "caller-path")
     monkeypatch.setenv("EXAMPLE_PRIVATE", "hidden")
     monkeypatch.setenv("SSH_AUTH_SOCK", "unused")
     tree = tmp_path / "tree"
@@ -226,12 +228,14 @@ def test_worker_environment_does_not_inherit_the_caller(
     driver.write_text(
         "import json,sys,os,pathlib\n"
         "print(json.dumps(dict(empty=not list(pathlib.Path.home().iterdir()),"
-        "isolated=sys.flags.isolated,site=sys.flags.no_site,environment=sorted(os.environ))))\n"
+        "isolated=sys.flags.isolated,site=sys.flags.no_site,path=os.environ['PATH'],"
+        "environment=sorted(os.environ))))\n"
     )
     out = observe(tree, tmp_path / "lib", tmp_path)
     assert out["empty"] and out["isolated"] and out["site"]
+    assert out["path"] == os.defpath
     # Compare against a clean interpreter on this same platform. The OS
-    # and Python may add variables even when the caller provides none.
+    # and Python may add variables to the four supplied by the worker.
     baseline = release_check.execute(
         [
             sys.executable,
@@ -240,17 +244,17 @@ def test_worker_environment_does_not_inherit_the_caller(
             "import json,os,pathlib,runpy; print(json.dumps(sorted(os.environ)))",
         ],
         tmp_path,
-        {},
+        {
+            "PATH": os.defpath,
+            "HOME": str(tmp_path / "home"),
+            "TMPDIR": str(tmp_path),
+            "PYTHONNOUSERSITE": "1",
+        },
         10,
     )
     keys = set(out["environment"])
     assert not keys.intersection({"EXAMPLE_PRIVATE", "SSH_AUTH_SOCK"})
-    assert keys == set(json.loads(baseline)) | {
-        "PATH",
-        "TMPDIR",
-        "HOME",
-        "PYTHONNOUSERSITE",
-    }
+    assert keys == set(json.loads(baseline))
 
 
 def test_usage_never_echoes_a_value(capsys: pytest.CaptureFixture[str]) -> None:
@@ -686,20 +690,27 @@ def test_empty_cache_explains_how_to_prepare_the_locked_dependencies(
 
 
 @pytest.mark.parametrize("as_json", [True, False])
-@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("kind", ["plain", "private", "builtin", "path"])
 def test_worker_failure_reports_screened_stderr(
-    release_repo: Repo, capsys: pytest.CaptureFixture[str], as_json: bool, private: bool
+    release_repo: Repo, capsys: pytest.CaptureFixture[str], as_json: bool, kind: str
 ) -> None:
     from harness_cli.release_check import DRIVER
 
-    message = "example" + "-private-marker" if private else "missing example dependency"
+    from .test_leak_cli import key
+
+    message = {
+        "private": "example" + "-private-marker",
+        "plain": "missing example dependency",
+        "builtin": key(),
+        "path": "example/guide",
+    }[kind]
     release_repo.add(
         str(DRIVER), f"import sys\nsys.exit({message[:6]!r} + {message[6:]!r})\n"
     )
     release_repo.commit()
     assert main(["release", "check", *(["--json"] if as_json else [])]) == 1
     out = capsys.readouterr().out
-    assert (message in out) is not private
+    assert (message in out) == (kind == "plain")
     assert "release_worker_failed" in out
     if as_json:
         result = json.loads(out)

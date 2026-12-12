@@ -25,6 +25,11 @@ address and rewrite the unpublished commits before checking again.
 
 The check scans outgoing history, the exported files and all built wheels.
 It verifies the skills and runs the matrix against a temporary installation.
+The check works offline using the locked dependencies. If the cache is missing
+a package, run `uv sync --frozen` with network access in a trusted checkout
+of that version, then rerun the check. A failed build or worker can include
+a diagnostic line if it passes the privacy check.
+
 If a worker changes either copy of the case catalog, the check stops without
 a verdict on the cases. Use `uv run harness release check --json` for every
 finding, timing and version binding. A missing local list leaves private names

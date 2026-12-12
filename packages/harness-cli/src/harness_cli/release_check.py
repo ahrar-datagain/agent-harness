@@ -12,7 +12,7 @@ import sys
 import tarfile
 import time
 import tomllib
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -677,7 +677,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     stage("cases_and_skills")
 
     @contextmanager
-    def diagnostics(phase: str) -> Iterator[None]:
+    def diagnostics(phase: str) -> Generator[None]:
         try:
             yield
         except subprocess.CalledProcessError as exc:
