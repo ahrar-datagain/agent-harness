@@ -251,6 +251,12 @@ class ResolvedContacts:
     resolved: tuple[Contact, ...]
     production: tuple[Contact, ...]
 
+    def grant_use_error(self, request: TargetRequest) -> str | None:
+        """Reject an unused grant at consumption, even for a local report."""
+        if not self.production and request.grant is not None:
+            return "unexpected-grant"
+        return None
+
 
 def _inventory_error(req: TargetRequest, inv: TargetInventory) -> str | None:
     context = req.context
@@ -554,6 +560,8 @@ def _check(
         )
         dependencies = (inv.pin,)
         intent = None
+        if error := batch.grant_use_error(req):
+            return hold(error)
         if batch.production:
             if grant is None:
                 return hold(f"{req.action}-no-grant", "verify_grant")
@@ -566,8 +574,6 @@ def _check(
                 return hold(error)
             intent = _intent(req, inv, batch, grant.duration)
             dependencies += (grant.pin,)
-        elif grant is not None:
-            return hold("unexpected-grant")
         binding = _digest(
             (
                 "contact/1",

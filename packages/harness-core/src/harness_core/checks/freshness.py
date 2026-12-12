@@ -18,8 +18,9 @@ from harness_core.checks import target as t
 from harness_core.decisions.model import Digest, Fact, Stamp, canonical
 from harness_core.errors import HarnessError
 
+_DIAGNOSTICS = frozenset(("runtime", "capability"))
 _SUBJECTS: dict[d.Stage | None, frozenset[str]] = {
-    None: frozenset(("read", "runtime", "capability")),
+    None: _DIAGNOSTICS | {"read"},
     "written": frozenset(("artifact",)),
     "checked": frozenset(("test", "gate", "walkthrough")),
     "reviewed": frozenset(("review",)),
@@ -321,9 +322,7 @@ def _validate(
         _check(spec.subject in _SUBJECTS[spec.stage], "unrelated")
         _check(
             key not in selected
-            and (
-                spec.expected_error is None or spec.subject in ("runtime", "capability")
-            )
+            and (spec.expected_error is None or spec.subject in _DIAGNOSTICS)
             and spec.contact.mediated
             and spec.producer.source == "recorder"
             and spec.producer.role == "recorder"
@@ -438,14 +437,17 @@ def _source_check(
         "missing-replica",
     )
     _check(body.mode == seen.mode and body.runtime == seen.runtime, "unrelated")
-    diagnostic = seen.subject in ("runtime", "capability")
+    diagnostic = seen.subject in _DIAGNOSTICS
+    # A dated entry must prove the same outcome as a current read. Only a
+    # diagnostic can ask for a particular refusal, and it needs a measured probe.
+    _check(
+        seen.expected_error == spec.expected_error == reading.error
+        and reading.probe != "unmeasured",
+        "stale-process" if diagnostic else "failed",
+    )
     if diagnostic:
-        # A recorded refusal proves only the specific error requested. An
-        # unexpected error cannot be presented as a healthy dated result.
         _check(
-            seen.mode == spec.mode
-            and reading.probe == "observed"
-            and reading.error == spec.expected_error,
+            seen.mode == spec.mode and reading.probe == "observed",
             "stale-process",
         )
     if not history:
@@ -698,6 +700,8 @@ def report_freshness(
         batch = t.resolve_contacts(target, request.inventory)
         if isinstance(batch, str):
             raise _Refusal(batch)
+        if problem := batch.grant_use_error(target):
+            raise _Refusal(problem)
         grant = target.grant
         if type(grant) is t.ProductionGrant:
             _fact(grant)

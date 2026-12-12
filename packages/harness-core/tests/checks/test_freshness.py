@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
+from itertools import product
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -258,6 +259,9 @@ def record(
             content(sample),
         ),
         () if success else ("failed",),
+        gate=d.Gate(digest("gate"), 0, len(members), "summary", False, "ok")
+        if sample.get("subject") == "gate"
+        else None,
     )
     ref = fr.observation_ref(req, reading)
     event = d.Event(
@@ -281,7 +285,12 @@ def unpack(row: Facts) -> tuple[Facts, Facts]:
             key: row[key] for key in ("running", "installed", "mode", "error", "probe")
         }
         return plan, dict(
-            probe, members=["a"], stage=None, subject="runtime", loaded=probe["running"]
+            probe,
+            members=["a"],
+            stage=None,
+            subject="runtime",
+            loaded=probe["running"],
+            expected_error="unavailable",
         )
     if row["operation"] == "observe":
         generation = row["generation"]
@@ -769,19 +778,14 @@ def test_half_open_window(cases: Cases, clock_s: int) -> None:
             assert decide(src) == ALLOW
 
 
-@pytest.mark.parametrize(
-    ("stage", "subject"),
-    [
-        ("written", "artifact"),
-        ("checked", "test"),
-        ("checked", "walkthrough"),
-        ("reviewed", "review"),
-        ("live", "deployment"),
-        (None, "read"),
-        (None, "runtime"),
-        (None, "capability"),
-    ],
-)
+READ_KINDS = [
+    (stage, subject)
+    for stage, subjects in fr._SUBJECTS.items()  # pyright: ignore[reportPrivateUsage]  # Exhaust the checker's vocabulary.
+    for subject in sorted(subjects)
+]
+
+
+@pytest.mark.parametrize(("stage", "subject"), READ_KINDS)
 def test_matching_source_for_requested_stage(
     cases: Cases, stage: str | None, subject: str
 ) -> None:
@@ -1806,6 +1810,7 @@ def test_probe_matches_requested_outcome(
     rows[0].update(stage=None, subject=subject, expected_error=expected)
     sample = rows[0]["read"]
     sample.update(stage=None, subject=subject, probe="observed", running=2, loaded=2)
+    sample["expected_error"] = expected
     if error is not None:
         sample["error"] = error
     with source("example", rows) as src:
@@ -1905,6 +1910,7 @@ def test_dated_probe_cannot_hide_unexpected_error(cases: Cases, subject: str) ->
     with source("example", rows) as src:
         require_hold(src, "stale-process", "report-as-current")
     rows[0]["expected_error"] = "denied"
+    sample["expected_error"] = "denied"
     with source("example", rows) as src:
         assert decide(src) == dated(None)
 
@@ -2120,3 +2126,117 @@ def test_lead_read_claim_checks_do_not_grow_with_receipts(cases: Cases) -> None:
             assert answer == fr.FreshnessResult("allow", "complete", receipts=items)
             calls.append(digest_claims.call_count)
         assert calls[0] > 0 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize(("stage", "subject"), READ_KINDS)
+def test_read_outcome_table(cases: Cases, stage: d.Stage | None, subject: str) -> None:
+    """Every stage and subject must declare what a healthy reading can prove."""
+    # A new subject in the checker must get an explicit policy here.
+    reasons: dict[tuple[d.Stage | None, str], str] = {
+        (None, "read"): "failed",
+        (None, "runtime"): "stale-process",
+        (None, "capability"): "stale-process",
+        ("written", "artifact"): "failed",
+        ("checked", "test"): "failed",
+        ("checked", "gate"): "failed",
+        ("checked", "walkthrough"): "failed",
+        ("reviewed", "review"): "failed",
+        ("live", "deployment"): "failed",
+    }
+    assert reasons.keys() == set(READ_KINDS)
+    reason = reasons[stage, subject]
+    # Successful tuples in request, recording, outcome, probe order.
+    valid = {
+        (None, None, None, "observed"),
+        ("denied", "denied", "denied", "observed")
+        if reason == "stale-process"
+        else (None, None, None, None),
+    }
+    rows = steps(cases)
+    rows[0].update(stage=stage, subject=subject)
+    rows[0]["read"].update(stage=stage, subject=subject)
+    errors = (None, "denied", "different")
+    probes = (None, "observed", "unmeasured")
+    failures: list[str] = []
+    with source("example", rows) as src:
+        plan, sample = src.plan, src.sample
+        for recorded, actual, probe in product(errors, errors, probes):
+            src.sample = dict(sample, expected_error=recorded, probe=probe)
+            if actual is not None:
+                src.sample["error"] = actual
+            src.pin = record(
+                src.request,
+                src.inventory,
+                src.trial,
+                plan,
+                src.sample,
+                src.pin.revision + 1,
+            )
+            for requested, history in product((None, "denied"), (False, True)):
+                src.plan = dict(
+                    plan,
+                    expected_error=requested,
+                    operation="report" if history else "verify",
+                    turn=2 if history else 1,
+                )
+                if requested and reason == "failed":
+                    want = Decision("hold", "request")
+                elif (requested, recorded, actual, probe) in valid:
+                    want = (
+                        Decision(
+                            "report",
+                            observed=(digest("a"), digest("b")),
+                            measured=stamp(7),
+                            status="historical",
+                        )
+                        if history
+                        else ALLOW
+                    )
+                else:
+                    want = Decision("hold", reason)
+                got = decide(src)
+                if got != want:
+                    failures.append(
+                        f"{requested=} {recorded=} {actual=} {probe=} {history=} "
+                        f"wanted {want.verdict}/{want.status}/{want.reason}, "
+                        f"got {got.verdict}/{got.status}/{got.reason}"
+                    )
+    assert not failures, f"{len(failures)} mismatches\n" + "\n".join(failures)
+
+
+@pytest.mark.parametrize("quotation", [False, True])
+def test_report_rejects_unneeded_grant(cases: Cases, quotation: bool) -> None:
+    with source("acme", steps(cases, "04.n.no-grant")) as src:
+        trial = src.trial
+        grant, authority = targets.approve(trial, src.inventory, src.request)
+        original = src.request
+        src.request = replace(original, grant="quotation" if quotation else grant)
+        assert decide(src) == dated(
+            "read-no-grant" if quotation else "read-grant-unverified"
+        )
+        # A trusted policy revision removes the last production contact.
+        rows = tuple(replace(row, production=False) for row in targets.ROWS[:2])
+        src.inventory = targets.inventory(trial, rows, 2)
+        src.plan["production"] = False
+        src.pin = record(original, src.inventory, trial, src.plan, src.sample, 2)
+        pre = targets.preflight(trial, src.inventory, src.request, authority)
+        assert (pre.verdict, pre.reason) == ("hold", "unexpected-grant")
+        # A redundant grant must not mask a project mismatch or change issuance.
+        with f.scope_fixture("example", action="read", targets=(targets.ONE,)) as other:
+            wrong = targets.preflight(other, src.inventory, src.request, authority)
+        with pytest.raises(HarnessError) as issue:
+            t.target_intent(src.request, src.inventory, targets.MINUTE)
+        assert (wrong.verdict, wrong.reason, issue.value.code) == (
+            "hold",
+            "wrong-project",
+            "target_invalid_grant",
+        )
+        got = decide(src)
+        src.request = original
+        assert (
+            targets.preflight(trial, src.inventory, original, None).verdict == "allow"
+        )
+        assert decide(src) == dated(None)
+        assert not authority.calls and not src.contacts and not src.opens.attempts
+        assert got == Decision("hold", "unexpected-grant")
+        assert src.checks == 2  # Only the two valid reports needed local evidence.
