@@ -167,7 +167,6 @@ def push_selection(
     refs: list[str] = []
     positive: list[str] = []
     negative: list[str] = []
-    first = False
     for line in raw.splitlines():
         fields = line.split(b" ")
         if len(fields) != 4:
@@ -181,14 +180,11 @@ def push_selection(
             continue
         positive.append(tip)
         refs.extend([local, dest])
-        if not previous.strip("0"):
-            first = True
-        elif known:
+        if known:
             negative.append(previous)
-    if first and known and remote:
-        negative.extend(state.exclusions(repo, remote))
     return repo.revisions(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
+        tracking=state.exclusions(repo, remote) if remote and negative else (),
     )

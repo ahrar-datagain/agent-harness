@@ -19,7 +19,7 @@ from . import private_list
 
 _MESSAGES = {
     "leak_not_repository": "Run this command inside a Git working tree.",
-    "leak_range_invalid": "Give two valid revisions, for example HEAD~1..HEAD.",
+    "leak_range_invalid": "Give a revision such as HEAD or a range such as HEAD~1..HEAD.",
     "leak_missing_history": "Fetch the missing Git objects and try again.",
     "leak_tag_tree": "This ref points directly at a tree. Push a tag on a commit instead.",
     "leak_git_failed": "Git could not read the required objects or configuration. Check git status and fetch any missing history.",
@@ -48,7 +48,11 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     )
     target = scan.add_mutually_exclusive_group(required=True)
     target.add_argument("--staged", action="store_true")
-    target.add_argument("--range", metavar="A..B")
+    target.add_argument(
+        "--range",
+        metavar="REV|A..B",
+        help="Check everything reachable from one revision or the commits in a range",
+    )
     target.add_argument("--message", type=Path, metavar="FILE")
     target.add_argument(
         "--tree",

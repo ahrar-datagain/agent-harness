@@ -719,3 +719,51 @@ def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
     assert code == 3 and variable in message and "normal terminal" in message
     assert TERM not in message and key() not in message
     repo.cli("scan", "--staged", ok=3)
+
+
+@pytest.mark.parametrize("old_tip", ["creation", "missing", "available"])
+def test_known_receiver_walk_count(
+    repo: Repo, old_tip: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for k, v in repo.env.items():
+        monkeypatch.setenv(k, v)
+    from harness_core.leak.registration import State
+    from harness_core.leak.repository import Repository
+    from harness_core.leak.review import push_selection
+
+    repo.add("one", "base")
+    repo.commit()
+    base = repo.git("rev-parse", "HEAD")
+    repo.git("update-ref", "refs/remotes/example/main", base)
+    repo.add("one", "outgoing")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")
+    previous = {
+        "creation": "0" * len(tip),
+        "missing": "f" * len(tip),
+        "available": base,
+    }[old_tip]
+    payload = f"HEAD {tip} refs/heads/example {previous}\n".encode()
+    gitdir = repo.root / ".git"
+    source = Repository(repo.root, gitdir, gitdir)
+    state = State()
+    walk = push_selection(source, "example", payload, True, state)
+    assert walk.commits == [tip]
+    state.remember(source, dict([state.remote("example", "new")]))
+    stale = push_selection(source, "example", payload, True, state)
+    assert stale.commits == ([tip] if old_tip == "available" else [tip, base])
+    assert push_selection(source, "example", payload, False, state).commits == [
+        tip,
+        base,
+    ]
+
+
+def test_single_revision_checks_the_root(repo: Repo) -> None:
+    repo.add("one", key())
+    repo.commit()
+    first = repo.git("rev-parse", "HEAD")
+    repo.add("one", "clean")
+    repo.commit()
+    repo.cli("scan", "--range", "HEAD~1..HEAD")
+    out = repo.cli("scan", "--range", "HEAD", ok=3)
+    assert first[:12] in out and "one:1:" in out and key() not in out

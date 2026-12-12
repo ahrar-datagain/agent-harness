@@ -30,6 +30,11 @@ configuration file in its common directory. Existing hooks and
 After moving agent-harness, put its new command on your path and run
 `harness leak protect` in the project again.
 
+The first time you enable protection it trusts that existing tracking
+branches belong to the configured remote. If you just changed the
+remote address, run `harness leak scan --range HEAD` before enabling
+protection to check the branch's entire available history.
+
 ## Choose private names
 
 Keep one name per line in `~/.config/agent-harness/leak-denylist.txt`,
@@ -119,6 +124,7 @@ and its committed `leak-allow-binary` policy.
 | Command | What it reads |
 | --- | --- |
 | `harness leak scan --staged` | Changes in the active Git index |
+| `harness leak scan --range HEAD` | All available history reachable from the current revision, including root commits |
 | `harness leak scan --range HEAD~1..HEAD` | Commits in a range, including their messages and identities |
 | `harness leak scan --message notes.txt` | The supplied message file |
 | `harness leak scan --tree` | Tracked files and nonignored untracked files on disk, including old and locally allowed findings |

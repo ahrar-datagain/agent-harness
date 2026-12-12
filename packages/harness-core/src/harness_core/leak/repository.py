@@ -205,14 +205,19 @@ class Repository:
         return selection
 
     def revisions(
-        self, positive: list[str], negative: list[str], refs: list[str]
+        self,
+        positive: list[str],
+        negative: list[str],
+        refs: list[str],
+        *,
+        tracking: Sequence[str] = (),
     ) -> Selection:
         selection = Selection(refs=refs)
         if not positive:
             return selection
         # Validate all positive tips and peel tags in one call. Missing
         # exclusions can only expand the walk, never suppress a finding.
-        queries = [*positive, *(s + "^{}" for s in positive), *negative]
+        queries = [*positive, *(s + "^{}" for s in positive), *negative, *tracking]
         objects = (
             self.run(
                 "cat-file",
@@ -266,9 +271,15 @@ class Repository:
             ]
         if not roots:
             return selection
+        # Both zero (new ref) and an unavailable old object (force push)
+        # produce a missing row. Validate tracking candidates in this same
+        # batch, but use them only when an advertised boundary is missing.
+        past = objects[2 * n : 2 * n + len(negative)]
+        if any(row.endswith(" missing") for row in past):
+            past.extend(objects[2 * n + len(negative) :])
         exclude = [
             "^" + oid(row.split()[0])
-            for row in objects[2 * n :]
+            for row in past
             if row.endswith((" commit", " tag"))
         ]
         selection.commits = (
@@ -291,10 +302,10 @@ class Repository:
 
     def commit_range(self, expr: str) -> Selection:
         parts = expr.split("..")
-        if len(parts) != 2 or not all(parts) or "..." in expr:
+        if len(parts) > 2 or not all(parts) or "..." in expr:
             raise LeakError("leak_range_invalid", rule="G.2")
         try:
-            left, right = [
+            ids = [
                 oid(
                     self.run("rev-parse", "--verify", "--end-of-options", p)
                     .decode()
@@ -304,7 +315,7 @@ class Repository:
             ]
         except LeakError:
             raise LeakError("leak_range_invalid", rule="G.2") from None
-        return self.revisions([right], [left], [])
+        return self.revisions(ids[-1:], ids[:-1], [])
 
 
 @dataclass
