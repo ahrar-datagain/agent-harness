@@ -124,6 +124,7 @@ def _process(
     clock: Clock,
     discovery: set[Path],
     repair: bool,
+    checkout: bool,
 ) -> Change:
     before = Status("unverifiable")
     try:
@@ -164,6 +165,9 @@ def _process(
                 and old not in (record.identity, record.pending.old)
             ):
                 return Change(before, Status("foreign", "skill_path_occupied"))
+            if checkout and old and old.mode == "copy" and before.state != "foreign":
+                # Checkout installs only manage links, including after a pull.
+                raise HarnessError("skill_existing_copy")
             if not writable:
                 if (
                     pending
@@ -176,6 +180,16 @@ def _process(
                 return Change(before, before)
             if not pending and before.state == "foreign":
                 return Change(before, before)
+            # A checkout's contents can change in place. Only advance the
+            # receipt under this lock for a link to this very checkout.
+            if (
+                checkout
+                and record
+                and not pending
+                and record.identity.target == str(dest.source)
+                and (old is None or old == record.identity)
+            ):
+                previous_pin = record.release_id
             if (
                 record
                 and record.release_id != spec.release_id
@@ -267,6 +281,7 @@ def check(
     discoveries: Sequence[Discovery] = (),
     snapshot: Snapshot | None = None,
     repair: bool = False,
+    checkout: bool = False,
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -275,6 +290,13 @@ def check(
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
+    if checkout and (
+        releases_root is not None
+        or ownership is not None
+        or previous_pin is not None
+        or any(home.mode != "link" for home in homes)
+    ):
+        raise HarnessError("skill_locations_invalid")
     root = release_root.absolute()
     state = state_dir.absolute()
     if state != state_dir.resolve():
@@ -322,6 +344,7 @@ def check(
                     clock,
                     discovery,
                     repair,
+                    checkout,
                 )
             change = changes[dest.path]
             observations = _observations(

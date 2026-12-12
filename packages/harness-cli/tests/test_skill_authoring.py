@@ -1,5 +1,6 @@
 """The contributor commands operate on an ordinary checkout with a fresh home."""
 
+import hashlib
 import json
 import secrets
 import shutil
@@ -19,6 +20,8 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"):
+        monkeypatch.delenv(variable, raising=False)
     folder = tmp_path / "checkout"
     shutil.copytree(ROOT / "skills/centaur", folder / "skills/centaur")
     (folder / "skills/manifest.json").write_bytes(
@@ -42,7 +45,7 @@ def test_checkout_flow(checkout: Path, capsys: pytest.CaptureFixture[str]) -> No
     count = len(initial["skills"])
     assert run("validate") == 0
     out, err = capsys.readouterr()
-    assert out.strip().endswith(f"ok: {count} skills")
+    assert out.strip() == "ok: 1 skill"
     assert err.count("leak-denylist.txt") == 1 and "private names" in err.lower()
     assert str(checkout.parent) not in out + err
     assert run("validate", "--require-denylist") == 1
@@ -68,7 +71,8 @@ def test_checkout_flow(checkout: Path, capsys: pytest.CaptureFixture[str]) -> No
     assert manifest.stat().st_mtime_ns == before.st_mtime_ns
     entry.write_text(body + "\nMore\n")
     assert run("validate") == 1
-    assert "skill_manifest_mismatch" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "skill_manifest_mismatch" in err and "uv run harness skills update" in err
     assert run("update") == 0
     assert "Changed release-notes" in capsys.readouterr().out
     shutil.rmtree(entry.parent)
@@ -96,7 +100,8 @@ def test_description_refusal(
     assert not (checkout / "skills/example").exists()
     assert "description" in capsys.readouterr().err
     assert run("new", "example") == 2
-    assert "--description" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--description" in err and "uv run harness skills new" in err
 
 
 def test_all_problems(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -127,6 +132,7 @@ def test_all_problems(checkout: Path, capsys: pytest.CaptureFixture[str]) -> Non
         )
     assert err.count("skill_link_invalid") == 2
     assert "skills/example/note.md:2 " in err and "denylist:L1" in err
+    assert "line 1 of the local list" in err and "harness leak" not in err
     assert secret not in out + err and str(checkout) not in out + err
     assert err.strip().endswith("problems")
     assert run("update") == 1
@@ -171,7 +177,7 @@ def test_missing_entry_does_not_hide_others(
     assert "skills/centaur/SKILL.md:2" in err and "skill_frontmatter" in err
 
 
-@pytest.mark.parametrize("action", ["validate", "update", "new"])
+@pytest.mark.parametrize("action", ["validate", "update", "new", "install"])
 def test_outside_checkout(
     checkout: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -197,3 +203,164 @@ def test_list_errors_stay_strict(
     deny.write_text("exampleplaceholderforvalidation")
     assert run("validate", "--require-denylist") == 0
     assert not capsys.readouterr().err
+
+
+def test_no_agents(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    home = checkout.parent
+    before = set(home.iterdir())
+    for opts in (["--dry-run"], []):
+        assert run("install", *opts) == 0
+        out, err = capsys.readouterr()
+        assert "No agent" in out and "--home" in out and str(home) not in out + err
+        assert set(home.iterdir()) == before
+
+
+def test_install_discovery_and_repeat(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = checkout.parent
+    (home / ".claude").mkdir()
+    directory = home / ".claude/skills"
+    assert run("install", "--dry-run") == 0
+    out, err = capsys.readouterr()
+    assert str(home) not in out + err
+    assert "Claude Code" in out and "would install" in out and "centaur" in out
+    assert not directory.exists() and not paths.resolve().skills_dir.exists()
+    assert run("install") == 0
+    out, err = capsys.readouterr()
+    assert str(home) not in out + err
+    link = directory / "centaur"
+    assert "installed" in out and "already installed" not in out
+    assert out.count("git pull") == 1 and "uv run harness skills install" in out
+    assert link.is_symlink() and link.resolve() == checkout / "skills/centaur"
+    identity = link.lstat().st_ino
+    assert run("install") == 0
+    assert "already installed" in capsys.readouterr().out
+    assert run("new", "release-notes", "--description", "Check changes") == 0
+    capsys.readouterr()
+    assert run("install") == 0
+    out, err = capsys.readouterr()
+    assert str(home) not in out + err
+    assert out.count("already installed") == 1 and "release-notes" in out
+    assert link.lstat().st_ino == identity
+    assert (directory / "release-notes").resolve() == checkout / "skills/release-notes"
+    assert all(
+        not (home / name).exists() for name in (".codex", ".agents", ".gemini", ".t3")
+    )
+
+
+def test_profiles_and_aliases(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = checkout.parent
+    profile = home / ".t3/userdata/providers/antigravity"
+    custom = home / "example"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom))
+    for folder in (
+        custom,
+        home / ".claude",
+        home / ".codex",
+        home / ".gemini",
+        profile / "first",
+        profile / "second/config",
+    ):
+        folder.mkdir(parents=True)
+    (profile / "extra").write_text("ignored")
+    global_skills = home / ".gemini/config/skills"
+    global_skills.mkdir(parents=True)
+    (profile / "second/config/skills").symlink_to(global_skills)
+    assert run("install") == 0
+    out, err = capsys.readouterr()
+    assert out.count("centaur") == 5 and out.count("git pull") == 1
+    assert out.count("T3") == 2 and "Codex" in out and "Antigravity" in out
+    assert str(home) not in out + err and "second" not in out + err
+    for folder in (
+        custom / "skills",
+        home / ".agents/skills",
+        global_skills,
+        profile / "first/config/skills",
+        profile / "second/config/skills",
+    ):
+        link = folder / "centaur"
+        assert link.is_symlink() and link.resolve() == checkout / "skills/centaur"
+    assert not (home / ".claude/skills").exists()
+    assert run("install") == 0
+    assert capsys.readouterr().out.count("already installed") == 5
+
+
+def test_explicit_and_foreign(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = checkout.parent
+    (home / ".claude").mkdir()
+    folder = home / "private"
+    foreign = folder / "centaur"
+    foreign.mkdir(parents=True)
+    marker = foreign / "SKILL.md"
+    marker.write_text("untouched")
+    identity = foreign.stat().st_ino
+    other = home / "another"
+    options = ["--home", f"example={folder}", "--home", f"codex={other}"]
+    for opts in (["--dry-run"], [], []):
+        assert run("install", *options, *opts) == 3
+        out, err = capsys.readouterr()
+        assert "left alone" in out and "centaur" in out and "example" in out
+        assert "skill_path_occupied" in out and str(home) not in out + err
+        assert marker.read_text() == "untouched" and foreign.stat().st_ino == identity
+        assert not (home / ".claude/skills").exists()
+        assert (other / "centaur").is_symlink() == (not opts)
+
+
+def test_invalid_before_install(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = checkout.parent / "elsewhere"
+    for item in ("example", "=dir", "example=", f"{directory}=unused"):
+        assert run("install", "--home", item) == 2
+        err = capsys.readouterr().err
+        assert "--home" in err and str(directory) not in err
+    entry = checkout / "skills/centaur/SKILL.md"
+    entry.write_text(entry.read_text() + "\nUse the Bash tool\n")
+    for opts in (["--dry-run"], []):
+        assert run("install", "--home", f"example={directory}", *opts) == 1
+        err = capsys.readouterr().err
+        assert "skill_tool_reference" in err and "skill_manifest_mismatch" in err
+        assert not directory.exists() and not paths.resolve().skills_dir.exists()
+
+
+def test_install_refuses_overlapping_locations(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dest = checkout / "nested"
+    assert run("install", "--home", f"example={dest}") == 1
+    err = capsys.readouterr().err
+    assert "skill_locations_invalid" in err and "--home" in err and str(dest) not in err
+    assert not dest.exists()
+
+
+def test_only_checkout_links_advance_in_place(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = checkout.parent / "custom"
+    args = ("install", "--home", f"example={directory}")
+    assert run(*args) == 0
+    entry = checkout / "skills/centaur/SKILL.md"
+    entry.write_text(entry.read_text() + "\nUpdated instructions.\n")
+    assert run("update") == 0
+    pin = hashlib.sha256((checkout / "skills/manifest.json").read_bytes()).hexdigest()
+    ordinary = skills.check(
+        checkout,
+        [skills.Home("example", directory)],
+        pin=pin,
+        state_dir=paths.resolve().skills_dir,
+        repair=True,
+    )
+    assert ordinary.rows[0].reason == "skill_generation_conflict"
+    other = checkout.parent / "other"
+    shutil.copytree(checkout / "skills", other / "skills")
+    assert run(*args, "--release-root", str(other)) == 3
+    assert "skill_generation_conflict" in capsys.readouterr().out
+    assert (directory / "centaur").resolve() == entry.parent
+    (directory / "centaur").unlink()
+    assert run(*args) == 0
+    assert (directory / "centaur").resolve() == entry.parent

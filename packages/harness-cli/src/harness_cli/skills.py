@@ -17,6 +17,42 @@ from harness_core.skills import manifest, tree, validation
 
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
 _MESSAGES = {
+    "skill_locations_invalid": (
+        "The skills folders overlap protected or other folders.",
+        "Use --home PROVIDER=DIR to choose separate folders outside the checkout and harness state.",
+    ),
+    "skill_path_occupied": (
+        "Something else has that name.",
+        "Preserve it and choose a different name or agent.",
+    ),
+    "skill_generation_conflict": (
+        "This location belongs to another release.",
+        "Check the existing link before using this checkout.",
+    ),
+    "skill_io_error": (
+        "Cannot write the link.",
+        "Check permissions on the agent's skills folder.",
+    ),
+    "skill_source_invalid": (
+        "The checkout changed during installation.",
+        "Run uv run harness skills update and try again.",
+    ),
+    "skill_link_upgrade_unsupported": (
+        "This volume cannot swap links safely.",
+        "Preserve the old link and choose a different skills folder.",
+    ),
+    "skill_darwin_copy_unsupported": (
+        "Cannot verify an existing folder on macOS.",
+        "Preserve it and choose a different name or agent.",
+    ),
+    "skill_identity_unsupported": (
+        "Cannot verify an existing folder on this volume.",
+        "Preserve it and choose a different name or agent.",
+    ),
+    "skill_existing_copy": (
+        "There is an existing folder here.",
+        "Preserve it and choose a different name or agent.",
+    ),
     "skill_checkout_missing": (
         "No agent-harness checkout found.",
         "Run inside the checkout or pass --release-root DIR.",
@@ -50,19 +86,19 @@ _MESSAGES = {
     "skill_leak": ("Private content matched rule {rule}.", "{hint}"),
     "skill_manifest_missing": (
         "The manifest is missing or unreadable.",
-        "Check permissions and run harness skills update.",
+        "Check permissions and run uv run harness skills update.",
     ),
     "skill_manifest_mismatch": (
         "The manifest is out of date.",
-        "Run harness skills update.",
+        "Run uv run harness skills update.",
     ),
     "skill_manifest_invalid": (
         "The skill inventory is invalid.",
-        "Give each skill a unique folder and a nonempty SKILL.md, then run harness skills update.",
+        "Give each skill a unique folder and a nonempty SKILL.md, then run uv run harness skills update.",
     ),
     "skill_tree_changed": (
         "Files changed during this check.",
-        "Finish editing and run harness skills update again.",
+        "Finish editing and run uv run harness skills update again.",
     ),
     "skill_tree_unreadable": (
         "Cannot read the skill files.",
@@ -107,7 +143,7 @@ _MESSAGES = {
     ),
     "skill_write_failed": (
         "Cannot write the skill files.",
-        "Check checkout permissions and run harness skills update.",
+        "Check checkout permissions and run uv run harness skills update.",
     ),
 }
 
@@ -117,13 +153,21 @@ def _list_path() -> str:
     return base + "/agent-harness/leak-denylist.txt"
 
 
+def _hint(rule: str) -> str:
+    if rule.startswith("denylist:L"):
+        return f"Remove the term on line {rule.removeprefix('denylist:L')} of the local list from the skill."
+    if rule.startswith("denylist:S"):
+        return "Remove the private term matching this sealed list entry."
+    return leak.fix_hint(rule)
+
+
 def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
     key = "skill_extra_field" if problem.field else problem.code
     what, fix = _MESSAGES.get(
         key,
         (
             "The check could not finish.",
-            "Check your files and options with harness skills --help.",
+            "Check your files and options with uv run harness skills --help.",
         ),
     )
     path = "skills"
@@ -140,7 +184,7 @@ def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str
     words = (what + "  " + fix).format(
         field=scanner.display(problem.field) if scanner else "",
         rule=problem.rule,
-        hint=leak.fix_hint(problem.rule),
+        hint=_hint(problem.rule),
         list_path=_list_path(),
         sizes=sizes,
     )
@@ -149,10 +193,15 @@ def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
+        if self.prog == "harness skills install":
+            self.exit(
+                2,
+                "Use uv run harness skills install [--home PROVIDER=DIR] [--dry-run]. DIR is the agent's skills folder. [skill_usage]\n",
+            )
         if self.prog == "harness skills new":
             self.exit(
                 2,
-                f'Use harness skills new NAME --description "TEXT". {_NAMING} [skill_usage]\n',
+                f'Use uv run harness skills new NAME --description "TEXT". {_NAMING} [skill_usage]\n',
             )
         self.exit(2, "error code=skill_usage see=harness-skills-help\n")
 
@@ -161,6 +210,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = Parser(prog="harness skills", allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
     for verb, help_text in (
+        ("install", "Link skills from this checkout to existing agents."),
         ("new", "Create a skill and update the manifest."),
         ("update", "Rebuild the manifest and check all skills."),
         ("validate", "Check the manifest and all skill files."),
@@ -171,6 +221,19 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
             type=Path,
             help="checkout root (default: nearest checkout)",
         )
+        if verb == "install":
+            command.add_argument(
+                "--home",
+                type=_home,
+                action="append",
+                metavar="PROVIDER=DIR",
+                help="target this skills folder instead of auto-discovery (repeatable)",
+            )
+            command.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="show what would change without making links",
+            )
         if verb == "new":
             command.add_argument("name", metavar="NAME", help=_NAMING)
             command.add_argument("--description", required=True, metavar="TEXT")
@@ -337,6 +400,87 @@ def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
             print(change, scanner.display(name))
 
 
+def _home(item: str) -> skills.Home:
+    provider, _, directory = item.partition("=")
+    if not directory.strip() or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9._-]*", provider
+    ):
+        raise argparse.ArgumentTypeError("home")
+    return skills.Home(provider, Path(directory))
+
+
+def _discover(home: Path) -> list[skills.Home]:
+    agents: list[skills.Home] = []
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    if claude.is_dir():
+        agents.append(skills.Home("Claude Code", claude / "skills"))
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    shared = home / ".agents/skills"
+    if codex.is_dir() or shared.is_dir():
+        agents.append(skills.Home("Codex", shared))
+    gemini = home / ".gemini"
+    if gemini.is_dir():
+        agents.append(skills.Home("Antigravity", gemini / "config/skills"))
+    profiles = home / ".t3/userdata/providers/antigravity"
+    if profiles.is_dir():
+        for i, folder in enumerate(
+            sorted(p for p in profiles.iterdir() if p.is_dir()), 1
+        ):
+            agents.append(skills.Home(f"T3 Antigravity {i}", folder / "config/skills"))
+    return agents
+
+
+def _install(
+    root: Path,
+    release: skills.Manifest,
+    scanner: Scanner,
+    requested: list[skills.Home] | None,
+    dry: bool,
+) -> int:
+    config = paths.resolve()
+    homes = requested or _discover(config.home)
+    if not homes:
+        print(
+            "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
+        )
+        return 0
+    report = skills.check(
+        root,
+        homes,
+        pin=release.release_id,
+        state_dir=config.skills_dir,
+        repair=not dry,
+        checkout=True,
+    )
+    if report.issue:
+        raise HarnessError(report.issue)
+    names = tuple(release.skills)
+    blocked = False
+    for row in report.rows:
+        label = scanner.display(homes[row.home].provider)
+        name = scanner.display(names[row.skill])
+        if row.state == "ok":
+            message = "already installed" if row.action == "none" else "installed"
+        elif dry and row.state in ("missing", "stale_link", "broken_link"):
+            message = "would install"
+        else:
+            blocked = True
+            code = row.reason or "skill_io_error"
+            what, fix = _MESSAGES.get(
+                code,
+                (
+                    "Cannot verify this location.",
+                    "Check the agent's skills folder and try again.",
+                ),
+            )
+            message = f"left alone. {what} {fix} [{code}]"
+        print(f"{label} / {name}  {message}")
+    print(
+        "Links point to this checkout. Use git pull to update existing skills. Run uv run harness skills install again for new skills."
+    )
+    return 3 if blocked else 0
+
+
 def _author(args: argparse.Namespace) -> int:
     scanner = None
     try:
@@ -370,7 +514,10 @@ def _author(args: argparse.Namespace) -> int:
         if failure and not any(p.code == failure.code for p in result.problems):
             result.problems.append(validation.Problem("manifest.json", failure.code))
         if result.release is not None and not result.problems:
-            print(f"ok: {len(result.release.skills)} skills")
+            if args.action == "install":
+                return _install(root, result.release, scanner, args.home, args.dry_run)
+            count = len(result.release.skills)
+            print(f"ok: {count} skill{'s' if count != 1 else ''}")
             return 0
         problems = result.problems
     except HarnessError as exc:
