@@ -22,6 +22,7 @@ automatically) and changes no settings.
 Your agent gets the repository, links the skills and reports what it could
 verify. You approve installing uv if needed and handle sign-ins yourself.
 Never paste a password, key or sign-in code into chat.
+You can also [review and add the shared rules](docs/shared-rules.md) to your agents’ personal instruction files.
 
 ### Set up from a terminal
 
