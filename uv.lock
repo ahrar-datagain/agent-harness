@@ -97,6 +97,12 @@ source = { editable = "packages/harness-guardd" }
 name = "harness-host"
 version = "0.0.0"
 source = { editable = "packages/host" }
+dependencies = [
+    { name = "harness-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 
 [[package]]
 name = "harness-tickets"
