@@ -179,10 +179,13 @@ def publish_inventory(
     trial: Fixture,
     content: str,
     revision: int = 1,
+    *,
+    parent: d.VersionRef | None = None,
+    origin: d.Provenance = f.PERSON,
+    role: d.Role = "person",
 ) -> d.VersionRef:
     store = peer(trial)
-    parent = trial.request.intake.scope
-    assert parent
+    parent = parent or trial.leadership
     key = d.DecisionKey(
         store.tenant,
         store.project,
@@ -198,7 +201,7 @@ def publish_inventory(
         f.ENVIRONMENT,
         "local",
         "offline",
-        "writer",
+        role,
         clock.utc_stamp(trial.clock.now_ns()),
         d.ObservationStatus.OK,
         d.Coverage(1, 1, inventory=content),
@@ -208,7 +211,7 @@ def publish_inventory(
         d.RecordRef(key, "observation", t.INVENTORY_ID),
         ref(f"inventory-{revision}")[:32],
         revision,
-        f.PERSON,
+        origin,
         evidence,
     )
     return store.append(event, expected_revision=revision - 1).version
@@ -263,11 +266,17 @@ WRITE = replace(FIRST, operation=UPDATE)
 MINUTE = t.Window(clock.utc_stamp(0), clock.utc_stamp(60 * NS))
 
 
+def trusted_inventory(spec: t.InventorySpec, pin: d.VersionRef) -> t.TargetInventory:
+    return t.TargetInventory(
+        spec, pin, publisher=f.PERSON, venue="local", mode="offline"
+    )
+
+
 def inventory(
     trial: Fixture, rows: tuple[t.Binding, ...] = ROWS, revision: int = 1
 ) -> t.TargetInventory:
     spec = t.InventorySpec(1, rows, OPS)
-    return t.TargetInventory(spec, publish_inventory(trial, spec.digest(), revision))
+    return trusted_inventory(spec, publish_inventory(trial, spec.digest(), revision))
 
 
 def request(
@@ -543,6 +552,201 @@ def reader() -> Iterator[
 type Ready = tuple[Fixture, t.TargetInventory, t.TargetRequest, f.Authority]
 
 
+def test_inventory_writer_file_reproduction() -> None:
+    with f.scope_fixture("acme", action="read", targets=(THREE,)) as trial:
+        req = request(trial, LOCAL)
+        spec = t.InventorySpec(1, ROWS, OPS)
+        writer = replace(
+            f.PERSON, source="file", role="writer", actor=req.scope.approved.actor
+        )
+        parent = req.scope.intake.scope
+        assert parent and parent != trial.leadership
+        pin = publish_inventory(
+            trial, spec.digest(), parent=parent, origin=writer, role="writer"
+        )
+        assert trial.store.check_current(pin).status == "current"
+        inv = trusted_inventory(spec, pin)
+        assert blocked(trial, inv, req, None).reason == "inventory"
+
+
+@pytest.mark.parametrize("stage", ("preflight", "effect"))
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "file",
+        "delegated",
+        "writer",
+        "writer-observation",
+        "self-published",
+        "actor",
+        "source-id",
+        "source-digest",
+        "publisher-run",
+        "venue",
+        "mode",
+        "child-scope",
+        "missing-origin",
+        "all-file",
+    ),
+)
+def test_inventory_authority(reader: Ready, stage: str, fault: str) -> None:
+    trial, inv, _, _ = reader
+    req = request(trial, LOCAL)
+    prior = preflight(trial, inv, req, None)
+    assert prior.verdict == "allow"
+    original = trial.store.check_many
+
+    def alter(versions: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        views = list(original(versions))
+        if fault == "all-file":
+            return tuple(
+                replace(v, provenance=replace(v.provenance, source="file"))
+                if v.provenance
+                else v
+                for v in views
+            )
+        if inv.pin not in versions:
+            return tuple(views)
+        i = versions.index(inv.pin)
+        view = views[i]
+        record, origin = view.record, view.provenance
+        assert isinstance(record, d.Observation) and origin and req.scope.intake.scope
+        if fault == "file":
+            origin = replace(origin, source="file")
+        elif fault == "delegated":
+            origin = replace(origin, source="delegation")
+        elif fault == "writer":
+            origin = replace(origin, role="writer")
+        elif fault == "writer-observation":
+            record = replace(record, role="writer")
+        elif fault == "self-published":
+            origin = replace(origin, actor=req.scope.approved.actor)
+        elif fault == "actor":
+            origin = replace(origin, actor=ref("different-publisher"))
+        elif fault == "source-id":
+            origin = replace(origin, source_id=ref("other-source"))
+        elif fault == "source-digest":
+            origin = replace(origin, source_digest=ref("other-content"))
+        elif fault == "publisher-run":
+            origin = replace(origin, run=ref("other-run"))
+        elif fault == "venue":
+            record = replace(record, venue="remote")
+        elif fault == "mode":
+            record = replace(record, mode="live")
+        elif fault == "child-scope":
+            record = replace(record, parent=req.scope.intake.scope)
+        else:
+            assert fault == "missing-origin"
+            origin = None
+        views[i] = replace(view, record=record, provenance=origin)
+        return tuple(views)
+
+    with patch.object(trial.store, "check_many", side_effect=alter):
+        result = blocked(trial, inv, req, None, prior if stage == "effect" else None)
+        assert result.stage == stage
+        if fault not in ("all-file", "missing-origin"):
+            assert result.reason == "inventory"
+
+
+def test_matching_inventory_publisher_still_needs_authority() -> None:
+    with f.scope_fixture("acme", action="read", targets=(THREE,)) as trial:
+        req = request(trial, LOCAL)
+        spec = t.InventorySpec(1, ROWS, OPS)
+        # Match even the bad publisher to the supplied expectation. This
+        # distinguishes independent authority checks from equality alone.
+        for revision, (publisher, permitted) in enumerate(
+            (
+                (replace(f.PERSON, source="file"), False),
+                (replace(f.PERSON, source="delegation", role="lead"), False),
+                (replace(f.PERSON, source="policy", role="writer"), False),
+                (replace(f.PERSON, actor=req.scope.approved.actor), False),
+                (replace(f.PERSON, source="policy", actor=f.LEAD, role="lead"), True),
+                (
+                    replace(
+                        f.PERSON,
+                        source="recorder",
+                        actor=ref("recorder"),
+                        role="recorder",
+                    ),
+                    True,
+                ),
+            ),
+            1,
+        ):
+            pin = publish_inventory(
+                trial, spec.digest(), revision, origin=publisher, role=publisher.role
+            )
+            inv = t.TargetInventory(
+                spec, pin, publisher=publisher, venue="local", mode="offline"
+            )
+            if permitted:
+                allowed(trial, inv, req, None)
+            else:
+                assert blocked(trial, inv, req, None).reason == "inventory"
+
+
+def test_inventory_authorized_and_excluded() -> None:
+    with f.scope_fixture(
+        "acme", action="read", targets=(THREE, ONE), exclusions=(ONE,)
+    ) as trial:
+        inv = inventory(trial)
+        allowed(trial, inv, request(trial, LOCAL), None)
+        req = request(trial, FIRST)
+        grant, auth = approve(trial, inv, req)
+        req = replace(req, grant=grant)
+        assert blocked(trial, inv, req, auth).reason == "wrong-target"
+        assert not trial.store.check_current(grant.pin).gaps
+
+
+@pytest.mark.parametrize("stage", ("preflight", "effect"))
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "store-error",
+        "empty",
+        "scope-error",
+        "scope-code",
+        "verifier-error",
+        "verifier-code",
+        "interrupt",
+    ),
+)
+def test_target_entrypoint_errors(reader: Ready, stage: str, fault: str) -> None:
+    trial, inv, req, auth = reader
+    prior = preflight(trial, inv, req, auth)
+    assert prior.verdict == "allow"
+    before = prior if stage == "effect" else None
+    private = "private marker"
+    error = (
+        HarnessError("decision_gap", paths=(private,))
+        if fault.endswith("-code")
+        else RuntimeError(private)
+    )
+    if fault == "interrupt":
+        with (
+            patch.object(scope, "check_current_scope", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            deliver(trial, inv, req, auth, Sink(), before)
+        return
+    if fault == "empty":
+        injection = patch.object(trial.store, "check_many", return_value=())
+    elif fault == "store-error":
+        injection = patch.object(trial.store, "check_many", side_effect=error)
+    elif fault.startswith("scope-"):
+        injection = patch.object(scope, "check_current_scope", side_effect=error)
+    else:
+        injection = patch.object(auth, "verify", side_effect=error)
+    with injection as called:
+        result = blocked(trial, inv, req, auth, before)
+        called.assert_called_once()
+    assert result.stage == stage and private not in repr(result)
+    if fault != "empty":
+        assert result.reason == (
+            "decision_gap" if isinstance(error, HarnessError) else "unavailable"
+        )
+
+
 def test_route_resolution_and_effect_identity(reader: Ready) -> None:
     trial, inv, req, auth = reader
     assert {resource.ref for resource in req.scope.assignment.claims.resources} == {
@@ -617,6 +821,12 @@ def test_route_resolution_and_effect_identity(reader: Ready) -> None:
 
 def test_invalid_snapshot_is_rejected(reader: Ready) -> None:
     _, inv, _, _ = reader
+    with pytest.raises(HarnessError):
+        replace(inv, publisher=cast(d.Provenance, None))
+    with pytest.raises(HarnessError):
+        replace(inv, venue=cast(d.Venue, None))
+    with pytest.raises(HarnessError):
+        replace(inv, mode=cast(d.Mode, None))
     for rows in (
         (),
         (*ROWS, ROWS[0]),
@@ -635,16 +845,16 @@ def test_invalid_snapshot_is_rejected(reader: Ready) -> None:
             inv.pin.ref, key=replace(inv.pin.ref.key, input_digest=spec.digest())
         )
         with pytest.raises(HarnessError):
-            t.TargetInventory(spec, replace(inv.pin, ref=record))
+            replace(inv, spec=spec, pin=replace(inv.pin, ref=record))
     for ops in ((), (*OPS, replace(OPS[0], action="write"))):
         spec = replace(inv.spec, operations=ops)
         record = replace(
             inv.pin.ref, key=replace(inv.pin.ref.key, input_digest=spec.digest())
         )
         with pytest.raises(HarnessError):
-            t.TargetInventory(spec, replace(inv.pin, ref=record))
+            replace(inv, spec=spec, pin=replace(inv.pin, ref=record))
     with pytest.raises(HarnessError):
-        t.TargetInventory(replace(inv.spec, policy_version=2), inv.pin)
+        replace(inv, spec=replace(inv.spec, policy_version=2))
 
 
 def test_mixed_and_ordered_batch(reader: Ready) -> None:
@@ -985,6 +1195,7 @@ def test_current_views_need_matching_terms(reader: Ready) -> None:
             replace(body, workflow=TWO),
             replace(body, lead=TWO),
             replace(body, targets=(ONE, TWO)),
+            replace(body, targets=(ONE, TWO), exclusions=(TWO,)),
             replace(body, exclusions=(ONE,)),
             replace(body, allowed=("production", "read", "write")),
         )
@@ -1010,7 +1221,10 @@ def test_current_views_need_matching_terms(reader: Ready) -> None:
             )
 
         with patch.object(trial.store, "check_many", side_effect=substitute):
-            blocked(trial, inv, req, auth, prior)
+            denial = blocked(trial, inv, req, auth, prior)
+            if isinstance(bad.record, d.Scope) and bad.record.exclusions:
+                assert denial.stage == "effect" and denial.reason == "wrong-target"
+                assert blocked(trial, inv, req, auth).reason == "wrong-target"
 
 
 @pytest.mark.parametrize(("selected", "unrelated"), ((1, 1), (1, 1000), (1000, 1)))
@@ -1040,7 +1254,7 @@ def test_selected_cost(selected: int, unrelated: int) -> None:
         spec = t.InventorySpec(1, rows, OPS)
         pin = publish_inventory(trial, spec.digest())
         with patch.object(os, "open", side_effect=AssertionError("index read")):
-            inv = t.TargetInventory(spec, pin)
+            inv = trusted_inventory(spec, pin)
         req = request(trial, *contacts)
         grant, auth = approve(trial, inv, req)
         req = replace(req, grant=grant)

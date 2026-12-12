@@ -2,8 +2,14 @@
 
 The adapter supplies the complete operation, effective context, independently
 known final destination and approved inventory. It must mediate every hop.
-A grant verifier authenticates an exact person or policy decision independently
-of these advisory records. Neither a prior allow nor a quote grants access.
+
+A forged nonproduction classification would skip the production verifier.
+Before presenting an inventory, the trusted adapter must independently
+authenticate the spec and its exact pin, tenant, project, policy, environment,
+release, venue, mode and publisher. It must never infer that trust from the
+assignee, an exception file or the caller's choice of inventory. The inventory
+Observation is advisory. GrantVerifier authenticates Scope pins, including the
+separate production grant where required. Live adapter integrity is UNPROVEN.
 """
 
 import hashlib
@@ -67,12 +73,17 @@ class TargetInventory:
 
     Use a verify/policy Observation with record ID INVENTORY_ID, the spec
     digest as both input_digest and coverage.inventory, the current release
-    and runtime environment, and a live scope parent. Replacements retire
-    the old pin even if the policy number and selected alias are unchanged.
+    and runtime environment, and the configured leadership Scope as parent.
+    The adapter supplies the expected publisher, venue and mode from its
+    authenticated source independently of the observation in this store.
+    Replacements retire the old pin even when the policy is unchanged.
     """
 
     spec: InventorySpec
     pin: d.VersionRef
+    publisher: d.Provenance = field(kw_only=True)
+    venue: d.Venue = field(kw_only=True)
+    mode: d.Mode = field(kw_only=True)
     _aliases: Mapping[tuple[str, str], Binding] = field(init=False, repr=False)
     _defaults: Mapping[str, Binding] = field(init=False, repr=False)
     _actions: Mapping[tuple[str, str], Action] = field(init=False, repr=False)
@@ -80,6 +91,9 @@ class TargetInventory:
     def __post_init__(self) -> None:
         if (
             type(self.spec) is not InventorySpec
+            or type(self.publisher) is not d.Provenance
+            or type(self.venue) is not str
+            or type(self.mode) is not str
             or type(self.pin) is not d.VersionRef
             or self.pin.ref.kind != "observation"
             or self.pin.ref.record_id != INVENTORY_ID
@@ -298,35 +312,48 @@ def _verify(
 ) -> bool:
     if verifier is None or grant.pin.ref.key.input_digest != intent.digest:
         return False
-    try:
-        return (
-            verifier.verify(
-                grant.pin,
-                actor=req.scope.approved.actor,
-                role=req.scope.approved.role,
-                action="production",
-                target=intent.digest,
-                run=req.scope.run,
-            )
-            is True
+    return (
+        verifier.verify(
+            grant.pin,
+            actor=req.scope.approved.actor,
+            role=req.scope.approved.role,
+            action="production",
+            target=intent.digest,
+            run=req.scope.run,
         )
-    except Exception:
-        return False
+        is True
+    )
 
 
 def _inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) -> bool:
-    record = view.record
+    assignment = req.scope.assignment
+    claims = assignment.claims
+    # 2B verified this route. 2C included its leadership in the same final
+    # snapshot as the inventory. No second read or writer-selected parent.
+    route = assignment.routes.lookup(
+        claims.tenant, assignment.environment, claims.project
+    )
+    record, origin = view.record, view.provenance
     return (
         view.status == "current"
         and not view.gaps
         and view.version == inv.pin
         and type(record) is d.Observation
         and record.subject == "policy"
-        and record.parent.ref.kind == "scope"
+        and route is not None
+        and record.parent == route.leadership
+        and origin is not None
+        and origin == inv.publisher
+        and origin.source in ("person", "policy", "recorder")
+        and origin.role != "writer"
+        and origin.actor != assignment.destination
+        and record.role == origin.role
+        and record.venue == inv.venue
+        and record.mode == inv.mode
         and record.outcome == d.ObservationStatus.OK
         and not record.gaps
-        and record.release_id == req.scope.assignment.release_id
-        and record.runtime == req.scope.assignment.environment
+        and record.release_id == assignment.release_id
+        and record.runtime == assignment.environment
         and record.coverage.inventory == inv.pin.ref.key.input_digest
     )
 
@@ -355,9 +382,8 @@ def _production_error(
         or record.role != expected.role
     ):
         return "authority"
-    if set(record.targets) != set(intent.targets) or set(
-        record.exclusions
-    ).intersection(intent.targets):
+    targets = frozenset(intent.targets)
+    if frozenset(record.targets) != targets or record.effective != targets:
         return "wrong-target"
     if set(record.allowed) != {"production", req.action}:
         return "write-as-read" if req.action == "write" else "operation"
@@ -503,7 +529,9 @@ def _check(
             if reason:
                 return hold(reason, "verify_grant")
         return TargetResult("allow", stage, destinations=destinations, binding=binding)
-    except AttributeError, HarnessError, OSError, TypeError, ValueError, OverflowError:
+    except HarnessError as exc:
+        return hold(exc.code)
+    except Exception:
         return hold("unavailable")
 
 
