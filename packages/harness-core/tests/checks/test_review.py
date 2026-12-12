@@ -140,7 +140,13 @@ def history() -> Generator[Graph]:
         git("init", "--bare", "--quiet")
         blobs = {
             s: git("hash-object", "-w", "--stdin", data=s)
-            for s in ("initial", "append(item)", "fixed", "third")
+            for s in (
+                "initial",
+                "append(item)",
+                "fixed",
+                "third",
+                "append(item)\nthird",
+            )
         }
         heads: dict[str, str] = {}
         trees: dict[str, str] = {}
@@ -186,9 +192,10 @@ def history() -> Generator[Graph]:
         add("put-back", c, "around")
         add("wrong-fix", {**c, "shared.py": "third"}, "put-back")
         add("pair", {**a, "leaving.py": "initial"}, "base")
-        add("pair-2", {**a, "leaving.py": "fixed"}, "pair")
-        add("pair-3", {**a, "leaving.py": "third"}, "pair-2")
+        add("pair-2", {**a, "leaving.py": "third"}, "pair")
+        add("pair-3", {**a, "leaving.py": "append(item)\nthird"}, "pair-2")
         add("remaining", a, "pair-3")
+        add("portion", {**a, "leaving.py": "append(item)"}, "pair-3")
         later = {**a, "cli.py": "third"}
         add("later", later, "remaining")
         add("complete", {**later, "test_cli.py": "third"}, "later")
@@ -2053,7 +2060,14 @@ def test_round_omitted_earlier_author_has_reviewers_model(graph: Graph) -> None:
         assert replace(v, panel=full).choice().reason == "writer-alias"
 
 
-def after_departure(v: Visit, *, handover: bool) -> Group:
+def after_departure(
+    v: Visit,
+    *,
+    handover: bool,
+    remaining: str = "remaining",
+    third_paths: tuple[str, ...] = ("leaving.py",),
+    recheck: bool = True,
+) -> Group:
     first = reviewed(v)
     t = v.day
     one, leaving = first.units
@@ -2064,10 +2078,16 @@ def after_departure(v: Visit, *, handover: bool) -> Group:
         pin = confirm(t.db, actor, released=ended)
 
     def check(name: str, base: str, count: int, prior: tuple[Finding, ...]) -> Visit:
+        if prior:
+            paths = (
+                ("retry.py", "retry.py", "leaving.py") if count == 1 else third_paths
+            )
+        else:
+            paths = ("leaving.py",) if recheck else ("retry.py",)
         return visit(
             t,
             name,
-            paths=("leaving.py",),
+            paths=paths,
             writers=3 if prior else 2,
             count=count,
             prior=prior,
@@ -2081,11 +2101,12 @@ def after_departure(v: Visit, *, handover: bool) -> Group:
     second = reviewed(check("pair-2", "pair", 1, first.findings))
     out = check("pair-3", "pair-2", 2, second.findings).choice()
     assert out.reason == "third-high" and out.remove == (leaving,) and out.review
-    rest = reviewed(check("remaining", "pair-3", 3, ()))
+    base = "pair-2" if remaining == "pair-3" else "pair-3"
+    rest = reviewed(check(remaining, base, 3, ()))
     assert rest.units == (one,)
     return replace(
         group_of(first, second, out.review, rest),
-        paths=t.graph.forms("remaining", ("retry.py", "leaving.py")),
+        paths=t.graph.forms(remaining, ("retry.py", "leaving.py")),
     )
 
 
@@ -2281,3 +2302,243 @@ def test_round_life_of_a_group(graph: Graph) -> None:
         result = decide(t, plan, call)
         print("whole group", result.verdict, result.reason, result.reviewers)
         assert result.verdict == "allow" and result.reviewers == 2
+
+
+def departure(t: Day, *, shared: bool, recheck: bool) -> Group:
+    v = visit(
+        t,
+        "pair",
+        paths=("retry.py", "retry.py", "leaving.py"),
+        writers=3,
+        finding="HIGH",
+        finding_unit=1,
+    )
+    return after_departure(
+        v,
+        handover=False,
+        remaining=t.ship,
+        third_paths=("leaving.py",)
+        if shared
+        else ("retry.py", "retry.py", "leaving.py"),
+        recheck=recheck,
+    )
+
+
+@pytest.mark.parametrize(
+    ("ship", "shared", "recheck", "verdict"),
+    [
+        ("pair-3", False, False, "hold"),
+        ("remaining", False, True, "allow"),
+        ("pair-3", True, False, "hold"),
+        ("portion", True, True, "allow"),
+        ("pair-3", True, True, "allow"),
+    ],
+)
+def test_departure_requires_a_fresh_judgment(
+    graph: Graph, ship: str, shared: bool, recheck: bool, verdict: str
+) -> None:
+    with day(graph, ship) as t:
+        group = departure(t, shared=shared, recheck=recheck)
+        last = group.reviews[-2]
+        form = graph.form("pair-3", "leaving.py")
+        assert set(dict(last.contributions)[form]) == (
+            set(last.units) if shared else {last.units[1]}
+        )
+        out = decide(t, release_of(t, group))
+        print("departure", ship, shared, recheck, out.verdict, out.reason)
+        assert out.verdict == verdict
+        if verdict == "hold":
+            assert out.reason == "stale"
+
+
+def test_departure_cannot_hide_unchecked_removal_in_an_empty_delta(
+    graph: Graph,
+) -> None:
+    with day(graph, "remaining") as t:
+        group = departure(t, shared=True, recheck=False)
+        # An addition removed before shipping disappears from the base diff.
+        narrowed = replace(group, paths=graph.forms(t.ship, ("retry.py",)))
+        assert decide(t, release_of(t, narrowed)).reason == "stale"
+
+
+def test_departure_moved_unit_must_judge_the_carried_work(graph: Graph) -> None:
+    with day(graph, "pair-3") as t:
+        group = departure(t, shared=True, recheck=False)
+        pin = confirm(t.db, "other", "moved")
+
+        def move(path: str) -> Decision:
+            record = reviewed(
+                visit(
+                    t,
+                    t.ship,
+                    "moved",
+                    (path,),
+                    pin=pin,
+                    actor="other",
+                    unit="one-2",
+                    writers=1,
+                    base="pair-2",
+                    prior=group.reviews[-2].findings,
+                    state="declined",
+                    count=3,
+                )
+            )
+            return decide(t, release_of(t, group_of(record), group))
+
+        assert move("leaving.py").verdict == "allow"
+        assert move("retry.py").reason == "stale"
+
+
+@pytest.mark.parametrize("state", ["open", "disputed", "fixed", "declined", "partial"])
+def test_person_resolution_survives_rewording(graph: Graph, state: str) -> None:
+    with day(graph) as t:
+        first = reviewed(visit(t, finding="HIGH"))
+        settled = replace(
+            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+        )
+        plan = replace(release_of(t, group_of(first)), findings=(settled,))
+        assert decide(t, plan).verdict == "allow"
+        v = visit(
+            t, pin=first.target.assignment, count=2, prior=(settled,), state=state
+        )
+        assert v.wire.check().verdict == "allow"
+        result = v.choice()
+        print("personal resolution", state, result.verdict, result.reason)
+        assert (
+            result.review and not result.remove and result.review.findings == (settled,)
+        )
+        assert (
+            decide(t, release_of(t, group_of(first, result.review))).verdict == "allow"
+        )
+
+
+def test_person_resolution_leaves_new_findings_open(graph: Graph) -> None:
+    with day(graph) as t:
+        first = reviewed(visit(t, finding="HIGH"))
+        settled = replace(
+            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+        )
+        result = visit(
+            t,
+            pin=first.target.assignment,
+            count=2,
+            prior=(settled,),
+            state="disputed",
+            finding="HIGH",
+            assessment="REFUTED",
+        ).choice()
+        assert result.reason == "third-high" and result.review
+        original, new = result.review.findings
+        assert (
+            original == settled and new.origin != original.origin and new.person is None
+        )
+
+
+def test_person_resolution_needs_a_new_finding_for_refutation(graph: Graph) -> None:
+    with day(graph) as t:
+        first = reviewed(visit(t, finding="HIGH"))
+        settled = replace(
+            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+        )
+        changed = visit(
+            t,
+            pin=first.target.assignment,
+            count=1,
+            prior=(settled,),
+            state="disputed",
+            assessment="REFUTED",
+        )
+        assert changed.wire.check().verdict == "allow"
+        assert changed.choice().reason == "findings"
+
+
+def test_person_resolution_only_a_person_can_withdraw(graph: Graph) -> None:
+    with day(graph) as t:
+        first = reviewed(visit(t, finding="HIGH"))
+        settled = replace(
+            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+        )
+        protected = reviewed(
+            visit(
+                t,
+                pin=first.target.assignment,
+                count=1,
+                prior=(settled,),
+                state="disputed",
+            )
+        )
+        plan = release_of(t, group_of(first, protected))
+        assert decide(t, plan).verdict == "allow"
+        assert decide(t, replace(plan, findings=first.findings)).reason == "findings"
+        # Replaying the pre-decision inventory cannot erase the decision
+        # from a later accepted answer, even if the labels match again.
+        replayed = reviewed(
+            visit(
+                t,
+                pin=first.target.assignment,
+                count=2,
+                prior=first.findings,
+                state="declined",
+            )
+        )
+        replay = release_of(t, group_of(first, protected, replayed))
+        assert decide(t, replay).reason == "findings"
+
+        def recheck(provenance: d.Provenance) -> Decision:
+            prior = replace(settled, withdrawn_by=provenance)
+            return visit(
+                t, pin=first.target.assignment, count=2, prior=(prior,), state="open"
+            ).choice()
+
+        assert recheck(slots.ORIGIN).reason == "findings"
+        taken_back = replace(grants.PERSON, source_digest=digest("withdraw resolution"))
+        assert (
+            decide(
+                t, replace(plan, findings=(replace(settled, withdrawn_by=taken_back),))
+            ).reason
+            == "open-blocker"
+        )
+        undone = recheck(taken_back)
+        assert undone.reason == "third-high" and undone.remove == (settled.unit,)
+
+
+def test_departure_edits_in_separate_rounds_still_need_a_recheck(graph: Graph) -> None:
+    with day(graph, "pair-3") as t:
+        v = visit(
+            t,
+            "pair",
+            paths=("retry.py", "retry.py", "leaving.py"),
+            writers=3,
+            finding="HIGH",
+            finding_unit=1,
+        )
+        # One unit added the last line. The other then prepended a line
+        # while both were still in the group.
+        group = after_departure(
+            v,
+            handover=False,
+            remaining=t.ship,
+            third_paths=("leaving.py", "leaving.py", "retry.py"),
+            recheck=False,
+        )
+        _, second, third, _ = group.reviews
+        assert dict(second.contributions)[graph.form("pair-2", "leaving.py")] == (
+            second.units[1],
+        )
+        assert (
+            dict(third.contributions)[graph.form(t.ship, "leaving.py")] == group.units
+        )
+        assert decide(t, release_of(t, group)).reason == "stale"
+        recheck = reviewed(
+            visit(
+                t,
+                t.ship,
+                paths=("retry.py", "leaving.py"),
+                writers=2,
+                pin=v.current,
+                count=3,
+                base="pair-2",
+            )
+        )
+        renewed_group = replace(group, reviews=(*group.reviews[:-1], recheck))
+        assert decide(t, release_of(t, renewed_group)).verdict == "allow"

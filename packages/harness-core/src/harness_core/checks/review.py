@@ -43,6 +43,7 @@ class Finding:
     evidence: str | None = None
     owner: str | None = None
     person: d.Provenance | None = None
+    withdrawn_by: d.Provenance | None = None
 
 
 @dataclass(frozen=True)
@@ -67,13 +68,17 @@ class Review:
     target: brief.Target
     units: tuple[str, ...]
     reviewer: str
-    paths: tuple[Form, ...]
+    contributions: tuple[tuple[Form, tuple[str, ...]], ...]
     flows: tuple[str, ...]
     packet: str
     answer: str
     findings: tuple[Finding, ...]
     counts: tuple[tuple[str, int], ...]
     verdict: str
+
+    @property
+    def paths(self) -> tuple[Form, ...]:
+        return tuple(form for form, _ in self.contributions)
 
 
 @dataclass(frozen=True)
@@ -338,10 +343,16 @@ def _blocking(f: Finding) -> bool:
     return bool({"CRITICAL", "HIGH"}.intersection(f.ratings))
 
 
+def _settled(f: Finding) -> bool:
+    if f.withdrawn_by is not None:
+        _need(_person(f.withdrawn_by), "findings")
+        return False
+    return bool(f.evidence and _person(f.person))
+
+
 def _closed(f: Finding) -> bool:
-    return bool(
-        f.evidence
-        and (_person(f.person) or (f.by and f.status in ("fixed", "declined")))
+    return _settled(f) or bool(
+        f.evidence and f.by and f.status in ("fixed", "declined")
     )
 
 
@@ -399,12 +410,6 @@ def accept(
     ):
         raise _Hold(checked.reason or "missing-answer")
     (verdict,) = checked.statuses
-    if verdict == "REFUTED":
-        _need(
-            answer.findings
-            or any(r.state not in ("fixed", "declined") for r in answer.rechecks),
-            "findings",
-        )
     m = evidence.inventory.manifest
     _need(m.writers == p.writers, "writers")
     _need(not checked.unattributed, "unattributed")
@@ -420,7 +425,7 @@ def accept(
     found: list[Finding] = []
     for r in answer.rechecks:
         old = prior[r.origin]
-        if old.status == r.state and _closed(old):
+        if _settled(old) or (old.status == r.state and _closed(old)):
             found.append(old)
         else:
             found.append(
@@ -432,6 +437,8 @@ def accept(
                     person=None,
                 )
             )
+    if verdict == "REFUTED":
+        _need(answer.findings or any(not _closed(f) for f in found), "findings")
     owners = dict(p.owners)
     _need(len(p.owners) == len(owners) == len(answer.findings), "findings")
     _need(
@@ -452,12 +459,18 @@ def accept(
     slot = assignment.check_current_assignment(db, follow, current, verifier=grants)
     if slot.verdict != "allow":
         return Decision("hold", slot.reason, remedy=slot.remedy)
-    paths = tuple(dict.fromkeys((c.repo, c.path, c.after) for c in m.paths))
+    writers = {w.key: w.unit for w in m.writers}
+    contributions: dict[Form, set[str]] = {}
+    for c in m.paths:
+        if c.contributor is None:
+            raise _Hold("unattributed")
+        form = (c.repo, c.path, c.after)
+        contributions.setdefault(form, set()).add(writers[c.contributor])
     record = Review(
         t,
         p.units,
         who,
-        paths,
+        tuple((form, tuple(sorted(units))) for form, units in contributions.items()),
         tuple(i.key for i in m.workflows),
         checked.packet_digest,
         checked.answer_digest,
@@ -494,7 +507,7 @@ def _judgments(
         for n, fs in judged.get(form, ()):
             if rev in line[n].contains or (crossed and n in line[rev].contains):
                 later.append(fs)
-        if form == start and form[2] is None and form[:2] in tests:
+        if crossed and form[2] is None and form[:2] in tests:
             later.append(set())
         for previous in steps.get(form, ()):
             stack.append((previous, crossed or previous == start))
@@ -522,6 +535,7 @@ def _compare(r: Release, lead: str) -> None:
     # The release delta needs a judgment. Changes since each group's last
     # round need a judgment that also contained that round's tree.
     obligations = {r.base}
+    recheck: dict[str, set[Form]] = {}
     judged: dict[Form, list[tuple[str, set[str]]]] = {}
     affected: dict[tuple[str, str], set[str]] = {}
     last: dict[str, set[str]] = {}
@@ -530,6 +544,7 @@ def _compare(r: Release, lead: str) -> None:
     shipping = {u for g in r.groups for u in g.units}
     waived_units: set[str] = set()
     closures: set[Finding] = set()
+    settled: set[brief.Origin] = set()
     for g in r.groups:
         _need(g.units and len(set(g.units)) == len(g.units), "missing-unit")
         if not g.reviews:
@@ -538,23 +553,40 @@ def _compare(r: Release, lead: str) -> None:
             for flow in g.flows:
                 last.setdefault(flow, set()).add(ship)
             continue
+        active = set(g.units)
+        # A later edit can keep lines from a previous contributor. For
+        # this path, count only rounds without the departed contributor.
+        departed: dict[tuple[str, str], set[str]] = {}
+        for record in g.reviews:
+            if active.issuperset(record.units):
+                continue
+            for form, contributors in record.contributions:
+                if gone := set(contributors) - active:
+                    departed.setdefault(form[:2], set()).update(gone)
         own_paths: set[Form] = set()
         own_flows: set[str] = set()
         for record in g.reviews:
-            own_paths.update(record.paths)
+            participants = set(record.units)
             own_flows.update(record.flows)
             rev = revision(record.target.exports)
             _need(rev in line and record.target.group == g.group, "stale")
             flows = set(record.flows)
-            for path in record.paths:
-                judged.setdefault(path, []).append((rev, flows))
-                affected.setdefault(path[:2], set()).update(record.flows)
+            for form, _ in record.contributions:
+                own_paths.add(form)
+                key = form[:2]
+                affected.setdefault(key, set()).update(record.flows)
+                if key in departed and not departed[key].isdisjoint(participants):
+                    recheck.setdefault(rev, set()).add(form)
+                else:
+                    judged.setdefault(form, []).append((rev, flows))
             for flow in record.flows:
                 last.setdefault(flow, set()).add(rev)
             for item in record.findings:
                 if item.unit in shipping:
                     _retain(known.get(item.origin), item)
                     known[item.origin] = item
+                    if _settled(item):
+                        settled.add(item.origin)
                     if (
                         item.by == record.reviewer
                         and item.evidence == record.answer
@@ -562,7 +594,7 @@ def _compare(r: Release, lead: str) -> None:
                     ):
                         closures.add(item)
         final = g.reviews[-1]
-        _need(set(final.units) == set(g.units), "missing-unit")
+        _need(set(final.units) == active, "missing-unit")
         _need(final.verdict != "UNPROVEN", "unproven")
         _need(set(g.paths) <= own_paths and set(g.flows) <= own_flows, "coverage")
         reviewed.update(dict.fromkeys(g.units, final))
@@ -608,7 +640,9 @@ def _compare(r: Release, lead: str) -> None:
         old = latest.get(origin)
         _retain(known.get(origin), f)
         _retain(old, f)
-        if (_person(f.person) and f.evidence) or origin in fixed:
+        if origin in settled:
+            _need(_settled(f) or _person(f.withdrawn_by), "findings")
+        if _settled(f) or origin in fixed:
             continue
         _need(old and f.unit in reviewed, "findings")
         current = reviewed[f.unit]
@@ -618,8 +652,14 @@ def _compare(r: Release, lead: str) -> None:
             _need(dict(current.counts)[f.unit] < 3, "third-high")
             raise _Hold("open-blocker")
         _need(f.owner, "follow-up")
-    for rev in obligations:
-        for start, final_form in line[rev].changes:
+    # A removed addition can disappear from both ordinary diffs. Compare
+    # every departed contribution with what ships, even on an unchanged path.
+    for rev in obligations | recheck.keys():
+        delta = dict(line[rev].changes)
+        starts: set[Form] = set(delta) if rev in obligations else set()
+        starts.update(recheck.get(rev, ()))
+        for start in starts:
+            final_form = delta.get(start, start)
             if final_form in exempt:
                 continue
             path = final_form[:2]
