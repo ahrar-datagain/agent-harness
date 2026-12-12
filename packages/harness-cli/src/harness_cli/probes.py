@@ -227,9 +227,7 @@ def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
     managed = any(h.provider.startswith("T3 Antigravity ") for h in homes)
     found = managed
     if managed:
-        yield Check(
-            "agents", "antigravity.t3", "ok", "Found an Antigravity profile in T3 Code."
-        )
+        yield Check("agents", "antigravity.t3", "ok", "Found Antigravity in T3 Code.")
     for key, label in (
         ("claude", "Claude Code"),
         ("codex", "Codex"),
