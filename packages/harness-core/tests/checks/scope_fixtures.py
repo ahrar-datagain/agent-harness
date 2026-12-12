@@ -51,12 +51,16 @@ class Authority:
     ) -> bool:
         terms = scope, actor, role, action, target, run
         self.calls.append(terms)
-        return terms in self.grants
+        return scope.ref.kind == "scope" and terms in self.grants
 
     def permit_assignment(
-        self, req: a.Request, evidence: a.Reconciliation | None = None
+        self,
+        req: a.Request,
+        evidence: a.Reconciliation | None = None,
+        *,
+        slot: d.VersionRef | None = None,
     ) -> None:
-        intent = a.assignment_intent(req, evidence=evidence)
+        intent = a.assignment_intent(req, slot=slot, evidence=evidence)
         assert isinstance(intent, a.AssignmentIntent)
         self.grants.add(
             (
@@ -154,7 +158,7 @@ def read(
                 body.actor,
                 body.role,
                 request.scope.ref.key.action,
-                request.target,
+                intake.intake_target(request),
                 run,
             )
         }
@@ -308,7 +312,7 @@ def prepare(
                 sequence=3,
                 event_id=digest("follow")[:32],
             )
-            authority.permit_assignment(assigned)
+            authority.permit_assignment(assigned, slot=slot)
             assert (
                 a.check_current_assignment(
                     store, assigned, slot, verifier=authority
@@ -419,7 +423,7 @@ def scope_fixture(
     ) as setup:
         pin = setup.result.scope
         assert pin
-        effective = tuple(sorted(set(targets).difference(exclusions)))
+        effective = tuple(setup.approved.effective)
         setup.verifier.grants.add(
             (
                 pin,
@@ -431,13 +435,20 @@ def scope_fixture(
             )
         )
         if role == "lead":
+            lead_target = a.leadership_target(
+                setup.routes,
+                setup.claims,
+                environment=ENVIRONMENT,
+                release_id=RELEASE,
+            )
+            assert isinstance(lead_target, str)
             setup.verifier.grants.add(
                 (
                     setup.leadership,
                     LEAD,
                     "lead",
                     "verify",
-                    setup.store.project,
+                    lead_target,
                     setup.run,
                 )
             )

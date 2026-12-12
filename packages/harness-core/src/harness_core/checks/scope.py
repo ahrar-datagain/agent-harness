@@ -34,14 +34,20 @@ def target_set_id(targets: tuple[str, ...]) -> str:
 
 def assessed(required: tuple[str, ...], sources: tuple[tuple[str, str], ...]) -> bool:
     """Check exact coverage before sequencing. The planner verifies each source."""
-    identities = set(required)
-    return (
-        bool(identities)
-        and len(identities) == len(required) == len(sources)
-        and all(map(_digest, required))
-        and identities == {item for item, _ in sources}
-        and all(_digest(source) for _, source in sources)
-    )
+    try:
+        if type(required) is not tuple or type(sources) is not tuple:
+            return False
+        identities = set(required)
+        return (
+            bool(identities)
+            and len(identities) == len(required) == len(sources)
+            and all(map(_digest, required))
+            and all(type(row) is tuple and len(row) == 2 for row in sources)
+            and identities == {item for item, _ in sources}
+            and all(_digest(source) for _, source in sources)
+        )
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -73,7 +79,7 @@ def _intersect(clause: d.Scope, limit: d.Scope) -> d.Scope | None:
     if (clause.actor, clause.role) != (limit.actor, limit.role):
         return None
     exclusions = tuple(dict.fromkeys((*clause.exclusions, *limit.exclusions)))
-    eligible = set(limit.targets).difference(exclusions)
+    eligible = clause.effective & limit.effective
     targets = tuple(target for target in clause.targets if target in eligible)
     if not targets:
         return None
@@ -87,19 +93,20 @@ def _intersect(clause: d.Scope, limit: d.Scope) -> d.Scope | None:
     return narrowed if narrowed.narrows(limit) else None
 
 
-def plan_scope(
+def _plan(
     current: IntakeResult,
     previous: Plan | None,
     *,
     interpret: Callable[[], Instruction],
     limits: tuple[d.Scope, ...] = (),
 ) -> Plan:
-    """Reuse the recorded original through relays, resumes and passive inputs.
-
-    Limits are cumulative constraints for the same actor. Separate independent
-    effects before applying distinct constraints. Only a new verified change
-    can supersede an earlier plan, including a withdrawal.
-    """
+    if (
+        type(current) is not IntakeResult
+        or (previous is not None and type(previous) is not Plan)
+        or type(limits) is not tuple
+        or any(type(item) is not d.Scope for item in limits)
+    ):
+        return Plan(None, (), "hold", "unavailable")
     origin = current.change
     if origin is None:
         return previous or Plan(None, (), "report")
@@ -126,6 +133,12 @@ def plan_scope(
         if origin.position == old.position:
             return Plan(None, (), "hold", "conflict")
     instruction = interpret()
+    if (
+        type(instruction) is not Instruction
+        or type(instruction.clauses) is not tuple
+        or any(type(clause) is not d.Scope for clause in instruction.clauses)
+    ):
+        return Plan(None, (), "hold", "unavailable")
     if instruction.supersedes != old:
         return Plan(origin, (), "hold", "supersession")
     if instruction.withdraw or not instruction.clauses:
@@ -134,6 +147,7 @@ def plan_scope(
         choices = instruction.pending
         if (
             not choices
+            or type(choices) is not tuple
             or len(set(choices)) != len(choices)
             or not all(map(_digest, choices))
             or (
@@ -151,7 +165,7 @@ def plan_scope(
             or clause.lead != current.lead
         ):
             return Plan(origin, (), "hold", "unbound")
-        if not set(clause.targets).difference(clause.exclusions):
+        if not clause.effective:
             return Plan(origin, (), "hold", "excluded")
         if instruction.delegated:
             if not limits or not all(clause.narrows(parent) for parent in limits):
@@ -164,6 +178,27 @@ def plan_scope(
                 clause = narrowed
         result.append(clause)
     return Plan(origin, tuple(result), "allow")
+
+
+def plan_scope(
+    current: IntakeResult,
+    previous: Plan | None,
+    *,
+    interpret: Callable[[], Instruction],
+    limits: tuple[d.Scope, ...] = (),
+) -> Plan:
+    """Reuse the recorded original through relays, resumes and passive inputs.
+
+    Limits are cumulative constraints for the same actor. Separate independent
+    effects before applying distinct constraints. Only a new verified change
+    can supersede an earlier plan, including a withdrawal.
+    """
+    try:
+        return _plan(current, previous, interpret=interpret, limits=limits)
+    except HarnessError as exc:
+        return Plan(None, (), "hold", exc.code)
+    except Exception:
+        return Plan(None, (), "hold", "unavailable")
 
 
 @dataclass(frozen=True)
@@ -225,15 +260,12 @@ def _verified(
 ) -> bool:
     if verifier is None:
         return False
-    try:
-        return (
-            verifier.verify(
-                pin, actor=actor, role=role, action=action, target=target, run=run
-            )
-            is True
+    return (
+        verifier.verify(
+            pin, actor=actor, role=role, action=action, target=target, run=run
         )
-    except Exception:
-        return False
+        is True
+    )
 
 
 def _role_permits(role: d.Role, action: d.Action) -> bool:
@@ -299,6 +331,8 @@ def _snapshot(
         provenance = by_pin[source].provenance
         if not provenance or provenance.run != request.run:
             return refuse("run")
+        if provenance.source == "file":
+            return refuse("scope")
     grant = by_pin[pin]
     if (
         type(grant.record) is not d.Scope
@@ -319,6 +353,36 @@ def _snapshot(
         if lead.verdict != "allow":
             return refuse(
                 lead.reason or "leadership", lead.remedy or "refresh_leadership"
+            )
+    else:
+        req = request.assignment
+        lead = a.check_leadership(
+            by_pin[leadership],
+            req.routes,
+            req.claims,
+            actor=request.approved.lead,
+            environment=req.environment,
+            action="send",
+        )
+        if lead.verdict != "allow":
+            return refuse(
+                lead.reason or "leadership", lead.remedy or "refresh_leadership"
+            )
+        checked_slot = a.check_slot(
+            by_pin[request.assignment_version],
+            request.assignment_version,
+            leadership=leadership,
+            unit=req.unit,
+            group=req.claims.group,
+            role=req.role,
+            destination=req.destination,
+            environment=req.environment,
+            release_id=req.release_id,
+        )
+        if checked_slot.verdict != "allow":
+            return refuse(
+                checked_slot.reason or "assignment",
+                checked_slot.remedy or "verify_assignment",
             )
     return ScopeResult(
         "allow", scope=pin, destinations=destinations, dependencies=extra
@@ -434,7 +498,7 @@ def _check(
             key.scope_revision,
         ):
             return _hold("context")
-    effective = frozenset(body.targets).difference(body.exclusions)
+    effective = body.effective
     claimed = frozenset(resource.ref for resource in claims.resources)
     if not effective or any(
         item.target not in effective or item.target not in claimed
@@ -452,16 +516,28 @@ def _check(
             return _hold(
                 assigned.reason or "assignment", assigned.remedy or "verify_assignment"
             )
-    elif not _verified(
-        verifier,
-        route.leadership,
-        route.lead,
-        "lead",
-        "verify",
-        claims.project,
-        request.run,
-    ):
-        return _hold("leadership", "verify_grant")
+    else:
+        lead_target = a.leadership_target(
+            routes,
+            claims,
+            environment=environment,
+            release_id=request.release_id,
+        )
+        if isinstance(lead_target, a.Result):
+            return _hold(
+                lead_target.reason or "leadership",
+                lead_target.remedy or "verify_grant",
+            )
+        if not _verified(
+            verifier,
+            route.leadership,
+            route.lead,
+            "lead",
+            "verify",
+            lead_target,
+            request.run,
+        ):
+            return _hold("leadership", "verify_grant")
     if not _verified(
         verifier,
         pin,
@@ -486,8 +562,11 @@ def check_current_scope(
     """Check one actual action over the whole batch before any effect.
 
     The authority must independently resolve the pin, actor, run, conditions,
-    policy, claims and approvals. Its target is target_set_id of the complete
-    approved targets minus exclusions, including for a singleton. An empty
+    policy, claims and approvals. For ScopeRequest, assignment authority uses
+    assignment_intent; for LeadScopeRequest, leadership verification uses
+    assignment.leadership_target (binding claims, environment, release and
+    approved route). The action scope target is target_set_id of Scope.effective
+    (approved targets minus exclusions), including for a singleton. An empty
     effective set never reaches the verifier. Local membership restricts each
     use to that set. A changed destination requires another complete check.
 
@@ -496,5 +575,7 @@ def check_current_scope(
     """
     try:
         return _check(store, request, destinations, verifier, dependencies)
-    except AttributeError, HarnessError, OSError, TypeError, ValueError:
+    except HarnessError as exc:
+        return _hold(exc.code)
+    except Exception:
         return _hold("unavailable")

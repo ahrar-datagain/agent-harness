@@ -2,23 +2,27 @@
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from unittest.mock import patch
 
 import pytest
 
 from harness_core import clock, leak, matrix, paths
 from harness_core import decisions as d
+from harness_core.checks import assignment as a
 from harness_core.checks import intake
 from harness_core.decisions.store import ViewStatus
 from harness_core.errors import HarnessError
 
 from .scope_fixtures import (
+    ENVIRONMENT,
+    LEAD,
     LEAD_RUN,
     PERSON,
     RELEASE,
@@ -703,7 +707,7 @@ def test_change_during_verification(changed: str) -> None:
                     d.RecordRef(pin.ref.key, "observation", digest("source")),
                     digest("read")[:32],
                     1,
-                    replace(PERSON, run=req.run),
+                    replace(PERSON, source="recorder", role="recorder", run=req.run),
                     obs,
                 ),
                 expected_revision=0,
@@ -1290,3 +1294,588 @@ def test_lead_needs_both_independent_grants() -> None:
         assert not any(grant[3] == "approve_unit" for grant in lead.verifier.grants)
         # An unknown request must never enter one role branch and skip its final check.
         denied(lead, dest, request=SimpleNamespace(**vars(lead.request)))
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "group",
+        "revision",
+        "resource_order",
+        "extra_resource",
+        "deputy",
+        "release_id",
+        "environment",
+        "source_digest",
+    ],
+)
+def test_lead_verifier_binds_full_request(field_name: str) -> None:
+    from harness_core.checks import scope
+
+    with scope_fixture("acme", action="plan", targets=(X, Y), role="lead") as lead:
+        req = lead.request
+        dest = (scope.Destination("plan", X, "direct"),)
+        ok_sink = Sink()
+        assert effect(lead, dest, receiver=ok_sink).verdict == "allow"
+        ok_sink.expect((X,))
+
+        def route_config(
+            *,
+            environment: str = ENVIRONMENT,
+            deputy: str | None = None,
+            source_digest: str = PERSON.source_digest,
+        ) -> a.RouteConfig:
+            return a.RouteConfig.from_dict(
+                {
+                    "version": 1,
+                    "bindings": [
+                        {
+                            "tenant": TENANT,
+                            "environment": environment,
+                            "project": lead.store.project,
+                            "lead": LEAD,
+                            "deputy": deputy,
+                            "generation": 1,
+                            "leadership": lead.leadership.to_dict(),
+                            "source_digest": source_digest,
+                        }
+                    ],
+                }
+            )
+
+        if field_name == "group":
+            mutated = replace(
+                req, claims=replace(req.claims, group=digest("other-grp"))
+            )
+        elif field_name == "revision":
+            mutated = replace(req, claims=replace(req.claims, revision=2))
+        elif field_name == "resource_order":
+            mutated = replace(
+                req,
+                claims=replace(
+                    req.claims,
+                    resources=(req.claims.resources[1], req.claims.resources[0]),
+                ),
+            )
+        elif field_name == "extra_resource":
+            extra = a.Resource(NOTE, TENANT, lead.store.project, req.claims.unit)
+            mutated = replace(
+                req,
+                claims=replace(req.claims, resources=(*req.claims.resources, extra)),
+            )
+        elif field_name == "deputy":
+            mutated = replace(req, routes=route_config(deputy=digest("deputy")))
+        elif field_name == "release_id":
+            other_rel = digest("release-2")
+            mutated = replace(
+                req,
+                release_id=other_rel,
+                intake=replace(req.intake, release_id=other_rel),
+            )
+        elif field_name == "environment":
+            other_env = digest("env-2")
+            mutated = replace(
+                req,
+                environment=other_env,
+                routes=route_config(environment=other_env),
+            )
+        else:
+            other_digest = digest("route-source-2")
+            mutated = replace(req, routes=route_config(source_digest=other_digest))
+            actual = lead.store.check_many
+
+            def matching_digest(
+                versions: tuple[d.VersionRef, ...],
+            ) -> tuple[d.View, ...]:
+                return tuple(
+                    replace(
+                        v,
+                        provenance=replace(v.provenance, source_digest=other_digest),
+                    )
+                    if v.version == lead.leadership and v.provenance is not None
+                    else v
+                    for v in actual(versions)
+                )
+
+            with patch.object(lead.store, "check_many", side_effect=matching_digest):
+                blocked = denied(lead, dest, request=mutated)
+            assert blocked.reason == "leadership"
+            return
+
+        blocked = denied(lead, dest, request=mutated)
+        assert blocked.reason == "leadership"
+
+
+def test_lead_refuses_excluded_project(tmp_path: Path) -> None:
+    from harness_core.checks import scope
+
+    with scope_fixture("acme", action="plan", targets=(X,), role="lead") as lead:
+        dest = (scope.Destination("plan", X, "direct"),)
+        actual = lead.store.check_many
+
+        def excluded_lead(versions: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+            return tuple(
+                replace(
+                    v,
+                    record=replace(v.record, exclusions=(lead.store.project,)),
+                )
+                if v.version == lead.leadership and isinstance(v.record, d.Scope)
+                else v
+                for v in actual(versions)
+            )
+
+        with patch.object(lead.store, "check_many", side_effect=excluded_lead):
+            denied(lead, dest)
+
+        # Also prove against a real DecisionStore storing an overlapping exclusion.
+        store = d.DecisionStore(
+            paths.resolve({"HOME": str(tmp_path)}),
+            TENANT,
+            lead.store.project,
+            clock=clock.ManualClock(0),
+            tz=lead.store.tz,
+            denylist=leak.Denylist.parse(""),
+        )
+        raw_lead = lead.store.check_current(lead.leadership).record
+        assert isinstance(raw_lead, d.Scope)
+        excl_lead = replace(raw_lead, exclusions=(store.project,))
+        excl_pin = store.append(
+            grant_event(store, "lead", excl_lead, unit=store.project),
+            expected_revision=0,
+        ).version
+        routes = a.RouteConfig.from_dict(
+            {
+                "version": 1,
+                "bindings": [
+                    {
+                        "tenant": TENANT,
+                        "environment": ENVIRONMENT,
+                        "project": store.project,
+                        "lead": LEAD,
+                        "deputy": None,
+                        "generation": 1,
+                        "leadership": excl_pin.to_dict(),
+                        "source_digest": PERSON.source_digest,
+                    }
+                ],
+            }
+        )
+        root = replace(excl_lead, allowed=("plan",), targets=(X,), exclusions=())
+        parent = store.append(
+            grant_event(store, "instruction", root), expected_revision=0
+        ).version
+        approved = replace(root, parent=parent)
+        pin = store.append(
+            grant_event(
+                store,
+                "effective",
+                approved,
+                origin=replace(
+                    PERSON, source="delegation", actor=LEAD, role="lead", run=LEAD_RUN
+                ),
+            ),
+            expected_revision=0,
+        ).version
+        taken = read(store, pin, approved, LEAD_RUN)
+        assert taken.verdict == "allow"
+        real_req = replace(lead.request, intake=taken, routes=routes, approved=approved)
+        lt = a.leadership_target(
+            routes, real_req.claims, environment=ENVIRONMENT, release_id=RELEASE
+        )
+        assert isinstance(lt, str)
+        auth = Authority(
+            {
+                (excl_pin, LEAD, "lead", "verify", lt, LEAD_RUN),
+                (pin, LEAD, "lead", "plan", scope.target_set_id((X,)), LEAD_RUN),
+            }
+        )
+        denied(lead, dest, store=store, request=real_req, verifier=auth)
+
+
+def test_lead_verifier_matches_shared_target_and_strict_authority() -> None:
+    from harness_core.checks import scope
+
+    with scope_fixture("acme", action="plan", targets=(X, Y), role="lead") as lead:
+        req = lead.request
+        dest = (scope.Destination("plan", X, "direct"),)
+        expected_target = a.leadership_target(
+            req.routes,
+            req.claims,
+            environment=req.environment,
+            release_id=req.release_id,
+        )
+        assert (
+            isinstance(expected_target, str) and expected_target != lead.store.project
+        )
+        lead.verifier.calls.clear()
+        result = scope.check_current_scope(
+            lead.store, req, dest, verifier=lead.verifier
+        )
+        assert result.verdict == "allow"
+        assert lead.verifier.calls[0] == (
+            lead.leadership,
+            LEAD,
+            "lead",
+            "verify",
+            expected_target,
+            req.run,
+        )
+        # If leadership_target holds, check_current_scope holds before any verifier call.
+        lead.verifier.calls.clear()
+        with patch.object(
+            a,
+            "leadership_target",
+            return_value=a.Result("hold", "venue", "verify_route"),
+        ):
+            blocked = denied(lead, dest)
+        assert blocked.reason == "venue" and blocked.remedy == "verify_route"
+        assert not lead.verifier.calls
+
+    # Strict Authority.verify refuses any non-scope pin even if present in grants.
+    with scope_fixture("acme", action="edit", targets=(X,)) as trial:
+        obs_pin = trial.request.assignment_version
+        assert obs_pin.ref.kind == "observation"
+        grant = (obs_pin, LEAD, "lead", "verify", X, LEAD_RUN)
+        auth = Authority({grant})
+        assert (
+            auth.verify(
+                obs_pin,
+                actor=LEAD,
+                role="lead",
+                action="verify",
+                target=X,
+                run=LEAD_RUN,
+            )
+            is False
+        )
+        assert auth.calls == [grant]
+
+
+@contextmanager
+def _role_fixture(
+    action: d.Action,
+    targets: tuple[str, ...],
+    role: Literal["writer", "lead"],
+    *,
+    exclusions: tuple[str, ...] = (),
+) -> Generator[ScopeFixture[scope.ScopeRequest] | ScopeFixture[scope.LeadScopeRequest]]:
+    if role == "lead":
+        with scope_fixture(
+            "acme", action=action, targets=targets, role="lead", exclusions=exclusions
+        ) as lead_trial:
+            yield lead_trial
+    else:
+        with scope_fixture(
+            "acme", action=action, targets=targets, role="writer", exclusions=exclusions
+        ) as writer_trial:
+            yield writer_trial
+
+
+@pytest.mark.parametrize("role", ["writer", "lead"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "store_runtime",
+        "store_harness",
+        "snapshot_runtime",
+        "snapshot_harness",
+        "verifier_runtime",
+        "verifier_harness",
+        "empty_batch",
+    ],
+)
+def test_check_current_scope_error_boundary(
+    role: Literal["writer", "lead"], fault: str
+) -> None:
+    from harness_core.checks import scope
+
+    action: d.Action = "edit" if role == "writer" else "plan"
+    with _role_fixture(action, (X,), role) as trial:
+        dest = (scope.Destination(action, X, "direct"),)
+        pin = trial.request.intake.scope
+        assert pin
+
+        if fault == "store_runtime":
+            with patch.object(
+                trial.store,
+                "check_many",
+                side_effect=RuntimeError("secret-store-text"),
+            ):
+                blocked = denied(trial, dest)
+            assert blocked.reason == "unavailable"
+            assert "secret-store-text" not in repr(blocked)
+        elif fault == "store_harness":
+            with patch.object(
+                trial.store,
+                "check_many",
+                side_effect=HarnessError("decision_corrupt"),
+            ):
+                blocked = denied(trial, dest)
+            assert blocked.reason == "decision_corrupt"
+        elif fault in ("snapshot_runtime", "snapshot_harness"):
+            actual = trial.store.check_many
+            calls = 0
+            err_snap: Exception = (
+                RuntimeError("secret-snapshot-text")
+                if fault == "snapshot_runtime"
+                else HarnessError("snapshot_corrupt")
+            )
+
+            def fail_final(versions: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+                nonlocal calls
+                calls += 1
+                if role == "writer" and calls == 1:
+                    return actual(versions)
+                raise err_snap
+
+            with patch.object(trial.store, "check_many", side_effect=fail_final):
+                blocked = denied(trial, dest)
+            expected_snap = (
+                "unavailable" if fault == "snapshot_runtime" else "snapshot_corrupt"
+            )
+            assert blocked.reason == expected_snap
+            assert "secret-snapshot-text" not in repr(blocked)
+        elif fault in ("verifier_runtime", "verifier_harness"):
+            err: Exception = (
+                RuntimeError("secret-verifier-text")
+                if fault == "verifier_runtime"
+                else HarnessError("grant_service_down")
+            )
+            orig_verify = trial.verifier.verify
+
+            def fail_on_scope(*args: Any, **kwargs: Any) -> bool:
+                if args[0] == pin:
+                    raise err
+                return orig_verify(*args, **kwargs)
+
+            with patch.object(trial.verifier, "verify", side_effect=fail_on_scope):
+                blocked = denied(trial, dest)
+            expected = (
+                "unavailable" if fault == "verifier_runtime" else "grant_service_down"
+            )
+            assert blocked.reason == expected
+            assert "secret-verifier-text" not in repr(blocked)
+        else:
+            with patch.object(trial.store, "check_many", return_value=()):
+                blocked = denied(trial, dest)
+            assert blocked.reason in ("incomplete", "unavailable")
+
+        with (
+            patch.object(trial.store, "check_many", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            scope.check_current_scope(
+                trial.store, trial.request, dest, verifier=trial.verifier
+            )
+        with (
+            patch.object(trial.verifier, "verify", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            scope.check_current_scope(
+                trial.store, trial.request, dest, verifier=trial.verifier
+            )
+
+
+@pytest.mark.parametrize("fault", ["runtime", "harness", "malformed"])
+def test_plan_scope_error_boundary(
+    writer: ScopeFixture[scope.ScopeRequest], fault: str
+) -> None:
+    from harness_core.checks import scope
+
+    def raise_runtime() -> scope.Instruction:
+        raise RuntimeError("secret-plan-text")
+
+    def raise_harness() -> scope.Instruction:
+        raise HarnessError("plan_bad")
+
+    def raise_interrupt() -> scope.Instruction:
+        raise KeyboardInterrupt
+
+    if fault == "runtime":
+        res = scope.plan_scope(writer.original, None, interpret=raise_runtime)
+        assert res == scope.Plan(None, (), "hold", "unavailable")
+        assert "secret-plan-text" not in repr(res)
+    elif fault == "harness":
+        res = scope.plan_scope(writer.original, None, interpret=raise_harness)
+        assert res == scope.Plan(None, (), "hold", "plan_bad")
+    else:
+        for bad_call in (
+            lambda: scope.plan_scope(
+                cast(Any, None), None, interpret=lambda: scope.Instruction(())
+            ),
+            lambda: scope.plan_scope(
+                writer.original,
+                cast(Any, "bad"),
+                interpret=lambda: scope.Instruction(()),
+            ),
+            lambda: scope.plan_scope(
+                writer.original,
+                None,
+                interpret=lambda: scope.Instruction((writer.request.approved,)),
+                limits=cast(Any, ("bad",)),
+            ),
+            lambda: scope.plan_scope(
+                writer.original, None, interpret=lambda: cast(Any, "bad")
+            ),
+        ):
+            assert bad_call() == scope.Plan(None, (), "hold", "unavailable")
+
+    with pytest.raises(KeyboardInterrupt):
+        scope.plan_scope(writer.original, None, interpret=raise_interrupt)
+
+
+def test_assessed_error_boundary() -> None:
+    from harness_core.checks import scope
+
+    assert not scope.assessed(cast(Any, None), ())
+    assert not scope.assessed((X,), cast(Any, ((X,),)))
+    assert not scope.assessed(cast(Any, ([],)), ())
+
+    class InterruptHash:
+        def __hash__(self) -> int:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        scope.assessed(cast(Any, (InterruptHash(),)), ())
+
+
+@pytest.mark.parametrize("role", ["writer", "lead"])
+@pytest.mark.parametrize(
+    "record_target",
+    ["secondary_source", "pin", "all_file", "final_leadership", "final_slot"],
+)
+def test_file_sourced_records_hold(
+    role: Literal["writer", "lead"], record_target: str
+) -> None:
+    from harness_core.checks import scope
+
+    if role == "lead" and record_target == "final_slot":
+        return
+    action: d.Action = "edit" if role == "writer" else "plan"
+    with _role_fixture(action, (X,), role) as trial:
+        req = trial.request
+        pin = req.intake.scope
+        assert pin
+        dest = (scope.Destination(action, X, "direct"),)
+        if record_target == "secondary_source":
+            env = (
+                req.assignment.environment
+                if isinstance(req, scope.ScopeRequest)
+                else req.environment
+            )
+            obs = d.Observation(
+                pin,
+                "read",
+                RELEASE,
+                env,
+                "local",
+                "private",
+                role,
+                clock.utc_stamp(0),
+                d.ObservationStatus.OK,
+                d.Coverage(1, 1),
+                (),
+            )
+            file_obs = trial.store.append(
+                d.Event(
+                    d.RecordRef(pin.ref.key, "observation", digest("file-src")),
+                    digest("file-read")[:32],
+                    1,
+                    replace(PERSON, source="file", run=req.run),
+                    obs,
+                ),
+                expected_revision=0,
+            ).version
+            mutated = replace(req, intake=replace(req.intake, sources=(pin, file_obs)))
+            denied(trial, dest, request=mutated)
+            return
+
+        actual = trial.store.check_many
+        calls = 0
+
+        def corrupt(versions: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+            nonlocal calls
+            calls += 1
+            views = actual(versions)
+            if record_target == "all_file":
+                return tuple(
+                    replace(v, provenance=replace(v.provenance, source="file"))
+                    if v.provenance is not None
+                    else v
+                    for v in views
+                )
+            if record_target == "pin":
+                return tuple(
+                    replace(v, provenance=replace(v.provenance, source="file"))
+                    if v.version == pin and v.provenance is not None
+                    else v
+                    for v in views
+                )
+            # Only alter the final snapshot so Snapshot 1 (assignment check) passes.
+            if role == "writer" and calls == 1:
+                return views
+            target_pin = (
+                trial.leadership
+                if record_target == "final_leadership"
+                else cast(scope.ScopeRequest, req).assignment_version
+            )
+            return tuple(
+                replace(v, provenance=replace(v.provenance, source="file"))
+                if v.version == target_pin and v.provenance is not None
+                else v
+                for v in views
+            )
+
+        with patch.object(trial.store, "check_many", side_effect=corrupt):
+            denied(trial, dest)
+
+
+def test_effective_exclusions_across_plan_intersect_and_check(
+    writer: ScopeFixture[scope.ScopeRequest],
+) -> None:
+    from harness_core.checks import scope
+
+    body = writer.request.approved
+    all_excluded = replace(body, targets=(X,), exclusions=(X,))
+    p1 = scope.plan_scope(
+        writer.original, None, interpret=lambda: scope.Instruction((all_excluded,))
+    )
+    assert p1.verdict == "hold" and p1.reason == "excluded"
+
+    c_part = replace(body, targets=(X, Y), exclusions=(X,))
+    l_part = replace(body, targets=(X, Y), exclusions=(Y,))
+    p2 = scope.plan_scope(
+        writer.original,
+        None,
+        interpret=lambda: scope.Instruction((c_part,)),
+        limits=(l_part,),
+    )
+    assert p2.verdict == "hold" and p2.reason == "outside-plan"
+
+    c_keep = replace(body, targets=(X, Y, NOTE), exclusions=(X,))
+    l_keep = replace(body, targets=(X, Y, NOTE), exclusions=(Y,))
+    p3 = scope.plan_scope(
+        writer.original,
+        None,
+        interpret=lambda: scope.Instruction((c_keep,)),
+        limits=(l_keep,),
+    )
+    assert p3.verdict == "allow" and len(p3.clauses) == 1
+    assert p3.clauses[0].targets == (NOTE,)
+    assert p3.clauses[0].exclusions == (X, Y)
+    assert p3.clauses[0].narrows(l_keep)
+
+    roles: tuple[Literal["writer", "lead"], ...] = ("writer", "lead")
+    for role in roles:
+        action: d.Action = "edit" if role == "writer" else "plan"
+        with _role_fixture(action, (X, Y), role, exclusions=(Y,)) as trial:
+            trial.verifier.calls.clear()
+            denied(trial, (scope.Destination(action, Y, "direct"),))
+            assert not trial.verifier.calls
+            empty = replace(trial.request.approved, exclusions=(X, Y))
+            denied(
+                trial,
+                (scope.Destination(action, X, "direct"),),
+                request=replace(trial.request, approved=empty),
+            )
+            assert not trial.verifier.calls
