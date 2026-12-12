@@ -12,9 +12,21 @@ automatically) and changes no settings.
 
 ## Quick start
 
-[Get the repository and tools](CONTRIBUTING.md#set-up) if you need them.
-Open a terminal in the folder containing this README. Use the same machine
-and user account that run your agent.
+### Let your agent set it up
+
+1. Install T3 Code and sign in to one agent on its **Welcome** page.
+2. Open a new T3 chat and paste the entire [setup message](docs/setup-prompt.txt).
+3. Replace `PASTE_URL_HERE` with the HTTPS or SSH address from **Code**
+   on GitHub, without credentials. Press **Send**.
+
+Your agent gets the repository, links the skills and reports what it could
+verify. You approve installing uv if needed and handle sign-ins yourself.
+Never paste a password, key or sign-in code into chat.
+
+### Set up from a terminal
+
+[Get the repository and tools](CONTRIBUTING.md#set-up). From the folder
+containing this README, on the machine where your agent runs, enter
 
 ```sh
 uv sync --frozen
@@ -22,31 +34,20 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-The first command prepares a local Python environment in `.venv`. The
-second checks the skills. Expect `ok: 1 skill` if you have only `centaur`,
-or a higher count if more skills have shipped.
-Without a [private list](docs/adding-a-skill.md#check-for-private-names),
-it checks for common secrets and tells you it skipped private names.
-
-The last command previews the links for Claude Code, Codex, Antigravity and
-existing T3 Code Antigravity profiles. It installs nothing. If no agent is
-found, set one up first and repeat the preview. If the destinations look
-right, run this once to link **all** the skills in this checkout.
+Look for `ok: 1 skill` or a higher count. Without a [private list](docs/adding-a-skill.md#check-for-private-names),
+the check skips private names. The preview shows where Claude Code, Codex,
+Antigravity and its T3 profiles would get links. If no agent is found, set
+one up and repeat the preview. To install all skills, run
 
 ```sh
 uv run harness skills install
 ```
 
-Look for `installed` or `already installed` for each skill and agent. If you
-see `left alone`, read the reason on that line. The installer preserves
-unrelated folders with the same name.
+Expect `installed` or `already installed`. For `left alone`, [check the reason](docs/adding-a-skill.md#common-problems).
+Start a new chat and ask your agent to use `centaur` to check a claim.
 
-Start a fresh conversation and ask the agent to use `centaur` to check a
-claim. It should identify evidence it would need.
-
-Keep this folder where it is. The links point here, so even uncommitted edits
-can affect your agent. Pulling changes updates linked files. Run the install
-command again for newly added skills.
+Keep this folder in place. Links reflect local edits and pulled changes.
+Run the install command again to pick up new skills.
 
 ## Contribute
 

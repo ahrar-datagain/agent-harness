@@ -33,13 +33,88 @@ jobs:
           uv sync --frozen
           uv run harness skills validate
 
-      - name: Run all skill tests
+      - name: Run all skill and CLI tests
         run: |
           temp=$(cd "$RUNNER_TEMP" && pwd -P)
           TMPDIR="$temp" uv run --no-sync pytest \
             packages/harness-core/tests/skills \
-            packages/harness-cli/tests/test_skill_authoring.py \
-            packages/harness-cli/tests/test_skills_cli.py
+            packages/harness-cli/tests
+
+      - name: Check setup with no agent and with one simulated agent
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          work=$(mktemp -d "$temp/setup.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$temp"
+          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
+          mkdir "$HOME" "$work/bin"
+          ln -s "$(command -v git)" "$work/bin/git"
+
+          # Only Git and the local stub can be discovered on PATH.
+          probe() {
+            local command=$1 phase=$2 expected=$3 status=0
+            PATH="$work/bin" .venv/bin/harness "$command" --json > "$work/report" || status=$?
+            [[ "$status" == "$expected" ]] || { echo "$command $phase returned $status, expected $expected" >&2; exit 1; }
+            PYTHONOPTIMIZE=0 .venv/bin/python - "$work/report" "$command" "$phase" "$expected" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          path, command, phase, expected = sys.argv[1:]
+          report = json.loads(Path(path).read_text())
+          checks = report["checks"]
+          states = {c["code"]: c["state"] for c in checks}
+          assert report["command"] == command and report["exit_code"] == int(expected)
+          assert any(c["code"] == "t3.missing" and c["note"] for c in checks)
+          names = sorted(json.loads(Path("skills/manifest.json").read_text())["skills"])
+          changes = [f"Linked Claude Code / {name}." for name in names] if phase == "first" else []
+          assert report["changes"] == changes
+          home = Path.home()
+          if phase == "empty":
+              assert states["agents.none"] == states["skills.no_home"] == "you"
+              assert not list(home.iterdir())
+          else:
+              assert states["claude.version"] == states["claude.sign_in"] == "ok"
+              links = [c["state"] for c in checks if c["code"] == "skills.link"]
+              assert links == ["fix" if phase == "before" else "ok"] * len(names)
+              for name in names:
+                  link = home / ".claude/skills" / name
+                  if phase == "before":
+                      assert not link.exists() and not link.is_symlink()
+                  else:
+                      assert link.is_symlink() and link.samefile(Path("skills", name))
+          print(command, phase, "passed")
+          PY
+          }
+
+          probe doctor empty 3
+          probe onboard empty 3
+          mkdir "$HOME/.claude"
+          cat > "$work/bin/claude" <<'SH'
+          #!/bin/sh
+          case "$*" in
+            --version) echo '2.1.346 (Claude Code)' ;;
+            'auth status') exit 0 ;;
+            *) exit 2 ;;
+          esac
+          SH
+          chmod +x "$work/bin/claude"
+          probe doctor before 3
+          probe onboard first 0
+          snapshot() {
+            .venv/bin/python - <<'PY'
+          from pathlib import Path
+          for path in sorted(Path.home().rglob("*")):
+              stat = path.lstat()
+              print(path, stat.st_ino, stat.st_mtime_ns)
+          PY
+          }
+          snapshot > "$work/before"
+          probe doctor after 0
+          probe onboard repeat 0
+          snapshot > "$work/after"
+          cmp "$work/before" "$work/after"
 
       - name: Write and install a skill in an empty home
         # Collect both results even if a platform-specific test fails.

@@ -13,6 +13,11 @@ locally and review the changes yourself before sharing them.
 
 ## Set up
 
+Using T3 Code? Follow [Let your agent set it up](README.md#let-your-agent-set-it-up)
+with the [setup message](docs/setup-prompt.txt). Once setup succeeds, open
+the repository folder and continue with [Add a skill](#add-a-skill) or
+[Change code](#change-code). For manual setup, follow the steps below.
+
 Use macOS or Linux. On Windows, use Windows Subsystem for Linux (WSL).
 Run the commands and your agent inside the same Linux environment.
 You'll need access to this repository on GitHub, [Git](https://git-scm.com/downloads)
