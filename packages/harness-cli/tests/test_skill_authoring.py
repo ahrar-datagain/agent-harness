@@ -366,9 +366,12 @@ def test_only_checkout_links_advance_in_place(
     assert ordinary.rows[0].reason == "skill_generation_conflict"
     other = checkout.parent / "other"
     shutil.copytree(checkout / "skills", other / "skills")
-    assert run(*args, "--release-root", str(other)) == 3
-    assert "skill_generation_conflict" in capsys.readouterr().out
-    assert (directory / "centaur").resolve() == entry.parent
+    assert run(*args, "--release-root", str(other)) == 0
+    assert (
+        "now links to this checkout (it pointed to another one)"
+        in capsys.readouterr().out
+    )
+    assert (directory / "centaur").resolve() == other / "skills/centaur"
     (directory / "centaur").unlink()
     assert run(*args) == 0
     assert (directory / "centaur").resolve() == entry.parent
@@ -689,3 +692,63 @@ def test_large_folder_note(second: Path, capsys: pytest.CaptureFixture[str]) -> 
     err = capsys.readouterr().err
     assert "This skill is large." in err and "Check that it needs every file." in err
     assert "time to load" not in err
+
+
+@pytest.mark.parametrize("name", ["synced", "Upper", "a--b", "word.name", "a" * 65])
+def test_imported_name(
+    checkout: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = checkout / "skills" / name
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Check this\n---\n"
+    )
+    for action in ("update", "validate", "install"):
+        assert run(action) == 1
+        err = capsys.readouterr().err
+        assert "skill_name_invalid" in err and "reserved" in err
+
+
+def test_manifest_temp(second: Path) -> None:
+    temp = second.parent / ".manifest.json.0123456789abcdef.tmp"
+    temp.write_bytes(b"{partial")
+    assert run("validate") == 0 and temp.exists()
+    assert run("install", "--dry-run") == 0 and temp.exists()
+    assert run("update") == 0 and not temp.exists()
+    for name in (".manifest.json.0123456789abcdeg.tmp", ".other.0123456789abcdef.tmp"):
+        other = second.parent / name
+        other.touch()
+        assert run("update") == 1 and other.exists()
+        other.unlink()
+
+
+def test_linked_home_install(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = checkout.parent
+    for name in ("home", "state"):
+        actual = base / ("real-" + name)
+        actual.mkdir()
+        (base / name).symlink_to(actual)
+    (base / "home/.claude").mkdir()
+    monkeypatch.setenv("HOME", str(base / "home"))
+    assert run("install", "--dry-run") == 0
+    assert run("install") == 0
+    assert (base / "home/.claude/skills/centaur").is_symlink()
+    assert paths.resolve().home == base / "real-home"
+    assert paths.resolve().state == base / "real-state/agent-harness"
+
+
+def test_retired_skill_cli(second: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    directory = second.parents[2] / "destination"
+    args = ("install", "--home", f"example={directory}")
+    assert run(*args) == 0
+    shutil.rmtree(second)
+    assert run("update") == 0
+    capsys.readouterr()
+    link = directory / second.name
+    assert run(*args, "--dry-run") == 0
+    assert (
+        "release-notes  would remove" in capsys.readouterr().out and link.is_symlink()
+    )
+    assert run(*args) == 0
+    assert "release-notes  removed" in capsys.readouterr().out and not link.is_symlink()
+    assert run(*args) == 0 and "release-notes" not in capsys.readouterr().out

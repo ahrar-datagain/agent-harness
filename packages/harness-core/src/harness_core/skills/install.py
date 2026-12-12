@@ -90,6 +90,25 @@ def _quarantine(dest: Destination, plan: Pending, mode: str) -> Path:
     return root
 
 
+def _workspace(dest: Destination, pending: Pending, discovery: set[Path]) -> Path:
+    work = _work(dest, pending)
+    if pending.cross:
+        if any(
+            work.is_relative_to(folder) or folder.is_relative_to(work)
+            for folder in discovery
+        ):
+            raise HarnessError("skill_stage_unavailable")
+        if work.parent.stat().st_dev != dest.path.parent.stat().st_dev:
+            raise HarnessError("skill_stage_unavailable")
+        work.mkdir(mode=0o700, exist_ok=True)
+        with tree.directory(work, owned=True) as fd:
+            if os.fstat(fd).st_mode & 0o077:
+                raise HarnessError("skill_stage_unavailable")
+    else:
+        files.ensure_private_dir(work)
+    return work
+
+
 def _prepare(
     dest: Destination,
     old: Identity | None,
@@ -111,21 +130,7 @@ def _prepare(
         previous.release_id if previous else None,
         previous.identity if previous and previous.identity != old else None,
     )
-    work = _work(dest, pending)
-    if pending.cross:
-        if any(
-            work.is_relative_to(folder) or folder.is_relative_to(work)
-            for folder in discovery
-        ):
-            raise HarnessError("skill_stage_unavailable")
-        if work.parent.stat().st_dev != dest.path.parent.stat().st_dev:
-            raise HarnessError("skill_stage_unavailable")
-        work.mkdir(mode=0o700, exist_ok=True)
-        with tree.directory(work, owned=True) as fd:
-            if os.fstat(fd).st_mode & 0o077:
-                raise HarnessError("skill_stage_unavailable")
-    else:
-        files.ensure_private_dir(work)
+    work = _workspace(dest, pending, discovery)
     if backup or dest.mode == "copy":
         proven = ownership.stable_identity(work)
         if proven is None:
@@ -137,6 +142,25 @@ def _prepare(
     if old is not None:
         _quarantine(dest, pending, dest.mode)
     stage = work / name
+    if dest.checkout:
+        # Journal the private random name before creation. The provisional
+        # identity can only authorize recovery inside this stage, never the home.
+        if identify(stage) is not None:
+            raise HarnessError("skill_stage_occupied")
+        provisional = Identity(
+            "link", os.geteuid(), work.stat().st_dev, 0, str(dest.source), None
+        )
+        dest.save(
+            Receipt(
+                dest.key,
+                dest.path.name,
+                provisional,
+                pin,
+                generation,
+                replace(pending, phase="creating"),
+                True,
+            )
+        )
     try:
         if backup and pending.cross:
             target = files.ensure_private_dir(dest.private / "backups") / name
@@ -149,6 +173,8 @@ def _prepare(
         else:
             stage.mkdir(mode=0o700)
     except FileExistsError:
+        if dest.checkout:
+            dest.save(previous)
         raise HarnessError("skill_stage_occupied") from None
     identity = identify(stage)
     if identity is None:
@@ -159,7 +185,9 @@ def _prepare(
         raise HarnessError("skill_identity_changed")
     if identity.mode == "copy" and identity.copy_id is None:
         raise HarnessError("skill_identity_unsupported")
-    record = Receipt(dest.key, dest.path.name, identity, pin, generation, pending)
+    record = Receipt(
+        dest.key, dest.path.name, identity, pin, generation, pending, dest.checkout
+    )
     try:
         if identity.mode == "copy":
             _copy(dest.source, stage)
@@ -262,15 +290,7 @@ def _retain(
     return None
 
 
-def abort(dest: Destination, record: Receipt) -> Receipt | None:
-    """Undo an unpublished intent under the destination lock. Never remove the occupant."""
-    plan = record.pending
-    if (
-        plan is None
-        or identify(dest.path) == record.identity
-        or (plan.quarantine is not None and not plan.aborting)
-    ):
-        raise HarnessError("skill_pending_conflict")
+def _prior(record: Receipt, plan: Pending) -> Receipt | None:
     restore = None
     if plan.previous_pin is not None:
         prior = plan.previous_identity or plan.old
@@ -283,6 +303,19 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
             release_id=plan.previous_pin,
             generation=record.generation - 1,
         )
+    return restore
+
+
+def abort(dest: Destination, record: Receipt) -> Receipt | None:
+    """Undo an unpublished intent under the destination lock. Never remove the occupant."""
+    plan = record.pending
+    if (
+        plan is None
+        or identify(dest.path) == record.identity
+        or (plan.quarantine is not None and not plan.aborting)
+    ):
+        raise HarnessError("skill_pending_conflict")
+    restore = _prior(record, plan)
     _discard(dest, record, replace(plan, aborting=True), record.identity)
     dest.save(restore)
     return restore
@@ -340,3 +373,110 @@ def install(
     _sync(dest.path.parent)
     dest.save(replace(record, pending=None))
     return backup
+
+
+def _held(dest: Destination, plan: Pending) -> Identity | None:
+    work = _work(dest, plan)
+    stage = identify(work / plan.stage)
+    if plan.quarantine:
+        root = (work if plan.cross else dest.private) / "quarantine"
+        held = identify(root / plan.quarantine)
+        if held is not None:
+            if stage is not None:
+                raise HarnessError("skill_stage_occupied")
+            return held
+    return stage
+
+
+def settle_link(
+    dest: Destination, record: Receipt, old: Identity | None, *, write: bool
+) -> Receipt | None:
+    """Finish a published link or undo its private stage before planning for today's tree."""
+    plan = record.pending
+    if not plan:
+        return record
+    if record.identity.mode != "link" or (plan.old and plan.old.mode != "link"):
+        raise HarnessError("skill_existing_copy")
+    staged = _held(dest, plan)
+    if plan.phase == "retiring":
+        if staged and staged != record.identity:
+            raise HarnessError("skill_identity_changed")
+        if staged or plan.quarantine:
+            if write:
+                _discard(dest, record, plan, record.identity)
+                dest.forget()
+            return None
+        # The interruption preceded capture. The caller rechecks the occupant.
+        prior = replace(record, pending=None)
+        if write:
+            dest.save(prior)
+        return prior
+    if plan.phase == "creating":
+        if staged is None:
+            previous = _prior(record, plan)
+            if write:
+                dest.save(previous)
+            return previous
+        if replace(staged, ino=0) != record.identity:
+            raise HarnessError("skill_identity_changed")
+        plan = replace(plan, phase="")
+        record = replace(record, identity=staged, pending=plan)
+        if write:
+            dest.save(record)
+    # The displaced link is proof of publication even if the new link was
+    # itself moved or deleted before recovery. Never exchange a new occupant.
+    published = (staged is not None and staged == plan.old) or (
+        plan.quarantine is not None and not plan.aborting
+    )
+    if old == record.identity or published:
+        if plan.aborting:
+            raise HarnessError("skill_pending_conflict")
+        if staged is not None and staged != plan.old:
+            if old != record.identity or not plan.old or plan.quarantine:
+                raise HarnessError("skill_identity_changed")
+            if write:
+                stage = _work(dest, plan) / plan.stage
+                swap.exchange_back(stage, dest.path)
+                if identify(dest.path) != staged or identify(stage) != record.identity:
+                    raise HarnessError("skill_identity_changed")
+                abort(dest, record)
+            raise HarnessError("skill_path_occupied")
+        committed = replace(record, pending=None)
+        if write:
+            _retain(dest, record, plan, _work(dest, plan) / plan.stage)
+            if old is not None:
+                _sync(dest.path.parent)
+            dest.save(committed)
+        return committed
+    if staged is not None and staged != record.identity:
+        raise HarnessError("skill_identity_changed")
+    if plan.quarantine and not plan.aborting:
+        raise HarnessError("skill_pending_conflict")
+    return abort(dest, record) if write else _prior(record, plan)
+
+
+def retire(
+    dest: Destination, record: Receipt, old: Identity | None, discovery: set[Path]
+) -> None:
+    """Take a recorded link out of discovery before verifying and discarding it."""
+    if old is not None:
+        if old != record.identity or old.mode != "link":
+            raise HarnessError("skill_path_occupied")
+        plan = Pending(
+            old, secrets.token_hex(16), cross_volume(dest), None, phase="retiring"
+        )
+        work = _workspace(dest, plan, discovery)
+        _quarantine(dest, plan, "link")
+        pending = replace(record, checkout=True, pending=plan)
+        dest.save(pending)
+        with (
+            tree.directory(dest.path.parent) as src,
+            tree.directory(work, owned=True) as dst,
+        ):
+            swap.move_at(src, dest.path.name, dst, plan.stage)
+            if ownership.identify(work / plan.stage, dir_fd=dst) != old:
+                swap.move_at(dst, plan.stage, src, dest.path.name)
+                dest.save(record)
+                raise HarnessError("skill_path_occupied")
+        _discard(dest, pending, plan, old)
+    dest.forget()

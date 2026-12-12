@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -168,11 +169,14 @@ class Pending:
     previous_identity: Identity | None = None
     aborting: bool = False
     quarantine: str | None = None
+    phase: str = ""
 
     def document(self) -> dict[str, files.JSON]:
         # Keep prepared receipts from the original schema readable. A missing
         # destination can still have a committed receipt from an earlier repair.
         data = asdict(self)
+        if not self.phase:
+            del data["phase"]
         if self.previous_identity is None:
             del data["previous_identity"]
         if not self.aborting:
@@ -190,10 +194,12 @@ class Receipt:
     release_id: str
     generation: int
     pending: Pending | None
+    checkout: bool = False
 
     def document(self) -> dict[str, files.JSON]:
         return {
             "schema": SCHEMA,
+            **({"checkout": True} if self.checkout else {}),
             "destination_key": self.destination_key,
             "skill": self.skill,
             **asdict(self.identity),
@@ -253,6 +259,9 @@ def _parse(value: object) -> Receipt:
             quarantine = op.get("quarantine")
             if quarantine is not None:
                 quarantine = safe_name(quarantine, what="quarantine")
+            phase = op.get("phase", "")
+            if phase not in ("", "creating", "retiring"):
+                raise ValueError
             pending = Pending(
                 _identity(op["old"]) if op["old"] else None,
                 stage,
@@ -261,6 +270,7 @@ def _parse(value: object) -> Receipt:
                 _identity(previous) if previous is not None else None,
                 aborting,
                 quarantine,
+                phase,
             )
         record = Receipt(
             data["destination_key"],
@@ -269,9 +279,13 @@ def _parse(value: object) -> Receipt:
             data["release_id"],
             data["generation"],
             pending,
+            data.get("checkout", False),
         )
         if (
-            type(record.generation) is not int
+            type(record.checkout) is not bool
+            or (record.checkout and record.identity.mode != "link")
+            or (pending and pending.phase and not record.checkout)
+            or type(record.generation) is not int
             or record.generation < 1
             or not DIGEST.fullmatch(record.destination_key)
             or not DIGEST.fullmatch(record.release_id)
@@ -312,6 +326,7 @@ class Destination:
     source: Path
     releases_root: Path | None
     mode: str
+    checkout: bool = False
 
     @property
     def key(self) -> str:
@@ -345,6 +360,12 @@ class Destination:
             self.receipt, lambda _: record.document() if record else False
         )
 
+    def forget(self) -> None:
+        # The destination lock is held. Never remove lock files or backups.
+        with tree.directory(self.private, owned=True) as fd:
+            os.unlink(self.receipt.name, dir_fd=fd)
+            os.fsync(fd)
+
     def approved_link(self, target: str) -> bool:
         """Only direct version children of an explicitly approved root can be cold."""
         root = self.releases_root
@@ -376,3 +397,44 @@ class Destination:
         if record and record.identity == identity:
             return True
         return identity.target is not None and self.approved_link(identity.target)
+
+
+def retired(
+    state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
+) -> dict[Path, set[str]]:
+    """Index only checkout receipts for the requested physical homes.
+
+    Each candidate is read again under its destination lock before any change.
+    Old receipts had no checkout tag, so only this checkout can retire those.
+    """
+    result: dict[Path, set[str]] = {}
+    try:
+        with tree.directory(state, owned=True) as parent:
+            keys = os.listdir(parent)
+    except FileNotFoundError:
+        return result
+    for key in keys:
+        if not DIGEST.fullmatch(key):
+            continue
+        try:
+            with tree.directory(state / key, owned=True) as fd:
+                if os.fstat(fd).st_mode & 0o077:
+                    continue
+                doc = files.read_state(state / key / "receipt.json", default=False)
+            if doc is False:
+                continue
+            record = _parse(doc)
+        except FileNotFoundError:
+            continue
+        name = record.skill
+        if name in active or record.identity.mode != "link":
+            continue
+        source = root / "skills" / name
+        if not record.checkout and record.identity.target != str(source):
+            continue
+        for home in homes:
+            dest = Destination(home / name, state, source, None, "link", True)
+            if dest.key == key == record.destination_key:
+                result.setdefault(home, set()).add(name)
+                break
+    return result

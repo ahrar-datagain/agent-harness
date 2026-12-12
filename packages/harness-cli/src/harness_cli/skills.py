@@ -39,7 +39,8 @@ _MESSAGES = {
     "skill_path_occupied": (
         "Something else has that name.",
         "If this is your own older copy, move it outside the agent's skills folder "
-        "and run uv run harness skills install again. Otherwise, pick another name.",
+        "and run uv run harness skills install again. If it is your own outdated link, "
+        "delete just that link and run uv run harness skills install again. Otherwise, pick another name.",
     ),
     "skill_generation_conflict": (
         "This location belongs to another release.",
@@ -379,12 +380,7 @@ def rules(
 
 
 def _new(root: Path, name: str, description: str) -> None:
-    if (
-        not re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", name)
-        or len(name) > 64
-        or name == "synced"
-    ):
-        raise HarnessError("skill_name_invalid")
+    manifest.skill_name(name)
     if not description.strip() or not description.isprintable():
         raise HarnessError("skill_description_invalid")
     entry = f"""---
@@ -496,6 +492,18 @@ def link_refusal(reason: str | None) -> tuple[str, str, str]:
     return f"left alone. {what}", fix, code
 
 
+def link_action(action: str) -> str | None:
+    """Same prediction and result wording in install, doctor and onboard."""
+    return {
+        "would_relink": "would link to this checkout (it pointed to another one)",
+        "relinked": "now links to this checkout (it pointed to another one)",
+        "would_remove": "would remove the old link and its record for this retired skill",
+        "removed": "removed the old link and its record for this retired skill",
+        "would_recover": "would finish an interrupted installation",
+        "recovered": "finished an interrupted installation",
+    }.get(action)
+
+
 def _install(
     root: Path,
     release: skills.Manifest,
@@ -520,12 +528,15 @@ def _install(
     )
     if report.issue:
         raise HarnessError(report.issue)
-    names = tuple(release.skills)
+    names = report.skill_names or tuple(release.skills)
     blocked = False
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(names[row.skill])
-        if row.state == "ok":
+        change = link_action(row.action)
+        if change:
+            message = change
+        elif row.state == "ok":
             message = "already installed" if row.action == "none" else "installed"
         elif dry and row.state in ("missing", "stale_link", "broken_link"):
             message = "would install"
@@ -557,7 +568,8 @@ def _author(args: argparse.Namespace) -> int:
         changed: set[str] | None = None
         if args.action in ("new", "update"):
             try:
-                changed = _update(root, harness_version, scanner)
+                with manifest.updating(root):
+                    changed = _update(root, harness_version, scanner)
             except HarnessError as exc:
                 # A missing entry can prevent a rebuild. Still check every readable skill.
                 failure = exc

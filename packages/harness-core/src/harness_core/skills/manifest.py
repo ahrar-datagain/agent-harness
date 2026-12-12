@@ -1,10 +1,13 @@
 """One canonical release inventory. Only the caller supplies the approved digest."""
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -104,6 +107,39 @@ def load(root: Path, pin: str) -> Manifest:
         raise HarnessError("skill_manifest_missing") from None
 
 
+def _manifest_temp(name: str, info: os.stat_result) -> bool:
+    return bool(
+        re.fullmatch(r"\.manifest\.json\.[0-9a-f]{16}\.tmp", name)
+        and stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and info.st_nlink == 1
+    )
+
+
+@contextmanager
+def updating(root: Path) -> Generator[None]:
+    # Serialize cleanup with manifest writers without adding a file to skills/.
+    with tree.directory(root / "skills") as parent:
+        try:
+            fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HarnessError("skill_tree_changed") from None
+        for name, info in tree.children(parent, checkout=True):
+            if _manifest_temp(name, info):
+                os.unlink(name, dir_fd=parent)
+        yield
+
+
+def skill_name(name: str) -> str:
+    if (
+        name == "synced"
+        or len(name) > 64
+        or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+    ):
+        raise HarnessError("skill_name_invalid")
+    return name
+
+
 def contents(root: Path, *, checkout: bool) -> dict[str, int]:
     with tree.directory(root / "skills") as parent:
         return dict(
@@ -111,6 +147,7 @@ def contents(root: Path, *, checkout: bool) -> dict[str, int]:
                 (name, info.st_mode)
                 for name, info in tree.children(parent, checkout=checkout)
                 if name != "manifest.json"
+                and not (checkout and _manifest_temp(name, info))
             )
         )
 
@@ -120,7 +157,7 @@ def folder_name(name: str, mode: int) -> str:
         raise HarnessError("skill_nested_git")
     if stat.S_ISREG(mode):
         raise HarnessError("skill_loose_file")
-    return safe_name(name, what="skill")
+    return skill_name(name)
 
 
 def folders(root: Path, *, checkout: bool = False) -> tuple[str, ...]:

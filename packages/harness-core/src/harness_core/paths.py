@@ -15,7 +15,7 @@ runtime    ``XDG_RUNTIME_DIR``         none on Linux; ``$TMPDIR`` on macOS
 The harness's own directory is ``<base>/agent-harness``. An empty variable means the default. A relative one is
 refused loudly (``paths_env_relative``): an input that is accepted but ignored is worse than one that is rejected.
 
-Nothing here touches the filesystem except `HarnessPaths.roots` (``realpath``) and the ``ensure_*`` helpers, which
+Home and state roots are resolved at configuration time. Only the ``ensure_*`` helpers
 create directories 0700 through `harness_core.files.ensure_private_dir`.
 """
 
@@ -300,7 +300,7 @@ def resolve(
     the whole harness state directory; ``~/`` is the home)."""
     environ: Mapping[str, str] = os.environ if env is None else env
     kind = current_platform(platform)
-    home = _home(environ)
+    home = _home(environ).resolve()
     config = _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")) / APP
     if state_dir is not None:
         state = _state_override(state_dir, home)
@@ -314,7 +314,7 @@ def resolve(
     if runtime_base is None and kind == "darwin":
         runtime_base = _xdg(environ, "TMPDIR", None)
     runtime = runtime_base / APP if runtime_base is not None else None
-    return HarnessPaths(kind, home, config, state, data, cache, runtime)
+    return HarnessPaths(kind, home, config, state.resolve(), data, cache, runtime)
 
 
 @dataclass(frozen=True)

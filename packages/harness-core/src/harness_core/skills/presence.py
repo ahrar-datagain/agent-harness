@@ -1,6 +1,6 @@
 """Classify once per physical destination and expose evidence per requested scope."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +12,14 @@ from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
 from . import install, manifest, ownership, tree
-from .ownership import Destination, Identity, Receipt, external, identify
+from .ownership import (
+    Destination,
+    Identity,
+    Receipt,
+    external,
+    identify,
+)
+from .ownership import retired as retired_links
 from .report import Discovery, Home, Observation, Outcome, Report, Row, State
 from .snapshot import Snapshot, Visit
 
@@ -114,6 +121,89 @@ def _classify(
     return Status("drifted", mismatch) if mismatch else Status("ok")
 
 
+def _checkout_link(
+    dest: Destination,
+    spec: manifest.Manifest,
+    record: Receipt | None,
+    old: Identity | None,
+    visit: Visit,
+    clock: Clock,
+    discovery: set[Path],
+    verify: Callable[[], None],
+    write: bool,
+) -> Change:
+    retired = dest.path.name not in spec.skills
+    recovering = bool(record and record.pending)
+    if record and record.identity.mode != "link":
+        raise HarnessError("skill_existing_copy")
+    if record and record.pending:
+        if write:
+            verify()
+        record = install.settle_link(dest, record, old, write=write)
+    # A working link is sufficient for use. A matching receipt is required
+    # for any change, including later moves and retirement.
+    if old and (not record or record.identity != old):
+        if not retired and not record and old.target == str(dest.source):
+            good = Status("ok")
+            return Change(good, good)
+        raise HarnessError("skill_path_occupied")
+    if retired:
+        if (
+            record
+            and not record.checkout
+            and record.identity.target != str(dest.source)
+        ):
+            raise HarnessError("skill_path_occupied")
+        before = Status("stale_link", "skill_retired")
+        if not write:
+            return Change(before, before, "would_remove")
+        verify()
+        if record:
+            install.retire(dest, record, old, discovery)
+        return Change(before, Status("ok"), "removed")
+
+    switch = bool(record and record.identity.target != str(dest.source))
+    before = (
+        Status("missing", "skill_missing")
+        if old is None
+        else Status("stale_link", "skill_prior_release")
+        if switch
+        else Status("ok")
+    )
+    if not write:
+        if switch:
+            return Change(before, before, "would_relink")
+        if recovering:
+            return Change(
+                before, Status("unverifiable", "skill_pending"), "would_recover"
+            )
+        return Change(before, before)
+    if before.state == "ok":
+        if record and (record.release_id != spec.release_id or not record.checkout):
+            verify()
+            dest.save(
+                replace(
+                    record,
+                    release_id=spec.release_id,
+                    generation=record.generation + 1,
+                    checkout=True,
+                )
+            )
+    else:
+        verify()
+        install.install(dest, old, record, spec, visit, clock, verify, discovery)
+    action = (
+        "relinked"
+        if switch
+        else "recovered"
+        if recovering
+        else "restored"
+        if old is None
+        else "none"
+    )
+    return Change(before, Status("ok"), action)
+
+
 def _process(
     dest: Destination,
     spec: manifest.Manifest,
@@ -139,6 +229,25 @@ def _process(
         with lock:
             record = dest.read(evidence)
             old = identify(dest.path)
+
+            def verify_source() -> None:
+                if any(_sources(dest.source.parents[1], spec, visit).values()):
+                    raise HarnessError("skill_source_changed")
+
+            if checkout:
+                if any(issues.values()):
+                    raise HarnessError("skill_source_changed")
+                return _checkout_link(
+                    dest,
+                    spec,
+                    record,
+                    old,
+                    visit,
+                    clock,
+                    discovery,
+                    verify_source,
+                    writable,
+                )
             # A directory without a copy receipt is foreign even on a volume
             # without handles. Keep unresolved installs on hold until verified.
             if (
@@ -146,7 +255,14 @@ def _process(
                 and old.mode == "copy"
                 and old.copy_id is None
                 and record
-                and (record.identity.mode == "copy" or record.pending)
+                and (
+                    record.identity.mode == "copy"
+                    or (
+                        record.pending
+                        and record.pending.old
+                        and record.pending.old.mode == "copy"
+                    )
+                )
             ):
                 raise HarnessError(ownership.identity_unavailable())
             if (
@@ -172,9 +288,6 @@ def _process(
                 and old not in (record.identity, record.pending.old)
             ):
                 return Change(before, Status("foreign", "skill_path_occupied"))
-            if checkout and old and old.mode == "copy" and before.state != "foreign":
-                # Checkout installs only manage links, including after a pull.
-                raise HarnessError("skill_existing_copy")
             if not writable:
                 if (
                     pending
@@ -187,26 +300,12 @@ def _process(
                 return Change(before, before)
             if not pending and before.state == "foreign":
                 return Change(before, before)
-            # A checkout's contents can change in place. Only advance the
-            # receipt under this lock for a link to this very checkout.
-            if (
-                checkout
-                and record
-                and not pending
-                and record.identity.target == str(dest.source)
-                and (old is None or old == record.identity)
-            ):
-                previous_pin = record.release_id
             if (
                 record
                 and record.release_id != spec.release_id
                 and (pending or previous_pin != record.release_id)
             ):
                 raise HarnessError("skill_generation_conflict")
-
-            def verify_source() -> None:
-                if any(_sources(dest.source.parents[1], spec, visit).values()):
-                    raise HarnessError("skill_source_changed")
 
             if before.state == "ok" and not pending:
                 if (
@@ -334,11 +433,25 @@ def check(
     rows: list[Row] = []
     changes: dict[Path, Change] = {}
     discovery = set(modes)
+    retired: dict[Path, set[str]] = (
+        retired_links(state, root, discovery, spec.skills) if checkout else {}
+    )
+    names = (
+        *spec.skills,
+        *sorted({name for group in retired.values() for name in group}),
+    )
     for i, home in enumerate(homes):
         folder = home.skills_dir.resolve()
-        for j, name in enumerate(spec.skills):
+        for j, name in enumerate(names):
+            if name not in spec.skills and name not in retired.get(folder, ()):
+                continue
             dest = Destination(
-                folder / name, state, root / "skills" / name, releases, modes[folder]
+                folder / name,
+                state,
+                root / "skills" / name,
+                releases,
+                modes[folder],
+                checkout,
             )
             if dest.path not in changes:
                 changes[dest.path] = _process(
@@ -354,8 +467,10 @@ def check(
                     checkout,
                 )
             change = changes[dest.path]
+            # A successful retirement confirms absence, not readiness.
+            observed = Status("missing") if change.action == "removed" else change.final
             observations = _observations(
-                pin, change.final, listing.get((home, name), "unmeasured")
+                pin, observed, listing.get((home, name), "unmeasured")
             )
             rows.append(
                 Row(
@@ -371,7 +486,7 @@ def check(
                 )
             )
     issue = "skill_source_invalid" if any(issues.values()) else None
-    return Report(pin, tuple(rows), visit.hashed_files, issue)
+    return Report(pin, tuple(rows), visit.hashed_files, issue, names)
 
 
 def repair(

@@ -92,6 +92,7 @@ class Report:
     rows: tuple[Row, ...]
     hashed_files: int
     issue: str | None = None
+    skill_names: tuple[str, ...] = field(default=(), repr=False)
 
     @property
     def coverage(self) -> Outcome:
