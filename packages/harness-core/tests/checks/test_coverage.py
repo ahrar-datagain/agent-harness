@@ -37,7 +37,7 @@ NO_RETRY = {
     "option": False,
     "environment": False,
     "repository": False,
-    "history": False,
+    "history": None,
 }
 CONTROL = {
     digest("scale"): "union-cost",
@@ -130,9 +130,13 @@ def decide(step: Data, receipt: c.CoverageOutcome | None = None) -> c.CoverageOu
     timer = clock.ManualClock(step.get("now_s", USE_S) * 10**9)
     if receipt is not None:
         return c.verify_coverage(pin, receipt, verifier=verifier, clock=timer)
-    return c.check_coverage(
+    result = c.check_coverage(
         pin, adapter=step.get("adapter", adapter), verifier=verifier, clock=timer
     )
+    # Every reader decision, including early exits with only a prefix of
+    # the rows, must survive the same receiver boundary as a complete run.
+    assert c.verify_coverage(pin, result, verifier=verifier, clock=timer) == result
+    return result
 
 
 def expect_hold(
@@ -259,9 +263,11 @@ def shard_report(
         attempts=attempts if data["attempts"] is not None else None,
         history_complete=retry["history"],
         executed_xfails=tuple(
-            row.case_id
-            for row in attempts
-            if row.outcome == "xfail" and data.get("execution_proven", True)
+            dict.fromkeys(
+                row.case_id
+                for row in attempts
+                if row.outcome == "xfail" and data.get("execution_proven", True)
+            )
         ),
     )
 
@@ -1157,6 +1163,11 @@ def test_expiry_during_authentication(receiver: bool) -> None:
         "hold",
         "expired-waiver",
     )
+    assert (result.waived, result.waivers, result.empty_partitions) == (
+        frozenset(),
+        (),
+        (),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1226,6 +1237,7 @@ def test_whole_entry_guard(
             reason,
         )
         assert "sensitive content" not in repr(result)
+        assert c.verify_coverage(pin, result, verifier=None) == result
 
 
 def test_malformed_nested_scope_and_outcome_are_guarded() -> None:
@@ -1320,7 +1332,8 @@ def measure(
         step["retry"].update(plugin=True, history=True)
         step["reports"][0].update(
             ran=attempts,
-            attempts=[["case-0", n, "passed"] for n in range(1, attempts + 1)],
+            attempts=[["case-0", n, "failed"] for n in range(1, attempts)]
+            + [["case-0", attempts, "passed"]],
         )
     pin, adapter, authority = prepare(step)
     batch = adapter.batch
@@ -1354,7 +1367,19 @@ def measure(
             tracemalloc.stop()
         if active:
             gc.enable()
-    assert (result.status, result.verdict, result.reason) == ("complete", "allow", None)
+    if attempts > 1:
+        assert (result.status, result.verdict, result.reason) == (
+            "complete",
+            "hold",
+            "retry-hidden",
+        )
+        assert result.retried == result.failed == {digest("case-0")}
+    else:
+        assert (result.status, result.verdict, result.reason) == (
+            "complete",
+            "allow",
+            None,
+        )
     assert len(result.executed) == size
     assert reports.scans == store.reads == authority.calls == 1
     assert reports.visits == workers and all(stream.scans == 1 for stream in streams)
@@ -1697,6 +1722,8 @@ def candidate(step: Data) -> c.CoverageOutcome:
         missing=expected - executed,
         failed=failed,
         skipped=skipped,
+        retried=frozenset(a.case_id for a in facts.attempts if a.number > 1),
+        xfailed=frozenset(a.case_id for a in facts.attempts if a.outcome == "xfail"),
         waived=frozenset(w.case_id for w in plan.waivers),
         gates=facts.gates,
         attempts=facts.attempts,
@@ -1800,3 +1827,173 @@ def test_static_only_skip_still_needs_a_productive_lane(entry: str) -> None:
     step["reports"][0].update(attempts=[["two", 1, "skipped"]], ran=0)
     assert gate(step["reports"][0]).verdict == "ZERO-RUN"
     expect_hold(step, "empty", receipt=candidate(step) if entry == "receiver" else None)
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+@pytest.mark.parametrize("pool", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "reason"),
+    [
+        ("xfail", "passed", "xpass"),
+        ("passed", "xfail", "xpass"),
+        ("passed", "passed", "attempt-sequence"),
+        ("xfail", "xfail", "attempt-sequence"),
+        ("skipped", "skipped", "attempt-sequence"),
+    ],
+)
+def test_repeated_case_cannot_pass(
+    entry: str, pool: bool, first: str, second: str, reason: str
+) -> None:
+    step = scheduled(2, (0, 1, 0, 1), True) if pool else sample("06.n.optional-covered")
+    step["retry"].update(plugin=True, history=True)
+    lane = step["reports"][-1]
+    if first != "skipped" and not pool:
+        # Keep the waiver's alternate a separate, clean passing case.
+        step["plan"]["a"].append("three")
+        lane["discovered"].append("three")
+        lane["selected"].append("three")
+        lane["attempts"].append(["three", 1, "passed"])
+    index = 0 if pool and first != "skipped" else -1
+    case = lane["attempts"][index][0]
+    if "xfail" in (first, second):
+        step["expected_failures"] = [case]
+    lane["attempts"][index] = [case, 1, first]
+    lane["attempts"].append([case, 2, second])
+    lane["ran"] = sum(row[2] != "skipped" for row in lane["attempts"])
+    receipt = candidate(step) if entry == "receiver" else None
+    result = decide(step, receipt)
+    assert (result.status, result.verdict, result.reason) == ("invalid", "hold", reason)
+    assert result.retried == {digest(case)}
+    assert (result.waived, result.waivers) == (frozenset(), ())
+
+
+@pytest.mark.parametrize("retries", [False, True])
+def test_explicit_incomplete_history_overrides_configuration(retries: bool) -> None:
+    step = sample()
+    step["retry"].update(plugin=retries, history=False)
+    expect_hold(step, "retry-history", state="pending")
+    step["retry"]["history"] = None
+    if retries:
+        expect_hold(step, "retry-history", state="pending")
+    else:
+        assert decide(step).verdict == "allow"
+
+
+def test_strict_xpass_accounts_for_its_own_exit() -> None:
+    step = sample("06.g.all-shards")
+    strict, other = step["reports"]
+    step["expected_failures"] = ["two"]
+    strict["attempts"][0][2] = "xpass"
+    strict.update(exit=1, report_exit=1)
+    result = decide(step)
+    assert (result.status, result.verdict, result.reason) == (
+        "complete",
+        "hold",
+        "xpass",
+    )
+    assert result.issues == ("xpass", "nonzero-exit")
+    assert result.xpassed == {digest("two")}
+    other.update(exit=1, report_exit=1)
+    expect_hold(step, "unattributed-exit")
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (None, "unproven"),
+        (False, "unverified"),
+        (1, "unverified"),
+        (HarnessError("custom_probe"), "custom_probe"),
+        (RuntimeError("sensitive content"), "unavailable"),
+    ],
+)
+def test_failed_authentication_keeps_diagnostics_only(
+    entry: str, empty: bool, answer: object, reason: str
+) -> None:
+    step = failed_with_exception(empty)
+    original = decide(step)
+    assert original.empty_partitions if empty else original.waived and original.waivers
+    step["verifier"] = answer
+    held = decide(step, original if entry == "receiver" else None)
+    state = "pending" if answer is None else "invalid"
+    assert (held.status, held.verdict, held.reason) == (state, "hold", reason)
+    assert held.failed == original.failed == {digest("one")}
+    assert held.issues == (reason, "failed", "nonzero-exit")
+    assert (held.waived, held.waivers, held.empty_partitions) == (frozenset(), (), ())
+    pin, _, authority = prepare(step)
+    assert c.verify_coverage(pin, held, verifier=authority) == held
+    assert not authority.calls
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "executed",
+        "missing",
+        "skipped",
+        "failed",
+        "errors",
+        "retried",
+        "xfailed",
+        "xpassed",
+        "waived",
+        "waivers",
+        "empty_partitions",
+        "bare",
+        "unknown",
+        "secondary",
+        "invented-failure",
+    ],
+)
+def test_refusal_cannot_smuggle_diagnostics(pending: bool, field: str) -> None:
+    step = sample("06.g.all-shards")
+    first, second = step["reports"]
+    first["attempts"][0][2] = "failed"
+    first.update(exit=1, report_exit=1)
+    second["end"] = None if pending else False
+    pin, adapter, authority = prepare(step)
+    original = run_source(pin, adapter, authority)
+    assert original.reason == ("unproven" if pending else "truncated")
+    assert original.failed == {digest("two")} and len(original.gates) == 2
+    assert c.verify_coverage(pin, original, verifier=authority) == original
+    if field in {"waivers", "empty_partitions"}:
+        changed = replace(original, **{field: ("untrusted",)})
+    elif field in {"bare", "unknown"}:
+        code = "invented" if field == "bare" else "new-domain-token"
+        changed = replace(original, reason=code, issues=(code,))
+    elif field in {"secondary", "invented-failure"}:
+        extra = "new-domain-token" if field == "secondary" else "error"
+        changed = replace(original, issues=(*original.issues, extra))
+    else:
+        group = getattr(original, field)
+        changed = replace(
+            original,
+            **{field: frozenset() if group else frozenset({digest("phantom")})},
+        )
+    assert weak_summary(step, changed) is changed
+    held = c.verify_coverage(pin, changed, verifier=authority)
+    assert (held.status, held.verdict, held.reason) == (
+        "invalid",
+        "hold",
+        "inconsistent",
+    )
+    assert (held.waived, held.waivers, held.empty_partitions) == (frozenset(), (), ())
+    assert "untrusted" not in repr(held) and digest("phantom") not in repr(held)
+    assert not authority.calls
+
+
+def test_empty_refusal_cannot_claim_phantom_failure() -> None:
+    pin, adapter, authority = prepare(sample())
+    original = run_source(pin, Source(None), authority)
+    assert c.verify_coverage(pin, original, verifier=None) == original
+    forged = replace(original, failed=frozenset({digest("phantom")}))
+    held = c.verify_coverage(pin, forged, verifier=authority)
+    assert (held.status, held.reason, held.failed) == (
+        "invalid",
+        "inconsistent",
+        frozenset(),
+    )
+    assert adapter.reads == authority.calls == 0

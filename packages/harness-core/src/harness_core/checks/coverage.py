@@ -220,12 +220,76 @@ class CoverageAdapter(Protocol):
 class CoverageVerifier(Protocol):
     """Match the entire candidate to current independent facts in one operation.
 
+    On receipt, confirm check_coverage issued this exact outcome for this
+    binding. The outcome omits the inventory's expected-failure declarations
+    and the producer's retry configuration and history guarantees.
     Include the start, every attempt and gate, exact inventory, exception and
     xfail approvals, recorder and invocation. A caller-supplied receipt alone
     cannot prove any of those facts. The receiver never opens reports.
     """
 
     def verify(self, binding: CoverageBinding, outcome: CoverageOutcome, /) -> bool: ...
+
+
+_REASONS = frozenset(
+    {
+        "all-skipped",
+        "attempt-sequence",
+        "base-judgment",
+        "binding-mismatch",
+        "collection-error",
+        "count-mismatch",
+        "deselected",
+        "discovery-mismatch",
+        "duplicate-shard",
+        "empty",
+        "empty-approval",
+        "error",
+        "exit-mismatch",
+        "expired-waiver",
+        "failed",
+        "gate-edit",
+        "incomplete",
+        "inconsistent",
+        "interrupted",
+        "invalid-start",
+        "invalid-waiver",
+        "inventory-mismatch",
+        "missing-shard",
+        "mixed-skip",
+        "nonzero-exit",
+        "outcome",
+        "partition-mismatch",
+        "provenance",
+        "removed",
+        "retry-contradiction",
+        "retry-hidden",
+        "retry-history",
+        "selection-mismatch",
+        "shard-mismatch",
+        "truncated",
+        "unattributed-exit",
+        "unavailable",
+        "unexpected-case",
+        "unexpected-shard",
+        "unproven",
+        "unverified",
+        "xfail",
+        "xpass",
+    }
+)
+
+
+def _reason(token: str) -> bool:
+    # HarnessError enforces the alphabet and length. Also require the
+    # documented area_what form so a bare word cannot invent a domain reason.
+    return type(token) is str and (
+        token in _REASONS
+        or (
+            re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", token) is not None
+            and HarnessError(token).code == token
+        )
+    )
 
 
 class _Refusal(Exception):
@@ -301,6 +365,8 @@ def _count(value: int | None, expected: int) -> None:
 def _hold(
     reason: str, status: Status = "invalid", result: CoverageOutcome | None = None
 ) -> CoverageOutcome:
+    if not _reason(reason):
+        reason = "inconsistent"
     if result is None:
         return CoverageOutcome(
             binding=None,
@@ -316,6 +382,9 @@ def _hold(
         verdict="hold",
         reason=reason,
         issues=tuple(dict.fromkeys((reason, *result.issues))),
+        waived=frozenset(),
+        waivers=(),
+        empty_partitions=(),
     )
 
 
@@ -331,6 +400,7 @@ class _Trace:
         self.retried: set[Digest] = set()
         self.executed: set[Digest] = set()
         self.red: set[Digest] = set()
+        self.nonzero: set[Digest] = set()
         self.evidence: set[Digest] = set()
 
     def gate(self, lane: d.Gate) -> None:
@@ -338,6 +408,8 @@ class _Trace:
         lane.__post_init__()
         _require(lane.lane not in self.gates, "duplicate-shard")
         self.gates[lane.lane] = lane
+        if lane.exit:
+            self.nonzero.add(lane.lane)
 
     def add(self, row: Attempt, *, dynamic: bool, no_retry: bool) -> None:
         _require(
@@ -371,13 +443,27 @@ class _Trace:
         if row.outcome != "skipped":
             self.ran[row.shard] += 1
             self.executed.add(case)
-        if row.outcome in ("failed", "error"):
+        if row.outcome in ("failed", "error", "xpass"):
             self.red.add(row.shard)
+
+    def _issues(self) -> tuple[str, ...]:
+        """Only diagnostics derivable from this prefix of the observed stream."""
+        issues: list[str] = []
+        if not self.nonzero <= self.red:
+            issues.append("unattributed-exit")
+        if self.retried & (self.results["failed"] | self.results["error"]):
+            issues.append("retry-hidden")
+        for outcome in ("failed", "error", "xpass"):
+            if self.results[outcome]:
+                issues.append(outcome)
+        if self.nonzero:
+            issues.append("nonzero-exit")
+        return tuple(issues)
 
     def outcome(
         self,
-        binding: CoverageBinding,
-        start: Stamp,
+        binding: CoverageBinding | None,
+        start: Stamp | None,
         expected: frozenset[Digest],
         required: frozenset[Digest],
         discovered: frozenset[Digest],
@@ -388,12 +474,14 @@ class _Trace:
         *,
         dynamic: bool,
     ) -> CoverageOutcome:
+        issues = self._issues()
         return CoverageOutcome(
             binding=binding,
             started_at=start,
             status="complete",
-            verdict="allow",
-            reason=None,
+            verdict="hold" if issues else "allow",
+            reason=issues[0] if issues else None,
+            issues=issues,
             expected=expected,
             required=required,
             discovered=discovered,
@@ -481,8 +569,6 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
     zero = False
     unexpected_execution = False
     wrong_count = False
-    nonzero = False
-    unattributed = False
     uncounted = False
     for gate in result.gates:
         if gate.count_source == "none":
@@ -491,24 +577,9 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
             wrong_count |= gate.tests_ran != trace.ran[gate.lane]
         zero |= not gate.expect_zero and not trace.ran[gate.lane]
         unexpected_execution |= gate.expect_zero and trace.ran[gate.lane] > 0
-        nonzero |= gate.exit != 0
-        unattributed |= gate.exit != 0 and gate.lane not in trace.red
 
-    issues: list[str] = []
-    if unattributed:
-        issues.append("unattributed-exit")
-    if result.retried & (result.failed | result.errors):
-        issues.append("retry-hidden")
-    if result.failed:
-        issues.append("failed")
-    if result.errors:
-        issues.append("error")
-    if result.xpassed:
-        issues.append("xpass")
-    if nonzero:
-        issues.append("nonzero-exit")
-    if issues:
-        result = replace(result, verdict="hold", reason=issues[0], issues=tuple(issues))
+    if result.xfailed & trace.results["passed"]:
+        return _hold("xpass", result=result)
     if unexpected_execution:
         return _hold("empty-approval", result=result)
     # A worker owns every assignment it reported, including explicit skips.
@@ -520,11 +591,9 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
     try:
         waived = _exceptions(result, now)
     except _Refusal as exc:
-        return _hold(
-            exc.reason, exc.status, replace(result, waivers=(), empty_partitions=())
-        )
+        return _hold(exc.reason, exc.status, result)
     result = replace(result, waived=waived)
-    if unattributed:
+    if "unattributed-exit" in result.issues:
         return _hold("unattributed-exit", result=result)
     if wrong_count:
         return _hold("count-mismatch", result=result)
@@ -542,6 +611,8 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         return _hold("incomplete", result=result)
     if result.skipped != waived or result.missing != waived:
         return _hold("mixed-skip", result=result)
+    if result.retried - result.failed - result.errors - result.xpassed:
+        return _hold("attempt-sequence", result=result)
     # A final failure with a successful process exit cannot prove an intentional red.
     if any(
         row.outcome in ("failed", "error") and not trace.gates[row.shard].exit
@@ -715,7 +786,7 @@ class _Reader:
         _require(type(counts) is ReportCounts, "count-mismatch")
         history = report.history_complete
         _require(history is None or type(history) is bool, "retry-contradiction")
-        self.pending |= not self.no_retry and history is not True
+        self.pending |= history is False or (history is None and not self.no_retry)
         if self.no_retry and counts.retries:
             raise _Refusal("retry-contradiction")
 
@@ -805,10 +876,7 @@ def _receipt(
         and type(result.verdict) is str
         and result.verdict in ("allow", "hold")
         and type(result.issues) is tuple
-        and all(
-            type(t) is str and re.fullmatch("[a-z][a-z0-9_-]*", t)
-            for t in result.issues
-        )
+        and all(map(_reason, result.issues))
         and len(set(result.issues)) == len(result.issues)
         and (result.reason is None or type(result.reason) is str)
         and result.reason == (result.issues[0] if result.issues else None)
@@ -846,18 +914,15 @@ def _receipt(
         trace.gate(gate)
     for row in result.attempts:
         trace.add(row, dynamic=result.dynamic, no_retry=False)
-    if result.status != "complete":
-        _require(result.verdict == "hold" and result.reason is not None)
-        return result
     _require(
-        result.binding is not None
-        and result.required <= result.expected
-        and result.discovered == result.expected == result.selected
-        and not result.deselected
+        result.required <= result.expected
+        and result.discovered <= result.expected
+        and result.selected.isdisjoint(result.deselected)
+        and result.selected | result.deselected == result.discovered
     )
     candidate = trace.outcome(
-        binding,
-        _known(result.started_at),
+        result.binding,
+        result.started_at,
         result.expected,
         result.required,
         result.discovered,
@@ -867,10 +932,29 @@ def _receipt(
         result.empty_partitions,
         dynamic=result.dynamic,
     )
+    if result.status != "complete":
+        _require(result.reason is not None)
+        # A partial report can stop before its expected cases or counts
+        # reconcile. Rebuild only what the validated prefix establishes.
+        refusal = _hold(_known(result.reason), result.status, candidate)
+        if refusal != result:
+            return _hold("inconsistent", result=candidate)
+        return refusal
+    _require(
+        result.binding is not None
+        and result.discovered == result.expected == result.selected
+        and not result.deselected
+    )
     # Never carry a caller's fabricated detail sets through a later refusal.
     _require(
         candidate
-        == replace(result, verdict="allow", reason=None, issues=(), waived=frozenset())
+        == replace(
+            result,
+            verdict=candidate.verdict,
+            reason=candidate.reason,
+            issues=candidate.issues,
+            waived=frozenset(),
+        )
     )
     checked = _judge(candidate, trace, _now(clock))
     if checked.status == "complete":
