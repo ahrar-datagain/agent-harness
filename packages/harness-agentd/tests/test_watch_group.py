@@ -392,6 +392,19 @@ def answer(q: watch.Challenge, status: Answer = "CONFIRMED") -> watch.Verdict:
     )
 
 
+def room_store(
+    home: Path, project_id: str, timer: clock.ManualClock
+) -> d.DecisionStore:
+    return d.DecisionStore(
+        paths.resolve({"HOME": str(home)}),
+        TENANT,
+        project_id,
+        clock=timer,
+        tz=dt.UTC,
+        denylist=leak.Denylist.parse("privatefixture"),
+    )
+
+
 class Room:
     """One real project with distinct roles, grants, slots and decision heads."""
 
@@ -404,14 +417,7 @@ class Room:
         run: watch.Execution | None = None,
     ):
         self.timer = clock.ManualClock(0)
-        self.store = d.DecisionStore(
-            paths.resolve({"HOME": str(home)}),
-            TENANT,
-            ref(project),
-            clock=self.timer,
-            tz=dt.UTC,
-            denylist=leak.Denylist.parse("privatefixture"),
-        )
+        self.store = room_store(home, ref(project), self.timer)
         self.lead = d.Scope(
             1,
             FLOW,
@@ -2784,11 +2790,39 @@ def test_abort_cannot_replace_a_newer_turn(tmp_path: Path) -> None:
     assert len(r.transport.attempts) == 2
 
 
-@pytest.mark.parametrize("event", ["renewed", "retired"])
-def test_binding_lost_under_action_scope_change(tmp_path: Path, event: str) -> None:
-    r = Room(tmp_path)
+def assert_stable_replan(r: Room, home: Path, reason: str) -> None:
     held = r.subject.checkpoint
     assert held
+
+    def check(attempts: int, head: d.VersionRef | None = None) -> None:
+        result = r.consume()
+        assert result.verdict == "hold" and result.needs_lead_replan
+        assert result.reason == reason and result.head == head
+        assert result.cost.sent == 0 and len(r.transport.attempts) == attempts
+        assert r.store.check_current(held).version == held
+
+    check(0)
+    r.store = room_store(home, r.store.project, r.timer)
+    assert not r.store.rebuild().gaps
+    check(0)
+    other = unrelated_turn(r)
+    assert other.verdict == "allow" and other.head
+    assert len(r.transport.attempts) == 1
+    check(1, other.head)
+
+
+@pytest.mark.parametrize("event", ["renewed", "revoked", "expired"])
+def test_binding_lost_under_action_scope_change(tmp_path: Path, event: str) -> None:
+    r = Room(tmp_path, routine=event == "expired")
+    if event == "expired":
+        # Pin the first blocking checkpoint to a shorter-lived writer scope.
+        short = replace(r.writer.approved, expires=clock.utc_stamp(10**9))
+        r.writer = renew_scope(r, replace(r.writer, approved=short))
+        advance_subject(r)
+        r.batch = replace(r.batch, advisory=False)
+    held = r.subject.checkpoint
+    assert held
+    assert r.store.check_current(held).status == "held"
     if event == "renewed":
         req = renew_scope(r, r.writer)
         assert (
@@ -2801,15 +2835,15 @@ def test_binding_lost_under_action_scope_change(tmp_path: Path, event: str) -> N
             r.challenge(req, previous=r.subject)
         with pytest.raises(HarnessError, match="premise_invalid"):
             r.challenge(req, previous=r.subject, detail="Fresh observation")
+    elif event == "expired":
+        r.timer.advance(2)
     else:
         revoke_scope(r, r.writer.intake.scope)
-    result = r.consume()
-    assert (
-        result.verdict == "hold"
-        and result.reason == "action-scope-" + event
-        and result.needs_lead_replan
+    assert_stable_replan(
+        r,
+        tmp_path,
+        "action-scope-renewed" if event == "renewed" else "action-scope-retired",
     )
-    assert not result.head and not r.transport.attempts
     prior = r.store.check_current(held)
     assert prior.version == held and prior.status == "invalidated"
 
@@ -2896,12 +2930,7 @@ def test_unrecognized_checkpoint_lineage_goes_to_lead(tmp_path: Path) -> None:
         question=replace(r.subject.question, generation=2),
     )
     r.batch = replace(r.batch, subjects=(r.subject,))
-    result = r.consume()
-    assert (
-        result.needs_lead_replan
-        and result.verdict == "hold"
-        and not r.transport.attempts
-    )
+    assert_stable_replan(r, tmp_path, "replan")
 
 
 def test_large_sequence_on_legacy_claim_is_a_floor(tmp_path: Path) -> None:

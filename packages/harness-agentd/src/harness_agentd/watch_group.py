@@ -3,6 +3,8 @@
 The trusted receiver resolves identities, grants, an approved neutral packet
 and the attributed workspace changes. A watch receipt describes coverage
 only. A dependent operation must independently pass the premise check.
+Before a claim, each submission reports any required lead replan through
+Result.needs_lead_replan and Result.reason without changing WATCH_STATE.md.
 
 The store's durable event index bounds attempts even after a group drops old
 subjects. For each tenant, project, pending premise, evidence and revision,
