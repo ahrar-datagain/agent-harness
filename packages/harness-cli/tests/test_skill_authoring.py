@@ -910,3 +910,153 @@ def test_wrapped_description_ends_at_mark(
     err = capsys.readouterr().err
     assert "skill_link_invalid" not in err
     assert ("skill_description_comment" in err) == (not value.startswith('"'))
+
+
+@pytest.mark.parametrize(
+    ("description", "problem"),
+    [
+        (r"<a href=\"SKILL.md\">self</a>", ""),
+        (r"literal \\[notlink](bad.md)", ""),
+        (r"[bad]\x28../outside.md\x29", "skill_link_invalid"),
+        (r"Use \u0072ead_file here", "skill_tool_reference"),
+    ],
+)
+def test_multiline_escaped_markdown(
+    second: Path, description: str, problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        '---\nname: release-notes\ndescription: "Line 1\n  ' + description + '"\n---\n'
+    )
+    assert run("update") == int(problem == "skill_link_invalid")
+    err = capsys.readouterr().err
+    if problem:
+        assert problem in err and "SKILL.md:3 " in err
+    else:
+        assert "skill_link_invalid" not in err
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o777, 0o720, 0o500, 0o000])
+def test_receipt_folder_permissions(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: int,
+) -> None:
+    home = checkout.parent
+    binary = home / "bin"
+    binary.mkdir()
+    monkeypatch.setenv("PATH", str(binary))
+    for name in ("git", "claude"):
+        path = binary / name
+        path.write_text(
+            '#!/bin/sh\nif [ "$1" = --version ]; then echo 2.1.346; fi\nexit 0\n'
+        )
+        path.chmod(0o700)
+    agent = home / ".claude"
+    agent.mkdir()
+    assert run("new", "example", "--description", "Check an example.") == 0
+    assert run("install") == 0
+    capsys.readouterr()
+    link = agent / "skills/centaur"
+    folder = _receipt(link).parent
+    original = _receipt(link).read_bytes()
+    location = f"$XDG_STATE_HOME/agent-harness/skills/{folder.name}"
+    safe = mode in (0o755, 0o750)
+    try:
+        for argv in (
+            ["skills", "install", "--dry-run"],
+            ["doctor"],
+            ["skills", "install"],
+            ["onboard"],
+        ):
+            folder.chmod(mode)
+            assert harness_cli.main(argv) == (0 if safe else 3)
+            out, err = capsys.readouterr()
+            assert not err and str(home) not in out
+            assert link.readlink() == checkout / "skills/centaur"
+            if safe:
+                assert location not in out
+                if argv[0] == "onboard":
+                    assert "No changes." in out and "No required steps." in out
+                else:
+                    assert "centaur" in out
+            else:
+                assert (
+                    location in out
+                    and "0700" in out
+                    and "uv run harness skills install" in out
+                )
+                assert "receipt.json" not in out and "Delete" not in out
+                if argv[0] != "skills":
+                    assert "[you]" in out
+            # Onboard runs the installer only if something needs repair.
+            write = argv == ["skills", "install"]
+            assert folder.stat().st_mode & 0o777 == (0o700 if safe and write else mode)
+        (link.parent / "example").unlink()
+        capsys.readouterr()
+        assert harness_cli.main(["onboard"]) == (0 if safe else 3)
+        assert (link.parent / "example").is_symlink()
+        assert folder.stat().st_mode & 0o777 == (0o700 if safe else mode)
+        assert (location in capsys.readouterr().out) == (not safe)
+    finally:
+        folder.chmod(0o700)
+    assert _receipt(link).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("bad", "hint"),
+    [
+        (b"re:", "pattern"),
+        (b"re:[", "regular expression"),
+        (b"re:a*", "empty"),
+        (b"!!!", "letters"),
+        (b"a" * 65537, "65536"),
+        (b"\xff", "UTF-8"),
+    ],
+    ids=["missing", "syntax", "empty", "punctuation", "long", "encoding"],
+)
+def test_private_list_error_location(
+    checkout: Path, bad: bytes, hint: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    private = paths.resolve().leak_denylist
+    private.parent.mkdir(parents=True)
+    name = secrets.token_hex(16)
+    private.write_bytes(name.encode() + b"\r\n# comment\r\n" + bad + b"\n")
+    assert run("validate") == 1
+    out, err = capsys.readouterr()
+    assert "line 3" in err and hint in err
+    assert name not in out + err and str(checkout.parent) not in out + err
+
+
+@pytest.mark.parametrize(
+    ("bad", "line"),
+    [
+        (b"# agent-harness leak-denylist.sealed v2 salt-id=invalid", 2),
+        (b"invalid", 2),
+        (
+            b"# agent-harness leak-denylist.sealed v3 salt-id="
+            + b"0" * 16
+            + b" q=3 entries=1 regex-local-only=0",
+            2,
+        ),
+    ],
+)
+def test_sealed_list_recovery(
+    checkout: Path, bad: bytes, line: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = checkout.parent / "sealed"
+    path.write_bytes(b"\n" + bad + b"\n")
+    with path.open() as stream:
+        assert (
+            run(
+                "validate",
+                "--sealed-list",
+                str(path),
+                "--salt-fd",
+                str(stream.fileno()),
+            )
+            == 1
+        )
+    out, err = capsys.readouterr()
+    assert f"line {line}" in err and "sealed list" in err and "original" in err
+    assert str(path) not in out + err and "salt-id=" not in out + err

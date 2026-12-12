@@ -162,7 +162,10 @@ def frontmatter(text: str, name: str) -> tuple[str, DescriptionSource, list[Text
         value = description
         if stop.line > node.start_mark.line:
             raw = body[node.start_mark.index : stop.index]
-            value = "\n".join(line.lstrip() for line in raw.splitlines())
+            # Only double-quoted YAML decodes escapes. The decoded text
+            # decides which Markdown delimiters the agent will actually see.
+            if node.style != '"' or "\\" not in raw:
+                value = "\n".join(line.lstrip() for line in raw.splitlines())
         source = DescriptionSource(start, value)
         if node.style is None and body[stop.index :].lstrip(" \t").startswith("#"):
             issues.append(TextIssue("skill_description_comment", stop.line + 2))

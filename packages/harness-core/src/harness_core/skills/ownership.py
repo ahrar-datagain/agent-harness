@@ -8,8 +8,8 @@ import os
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping
-from contextlib import nullcontext
+from collections.abc import Generator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
@@ -323,16 +323,34 @@ def external(path: Path | None) -> dict[str, Receipt]:
         raise HarnessError("skill_ownership_invalid") from None
 
 
+@contextmanager
+def receipt_folder(private: Path) -> Generator[int | None]:
+    """Apply the same checks before reading a receipt or narrowing its folder."""
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(tree.directory(private, owned=True))
+            folder = os.fstat(fd)
+        except FileNotFoundError:
+            yield None
+            return
+        except OSError, HarnessError:
+            raise HarnessError("skill_receipt_folder_invalid") from None
+        mode = stat.S_IMODE(folder.st_mode)
+        if (
+            folder.st_uid != os.geteuid()
+            or mode & 0o022
+            or mode & files.DIR_MODE != files.DIR_MODE
+        ):
+            raise HarnessError("skill_receipt_folder_invalid")
+        yield fd
+
+
 def _stored(private: Path) -> Receipt | None:
     """The inventory and the locked row must use the same receipt checks."""
-    try:
-        with tree.directory(private, owned=True) as fd:
-            folder = os.fstat(fd)
-            if (
-                folder.st_uid != os.geteuid()
-                or stat.S_IMODE(folder.st_mode) != files.DIR_MODE
-            ):
-                raise ValueError
+    with receipt_folder(private) as fd:
+        if fd is None:
+            return None
+        try:
             info = os.stat("receipt.json", dir_fd=fd, follow_symlinks=False)
             if (
                 not stat.S_ISREG(info.st_mode)
@@ -342,11 +360,11 @@ def _stored(private: Path) -> Receipt | None:
             ):
                 raise ValueError
             doc = files.read_state(private / "receipt.json", default=False)
-        return _parse(doc) if doc is not False else None
-    except FileNotFoundError:
-        return None
-    except OSError, HarnessError, ValueError, RecursionError:
-        raise HarnessError("skill_receipt_invalid") from None
+            return _parse(doc) if doc is not False else None
+        except FileNotFoundError:
+            return None
+        except OSError, HarnessError, ValueError, RecursionError:
+            raise HarnessError("skill_receipt_invalid") from None
 
 
 @dataclass(frozen=True)

@@ -74,8 +74,13 @@ def _read_text(path: Path, missing: str) -> str:
         ) from None
     try:
         return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise LeakError("leak_list_not_utf8", rule="S10") from None
+    except UnicodeDecodeError as error:
+        # Count with parse()'s line boundaries, including CRLF. A stand-in
+        # for the bad byte counts the current line even at its first byte.
+        number = len((data[: error.start].decode("utf-8") + "?").splitlines())
+        raise LeakError(
+            "leak_list_not_utf8", rule="S10", detail={"line": number}
+        ) from None
 
 
 @final
@@ -321,7 +326,9 @@ class SealedDenylist:
             or (entries and q < MIN_ENTRY_CHARS)
         ):
             raise LeakError(
-                "leak_sealed_bad_header", rule="S10", detail={"entries": len(entries)}
+                "leak_sealed_bad_header",
+                rule="S10",
+                detail={"entries": len(entries), "line": rows[0][0]},
             )
         body = "\n".join(line for _, line in rows[1:])
         return cls(

@@ -160,6 +160,7 @@ def link_check(label: str, row: skills.Row) -> Check:
         "skill_existing_copy",
         "skill_generation_conflict",
         "skill_receipt_invalid",
+        "skill_receipt_folder_invalid",
     )
     if not needs_user:
         what += f" [{code}]"

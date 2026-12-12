@@ -226,7 +226,8 @@ def _process(
     try:
         writable = repair and not any(issues.values())
         if writable:
-            files.ensure_private_dir(dest.private, base=dest.state)
+            with ownership.receipt_folder(dest.private):
+                files.ensure_private_dir(dest.private, base=dest.state)
         lock = (
             files.exclusive_lock(dest.private / "install.lock")
             if writable
@@ -496,7 +497,8 @@ def check(
                     observations,
                     change.backup,
                     dest.key
-                    if change.final.reason == "skill_receipt_invalid"
+                    if change.final.reason
+                    in ("skill_receipt_invalid", "skill_receipt_folder_invalid")
                     else None,
                 )
             )

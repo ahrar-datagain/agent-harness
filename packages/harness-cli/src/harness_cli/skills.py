@@ -177,13 +177,42 @@ _MESSAGES = {
         "The required private-terms list is missing.",
         "Provide --denylist PATH or create {list_path}.",
     ),
+    "leak_denylist_bad_line": (
+        "Missing private-terms pattern.",
+        "Add a regular expression after re: or use one plain term per line.",
+    ),
+    "leak_denylist_regex_matches_empty": (
+        "This pattern matches empty text.",
+        "Use a pattern that requires at least one character.",
+    ),
+    "leak_denylist_entry_too_long": (
+        "The private term is longer than {max_bytes} bytes.",
+        "Use a shorter, distinctive part of the name.",
+    ),
+    "leak_list_not_utf8": ("Invalid UTF-8.", "Save the list as UTF-8 text."),
+    "leak_sealed_reseal_from_plaintext": (
+        "This sealed list uses an older format.",
+        "Rebuild it from the original private list with the current harness.",
+    ),
+    "leak_sealed_bad_line": (
+        "The sealed list has an invalid line.",
+        "Rebuild it from the original private list.",
+    ),
+    "leak_sealed_bad_header": (
+        "The sealed list header does not match the entries.",
+        "Rebuild it from the original private list.",
+    ),
+    "leak_sealed_missing": (
+        "Missing sealed list.",
+        "Check the path given to --sealed-list.",
+    ),
     "leak_denylist_bad_regex": (
         "Invalid private-terms pattern.",
         "Correct the regular expression or use one plain term per line.",
     ),
     "leak_denylist_entry_too_short": (
         "A private term is too short.",
-        "Use at least three characters per term.",
+        "Use at least three letters or digits per term.",
     ),
     "leak_list_unreadable": (
         "Cannot read the private-terms list.",
@@ -229,6 +258,8 @@ def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
     if problem.line:
         path += f":{problem.line}"
     facts = problem.detail or {}
+    if key.startswith("leak_") and "line" in facts:
+        path = f"private list, line {facts['line']}"
     sizes = "".join(
         f" ({k.removesuffix('_limit')} {facts.get(k.removesuffix('_limit'))}, limit {v})"
         for k, v in facts.items()
@@ -240,6 +271,7 @@ def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
         hint=_hint(problem.rule),
         list_path=_list_path(),
         sizes=sizes,
+        max_bytes=facts.get("max_bytes"),
         more=f" ({problem.more} more in this skill)" if problem.more else "",
     )
     return f"{path}  {words}  [{problem.code}]"
@@ -489,11 +521,21 @@ def link_refusal(
 ) -> tuple[str, str, str]:
     """Return the explanation, next step and diagnostic code for a link left alone."""
     code = reason or "skill_io_error"
-    if code == "skill_receipt_invalid" and receipt_key:
+    if receipt_key and code in (
+        "skill_receipt_invalid",
+        "skill_receipt_folder_invalid",
+    ):
         base = (
             "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
         )
-        record = f"{base}/{paths.APP}/skills/{receipt_key}/receipt.json"
+        folder = f"{base}/{paths.APP}/skills/{receipt_key}"
+        if code == "skill_receipt_folder_invalid":
+            return (
+                f"left alone. Check ownership and permissions on {folder}.",
+                "If this is your folder, set its permissions to 0700 and run uv run harness skills install again.",
+                code,
+            )
+        record = f"{folder}/receipt.json"
         return (
             f"left alone. Cannot read the installation record {record}.",
             "Delete that file and run uv run harness skills install again.",
