@@ -24,6 +24,7 @@ def test_setup_prompt() -> None:
         "git clone PASTE_URL_HERE",
         "command -v uv",
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        "~/.local/bin/uv",
         "uv sync --frozen",
         "uv run harness onboard",
         "uv run harness doctor",
@@ -475,11 +476,16 @@ def test_local_git(
     assert snapshot(home.parent) == before
 
 
-def test_only_old_agent_folders(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_t3_managed_antigravity_only(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (home / ".t3/userdata/providers/antigravity/example").mkdir(parents=True)
-    data = report(capsys, "onboard", 3)
-    assert data["changes"] and check(data, "agents.none")["state"] == "you"
+    data = report(capsys, "onboard", 0)
+    assert data["changes"] and check(data, "antigravity.t3")["state"] == "ok"
+    assert "agents.none" not in json.dumps(data)
     assert check(data, "antigravity.sign_in")["state"] == "unknown"
+    assert check(report(capsys, "doctor", 0), "skills.link")["state"] == "ok"
+    assert not report(capsys, "onboard", 0)["changes"]
 
 
 @pytest.mark.parametrize("count", [1, 1000])
@@ -499,7 +505,7 @@ def test_one_probe_per_command_not_profile(
     monkeypatch.setattr(probes, "run", record)
     homes = [skills.Home(f"T3 Antigravity {n}", home / str(n)) for n in range(count)]
     list(probes.git_checks(Path.cwd()))
-    list(probes.agent_checks(homes))
+    list(probes.agent_checks(homes, home))
     probes.t3_check()
     assert len(calls) == len(set(calls)) == 8
 
@@ -569,3 +575,110 @@ def test_shared_refusal(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert item["state"] == "you"
         assert f"{item['message']} {item['next']}" in installed
     assert original.is_dir() and not original.is_symlink()
+
+
+def writing_agents(home: Path) -> None:
+    program(
+        home / "bin",
+        "claude",
+        """
+        case "$*" in
+        --version) echo '2.1.346 (Claude Code)' ;;
+        'auth status')
+            dir=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
+            /bin/mkdir -p "$dir/backups"
+            : > "$dir/backups/example"
+            : > "$HOME/.claude.json"
+            exit 1 ;;
+        *) exit 2 ;;
+        esac
+    """,
+    )
+    program(
+        home / "bin",
+        "codex",
+        """
+        dir=${CODEX_HOME:-"$HOME/.codex"}
+        /bin/mkdir -p "$dir/tmp/arg0"
+        case "$*" in
+        --version) echo 'codex-cli 0.177.3' ;;
+        *'login status') exit 1 ;;
+        *) exit 2 ;;
+        esac
+    """,
+    )
+
+
+@pytest.mark.parametrize("first", ["doctor", "onboard"])
+def test_unopened_agents_stay_unopened(
+    home: Path, capsys: pytest.CaptureFixture[str], first: str
+) -> None:
+    writing_agents(home)
+    before = snapshot(home.parent)
+    for command in (first, "onboard" if first == "doctor" else "doctor"):
+        data = report(capsys, command, 3)
+        assert snapshot(home.parent) == before
+        assert data == report(capsys, command, 3)
+        assert snapshot(home.parent) == before
+        assert not data["changes"] and check(data, "skills.no_home")["state"] == "you"
+        for key in ("claude", "codex"):
+            assert check(data, key + ".version")["state"] == "ok"
+            assert check(data, key + ".setup")["state"] == "you"
+            assert key + ".sign_in" not in json.dumps(data)
+
+
+def test_codex_shared_skills_are_not_a_login_home(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    writing_agents(home)
+    (home / ".agents/skills").mkdir(parents=True)
+    data = report(capsys, "doctor", 3)
+    assert not (home / ".codex").exists()
+    assert check(data, "codex.setup")["state"] == "you"
+
+
+@pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "CODEX_HOME"])
+def test_relative_override(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+) -> None:
+    writing_agents(home)
+    root = Path.cwd()
+    monkeypatch.setenv(variable, "example-relative")
+    monkeypatch.chdir(home)
+    (home / "example-relative").mkdir()
+    before = snapshot(home)
+    assert harness_cli.main(["skills", "install", "--release-root", str(root)]) == 1
+    out, err = capsys.readouterr()
+    assert (
+        variable in err and "full path" in err and "example-relative" not in out + err
+    )
+    monkeypatch.chdir(root)
+    for command in ("doctor", "onboard"):
+        data = report(capsys, command, 1)
+        message = json.dumps(data)
+        assert (
+            message.count(variable) == 1
+            and "full path" in message
+            and "example-relative" not in message
+        )
+    assert snapshot(home) == before
+
+
+def test_tilde_override(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writing_agents(home)
+    (home / "acme").mkdir()
+    (home / "example").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/acme")
+    monkeypatch.setenv("CODEX_HOME", "~/example")
+    data = report(capsys, "onboard", 3)
+    for key in ("claude", "codex"):
+        assert check(data, key + ".sign_in")["state"] == "you"
+    assert (home / "acme/skills/example").is_symlink()
+    assert (home / ".agents/skills/example").is_symlink()
+    assert (home / "example/tmp/arg0").is_dir()
+    assert not Path("~").exists()

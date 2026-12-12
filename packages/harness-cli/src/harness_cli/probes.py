@@ -8,9 +8,12 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
 from harness_core.skills import Home
+
+from .discovery import agent_home
 
 TIMEOUT = 5.0
 PROVIDERS = "Open T3 Settings → Providers"
@@ -33,9 +36,16 @@ class Result(NamedTuple):
     reason: str = ""
 
 
-def run(*argv: str, capture: bool = False, cwd: Path | None = None) -> Result:
+def run(
+    *argv: str,
+    capture: bool = False,
+    cwd: Path | None = None,
+    overrides: dict[str, str] | None = None,
+) -> Result:
     """Only versions and Git status need stdout. A probe cannot prompt the person."""
     env = os.environ.copy()
+    if overrides:
+        env.update(overrides)
     if argv[0] == "git":
         # No index refresh, lazy network fetches or helper transports.
         env.update(
@@ -148,9 +158,11 @@ def git_checks(root: Path) -> Iterator[Check]:
 # https://code.claude.com/docs/en/cli-reference (auth status)
 # https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/cli/src/login.rs#L598-L605
 # Codex uses 1 both for missing sign-in and for errors reading its status.
-def sign_in(binary: str, label: str) -> Check:
+def sign_in(binary: str, label: str, overrides: dict[str, str] | None) -> Check:
+    # Only probe existing agent homes. The vendor may refresh temporary
+    # files there, and probing a fresh home would initialize it.
     if binary == "claude":
-        result = run(binary, "auth", "status")
+        result = run(binary, "auth", "status", overrides=overrides)
     else:
         result = run(
             binary,
@@ -160,6 +172,7 @@ def sign_in(binary: str, label: str) -> Check:
             "check_for_update_on_startup=false",
             "login",
             "status",
+            overrides=overrides,
         )
     code = binary + ".sign_in"
     if result.status == 0:
@@ -182,7 +195,14 @@ def sign_in(binary: str, label: str) -> Check:
 
 
 def version_check(key: str, label: str, binary: str) -> Check:
-    result = run(binary, "--version", capture=True)
+    if key == "codex":
+        # Even --version creates temporary files under CODEX_HOME.
+        with TemporaryDirectory() as scratch:
+            result = run(
+                binary, "--version", capture=True, overrides={"CODEX_HOME": scratch}
+            )
+    else:
+        result = run(binary, "--version", capture=True)
     # Only a version token can cross this boundary, never the surrounding text.
     match = re.search(
         rb"(?<![\w.@])v?([0-9]+\.[0-9]+\.[0-9]+)(?![\w.@])", result.output
@@ -203,20 +223,34 @@ def version_check(key: str, label: str, binary: str) -> Check:
     )
 
 
-def agent_checks(homes: Sequence[Home]) -> Iterator[Check]:
-    found = False
+def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
+    managed = any(h.provider.startswith("T3 Antigravity ") for h in homes)
+    found = managed
+    if managed:
+        yield Check(
+            "agents", "antigravity.t3", "ok", "Found an Antigravity profile in T3 Code."
+        )
     for key, label in (
         ("claude", "Claude Code"),
         ("codex", "Codex"),
         ("antigravity", "Antigravity"),
     ):
-        configured = any(label in home.provider for home in homes)
+        overrides = None
+        if key == "antigravity":
+            configured = managed or any(h.provider == label for h in homes)
+        else:
+            # The shared .agents/skills folder alone does not establish a Codex home.
+            variable = "CLAUDE_CONFIG_DIR" if key == "claude" else "CODEX_HOME"
+            directory = agent_home(home, variable)
+            configured = directory.is_dir()
+            if os.environ.get(variable):
+                overrides = {variable: str(directory)}
         binary = "agy" if key == "antigravity" and shutil.which("agy") else key
         installed = shutil.which(binary) is not None
         if installed:
             found = True
             yield version_check(key, label, binary)
-        else:
+        elif key != "antigravity" or not managed:
             yield Check(
                 "agents",
                 key + ".missing",
@@ -243,8 +277,8 @@ def agent_checks(homes: Sequence[Home]) -> Iterator[Check]:
                 f"{PROVIDERS} and confirm the Antigravity sign-in.",
                 True,
             )
-        elif installed:
-            yield sign_in(key, label)
+        elif installed and configured:
+            yield sign_in(key, label, overrides)
     if not found:
         yield Check(
             "agents",

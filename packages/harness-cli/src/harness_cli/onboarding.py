@@ -20,7 +20,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
 from . import skills as authoring
-from .discovery import discover
+from .discovery import InvalidAgentHome, discover
 from .probes import Check, agent_checks, git_checks, t3_check
 
 VALIDATE = "Run uv run harness skills validate for details."
@@ -202,6 +202,28 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
     try:
         config = paths.resolve()
         homes = discover(config.home)
+    except InvalidAgentHome as error:
+        result.failed = True
+        result.checks.extend(
+            [
+                Check(
+                    "agents",
+                    error.code,
+                    "you",
+                    "An agent folder uses a relative path.",
+                    error.hint,
+                ),
+                Check(
+                    "skills",
+                    "skills.discovery",
+                    "unknown",
+                    "Cannot check links until the folder is corrected.",
+                    RETRY,
+                ),
+                t3_check(),
+            ]
+        )
+        return result
     except OSError, HarnessError:
         result.failed = True
         step = "Check your home directory and the permissions on agent folders, then run uv run harness doctor."
@@ -225,7 +247,7 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
             ]
         )
         return result
-    result.checks.extend(agent_checks(homes))
+    result.checks.extend(agent_checks(homes, config.home))
     if verified is None or root is None:
         result.checks.append(
             Check(

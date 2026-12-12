@@ -16,7 +16,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from .discovery import discover
+from .discovery import InvalidAgentHome, discover
 
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
 _MESSAGES = {
@@ -585,6 +585,9 @@ def _author(args: argparse.Namespace) -> int:
             print(f"ok: {count} skill{'s' if count != 1 else ''}")
             return 0
         problems = result.problems
+    except InvalidAgentHome as exc:
+        print(exc.hint, file=sys.stderr)
+        return 1
     except HarnessError as exc:
         problems = [validation.Problem("", exc.code, detail=exc.detail)]
     except OSError:
