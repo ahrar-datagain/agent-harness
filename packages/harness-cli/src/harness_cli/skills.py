@@ -93,8 +93,13 @@ _MESSAGES = {
         "Close it with --- on its own line.",
     ),
     "syntax": (
-        "The top-level header structure is ambiguous.",
-        "Use plain key: value lines without merges or explicit keys.",
+        "The header is not valid YAML.",
+        "Use key: value lines, check indentation and quote text that contains a colon.",
+    ),
+    "duplicate": ("The header repeats a field.", "Keep just one copy of each key."),
+    "skill_description_comment": (
+        "The description ends before the #.",
+        "Put the description in quotes to keep the rest.",
     ),
     "missing": ("The header is missing {field}.", "Add a nonempty {field} field."),
     "repeated": ("The header repeats {field}.", "Keep just one {field} field."),

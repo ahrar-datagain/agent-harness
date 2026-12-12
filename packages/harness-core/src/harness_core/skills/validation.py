@@ -12,7 +12,11 @@ from harness_core.leak.scan import Scanner
 from . import content, header, manifest, tree
 from .budgets import Budgets
 
-_TEXT_ADVICE = ("skill_tool_reference", "skill_link_placeholder")
+_TEXT_ADVICE = (
+    "skill_description_comment",
+    "skill_tool_reference",
+    "skill_link_placeholder",
+)
 
 
 @dataclass(frozen=True)
@@ -157,13 +161,14 @@ def review(
                 description, source, issues = content.frontmatter(text, name)
                 lines = text.replace("\r\n", "\n").split("\n")
                 if description:
-                    # Keep physical line numbers for wrapped or folded values.
-                    raw = "\n".join(lines[i].lstrip() for i in source)
-                    value = raw if len(source) > 1 and "\\" not in raw else description
                     issues.extend(
                         content.TextIssue(item.code, source.start + item.line)
                         for item in content.check_text(
-                            row.path, value, files, extra, folders=directories[name]
+                            row.path,
+                            source.text,
+                            files,
+                            extra,
+                            folders=directories[name],
                         )
                     )
                 end = header.closing_marker(lines)

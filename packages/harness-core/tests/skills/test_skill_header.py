@@ -65,9 +65,7 @@ def test_unrequested_actions(extra: str) -> None:
     assert [(e.line, e.code) for e in issues] == [(4, "skill_automatic_action")]
 
 
-@pytest.mark.parametrize(
-    "extra", ["<<: *a", "? hooks\n: a", "name: example", "description: more"]
-)
+@pytest.mark.parametrize("extra", ["<<: *a", "name: example", "description: more"])
 def test_ambiguous_key(extra: str) -> None:
     _, _, issues = content.frontmatter(
         f"---\nname: example\ndescription: Fine\n{extra}\n---", "example"
@@ -85,21 +83,11 @@ def test_ambiguous_key(extra: str) -> None:
         "",
         " ",
         "''",
-        "false",
-        "null",
-        ".inf",
-        "0xFF",
-        "2011-02-03",
-        "-12",
-        "1.5",
         "[x]",
         "{a: b}",
         "*a",
-        "!!str x",
         "a: b",
-        "a # x",
         ">-\n  \n  ",
-        "|\n   x\n  y",
     ],
 )
 def test_reject_ambiguous_values(value: str) -> None:
@@ -117,7 +105,7 @@ def test_reject_ambiguous_values(value: str) -> None:
     ("line", "expected"),
     [
         ("2026-01-03 notes", "2026-01-03 notes"),
-        ("2025-03-03T19:00:00Z", None),
+        ("2025-03-03T19:00:00Z", "2025-03-03T19:00:00Z"),
         ("text\n- item", None),
         ("text\n  # comment\n  more", None),
     ],
@@ -137,3 +125,93 @@ def test_repeated_name_is_one_cause() -> None:
         "---\nname: other\nname: example\ndescription: fine\n---", "example"
     )
     assert len(issues) == 1 and issues[0].reason == "repeated"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "yes",
+        "true",
+        "false",
+        "null",
+        "~",
+        "0xFF",
+        ".inf",
+        "2011-02-03",
+        "2026-01-01",
+        "1.2",
+        "-12",
+        "1.5",
+        "=",
+    ],
+)
+def test_literal_node_text(value: str) -> None:
+    desc, _, issues = content.frontmatter(
+        f"---\nname: example\ndescription: {value}\n---\n", "example"
+    )
+    assert desc == value and not issues
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ('"hello\\ \n  world"', "hello  world"),
+        ('\n  "hello\\\n  world"', "helloworld"),
+        ('"Format C# and\n  #hashtag text"', "Format C# and #hashtag text"),
+        ("'Format C# and\n  #hashtag text'", "Format C# and #hashtag text"),
+        ("hello\r  world", "hello world"),
+        ("hello\x85  world", "hello world"),
+        ("hello\u2028  world", "hello\u2028world"),
+        ("hello\u2029  world", "hello\u2029world"),
+        ("!!str x", "x"),
+        ("&anchor data", "data"),
+    ],
+)
+def test_yaml_description(value: str, expected: str) -> None:
+    desc, _, issues = content.frontmatter(
+        f"---\nname: example\ndescription: {value}\n---\n", "example"
+    )
+    assert desc == expected and not issues
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "metadata: [ 'a''[b' ]\nallowed-tools: Bash\nnote: closing ]",
+        "base: &b {hooks: no}\n<<: *b",
+        "base: &b {allowed-tools: [one]}\n<<: [*b]",
+        "meta: &key hooks\n*key : no",
+        "? hooks\n: a",
+    ],
+)
+def test_effective_action_keys(extra: str) -> None:
+    _, _, issues = content.frontmatter(
+        "---\nname: example\ndescription: ok\n" + extra + "\n---", "example"
+    )
+    assert any(i.code == "skill_automatic_action" for i in issues)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "metadata: [ 'a''[b' ]\ndescription: hidden\nnote: closing ]",
+        "metadata: [\n...\n]",
+        "license: a\nlicense: b",
+        "<<: &self {<<: *self}",
+        'meta: "hello" # comment\n  more',
+        "more: |\n   x\n  y",
+    ],
+)
+def test_malformed_and_duplicate_headers(extra: str) -> None:
+    _, _, issues = content.frontmatter(
+        "---\nname: example\ndescription: ok\n" + extra + "\n---", "example"
+    )
+    assert any(i.code == "skill_frontmatter" for i in issues)
+
+
+def test_escaped_flow_and_benign_merge() -> None:
+    desc, _, issues = content.frontmatter(
+        "---\nmetadata: [\n  'don''t ]',\n  'ok'\n]\nbase: &a {description: OK}\n<<: *a\nname: example\n---\n",
+        "example",
+    )
+    assert desc == "OK" and not issues

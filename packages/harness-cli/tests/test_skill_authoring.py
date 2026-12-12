@@ -845,3 +845,68 @@ def test_other_checkout_keeps_live_skill(
     shutil.rmtree(second)
     assert run(*args, "--dry-run") == 0 and "would remove" in capsys.readouterr().out
     assert run(*args) == 0 and not link.is_symlink() and not receipt.exists()
+
+
+@pytest.mark.parametrize("style", ["|", ">-"])
+def test_multiline_source_location(
+    second: Path, capsys: pytest.CaptureFixture[str], style: str
+) -> None:
+    (second / "SKILL.md").write_text(
+        f"---\nname: release-notes\ndescription: {style}\n  Match \\d+.\n  [oops](missing.md) and use the Bash tool\n---\n"
+    )
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert (
+        err.count("SKILL.md:5 ") == 2
+        and "skill_link_invalid" in err
+        and "skill_tool_reference" in err
+    )
+
+
+def test_cut_description_advice(
+    second: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = second / "SKILL.md"
+    entry.write_text(
+        "---\nname: release-notes\ndescription: Handle #12 with care\n---\n"
+    )
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    assert "note: skills/release-notes/SKILL.md:3" in err
+    assert (
+        "description ends before the #" in err
+        and "Put the description in quotes" in err
+    )
+    entry.write_text("---\nname: release-notes\ndescription: #12\n---\n")
+    assert run("update") == 1 and "skill_frontmatter" in capsys.readouterr().err
+
+
+def test_flow_action_blocked_on_all_paths(
+    second: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        "---\nname: release-notes\ndescription: Check\nmetadata: [ 'a''[b' ]\nhooks: []\nallowed-tools: []\nnote: closing ]\n---\n"
+    )
+    for action in ("update", "validate", "install"):
+        assert run(action) == 1
+        err = capsys.readouterr().err
+        assert err.count("skill_automatic_action") == 2 and err.endswith("2 problems\n")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '"A\n  description" # [ignored](absent.md)',
+        "A\n  description # [ignored](absent.md)",
+    ],
+)
+def test_wrapped_description_ends_at_mark(
+    second: Path, value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        f"---\nname: release-notes\ndescription: {value}\n---\n"
+    )
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    assert "skill_link_invalid" not in err
+    assert ("skill_description_comment" in err) == (not value.startswith('"'))
