@@ -61,7 +61,7 @@ def _same(
 ) -> None:
     if team and (not root or source(root) != team):
         raise HarnessError("rules_changed")
-    fresh = inspect(path, team, remove=remove)
+    fresh = inspect(path, team, remove=remove, destinations=plan.destinations)
     if fresh != plan or (
         plan.info and fresh.info and tree.key(plan.info) != tree.key(fresh.info)
     ):

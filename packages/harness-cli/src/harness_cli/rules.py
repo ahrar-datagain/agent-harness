@@ -65,9 +65,7 @@ def _check(agent: Agent, plan: rules.Plan, action: str) -> Check:
     if state == "current":
         return Check("rules", code, "ok", f"{label} are in place.{detail}")
     if state == "absent":
-        return Check(
-            "rules", code, "you", f"{label} have no agent folder yet.", OFFER, True
-        )
+        return Check("rules", code, "you", agent.provider, note=True)
     if state == "link":
         return Check(
             "rules",
@@ -164,11 +162,12 @@ def _visit(
     action: str,
     changes: list[str],
     dry: bool,
+    destinations: frozenset[Path],
 ) -> Check:
     path = agent.instructions
     remove = action == "remove"
-    plan = rules.inspect(path, team, remove=remove)
-    if dry or action == "show":
+    plan = rules.inspect(path, team, remove=remove, destinations=destinations)
+    if plan.state != "absent" and (dry or action == "show"):
         _preview(agent, plan, remove)
     item = _check(agent, plan, action)
     write = (
@@ -223,7 +222,11 @@ def _visit(
                 changes.append(
                     f"Team rules updated to version {team.version} in {agent.provider}."
                 )
-        item = _check(agent, rules.inspect(path, team, remove=remove), action)
+        item = _check(
+            agent,
+            rules.inspect(path, team, remove=remove, destinations=destinations),
+            action,
+        )
     return item
 
 
@@ -248,6 +251,8 @@ def checks(
             )
         ]
     if not team and action != "remove":
+        if action in ("show", "add", "status"):
+            print("This repository has no team rules yet.")
         return []
     if action in ("show", "add"):
         print(CONSENT)
@@ -255,7 +260,17 @@ def checks(
         assert team
         print("Team block for manual placement")
         print(team.block().decode(), end="")
-    return [_visit(root, team, agent, action, changes, dry) for agent in agents]
+    destinations = frozenset(
+        a.instructions for a in agents if a.instructions.parent.is_dir()
+    )
+    items = [
+        _visit(root, team, agent, action, changes, dry, destinations)
+        for agent in agents
+    ]
+    absent = [item.message for item in items if item.code == "rules.absent"]
+    if absent and action == "status":
+        print("Not set up here: " + ", ".join(absent) + ".")
+    return [item for item in items if item.code != "rules.absent"]
 
 
 def run(argv: Sequence[str]) -> int:
@@ -283,8 +298,13 @@ def run(argv: Sequence[str]) -> int:
     except InvalidAgentHome as error:
         print(error.hint)
         return 1
-    except OSError, HarnessError:
-        print("Check the harness checkout and permissions on your agent folders.")
+    except (OSError, HarnessError) as error:
+        if isinstance(error, HarnessError) and error.code == "skill_checkout_missing":
+            print(
+                "No harness checkout found. Open the agent-harness folder and try again."
+            )
+        else:
+            print("Check the harness checkout and permissions on your agent folders.")
         return 1
     if not items:
         return 0

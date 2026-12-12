@@ -158,7 +158,11 @@ def test_quiet_without_source(home: Path, capsys: pytest.CaptureFixture[str]) ->
     path = profile(home)
     call(capsys, "rules", "add")
     Path("team/agents.md").unlink()
-    assert call(capsys, "rules", "status") == ""
+    for action in ("status", "show", "add"):
+        assert (
+            call(capsys, "rules", action).strip()
+            == "This repository has no team rules yet."
+        )
     for command, code in (("doctor", 3), ("onboard", 0)):
         assert all(
             x["section"] != "rules" for x in report(capsys, command, code)["checks"]
@@ -645,3 +649,167 @@ def test_one_batch(home: Path, capsys: pytest.CaptureFixture[str], count: int) -
     ):
         text = call(capsys, "rules", "status")
         assert text.count("T3 Antigravity") == count and source.call_count == 1
+
+
+@pytest.mark.parametrize("mode", [0o664, 0o666, 0o4644, 0o2644, 0o1644, 0o464])
+def test_owner_mode(home: Path, capsys: pytest.CaptureFixture[str], mode: int) -> None:
+    path = profile(home)
+    path.write_text(PERSONAL)
+    path.chmod(mode)
+    before = snapshot(path)
+    if mode in (0o664, 0o666):
+        call(capsys, "rules", "add")
+        assert snapshot(path)[2] == mode and BEGIN in path.read_bytes()
+        team(2)
+        report(capsys, "onboard")
+        assert snapshot(path)[2] == mode and b"version 2" in path.read_bytes()
+        call(capsys, "rules", "remove")
+        assert snapshot(path)[2:] == before[2:]
+    else:
+        call(capsys, "rules", "add", expected=3)
+        assert snapshot(path) == before
+
+
+@pytest.mark.parametrize("system", [True, False])
+def test_file_attributes(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    system: bool,
+) -> None:
+    path = profile(home)
+    path.write_text(PERSONAL)
+    attrs = ["security.selinux"] if system else ["security.selinux", "user.example"]
+
+    def attributes(*args: object, **kwargs: object) -> list[str]:
+        return attrs
+
+    monkeypatch.setattr(os, "listxattr", attributes, raising=False)
+    before = snapshot(path)
+    call(capsys, "rules", "add", expected=0 if system else 3)
+    if system:
+        assert BEGIN in path.read_bytes()
+    else:
+        assert snapshot(path) == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "@my-notes.md",
+        "Ask @example before you deploy.",
+        "Use @types/node here.",
+        """~~~python
+@app.route('/')
+@marked.md
+~~~""",
+        "See `@marked.md`.",
+        "@unresolved.md",
+        "@~/missing.md",
+        "@missing/AGENTS.md",
+        "\n    @marked.md",
+        "@example.json",
+    ],
+)
+def test_ordinary_references(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = home / ".claude/CLAUDE.md"
+    path.parent.mkdir()
+    path.write_text(content + "\n" + PERSONAL)
+    path.with_name("my-notes.md").write_text(PERSONAL)
+    path.with_name("marked.md").write_bytes(rules.Team.parse(team(1)).block())
+    path.with_name("example.json").touch()
+    reader = tree.read
+
+    def read(
+        target: Path, info: os.stat_result | None = None, *, digest: bool = False
+    ) -> bytes:
+        assert target.name not in ("example.json", "marked.md")
+        return reader(target, info, digest=digest)
+
+    monkeypatch.setattr(tree, "read", read)
+    before = snapshot(path)
+    call(capsys, "rules", "add")
+    assert BEGIN in path.read_bytes()
+    call(capsys, "rules", "remove")
+    assert snapshot(path)[2:] == before[2:]
+
+
+@pytest.mark.parametrize(
+    "kind", ["relative", "home", "absolute", "space", "codex", "profile"]
+)
+def test_rules_import(
+    home: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    path = home / ".claude/CLAUDE.md"
+    path.parent.mkdir()
+    target = home / ("some notes.md" if kind == "space" else "notes.md")
+    if kind == "codex":
+        target = home / ".codex/AGENTS.md"
+        target.parent.mkdir()
+    elif kind == "profile":
+        target = profile(home)
+    else:
+        target.write_bytes(rules.Team.parse(team(1)).block())
+    ref = {"home": "~/notes.md", "absolute": str(target)}.get(
+        kind, os.path.relpath(target, path.parent)
+    )
+    path.write_text("Read @" + ref.replace(" ", "\\ ") + "\n" + PERSONAL)
+    before = snapshot(path)
+    assert "import" in call(capsys, "rules", "add", expected=3).lower()
+    assert snapshot(path) == before and BEGIN in target.read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["current", "empty", "hard", "broken", "other"])
+def test_linked_folder(
+    home: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    target = home / "example/AGENTS.md"
+    (home / ".codex").symlink_to(target.parent)
+    if kind != "broken":
+        target.parent.mkdir()
+    if kind == "other":
+        target.symlink_to(home / "other")
+        (home / "other").write_text(PERSONAL)
+    if kind in ("current", "hard"):
+        target.write_bytes(rules.Team.parse(team(1)).block())
+        if kind == "hard":
+            os.link(target, home / "other")
+    before = snapshot(target) if target.exists() else None
+    status = call(capsys, "rules", "status")
+    if kind == "current":
+        assert "in place" in status
+        team(2)
+        assert "link" in call(capsys, "rules", "status", expected=3)
+    else:
+        assert "link" in status
+    for action in ("add", "remove"):
+        call(capsys, "rules", action, expected=3)
+    assert (snapshot(target) if target.exists() else None) == before
+
+
+def test_unused_agents(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    profile(home)
+    status = call(capsys, "rules", "status")
+    assert status.count("Not set up here: Claude Code, Codex, Antigravity.") == 1
+    assert "T3 Antigravity 1 team rules" in status
+    for command, code in (("doctor", 3), ("onboard", 0)):
+        rows = [
+            c
+            for c in report(capsys, command, code)["checks"]
+            if c["section"] == "rules"
+        ]
+        assert len(rows) == 1 and rows[0]["code"] == "rules.missing"
+
+
+def test_wrong_checkout(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(home)
+    assert "Open the agent-harness folder and try again." in call(
+        capsys, "rules", "status", expected=1
+    )

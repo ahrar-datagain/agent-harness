@@ -8,6 +8,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from harness_core import markdown
 from harness_core.errors import HarnessError
 from harness_core.skills import tree
 
@@ -22,6 +23,7 @@ END = b"<!-- END agent-harness -->"
 MARK = re.compile(rb"<!--\s*(?:BEGIN|END)\s+agent-harness", re.I)
 OPEN = re.compile(re.escape(START) + rb"v1 (new|file|join) ([a-f0-9]{64}) -->")
 IMPORT = re.compile(rb"(?:^|\s)@(?:\[|[~./\w])")
+REFERENCE = re.compile(r"""(?<!\S)@((?:\\ |[^\s"'\\])+)""")
 
 
 def digest(data: bytes | None) -> str:
@@ -61,6 +63,7 @@ class Plan:
     detail: str = ""
     manual: str = ""
     span: tuple[int, int] | None = None
+    destinations: frozenset[Path] = field(default_factory=frozenset[Path], repr=False)
 
     @property
     def size(self) -> int:
@@ -165,10 +168,41 @@ def source(root: Path) -> Team | None:
         return None
 
 
-def inspect(path: Path, team: Team | None, *, remove: bool = False) -> Plan:
-    """No mutation, no import traversal, no private text in report fields."""
-    plan = Plan("missing")
+def _duplicate(path: Path, data: bytes, destinations: frozenset[Path]) -> bool:
+    """Check direct Claude imports outside code. Never open arbitrary @mentions."""
+    for ref in REFERENCE.findall(markdown.mask_code(data.decode("utf-8-sig"))):
+        name = ref.replace("\\ ", " ")
+        target = Path.home() / name[2:] if name.startswith("~/") else path.parent / name
+        try:
+            resolved = target.resolve()
+            if resolved in destinations and resolved != path:
+                return True
+            if resolved.suffix.lower() not in (".md", ".markdown"):
+                continue
+            if target.is_symlink() and resolved.name not in NAMES:
+                continue
+            if MARK.search(_read(resolved)[1]):
+                return True
+        except OSError, HarnessError:
+            continue
+    return False
+
+
+def inspect(
+    path: Path,
+    team: Team | None,
+    *,
+    remove: bool = False,
+    destinations: frozenset[Path] = frozenset(),
+) -> Plan:
+    """No mutation, no private text in report fields."""
+    plan = Plan("missing", destinations=destinations)
     try:
+        if any(p.is_symlink() for p in path.parents):
+            plan.manual = "a symbolic link"
+            path = path.parent.resolve(strict=True) / path.name
+            if not os.path.lexists(path):
+                return Plan("link")
         with tree.directory(path.parent, owned=True) as parent:
             parent_info = os.fstat(parent)
         if path.name == "AGENTS.md" and not remove:
@@ -197,9 +231,12 @@ def inspect(path: Path, team: Team | None, *, remove: bool = False) -> Plan:
                     else "unsafe"
                 )
             plan.info, plan.before = _read(target)
-            if info.st_mode & 0o7222 != 0o200:
-                plan.manual = "read-only or shared permissions"
-            if hasattr(os, "listxattr") and os.listxattr(target, follow_symlinks=False):
+            if info.st_mode & 0o7200 != 0o200:
+                plan.manual = "read-only or special permissions"
+            if hasattr(os, "listxattr") and any(
+                not name.startswith("security.")
+                for name in os.listxattr(target, follow_symlinks=False)
+            ):
                 plan.manual = "extended file attributes"
         if not parent_info.st_mode & stat.S_IWUSR:
             plan.manual = "a read-only folder"
@@ -220,7 +257,8 @@ def inspect(path: Path, team: Team | None, *, remove: bool = False) -> Plan:
                 plan.detail = "Antigravity shares 20,000 tokens across active rules."
             if (
                 path.name == "CLAUDE.md"
-                and IMPORT.search(data)
+                and b"@" in data
+                and _duplicate(path, data, destinations)
                 or path.name == "GEMINI.md"
                 and b"@[" in data
             ):
@@ -236,9 +274,9 @@ def inspect(path: Path, team: Team | None, *, remove: bool = False) -> Plan:
             elif path.name == "AGENTS.md" and plan.size >= 32768:
                 plan.detail = "Large global file. The 32 KiB default applies only to project instructions."
     except FileNotFoundError:
-        return Plan("absent")
+        return Plan("link" if plan.manual else "absent")
     except ValueError:
         return Plan("encoding")
     except OSError, HarnessError:
-        return Plan("unreadable")
+        return Plan("link" if plan.manual == "a symbolic link" else "unreadable")
     return plan
