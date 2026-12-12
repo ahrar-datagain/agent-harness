@@ -73,13 +73,14 @@ class Review:
     answer: str
     findings: tuple[Finding, ...]
     counts: tuple[tuple[str, int], ...]
+    verdict: str
 
 
 @dataclass(frozen=True)
 class Comparison:
     revision: str
     contains: frozenset[str]
-    changes: tuple[Form, ...]
+    changes: tuple[tuple[Form, Form], ...]
 
 
 @dataclass(frozen=True)
@@ -217,17 +218,16 @@ def _eligible(p: Panel, req: assignment.Request) -> str:
     )
     _need(watch.distinct_reviewer(p.authors, p.watcher, x), "self")
     actual = {
-        (a.premise, a.identity.actor, a.context, a.identity.model)
-        for a in p.authors
-        if a.scope == x.scope
+        (a.premise, a.identity.actor, a.context, a.identity.model) for a in p.authors
     }
     _need(
-        actual == {(w.key, w.actor, w.context, w.model) for w in p.writers}
+        p.writers
+        and actual == {(w.key, w.actor, w.context, w.model) for w in p.writers}
         and len(actual) == len(p.writers),
         "writers",
     )
     _need(all(w.model != x.identity.model for w in p.writers), "writer-alias")
-    _need(set(p.units) == {w.unit for w in p.writers}, "missing-unit")
+    _need(p.units and set(p.units) == {w.unit for w in p.writers}, "missing-unit")
     _need(len(p.units) == len(set(p.units)), "missing-unit")
     _need(req.role == "reviewer" and req.destination == x.identity.actor, "slot")
     _need(req.claims.group == p.group and p.round > 0, "slot")
@@ -338,10 +338,11 @@ def _blocking(f: Finding) -> bool:
     return bool({"CRITICAL", "HIGH"}.intersection(f.ratings))
 
 
-def _closed(f: Finding, reviewer: str) -> bool:
-    fixed = f.status == "fixed" and f.by == reviewer
-    withdrawn = f.status == "declined" and f.by == f.reviewer
-    return bool(f.evidence and (_person(f.person) or fixed or withdrawn))
+def _closed(f: Finding) -> bool:
+    return bool(
+        f.evidence
+        and (_person(f.person) or (f.by and f.status in ("fixed", "declined")))
+    )
 
 
 def _retain(old: Finding | None, new: Finding) -> None:
@@ -397,8 +398,13 @@ def accept(
         or not answer
     ):
         raise _Hold(checked.reason or "missing-answer")
-    _need("REFUTED" not in checked.statuses, "refuted")
-    _need(checked.statuses == ("CONFIRMED",), "unproven")
+    (verdict,) = checked.statuses
+    if verdict == "REFUTED":
+        _need(
+            answer.findings
+            or any(r.state not in ("fixed", "declined") for r in answer.rechecks),
+            "findings",
+        )
     m = evidence.inventory.manifest
     _need(m.writers == p.writers, "writers")
     _need(not checked.unattributed, "unattributed")
@@ -411,10 +417,21 @@ def accept(
         "findings",
     )
     who = follow.destination
-    found = [
-        replace(prior[r.origin], status=r.state, by=who, evidence=checked.answer_digest)
-        for r in answer.rechecks
-    ]
+    found: list[Finding] = []
+    for r in answer.rechecks:
+        old = prior[r.origin]
+        if old.status == r.state and _closed(old):
+            found.append(old)
+        else:
+            found.append(
+                replace(
+                    old,
+                    status=r.state,
+                    by=who,
+                    evidence=checked.answer_digest,
+                    person=None,
+                )
+            )
     owners = dict(p.owners)
     _need(len(p.owners) == len(owners) == len(answer.findings), "findings")
     _need(
@@ -430,9 +447,7 @@ def accept(
     counts = {u: n + 1 for u, n in p.counts if type(n) is int and n >= 0}
     _need(counts.keys() == set(p.units) and len(counts) == len(p.counts), "round")
     remove = {
-        f.unit
-        for f in found
-        if _blocking(f) and not _closed(f, who) and counts[f.unit] >= 3
+        f.unit for f in found if _blocking(f) and not _closed(f) and counts[f.unit] >= 3
     }
     slot = assignment.check_current_assignment(db, follow, current, verifier=grants)
     if slot.verdict != "allow":
@@ -448,12 +463,42 @@ def accept(
         checked.answer_digest,
         tuple(found),
         tuple(counts.items()),
+        verdict,
     )
     if remove:
         return Decision(
             "hold", "third-high", review=record, remove=tuple(sorted(remove))
         )
     return Decision("allow", reviewers=1, review=record)
+
+
+def _judgments(
+    start: Form,
+    final: Form,
+    rev: str,
+    line: dict[str, Comparison],
+    judged: dict[Form, list[tuple[str, set[str]]]],
+    steps: dict[Form, list[Form]],
+    tests: set[tuple[str, str]],
+) -> list[set[str]]:
+    # Follow signatures backwards. Only crossing the actual input
+    # form allows a judgment from before this comparison.
+    stack = [(final, False)]
+    seen: set[tuple[Form, bool]] = set()
+    later: list[set[str]] = []
+    while stack:
+        form, crossed = stack.pop()
+        if (form, crossed) in seen:
+            continue
+        seen.add((form, crossed))
+        for n, fs in judged.get(form, ()):
+            if rev in line[n].contains or (crossed and n in line[rev].contains):
+                later.append(fs)
+        if form == start and form[2] is None and form[:2] in tests:
+            later.append(set())
+        for previous in steps.get(form, ()):
+            stack.append((previous, crossed or previous == start))
+    return later
 
 
 def _compare(r: Release, lead: str) -> None:
@@ -482,9 +527,13 @@ def _compare(r: Release, lead: str) -> None:
     last: dict[str, set[str]] = {}
     known: dict[brief.Origin, Finding] = {}
     reviewed: dict[str, Review] = {}
+    shipping = {u for g in r.groups for u in g.units}
+    waived_units: set[str] = set()
+    closures: set[Finding] = set()
     for g in r.groups:
         _need(g.units and len(set(g.units)) == len(g.units), "missing-unit")
         if not g.reviews:
+            waived_units.update(g.units)
             exempt.update(g.paths)
             for flow in g.flows:
                 last.setdefault(flow, set()).add(ship)
@@ -496,7 +545,6 @@ def _compare(r: Release, lead: str) -> None:
             own_flows.update(record.flows)
             rev = revision(record.target.exports)
             _need(rev in line and record.target.group == g.group, "stale")
-            _need(set(record.units) == set(g.units), "missing-unit")
             flows = set(record.flows)
             for path in record.paths:
                 judged.setdefault(path, []).append((rev, flows))
@@ -504,9 +552,18 @@ def _compare(r: Release, lead: str) -> None:
             for flow in record.flows:
                 last.setdefault(flow, set()).add(rev)
             for item in record.findings:
-                _retain(known.get(item.origin), item)
-                known[item.origin] = item
+                if item.unit in shipping:
+                    _retain(known.get(item.origin), item)
+                    known[item.origin] = item
+                    if (
+                        item.by == record.reviewer
+                        and item.evidence == record.answer
+                        and _closed(item)
+                    ):
+                        closures.add(item)
         final = g.reviews[-1]
+        _need(set(final.units) == set(g.units), "missing-unit")
+        _need(final.verdict != "UNPROVEN", "unproven")
         _need(set(g.paths) <= own_paths and set(g.flows) <= own_flows, "coverage")
         reviewed.update(dict.fromkeys(g.units, final))
         obligations.add(revision(final.target.exports))
@@ -514,7 +571,13 @@ def _compare(r: Release, lead: str) -> None:
     _need(
         len(findings) == len(r.findings) and known.keys() <= findings.keys(), "findings"
     )
+    # Select the current state from the unit's own last answer, independent
+    # of the order in which the receiver lists old and new groups.
+    latest = {
+        f.origin: f for g in r.groups if g.reviews for f in g.reviews[-1].findings
+    }
     fixed: set[brief.Origin] = set()
+    steps: dict[Form, list[Form]] = {}
     tests = set(r.tests) - set(r.configuration)
     for fix in r.fixes:
         f = findings[fix.finding]
@@ -532,30 +595,38 @@ def _compare(r: Release, lead: str) -> None:
             "open-blocker",
         )
         for before, after in zip(fix.before, fix.after, strict=True):
-            _need(before[:2] == after[:2] and before in judged, "stale")
-            judged[after] = judged[before]
+            key = before[:2]
+            new_test = before[2] is None and key in tests
+            _need(
+                key == after[:2] and (before in judged or before in steps or new_test),
+                "stale",
+            )
+            steps.setdefault(after, []).append(before)
+            affected.setdefault(key, set())
         fixed.add(f.origin)
     for origin, f in findings.items():
-        old = known.get(origin)
+        old = latest.get(origin)
+        _retain(known.get(origin), f)
         _retain(old, f)
         if (_person(f.person) and f.evidence) or origin in fixed:
             continue
         _need(old and f.unit in reviewed, "findings")
         current = reviewed[f.unit]
-        if old and _closed(old, current.reviewer) and old == f:
+        if old == f and f in closures:
             continue
         if _blocking(f):
             _need(dict(current.counts)[f.unit] < 3, "third-high")
             raise _Hold("open-blocker")
         _need(f.owner, "follow-up")
     for rev in obligations:
-        for form in line[rev].changes:
-            if form in exempt:
+        for start, final_form in line[rev].changes:
+            if final_form in exempt:
                 continue
-            _need(form[:2] in affected, "uncovered-path")
-            later = [fs for n, fs in judged.get(form, ()) if rev in line[n].contains]
+            path = final_form[:2]
+            _need(start[:2] == path and path in affected, "uncovered-path")
+            later = _judgments(start, final_form, rev, line, judged, steps, tests)
             _need(later, "stale")
-            _need(any(affected[form[:2]] <= fs for fs in later), "shared-workflow")
+            _need(any(affected[path] <= fs for fs in later), "shared-workflow")
     walked: dict[str, set[str]] = {}
     for names, (request, _, out) in r.walks:
         if out.verdict != "allow" or not out.proof:
@@ -578,8 +649,12 @@ def _compare(r: Release, lead: str) -> None:
         _need(
             tasks.pop(u, None) == inventory.request.slot
             and inventory.request.scope.ref.key.unit == u
-            and u in reviewed
-            and inventory.tree in {e.tree for e in reviewed[u].target.exports},
+            and u in shipping
+            and inventory.tree
+            in {
+                e.tree
+                for e in (r.ship if u in waived_units else reviewed[u].target.exports)
+            },
             "leftovers",
         )
 
@@ -607,7 +682,7 @@ class _Authority:
             return False
         keys = set(request.required) & set(request.promote)
         issued: list[object] = [(r.gate.binding, r.gate), *(w for _, w in r.walks)]
-        reviews = self.reviews.copy()
+        unused = set(self.reviews)
         sweeps = {inv.request.slot: (inv, out) for _, inv, out in r.sweeps}
         if len(sweeps) != len(r.sweeps):
             return False
@@ -620,11 +695,13 @@ class _Authority:
                     if pair and isinstance(pair[0], leftovers.Inventory):
                         if sweeps.pop(pair[0].request.slot, None) != pair:
                             return False
-                    elif reviews.pop(row.source.record, None) != key.revision:
+                    elif self.reviews.get(row.source.record) != key.revision:
                         return False
+                    else:
+                        unused.discard(row.source.record)
                 elif key in keys and key.stage == "checked" and row.issued in issued:
                     issued.remove(row.issued)
-        return not issued and not reviews and not sweeps
+        return not issued and not unused and not sweeps
 
 
 @_guard

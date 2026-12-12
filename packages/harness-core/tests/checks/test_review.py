@@ -76,15 +76,12 @@ class Graph:
     states: dict[str, dict[str, str]]
     parents: dict[str, set[str]]
 
+    def form(self, name: str, path: str) -> Form:
+        state = self.states[name]
+        return "main", path, digest(state[path]) if path in state else None
+
     def forms(self, name: str, paths: tuple[str, ...]) -> tuple[Form, ...]:
-        return tuple(
-            (
-                "main",
-                p,
-                digest(self.states[name][p]) if p in self.states[name] else None,
-            )
-            for p in paths
-        )
+        return tuple(self.form(name, p) for p in paths)
 
     def changes(self, base: str, ship: str) -> tuple[Form, ...]:
         old, new = self.states[base], self.states[ship]
@@ -101,7 +98,7 @@ class Graph:
             Comparison(
                 digest(self.trees[n]),
                 frozenset(digest(self.trees[p]) for p in self.parents[n]),
-                self.changes(n, ship),
+                tuple((self.form(n, form[1]), form) for form in self.changes(n, ship)),
             )
             for n in sorted(live)
         )
@@ -182,6 +179,19 @@ def history() -> Generator[Graph]:
         add("b", b, "a")
         add("c", c, "b")
         add("fix", {**c, "retry.py": "third"}, "c")
+        add("signed", {**c, "shared.py": "third"}, "c")
+        add("signed-twice", {**c, "shared.py": "+third"}, "signed")
+        add("tested", {**a, "test_retry.py": "third"}, "a")
+        add("around", {**c, "shared.py": "initial"}, "b")
+        add("put-back", c, "around")
+        add("wrong-fix", {**c, "shared.py": "third"}, "put-back")
+        add("pair", {**a, "leaving.py": "initial"}, "base")
+        add("pair-2", {**a, "leaving.py": "fixed"}, "pair")
+        add("pair-3", {**a, "leaving.py": "third"}, "pair-2")
+        add("remaining", a, "pair-3")
+        later = {**a, "cli.py": "third"}
+        add("later", later, "remaining")
+        add("complete", {**later, "test_cli.py": "third"}, "later")
         add("side", {**base, "cli.py": "third"}, "base")
         add("merged", {**a, "cli.py": "third"}, "a", "side")
         add("gone", {**base, "shared.py": "fixed", "cli.py": "third"}, "c")
@@ -252,7 +262,7 @@ class Day:
             project=self.project,
             timer=ctx.clock,
             after_resolution_ns=ctx.clock.now_ns(),
-            names={digest("three"): "Product"},
+            names={digest("three"): "Product", digest("four"): "Reports"},
             revisions={
                 digest(t): f"revision {i}"
                 for i, t in enumerate(self.graph.trees.values())
@@ -276,17 +286,30 @@ class Day:
             row: Facts = dict(
                 stage=kind, target="three", source=name, revision=revision
             )
+            rows = [row]
             if kind == "reviewed" and pair is None:
                 issued = grants.grant_event(self.db, uuid4().hex, ctx.request.approved)
                 row["origin"] = self.db.append(issued, expected_revision=0).version
+                if digest("four") in ctx.request.approved.targets:
+                    rows.append(dict(row, target="four"))
             step = dict(
                 boundary="release",
                 text="Current record.",
-                rows=[row],
+                rows=rows,
                 sources={name: row},
-                promote=[row],
+                promote=rows,
             )
             with releases.prepared(step, receiver) as call:
+                if len(rows) > 1:
+                    (record,) = call.batch.records
+                    uses = tuple((r.key, r.uses[0]) for r in call.request.plan)
+                    assert {k.target for k, _ in uses} == set(
+                        ctx.request.approved.targets
+                    )
+                    assert all(u.source == record.source for _, u in uses)
+                    call.batch = replace(
+                        call.batch, records=(replace(record, uses=uses),)
+                    )
                 calls.append(call)
 
         gate = release.gate
@@ -326,7 +349,12 @@ class Day:
 
 @contextmanager
 def day(
-    graph: Graph, ship: str = "a", walk: str | None = None, project: str = "acme"
+    graph: Graph,
+    ship: str = "a",
+    walk: str | None = None,
+    project: str = "acme",
+    *,
+    both: bool = False,
 ) -> Generator[Day]:
     step = walks.sample(releases.cases_for(12))
     step["project"] = project
@@ -347,7 +375,7 @@ def day(
             assert walks.decision(step, invoke=issue) == walks.ALLOW
         trial = sessions[0].trial
         yield release_day(
-            graph, project, ship, trial.store, trial.leadership, observed[0]
+            graph, project, ship, trial.store, trial.leadership, observed[0], both
         )
 
 
@@ -358,8 +386,10 @@ def release_day(
     store: d.DecisionStore,
     leadership: d.VersionRef,
     walk: Walk | None,
+    both: bool = False,
 ) -> Day:
-    ctx = releases.report_context(store, (digest("three"),), leadership)
+    targets = (digest("three"), digest("four")) if both else (digest("three"),)
+    ctx = releases.report_context(store, targets, leadership)
     assert isinstance(ctx.request, scope.LeadScopeRequest)
     direct = stages.direct_trial(
         cast(grants.ScopeFixture[scope.LeadScopeRequest], ctx), "release"
@@ -537,6 +567,7 @@ def visit(
     actor: str = "observer",
     writers: int = 5,
     finding: str | None = None,
+    finding_unit: int = 0,
     state: str = "fixed",
     unit: str = "one",
     base: str = "base",
@@ -698,7 +729,7 @@ def visit(
         risk,
         prior,
         tuple((u, count) for u in units),
-        tuple((str(f["key"]), units[0]) for f in trial.answer["findings"]),
+        tuple((str(f["key"]), units[finding_unit]) for f in trial.answer["findings"]),
     )
     return Visit(t, panel, x, follow, pin, auth)
 
@@ -905,24 +936,27 @@ def test_replacement_retains_state_and_end_after_acceptance(graph: Graph) -> Non
         assert decide(t, r, call).reviewers == 1
 
 
+def renewed(v: Visit) -> Visit:
+    t = v.day
+    parent = t.db.check_current(t.context.leadership).record
+    assert isinstance(parent, d.Scope)
+    event = grants.grant_event(
+        t.db, "lead", parent, generation=2, sequence=2, unit=t.db.project
+    )
+    new = t.db.append(event, expected_revision=1).version
+    req = proposal(t.db, "observer")
+    assert req.leadership.version == new
+    assert t.db.check_current(v.current).status == "invalidated"
+    rebound = change(t, req, v.current, "confirmed")
+    update = replace(slots.next_event(req, rebound, "fresh"), operation="follow_up")
+    v.authority.permit_assignment(update, slot=rebound)
+    return replace(v, current=rebound, follow=update)
+
+
 def test_renewal_between_dispatch_and_answer(graph: Graph) -> None:
     with day(graph) as t:
         v = visit(t)
-        parent = t.db.check_current(t.context.leadership).record
-        assert isinstance(parent, d.Scope)
-        event = grants.grant_event(
-            t.db, "lead", parent, generation=2, sequence=2, unit=t.db.project
-        )
-        new = t.db.append(event, expected_revision=1).version
-        req = proposal(t.db, "observer")
-        assert req.leadership.version == new
-        rebound = change(t, req, v.current, "confirmed")
-        update = replace(slots.next_event(req, rebound, "fresh"), operation="follow_up")
-        v.authority.permit_assignment(update, slot=rebound)
-        assert (
-            reviewed(replace(v, current=rebound, follow=update)).target.assignment
-            == v.current
-        )
+        assert reviewed(renewed(v)).target.assignment == v.current
 
 
 def test_three_groups_and_shared_workflow(graph: Graph) -> None:
@@ -1108,9 +1142,6 @@ def test_current_slot_and_exact_dispatch(graph: Graph) -> None:
         x = v.wire
         changed = replace(x, request=replace(x.request, dispatch=digest("unsent")))
         assert changed.check().reason == "delivery-changed"
-        for status in ("UNPROVEN", "REFUTED"):
-            attempt = visit(t, pin=v.current, assessment=status)
-            assert attempt.choice().reason == status.lower()
         assert replace(v, wire=changed).choice().reason == "delivery-changed"
         for field in ("writers", "paths"):
             miss = visit(t, pin=v.current, omit=field)
@@ -1514,7 +1545,7 @@ def test_nonblocking_followup_needs_an_owner(graph: Graph) -> None:
         assert decide(t, replace(r, findings=(assigned,))).verdict == "allow"
 
 
-def test_a_successor_cannot_withdraw_another_reviewers_high(graph: Graph) -> None:
+def test_a_successor_can_withdraw_another_reviewers_high(graph: Graph) -> None:
     with day(graph) as t:
         first = reviewed(visit(t, finding="HIGH"))
         released = change(
@@ -1531,7 +1562,8 @@ def test_a_successor_cannot_withdraw_another_reviewers_high(graph: Graph) -> Non
                 state="declined",
             )
         )
-        assert decide(t, release_of(t, group_of(first, r))).reason == "open-blocker"
+        assert r.findings[0].by == digest("other")
+        assert decide(t, release_of(t, group_of(first, r))).verdict == "allow"
 
 
 def test_require_exact_coverage_for_each_group(graph: Graph) -> None:
@@ -1633,7 +1665,7 @@ def issue_sweep(
 
 @contextmanager
 def shipping(
-    graph: Graph, *, expire: str = "", two: bool = False
+    graph: Graph, *, expire: str = "", two: bool = False, clean_tree: str | None = None
 ) -> Generator[tuple[Day, Release]]:
     with ExitStack() as stack:
         # The keep recipe supplies the short deadline. All instants are relative
@@ -1659,7 +1691,9 @@ def shipping(
             low["follow_up"]["item"] = "old"
         spec = {**kept, **low, "purpose": "release", "repositories": [sweeps.PUBLISHED]}
         # The pinned OM-R finding and 3D inventory must name the same real tree.
-        tree = graph.trees["a"]
+        tree = graph.trees[clean_tree or "a"]
+        if clean_tree:
+            spec = {"purpose": "release", "repositories": [sweeps.PUBLISHED]}
 
         def fixture_digest(value: str) -> str:
             return tree if value == "tree" else digest(value)
@@ -1836,3 +1870,414 @@ def test_sweep_cannot_substitute_for_another_or_for_review(graph: Graph) -> None
                 ),
             )
             assert decide(t, plan, bad).verdict == "hold"
+
+
+def test_round_refuted_requires_a_finding_and_records_the_verdict(graph: Graph) -> None:
+    with day(graph) as t:
+        v = visit(t, finding="HIGH", assessment="REFUTED")
+        assert v.wire.check().verdict == "allow"
+        first = reviewed(v)
+        assert first.verdict == "REFUTED" and first.findings
+        assert decide(t, release_of(t, group_of(first))).reason == "open-blocker"
+        assert (
+            visit(t, pin=v.current, assessment="REFUTED").choice().reason == "findings"
+        )
+        third = visit(
+            t, pin=v.current, count=2, finding="HIGH", assessment="REFUTED"
+        ).choice()
+        assert third.remove and third.review and third.reason == "third-high"
+        assert third.review.verdict == "REFUTED"
+
+
+def test_round_medium_refutation_with_owner_ships(graph: Graph) -> None:
+    with day(graph) as t:
+        record = reviewed(visit(t, finding="MEDIUM", assessment="REFUTED"))
+        plan = release_of(t, group_of(record))
+        assert decide(t, plan).reason == "follow-up"
+        carried = replace(record.findings[0], owner=digest("owner"))
+        assert decide(t, replace(plan, findings=(carried,))).verdict == "allow"
+
+
+def test_round_unproven_waits_for_a_later_answer_or_waiver(graph: Graph) -> None:
+    with day(graph) as t:
+        v = visit(t, assessment="UNPROVEN")
+        first = reviewed(v)
+        assert first.verdict == "UNPROVEN" and dict(first.counts)[first.units[0]] == 1
+        g = group_of(first)
+        plan = release_of(t, g)
+        assert decide(t, plan).reason == "unproven"
+        second = reviewed(visit(t, pin=v.current, count=1))
+        assert decide(t, release_of(t, group_of(first, second))).verdict == "allow"
+        waiver = Waiver(grants.PERSON, "Approved exception", grants.EXPIRES, g.group)
+        waived = replace(plan, groups=(replace(g, reviews=()),), waivers=(waiver,))
+        assert decide(t, waived).verdict == "allow"
+
+
+def prior_writer(v: Visit, *, revoked: bool = False) -> watch.Actor:
+    db = v.day.db
+    author = v.panel.authors[0]
+    unit = v.panel.writers[0].unit
+    grant = replace(
+        v.day.context.request.approved,
+        actor=author.identity.actor,
+        role="writer",
+        allowed=("edit",),
+    )
+    event = grants.grant_event(db, "earlier-writer", grant, unit=unit)
+    old = db.append(event, expected_revision=0).version
+    assert db.check_current(old).record == grant
+    past = replace(author, scope=digest(canonical(asdict(old))))
+    if revoked:
+        grants.withdraw(db, old)
+    else:
+        latest = grants.grant_event(
+            db, "earlier-writer", grant, unit=unit, generation=2, sequence=2
+        )
+        db.append(latest, expected_revision=1)
+    assert db.check_current(old).invalidation == (
+        "revoked" if revoked else "superseded"
+    )
+    return past
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_round_earlier_writers_survive_renewal_and_revocation(
+    graph: Graph, revoked: bool
+) -> None:
+    with day(graph) as t:
+        v = visit(t)
+        past = prior_writer(v, revoked=revoked)
+        others = v.panel.authors[1:]
+        p = replace(v.panel, authors=(past, *others))
+        assert reserve(t, p, v.follow, v.authority).verdict == "allow"
+        assert replace(v, panel=p).choice().verdict == "allow"
+        hidden = replace(p, authors=(past, *others), writers=p.writers[1:])
+        assert reserve(t, hidden, v.follow, v.authority).verdict == "hold"
+        assert replace(v, panel=hidden).choice().verdict == "hold"
+
+
+def test_round_empty_group_cannot_reserve(graph: Graph) -> None:
+    with day(graph) as t:
+        v = renewed(visit(t))
+        past = tuple(
+            replace(a, scope=digest(canonical(asdict(t.context.leadership))))
+            for a in v.panel.authors
+        )
+        empty = replace(v.panel, authors=past, writers=(), units=())
+        assert reserve(t, empty, v.follow, v.authority).verdict == "hold"
+
+
+def test_round_same_grant_reassignment_is_not_a_renewal(graph: Graph) -> None:
+    with day(graph) as t:
+        v = visit(t)
+        closed = change(t, proposal(t.db, "observer"), v.current, "terminated")
+        pin = confirm(t.db, "observer", released=closed)
+        assert pin.ref.key.scope_revision == v.current.ref.key.scope_revision
+        assert pin.revision > v.current.revision
+        next_visit = visit(t, pin=pin)
+        assert next_visit.choice().verdict == "allow"
+        replay = replace(next_visit, wire=v.wire)
+        assert replay.choice().reason == "slot"
+
+
+@pytest.mark.parametrize("state", ["declined", "fixed"])
+def test_round_successor_retains_closure_or_reopens(graph: Graph, state: str) -> None:
+    with day(graph) as t:
+        first = reviewed(visit(t, finding="HIGH"))
+        old = first.target.assignment
+        closed = reviewed(visit(t, pin=old, count=1, prior=first.findings, state=state))
+        assert decide(t, release_of(t, group_of(first, closed))).verdict == "allow"
+        ended = change(t, proposal(t.db, "observer"), old, "terminated")
+        pin = confirm(t.db, "other", released=ended)
+
+        def successor(answer: str) -> Visit:
+            return visit(
+                t, pin=pin, actor="other", prior=closed.findings, count=2, state=answer
+            )
+
+        check = reviewed(successor(state))
+        assert check.findings == closed.findings
+        assert (
+            decide(t, release_of(t, group_of(first, closed, check))).verdict == "allow"
+        )
+        reopen = successor("open").choice()
+        assert reopen.reason == "third-high" and reopen.review
+        assert reopen.review.findings[0].by == digest("other")
+        assert reopen.review.findings[0].evidence == reopen.review.answer
+
+
+def test_round_two_targets_share_the_group_answer(graph: Graph) -> None:
+    with day(graph, both=True) as t:
+        plan = release_of(t, group_of(reviewed(visit(t))))
+        call = t.offer(plan)
+        assert call.check().verdict == "allow"
+        reviews = [k for k in call.request.required if k.stage == "reviewed"]
+        assert len({k.target for k in reviews}) == 2
+        out = decide(t, plan, call)
+        assert out.verdict == "allow" and out.reviewers == 1
+
+
+@pytest.mark.parametrize("clean_tree", [None, "a", "base"])
+def test_round_waived_group_sweeps_the_shipping_tree(
+    graph: Graph, clean_tree: str | None
+) -> None:
+    with shipping(graph, clean_tree=clean_tree) as (t, plan):
+        (g,) = plan.groups
+        waiver = Waiver(grants.PERSON, "Approved exception", grants.EXPIRES, g.group)
+        waived = replace(plan, groups=(replace(g, reviews=()),), waivers=(waiver,))
+        out = decide(t, waived)
+        assert plan.sweeps[0][2].clean == bool(clean_tree)
+        if clean_tree == "base":
+            assert out.reason == "leftovers"
+            return
+        assert out.verdict == "allow" and out.reviewers == 0 and out.waived == (waiver,)
+        if not clean_tree:
+            assert out.outstanding and out.keeps
+        assert (
+            decide(t, waived, t.offer(replace(waived, sweeps=()))).reason == "authority"
+        )
+
+
+def test_round_omitted_earlier_author_has_reviewers_model(graph: Graph) -> None:
+    with day(graph) as t:
+        v = renewed(visit(t, model_of="former"))
+        p = v.panel
+        first, *others = p.authors
+        assert (
+            p.candidate and first.identity.model == p.candidate.execution.identity.model
+        )
+        prior = prior_writer(v)
+        hidden = replace(p, authors=(prior, *others), writers=p.writers[1:])
+        assert reserve(t, hidden, v.follow, v.authority).verdict == "hold"
+        full = replace(p, authors=(prior, *others))
+        assert replace(v, panel=full).choice().reason == "writer-alias"
+
+
+def after_departure(v: Visit, *, handover: bool) -> Group:
+    first = reviewed(v)
+    t = v.day
+    one, leaving = first.units
+    actor, pin = "observer", v.current
+    if handover:
+        ended = change(t, proposal(t.db, actor), pin, "terminated")
+        actor = "next"
+        pin = confirm(t.db, actor, released=ended)
+
+    def check(name: str, base: str, count: int, prior: tuple[Finding, ...]) -> Visit:
+        return visit(
+            t,
+            name,
+            paths=("leaving.py",),
+            writers=3 if prior else 2,
+            count=count,
+            prior=prior,
+            state="disputed" if count == 1 else "open",
+            pin=pin,
+            base=base,
+            actor=actor,
+            flows=first.flows,
+        )
+
+    second = reviewed(check("pair-2", "pair", 1, first.findings))
+    out = check("pair-3", "pair-2", 2, second.findings).choice()
+    assert out.reason == "third-high" and out.remove == (leaving,) and out.review
+    rest = reviewed(check("remaining", "pair-3", 3, ()))
+    assert rest.units == (one,)
+    return replace(
+        group_of(first, second, out.review, rest),
+        paths=t.graph.forms("remaining", ("retry.py", "leaving.py")),
+    )
+
+
+def test_round_unit_leaves_and_remaining_unit_ships(graph: Graph) -> None:
+    with day(graph, "remaining") as t:
+        v = visit(
+            t,
+            "pair",
+            paths=("retry.py", "retry.py", "leaving.py"),
+            writers=3,
+            finding="HIGH",
+            finding_unit=1,
+        )
+        group = after_departure(v, handover=False)
+        first, _, third, rest = group.reviews
+        moved = visit(t, "remaining", "moved", unit="one-2", writers=1, count=3)
+        missing = group_of(reviewed(moved))
+        assert decide(t, release_of(t, group, missing)).reason == "findings"
+        returned = group_of(
+            reviewed(
+                visit(
+                    t,
+                    "remaining",
+                    "moved",
+                    unit="one-2",
+                    writers=1,
+                    count=3,
+                    pin=moved.current,
+                    prior=third.findings,
+                )
+            )
+        )
+        assert decide(t, release_of(t, returned, group)).verdict == "allow"
+        plan = release_of(t, group)
+        result = decide(t, plan)
+        assert result.verdict == "allow", result.reason
+        assert (
+            decide(t, replace(plan, groups=(replace(group, units=first.units),))).reason
+            == "missing-unit"
+        )
+        assert (
+            decide(t, release_of(t, replace(group, reviews=(rest,)))).reason
+            == "coverage"
+        )
+
+
+def test_round_closure_cannot_borrow_a_different_groups_answer(graph: Graph) -> None:
+    with day(graph) as t:
+        original = reviewed(visit(t, finding="HIGH", writers=1))
+        foreign = reviewed(
+            visit(t, group="other", actor="other", unit="two", writers=1)
+        )
+        substituted = replace(
+            original.findings[0],
+            status="declined",
+            by=foreign.reviewer,
+            evidence=foreign.answer,
+        )
+        current = reviewed(
+            visit(
+                t,
+                pin=original.target.assignment,
+                writers=1,
+                count=1,
+                prior=(substituted,),
+                state="declined",
+            )
+        )
+        result = decide(
+            t, release_of(t, group_of(original, current), group_of(foreign))
+        )
+        assert result.reason == "open-blocker"
+
+
+def sign(graph: Graph, record: Review, before: str, after: str, path: str) -> Fix:
+    return Fix(
+        graph.forms(before, (path,)),
+        graph.forms(after, (path,)),
+        record.findings[0].origin,
+        (digest("successor"),),
+        grants.LEAD,
+        digest("checked"),
+    )
+
+
+@pytest.mark.parametrize("ship", ["signed", "wrong-fix", "signed-twice"])
+def test_round_signed_step_after_later_group(graph: Graph, ship: str) -> None:
+    with day(graph, ship) as t:
+        first = group_of(reviewed(visit(t)))
+        second = reviewed(
+            visit(
+                t,
+                "b",
+                "second",
+                ("retry.py", "shared.py"),
+                unit="two",
+                base="a",
+                finding="LOW",
+            )
+        )
+        later, before = ("around", "put-back") if ship == "wrong-fix" else ("c", "c")
+        third = group_of(
+            reviewed(visit(t, later, "third", ("cli.py",), unit="three", base="b"))
+        )
+        plan = release_of(t, first, group_of(second), third)
+        fix = sign(graph, second, before, ship, "shared.py")
+        if ship == "signed-twice":
+            fixes = (
+                sign(graph, second, "c", "signed", "shared.py"),
+                sign(graph, second, "signed", ship, "shared.py"),
+            )
+        else:
+            fixes = (fix,)
+        result = decide(t, replace(plan, fixes=fixes))
+        print("signed step", ship, result.verdict, result.reason)
+        if ship == "wrong-fix":
+            assert (
+                graph.forms(later, ("shared.py",))
+                != fix.before
+                == graph.forms("b", ("shared.py",))
+            )
+            assert result.reason == "stale"
+        else:
+            assert result.verdict == "allow", result.reason
+
+
+def test_round_new_signed_test_starts_absent(graph: Graph) -> None:
+    with day(graph, "tested", "a") as t:
+        record = reviewed(visit(t, finding="MEDIUM"))
+        fix = sign(graph, record, "a", "tested", "test_retry.py")
+        plan = replace(
+            release_of(t, group_of(record)),
+            fixes=(fix,),
+            tests=(("main", "test_retry.py"),),
+        )
+        result = decide(t, plan)
+        assert result.verdict == "allow", result.reason
+        assert decide(t, replace(plan, tests=())).reason == "open-blocker"
+
+
+def test_round_life_of_a_group(graph: Graph) -> None:
+    with day(graph, "complete", both=True) as t:
+        v = renewed(
+            visit(
+                t,
+                "pair",
+                paths=("retry.py", "retry.py", "leaving.py"),
+                flows=(),
+                writers=3,
+                finding="HIGH",
+                finding_unit=1,
+                assessment="REFUTED",
+            )
+        )
+        original = after_departure(v, handover=True)
+        leadership = v.follow.leadership.version
+        assert leadership and original.reviews[0].target.assignment != v.current
+        request = replace(t.context.request, routes=v.follow.routes)
+        target = assignment.leadership_target(
+            request.routes,
+            request.claims,
+            environment=request.environment,
+            release_id=request.release_id,
+        )
+        assert isinstance(target, str)
+        t.context.verifier.grants.add(
+            (leadership, grants.LEAD, "lead", "verify", target, grants.LEAD_RUN)
+        )
+        t = replace(
+            t, context=replace(t.context, request=request, leadership=leadership)
+        )
+        later = reviewed(
+            visit(
+                t,
+                "later",
+                "later",
+                ("cli.py",),
+                unit="another",
+                writers=1,
+                flows=(),
+                base="remaining",
+                finding="LOW",
+            )
+        )
+        fix = sign(graph, later, "later", "complete", "test_cli.py")
+        plan = replace(
+            release_of(t, original, group_of(later)),
+            fixes=(fix,),
+            tests=(("main", "test_cli.py"),),
+        )
+        call = t.offer(plan)
+        assert len({k.target for k in call.request.required}) == 2
+        result = decide(t, plan, call)
+        print("whole group", result.verdict, result.reason, result.reviewers)
+        assert result.verdict == "allow" and result.reviewers == 2
