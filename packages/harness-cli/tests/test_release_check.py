@@ -608,3 +608,25 @@ def test_one_history_walk_for_all_pairs(
     assert pair.commit == tip and call.call_count == 1
     with pytest.raises(ValueError):
         new_identities(repo, tip, [tip, "0" * 40])
+
+
+def test_accepted_pair_cannot_publish_a_personal_email(
+    release_repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    address = "example" + "@" + "example.acme"
+    release_repo.git("config", "user.email", address)
+    release_repo.add("guide", "example")
+    release_repo.commit()
+    args = ["release", "check", "--json"]
+    assert main(args) == 3
+    digest = json.loads(capsys.readouterr().out)["digest"]
+    assert main([*args, "--accept", digest]) == 3
+    out = capsys.readouterr().out
+    report = json.loads(out)
+    assert report["accepted"] and address not in out
+    findings = report["findings"]
+    assert len(findings) == 2 and all("person.email" in hit for hit in findings)
+    assert all(
+        "noreply" in hit and "rewrite the unpublished commits" in hit
+        for hit in findings
+    )
