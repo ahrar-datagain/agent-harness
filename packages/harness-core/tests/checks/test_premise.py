@@ -2115,6 +2115,52 @@ def test_a1_bad_batches_and_process_interrupts(
 
 
 @pytest.mark.parametrize("operation", ("hold", "release"))
+@pytest.mark.parametrize("reason", ("custom_2e_rh", "state_lock_busy", "authority"))
+def test_scope_refusal_survives_premise_write(operation: str, reason: str) -> None:
+    with scope_fixture("acme", action="edit", targets=(X,)) as trial:
+        case = dispute(trial)
+        if operation == "release":
+            plan = prepared(case)
+            write, authority = plan.release, plan.authority
+        else:
+            write, authority = case.hold, case.authority
+        verify = authority.verify
+
+        def reject(pin: d.VersionRef, **terms: Any) -> bool:
+            # Let the independent approval and the assignment checks succeed.
+            if terms["action"] != "edit":
+                return verify(pin, **terms)
+            if reason == "authority":
+                return False
+            raise HarnessError(reason)
+
+        with (
+            patch.object(authority, "verify", side_effect=reject),
+            patch.object(case.store, "append") as append,
+            pytest.raises(HarnessError) as raised,
+        ):
+            write()
+        append.assert_not_called()
+        assert raised.value.code == reason
+
+
+def test_routine_investigation_respects_existing_decision() -> None:
+    with scope_fixture("example", action="investigate", targets=(X,)) as trial:
+        case = dispute(trial)
+        assert routine(case, PENDING).verdict == "report"
+        with pytest.raises(HarnessError) as rejected:
+            case.hold()
+        assert rejected.value.code == "premise_invalid"
+        # A report has no write authority. Simulate an existing recorder entry.
+        held = case.store.append(case.objection, expected_revision=0).version
+        assert case.store.check_current(held).status == "held"
+        assert routine(case, digest("other")).verdict == "report"
+        result = routine(case, PENDING)
+        assert result.verdict == "hold"
+        assert result.reason == "existing_decision" and result.remedy
+
+
+@pytest.mark.parametrize("operation", ("hold", "release"))
 def test_a1_unexpected_store_failure_stops_writes(
     released: tuple[Proposal, d.Receipt], operation: str
 ) -> None:
@@ -2219,8 +2265,10 @@ def test_a1_excluded_action_cannot_record_or_act(
         result = attempt.check(receipt)
         assert result.verdict == "hold" and result.reason == "wrong-target"
         for operation in (attempt.release, blocked.hold):
-            with pytest.raises(HarnessError):
+            with pytest.raises(HarnessError) as refused:
                 operation()
+            assert refused.value.code == "wrong_target"
+            assert refused.value.detail["reason"] == "wrong-target"
         write.assert_not_called()
 
 

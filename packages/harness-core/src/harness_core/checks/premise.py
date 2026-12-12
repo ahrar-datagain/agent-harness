@@ -287,13 +287,14 @@ def _write_errors() -> Generator[None]:
 def _require_scope(
     checked: scope.ScopeResult, parent: d.VersionRef, destinations: Destinations
 ) -> None:
-    if checked.reason == "unavailable":
-        raise HarnessError("unavailable")
-    _require(
-        checked.verdict == "allow"
-        and checked.scope == parent
-        and checked.destinations == destinations
-    )
+    if checked.verdict != "allow":
+        reason = checked.reason or "premise_invalid"
+        # HarnessError codes forbid hyphens. Keep the original scope token too.
+        raise HarnessError(
+            reason.replace("-", "_"),
+            detail={"reason": reason} if "-" in reason else None,
+        )
+    _require(checked.scope == parent and checked.destinations == destinations)
 
 
 def record_hold(
@@ -645,13 +646,10 @@ def check_current_premise(
                 verifier=verifier,
                 dependencies=(state.version,) if state.version is not None else (),
             )
-            if ordinary.verdict != "allow":
-                return PremiseResult(ordinary.verdict, ordinary.reason, ordinary.remedy)
-            return (
-                PremiseResult("allow")
-                if state == d.View("missing")
-                else _hold("existing_decision")
-            )
+            # Direct investigations can report without inspecting dependencies.
+            if ordinary.verdict != "hold" and state != d.View("missing"):
+                return _hold("existing_decision")
+            return PremiseResult(ordinary.verdict, ordinary.reason, ordinary.remedy)
         if (
             type(approval) is not Approval
             or type(version) is not d.VersionRef
