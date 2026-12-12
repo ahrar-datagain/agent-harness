@@ -1,11 +1,12 @@
 """CPU cost of each publication and Markdown regex at 1x and 4x input.
 
 A linear scan costs about 4x, quadratic backtracking about 16x. The <10x
-bound leaves room for allocator and cache effects. Pair repeated CPU samples
-so time spent waiting for other processes cannot count as detector work.
+bound leaves room for allocator and cache effects. Compare each size's
+minimum CPU time so a slow sample on either side cannot skew a pair.
 """
 
 import ast
+import gc
 import inspect
 import re
 from collections.abc import Callable, Iterator
@@ -148,17 +149,104 @@ def cpu(call: Callable[[], object]) -> float:
 def test_regex_cpu(name: str, pattern: Pattern, run: Run) -> None:
     small = prepare(pattern, run, 1)
     large = prepare(pattern, run, 4)
-    pairs = [(cpu(small), cpu(large)) for _ in range(5)]
-    ratio = median(b / a for a, b in pairs)
+    # Materializing matches can trigger collection of the whole pytest heap.
+    # Settle it first and keep unrelated collection out of the CPU samples.
+    enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        pairs = [(cpu(small), cpu(large)) for _ in range(5)]
+    finally:
+        if enabled:
+            gc.enable()
+
+    short, long = zip(*pairs, strict=True)
+    ratio = min(long) / min(short)
     print(
         name,
-        "us",
-        round(median(a for a, _ in pairs), 3),
-        round(median(b for _, b in pairs), 3),
+        "min_us",
+        round(min(short), 3),
+        round(min(long), 3),
         "ratio",
         round(ratio, 2),
+        "median_us",
+        round(median(short), 3),
+        round(median(long), 3),
+        "median_ratio",
+        round(median(b / a for a, b in pairs), 2),
     )
     assert ratio < 10, (name, pairs)
+
+
+def replay_cpu(
+    monkeypatch: pytest.MonkeyPatch, pairs: list[tuple[float, float]]
+) -> None:
+    samples = iter(value for pair in pairs for value in pair)
+
+    def sample(_: Callable[[], object]) -> float:
+        return next(samples)
+
+    monkeypatch.setitem(globals(), "cpu", sample)
+
+
+def test_recorded_cpu_samples(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Replay a false hold on the linear backtick scan from a loaded suite."""
+    pairs = [
+        (555.7688333333334, 5586.705),
+        (1168.6395, 19922.2995),
+        (572.3598333333334, 3759.7595),
+        (1371.929, 176960.441),
+        (515.6033333333334, 2835.9725),
+    ]
+    assert median(b / a for a, b in pairs) > 10
+    replay_cpu(monkeypatch, pairs)
+    test_regex_cpu("_RUN", getattr(markdown, "_RUN"), MARKDOWN["_RUN"])
+    assert "ratio 5.5" in capsys.readouterr().out
+
+
+def test_independent_minima_at_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pairing any large sample with a slow small sample would mask this failure.
+    replay_cpu(monkeypatch, [(1, 14), (4, 10), (4, 13), (4, 12), (4, 11)])
+    with pytest.raises(AssertionError, match="boundary"):
+        test_regex_cpu("boundary", getattr(markdown, "_RUN"), MARKDOWN["_RUN"])
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("fail", [True, False])
+def test_measurement_gc_state(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, fail: bool
+) -> None:
+    original = gc.isenabled()
+    try:
+        (gc.enable if enabled else gc.disable)()
+        before = gc.get_stats()[-1]["collections"]
+
+        def sample(_: Callable[[], object]) -> float:
+            assert not gc.isenabled()
+            assert gc.get_stats()[-1]["collections"] > before
+            if fail:
+                raise RuntimeError("interrupted sample")
+            return 1.0
+
+        monkeypatch.setitem(globals(), "cpu", sample)
+        if fail:
+            with pytest.raises(RuntimeError, match="interrupted sample"):
+                test_regex_cpu("_RUN", getattr(markdown, "_RUN"), MARKDOWN["_RUN"])
+        else:
+            test_regex_cpu("_RUN", getattr(markdown, "_RUN"), MARKDOWN["_RUN"])
+        assert gc.isenabled() == enabled
+    finally:
+        (gc.enable if original else gc.disable)()
+
+
+def test_reject_quadratic_cpu() -> None:
+    # With no comma, every split of the padding retries the failing tail.
+    with pytest.raises(AssertionError, match="quadratic"):
+        test_regex_cpu(
+            "quadratic", re.compile(r"\s*,?\s*end"), Run("match", "", " ", "!", 512)
+        )
 
 
 @pytest.mark.parametrize(
