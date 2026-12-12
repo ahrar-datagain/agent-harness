@@ -1,0 +1,2011 @@
+"""An inert activity source, transport and evidence for the group consumer."""
+
+import datetime as dt
+import hashlib
+import json
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from typing import Any, Literal
+from unittest.mock import patch
+
+import pytest
+
+from harness_agentd import watch_group as g
+from harness_agentd.watch_group import Item, Page, Window
+from harness_core import clock, files, leak, matrix, paths
+from harness_core import decisions as d
+from harness_core.checks import assignment, intake, scope, watch
+from harness_core.checks import premise as p
+from harness_core.errors import HarnessError
+
+
+def ref(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@dataclass
+class Activity:
+    """Return scripted pages by cursor. A consuming read is observable even on error."""
+
+    pages: dict[int, Page | None]
+    consuming: bool = False
+    observer: Callable[[], None] | None = None
+    reads: list[tuple[Window, int]] = field(default_factory=list[tuple[Window, int]])
+
+    def read(self, window: Window, *, limit: int) -> Page | None:
+        if self.observer:
+            self.observer()
+        self.reads.append((window, limit))
+        assert not self.consuming, "consuming source was opened"
+        return self.pages[window.after]
+
+
+def feed(count: int, *, page_size: int = 20) -> tuple[Window, Activity]:
+    # The checkpoint starts above zero. Positions can be sparse after local filtering.
+    start = 13
+    window = Window(
+        ref("writer"),
+        ref("environment"),
+        ref("writer-run"),
+        start,
+        start + 2 * count,
+        ref("tenant"),
+        ref("acme"),
+        ref("group"),
+    )
+    pages: dict[int, Page | None] = {}
+    for base in range(0, max(count, 1), page_size):
+        cut = min(count, base + page_size)
+        items = tuple(
+            Item(
+                start + 2 * (i + 1),
+                ref(str(i)),
+                1,
+                ref(f"source-{i}"),
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                "progress",
+                f"fact {i}",
+            )
+            for i in range(base, cut)
+        )
+        after = start + 2 * base
+        pages[after] = Page(
+            replace(window, after=after),
+            items,
+            start + 2 * cut,
+            cut < count,
+            cut - base,
+        )
+    return window, Activity(pages)
+
+
+# Local work ceiling: longest observed span 155 × 2 headroom, rounded up
+# to whole 20-item pages. Two pages bound one continuation slice.
+# A smaller profile checks that the receiver honors its configuration.
+WINDOWS = (
+    # items, page size, page budget, calls, acknowledged items, capped windows
+    (0, 20, 16, 0, 0, 0),
+    (19, 20, 16, 1, 19, 0),
+    (20, 20, 16, 1, 20, 0),
+    (21, 20, 16, 2, 21, 0),
+    (39, 20, 16, 2, 39, 0),
+    (40, 20, 16, 2, 40, 0),
+    (41, 20, 16, 3, 41, 0),
+    (118, 20, 16, 6, 118, 0),
+    (132, 20, 16, 7, 132, 0),
+    (155, 20, 16, 8, 155, 0),
+    (240, 20, 16, 12, 240, 0),
+    (241, 20, 16, 13, 241, 0),
+    (261, 20, 16, 14, 261, 0),
+    (300, 20, 16, 15, 300, 0),
+    (319, 20, 16, 16, 319, 0),
+    (320, 20, 16, 16, 320, 0),
+    (321, 20, 16, 16, 320, 1),
+    (7, 3, 1, 1, 3, 1),
+    (7, 3, 2, 2, 6, 1),
+)
+
+
+def assert_window(
+    source: Activity,
+    bounds: Window,
+    *,
+    page_size: int,
+    calls: int,
+    covered: int,
+    capped: int,
+    cursor: int,
+    cap_count: int,
+    gap: bool,
+) -> None:
+    assert len(source.reads) == calls, "wrong activity call count"
+    assert all(0 < limit <= page_size for _, limit in source.reads)
+    if calls:
+        assert source.reads[0][0] == bounds
+    for (prior, _), (current, _) in zip(source.reads, source.reads[1:], strict=False):
+        page = source.pages[prior.after]
+        assert page and page.has_more
+        assert current == replace(bounds, after=page.next_position)
+    assert cursor == bounds.after + 2 * covered, "cursor crossed unseen evidence"
+    assert cap_count == capped, "lost capped window"
+    assert gap is bool(capped), "unreported remainder"
+
+
+@pytest.mark.parametrize(
+    ("size", "page_size", "budget", "calls", "covered", "capped"), WINDOWS
+)
+def test_scripted_activity_has_the_required_remainder(
+    size: int, page_size: int, budget: int, calls: int, covered: int, capped: int
+) -> None:
+    bounds, source = feed(size, page_size=page_size)
+    # Inspect the supplied pages, including the page the consumer must never read.
+    pages = [p for p in source.pages.values() if p and size]
+    assert sum(len(p.items) for p in pages) == size
+    assert len(pages[:budget]) == calls
+    assert sum(len(p.items) for p in pages[:budget]) == covered
+    if size:
+        assert pages[calls - 1].has_more is bool(capped)
+        assert pages[-1].next_position == bounds.through
+    else:
+        assert bounds.after == bounds.through
+    result = g.read_activity(
+        source, bounds, g.WatchBudget(page_size=page_size, pages=budget)
+    )
+    assert_window(
+        source,
+        bounds,
+        page_size=page_size,
+        calls=calls,
+        covered=covered,
+        capped=capped,
+        cursor=result.cursor.position,
+        cap_count=int(result.capped),
+        gap=bool(result.gap),
+    )
+    assert len(result.facts) == covered == result.tool_bytes
+    assert (result.continuation is not None) == bool(capped)
+
+
+def test_source_records_attempt_before_refusal() -> None:
+    window, source = feed(1)
+    source.consuming = True
+    with pytest.raises(AssertionError, match="consuming source"):
+        source.read(window, limit=1)
+    assert source.reads == [(window, 1)]
+
+
+@dataclass
+class Transport:
+    """Observe bytes at the transfer boundary, including failed attempts."""
+
+    attempts: list[bytes] = field(default_factory=list[bytes])
+    lose_ack: bool = False
+
+    def send(self, packet: bytes) -> None:
+        self.attempts.append(packet)
+        if self.lose_ack:
+            raise TimeoutError("acknowledgement lost")
+
+    def assert_private(self) -> None:
+        assert sum(map(len, self.attempts)) == 0, "unauthorized bytes at transport"
+        assert not self.attempts, "unexpected empty transfer"
+
+
+def test_failed_transport_still_counts_bytes() -> None:
+    sent = Transport(lose_ack=True)
+    with pytest.raises(TimeoutError):
+        sent.send(b"cleared")
+    assert sent.attempts == [b"cleared"]
+
+
+def assert_unlocked(lock: Path) -> None:
+    with files.exclusive_lock(lock, timeout_s=0):
+        pass
+
+
+@pytest.mark.parametrize("name", ["project", "projection"])
+def test_callback_detects_lock_held_by_caller(tmp_path: Path, name: str) -> None:
+    lock = tmp_path / name
+    with files.exclusive_lock(lock, timeout_s=1):
+        with pytest.raises(HarnessError) as fault:
+            assert_unlocked(lock)
+        assert fault.value.code == "state_lock_reentrant"
+    assert_unlocked(lock)
+
+
+def test_packet_denial_in_last_field_and_on_wire() -> None:
+    blocked = "private" + "fixture"
+    rules = leak.Ruleset.local(leak.Denylist.parse(blocked))
+    assert (
+        rules.has_denylist and leak.Ruleset.local(leak.Denylist.parse("")).has_denylist
+    )
+    assert not leak.Ruleset.local().has_denylist
+    permitted = {"source": ref("source"), "facts": ["observed", "contrary"]}
+    assert leak.scan_fields(rules, permitted).ok
+    fields = {**permitted, "last": blocked}
+    assert not leak.scan_fields(rules, fields).ok
+    wire = json.dumps(fields).encode()
+    assert not leak.scan_text(rules, wire).ok
+
+
+@dataclass(frozen=True)
+class FileFact:
+    path: str
+    owner: str | None
+    content: bytes
+    tracked: bool
+    generated: bool = False
+
+
+def snapshots() -> tuple[tuple[FileFact, ...], tuple[FileFact, ...]]:
+    tracked = FileFact("one.py", ref("writer"), b"before", True)
+    removed = replace(tracked, path="two.py")
+    adjacent = replace(tracked, path="three.py", owner=ref("other"))
+    changed = replace(tracked, content=b"change")
+    return (tracked, removed, adjacent), (
+        changed,
+        replace(adjacent, content=b"edited"),
+        replace(changed, path="four.py", tracked=False),
+        replace(changed, path="five.py", generated=True),
+    )
+
+
+def test_inventory_contains_same_size_edits_and_unrelated_work() -> None:
+    before, after = snapshots()
+    assert len(before[0].content) == len(after[0].content)
+    assert before[0].content != after[0].content
+    assert before[2].content != after[1].content
+    assert before[2].owner != before[0].owner
+    assert before[1].path not in {f.path for f in after}
+    assert not after[2].tracked and after[3].generated
+
+
+# 29,836 string units for 41 items suggests roughly 182 tokens per item
+# at four units per token. These synthetic meter readings include framing.
+# The consumer must use the meter, never this estimate for a real packet.
+METER_CASES = (
+    # name, configured allowance, observed, warning required, overflow
+    ("input", 4096, 3276, False, False),
+    ("input", 4096, 3277, True, False),
+    ("input", 4096, 3278, True, False),
+    ("input", 4096, 4095, True, False),
+    ("input", 4096, 4096, True, False),
+    ("input", 4096, 4097, True, True),
+    ("output", 768, 614, False, False),
+    ("output", 768, 615, True, False),
+    ("output", 768, 616, True, False),
+    ("output", 768, 767, True, False),
+    ("output", 768, 768, True, False),
+    ("output", 768, 769, True, True),
+    ("pages", 16, 12, False, False),
+    ("pages", 16, 13, True, False),
+    ("pages", 16, 14, True, False),
+    ("pages", 16, 15, True, False),
+    ("pages", 16, 16, True, False),
+    ("pages", 16, 17, True, True),
+    ("input", 20, 16, True, False),
+    ("output", 10, 8, True, False),
+    ("pages", 5, 4, True, False),
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "allowance", "observed", "warn", "overflow"), METER_CASES
+)
+def test_budget_vectors(
+    name: str, allowance: int, observed: int, warn: bool, overflow: bool
+) -> None:
+    if name == "input":
+        cost = g.Cost(input_estimate=g.measure("🧭" * (observed * 2)))
+        budget = g.WatchBudget(packet=allowance)
+    elif name == "output":
+        cost = g.Cost(usage=g.Usage(output=observed))
+        budget = g.WatchBudget(reply=allowance)
+        name = "reply"
+    else:
+        cost = g.Cost(pages=observed)
+        budget = g.WatchBudget(pages=allowance)
+    assert (name in cost.warnings(budget)) is warn
+    assert (name in cost.overruns(budget)) is overflow
+
+
+def test_continuation_after_the_local_ceiling() -> None:
+    window, source = feed(321)
+    pages = tuple(p for p in source.pages.values() if p)
+    assert len(pages) == 17 and pages[15].has_more
+    cursor = pages[15].next_position
+    assert cursor < window.through
+    resume = replace(window, after=cursor)
+    last = source.read(resume, limit=20)
+    assert last and last.window == resume
+    assert len(last.items) == 1 and last.items[0].position > cursor
+    assert last.next_position == window.through and not last.has_more
+    assert source.reads == [(resume, 20)]
+
+
+TENANT, GROUP, FLOW, ENV, RELEASE, LEAD, TARGET, BASE = map(
+    ref,
+    ("tenant", "group", "workflow", "environment", "release", "lead", "target", "base"),
+)
+LEAD_RUN = ref("lead-run")
+ROOT = d.Provenance(
+    "person", ref("record"), ref("source"), ref("owner"), "person", LEAD_RUN
+)
+RECORDER = d.Provenance(
+    "recorder", ref("capture"), ref("bytes"), ref("reader"), "recorder", LEAD_RUN
+)
+READ = scope.target_set_id((TARGET,))
+type Answer = Literal["CONFIRMED", "REFUTED", "UNPROVEN"]
+
+
+def execution(
+    name: str = "watcher", provider: str = "b", model: str = "b"
+) -> watch.Execution:
+    return watch.Execution(
+        watch.Identity(ref(name), ref(provider), ref(model), True),
+        ref(name + "-context"),
+        1,
+        READ,
+        ref("effort"),
+        True,
+        ENV,
+        "local",
+        "private",
+    )
+
+
+def eligible(run: watch.Execution, *, fresh: bool = False) -> watch.Candidate:
+    return watch.Candidate(
+        execution=run,
+        role="watcher",
+        approved=True,
+        available=True,
+        within_budget=True,
+        visible=True,
+        controlled=True,
+        fresh=fresh,
+    )
+
+
+def answer(q: watch.Challenge, status: Answer = "CONFIRMED") -> watch.Verdict:
+    missing = status == "UNPROVEN"
+    return watch.Verdict(
+        q.actor.premise,
+        q.generation,
+        q.revision,
+        status,
+        "HIGH",
+        "Possible repeat",
+        q.anchors[int(missing)],
+        "Two callers read",
+        "Compare the receipts",
+        "No second receipt" if missing else None,
+    )
+
+
+class Room:
+    """One real project with distinct roles, grants, slots and decision heads."""
+
+    def __init__(
+        self,
+        home: Path,
+        project: str = "acme",
+        *,
+        routine: bool = False,
+        run: watch.Execution | None = None,
+    ):
+        self.timer = clock.ManualClock(0)
+        self.store = d.DecisionStore(
+            paths.resolve({"HOME": str(home)}),
+            TENANT,
+            ref(project),
+            clock=self.timer,
+            tz=dt.UTC,
+            denylist=leak.Denylist.parse("privatefixture"),
+        )
+        self.lead = d.Scope(
+            1,
+            FLOW,
+            LEAD,
+            "lead",
+            LEAD,
+            ("assign", "send", "verify", "approve_unit"),
+            (self.store.project,),
+            (),
+            (),
+            clock.utc_stamp(86400 * 10**9),
+        )
+        self.leadership = self.grant("lead", self.lead, self.store.project, ROOT)
+        self.routes = assignment.RouteConfig.from_dict(
+            {
+                "version": 1,
+                "bindings": [
+                    {
+                        "tenant": TENANT,
+                        "environment": ENV,
+                        "project": self.store.project,
+                        "lead": LEAD,
+                        "deputy": None,
+                        "generation": 1,
+                        "leadership": self.leadership.to_dict(),
+                        "source_digest": ROOT.source_digest,
+                    }
+                ],
+            }
+        )
+        self.allowed: set[tuple[d.VersionRef, str, d.Role, d.Action, str, str]] = set()
+        self.run = run or execution()
+        self.changes: tuple[g.FileChange, ...] = (
+            g.FileChange("one.py", ref("writer"), b"before", b"change"),
+        )
+        self.writer = self.setup("writer", "writer", "edit")
+        self.action = g.Action(
+            self.writer, (scope.Destination("edit", TARGET, "direct"),)
+        )
+        self.subject = self.challenge(self.writer, routine=routine)
+        self.watcher = self.setup("watcher", "watcher", "watch")
+        self.batch = g.Batch(
+            request=self.watcher,
+            destinations=(scope.Destination("watch", TARGET, "direct"),),
+            subjects=(self.subject,),
+            candidates=(eligible(self.run),),
+            current=self.run,
+            advisory=routine,
+        )
+        self.transport = Sender(self.run, (answer(self.subject.question),))
+        self.captures = 0
+
+    def grant(
+        self, name: str, body: d.Scope, unit: str, origin: d.Provenance
+    ) -> d.VersionRef:
+        key = d.DecisionKey(
+            TENANT, self.store.project, unit, body.allowed[0], 1, ref(name + " input")
+        )
+        event = d.Event(
+            d.RecordRef(key, "scope", ref(name)), ref(name)[:32], 1, origin, body
+        )
+        return self.store.append(event, expected_revision=0).version
+
+    def verify(
+        self,
+        scope: d.VersionRef,
+        *,
+        actor: str,
+        role: d.Role,
+        action: d.Action,
+        target: str,
+        run: str,
+    ) -> bool:
+        return (scope, actor, role, action, target, run) in self.allowed
+
+    def permit(
+        self, req: assignment.Request, evidence: assignment.Reconciliation | None = None
+    ) -> None:
+        intent = assignment.assignment_intent(req, evidence=evidence)
+        assert isinstance(intent, assignment.AssignmentIntent)
+        self.allowed.add(
+            (
+                intent.binding.leadership,
+                req.actor,
+                req.actor_role,
+                intent.action,
+                intent.target,
+                req.run,
+            )
+        )
+
+    def setup(
+        self,
+        name: str,
+        role: Literal["writer", "watcher", "reviewer"],
+        action: d.Action,
+    ) -> scope.ScopeRequest:
+        unit = ref(name + " unit")
+        actor = self.run.identity.actor if role == "watcher" else ref(name)
+        run = ref(name + "-run")
+        claims = assignment.Claims(
+            TENANT,
+            self.store.project,
+            unit,
+            GROUP,
+            1,
+            (assignment.Resource(TARGET, TENANT, self.store.project, unit),),
+        )
+        launch = assignment.Request(
+            self.routes,
+            self.store.check_current(self.leadership),
+            claims,
+            LEAD,
+            "lead",
+            LEAD_RUN,
+            ENV,
+            actor,
+            unit,
+            role,
+            "launch",
+            1,
+            RELEASE,
+            clock.utc_stamp(0),
+            0,
+            1,
+            ref(name + " launch")[:32],
+        )
+        self.permit(launch)
+        if role == "watcher":
+            choice = watch.select_watcher(
+                (self.subject.question.actor,), (eligible(self.run, fresh=True),)
+            )
+            reserved = g.reserve_watcher(self.store, launch, choice, verifier=self)
+        else:
+            reserved = assignment.reserve_assignment(self.store, launch, verifier=self)
+        assert reserved.launch and reserved.receipt, reserved
+        observed = assignment.Reconciliation(
+            reserved.receipt.version, actor, "confirmed", RECORDER
+        )
+        confirm = replace(
+            launch,
+            expected_revision=1,
+            sequence=2,
+            event_id=ref(name + " confirm")[:32],
+        )
+        self.permit(confirm, observed)
+        assigned = assignment.reconcile_assignment(
+            self.store, confirm, observed, verifier=self
+        )
+        assert assigned.receipt and assigned.verdict == "allow"
+        follow = replace(
+            launch,
+            operation="follow_up",
+            expected_revision=2,
+            sequence=3,
+            event_id=ref(name + " follow")[:32],
+        )
+        self.permit(follow)
+        direct = replace(self.lead, allowed=(action,), targets=(TARGET,))
+        parent = self.grant(name + " original", direct, unit, ROOT)
+        body = replace(direct, actor=actor, role=role, parent=parent)
+        pin = self.grant(
+            name + " actual",
+            body,
+            unit,
+            replace(ROOT, source="delegation", actor=LEAD, role="lead", run=run),
+        )
+        self.allowed.add((pin, actor, role, action, READ, run))
+        result = intake.IntakeResult(
+            action,
+            "allow",
+            (),
+            (pin,),
+            None,
+            {},
+            release_id=RELEASE,
+            scope=pin,
+            lead=LEAD,
+        )
+        return scope.ScopeRequest(
+            result, follow, assigned.receipt.version, run, FLOW, 1, approved=body
+        )
+
+    def challenge(
+        self,
+        req: scope.ScopeRequest,
+        *,
+        routine: bool = False,
+        previous: g.Subject | None = None,
+        detail: str = "Two receipts",
+        model: str = "a",
+    ) -> g.Subject:
+        risk = p.RiskInput(
+            phase="edit",
+            action="edit",
+            role="writer",
+            mapping="card",
+            flows=("routine",) if routine else ("money",),
+            signals=(),
+            evidence="CONFIRMED" if routine else "UNPROVEN",
+            irreversible=False,
+        )
+        who = req.approved.actor
+        actor = watch.Actor(
+            ref(who + " premise"),
+            "writer",
+            watch.Identity(who, ref("a"), ref(model), True),
+            ref(who + " context"),
+            READ,
+        )
+        facts = g.Facts("The read is locked", "Two callers overlap", (detail,), ())
+        change = g.revision(
+            BASE, g.attributed_delta(frozenset((who, ref("writer"))), self.changes)
+        )
+        pin = req.intake.scope
+        assert pin
+        binding = p.Binding(
+            scope=pin,
+            assignment_version=req.assignment_version,
+            workflow=FLOW,
+            policy_version=1,
+            release_id=RELEASE,
+            actor=who,
+            run=req.run,
+            pending=actor.premise,
+            revision=change,
+            target=READ,
+            evidence=facts.digest,
+            risk=risk,
+        )
+        expected = previous.checkpoint if previous else None
+        anchors = (
+            watch.Anchor("source", "one.py", 2, ref("change")),
+            watch.Anchor("checkpoint", "checkpoint.md", 1, facts.digest),
+        )
+        question = watch.Challenge(
+            actor,
+            1 if not expected else expected.revision + 1,
+            change,
+            not routine,
+            anchors,
+        )
+        subject = g.Subject(binding, question, facts, None)
+        if routine:
+            return subject
+        hold = g.hold_for_watch(
+            self.store,
+            subject,
+            replace(self.action, request=req),
+            expected=expected,
+            verifier=self,
+        )
+        return replace(subject, checkpoint=hold.version)
+
+    def snapshot(self) -> g.Snapshot:
+        self.captures += 1
+        return g.Snapshot(self.batch.subjects, BASE, self.changes, self.run, True)
+
+    def consume(
+        self, *, source: Activity | None = None, proof: g.Reconciliation | None = None
+    ) -> g.Result:
+        return g.consume_watch(
+            self.store,
+            self.batch,
+            verifier=self,
+            capture=self.snapshot,
+            activity=source,
+            transport=self.transport,
+            reconciliation=proof,
+            advisory_action=self.action,
+        )
+
+
+@dataclass
+class Sender:
+    run: watch.Execution
+    answers: tuple[watch.Verdict, ...]
+    supports_cap: bool = True
+    usage: g.Usage = g.Usage()
+    attempts: list[tuple[bytes, str, int | None]] = field(
+        default_factory=list[tuple[bytes, str, int | None]]
+    )
+    timeout: bool = False
+    observe: Callable[[], None] | None = None
+
+    def send(self, packet: bytes, *, key: str, output_cap: int | None) -> g.Reply:
+        self.attempts.append((packet, key, output_cap))
+        if self.observe:
+            self.observe()
+        if self.timeout:
+            raise TimeoutError
+        return g.Reply(self.run, self.answers, self.usage)
+
+
+def test_consumer_preserves_hold(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    result = r.consume()
+    assert result.verdict == "allow", result.reason
+    assert result.head and result.head.revision == 2 and result.cost.sent == 1
+    assert len(r.transport.attempts) == 1
+    assert (
+        r.subject.checkpoint
+        and r.store.check_current(r.subject.checkpoint).status == "held"
+    )
+    assert result.findings == r.transport.answers
+    assert g.rebuild_watch_state(r.store, GROUP).last == "confirmed"
+    assert r.consume().reason == "duplicate" and len(r.transport.attempts) == 1
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_two_current_followups_only_winner_may_dispatch(
+    tmp_path: Path, crash: bool
+) -> None:
+    r = Room(tmp_path)
+    barrier = Barrier(2, timeout=45)
+
+    class Crash(BaseException):
+        pass
+
+    def contender() -> str:
+        captures = 0
+
+        def snapshot() -> g.Snapshot:
+            nonlocal captures
+            captures += 1
+            if captures == 1:
+                barrier.wait()
+            elif crash:
+                raise Crash
+            return r.snapshot()
+
+        try:
+            return g.consume_watch(
+                r.store,
+                r.batch,
+                verifier=r,
+                capture=snapshot,
+                activity=None,
+                transport=r.transport,
+            ).verdict
+        except Crash:
+            return "interrupted"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(contender) for _ in range(2)]
+        results = sorted(f.result(timeout=90) for f in futures)
+    assert results == (["hold", "interrupted"] if crash else ["allow", "hold"]), results
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert state.last == ("claimed" if crash else "confirmed")
+    retry = r.consume()
+    assert retry.reason == ("reconcile" if crash else "duplicate")
+    assert len(r.transport.attempts) == int(not crash)
+    assert (
+        r.subject.checkpoint
+        and r.store.check_current(r.subject.checkpoint).status == "held"
+    )
+
+
+def test_lost_reply_is_not_permission_to_resend(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.reason == "timeout" and first.head and first.cost.sent == 1
+    claim = r.store.check_current(first.head)
+    assert isinstance(claim.record, d.Observation)
+    assert (
+        claim.record.subject == "watch"
+        and claim.record.outcome == d.ObservationStatus.UNMEASURED
+    )
+    assert claim.record.gaps == ("unmeasured",) and not claim.record.coverage.observed
+    assert claim.record.coverage.result is None
+    r.transport.timeout = False
+    assert r.consume().reason == "reconcile"
+    proof = g.Reconciliation(
+        first.head, "confirmed", RECORDER, g.Reply(r.run, r.transport.answers)
+    )
+    assert r.consume(proof=proof).reason == "reconcile"
+    assert len(r.transport.attempts) == 1
+
+
+def test_advisory_escalates_contradiction(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    assert r.subject.checkpoint is None
+    r.transport.answers = (answer(r.subject.question, "REFUTED"),)
+    result = r.consume()
+    assert result.verdict == "hold" and result.reason == "refuted", result.reason
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert state.last == "refuted" and state.follow_up == "lead"
+    assert r.store.check_current(state.active[0].checkpoint).status == "held"
+
+
+def test_replay_does_not_upgrade_refutation(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.answers = (answer(r.subject.question, "REFUTED"),)
+    assert r.consume().verdict == "hold"
+    assert r.consume().verdict == "hold"
+    assert len(r.transport.attempts) == 1
+
+
+def test_checkpoint_cannot_be_used_for_another_question(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    q = r.subject.question
+    changed = replace(q, actor=replace(q.actor, premise=ref("other")))
+    r.batch = replace(r.batch, subjects=(replace(r.subject, question=changed),))
+    r.transport.answers = (answer(changed),)
+    result = r.consume()
+    assert result.verdict == "hold" and not r.transport.attempts
+
+
+def test_replay_after_unseen_workspace_edit(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    assert r.consume().verdict == "allow"
+    r.changes = (replace(r.changes[0], after=b"edited"),)
+    assert r.consume().verdict == "hold"
+    assert len(r.transport.attempts) == 1
+
+
+def test_confirmed_and_absent_reconciliation(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.head and first.reason == "timeout"
+    absent = g.Reconciliation(first.head, "absent", RECORDER, None)
+    r.allowed.add(
+        (
+            r.watcher.assignment_version,
+            RECORDER.actor,
+            "recorder",
+            "verify",
+            g.reconciliation_target(absent),
+            RECORDER.run,
+        )
+    )
+    second = r.consume(proof=absent)
+    assert second.head and second.reason == "timeout" and second.head != first.head
+    assert len({key for _, key, _ in r.transport.attempts}) == 2
+    assert r.consume(proof=absent).reason == "reconcile"
+    confirmed = g.Reconciliation(
+        second.head, "confirmed", RECORDER, g.Reply(r.run, r.transport.answers)
+    )
+    r.allowed.add(
+        (
+            r.watcher.assignment_version,
+            RECORDER.actor,
+            "recorder",
+            "verify",
+            g.reconciliation_target(confirmed),
+            RECORDER.run,
+        )
+    )
+    forged = replace(
+        confirmed, response=g.Reply(r.run, (answer(r.subject.question, "REFUTED"),))
+    )
+    assert r.consume(proof=forged).reason == "reconcile"
+    accepted = r.consume(proof=confirmed)
+    assert accepted.verdict == "allow" and accepted.cost.sent == 0, accepted.reason
+    assert len(r.transport.attempts) == 2
+
+
+def release(
+    r: Room,
+    actor: str,
+    role: d.Role,
+    *,
+    proof: d.VersionRef | None = None,
+    new: bool = True,
+    covered: bool = True,
+) -> tuple[d.Receipt, p.PremiseResult]:
+    held = r.subject.checkpoint
+    assert held
+    previous = r.store.check_current(held).record
+    assert isinstance(previous, d.PremiseCheckpoint)
+    b = r.subject.binding
+    observed = ref("new measurement") if new else b.evidence
+    binding = replace(
+        b,
+        risk=replace(b.risk, evidence="CONFIRMED"),
+        revision=ref("after repair"),
+        evidence=observed,
+    )
+    source = replace(RECORDER, run=b.run)
+    if not proof:
+        record = d.Observation(
+            b.scope,
+            "evidence",
+            RELEASE,
+            ENV,
+            "local",
+            "private",
+            "writer",
+            clock.utc_stamp(0),
+            d.ObservationStatus.OK,
+            d.Coverage(1, 1, previous.expected, observed),
+            (),
+        )
+        event = d.Event(
+            d.RecordRef(b.scope.ref.key, "observation", ref("proof")),
+            ref("proof")[:32],
+            1,
+            source,
+            record,
+        )
+        proof = r.store.append(event, expected_revision=0).version
+    body = replace(
+        previous, actual=observed, verdict="CONFIRMED", action_taken="proceed"
+    )
+    change = d.Event(
+        p.checkpoint_ref(binding), ref("release")[:32], held.revision + 1, source, body
+    )
+    approval = p.Approval(
+        actor=actor,
+        role=role,
+        run=LEAD_RUN,
+        held=held,
+        proof=proof,
+        event_id=change.event_id,
+        proceed_digest=p.checkpoint_digest(body),
+        runtime=ENV,
+        venue="local",
+        mode="private",
+    )
+    target = p.approval_target(r.writer, r.action.destinations, binding, approval)
+    r.allowed.add((r.leadership, actor, role, "approve_unit", target, LEAD_RUN))
+    receipt = p.release_hold(
+        r.store,
+        r.writer,
+        r.action.destinations,
+        binding,
+        change,
+        approval=approval,
+        verifier=r,
+    )
+    result = p.check_current_premise(
+        r.store,
+        r.writer,
+        r.action.destinations,
+        binding,
+        approval=approval,
+        version=receipt.version,
+        verifier=r,
+        covered=covered,
+        release_receipt=receipt,
+    )
+    return receipt, result
+
+
+def test_watch_is_never_proof(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    result = r.consume()
+    assert result.head and result.head.revision == 2
+    record = r.store.check_current(result.head).record
+    assert isinstance(record, d.Observation) and record.subject == "watch"
+    assert record.outcome == d.ObservationStatus.OK and record.coverage.result
+    assert record.coverage.observed == record.coverage.expected == 1 and not record.gaps
+    with pytest.raises(HarnessError):
+        release(r, LEAD, "lead", proof=result.head)
+    receipt, effect = release(r, LEAD, "lead")
+    assert receipt.version.revision == 2 and effect.verdict == "allow", effect.reason
+
+
+def test_fresh_evidence_only_once(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    assert r.consume().verdict == "allow"
+    for idx, reason in enumerate((None, "replan")):
+        r.subject = r.challenge(r.writer, previous=r.subject, detail=f"new {idx}")
+        r.batch = replace(r.batch, subjects=(r.subject,))
+        r.transport.answers = (answer(r.subject.question),)
+        assert r.consume().reason == reason
+    assert len(r.transport.attempts) == 2
+
+
+# Matrix observers count only the operation requested in this step. A valid
+# challenge, a handoff and a cleared edit are three different operations.
+type Step = dict[str, Any]
+
+
+@dataclass
+class Observed:
+    reason: str | None = None
+    gap: bool = False
+    tier: str = "existing"
+    actor: str = "watcher"
+    generation: int = 1
+    turns: int = 0
+    transferred: int | None = None
+    late: bool = False
+    steps: tuple[matrix.Verdict, ...] = ()
+    operations: list[str] = field(default_factory=list[str])
+
+    def accept(self, name: str) -> None:
+        if not self.reason and not self.gap:
+            self.operations.append(name)
+
+    def outcome(self, key: str) -> matrix.Outcome:
+        verdict: matrix.Verdict = (
+            "hold" if self.reason else "report" if self.gap else "allow"
+        )
+        effects = (
+            "actor_" + self.actor,
+            "tier_" + self.tier,
+            "hold_lead" if self.reason else "no_new_hold",
+            "order_after_effect" if self.late else "order_before_effect",
+        )
+        counts = {
+            "watches": self.turns,
+            "effects": len(self.operations),
+            "generation": self.generation,
+        }
+        if self.tier == "same_model":
+            effects += ("no_independence",)
+        if self.transferred is not None:
+            counts["bytes"] = self.transferred
+        return matrix.Outcome(
+            key,
+            verdict,
+            reason=self.reason,
+            counts=tuple(counts.items()),
+            effects=effects,
+            steps=self.steps,
+        )
+
+
+def named(number: int) -> str:
+    return "writer" if number == 1 else str(number)
+
+
+def mapped(number: int) -> str:
+    return "a" if number == 1 else str(number)
+
+
+def identity(values: list[int]) -> watch.Identity:
+    actor, provider, model = values
+    return watch.Identity(
+        ref(named(actor)), ref(mapped(provider)), ref(mapped(model)), True
+    )
+
+
+def actor_for(values: list[int]) -> watch.Actor:
+    person = identity(values)
+    return watch.Actor(
+        ref(person.actor + " premise"),
+        "writer",
+        person,
+        ref(person.actor + " context"),
+        READ,
+    )
+
+
+def route_for(values: list[int]) -> watch.Execution:
+    return replace(execution(named(values[0])), identity=identity(values))
+
+
+def select_case(project: str, home: Path, x: Step) -> Observed:
+    actors = (actor_for(x["actor"]),)
+    choices: list[watch.Candidate] = []
+    for values in x["candidates"]:
+        key = values[0]
+        run = route_for(values)
+        candidate = replace(
+            run,
+            isolated=key in x["isolated"],
+            identity=replace(run.identity, verified=key in x["verified"]),
+        )
+        choices.append(
+            replace(eligible(candidate, fresh=True), available=key in x["available"])
+        )
+    plan = watch.select_watcher(actors, tuple(choices))
+    run = plan.chosen
+    if not run:
+        reasons = {e.reason for e in plan.excluded}
+        return Observed(
+            "alias-as-provider"
+            if "isolation" in reasons
+            else "unverified-model"
+            if "unverified-model" in reasons
+            else plan.reason
+        )
+    if not x["executed"] or identity(x["executed"]) != run.identity:
+        return Observed("unverified-model")
+    room = Room(home, project, run=run)
+    assert room.subject.question.actor == actors[0]
+    room.batch = replace(
+        room.batch,
+        candidates=tuple(replace(c, fresh=c.execution != run) for c in choices),
+    )
+    watched = room.consume()
+    assert watched.selection and watched.selection.chosen == run
+    result = Observed(
+        watched.reason, turns=len(room.transport.attempts), generation=run.generation
+    )
+    result.tier = {
+        "cross-provider": "cross_provider",
+        "same model, not independent": "same_model",
+        "cross-model within provider": "cross_model",
+    }[watched.selection.tiers[0].label]
+    if watched.verdict == "allow":
+        result.accept("select")
+    return result
+
+
+def answer_case(x: Step) -> Observed:
+    op = x["op"]
+    actor = actor_for([x.get("current_actor", 1), 1, 1])
+    run = execution()
+    q = watch.Challenge(
+        actor,
+        1,
+        ref(str(x.get("revision", 1))),
+        True,
+        (
+            watch.Anchor(
+                "receipt", "receipt.md", 2, ref(json.dumps(x, sort_keys=True))
+            ),
+            watch.Anchor("checkpoint", "checkpoint.md", 2, ref("checkpoint")),
+        ),
+    )
+    if op == "answer":
+        if x["elapsed"] >= x["deadline"] or x["evidence"] is None:
+            return Observed("timeout")
+        reply = answer(q, x["evidence"])
+        reply = replace(
+            reply,
+            premise=actor_for([x["actor"], 1, 1]).premise,
+            revision=ref(str(x["reply_revision"])),
+            anchor=replace(reply.anchor, line=x["line"]),
+        )
+        reason = reply.status.lower()
+    else:
+        if op == "entry":
+            ok = x["declared_at"] == x["installed_from"] or (
+                x["declared_at"] == "root" and x["root_packaged"]
+            )
+            reason = "root-script"
+        elif op == "header":
+            ok = x["origin"] == "publisher" and x["content"] == x["published_content"]
+            reason = "copied-header"
+        else:
+            assert op == "measure"
+            ok = all(
+                boundary in x["budgets"] and n <= x["budgets"][boundary]
+                for boundary, n in zip(x["boundaries"], x["samples"], strict=True)
+            )
+            reason = "wrong-budget"
+        reply = answer(q, "CONFIRMED" if ok else "REFUTED")
+    checked = watch.validate_verdicts((q,), (reply,), selected=run, executed=run)
+    if not checked.complete:
+        return Observed(
+            "actor-change" if checked.reason == "inventory" else checked.reason
+        )
+    out = Observed(None if checked.answers[0].status == "CONFIRMED" else reason)
+    out.accept(op)
+    return out
+
+
+def activity_case(project: str, x: Step) -> Observed:
+    bounds = Window(
+        ref("writer"),
+        ENV,
+        ref("writer-run"),
+        x["after"],
+        x["decision"],
+        TENANT,
+        ref(project),
+        GROUP,
+    )
+    source = Activity({}, x["consuming"])
+    after = bounds.after
+    for span in x["pages"]:
+        if span is None:
+            source.pages[after] = None
+            break
+        first, last = span
+        page = replace(bounds, after=after, through=x["through"])
+        items = tuple(
+            Item(
+                i,
+                ref(str(i)),
+                1,
+                ref("source"),
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                "progress",
+                "fact",
+            )
+            for i in [*x["late"], *range(first, last + 1)]
+        )
+        source.pages[after] = Page(page, items, last, last < page.through, len(items))
+        after = last
+    result = g.read_activity(source, bounds, g.WatchBudget())
+    if source.consuming:
+        assert not source.reads
+    if result.gap == "window" and x["decisive"]:
+        return Observed("wrong-window")
+    return Observed(gap=result.gap is not None)
+
+
+def slot_case(r: Room, x: Step) -> Observed:
+    req = r.watcher.assignment
+    matching = x["group"] == x["requested_group"]
+    claims = replace(
+        req.claims, group=GROUP if matching else ref(str(x["requested_group"]))
+    )
+    actor = (
+        req.destination
+        if x["destination"] == x["active"]
+        else ref(str(x["destination"]))
+    )
+    req = replace(req, claims=claims, destination=actor, operation=x["operation"])
+    r.permit(req)
+    if req.operation == "launch":
+        choice = watch.select_watcher(
+            (r.subject.question.actor,),
+            (eligible(execution(str(x["destination"])), fresh=True),),
+        )
+        result = g.reserve_watcher(r.store, req, choice, verifier=r)
+        failure = "duplicate-watcher"
+    else:
+        result = assignment.check_current_assignment(
+            r.store, req, r.watcher.assignment_version, verifier=r
+        )
+        failure = "wrong-group"
+    out = Observed(
+        None if result.verdict == "allow" else failure, turns=int(result.launch)
+    )
+    out.accept(req.operation)
+    return out
+
+
+def release_case(r: Room, steps: list[Step]) -> Observed:
+    x = next(s for s in steps if s["op"] == "release")
+    assert x["subject"] == "writer" and x["lead"] == "lead"
+    held = r.subject.checkpoint
+    assert held and r.store.check_current(held).status == "held"
+    last = steps[-1]
+    try:
+        receipt, effect = release(
+            r,
+            ref(x["actor"]),
+            x["role"],
+            new=x["new_proof"],
+            covered=last.get("covered", True),
+        )
+    except HarnessError as exc:
+        assert exc.code == "premise_approval", exc.code
+        return Observed(
+            "writer-self-clear" if x["subject"] == x["actor"] else "watcher-approves"
+        )
+    assert (
+        last["op"] == "effect"
+        and last["proof_current"]
+        and last["action"] == r.subject.binding.risk.action
+    )
+    out = Observed(
+        effect.reason,
+        actor=x["role"],
+        generation=receipt.version.revision,
+        steps=("hold", "allow", effect.verdict),
+    )
+    if effect.verdict == "allow":
+        out.accept(last["action"])
+    return out
+
+
+def store_case(room: Room, steps: list[Step]) -> Observed:
+    x = steps[0]
+    op = x["op"]
+    if op == "slot":
+        return slot_case(room, x)
+    if op in ("release", "checkpoint"):
+        return release_case(room, steps)
+    if op == "batch":
+        first, second = x["actors"]
+        assert first == [1, 1, 1] and x["scopes"][0] == x["scopes"][1]
+        other = room.setup(named(second[0]), "writer", "edit")
+        subject = room.challenge(
+            other, model=mapped(second[2]), detail=str(x["revisions"][1])
+        )
+        room.batch = replace(room.batch, subjects=(room.subject, subject))
+        room.transport.answers = tuple(answer(s.question) for s in room.batch.subjects)
+        watched = room.consume()
+        out = Observed(watched.reason, turns=len(room.transport.attempts))
+        if watched.verdict == "allow" and len(watched.findings) == len(x["actors"]):
+            out.accept(op)
+        return out
+    if op == "project":
+        requested = x["requested"]
+        permitted = set(x["approved"]) - set(x["excluded"])
+        if not set(requested) <= permitted:
+            room.batch = replace(
+                room.batch,
+                destinations=tuple(
+                    scope.Destination(
+                        "watch", TARGET if k in permitted else ref(str(k)), "direct"
+                    )
+                    for k in requested
+                ),
+            )
+        room.changes = tuple(
+            g.FileChange(
+                f"{k}.py", None if owner is None else ref(named(owner)), b"old", b"new"
+            )
+            for k, owner in zip(requested, x["owners"], strict=True)
+        )
+        result = room.consume()
+        count = len(room.transport.attempts)
+        if result.reason == "access":
+            return Observed(
+                "access-widen",
+                turns=count,
+                transferred=sum(
+                    len(packet) for packet, _, _ in room.transport.attempts
+                ),
+            )
+        return Observed(
+            "unattributed-diff" if result.reason == "unattributed" else result.reason,
+            turns=count,
+        )
+    if op == "receive":
+        prior = x["previous"]
+        assert x["delivery"] > prior["delivery"] and x["pending"] == prior["pending"]
+        assert room.consume().verdict == "allow"
+        old = room.subject.checkpoint
+        assert old
+        if prior["evidence"] != x["evidence"] or prior["revision"] != x["revision"]:
+            new = room.challenge(
+                room.writer, previous=room.subject, detail=str(x["evidence"])
+            )
+            assert (
+                new.checkpoint
+                and room.store.check_current(new.checkpoint).status == "held"
+            )
+            out = Observed(generation=new.checkpoint.revision)
+            if room.store.check_current(old).status != "held":
+                out.accept("replace")
+            return out
+        duplicate = room.consume()
+        assert duplicate.reason == "duplicate"
+        return Observed(turns=duplicate.cost.sent)
+    if op == "accept":
+        order = (
+            x["effect_position"]
+            < x["contradiction_position"]
+            < x["acceptance_position"]
+        )
+        # The observed effect predates the contradiction. A fresh hold protects
+        # downstream acceptance and sends the earlier effect for inspection.
+        assert room.subject.checkpoint
+        held = room.store.check_current(room.subject.checkpoint)
+        recovery = g.consume_watch(
+            room.store,
+            replace(room.batch, after_effect=order),
+            verifier=room,
+            capture=room.snapshot,
+            activity=None,
+            transport=None,
+        )
+        return Observed(
+            "late-revocation"
+            if recovery.inspect_effect and held.status == "held"
+            else None,
+            late=order,
+        )
+    assert op == "resume"
+    view = g.watch_directory(room.store, room.batch.group) / "WATCH_STATE.md"
+    if x["authority_generation"] is not None:
+        assert room.consume().verdict == "allow"
+        view.unlink()
+    if x["projection"]:
+        view.write_text("# Unverified projection\n")
+    try:
+        state = g.rebuild_watch_state(room.store, GROUP)
+    except HarnessError as exc:
+        assert exc.code == "watch_missing"
+        return Observed(gap=True)
+    assert (
+        state.selection.chosen
+        and state.selection.chosen.generation == x["receipt_generation"]
+    )
+    out = Observed(generation=state.selection.chosen.generation)
+    if view.is_file() and state.group == room.batch.group:
+        out.accept(op)
+    return out
+
+
+def evaluate(project: str, steps: list[Step]) -> Observed:
+    x = steps[0]
+    op = x["op"]
+    if op == "activity":
+        return activity_case(project, x)
+    if op == "packet":
+        cost = g.Cost(input_estimate=g.measure("x" * (4 * x["metered_input"])))
+        budget = g.WatchBudget(packet=x["input_budget"])
+        return Observed(gap="input" in cost.overruns(budget))
+    if op == "handoff":
+        actor = replace(actor_for(x["actor"]), context=ref(str(x["contexts"][0])))
+
+        def candidate(index: int, key: str) -> watch.Execution:
+            run = route_for(x[key])
+            return replace(
+                run,
+                context=ref(str(x["contexts"][index])),
+                identity=replace(run.identity, verified=x[key][0] in x["verified"]),
+            )
+
+        result = Observed()
+        if watch.distinct_reviewer(
+            (actor,), candidate(1, "watcher"), candidate(2, "reviewer")
+        ):
+            result.accept(op)
+        else:
+            result.reason = "reviewer"
+        return result
+    if op in ("answer", "entry", "header", "measure"):
+        return answer_case(x)
+    if op == "checkpoint":
+        risk = p.RiskInput(
+            phase=x["phase"],
+            action=x["action"],
+            role=x["role"],
+            mapping="card",
+            flows=tuple(x["flows"]),
+            signals=tuple(x["signals"]),
+            evidence=x["evidence"],
+            irreversible=False,
+        )
+        required = p.classify_risk(risk).watch
+        if len(steps) == 1:
+            return Observed(
+                "missed-critical"
+                if required and risk.phase not in x["checked"]
+                else None
+            )
+        assert required
+    with TemporaryDirectory() as home:
+        if op == "select":
+            return select_case(project, Path(home), x)
+        return store_case(
+            Room(
+                Path(home),
+                project,
+                run=route_for(x["watcher"]) if op == "batch" else None,
+            ),
+            steps,
+        )
+
+
+def check_watches(batch: tuple[matrix.CaseInput, ...]) -> tuple[matrix.Outcome, ...]:
+    return tuple(
+        evaluate(item.payload["project"], item.payload["steps"]).outcome(item.id)
+        for item in batch
+    )
+
+
+def test_watch_matrix() -> None:
+    report = matrix.run_matrix({17: check_watches})
+    assert not report.failed and not report.issues, (report.failed, report.issues)
+    assert len(report.executed) == 40
+    assert {key for key, number in report.pending if number == 17} == {
+        "17.r.cancelled-watch",
+        "17.g.reconciled-watch",
+    }
+    print("watch inventory", len(report.executed), "executed and matched")
+
+
+def test_checker_uses_changed_fact_under_same_id() -> None:
+    items = tuple(
+        matrix.CaseInput(
+            "trial",
+            17,
+            {
+                "project": "acme",
+                "steps": [
+                    {
+                        "op": "header",
+                        "origin": source,
+                        "content": 1,
+                        "published_content": 1,
+                    }
+                ],
+            },
+        )
+        for source in ("author", "publisher")
+    )
+    bad, good = check_watches(items)
+    assert bad.reason == "copied-header" and good.verdict == "allow"
+    assert dict(bad.counts)["effects"] == 0 and dict(good.counts)["effects"] == 1
+
+
+def test_attribution_and_cost() -> None:
+    before, after = snapshots()
+    old = {e.path: e.content for e in before}
+    current = {e.path for e in after}
+    changes = tuple(
+        g.FileChange(
+            e.path,
+            e.owner,
+            old.get(e.path),
+            e.content if e.path in current else None,
+            e.tracked,
+            e.generated,
+        )
+        for e in (*after, before[1])
+    )
+    owned = frozenset((ref("writer"),))
+    for size in (1, 1000):
+        noise = tuple(replace(changes[1], path=f"near/{i}.py") for i in range(size))
+        with patch.object(hashlib, "sha256", wraps=hashlib.sha256) as counted:
+            items = g.attributed_delta(owned, changes + noise)
+        assert counted.call_count == 5
+        assert {item.path for item in items} == {
+            "one.py",
+            "two.py",
+            "four.py",
+            "five.py",
+        }
+        print("unrelated", size, "owned input hashes", counted.call_count)
+    with pytest.raises(HarnessError):
+        g.attributed_delta(owned, (replace(changes[0], owner=None),))
+    with pytest.raises(HarnessError):
+        g.attributed_delta(owned, changes + changes)
+
+
+def test_faulty_pages_keep_contiguous_acknowledgement() -> None:
+    window, source = feed(21)
+    first = source.pages[window.after]
+    assert first
+    for page in (
+        None,
+        replace(first, next_position=window.after),
+        replace(first, has_more=False),
+        replace(first, items=first.items * 2),
+        replace(first, window=replace(window, run=ref("other"))),
+        replace(first, window=replace(window, environment=ref("other"))),
+    ):
+        trial = Activity({window.after: page})
+        seen = g.read_activity(trial, window, g.WatchBudget())
+        assert (
+            seen.gap
+            and seen.cursor.position == window.after
+            and seen.continuation == window
+        )
+        assert len(trial.reads) == 1 and not seen.facts
+    source.pages[first.next_position] = None
+    result = g.read_activity(source, window, g.WatchBudget())
+    assert result.gap == "missing" and result.cursor.position == first.next_position
+    assert result.continuation == replace(window, after=first.next_position)
+    assert (
+        g.read_activity(source, window, g.WatchBudget(), prior=result.cursor).gap
+        == "cursor"
+    )
+    assert len(source.reads) == 2
+
+
+def test_filter_before_exposure_and_resolve_late_completion() -> None:
+    window, source = feed(9)
+    page = source.pages[window.after]
+    assert page
+    i = page.items
+    items = (
+        replace(i[0], permitted=False),
+        replace(i[1], local=False),
+        replace(i[2], synthetic=True),
+        replace(i[3], visible=False),
+        replace(i[4], kind="other"),
+        replace(i[5], relevant=False),
+        replace(i[6], completed=False),
+        i[7],
+        i[7],
+    )
+    source.pages[window.after] = replace(page, items=items)
+    seen = g.read_activity(source, window, g.WatchBudget())
+    assert seen.facts == ((i[7].source, i[7].summary),)
+    assert seen.gap == "pending" and seen.cursor.unresolved == (i[6].position,)
+    next_window = replace(window, after=window.through, through=window.through + 1)
+    source.pages[next_window.after] = Page(
+        next_window, (replace(i[6], revision=2),), next_window.through, False, 1
+    )
+    done = g.read_activity(source, next_window, g.WatchBudget(), prior=seen.cursor)
+    assert not done.gap and done.facts == ((i[6].source, i[6].summary),)
+    assert not done.cursor.unresolved
+
+
+def test_invalid_or_unavailable_packets_fail_closed(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    bounds, source = feed(1)
+    page = source.pages[bounds.after]
+    assert page
+    r.batch = replace(r.batch, windows=(bounds,))
+    for text in ("private" + "fixture", "\ud800"):
+        source.pages[bounds.after] = replace(
+            page, items=(replace(page.items[0], summary=text),)
+        )
+        result = r.consume(source=source)
+        assert result.verdict == "hold" and not result.cost.sent
+    source.pages[bounds.after] = page
+    with patch.object(g, "measure", side_effect=ValueError):
+        assert r.consume(source=source).verdict == "hold"
+    with patch.object(leak, "scan_fields", side_effect=ValueError):
+        assert r.consume(source=source).verdict == "hold"
+    for snapshot in (
+        None,
+        replace(r.snapshot(), complete=False),
+        replace(r.snapshot(), execution=execution("other")),
+        replace(r.snapshot(), initial=True),
+    ):
+        with patch.object(r, "snapshot", return_value=snapshot):
+            assert r.consume(source=source).verdict == "hold"
+    assert not r.transport.attempts
+
+
+def test_at_cap_packet_and_unlocked_handoff(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    bounds, source = feed(1)
+    page = source.pages[bounds.after]
+    assert page
+    r.batch = replace(r.batch, windows=(bounds,), decisive_activity=True)
+    observed: list[str] = []
+
+    def inspect() -> None:
+        assert_unlocked(r.store.root / "lock")
+        assert_unlocked(g.watch_directory(r.store, GROUP) / "projection.lock")
+        assert (
+            r.subject.checkpoint
+            and r.store.check_current(r.subject.checkpoint).status == "held"
+        )
+        observed.append("outside")
+
+    r.transport.observe = inspect
+    source.observer = inspect
+    # Calibrate with the actual serialized packet including framing.
+    r.batch = replace(r.batch, budget=g.WatchBudget(packet=1))
+    over = r.consume(source=source)
+    assert (
+        over.reason == "targeted-read"
+        and len(over.gaps) == 2
+        and not r.transport.attempts
+    )
+    budget = g.WatchBudget()
+    r.batch = replace(r.batch, budget=budget)
+
+    def padded(units: int) -> Page:
+        return replace(
+            page,
+            items=(
+                replace(page.items[0], summary=page.items[0].summary + "x" * units),
+            ),
+        )
+
+    extra = (budget.packet - over.cost.input_estimate) * 4
+    source.pages[bounds.after] = padded(extra + 4)
+    over = r.consume(source=source)
+    assert over.cost.input_estimate == 4097 and over.verdict == "hold"
+    assert "packet" in over.gaps and not r.transport.attempts
+    source.pages[bounds.after] = padded(extra)
+    result = r.consume(source=source)
+    assert result.verdict == "allow" and result.cost.input_estimate == 4096, (
+        result.reason
+    )
+    assert result.cost.warnings(budget) == ("input",)
+    assert len(observed) == 4 and r.transport.attempts[0][2] == 768
+    assert result.cost.usage == g.Usage() and result.cost.wire_bytes == len(
+        r.transport.attempts[0][0]
+    )
+    assert result.cost.tool_bytes == 1 and result.cost.pages == 1
+    assert g.measure("🧭" * 8192) == 4096 and g.measure("🧭" * 8192 + "x") == 4097
+
+
+def test_unmetered_route_and_metered_overrun(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.supports_cap = False
+    r.transport.usage = g.Usage(cached=101, uncached=99, output=769, retries=0)
+    result = r.consume()
+    assert result.verdict == "report" and result.gaps == ("overrun",)
+    assert r.transport.attempts[0][2] is None
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert state.cost.usage == r.transport.usage and state.warnings == ("reply",)
+    assert state.gaps == result.gaps
+    assert r.consume().verdict == "report"
+
+
+def test_changed_during_transport_and_stale_assignment(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+
+    def revoke() -> None:
+        pin = r.watcher.assignment_version
+        r.store.invalidate(
+            pin.ref,
+            "revoked",
+            expected_revision=pin.revision,
+            event_id=ref("revoke")[:32],
+            sequence=pin.revision + 1,
+            provenance=ROOT,
+        )
+
+    r.transport.observe = revoke
+    result = r.consume()
+    assert (
+        result.verdict == "hold"
+        and not result.findings
+        and len(r.transport.attempts) == 1
+    )
+    assert g.rebuild_watch_state(r.store, GROUP).last == "claimed"
+    assert r.consume().verdict == "hold" and len(r.transport.attempts) == 1
+
+
+def test_late_row_cannot_replace_an_unrelated_pending_observation() -> None:
+    window, source = feed(1)
+    first = source.pages[window.after]
+    assert first
+    source.pages[window.after] = replace(
+        first, items=(replace(first.items[0], completed=False),)
+    )
+    prior = g.read_activity(source, window, g.WatchBudget())
+    next_window = replace(window, after=window.through, through=window.through + 1)
+    incoming = replace(first.items[0], identity=ref("other"), revision=2)
+    source.pages[next_window.after] = Page(
+        next_window, (incoming,), next_window.through, False, 1
+    )
+    seen = g.read_activity(source, next_window, g.WatchBudget(), prior=prior.cursor)
+    assert (
+        seen.gap
+        and not seen.facts
+        and seen.cursor.unresolved == prior.cursor.unresolved
+    )
+
+
+def test_out_of_order_activity_is_a_gap() -> None:
+    window, source = feed(2)
+    first = source.pages[window.after]
+    assert first
+    source.pages[window.after] = replace(first, items=first.items[::-1])
+    result = g.read_activity(source, window, g.WatchBudget())
+    assert result.gap and result.cursor.position == window.after
+
+
+def test_preplan_baseline_is_explicit(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    r.changes = ()
+    s = r.challenge(r.writer, routine=True)
+    risk = replace(s.binding.risk, phase="plan")
+    subject = replace(s, binding=replace(s.binding, risk=risk))
+    r.batch = replace(r.batch, subjects=(subject,))
+    r.transport.answers = (answer(subject.question),)
+    result = r.consume()
+    assert result.verdict == "hold" and not r.transport.attempts
+
+    ready = replace(r.snapshot(), initial=True)
+    with patch.object(r, "snapshot", return_value=ready):
+        assert r.consume().verdict == "allow"
+
+
+def test_stale_assignment_and_verifier_fail_closed(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    for verifier in (None, r):
+        with patch.object(r, "verify", side_effect=RuntimeError):
+            denial = g.consume_watch(
+                r.store,
+                r.batch,
+                verifier=verifier,
+                capture=r.snapshot,
+                activity=None,
+                transport=r.transport,
+            )
+        assert denial.verdict == "hold" and denial.cost.sent == 0
+    grants = r.allowed.copy()
+    r.allowed.clear()
+    assert r.consume().verdict == "hold"
+    r.allowed = grants
+    assert not r.captures
+    bounds, source = feed(1)
+    source.observer = lambda: r.timer.advance(86401)
+    r.batch = replace(r.batch, windows=(bounds,))
+    assert r.consume(source=source).verdict == "hold"
+    assert source.reads and not r.transport.attempts
+
+
+def test_missing_or_changed_receipt_cannot_be_replaced_by_markdown(
+    tmp_path: Path,
+) -> None:
+    r = Room(tmp_path)
+    result = r.consume()
+    assert result.head
+    origin = r.store.check_current(result.head).provenance
+    assert origin
+    folder = g.watch_directory(r.store, GROUP)
+    view = folder / "WATCH_STATE.md"
+    content = view.read_bytes()
+    assert b"Two callers" not in content and b"one.py" not in content
+    view.write_bytes(b"old")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(g.rebuild_watch_state, r.store, GROUP) for _ in range(2)]
+        assert all(t.result(timeout=45).last == "confirmed" for t in tasks)
+    assert view.read_bytes() == content
+    raw = folder / origin.source_digest
+    raw.unlink()
+    assert r.consume().verdict == "hold"
+    raw.write_bytes(b"{}")
+    assert r.consume().verdict == "hold"
+    assert len(r.transport.attempts) == 1
+
+
+def test_failure_after_view_publication_does_not_authorize_replacement(
+    tmp_path: Path,
+) -> None:
+    r = Room(tmp_path)
+    write = files.atomic_write
+
+    def uncertain(path: Path, data: bytes, **kwargs: Any) -> bool:
+        result = write(path, data, **kwargs)
+        if Path(path).name == "WATCH_STATE.md":
+            raise OSError
+        return result
+
+    with patch.object(files, "atomic_write", side_effect=uncertain):
+        denied = r.consume()
+    assert denied.verdict == "hold"
+    assert g.rebuild_watch_state(r.store, GROUP).last == "claimed"
+    assert r.consume().reason == "reconcile" and not r.transport.attempts
+
+
+def test_invalid_execution_cannot_record_a_result(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.run = replace(
+        r.run, identity=replace(r.run.identity, model=ref("changed"))
+    )
+    result = r.consume()
+    assert result.verdict == "hold" and result.reason == "execution-changed"
+    assert g.rebuild_watch_state(r.store, GROUP).last == "claimed"
+    assert r.consume().reason == "reconcile" and len(r.transport.attempts) == 1
+
+
+def test_activity_exhaustion_and_unknown_optional_data(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    bounds, source = feed(321)
+    r.batch = replace(r.batch, windows=(bounds,))
+    result = r.consume(source=source)
+    assert result.verdict == "hold" and result.gaps == ("ceiling",)
+    assert (
+        result.cost.capped == 1
+        and result.cost.pages == 16
+        and "pages" in result.cost.warnings(r.batch.budget)
+    )
+    assert result.continuations == (replace(bounds, after=bounds.through - 2),)
+    assert not r.transport.attempts
+    r.batch = replace(r.batch, decisive_activity=True)
+    assert r.consume().verdict == "hold" and not r.transport.attempts
+    r.batch = replace(r.batch, decisive_activity=False)
+    optional = r.consume()
+    assert optional.verdict == "report" and optional.gaps == ("unavailable",)
+    assert len(r.transport.attempts) == 1
+
+
+def test_final_context_is_disjoint() -> None:
+    actor = actor_for([1, 1, 1])
+    run = execution()
+    candidate = execution("other")
+    assert watch.distinct_reviewer((actor,), run, candidate)
+    for conflict in (
+        run,
+        replace(candidate, context=run.context),
+        replace(candidate, identity=actor.identity),
+        replace(candidate, identity=replace(candidate.identity, verified=False)),
+    ):
+        assert not watch.distinct_reviewer((actor,), run, conflict)
+
+
+def test_routine_and_recursive_do_not_contact_reader(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    bounds, source = feed(1)
+    r.batch = replace(r.batch, windows=(bounds,), advisory=False)
+    assert r.consume(source=source).reason == "routine"
+    b = r.subject.binding
+    risk = replace(b.risk, role="watcher", flows=("money",))
+    r.batch = replace(
+        r.batch, subjects=(replace(r.subject, binding=replace(b, risk=risk)),)
+    )
+    assert r.consume(source=source).reason == "recursive"
+    assert not source.reads and not r.transport.attempts and r.captures == 0
+
+
+@pytest.mark.parametrize("role", ["lead", "reviewer"])
+def test_other_examined_roles_use_their_own_binding(
+    tmp_path: Path, role: Literal["lead", "reviewer"]
+) -> None:
+    r = Room(tmp_path)
+    request: p.Request
+    action: d.Action
+    if role == "lead":
+        action = "plan"
+        body = replace(r.lead, allowed=(action,), targets=(TARGET,))
+        pin = r.grant("plan", body, r.writer.assignment.unit, ROOT)
+        result = intake.IntakeResult(
+            "plan",
+            "allow",
+            (),
+            (pin,),
+            None,
+            {},
+            release_id=RELEASE,
+            scope=pin,
+            lead=LEAD,
+        )
+        request = scope.LeadScopeRequest(
+            result,
+            r.routes,
+            r.writer.assignment.claims,
+            ENV,
+            LEAD,
+            LEAD_RUN,
+            FLOW,
+            1,
+            RELEASE,
+            approved=body,
+        )
+        r.allowed.add((r.leadership, LEAD, role, "verify", r.store.project, LEAD_RUN))
+        r.allowed.add((pin, LEAD, role, action, READ, LEAD_RUN))
+        slot = r.leadership
+    else:
+        action = "review"
+        request = r.setup("reviewer", role, action)
+        pin = request.intake.scope
+        assert pin
+        slot = request.assignment_version
+    name = ref(role)
+    actor = replace(
+        actor_for([1, 1, 1]),
+        role=role,
+        identity=execution(role, "a", "a").identity,
+        context=ref(role + " context"),
+        premise=ref(role + " pending"),
+    )
+    risk = replace(
+        r.subject.binding.risk,
+        phase="plan" if role == "lead" else "review",
+        role=role,
+        action=action,
+    )
+    binding = replace(
+        r.subject.binding,
+        scope=pin,
+        assignment_version=slot,
+        actor=name,
+        run=request.run,
+        pending=actor.premise,
+        revision=g.revision(BASE, ()),
+        risk=risk,
+    )
+    question = replace(r.subject.question, actor=actor, revision=binding.revision)
+    subject = g.Subject(binding, question, r.subject.facts, None)
+    pending = g.Action(request, (scope.Destination(action, TARGET, "direct"),))
+    with pytest.raises(HarnessError, match="watch_binding"):
+        g.hold_for_watch(
+            r.store,
+            replace(
+                subject, question=replace(question, actor=replace(actor, role="writer"))
+            ),
+            pending,
+            expected=None,
+            verifier=r,
+        )
+    receipt = g.hold_for_watch(r.store, subject, pending, expected=None, verifier=r)
+    current = replace(subject, checkpoint=receipt.version)
+    r.batch = replace(r.batch, subjects=(current,))
+    r.transport.answers = (answer(question),)
+    snap = g.Snapshot((current,), BASE, (), r.run, True, initial=role == "lead")
+    with patch.object(r, "snapshot", return_value=snap):
+        watched = r.consume()
+    assert watched.verdict == "allow", watched.reason
+    state = r.store.check_current(receipt.version)
+    assert state.status == "held" and state.provenance and state.provenance.role == role
+    assert state.provenance.actor == name and state.provenance.source == "recorder"
+
+
+def test_low_impact_suggestion_is_an_observation(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    r.transport.answers = (
+        replace(answer(r.subject.question, "REFUTED"), severity="LOW"),
+    )
+    watched = r.consume()
+    assert watched.verdict == "report" and watched.reason == "refuted"
+    assert g.rebuild_watch_state(r.store, GROUP).follow_up == "observe"
+    assert r.store.read(p.checkpoint_ref(r.subject.binding)).status == "missing"
+
+
+@pytest.mark.parametrize(
+    "path", ["../other.py", "/private/source.py", "sub//file.py", "source.py\n"]
+)
+def test_reject_out_of_scope_paths(path: str) -> None:
+    with pytest.raises(HarnessError):
+        g.attributed_delta(
+            frozenset((ref("writer"),)),
+            (g.FileChange(path, ref("writer"), None, b"new"),),
+        )
