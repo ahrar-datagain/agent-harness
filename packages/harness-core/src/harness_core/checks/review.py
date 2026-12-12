@@ -145,6 +145,9 @@ class Decision:
     remove: tuple[str, ...] = ()
     remedy: str | None = None
     proof: claims.ClaimResult | None = None
+    outstanding: tuple[tuple[str, leftovers.OpenItem, leftovers.Assignment], ...] = ()
+    keeps: tuple[tuple[str, leftovers.Keep], ...] = ()
+    exceptions: frozenset[tuple[str, str]] = frozenset()
 
 
 class _Hold(Exception):
@@ -566,17 +569,16 @@ def _compare(r: Release, lead: str) -> None:
     for flow in r.required:
         _need(flow in last and last[flow] <= walked[flow], "walk-mismatch")
     tasks = dict(r.required_sweeps)
-    _need(
-        tasks.keys() == {u for u, _, _ in r.sweeps} and len(tasks) == len(r.sweeps),
-        "leftovers",
-    )
+    _need(len(r.required_sweeps) == len(tasks) == len(r.sweeps), "leftovers")
     for u, inventory, result in r.sweeps:
         _need(
             result.release_cleared and result.request == inventory.request,
             result.reason or "leftovers",
         )
         _need(
-            tasks[u] == inventory.request.slot
+            tasks.pop(u, None) == inventory.request.slot
+            and inventory.request.scope.ref.key.unit == u
+            and u in reviewed
             and inventory.tree in {e.tree for e in reviewed[u].target.exports},
             "leftovers",
         )
@@ -591,6 +593,7 @@ type Verify = Callable[
 class _Authority:
     data: Release
     authenticate: Verify
+    reviews: dict[str, str]
 
     def verify(
         self,
@@ -603,28 +606,25 @@ class _Authority:
         if self.authenticate(r, request, submission, batch) is not True:
             return False
         keys = set(request.required) & set(request.promote)
-        issued: list[object] = [
-            (r.gate.binding, r.gate),
-            *(pair for _, pair in r.walks),
-        ]
-        reviews = {
-            _digest(canonical([asdict(a) for a in g.reviews])): revision(
-                g.reviews[-1].target.exports
-            )
-            for g in r.groups
-            if g.reviews
-        }
+        issued: list[object] = [(r.gate.binding, r.gate), *(w for _, w in r.walks)]
+        reviews = self.reviews.copy()
+        sweeps = {inv.request.slot: (inv, out) for _, inv, out in r.sweeps}
+        if len(sweeps) != len(r.sweeps):
+            return False
         for row in batch.records:
             for key, _ in row.uses:
                 if key.stage == "reviewed":
-                    if (
-                        key not in keys
-                        or reviews.pop(row.source.record, None) != key.revision
-                    ):
+                    if key not in keys:
+                        return False
+                    pair = row.issued
+                    if pair and isinstance(pair[0], leftovers.Inventory):
+                        if sweeps.pop(pair[0].request.slot, None) != pair:
+                            return False
+                    elif reviews.pop(row.source.record, None) != key.revision:
                         return False
                 elif key in keys and key.stage == "checked" and row.issued in issued:
                     issued.remove(row.issued)
-        return not issued and not reviews
+        return not issued and not reviews and not sweeps
 
 
 @_guard
@@ -642,7 +642,11 @@ def release(
     """One verifier authenticates the complete release inside 4A's final read."""
     _need(request.boundary == "release" and request.role == "lead", "authority")
     scope = (db.tenant, db.project, request.release_id, request.policy_version)
+    reviews: dict[str, str] = {}
     for group in r.groups:
+        if group.reviews:
+            key = _digest(canonical([asdict(a) for a in group.reviews]))
+            reviews[key] = revision(group.reviews[-1].target.exports)
         for record in group.reviews:
             t = record.target
             _need(scope == (t.tenant, t.project, t.release, t.policy), "context")
@@ -652,13 +656,14 @@ def release(
         for row in request.plan
         if row.key.stage == "reviewed"
         for u in row.uses
+        if u.source.record in reviews
     }
     result = claims.check_claims(
         db,
         request,
         submission,
         rules=rules,
-        verifier=_Authority(r, verify),
+        verifier=_Authority(r, verify, reviews),
         resolver=resolver,
         grant_verifier=grants,
         dependencies=tuple(dict.fromkeys((*r.dependencies, *parents))),
@@ -678,10 +683,14 @@ def release(
     if r.waivers:
         now = clock.read_ns(clock=db.clock)
         _need(all(clock.parse_utc_stamp(w.expires) > now for w in r.waivers), "waiver")
-    total = sum(bool(g.reviews) for g in r.groups)
+    owners = {(u, a.item): a for u, _, s in r.sweeps for a in s.assignments}
+    opened = ((u, i, owners[u, i.item]) for u, _, s in r.sweeps for i in s.outstanding)
     return Decision(
         "allow",
-        reviewers=total,
+        reviewers=len(reviews),
+        outstanding=tuple(opened),
+        keeps=tuple((u, k) for u, _, s in r.sweeps for k in s.keeps),
+        exceptions=frozenset((u, e) for u, _, s in r.sweeps for e in s.exceptions),
         waived=r.waivers,
         walk="clean" if r.required else "no walk required",
         proof=result,

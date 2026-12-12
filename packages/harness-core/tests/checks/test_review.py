@@ -8,6 +8,7 @@ from collections.abc import Generator, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.resources import files
 from tempfile import TemporaryDirectory
@@ -236,7 +237,7 @@ class Day:
     graph: Graph
     project: str
     context: grants.ScopeFixture[scope.LeadScopeRequest]
-    walk: Walk
+    walk: Walk | None
     gate: coverage.CoverageOutcome
     ship: str
 
@@ -257,6 +258,12 @@ class Day:
                 for i, t in enumerate(self.graph.trees.values())
             },
         )
+        receiver.revisions.update(
+            {
+                inv.request.artifact: f"artifact {i}"
+                for i, (_, inv, _) in enumerate(release.sweeps, 1)
+            }
+        )
         calls: list[releases.Call] = []
 
         def add(
@@ -269,7 +276,7 @@ class Day:
             row: Facts = dict(
                 stage=kind, target="three", source=name, revision=revision
             )
-            if kind == "reviewed":
+            if kind == "reviewed" and pair is None:
                 issued = grants.grant_event(self.db, uuid4().hex, ctx.request.approved)
                 row["origin"] = self.db.append(issued, expected_revision=0).version
             step = dict(
@@ -294,6 +301,8 @@ class Day:
                     canonical([asdict(r) for r in group.reviews]),
                     revision=digest(group.reviews[-1].target.exports[0].tree),
                 )
+        for n, (_, inventory, result) in enumerate(release.sweeps, 1):
+            add("reviewed", f"sweep-{n}", (inventory, result))
         initial = calls[0]
         request = replace(
             initial.request,
@@ -337,15 +346,28 @@ def day(
         with patch.object(grants, "TemporaryDirectory", lambda: nullcontext(home)):
             assert walks.decision(step, invoke=issue) == walks.ALLOW
         trial = sessions[0].trial
-        ctx = releases.report_context(trial.store, (digest("three"),), trial.leadership)
-        assert isinstance(ctx.request, scope.LeadScopeRequest)
-        direct = stages.direct_trial(
-            cast(grants.ScopeFixture[scope.LeadScopeRequest], ctx), "release"
+        yield release_day(
+            graph, project, ship, trial.store, trial.leadership, observed[0]
         )
-        parent = direct.request.intake.scope
-        assert parent
-        gate = issue_gate(project, graph.trees[ship], parent)
-        yield Day(graph, project, direct, observed[0], gate, ship)
+
+
+def release_day(
+    graph: Graph,
+    project: str,
+    ship: str,
+    store: d.DecisionStore,
+    leadership: d.VersionRef,
+    walk: Walk | None,
+) -> Day:
+    ctx = releases.report_context(store, (digest("three"),), leadership)
+    assert isinstance(ctx.request, scope.LeadScopeRequest)
+    direct = stages.direct_trial(
+        cast(grants.ScopeFixture[scope.LeadScopeRequest], ctx), "release"
+    )
+    parent = direct.request.intake.scope
+    assert parent
+    gate = issue_gate(project, graph.trees[ship], parent)
+    return Day(graph, project, direct, walk, gate, ship)
 
 
 def proposal(
@@ -377,6 +399,10 @@ def confirm(
         req = replace(
             slots.next_event(req, released, "new-" + group), operation="replace"
         )
+    return occupy(store, req)
+
+
+def occupy(store: d.DecisionStore, req: assignment.Request) -> d.VersionRef:
     auth = grants.Authority()
     auth.permit_assignment(req)
     winner = assignment.reserve_assignment(store, req, verifier=auth)
@@ -387,6 +413,7 @@ def confirm(
     )
     assert effect.verdict == "allow"
     proof = slots.evidence(version, "confirmed", req.destination)
+    proof = replace(proof, source=replace(proof.source, run=req.run))
     update = slots.next_event(req, version, req.event_id + "confirmation")
     auth.permit_assignment(update, proof)
     confirmed = assignment.reconcile_assignment(store, update, proof, verifier=auth)
@@ -690,13 +717,14 @@ def release_of(t: Day, *groups: Group) -> Release:
     findings = tuple(
         f for group in groups if group.reviews for f in group.reviews[-1].findings
     )
+    assert not flows or t.walk
     return Release(
         digest(g.trees["base"]),
         (ship,),
         g.comparisons(t.ship),
         groups,
         t.gate,
-        ((flows, t.walk),) if flows else (),
+        ((flows, t.walk),) if flows and t.walk else (),
         flows,
         findings,
     )
@@ -1517,3 +1545,294 @@ def test_require_exact_coverage_for_each_group(graph: Graph) -> None:
         bad = replace(a, paths=(*a.paths, *b.paths))
         assert decide(t, release_of(t, b, bad)).reason == "coverage"
         assert decide(t, release_of(t, b, a)).verdict == "allow"
+
+
+def next_writer(s: grants.Setup, unit: str) -> grants.Setup:
+    """Issue a second writer in the same store as the first writer and lead."""
+    assert s.follow
+    claims_for_unit = replace(
+        s.claims,
+        unit=unit,
+        resources=tuple(replace(r, unit=unit) for r in s.claims.resources),
+    )
+    actor = digest("actor-2")
+    req = replace(
+        s.follow,
+        operation="launch",
+        unit=unit,
+        destination=actor,
+        claims=claims_for_unit,
+        expected_revision=0,
+        sequence=1,
+        event_id=digest(unit)[:32],
+    )
+    slot = occupy(s.store, req)
+    lead = replace(s.approved, parent=None, actor=grants.LEAD, role="lead")
+    original = s.store.append(
+        grants.grant_event(s.store, "another instruction", lead, unit=unit),
+        expected_revision=0,
+    ).version
+    change = grants.read(s.store, original, lead, grants.LEAD_RUN, boundary="changed")
+    assert change.verdict == "allow", change.unmet
+    role = replace(s.approved, parent=original, actor=actor)
+    grant = grants.grant_event(
+        s.store,
+        "another grant",
+        role,
+        unit=unit,
+        origin=replace(
+            grants.PERSON,
+            source="delegation",
+            actor=grants.LEAD,
+            role="lead",
+            run=s.run,
+        ),
+    )
+    parent = s.store.append(grant, expected_revision=0).version
+    result = grants.read(s.store, parent, role, s.run)
+    assert result.verdict == "allow", result.unmet
+    target = assignment.leadership_target(
+        s.routes,
+        claims_for_unit,
+        environment=grants.ENVIRONMENT,
+        release_id=grants.RELEASE,
+    )
+    assert isinstance(target, str)
+    s.verifier.grants.add(
+        (s.leadership, grants.LEAD, "lead", "verify", target, grants.LEAD_RUN)
+    )
+    return replace(
+        s,
+        original=change,
+        approved=role,
+        slot=slot,
+        result=result,
+        claims=claims_for_unit,
+    )
+
+
+def issue_sweep(
+    trial: sweeps.Trial, tree: str, expires: int
+) -> tuple[str, leftovers.Inventory, leftovers.LeftoversResult]:
+    query, snapshot, issuer = sweeps._receipts(trial)  # pyright: ignore[reportPrivateUsage] -- reuse the real 3D issuer
+    unit = trial.setup.claims.unit
+    request = replace(query, artifact=digest("artifact" + unit))
+    inventory = replace(
+        issuer.inventory,
+        request=request,
+        tree=tree,
+        expires=clock.utc_stamp(expires * 10**9),
+    )
+    issuer.inventory = inventory
+    result = leftovers.check_leftovers(
+        trial.setup.store, request, snapshot, verifier=issuer, coverage_verifier=issuer
+    )
+    assert result.release_cleared and result.verdict == "allow", result.reason
+    return unit, inventory, result
+
+
+@contextmanager
+def shipping(
+    graph: Graph, *, expire: str = "", two: bool = False
+) -> Generator[tuple[Day, Release]]:
+    with ExitStack() as stack:
+        # The keep recipe supplies the short deadline. All instants are relative
+        # to the synthetic clock used by the upstream issuers.
+        kept = sweeps.sample("07.g.valid-keep")
+        low = sweeps.sample("07.g.authorized-assignment")
+        old = kept["keep"]["expires"] + 3
+        cutoff = gates.USE_S + 1
+        future = cutoff + 10
+        kept["keep"]["expires"] = (
+            kept["keep"]["expires"]
+            if expire == "all"
+            else cutoff
+            if expire == "keep"
+            else future
+        )
+        low["follow_up"]["expires"] = (
+            old if expire == "all" else cutoff if expire == "assignment" else future + 1
+        )
+        if expire == "all":
+            low.pop("finding")
+            low.update(dead_references=["old"])
+            low["follow_up"]["item"] = "old"
+        spec = {**kept, **low, "purpose": "release", "repositories": [sweeps.PUBLISHED]}
+        # The pinned OM-R finding and 3D inventory must name the same real tree.
+        tree = graph.trees["a"]
+
+        def fixture_digest(value: str) -> str:
+            return tree if value == "tree" else digest(value)
+
+        with patch.object(sweeps, "digest", fixture_digest):
+            trial = sweeps.Handoffs(stack)(spec)
+        setup = trial.setup
+        end = (
+            old if expire == "all" else cutoff if expire == "inventory" else future + 2
+        )
+        active = issue_sweep(trial, tree, end)
+        rows = [active]
+        if two:
+            writer = next_writer(setup, digest("unit-2"))
+            repository = {
+                **sweeps.PUBLISHED,
+                "owners": {"a2": {"relation": "writer", "actor": "actor-2"}},
+            }
+            second = sweeps.Handoffs(stack, projects={"acme": writer})(
+                {"purpose": "release", "repositories": [repository]}
+            )
+            rows.insert(0, issue_sweep(second, tree, end))
+        setup.clock.set(cutoff * 10**9)
+        t = release_day(graph, "acme", "a", setup.store, setup.leadership, None)
+        group = group_of(
+            reviewed(
+                visit(
+                    t, flows=(), writers=3 if two else 1, unit="unit", edited="writer"
+                )
+            )
+        )
+        plan = release_of(t, group)
+        yield (
+            t,
+            replace(
+                plan,
+                required_sweeps=tuple((u, i.request.slot) for u, i, _ in rows),
+                sweeps=tuple(rows),
+            ),
+        )
+
+
+def test_sweep_without_pair_cannot_clear_a_release(graph: Graph) -> None:
+    with shipping(graph, expire="all") as (t, plan):
+        ((_, inv, result),) = plan.sweeps
+        assert not result.clean
+        (keep,) = result.keeps
+        (assigned,) = result.assignments
+        assert keep.expires
+        now = t.context.clock.now_ns()
+        assert all(
+            clock.parse_utc_stamp(bound) < now
+            for bound in (keep.expires, assigned.expires, inv.expires)
+        )
+        missing = t.offer(replace(plan, sweeps=()))
+        assert missing.check().verdict == "allow"
+        out = decide(t, plan, missing)
+        print("expired sweep absent from batch", out.verdict, out.reason)
+        assert out.verdict == "hold" and out.reason == "authority"
+
+
+@pytest.mark.parametrize("expire", ["all", "inventory", "assignment", "keep"])
+def test_sweep_expiry_at_final_read(graph: Graph, expire: str) -> None:
+    with shipping(graph, expire=expire) as (t, plan):
+        c = t.offer(plan)
+        # Present a still-live sweep and advance precisely to its boundary
+        # during verification, before 4A reads the store.
+        if expire != "all":
+            cutoff = c.receiver.after_resolution_ns
+            c.receiver.after_resolution_ns = cutoff - 1
+            c.receiver.timer.set(cutoff - 1)
+            assert decide(t, plan, c).verdict == "allow"
+            c.receiver.after_resolution_ns = cutoff
+        out = decide(t, plan, c)
+        print("sweep", expire, out.verdict, out.reason, out.remedy)
+        assert out.verdict == "hold" and out.reason == "expired" and out.remedy
+
+
+def test_sweep_reports_the_accepted_low_and_keep(graph: Graph) -> None:
+    with shipping(graph) as (t, plan):
+        ((unit, inv, result),) = plan.sweeps
+        assert result.release_cleared and not result.clean
+        (finding,) = inv.decisions
+        claim = t.db.check_current(finding.pin).record
+        assert (
+            isinstance(claim, d.Claim)
+            and claim.finding
+            and claim.finding.severity == "LOW"
+        )
+        (item,) = result.outstanding
+        (owner,) = result.assignments
+        (keep,) = result.keeps
+        assert (
+            item.item == owner.item and owner.owner and owner.expires and keep.expires
+        )
+        c = t.offer(plan)
+        upstream = c.check()
+        assert upstream.verdict == "allow", upstream.reason
+        with patch.object(c, "verify", wraps=c.verify) as verified:
+            out = decide(t, plan, c)
+        assert (
+            out.verdict == "allow" and out.reviewers == 1 and verified.call_count == 1
+        )
+        assert out.outstanding == ((unit, item, owner),)
+        assert out.keeps == ((unit, keep),)
+        assert "keep" in result.exceptions
+        assert out.exceptions == frozenset((unit, x) for x in result.exceptions)
+
+
+def test_sweep_sentence_one_review_and_two_units(graph: Graph) -> None:
+    with shipping(graph, two=True) as (t, plan):
+        c = t.offer(plan)
+        upstream = c.check()
+        assert upstream.verdict == "allow", upstream.reason
+        out = decide(t, plan, c)
+        assert out.verdict == "allow" and out.reviewers == 1
+        assert out.proof and out.proof.statement == upstream.statement
+        print("release sentence", out.proof.statement)
+        assert upstream.statement and upstream.statement.lower().count("reviewed") == 1
+
+        def date(stamp: str) -> str:
+            return datetime.fromtimestamp(
+                clock.parse_utc_stamp(stamp) // 10**9, UTC
+            ).strftime("%Y-%m-%d at %H:%M:%S UTC")
+
+        _, _, active = plan.sweeps[-1]
+        (owner,) = active.assignments
+        (keep,) = active.keeps
+        assert keep.expires
+        sentence = (
+            f"1 known item stays open until {date(owner.expires)} "
+            f"and 1 process keeps running until {date(keep.expires)}."
+        )
+        assert upstream.statement.endswith(
+            f"Reviewed. At artifact 1, nothing left over. At artifact 2, {sentence}"
+        )
+
+
+def test_sweep_cannot_substitute_for_another_or_for_review(graph: Graph) -> None:
+    with shipping(graph, two=True) as (t, plan):
+        first, last = plan.sweeps
+        relabeled = replace(
+            plan,
+            required_sweeps=(
+                (last[0], first[1].request.slot),
+                (first[0], last[1].request.slot),
+            ),
+            sweeps=((last[0], first[1], first[2]), (first[0], last[1], last[2])),
+        )
+        c = t.offer(plan)
+        assert decide(t, relabeled, c).reason == "leftovers"
+        duplicate = replace(
+            plan, required_sweeps=plan.required_sweeps + plan.required_sweeps
+        )
+        assert decide(t, duplicate, c).reason == "leftovers"
+        # Keeping the right slot and result cannot authorize a different
+        # inventory than the one the receiver authenticated.
+        unit, inv, result = first
+        different = replace(inv, expires=last[2].assignments[0].expires)
+        assert different != inv
+        substituted = replace(plan, sweeps=((unit, different, result), last))
+        assert decide(t, substituted, c).reason == "authority"
+        for wrong in (
+            replace(plan, sweeps=(last,)),
+            replace(plan, sweeps=(first, first)),
+            replace(plan, groups=()),
+        ):
+            assert decide(t, plan, t.offer(wrong)).verdict == "hold"
+        for key in c.request.required[-2:]:
+            bad = replace(
+                c,
+                request=replace(
+                    c.request, promote=tuple(k for k in c.request.promote if k != key)
+                ),
+            )
+            assert decide(t, plan, bad).verdict == "hold"
