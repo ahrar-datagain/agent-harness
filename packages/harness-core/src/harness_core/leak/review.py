@@ -3,7 +3,7 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from harness_core import files, paths
 from harness_core.errors import HarnessError
@@ -112,11 +112,11 @@ class Review:
             # Equal object IDs at different paths or in different commits
             # must be compared to the appropriate set of old versions.
             sources = {m.source for m in new if m.value}
-            owners: dict[tuple[str, str], set[str]] = defaultdict(set)
+            owners: dict[tuple[str, str], list[str]] = defaultdict(list)
             for commit, change in selection.changes.items():
                 for ref in change.after:
                     if ref.sha in sources:
-                        owners[ref.sha, records.token("path", ref.path)].add(commit)
+                        owners[ref.sha, records.token("path", ref.path)].append(commit)
             required = {
                 commit
                 for m in new
@@ -126,8 +126,6 @@ class Review:
             old = list(
                 dict.fromkeys(ref for commit in required for ref in before[commit])
             )
-            if not old:
-                return new
             prior = self.state.evidence()
             scan_git(
                 self.rules,
@@ -149,15 +147,22 @@ class Review:
                     known[commit].update(
                         old_values.get((ref.sha, records.token("path", ref.path)), ())
                     )
-            return [
-                m
-                for m in new
-                if not (affected := owners.get((m.source, m.path)))
-                or any((m.hit.pattern_id, m.value) not in known[c] for c in affected)
-            ]
+            findings: list[Match] = []
+            for match in new:
+                affected = owners.get((match.source, match.path))
+                if not affected:
+                    findings.append(match)
+                    continue
+                for commit in reversed(affected):
+                    if (match.hit.pattern_id, match.value) not in known[commit]:
+                        findings.append(replace(match, commit=commit[:12]))
+                        break
+            return findings
 
 
-def push_selection(repo: Repository, remote: str, raw: bytes, known: bool) -> Selection:
+def push_selection(
+    repo: Repository, remote: str, raw: bytes, known: bool, state: State
+) -> Selection:
     """Use only the supplied ref input and this receiver's tracking namespace."""
     refs: list[str] = []
     positive: list[str] = []
@@ -180,14 +185,8 @@ def push_selection(repo: Repository, remote: str, raw: bytes, known: bool) -> Se
             first = True
         elif known:
             negative.append(previous)
-    if first and known and remote and not any(c in remote for c in "*?["):
-        rows = repo.run(
-            "for-each-ref",
-            "--format=%(objectname)",
-            "--",
-            "refs/remotes/" + remote + "/",
-        )
-        negative.extend(oid(row) for row in rows.decode().splitlines())
+    if first and known and remote:
+        negative.extend(state.exclusions(repo, remote))
     return repo.revisions(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),

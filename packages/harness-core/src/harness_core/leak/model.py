@@ -77,6 +77,7 @@ class Match:
     source: str = field(repr=False)
     path: str = field(repr=False)
     value: str = field(repr=False)
+    commit: str = ""
 
 
 class Evidence:

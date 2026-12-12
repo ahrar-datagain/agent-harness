@@ -68,7 +68,8 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _client_report() -> bool:
+def _client_report(rules: leak.Ruleset) -> bool:
+    scanner = Scanner(rules)
     programs = hooks.clients()
     if not programs or not programs[0][1]:
         remedy = (
@@ -83,6 +84,7 @@ def _client_report() -> bool:
         path = str(program)
         if path.startswith(str(Path.home()) + "/"):
             path = "~" + path[len(str(Path.home())) :]
+        path = scanner.display(path)
         if not supported:
             print(f"Commits made with {path} aren't checked.")
         else:
@@ -123,15 +125,16 @@ def _profile(state: hooks.State) -> str:
 
 
 def _protect(repo: Repository, preview: bool) -> int:
-    if not _client_report():
-        return 3
     existing = hooks.load(repo)
     state = existing or hooks.State()
     check = _review(repo, state, record=True, notice=True)
+    if not _client_report(check.rules):
+        return 3
     print(
         f"{_profile(state)} rules. Checking tracked files for names already used here."
         if check.terms
-        else f"{_profile(state)} rules."
+        else f"{_profile(state)} rules.",
+        flush=True,
     )
     counts = check.baseline(preview=preview)
     state.terms = [check.terms[identifier] for identifier in counts]
@@ -151,7 +154,9 @@ def _protect(repo: Repository, preview: bool) -> int:
             if latest.key != state.key:
                 raise leak.LeakError("leak_state_invalid", rule="G.2")
             state.approvals = latest.approvals
-        state.remotes = hooks.addresses(repo, state)
+            state.remotes = latest.remotes
+            state.stale = latest.stale
+        state.remember(repo, hooks.addresses(repo, state), initial=latest is None)
         hooks.register(repo, state)
     print(
         "Commits and pushes are checked in this repository. Run harness leak status to verify."
@@ -160,10 +165,9 @@ def _protect(repo: Repository, preview: bool) -> int:
 
 
 def _status(repo: Repository) -> int:
-    supported = _client_report()
     state = hooks.load(repo)
     check = _review(repo, state or hooks.State(), notice=True)
-    active = bool(supported and state and hooks.active(repo))
+    active = bool(_client_report(check.rules) and state and hooks.active(repo))
     print(
         _profile(check.state),
         "rules.",
@@ -233,7 +237,7 @@ def _remember(
             if not state or state.key != check.state.key:
                 return {}
             if address and not findings:
-                state.remotes[address[0]] = address[1]
+                state.remember(repo, {address[0]: address[1]})
             ids = {
                 item.signature: i
                 for i, item in state.approvals.items()
@@ -277,7 +281,10 @@ def _show(
             )
         elif hit.pattern_id.startswith("binary.") and not check.state.strict:
             hint = "This file may contain private data. Remove it or check its contents before approving."
-        print(f"{_profile(check.state)}  {hit.render()}  {hint[:1].upper() + hint[1:]}")
+        locator = f"commit {m.commit}  " if m.commit else ""
+        print(
+            f"{_profile(check.state)}  {locator}{hit.render()}  {hint[:1].upper() + hint[1:]}"
+        )
         identifier = ids.get(check.signature(m))
         if identifier:
             print(
@@ -330,7 +337,7 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
             print(
                 "Checking full history because this remote address is new.", flush=True
             )
-        selected = push_selection(repo, argv[1], raw, known)
+        selected = push_selection(repo, argv[1], raw, known, state)
         if known and len(selected.commits) >= 1000:
             print("Checking the outgoing history. This may take a moment.", flush=True)
         return _show(

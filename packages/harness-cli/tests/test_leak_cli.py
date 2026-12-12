@@ -499,3 +499,204 @@ def test_git_storing_but_ignoring_event_is_not_supported(repo: Repo) -> None:
     assert "cannot run" in out and "aren't checked" in out
     assert before == config.read_bytes()
     assert not (repo.root / ".git/harness-leak").exists()
+
+
+def test_range_reports_the_introducing_commit(repo: Repo) -> None:
+    repo.add("one", "baseline")
+    repo.commit()
+    repo.add("one", key())
+    repo.commit()
+    introduced = repo.git("rev-parse", "HEAD")
+    repo.add("one", "clean tip")
+    repo.commit()
+    out = repo.cli("scan", "--range", "HEAD~2..HEAD", ok=3)
+    assert introduced[:12] in out and "one:1:" in out and key() not in out
+
+
+def test_identity_exemption_stops_at_recorded_fields(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names()
+    repo.git("config", "user.name", TERM)
+    repo.cli("protect")
+    repo.add("one", "safe")
+    repo.commit()
+    repo.add("two", "safe")
+    assert "denylist:L1" in repo.git("commit", "-qm", TERM, ok=1)
+    out = repo.git(
+        "-c", "user.email=other" + "@example.com", "commit", "-qm", "safe", ok=1
+    )
+    assert "identity_changed" in out and "denylist:L1" in out and TERM not in out
+    repo.commit()
+    repo.cli("scan", "--range", "HEAD~1..HEAD")
+
+
+def test_second_stager_and_automatic_merge(repo: Repo) -> None:
+    repo.add("one", "base")
+    repo.commit()
+    repo.git("switch", "-qc", "other")
+    repo.add("two", key())
+    repo.commit()
+    repo.git("switch", "-q", "main")
+    repo.add("three", "ours")
+    repo.commit()
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    repo.git("merge", "--no-edit", "other")
+    hook = repo.root / ".git/hooks/pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(
+        '#!/bin/sh\nunset GIT_INDEX_FILE\ngit add -- three >/dev/null 2>&1\necho "$?" >result\n'
+    )
+    hook.chmod(0o700)
+    (repo.root / "one").write_text("new")
+    (repo.root / "three").write_text(key(2))
+    repo.git("commit", "-qm", "partial", "--", "one")
+    assert (repo.root / "result").read_text().strip() != "0"
+    assert repo.git("show", "HEAD:three") == "ours"
+    repo.add("one", "another edit")
+    assert "three:1:" in repo.git("commit", "-qm", "ordinary", ok=1)
+    assert (repo.root / "result").read_text().strip() == "0"
+
+
+def test_rewrites_nested_tags_deletes_and_multiple_refs(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names()
+    repo.add("one", "old")
+    repo.commit()
+    old = repo.git("rev-parse", "HEAD")
+    repo.cli("protect")
+    repo.add("one", key())
+    repo.git("commit", "--amend", "--no-verify", "-qm", "new")
+    new = repo.git("rev-parse", "HEAD")
+    zero = "0" * len(old)
+    delete = f"(delete) {zero} refs/heads/acmeexample {old}\n"
+    update = f"HEAD {new} refs/heads/main {old}\n"
+    args = ("_hook", "pre-push", "example", "local")
+    repo.cli(*args, data=delete.encode())
+    assert "one:1:" in repo.cli(*args, data=(delete + update).encode(), ok=3)
+    repo.git("tag", "-a", "inner", "-m", TERM, old)
+    repo.git("tag", "-a", "outer", "-m", "safe", "inner")
+    outer = repo.git("rev-parse", "outer")
+    tag = f"refs/tags/outer {outer} refs/tags/outer {zero}\n"
+    out = repo.cli(*args, data=tag.encode(), ok=3)
+    assert "message:1:" in out and TERM not in out
+    repo.cli(*args, data=b"invalid\n", ok=3)
+
+
+def test_gitlink_shallow_history_and_ordinary_work(repo: Repo) -> None:
+    repo.add("one", "old")
+    repo.commit()
+    repo.add("bundle.js", "example();" * 20000)
+    repo.add("example.lock", "sample=1\n" * 20000)
+    repo.commit()
+    # Make the current tip a shallow boundary in this disposable repository.
+    (repo.root / ".git/shallow").write_text(repo.git("rev-parse", "HEAD") + "\n")
+    repo.git(
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "160000",
+        repo.git("rev-parse", "HEAD"),
+        "module",
+    )
+    repo.cli("scan", "--staged")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    assert "Private names" in repo.cli("protect")
+    payload = f"HEAD {tip} refs/heads/main {'0' * len(tip)}\n".encode()
+    assert "Private names" not in repo.cli(
+        "_hook", "pre-push", "example", "local", data=payload
+    )
+    repo.names()
+    repo.git("update-index", "--add", "--cacheinfo", "160000", tip, "acmeexample")
+    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
+
+
+def test_latest_address_cannot_hide_older_tracking_tip(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.add("one", key())
+    repo.commit()
+    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    other = repo.root.parent / "other"
+    repo.git("init", "--bare", "-q", str(other))
+    repo.git("remote", "add", "example", "local")
+    repo.cli("protect")
+    repo.git("remote", "set-url", "example", str(other))
+    repo.git("switch", "--orphan", "empty")
+    repo.add("safe", "safe")
+    repo.commit()
+    assert "Checking full history" in repo.git("push", "--dry-run", "example", "empty")
+    assert repo.git("rev-parse", "refs/remotes/example/main") == repo.git(
+        "rev-parse", "main"
+    )
+    out = repo.git("push", "--dry-run", "example", "main", ok=1)
+    assert "token." in out
+
+
+def test_repeated_protection_after_change_keeps_old_tips_untrusted(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.add("one", key())
+    repo.commit()
+    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.git("remote", "add", "example", "local")
+    repo.cli("protect")
+    repo.git("remote", "set-url", "example", "other")
+    repo.cli("protect")
+    tip = repo.git("rev-parse", "HEAD")
+    raw = f"HEAD {tip} refs/heads/main {'0' * len(tip)}\n".encode()
+    out = repo.cli("_hook", "pre-push", "example", "other", data=raw, ok=3)
+    assert "token." in out
+
+
+@pytest.mark.parametrize("broken", ["", "#!/bin/sh\nexec /missing/example\n"])
+def test_failed_launcher_warns_on_commit_and_refuses_push(
+    repo: Repo, broken: str
+) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    launcher = repo.root / ".git/harness-leak/run"
+    launcher.write_text(broken)
+    repo.add("one", "safe")
+    out = repo.git("commit", "-qm", "safe")
+    assert len(out.splitlines()) == 1 and "not checked" in out
+    remote = repo.root.parent / "remote"
+    repo.git("init", "--bare", "-q", str(remote))
+    out = repo.git("push", "--dry-run", str(remote), "main", ok=1)
+    assert "uv run harness onboard" in out and "git config --local" in out
+    repo.git(
+        "config",
+        "--local",
+        "--fixed-value",
+        "--unset-all",
+        "include.path",
+        "harness-leak/hooks.config",
+    )
+    repo.git("push", "--dry-run", str(remote), "main")
+
+
+def test_path_and_value_are_never_shown_in_client_report(repo: Repo) -> None:
+    import shutil
+
+    repo.names()
+    real = shutil.which("git")
+    assert real
+    folder = repo.root.parent / TERM
+    folder.mkdir()
+    (folder / "git").symlink_to(real)
+    repo.env["PATH"] += os.pathsep + str(folder)
+    assert TERM not in repo.cli("status", ok=3)
