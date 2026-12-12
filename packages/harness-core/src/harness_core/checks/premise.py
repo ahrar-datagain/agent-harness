@@ -3,7 +3,7 @@
 A trusted receiver supplies the resolved card or manual map, stable pending
 operation, actual destinations, evidence requirements and independent grants.
 A watch or activity summary cannot supply any of them. These checks do no
-dispatch. A missing family has no version to pin. The receiver must serialize
+dispatch. The last snapshot includes absent families. The receiver must serialize
 first creation with the effect, revalidate at commit and atomically consume
 the effect key. A release receipt alone cannot guarantee at-most-once use.
 """
@@ -645,6 +645,7 @@ def check_current_premise(
                 destinations,
                 verifier=verifier,
                 dependencies=(state.version,) if state.version is not None else (),
+                absent_families=(ref.family,) if state == d.View("missing") else (),
             )
             # Direct investigations can report without inspecting dependencies.
             if ordinary.verdict != "hold" and state != d.View("missing"):

@@ -300,18 +300,31 @@ def _role_permits(role: d.Role, action: d.Action) -> bool:
     )
 
 
+def _absence(views: tuple[d.View, ...], expected: int) -> ScopeResult | None:
+    if len(views) != expected:
+        return _hold("incomplete")
+    for view in views:
+        if view.gaps:
+            return _hold(view.gaps[0], d.GAP_REMEDIES[view.gaps[0]])
+        if view != d.View("missing"):
+            return _hold("existing_decision", "review_premise")
+    return None
+
+
 def _snapshot(
     store: d.DecisionStore,
     request: ScopeRequest | LeadScopeRequest,
     pin: d.VersionRef,
     leadership: d.VersionRef,
     dependencies: tuple[d.VersionRef, ...],
+    absent_families: tuple[d.Family, ...],
     destinations: tuple[Destination, ...],
 ) -> ScopeResult:
     slot = (request.assignment_version,) if isinstance(request, ScopeRequest) else ()
     sources = request.intake.sources
     versions = tuple(dict.fromkeys((leadership, *slot, *sources, *dependencies)))
-    views = store.check_many(versions)
+    batch = store.check_many((*versions, *absent_families))
+    views = batch[: len(versions)]
     if len(views) != len(versions):
         return _hold("incomplete")
     by_pin = dict(zip(versions, views, strict=True))
@@ -399,6 +412,9 @@ def _snapshot(
                 checked_slot.reason or "assignment",
                 checked_slot.remedy or "verify_assignment",
             )
+    blocked = _absence(batch[len(versions) :], len(absent_families))
+    if blocked:
+        return blocked
     return ScopeResult(
         "allow", scope=pin, destinations=destinations, dependencies=extra
     )
@@ -410,6 +426,7 @@ def _check(
     destinations: tuple[Destination, ...],
     verifier: d.GrantVerifier | None,
     dependencies: tuple[d.VersionRef, ...],
+    absent_families: tuple[d.Family, ...],
 ) -> ScopeResult:
     if (
         type(destinations) is not tuple
@@ -421,6 +438,10 @@ def _check(
         item.action == "investigate" and item.route == "direct" for item in destinations
     ):
         # Advisory only. Existing local read access is still required.
+        if absent_families:
+            blocked = _absence(store.check_many(absent_families), len(absent_families))
+            if blocked:
+                return blocked
         return ScopeResult("report")
     action = destinations[0].action
     if action == "investigate" or any(
@@ -565,7 +586,15 @@ def _check(
         request.run,
     ):
         return _hold("authority", "verify_grant")
-    return _snapshot(store, request, pin, route.leadership, dependencies, destinations)
+    return _snapshot(
+        store,
+        request,
+        pin,
+        route.leadership,
+        dependencies,
+        absent_families,
+        destinations,
+    )
 
 
 def check_current_scope(
@@ -575,6 +604,7 @@ def check_current_scope(
     *,
     verifier: d.GrantVerifier | None,
     dependencies: tuple[d.VersionRef, ...] = (),
+    absent_families: tuple[d.Family, ...] = (),
 ) -> ScopeResult:
     """Check one actual action over the whole batch before any effect.
 
@@ -589,11 +619,18 @@ def check_current_scope(
     Local membership restricts each use to that set. A changed destination
     requires another complete check.
 
+    Requested absent families must still be missing in the final snapshot.
     Only allow applies to the returned tuple. Dependency views on a hold are
     diagnostic only. External commits need their own final authorization.
     """
     try:
-        return _check(store, request, destinations, verifier, dependencies)
+        if type(absent_families) is not tuple or any(
+            type(f) is not d.Family for f in absent_families
+        ):
+            return _hold("dependencies")
+        return _check(
+            store, request, destinations, verifier, dependencies, absent_families
+        )
     except HarnessError as exc:
         return _hold(exc.code)
     except Exception:

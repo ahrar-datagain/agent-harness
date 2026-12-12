@@ -2360,3 +2360,32 @@ def test_a1_delivery_duplicate_retries_the_same_hold() -> None:
     assert result.reason == "duplicate-event"
     assert holds.call_count == 2
     assert holds.call_args_list[0] == holds.call_args_list[1]
+
+
+@pytest.mark.parametrize("action", ["edit", "investigate"])
+def test_first_premise_created_before_final_snapshot(action: d.Action) -> None:
+    with scope_fixture("example", action=action, targets=(X,)) as trial:
+        case = dispute(trial)
+        store = case.store
+        family = case.objection.ref.family
+        read = store.read_family
+
+        def create_after_lookup(*args: Any) -> d.View:
+            state = read(*args)
+            assert state == d.View("missing")
+            store.append(case.objection, expected_revision=0)
+            return state
+
+        with (
+            patch.object(store, "read_family", side_effect=create_after_lookup),
+            patch.object(store, "check_many", wraps=store.check_many) as snapshots,
+        ):
+            result = routine(case, PENDING)
+        assert result.verdict == "hold" and result.reason == "existing_decision"
+        final = snapshots.call_args_list[-1].args[0]
+        assert family in final
+        if action == "edit":
+            assert case.binding.scope in final
+        assert routine(case, digest("other")).verdict == (
+            "report" if action == "investigate" else "allow"
+        )
