@@ -176,6 +176,15 @@ class HarnessPaths:
     def project_config_dir(self, project: str) -> Path:
         return self.projects_config_dir / safe_name(project, what="project")
 
+    def project_descriptor(self, common: str) -> Path:
+        return self.project_config_dir(common) / "project.toml"
+
+    def project_enrollment(self, common: str) -> Path:
+        return self.project_config_dir(common) / "enrollment.json"
+
+    def project_lock(self, common: str) -> Path:
+        return self.project_config_dir(common) / "consent.lock"
+
     # --- state ----------------------------------------------------------------------------------------------------
     @property
     def journal_dir(self) -> Path:
