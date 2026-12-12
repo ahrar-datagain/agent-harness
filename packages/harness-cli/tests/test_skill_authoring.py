@@ -120,17 +120,15 @@ def test_all_problems(checkout: Path, capsys: pytest.CaptureFixture[str]) -> Non
     out, err = capsys.readouterr()
     assert "skill_manifest_mismatch" in err
     assert "skills/example/SKILL.md:2" in err and "skill_name_mismatch" in err
-    for line, field in [(4, "license"), (5, "allowed-tools")]:
-        assert any(
-            f"SKILL.md:{line} " in msg and field in msg and "portable" in msg
-            for msg in err.splitlines()
-        )
-    for line in (7, 9):
-        assert any(
-            f"SKILL.md:{line} " in msg and "skill_tool_reference" in msg
-            for msg in err.splitlines()
-        )
-    assert err.count("skill_link_invalid") == 2
+    assert "license" not in err
+    assert (
+        "SKILL.md:5 " in err
+        and "allowed-tools" in err
+        and "skill_automatic_action" in err
+    )
+    assert "note: skills/example/SKILL.md:7 " in err and "1 more" in err
+    assert err.count("skill_tool_reference") == 1
+    assert err.count("skill_link_invalid") == 1 and "skill_link_placeholder" in err
     assert "skills/example/note.md:2 " in err and "denylist:L1" in err
     assert "line 1 of the local list" in err and "harness leak" not in err
     assert secret not in out + err and str(checkout) not in out + err
@@ -463,7 +461,7 @@ def test_text_and_script_examples(
 def test_instruction_checks_remain(
     second: Path, path: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (second / path).write_text("Use the Bash tool\n[broken](missing)\n")
+    (second / path).write_text("Use the Bash tool\n[broken](missing.md)\n")
     assert run("update") == 1
     err = capsys.readouterr().err
     assert "skill_tool_reference" in err and "skill_link_invalid" in err
@@ -497,3 +495,85 @@ def test_unsupported_content(
             and "leak-allow-binary" not in err
             and err.strip().endswith("1 problem")
         )
+
+
+def test_advice_on_all_commands(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("new", "example", "--description", "Use the Bash tool") == 0
+    out, err = capsys.readouterr()
+    assert "skill_tool_reference" in err and out.strip().endswith("ok: 2 skills")
+    file = checkout / "skills/example/SKILL.md"
+    file.write_text(
+        "---\nname: example\nlicense: custom\ndescription: >-\n  Use for notes.\n---\nCall functions.exec and send_to_user\nUse the Bash tool\n[Title](URL)\n"
+        + "x\n" * 12000
+    )
+    folder = checkout.parent / "dest"
+    for opts in (["update"], ["validate"], ["install", "--home", f"example={folder}"]):
+        assert run(*opts) == 0
+        out, err = capsys.readouterr()
+        assert out.strip().endswith("ok: 2 skills")
+        assert all(line.startswith("note: ") for line in err.splitlines())
+        for code in (
+            "skill_over_budget",
+            "skill_link_placeholder",
+            "skill_tool_reference",
+        ):
+            assert err.count(code) == 1
+        assert "example/SKILL.md:7 " in err and "2 more" in err
+        assert "example/SKILL.md:9 " in err and "backticks" in err
+    assert (folder / "example").is_symlink()
+    config = checkout.parent / "limits.toml"
+    config.write_text("entry_lines = 400\n")
+    assert run("validate", "--budget-config", str(config)) == 1
+    err = capsys.readouterr().err
+    assert any(
+        "skill_over_budget" in line and not line.startswith("note:")
+        for line in err.splitlines()
+    )
+    assert err.endswith("1 problem\n")
+
+
+@pytest.mark.parametrize("field", ["hooks", "allowed-tools"])
+def test_active_field_explained(
+    second: Path, field: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        f"---\nname: release-notes\ndescription: OK\n{field}:\n  - item\n---\n"
+    )
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert (
+        "SKILL.md:4 " in err
+        and field in err
+        and "without asking" in err
+        and "Remove" in err
+    )
+    assert "skill_automatic_action" in err and err.endswith("1 problem\n")
+
+
+def test_plain_description_comment(
+    second: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        "---\nname: release-notes\ndescription: Read\n  this # first\n  please\n---\n"
+    )
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert "SKILL.md:4 " in err and "Put the description in quotes" in err
+    assert err.endswith("1 problem\n")
+
+
+def test_description_positions_and_opaque_metadata(
+    second: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / "SKILL.md").write_text(
+        "---\nname: release-notes\nmetadata:\n  label: '[ignore](missing.md)'\ndescription: >-\n  Use this for summaries.\n  Use the Bash tool.\n---\nBody\n"
+    )
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    assert (
+        "SKILL.md:7 " in err
+        and "skill_tool_reference" in err
+        and "skill_link_invalid" not in err
+    )

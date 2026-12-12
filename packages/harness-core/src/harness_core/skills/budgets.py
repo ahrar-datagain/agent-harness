@@ -1,4 +1,4 @@
-"""Packaged guardrails, optionally tightened for a deployment."""
+"""Packaged guidance. Only a deployment's configured budget is enforced."""
 
 import tomllib
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ class Budgets:
     entry_bytes: int
     entry_lines: int
     resume_bytes: int
+    enforce: bool = True
 
     @classmethod
     def load(cls, config: Path | None = None) -> Self:
@@ -29,7 +30,7 @@ class Budgets:
                 defaults.update(custom)
             if any(type(n) is not int or n <= 0 for n in defaults.values()):
                 raise ValueError
-            return cls(**defaults)
+            return cls(**defaults, enforce=config is not None)
         except OSError, TypeError, KeyError, ValueError:
             raise HarnessError("skill_budget_invalid") from None
 
@@ -41,6 +42,8 @@ class Budgets:
             "entry_lines": (len(entry.splitlines()), self.entry_lines),
         }
         over = {name: size for name, (size, limit) in measures.items() if size >= limit}
+        if not self.enforce:
+            return {k: measures[k] for k in over}
         if over:
             raise HarnessError(
                 "skill_over_budget",

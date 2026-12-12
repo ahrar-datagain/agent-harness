@@ -328,9 +328,10 @@ def test_cli_tool_inventory(
         ]
     )
     out, err = capsys.readouterr()
-    assert result == (0 if accepted else 1)
+    assert result == 0 and out.strip() == "ok: 1 skill"
+    assert ("skill_tool_reference" in err) == (not accepted)
     if not accepted:
-        assert "skill_tool_reference" in err and not out
+        assert err.startswith("note: ")
         assert text not in err and str(tmp_path) not in err
 
 

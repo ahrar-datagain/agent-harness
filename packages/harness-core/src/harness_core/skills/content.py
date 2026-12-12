@@ -1,84 +1,18 @@
 """Constrained front matter and portable Markdown checks, after the strict leak scan."""
 
 import html
-import json
 import re
 from bisect import bisect_right
 from collections.abc import Collection, Iterator
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from harness_core import markdown
 from harness_core.errors import HarnessError
 
-# Plain scalars deliberately exclude YAML tags, collections, numeric forms,
-# time stamps, aliases, comments and implicit booleans. Quote anything else.
-_PLAIN = re.compile(r"[^\W\d_][^\r\n\t]*")
-_IMPLICIT = frozenset("true false yes no on off null y n".split())
-
-
-def _scalar(value: str) -> str:
-    if value.startswith('"'):
-        result: str = json.loads(value)
-    elif re.fullmatch(r"'(?:[^']|'')*'", value):
-        result = value[1:-1].replace("''", "'")
-    elif (
-        _PLAIN.fullmatch(value)
-        and value.lower() not in _IMPLICIT
-        and " #" not in value
-        and ": " not in value
-        and not value.endswith(":")
-        and value.strip() == value
-    ):
-        result = value
-    else:
-        raise ValueError
-    if not result.strip() or not result.isprintable():
-        raise ValueError
-    return result
-
-
-class TextIssue(NamedTuple):
-    code: str
-    line: int
-    field: str = ""
-
-
-def frontmatter(text: str, name: str) -> tuple[str, int, list[TextIssue]]:
-    lines = text.replace("\r\n", "\n").split("\n")
-    if lines[0] != "---":
-        return "", 0, [TextIssue("skill_frontmatter", 1)]
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return "", 0, [TextIssue("skill_frontmatter", 1)]
-    fields: dict[str, tuple[str, int]] = {}
-    issues: list[TextIssue] = []
-    for number, line in enumerate(lines[1:end], 2):
-        label, sep, value = line.partition(": ")
-        if label not in ("name", "description"):
-            key = line.partition(":")[0]
-            field = key if ":" in line and re.fullmatch(r"[A-Za-z][\w-]*", key) else ""
-            issues.append(TextIssue("skill_frontmatter", number, field))
-            continue
-        if label in fields or not sep:
-            issues.append(TextIssue("skill_frontmatter", number))
-            continue
-        try:
-            fields[label] = _scalar(value), number
-        except ValueError:
-            fields[label] = "", number
-            issues.append(TextIssue("skill_frontmatter", number))
-    if set(fields) != {"name", "description"}:
-        issues.append(TextIssue("skill_frontmatter", end + 1))
-    actual, line_number = fields.get("name", ("", 0))
-    if actual and actual != name:
-        issues.append(TextIssue("skill_name_mismatch", line_number))
-    description, number = fields.get("description", ("", 0))
-    return description, number, issues
-
+from .header import TextIssue as TextIssue
+from .header import frontmatter as frontmatter
 
 # Native identifiers and orchestrator families. The adapter catalog may add names.
 _IDENTIFIERS = frozenset(
@@ -150,6 +84,8 @@ class _HTML(HTMLParser):
 
 def _check_destination(value: str, path: str, files: Collection[str]) -> None:
     try:
+        if not value.isprintable():
+            raise ValueError
         url = urlsplit(value)
         if url.scheme in ("https", "http", "mailto"):
             return
@@ -173,6 +109,8 @@ def _check_destination(value: str, path: str, files: Collection[str]) -> None:
             elif part not in ("", "."):
                 parts.append(part)
         if "/".join(parts) not in files:
+            if re.fullmatch(r"[\w-]+", target):
+                raise HarnessError("skill_link_placeholder")
             raise ValueError
     except ValueError:
         raise HarnessError("skill_link_invalid") from None
@@ -194,10 +132,10 @@ def check_text(
         except HarnessError as failure:
             issues.append(TextIssue(failure.code, number))
 
-    if not re.fullmatch(r"references/hosts/[^/]+\.md", path):
+    if not path.startswith("references/hosts/"):
         issues.extend(
             TextIssue("skill_tool_reference", line(pos))
-            for pos in tool_positions(text, extra, regions)
+            for pos in set(tool_positions(text, extra, regions))
         )
     refs: list[tuple[str, int]] = []
     definitions: set[str] = set()

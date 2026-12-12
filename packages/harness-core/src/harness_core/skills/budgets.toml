@@ -1,4 +1,5 @@
-# Exclusive limits. Refuse truncation and warn at 80% of each limit.
+# Advisory thresholds for skill authors. A supplied budget file makes the
+# resulting limits exclusive for that deployment.
 # Largest measured shipped tree 31,129 bytes x 2, rounded up to 4 KiB.
 total_bytes = 65536
 # https://antigravity.google/docs/skills/ lists 24,000 body bytes preloaded,

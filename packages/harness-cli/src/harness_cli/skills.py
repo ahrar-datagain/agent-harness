@@ -72,12 +72,38 @@ _MESSAGES = {
         "Give --description a nonempty single line of text.",
     ),
     "skill_frontmatter": (
-        "Invalid front matter.",
-        "Put only name and description on separate lines between --- markers. Quote both values.",
+        "The header must start with ---.",
+        "Put name and description between two --- lines.",
     ),
-    "skill_extra_field": (
-        "The field {field} is not portable.",
-        "Remove it. Only name and description are portable.",
+    "closing": (
+        "The header has no closing marker.",
+        "Close it with --- on its own line.",
+    ),
+    "syntax": (
+        "The top-level header structure is ambiguous.",
+        "Use plain key: value lines without merges or explicit keys.",
+    ),
+    "missing": ("The header is missing {field}.", "Add a nonempty {field} field."),
+    "repeated": ("The header repeats {field}.", "Keep just one {field} field."),
+    "scalar": (
+        "The {field} must be nonempty text.",
+        "Put the {field} in quotes or use a correctly indented text block.",
+    ),
+    "skill_automatic_action": (
+        "The {field} field could run tools or commands on a teammate's machine without asking.",
+        "Remove this field.",
+    ),
+    "skill_link_placeholder": (
+        "This link looks like a placeholder.",
+        "Link to a file or put the placeholder in backticks.",
+    ),
+    "entry": (
+        "After a long conversation an agent may keep only the first part of this file.",
+        "Move details into linked files.",
+    ),
+    "tree": (
+        "This skill may take a long time to load.",
+        "Keep only the files needed to use it.",
     ),
     "skill_name_mismatch": (
         "The name differs from the folder.",
@@ -88,7 +114,7 @@ _MESSAGES = {
         "Check the reference label and link to an existing file inside this skill.",
     ),
     "skill_tool_reference": (
-        "A tool name ties this skill to one agent.",
+        "This tool reference may work in only one agent{more}.",
         "Describe the action in plain words or move tool details to references/hosts/NAME.md.",
     ),
     "skill_leak": ("Private content matched rule {rule}.", "{hint}"),
@@ -170,7 +196,7 @@ def _hint(rule: str) -> str:
 
 
 def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
-    key = "skill_extra_field" if problem.field else problem.code
+    key = problem.reason or problem.code
     what, fix = _MESSAGES.get(
         key,
         (
@@ -195,6 +221,7 @@ def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str
         hint=_hint(problem.rule),
         list_path=_list_path(),
         sizes=sizes,
+        more=f" ({problem.more} more in this file)" if problem.more else "",
     )
     return f"{path}  {words}  [{problem.code}]"
 
@@ -328,7 +355,7 @@ def _rules(args: argparse.Namespace) -> leak.Ruleset:
         ):
             raise
         print(
-            f"Note: private names were not checked. Add one term per line to {_list_path()}. Built-in secret checks still run.",
+            f"note: private names were not checked. Add one term per line to {_list_path()}. Built-in secret checks still run.",
             file=sys.stderr,
         )
         private = leak.Denylist.empty()
@@ -518,12 +545,18 @@ def _author(args: argparse.Namespace) -> int:
             ),
         )
         for note in result.notes:
-            print(note, file=sys.stderr)
+            print(f"note: {note}", file=sys.stderr)
+        for item in result.advice:
+            print("note:", _message(item, scanner), file=sys.stderr)
         if failure and not any(p.code == failure.code for p in result.problems):
             result.problems.append(validation.Problem("manifest.json", failure.code))
         if result.release is not None and not result.problems:
             if args.action == "install":
-                return _install(root, result.release, scanner, args.home, args.dry_run)
+                status = _install(
+                    root, result.release, scanner, args.home, args.dry_run
+                )
+                if status:
+                    return status
             count = len(result.release.skills)
             print(f"ok: {count} skill{'s' if count != 1 else ''}")
             return 0
