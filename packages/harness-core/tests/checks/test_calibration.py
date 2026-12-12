@@ -374,7 +374,7 @@ def test_retry_cannot_erase_the_failed_integrated_attempt(cases: Cases) -> None:
         ("restore", "change", "different-experiment", "wrong-restore"),
         ("after", "input", "altered", "wrong-restore"),
         ("after", "run", "baseline-run", "reused-execution"),
-        ("after", "invocation", "baseline-invocation", "reused-invocation"),
+        ("after", "record", "baseline-record", "malformed-run"),
     ],
 )
 def test_control_requires_clean_endpoints_and_exact_restore(
@@ -383,6 +383,30 @@ def test_control_requires_clean_endpoints_and_exact_restore(
     step = recipe(cases, key)
     step[stage][field] = value
     require_hold(step, reason)
+
+
+@pytest.mark.parametrize("key", [CONTROL, REVERT])
+def test_same_command_after_restore_is_a_new_execution(cases: Cases, key: str) -> None:
+    sample = prepare(recipe(cases, key))
+    runs = sample.receipts.runs
+    assert len({r.pin.binding.invocation for r in runs}) == 1
+    assert len({r.pin.binding.run for r in runs}) == 3
+    assert len({r.record for r in runs}) == 3
+    assert [r.sequence for r in runs] == [1, 2, 4]
+    assert len({r.outcome.attempts[0].evidence for r in runs}) == 3
+    assert_decision(sample.evaluate(), PERMIT)
+
+
+@pytest.mark.parametrize("key", [CONTROL, REVERT, PAIR])
+def test_new_run_cannot_reuse_attempt_evidence(cases: Cases, key: str) -> None:
+    step = recipe(cases, key)
+    # Runner-readable variables can differ without changing the command.
+    step["after"]["runner_environment"] = "new-temporary-directory"
+    first = "before" if key == PAIR else "baseline"
+    step[first]["evidence"] = "original-pointer"
+    assert decision(step) == PERMIT
+    step["after"]["evidence"] = "original-pointer"
+    require_hold(step, "reused-evidence")
 
 
 @pytest.mark.parametrize("key", [CONTROL, REVERT])
@@ -439,6 +463,26 @@ def test_separate_project_observations(cases: Cases) -> None:
         broken["after"][dimension] = broken["before"][dimension]
         assert broken == recipe(cases, key)
         assert broken != clean
+
+
+@pytest.mark.parametrize(
+    ("key", "exits", "expected"),
+    [
+        ("15.g.scoped-work", (0, 0), PERMIT),
+        ("15.r.union-cost", (1, 0), ("hold", "union-cost", False)),
+        ("15.r.union-isolation", (0, 1), ("hold", "union-isolation", False)),
+    ],
+)
+def test_each_worker_reports_its_own_exit(
+    cases: Cases, key: str, exits: tuple[int, int], expected: Decision
+) -> None:
+    step = recipe(cases, key)
+    step["workers"] = 2
+    result = prepare(step).evaluate()
+    assert_decision(result, expected)
+    _, latest = result.suites
+    assert latest.status == "complete"
+    assert tuple(g.exit for g in latest.gates) == exits
 
 
 def test_acquisition_after_the_read_is_too_late(cases: Cases) -> None:
@@ -609,7 +653,7 @@ def run_suite(step: Facts, stage: str, rows: list[Facts]) -> c.RunReceipt:
     """Use the shared normalized report fixtures and the real suite producer."""
     data: Facts = step.get(stage) or {}
     project = step.get("project", "example")
-    lane = stage + "-lane"
+    run = digest(data.get("run", stage + "-run"))
     cases = [row["case"] for row in rows if "case" in row]
     trials = step.get("attempts", rows) if stage == "after" else rows
     attempts = [
@@ -621,26 +665,32 @@ def run_suite(step: Facts, stage: str, rows: list[Facts]) -> c.RunReceipt:
         for n, row in enumerate(trials, 1)
         if "case" in row
     ]
-    code = data.get(
-        "exit", int(any(row["result"] != "passed" for row in rows if "case" in row))
-    )
     workers: int = step.get("workers", 1)
-    partitions = {f"{lane}-{i}": cases[i::workers] for i in range(workers)}
-    reports = [
-        dict(
-            shard=label,
-            discovered=assigned,
-            selected=assigned,
-            attempts=attempts[i::workers],
-            ran=len(attempts[i::workers]),
-            exit=code,
+    partitions = {f"worker-{i}": cases[i::workers] for i in range(workers)}
+    reports: list[Facts] = []
+    for i, (label, assigned) in enumerate(partitions.items()):
+        local = attempts[i::workers]
+        failed = any(
+            row.get("result") in ("failed", "error", "xpass")
+            for row in rows[i::workers]
         )
-        for i, (label, assigned) in enumerate(partitions.items())
-    ]
+        reports.append(
+            dict(
+                shard=label,
+                discovered=assigned,
+                selected=assigned,
+                attempts=local,
+                ran=sum(outcome != "skipped" for _, _, outcome in local),
+                exit=data.get("exit", int(failed)),
+            )
+        )
     retry = producer.NO_RETRY | {"history": True, "option": "attempts" in step}
-    pin, adapter, auth = producer.prepare(
-        {"project": project, "plan": partitions, "reports": reports, "retry": retry}
-    )
+    suite: Facts = dict(project=project, plan=partitions, reports=reports, retry=retry)
+    if extra := data.get("optional_suite"):
+        partitions.update(extra["plan"])
+        reports.extend(extra["reports"])
+        suite.update(optional=extra["optional"], waivers=extra["waivers"])
+    pin, adapter, auth = producer.prepare(suite)
     batch = adapter.batch
     assert batch and batch.reports
     source_reports = tuple(batch.reports)
@@ -652,19 +702,32 @@ def run_suite(step: Facts, stage: str, rows: list[Facts]) -> c.RunReceipt:
             suite=auth.inventory.suite,
             inventory=cov.inventory_digest(auth.inventory),
         )
-        if stage == "after":
-            (report,) = source_reports
-            (attempt,) = auth.attempts
-            auth.attempts = (replace(attempt, evidence=digest(expected["evidence"])),)
-            source_reports = (replace(report, attempts=auth.attempts),)
+    # The same workers can execute the same cases again. Bind each recorder
+    # pointer to its execution while keeping shard names stable.
+    pointer = token(
+        expected["evidence"] if expected and stage == "after" else data.get("evidence")
+    )
+    source_reports = tuple(
+        replace(
+            report,
+            attempts=tuple(
+                replace(a, evidence=pointer or digest(f"{run}-{a.evidence}"))
+                for a in report.attempts or ()
+            ),
+        )
+        for report in source_reports
+    )
+    auth.attempts = tuple(a for r in source_reports for a in r.attempts or ())
     assert batch.invocation and batch.provenance
     invocation = replace(
         batch.invocation,
-        arguments=digest(data.get("invocation", stage + "-invocation")),
+        arguments=digest("pytest -q"),
+        environment=token(data.get("runner_environment"))
+        or batch.invocation.environment,
     )
     pin = replace(
         pin,
-        run=digest(data.get("run", stage + "-run")),
+        run=run,
         invocation=cov.invocation_digest(invocation),
         revision=TARGET if stage != "before" else digest("base"),
         venue=step.get("venue", "private"),
@@ -679,7 +742,13 @@ def run_suite(step: Facts, stage: str, rows: list[Facts]) -> c.RunReceipt:
         reports=tuple(replace(r, binding=pin) for r in source_reports),
     )
     auth.binding = pin
-    outcome = cov.check_coverage(pin, adapter=adapter, verifier=auth, clock=NOW)
+    auth.answer = data.get("issuer", True)
+    outcome = cov.check_coverage(
+        pin,
+        adapter=adapter,
+        verifier=auth if auth.answer is not None else None,
+        clock=NOW,
+    )
     return c.RunReceipt(
         pin=c.RunPin(
             binding=pin,
@@ -690,7 +759,7 @@ def run_suite(step: Facts, stage: str, rows: list[Facts]) -> c.RunReceipt:
             producer=digest("runner"),
             version=digest("version"),
         ),
-        record=digest(stage + "-record"),
+        record=digest(data.get("record", stage + "-record")),
         sequence={"baseline": 1, "before": 2, "after": 4}[stage],
         clean=True,
         synthetic=True,
@@ -1224,22 +1293,109 @@ def test_gate_failures_and_comparable_inputs(cases: Cases) -> None:
     assert_decision(case.evaluate(), ("hold", "unverified", False))
 
 
-def test_pending_and_invalid_outcomes_keep_diagnostics(cases: Cases) -> None:
-    sample = prepare(recipe(cases, PAIR))
+@pytest.mark.parametrize(
+    ("issuer", "status", "reason"),
+    [(None, "pending", "unproven"), (False, "invalid", "unverified")],
+)
+def test_pending_and_invalid_outcomes_keep_diagnostics(
+    cases: Cases, issuer: bool | None, status: str, reason: str
+) -> None:
+    step = recipe(cases, PAIR)
+    assert decision(step) == PERMIT
+    step["before"]["issuer"] = issuer
+    sample = prepare(step)
+    refusal = sample.receipts.runs[0].outcome
+    assert (refusal.status, refusal.verdict, refusal.reason) == (status, "hold", reason)
+    assert refusal.failed == {digest("total")}
+    assert refusal.issues == (reason, "failed", "nonzero-exit")
+    result = sample.evaluate()
+    assert_decision(result, ("hold", reason, status == "pending"))
+    assert result.suites[0] == refusal
+
+
+@pytest.mark.parametrize("elapsed", [4, 5, 60])
+def test_earlier_waiver_must_survive_later_verification(
+    cases: Cases, elapsed: int
+) -> None:
+    step = recipe(cases, PAIR)
+    optional = producer.sample("06.n.optional-covered")
+    optional["waivers"][0]["expires_s"] = producer.USE_S + 5
+    step["before"]["optional_suite"] = optional
+    later = deepcopy(optional)
+    later["waivers"] = []
+    (report,) = later["reports"]
+    report["attempts"][1][2] = "passed"
+    report["ran"] = 2
+    step["after"]["optional_suite"] = later
+    sample = prepare(step)
     assert_decision(sample.evaluate(), PERMIT)
-    old, new = sample.receipts.runs
-    for status in ("invalid", "pending"):
-        refusal = replace(
-            old.outcome,
-            status=status,
-            reason="unproven",
-            issues=("unproven", *old.outcome.issues),
-        )
-        receipts = replace(sample.receipts, runs=(replace(old, outcome=refusal), new))
-        result = freeze(sample.plan, receipts).evaluate()
-        assert_decision(result, ("hold", "unproven", status == "pending"))
-        assert result.suites[0].failed == old.outcome.failed
-        assert result.suites[0].issues == refusal.issues
+    authority = sample.authority
+    assert authority
+    _, last = sample.receipts.runs
+    timer = clock.ManualClock(producer.USE_S * 10**9)
+    verify = authority.verify
+
+    def advance(binding: cov.CoverageBinding, outcome: cov.CoverageOutcome) -> bool:
+        if binding == last.pin.binding:
+            timer.advance(elapsed)
+        return verify(binding, outcome)
+
+    with patch.object(authority, "verify", advance):
+        result = sample.evaluate(source=timer)
+    old, new = result.suites
+    assert old.status == new.status == "complete"
+    assert old.waived == {digest("two")}
+    assert not new.waivers and digest("two") in new.executed
+    assert_decision(
+        result, PERMIT if elapsed < 5 else ("hold", "expired-waiver", False)
+    )
+
+
+@pytest.mark.parametrize(
+    ("final_s", "expected"),
+    [
+        (producer.START_S, PERMIT),
+        (producer.START_S - 1, ("hold", "invalid-start", False)),
+        (None, ("hold", "clock_unavailable", False)),
+    ],
+)
+def test_one_final_clock_read_after_verifying_all_suites(
+    cases: Cases, final_s: int | None, expected: Decision
+) -> None:
+    step = recipe(cases, PAIR)
+    sample = prepare(step)
+    # Deliver the later suite first. At rollback only its start is in the future.
+    with patch.object(producer, "START_S", producer.START_S - 1):
+        earlier = prepare(step).receipts.runs[0]
+    later = sample.receipts.runs[1]
+    sample = freeze(sample.plan, replace(sample.receipts, runs=(later, earlier)))
+    assert_decision(sample.evaluate(), PERMIT)
+    remaining = len(sample.receipts.runs)
+    verify = cov.verify_coverage
+
+    def finish(*args: Any, **kwargs: Any) -> cov.CoverageOutcome:
+        nonlocal remaining
+        outcome = verify(*args, **kwargs)
+        remaining -= 1
+        return outcome
+
+    class FinalClock(clock.ManualClock):
+        final_reads = 0
+
+        def now_ns(self) -> int:
+            if remaining:
+                return super().now_ns()
+            self.final_reads += 1
+            if final_s is None:
+                raise OSError("no reading")
+            return final_s * 10**9
+
+    timer = FinalClock(producer.USE_S * 10**9)
+    with patch.object(cov, "verify_coverage", finish):
+        result = sample.evaluate(source=timer)
+    assert remaining == 0 and all(r.status == "complete" for r in result.suites)
+    assert_decision(result, expected)
+    assert timer.final_reads == 1
 
 
 def workload(cases: Cases, count: int, workers: int, unrelated: int) -> Sample:

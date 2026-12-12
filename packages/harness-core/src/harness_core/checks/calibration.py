@@ -306,9 +306,8 @@ def _pins(plan: CalibrationPlan) -> dict[Digest, RunPin]:
                 base.binding.run not in (old.binding.run, new.binding.run),
                 "reused-execution",
             )
-            _require(
-                base.binding.invocation != new.binding.invocation, "reused-invocation"
-            )
+            # Invocation identifies configuration. A fresh run of the same
+            # command on the restored tree may have an identical digest.
             _require(
                 base.tree == new.tree and base.inputs == new.inputs, "wrong-restore"
             )
@@ -372,22 +371,26 @@ def _suites(
         _require(run.synthetic is synthetic, "wrong-origin")
     runs = _index(supplied, lambda run: run.pin.binding.run)
     _require(runs.keys() <= pins.keys(), "unexpected-run")
-    suites: dict[Digest, _Suite] = {}
     for key, run in runs.items():
-        result = coverage.verify_coverage(
-            pins[key].binding, run.outcome, verifier=verifier, clock=clock
-        )
-        checked.append(result)
-        if result.status == "complete":
-            suites[key] = _Suite(
-                run,
-                result,
-                {(a.shard, a.case_id, a.number): a for a in result.attempts},
+        checked.append(
+            coverage.verify_coverage(
+                pins[key].binding, run.outcome, verifier=verifier, clock=clock
             )
+        )
     # Reconcile the entire submitted batch even when its first suite holds.
     for result in checked:
         if result.status != "complete":
             raise _Hold(result.reason or "unproven", pending=result.status == "pending")
+    suites: dict[Digest, _Suite] = {}
+    evidence: set[Digest] = set()
+    for result in checked:
+        key = _known(result.binding).run
+        attempts: dict[tuple[Digest, Digest, int], coverage.Attempt] = {}
+        for attempt in result.attempts:
+            _require(attempt.evidence not in evidence, "reused-evidence")
+            evidence.add(attempt.evidence)
+            attempts[attempt.shard, attempt.case_id, attempt.number] = attempt
+        suites[key] = _Suite(runs[key], result, attempts)
     return suites
 
 
@@ -674,6 +677,15 @@ def check_calibration(
             )
         for run, red in reds.items():
             red.reconcile(suites[run].result)
+        # A later verification can outlive an earlier approval. Judge every
+        # returned suite at the same instant, including after clock rollback.
+        now = clocks.utc_stamp(clocks.read_ns(clock=clock))
+        for result in checked:
+            _require(all(now < w.expires for w in result.waivers), "expired-waiver")
+            _require(
+                result.started_at is not None and result.started_at <= now,
+                "invalid-start",
+            )
         return CalibrationResult(
             verdict="allow",
             reason=None,
