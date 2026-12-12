@@ -40,6 +40,7 @@ _REASONS = {
 CATEGORIES = tuple(_REASONS)
 _GIT = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 _FINDING_ID = re.compile(r"F-[1-9][0-9]*")
+_LINE_FRAGMENT = re.compile(r"#L[0-9]+(?:-L?[0-9]+)?\Z")
 _LEADING = re.compile(
     r"\b(?:please confirm|obviously|clearly correct|just approve|must be right)\b", re.I
 )
@@ -314,7 +315,8 @@ class BriefVerifier(Protocol):
         exceptions, selected/executed identity, and exact delivery in one batch.
         Confirm that each historical finding belongs to a unit of the present
         group, even when its authenticated origin names an earlier group.
-        New findings belong to the current review target.
+        New findings belong to the current review target. Bind a recheck's
+        quote exception to that exact origin at the current round and tree.
         Check all pins against this request, including the original dispatch.
         """
         ...
@@ -414,7 +416,10 @@ def _scan(
     # classes separately, and JSON can transport escaped binary characters.
     def inspect(value: object, location: Gap, name: str) -> None:
         if type(value) is str:
-            if "\x00" in value or (name in ("path", "file") and rules.path_hits(value)):
+            path = _LINE_FRAGMENT.sub("", value) if name == "source" else value
+            if "\x00" in value or (
+                name in ("path", "file", "source") and rules.path_hits(path)
+            ):
                 gaps.add(location)
         elif type(value) is dict:
             for key, child in cast(dict[str, object], value).items():
@@ -758,9 +763,23 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
             return None
         return a
 
-    def anchored(repo: str, key: str | None) -> bool:
-        a = current(repo, key)
-        return bool(a and a.verified == "anchored" and a.waiver is None)
+    waivers = set(inv.waivers)
+
+    def anchored(a: Anchor | None, finding: Finding | Recheck | None = None) -> bool:
+        if not a:
+            return False
+        if a.verified == "anchored":
+            return a.waiver is None
+        if (
+            a.verified != "waived"
+            or not a.waiver
+            or not finding
+            or finding.state != "open"
+            or not target.round
+        ):
+            return False
+        key = finding.key if isinstance(finding, Finding) else finding.origin.key
+        return QuoteWaiver(key, target.round, a.tree, "quote", a.waiver) in waivers
 
     assessment = answer.assessment
     if not assessment:
@@ -781,10 +800,9 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
             assessment.missing and assessment.missing.strip()
         ):
             report.add("missing-proof", "missing")
-        if not anchored(assessment.repo, assessment.anchor):
+        if not anchored(current(assessment.repo, assessment.anchor)):
             report.add("no-anchor", "anchor")
 
-    waivers = set(inv.waivers)
     verified = {(f.export_tree, f.round, f.id): f for f in inv.verified_findings}
     if len(verified) != len(inv.verified_findings):
         report.add("unverified-inventory", "findings")
@@ -797,19 +815,9 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
         if f.severity is None:
             report.add("missing-severity", "severity", i)
         anchor = current(f.repo, f.anchor)
-        if not anchor or anchor.tree != f.tree:
+        if not anchor or anchor.tree != f.tree or not anchored(anchor, f):
             report.add("no-anchor", "anchor", i)
             continue
-        if anchor.verified == "waived":
-            if (
-                not anchor.waiver
-                or f.state != "open"
-                or QuoteWaiver(f.key, f.round, f.tree, "quote", anchor.waiver)
-                not in waivers
-            ):
-                report.add("no-anchor", "anchor", i)
-        elif anchor.verified != "anchored" or anchor.waiver is not None:
-            report.add("no-anchor", "anchor", i)
         # Native S15 verification receipts are SHA-1 only. For SHA-256 the
         # batch verifier authenticates the full, unmodified U50 evidence.
         if len(f.tree) == 40:
@@ -839,7 +847,7 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
         destination = exports.get(origin.repo)
         if not check or not destination or check.checked_tree != destination.tree:
             report.add("missing-recheck", "rechecks", i)
-        elif not anchored(origin.repo, check.anchor):
+        elif not anchored(current(origin.repo, check.anchor), check):
             report.add("no-anchor", "rechecks", i)
     if checks:
         report.add("inventory", "rechecks")

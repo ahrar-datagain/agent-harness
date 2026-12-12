@@ -26,7 +26,7 @@ from harness_core.errors import HarnessError
 
 from . import test_premise
 from . import test_watch as watcher
-from .scope_fixtures import digest, scope_fixture
+from .scope_fixtures import digest, scope_fixture, withdraw
 
 type Data = dict[str, Any]
 type Manifest = dict[str, list[Data]]
@@ -1402,6 +1402,54 @@ def test_agreeing_malformed_git_ids_do_not_establish_a_revision(value: str) -> N
     refused(trial, "stale")
 
 
+@pytest.mark.parametrize("invalidation", ["expired", "revoked"])
+def test_writer_context_still_counts_after_assignment_ends(invalidation: str) -> None:
+    data = exchange(example())
+    with scope_fixture("acme", action="edit", targets=(digest("retry.py"),)) as setup:
+        req = setup.request
+        slot = req.assignment_version
+        claims = req.assignment.claims
+        pin = assignment.claims_digest(claims)
+        assert isinstance(pin, str)
+        writer = b.Contributor(
+            claims.unit,
+            req.approved.actor,
+            slot,
+            digest("old context"),
+            digest("model"),
+            req.run,
+            pin,
+            "confirmed",
+        )
+        if invalidation == "expired":
+            setup.clock.advance(86401)
+        else:
+            withdraw(setup.store, setup.leadership)
+        assert setup.store.check_current(setup.leadership).invalidation == invalidation
+        ended = assignment.check_current_assignment(
+            setup.store, req.assignment, slot, verifier=setup.verifier
+        )
+        assert ended.verdict == "hold"
+
+        inv = data.evidence.inventory
+        manifest = replace(inv.manifest, writers=(*inv.manifest.writers, writer))
+        packet = replace(data.packet, manifest=manifest)
+        evidence = replace(
+            data.evidence,
+            inventory=replace(inv, manifest=manifest),
+            claims=(*data.evidence.claims, claims),
+            packet=b.render(packet, data.request.form),
+        )
+        clean = replace(data, packet=packet, evidence=evidence)
+        assert clean.check().verdict == "allow"
+        selected = replace(clean.request.selected, context=writer.context)
+        assert selected.identity.actor != writer.actor
+        result = replace(
+            clean, request=replace(clean.request, selected=selected)
+        ).check()
+        assert (result.verdict, result.reason) == ("hold", "self")
+
+
 def waived_quote() -> Trial:
     trial = example(reply=True)
     waiver = digest("quote omitted by the verifier")
@@ -1639,6 +1687,65 @@ def test_moved_unit_cannot_bring_an_unknown_origin_on_matching_assertions() -> N
     assert forged.check().reason == "unverified-inventory"
 
 
+def waived_recheck() -> Trial:
+    trial = waived_quote()
+    assert trial.answer
+    trial.answer["findings"] = []
+    trial.answer["assessment"]["status"] = "CONFIRMED"
+    prior = trial.answer["rechecks"][0]
+    prior.update(state="open", anchor="sensitive")
+    for manifest in (trial.recorded, trial.packet["manifest"]):
+        manifest["findings"][0]["state"] = "open"
+    trial.proof["waivers"][0]["key"] = prior["key"]
+    return trial
+
+
+def test_open_recheck_accepts_a_quote_waiver_for_this_review() -> None:
+    trial = waived_recheck()
+    assert trial.answer
+    check = trial.answer["rechecks"][0]
+    assert check["tree"] == PREVIOUS != check["checked_tree"] == TREE
+    assert check["round"] == 1 and trial.request["target"]["round"] == 2
+    assert accepted(trial, "quote").statuses == ("CONFIRMED",)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["missing", "key", "round", "tree", "digest", "scope", "anchor", "assessment"],
+)
+def test_open_recheck_waiver_is_specific_to_the_finding_and_current_evidence(
+    damage: str,
+) -> None:
+    trial = waived_recheck()
+    assert trial.answer
+    if damage == "missing":
+        trial.proof["waivers"] = []
+    elif damage == "anchor":
+        trial.proof["anchors"]["sensitive"]["waiver"] = None
+    elif damage == "assessment":
+        trial.answer["assessment"]["anchor"] = "sensitive"
+    else:
+        trial.proof["waivers"][0][damage] = {
+            "key": "F-2",
+            "round": 1,
+            "tree": PREVIOUS,
+            "digest": digest("another quote"),
+            "scope": "closure",
+        }[damage]
+    refused(trial, "no-anchor")
+
+
+@pytest.mark.parametrize("state", ["fixed", "declined", "disputed", "partial"])
+def test_open_recheck_waiver_cannot_establish_another_disposition(state: str) -> None:
+    trial = waived_recheck()
+    assert trial.answer
+    check = trial.answer["rechecks"][0]
+    check["state"] = state
+    refused(trial, "no-anchor")
+    check["anchor"] = "replay"
+    assert decide(trial).verdict == "allow"
+
+
 def test_a_waived_quote_cannot_verify_a_closure() -> None:
     trial = waived_quote()
     assert trial.answer
@@ -1729,6 +1836,14 @@ def test_versioned_reference_requires_recipient_accessible_proof(
     trial = referenced_observation()
     assert decide(trial).verdict == "allow"
     trial.proof["references"][0][field] = value
+    refused(trial, "unverified-reference")
+
+
+def test_reference_traversal_is_refused_even_when_the_access_receipt_matches() -> None:
+    trial = referenced_observation()
+    assert decide(trial).verdict == "allow"
+    trial.packet["manifest"]["observations"][0]["reference"]["ref"] = "../secret"
+    trial.proof["references"][0]["ref"] = "../secret"
     refused(trial, "unverified-reference")
 
 
@@ -2060,6 +2175,44 @@ def test_file_name_and_nul_need_checks_beside_the_text_scans(profile: str) -> No
         manifest["paths"][0]["path"] = path
     result = refused(trial, "brief_private")
     assert result.remedy == "use-versioned-reference" and ("paths", 0) in result.gaps
+
+
+@pytest.mark.parametrize("profile", ["strict", "product"])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "secrets/.env#L1",
+        "src/service.env#L2-L9",
+        "src/service.env",
+        "src/#Logs/service.env",
+    ],
+)
+def test_source_filename_is_checked_without_its_line_fragment(
+    profile: str, source: str
+) -> None:
+    trial = example()
+    trial.profile = profile
+    for manifest in (trial.recorded, trial.packet["manifest"]):
+        manifest["observations"][0]["source"] = source
+    result = refused(trial, "brief_private")
+    assert ("observations", 0) in result.gaps and source not in repr(result)
+    assert result.remedy == "use-versioned-reference"
+
+
+def test_source_filename_is_checked_in_returned_origins_too() -> None:
+    trial = example(reply=True)
+    assert trial.answer
+    trial.answer["rechecks"][0]["source"] = "secrets/.env#L1"
+    assert ("rechecks", 0) in refused(trial, "brief_private").gaps
+
+
+def test_source_filename_keeps_the_line_in_the_actual_comparison() -> None:
+    trial = example()
+    for manifest in (trial.recorded, trial.packet["manifest"]):
+        manifest["observations"][0]["source"] = "src/.env.example#L3"
+    assert decide(trial).verdict == "allow"
+    trial.packet["manifest"]["observations"][0]["source"] = "src/.env.example#L4"
+    refused(trial, "missing-observation")
 
 
 @pytest.mark.parametrize("profile", ["strict", "product"])
