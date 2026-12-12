@@ -304,6 +304,83 @@ def test_arrays_are_data_and_quotes_preserve_literals(shared: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "ionice -c3",
+        "ionice -t -c 2 -n 4",
+        "ionice --class=idle",
+        "/usr/bin/env -u NAME VAR=value",
+        "env --unset NAME --",
+        "env -iuNAME",
+        "command -p",
+        "command -p --",
+        "nice -n 19 ionice -c3",
+        "nice --adjustment=8",
+        "timeout --foreground -vk 3s 1m",
+        "timeout -k3 -s TERM 20",
+        "stdbuf -oL -e 0",
+        "stdbuf --input=0 --output L",
+        "setsid -fw --",
+        "exec -a example",
+        "env -u NAME timeout -k 2 10 nice -n 19 ionice -c3 setsid -w stdbuf -oL",
+    ],
+)
+def test_wrapper_options(shared: Path, prefix: str) -> None:
+    assert decide(prefix + " git add .", shared)
+    assert not decide(prefix + " git add -- src/a.py", shared)
+    assert not decide(prefix + " echo git add .", shared)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "bash -o pipefail -c",
+        "bash -c --",
+        "bash -O extglob -lc",
+        "bash -c -o pipefail",
+        "bash --noprofile --rcfile example -c",
+        "env -u NAME bash -euo pipefail -c --",
+        "sh -ec",
+    ],
+)
+def test_shell_options(shared: Path, prefix: str) -> None:
+    assert decide(prefix + ' "git add ."', shared)
+    assert not decide(prefix + ' "git add -- a"', shared)
+    assert not decide(prefix + ' "echo ok" "git add ."', shared)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -u git add .",
+        "env -C missing git add .",
+        "env --chdir=/tmp git add .",
+        "env --help git add .",
+        "command -v git add .",
+        "command -pV git add .",
+        "ionice -p 123 git add .",
+        "bash -n -c 'git add .'",
+        "bash --version -c 'git add .'",
+        "bash -- -c 'git add .'",
+        "bash example -c 'git add .'",
+    ],
+)
+def test_wrapper_data(shared: Path, command: str) -> None:
+    assert not decide(command, shared)
+
+
+def test_env_directory_is_local_to_the_command(shared: Path) -> None:
+    from harness_core.guard.shell import calls
+
+    line = "env -C src git status; env --chdir=src git diff; git add ."
+    assert [cwd for cwd, _, _ in calls(line, shared)] == [
+        shared / "src",
+        shared / "src",
+        shared,
+    ]
+
+
 def test_temporary(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TMPDIR", str(repo.parent))
     link = repo.parent / "linked"

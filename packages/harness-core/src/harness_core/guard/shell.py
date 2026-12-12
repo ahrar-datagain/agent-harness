@@ -192,49 +192,105 @@ def _git(args: list[str], cwd: Path | None) -> tuple[Path | None, list[str]]:
     return cwd, args[i:]
 
 
-_OPTIONS = {
-    "timeout": {"-k", "--kill-after", "-s", "--signal"},
-    "time": {"-f", "--format", "-o", "--output"},
-    "nice": {"-n", "--adjustment"},
-    "nohup": set[str](),
+# For each wrapper, flags followed by options that consume a value. Unknown
+# modes (including command -v, ionice -p and env -S) have no known command.
+_WRAPPERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "command": (("-p",), ()),
+    "exec": (("-c", "-l"), ("-a",)),
+    "env": (
+        ("-i", "--ignore-environment", "-v", "--debug"),
+        ("-u", "--unset", "-C", "--chdir"),
+    ),
+    "ionice": (("-t", "--ignore"), ("-c", "--class", "-n", "--classdata")),
+    "nice": ((), ("-n", "--adjustment")),
+    "nohup": ((), ()),
+    "setsid": (("-c", "--ctty", "-f", "--fork", "-w", "--wait"), ()),
+    "stdbuf": ((), ("-i", "--input", "-o", "--output", "-e", "--error")),
+    "time": (
+        ("-a", "--append", "-p", "--portability", "-q", "--quiet", "-v", "--verbose"),
+        ("-f", "--format", "-o", "--output"),
+    ),
+    "timeout": (
+        ("--foreground", "--preserve-status", "-v", "--verbose"),
+        ("-k", "--kill-after", "-s", "--signal"),
+    ),
 }
 
 
-def _unwrap(args: list[str]) -> list[str]:
+def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
     i = 0
     while i < len(args):
         arg = args[i]
         if arg.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
-            return []
-        if arg in (
-            "env",
-            "command",
-            "exec",
-            "!",
-            "if",
-            "then",
-            "do",
-            "else",
-            "{",
-        ) or re.match(r"[a-zA-Z_]\w*=", arg):
+            return [], None
+        if arg in ("!", "if", "then", "do", "else", "{") or re.match(
+            r"[a-zA-Z_]\w*=", arg
+        ):
             i += 1
             continue
         name = os.path.basename(arg)
-        if name not in _OPTIONS:
+        if name not in _WRAPPERS:
             break
+        flags, values = _WRAPPERS[name]
         i += 1
         while i < len(args) and args[i].startswith("-"):
-            opt = args[i]
+            token = args[i]
             i += 1
-            if opt == "--":
+            if token == "--" or name == "env" and token == "-":
                 break
-            if opt in ("--help", "--version"):
-                return []
-            if opt in _OPTIONS[name]:
+            if name == "nice" and token[1:].isdigit():
+                continue
+            if token.startswith("--"):
+                opt, eq, value = token.partition("=")
+                if opt in flags and not eq:
+                    continue
+            else:
+                # The first option taking a value consumes the rest of a cluster.
+                for j, char in enumerate(token[1:], 2):
+                    opt = "-" + char
+                    if opt not in flags:
+                        value = token[j:]
+                        break
+                else:
+                    continue
+            if opt not in values:
+                return [], None
+            if not value:
+                if i == len(args):
+                    return [], None
+                value = args[i]
                 i += 1
+            if opt in ("-C", "--chdir"):
+                cwd = directory(cwd, value)
         if name == "timeout":
             i += 1
-    return args[i:]
+    return args[i:], cwd
+
+
+def _script(args: list[str]) -> str | None:
+    """Find the command string, skipping invocation options but never script arguments."""
+    i = 1
+    inline = False
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if not arg.startswith(("-", "+")) or arg in ("-", "+"):
+            break
+        i += 1
+        if arg.startswith("--"):
+            if arg in ("--help", "--version", "--dump-strings", "--dump-po-strings"):
+                return None
+            if arg in ("--init-file", "--rcfile"):
+                i += 1
+        else:
+            if arg.startswith("-"):
+                if "n" in arg:
+                    return None
+                inline |= "c" in arg
+            i += arg.count("o") + arg.count("O")
+    return args[i] if inline and i < len(args) else None
 
 
 def calls(
@@ -245,7 +301,7 @@ def calls(
     cwd: Path | None = folder
     stack: list[tuple[Path | None, bool]] = []
     for args, op in commands:
-        args = _unwrap(args)
+        args, effective = _unwrap(args, cwd)
         if args:
             name = os.path.basename(args[0])
             if name == "cd" and op not in ("|", "&"):
@@ -255,16 +311,12 @@ def calls(
                     else None
                 )
             elif name == "git":
-                path, argv = _git(args[1:], cwd)
+                path, argv = _git(args[1:], effective)
                 if path is not None and argv:
                     yield path, argv, substitution
-            elif name in ("bash", "sh", "dash", "zsh", "ksh") and cwd is not None:
-                for i, arg in enumerate(args[1:], 2):
-                    if not arg.startswith("-"):
-                        break
-                    if "c" in arg and not arg.startswith("--") and i < len(args):
-                        yield from calls(args[i], cwd, substitution)
-                        break
+            elif name in ("bash", "sh", "dash", "zsh", "ksh") and effective is not None:
+                if script := _script(args):
+                    yield from calls(script, effective, substitution)
         if op in ("(", "$("):
             stack.append((cwd, substitution))
             substitution = substitution or op == "$("
