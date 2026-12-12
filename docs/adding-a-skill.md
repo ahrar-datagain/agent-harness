@@ -23,6 +23,33 @@ git switch -c add-release-notes
 Expect no output from the first command. If it lists files, check whose work
 they are before editing. The second should say it switched to the new branch.
 
+If you already use a skill, follow the import steps below. To start from
+scratch, jump to [Create the skill](#create-the-skill).
+
+## Bring a skill you already have
+
+Suppose your skill lives in `$HOME/example/release-notes/`. Use the
+path to your own folder and replace `release-notes` with its name
+throughout this guide. Review the files for
+[private details](#check-for-private-names) first. Check that the folder
+name is free under `skills/` so you don't mix two skills together.
+
+```sh
+cp -R "$HOME/example/release-notes" skills/
+uv run harness skills update
+```
+
+Expect `Added release-notes` and an updated `skills/manifest.json`, which
+lists the files in each skill. The checker blocks broken skills, unreadable
+files, private content and fields that could run commands without asking,
+but only gives advice about size, tool names and placeholder links.
+
+Read lines starting with `note:`. You can continue if you see
+`ok: 2 skills` or the expected count. Otherwise, [fix the problems](#common-problems)
+in the copy and repeat the update. Then [try it in your agent](#try-it-in-your-agent)
+with a request you know it handles. If the original is already installed,
+use a different agent so you test the copy.
+
 ## Create the skill
 
 ```sh
@@ -63,10 +90,12 @@ Check each bullet against the list. Leave out dates, versions and claims
 that the list does not support.
 ```
 
-The first four lines are **front matter**. They tell the agent the name
-and when to use the skill. Keep just `name` and `description`, each on one
-line between the two `---` markers. The name must match the folder. Other
-fields vary across agents.
+The header between the `---` lines is **front matter**. It tells the agent
+the name and when to use the skill. Include one `name` matching the folder
+and one nonempty `description`. Both must be text. Descriptions can span
+several lines. You can keep other fields such as `license` and `metadata`.
+Remove top-level `allowed-tools` and `hooks` because they can let a skill
+act without permission.
 
 In the body, give concrete steps and a way to check the result. Describe
 the action in ordinary words so different agents can follow it. Put longer
@@ -237,11 +266,13 @@ links' contents. Installing again picks up any new skills.
 | Git says `Repository not found` | The address may be wrong, or Git may be using an account without access. Check the URL under **Code**. For SSH, `ssh -T -l git github.com` names the account in its greeting. For HTTPS, check the account saved for GitHub in your credential manager. If Git uses GitHub CLI to sign in, run `gh auth status --active --hostname github.com`. |
 | No checkout found | Return to the folder containing `README.md` and `pyproject.toml`. |
 | Invalid name or skill already exists | Choose a new lowercase name with single internal hyphens, or edit the existing skill. |
-| `skill_frontmatter` | Remove extra fields such as `license` and `allowed-tools`. Copy the four-line header above and keep the description on one line. |
+| `skill_frontmatter` | Use two `---` lines around the header. Include `name` and `description` exactly once each. Quote ambiguous text, such as a description containing a colon followed by a space. |
+| `skill_automatic_action` | Remove top-level `allowed-tools` and `hooks`. Describe when the agent should ask permission in the instructions. |
 | `skill_name_mismatch` | Match `name` to the folder exactly. |
-| `skill_tool_reference` | Replace “Use the Bash tool” with the actual action, such as “Run the tests.” |
-| `skill_link_invalid` | Check spelling and case. A local link must lead to a file inside this skill. |
-| `skill_over_budget` | Shorten the entry. Move details to linked files or split a large skill into smaller tasks. |
+| `skill_link_invalid` | Fix unsafe links and missing files. Check spelling and case. A local file link such as `references/notes.md` must stay inside the skill. |
+| `note:` with `skill_link_placeholder` | A bare target such as `URL` looks like a placeholder. Link to a real file or put the example in backticks. |
+| `note:` with `skill_tool_reference` | A tool may work in only one agent. For wider use, replace “Use the Bash tool” with the action, such as “Run the tests.” |
+| `note:` with `skill_over_budget` | Large skills can load slowly. An agent may lose the end of a long `SKILL.md` during a conversation. Move details to linked files. |
 | `skill_manifest_mismatch` | Run the update step after editing. Include the generated manifest in the same commit. |
 | `skill_binary` | Remove the binary file from the skill or replace it with text. For an image, describe what the reader needs to see. |
 | `skill_loose_file` | Move the file into the skill it belongs to. Leave only skill folders and the generated manifest under `skills/`. |
