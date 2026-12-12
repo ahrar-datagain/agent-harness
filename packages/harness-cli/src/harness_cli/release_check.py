@@ -436,9 +436,7 @@ def binding(
             "--format=%H",
             commit,
             "--",
-            str(decisions / "model.py"),
-            str(decisions / "storage.py"),
-            str(decisions / "store.py"),
+            str(decisions / "*.py"),
         )
         .decode()
         .strip()

@@ -8,6 +8,8 @@ import pytest
 
 from harness_core import clock, leak, paths
 from harness_core import decisions as d
+from harness_core.decisions.contract import Store
+from harness_core.decisions.sqlite_store import SQLiteStore
 from harness_core.errors import HarnessError
 
 from .test_store import (
@@ -23,8 +25,8 @@ from .test_store import (
 )
 
 
-@pytest.fixture(params=[d.DecisionStore])
-def stream(request: pytest.FixtureRequest, tmp_path: Path) -> d.DecisionStore:
+@pytest.fixture(params=[d.DecisionStore, SQLiteStore])
+def stream(request: pytest.FixtureRequest, tmp_path: Path) -> Store:
     return request.param(
         paths.resolve({"HOME": str(tmp_path)}),
         TENANT,
@@ -35,7 +37,7 @@ def stream(request: pytest.FixtureRequest, tmp_path: Path) -> d.DecisionStore:
     )
 
 
-def test_ordered_compares_and_delivery(stream: d.DecisionStore) -> None:
+def test_ordered_compares_and_delivery(stream: Store) -> None:
     a, b = event("a"), event("b")
     assert stream.read(a.ref).status == "missing" and not stream.root.exists()
     conditions = ((a.ref.family, 0), (b.ref.family, 0))
@@ -66,7 +68,7 @@ def test_ordered_compares_and_delivery(stream: d.DecisionStore) -> None:
     assert stream.append(c, expected_revision=0).version.position == 3
 
 
-def test_pins_and_withdrawals(stream: d.DecisionStore) -> None:
+def test_pins_and_withdrawals(stream: Store) -> None:
     root = stream.append(event(), expected_revision=0)
     v = root.version
     one = stream.append(event("first", body=checkpoint(v)), expected_revision=0).version
@@ -107,9 +109,7 @@ def test_pins_and_withdrawals(stream: d.DecisionStore) -> None:
         )
 
 
-def test_one_transition_rule(
-    stream: d.DecisionStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_one_transition_rule(stream: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     from harness_core.decisions import contract
 
     seen: list[tuple[int, int]] = []
