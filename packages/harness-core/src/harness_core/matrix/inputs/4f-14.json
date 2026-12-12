@@ -1,0 +1,22 @@
+{
+  "14.g.slot-winner": [
+    {
+      "op": "race",
+      "requests": [
+        "one",
+        "two"
+      ],
+      "observe": 0
+    }
+  ],
+  "14.r.slot-race": [
+    {
+      "op": "race",
+      "requests": [
+        "one",
+        "two"
+      ],
+      "observe": 1
+    }
+  ]
+}

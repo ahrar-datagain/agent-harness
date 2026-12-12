@@ -1,0 +1,26 @@
+{
+  "15.g.ordered-replay": [
+    {
+      "operation": "reorder",
+      "replay": true
+    }
+  ],
+  "15.g.reconciled-decision": [
+    {
+      "operation": "fragment",
+      "replay": true
+    }
+  ],
+  "15.r.out-of-order": [
+    {
+      "operation": "reorder",
+      "replay": false
+    }
+  ],
+  "15.r.torn-decision": [
+    {
+      "operation": "fragment",
+      "replay": false
+    }
+  ]
+}

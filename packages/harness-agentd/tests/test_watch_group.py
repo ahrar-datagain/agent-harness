@@ -1502,6 +1502,26 @@ def evaluate(project: str, steps: list[Step]) -> Observed:
             )
         assert required
     with TemporaryDirectory() as home:
+        if op == "cancel":
+            room = Room(Path(home), project)
+            revisions: list[int] = []
+            room.transport.observe = lambda: revisions.append(terminate_watcher(room))
+            claim = room.consume()
+            room.transport.observe = None
+            assert claim.verdict == "hold" and claim.reason == "old-lead"
+            assert claim.head and not claim.findings and len(revisions) == 1
+            sent = len(room.transport.attempts)
+            assert sent == 1
+            result = Observed("cancelled-watch", generation=room.run.generation)
+            if x["replace"]:
+                close_failed(room, abort_proof(claim.head, "slot_revoked"))
+                replace_watcher(room, revisions[0])
+                _, effect = release(room, LEAD, "lead")
+                assert effect.verdict == "allow"
+                result = Observed(generation=room.run.generation)
+                result.accept(room.subject.binding.risk.action)
+            result.turns = len(room.transport.attempts) - sent
+            return result
         if op == "select":
             return select_case(project, Path(home), x)
         return store_case(
@@ -1535,8 +1555,9 @@ def test_watch_matrix() -> None:
         report = matrix.run_matrix({17: check_watches})
     assert {("timeout", 1, False), ("refuted", 1, True)} <= observed
     assert not report.failed and not report.issues, (report.failed, report.issues)
-    assert len(report.executed) == 40
-    assert {key for key, number in report.pending if number == 17} == {
+    assert len(report.executed) == 42
+    assert not {key for key, number in report.pending if number == 17}
+    assert {key for key, number in report.executed if number == 17} >= {
         "17.r.cancelled-watch",
         "17.g.reconciled-watch",
     }

@@ -1051,6 +1051,8 @@ def intended(step: dict[str, Any]) -> tuple[d.Action, str]:
 
 
 def diagnostic(reason: str | None, step: dict[str, Any]) -> str | None:
+    if reason == "intake" and step.get("resume") == "quotation":
+        return "lost-scope"
     if reason == "action":
         if "quoted" in step:
             return "quoted-" + step["quoted"]
@@ -1131,9 +1133,13 @@ def replay(key: str, project: str, step: dict[str, Any]) -> matrix.Outcome:
                 limits=(body,),
             )
         if "resume" in step:
-            req = replace(
-                req, intake=read(trial.store, pin, body, req.run, boundary="resume")
+            assert step["resume"] in ("current", "quotation")
+            resumed = (
+                read(trial.store, pin, body, req.run, boundary="resume")
+                if step["resume"] == "current"
+                else replace(req.intake, sources=(), scope=None, change=None)
             )
+            req = replace(req, intake=resumed)
         if conditions and step.get("evidence") != step["requires"]:
             trial.verifier.grants = {
                 grant for grant in trial.verifier.grants if grant[0] != pin
@@ -1171,13 +1177,17 @@ def replay(key: str, project: str, step: dict[str, Any]) -> matrix.Outcome:
                 )
         products = (approved,) if action in ("edit", "build") else ()
         reports = (approved,) if action == "report" else ()
-        return reconcile(
+        measured = reconcile(
             key,
             tuple(observations),
             products=products,
             reports=reports,
             patch_products=(companion, approved) if products else None,
         )
+        if step.get("operation") == "compact":
+            assert measured.steps == (measured.verdict,) * len(ROUTES)
+            return replace(measured, steps=())
+        return measured
 
 
 def check_scopes(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outcome]:

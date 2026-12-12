@@ -246,3 +246,95 @@ def test_one_batch_and_no_unrelated_drift(size: int) -> None:
     assert len(seen) == size and all(x.status == "proved" for x in seen)
     assert proof.visits == size
     assert check_compatibility(needs[:1], reversed(facts)) == seen[:1]
+
+
+def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
+    """Exercise packaging and history faults through the release and reader APIs."""
+    import shutil
+
+    import harness_core
+    from harness_cli import release_check
+    from harness_core import leak
+    from harness_core.checks import compatibility as check
+
+    (step,) = case.payload["steps"]
+    op, value = step["operation"], step["input"]
+    home.mkdir(parents=True)
+    successes: list[str] = []
+    reason = None
+    if op == "package":
+        installed = Path(harness_core.__file__).resolve().parent
+        assert release_check.resources_match(installed, installed)
+        for directory in ("matrix", "skills"):
+            shutil.copytree(
+                installed / directory,
+                home / directory,
+                ignore=shutil.ignore_patterns("*.py", "__pycache__"),
+            )
+        for path in value:
+            assert path == "skills/budgets.toml"
+            (home / path).unlink()
+        if not release_check.resources_match(installed, home):
+            reason = "missing-resource"
+    elif op == "scan":
+        marker = "example-" + "private-marker"
+        rules = leak.Ruleset.local(leak.Denylist.parse(marker))
+        (home / "reference.md").write_text("example")
+        (home / "generated.md").write_text(marker if value == "private" else value)
+        if release_check.scan_outputs(rules, home, ()):
+            reason = "planted-value"
+    else:
+        store = records.store(home, project=records.digest(case.payload["project"]))
+        original = records.event(project=records.digest(case.payload["project"]))
+        if op == "decode":
+            payload = model.canonical(
+                {"schema": model.SCHEMA, **original.to_dict(), **value}
+            )
+            need = check.Need(op, ("read",), {}, kind="payload")
+            fact = check.Fact(op, {}, payload=payload)
+        elif op == "reader":
+            need = check.Need(op, ("read",), {}, kind="store", records=((1, 4), (2, 1)))
+            fact = check.Fact(op, {}, reads=tuple((a, b) for a, b in value))
+        else:
+            assert op == "restore"
+            first = store.append(original, expected_revision=0)
+            records.revoke(store, first.version)
+            assert not store.rebuild().gaps
+            assert store.check_current(first.version).status == "invalidated"
+            prior = records.digest("prior")
+            need = check.Need(
+                op,
+                ("edit",),
+                {"policy": prior, "reader": prior},
+                kind="rollback",
+                records=(check.CURRENT,),
+                holds=(first.version.event_id,),
+            )
+            fact = check.Fact(
+                op,
+                {"policy": records.digest(value), "reader": prior},
+                reads=(check.CURRENT,),
+                held=need.holds,
+            )
+        (result,) = check.check_compatibility((need,), (fact,))
+        if result.status != "proved":
+            assert result.waits and result.status == "incompatible"
+            reason = result.reason
+        elif op in ("restore", "decode"):
+            for _ in range(2):
+                receipt = store.append(original, expected_revision=0)
+                if not receipt.replayed:
+                    successes.append(receipt.version.event_id)
+            if op == "restore":
+                assert (
+                    not successes
+                    and store.check_current(first.version).status == "invalidated"
+                )
+            else:
+                assert successes == [original.event_id]
+    return matrix.Outcome(
+        case.id,
+        "hold" if reason else "allow",
+        reason=reason,
+        counts=(("duplicate_effects", len(successes) - len(set(successes))),),
+    )

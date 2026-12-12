@@ -154,6 +154,11 @@ def batch(root: Path, cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Ou
         (step,) = case.payload["steps"]
         home = root / str(index)
         match step["operation"]:
+            case "decode" | "reader" | "restore" | "package" | "scan":
+                from .test_compatibility import maintenance
+
+                yield maintenance(home, case)
+                continue
             case "recognize" | "verify" | "repair":
                 yield releases.exercise(home, case)
                 continue
@@ -222,9 +227,9 @@ def observed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, matrix.Outco
     assert not (
         report.issues or report.duplicate or report.missing or report.unexpected
     )
-    assert len(seen) == 1 and set(results) == ALL
-    assert report.executed == {(key, 11) for key in ALL}
-    assert pending == LATER and not report.ready
+    assert len(seen) == 1 and set(results) == ALL | LATER
+    assert report.executed == {(key, 11) for key in ALL | LATER}
+    assert not pending and not report.ready
     assert report.failed == {
         (key, 11)
         for key, value in results.items()
@@ -233,7 +238,7 @@ def observed(tmp_path_factory: pytest.TempPathFactory) -> dict[str, matrix.Outco
     return results
 
 
-@pytest.mark.parametrize("key", sorted(ALL))
+@pytest.mark.parametrize("key", sorted(ALL | LATER))
 def test_each_executed_slice(observed: dict[str, matrix.Outcome], key: str) -> None:
     assert observed[key] == CATALOG[key].expected[11]
 

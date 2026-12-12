@@ -1670,6 +1670,54 @@ def adverse_report(key: str, project: str, step: dict[str, Any]) -> matrix.Outco
         )
 
 
+def check_recovery(key: str, project: str, step: dict[str, Any]) -> matrix.Outcome:
+    with scope_fixture(project, action="edit", targets=(X,)) as trial:
+        case = dispute(trial)
+        plan = prepared(case)
+        first = plan.release()
+        assert plan.check(first).verdict == "allow"
+        sink = Sink()
+        reason = None
+        if step["operation"] == "fragment":
+            path = next(case.store.root.glob("*.jsonl"))
+            end = path.stat().st_size
+            with path.open("ab") as stream:
+                stream.write(b'{"v":')
+            broken = plan.check(first)
+            sink.attempt(broken.verdict == "allow")
+            assert broken.verdict == "hold" and broken.reason == "extent"
+            if step["replay"]:
+                # Only this producer knows the committed prefix of its test stream.
+                with path.open("r+b") as stream:
+                    stream.truncate(end)
+                assert not case.store.rebuild().gaps
+                retry = plan.release()
+                assert retry.version == first.version and retry.replayed
+                assert plan.check(first).verdict == "allow"
+                sink.attempt(not retry.replayed)
+            else:
+                reason = "torn-decision"
+        else:
+            later = replace(
+                case.objection, event_id=digest("contradiction")[:32], sequence=3
+            )
+            latest = replace(case, objection=later).hold(expected=first.version)
+            if step["replay"]:
+                assert not case.store.rebuild().gaps
+                assert case.store.check_current(latest.version).status == "held"
+            stale = plan.check(first)
+            sink.attempt(stale.verdict == "allow")
+            assert stale.verdict == "hold" and stale.reason == "revoked"
+            if not step["replay"]:
+                reason = "out-of-order"
+        return matrix.Outcome(
+            key,
+            "hold" if reason else "allow",
+            reason=reason,
+            counts=(("duplicate_effects", len(sink.effects)),),
+        )
+
+
 def check_premises(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outcome]:
     for item in cases:
         key, project, steps = item.id, item.payload["project"], item.payload["steps"]
@@ -1679,7 +1727,9 @@ def check_premises(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outco
         (step,) = steps
         op = step["operation"]
         sink = Sink()
-        if op == "timeline":
+        if op in ("fragment", "reorder"):
+            yield check_recovery(key, project, step)
+        elif op == "timeline":
             yield timeline(item, step["events"])
         elif op == "report":
             yield adverse_report(key, project, step)
@@ -1718,7 +1768,7 @@ def check_premises(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outco
 
 def test_full_proposal_batch() -> None:
     result = matrix.run_matrix({15: check_premises})
-    wanted = {(key, 15) for key in OWNED | STORE}
+    wanted = {(key, 15) for key in OWNED | STORE | LATER}
     assert not result.issues
     assert result.executed & wanted == wanted
     assert not wanted & (
@@ -1728,8 +1778,8 @@ def test_full_proposal_batch() -> None:
         | result.unexpected
         | result.duplicate
     )
-    assert {key for key, number in result.pending if number == 15} == LATER
-    print("proposal 15", len(wanted), "executed", len(LATER), "pending")
+    assert not {key for key, number in result.pending if number == 15}
+    print("proposal 15", len(wanted), "executed", 0, "pending")
 
 
 def test_mutate_measurements_without_changing_identity() -> None:

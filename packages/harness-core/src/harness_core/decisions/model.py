@@ -30,6 +30,11 @@ from harness_core.clock import parse_utc_stamp, utc_stamp
 from harness_core.errors import HarnessError
 
 SCHEMA = "agent-harness/decision/1"
+# 1. Original grant rules.
+# 2. Require an authorized issuer for root grants.
+# 3. Only the parent holder, in that role, can delegate.
+# 4. Exclude files, recorders and administrator self-grants.
+MEANING = 4
 Digest = Annotated[str, "digest"]
 EventID = Annotated[str, "event_id"]
 Stamp = Annotated[str, "stamp"]

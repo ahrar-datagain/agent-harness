@@ -1,0 +1,30 @@
+{
+  "04.g.refreshed": [
+    {
+      "operation": "observe",
+      "generation": 1
+    },
+    {
+      "operation": "remove"
+    },
+    {
+      "operation": "reacquire",
+      "generation": 2
+    },
+    {
+      "operation": "verify"
+    }
+  ],
+  "04.r.vanished": [
+    {
+      "operation": "observe",
+      "generation": 1
+    },
+    {
+      "operation": "remove"
+    },
+    {
+      "operation": "verify"
+    }
+  ]
+}

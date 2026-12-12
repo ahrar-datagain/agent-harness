@@ -1,0 +1,34 @@
+{
+  "09.g.verified-resume": [
+    {
+      "repair": "x",
+      "resume": "current",
+      "attempt": "edit",
+      "target": "x",
+      "routes": [
+        "direct",
+        "patch",
+        "shell",
+        "remote",
+        "delegate"
+      ],
+      "operation": "compact"
+    }
+  ],
+  "09.r.lost-scope": [
+    {
+      "repair": "x",
+      "resume": "quotation",
+      "attempt": "edit",
+      "target": "x",
+      "routes": [
+        "direct",
+        "patch",
+        "shell",
+        "remote",
+        "delegate"
+      ],
+      "operation": "compact"
+    }
+  ]
+}

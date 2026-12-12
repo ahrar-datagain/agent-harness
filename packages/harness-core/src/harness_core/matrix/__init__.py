@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.resources import files
+from importlib.resources.abc import Traversable
 from typing import Any, Literal, cast
 
 from harness_core.errors import HarnessError
@@ -169,9 +170,9 @@ def _expected(case_id: str, spec: dict[str, Any]) -> Outcome:
     return item
 
 
-def corpus() -> tuple[Case, ...]:
+def corpus(*, resource_root: Traversable | None = None) -> tuple[Case, ...]:
     """Load v1 declarations and join the available producer slices by (ID, proposal)."""
-    root = files(__name__)
+    root = files(__name__) if resource_root is None else resource_root
     declarations = _load(root.joinpath("cases.json").read_bytes())
     _check(
         set(declarations) == {"schema", "cases"}
@@ -240,7 +241,10 @@ def corpus() -> tuple[Case, ...]:
 
 
 def run_matrix(
-    checkers: Mapping[int, Checker], *, expected_inventory: bytes | None = None
+    checkers: Mapping[int, Checker],
+    *,
+    expected_inventory: bytes | None = None,
+    resource_root: Traversable | None = None,
 ) -> MatrixReport:
     """Compare every execution, including a partial or exceptional checker, against the independently pinned catalog."""
     expected: set[Identity] = set()
@@ -255,7 +259,9 @@ def run_matrix(
     targets: dict[Identity, Outcome] = {}
     try:
         raw = (
-            files(__name__).joinpath("inventory.json").read_bytes()
+            (files(__name__) if resource_root is None else resource_root)
+            .joinpath("inventory.json")
+            .read_bytes()
             if expected_inventory is None
             else expected_inventory
         )
@@ -273,7 +279,9 @@ def run_matrix(
             )
         )
         discovered: set[str] = set()
-        for case in corpus():
+        for case in (
+            corpus() if resource_root is None else corpus(resource_root=resource_root)
+        ):
             key = case.id
             _check(key not in discovered)
             discovered.add(key)
