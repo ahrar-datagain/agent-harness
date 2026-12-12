@@ -1657,7 +1657,86 @@ def test_killed_rebuild_requires_explicit_restart(
     assert s.check_current(v).status == "current"
 
 
-def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
+def _project_scope() -> d.Event:
+    scope = event(
+        "authority",
+        body=dataclasses.replace(
+            SCOPE,
+            role="lead",
+            lead=ACTOR,
+            targets=(ACME,),
+            allowed=("edit", "assign", "verify"),
+        ),
+    )
+    key = dataclasses.replace(scope.ref.key, action="assign", unit=ACME)
+    return dataclasses.replace(scope, ref=dataclasses.replace(scope.ref, key=key))
+
+
+@pytest.mark.parametrize(
+    ("coverage", "gaps"),
+    [
+        (d.Coverage(2, 1, SOURCE), ("failed",)),
+        (d.Coverage(2, 0, SOURCE, RELEASE), ("failed",)),
+        (d.Coverage(2, 0), ("failed",)),
+        (d.Coverage(0, 0, SOURCE), ("failed",)),
+        (d.Coverage(2, 0, SOURCE), ("unmeasured",)),
+        (d.Coverage(2, 0, SOURCE), ("failed", "missing")),
+        (d.Coverage(2, 0, SOURCE), ()),
+    ],
+    ids=(
+        "observed",
+        "result",
+        "no-inventory",
+        "empty",
+        "wrong-gap",
+        "extra-gap",
+        "no-gap",
+    ),
+)
+def test_failed_watch_rejects_bad_coverage(
+    coverage: d.Coverage, gaps: tuple[d.Gap, ...]
+) -> None:
+    scope = _project_scope()
+    parent = d.VersionRef(scope.ref, 1, scope.event_id, 1)
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        dataclasses.replace(
+            observation(parent),
+            subject="watch",
+            role="watcher",
+            outcome=d.ObservationStatus.FAILED,
+            coverage=coverage,
+            gaps=gaps,
+        )
+
+
+def _check_watch_constraints(
+    item: d.Observation, turn: d.Event, other_ref: d.RecordRef
+) -> None:
+    from harness_core.publication import publication_stamp
+
+    recorder = turn.provenance
+    non_scope = dataclasses.replace(item.parent.ref, kind="observation")
+    for change in (
+        {"parent": dataclasses.replace(item.parent, ref=non_scope)},
+        {"role": "reviewer"},
+        {"assignment": d.Assignment("watcher", "confirmed", ACTOR)},
+        {"gate": d.Gate(SOURCE, 0, 1, "summary", False, "ok")},
+        {"publication": publication_stamp(zone="UTC", clock=clock.ManualClock(0))},
+    ):
+        with pytest.raises(HarnessError):
+            dataclasses.replace(item, **change)
+    for invalid in (
+        dataclasses.replace(recorder, role="watcher"),
+        dataclasses.replace(recorder, source="file"),
+    ):
+        with pytest.raises(HarnessError):
+            dataclasses.replace(turn, body=item, provenance=invalid)
+    with pytest.raises(HarnessError):
+        dataclasses.replace(turn, body=item, ref=other_ref)
+
+
+@pytest.mark.parametrize("aborted", [False, True], ids=("completed", "failed"))
+def test_watch_observation_is_coverage_only(tmp_path: Path, aborted: bool) -> None:
     s = store(tmp_path)
     scope = event(
         "permission",
@@ -1705,7 +1784,6 @@ def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
         ),
     )
     for change in (
-        {"role": "reviewer"},
         {"parent": bad_scope},
         {"parent": start.version},
         {"outcome": d.ObservationStatus.FAILED},
@@ -1716,8 +1794,6 @@ def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
         {"coverage": d.Coverage(2, 1, inventory)},
         {"gaps": ("unmeasured", "missing")},
         {"gaps": ("missing",)},
-        {"assignment": d.Assignment("watcher", "confirmed", ACTOR)},
-        {"gate": d.Gate(SOURCE, 0, 1, "summary", False, "ok")},
     ):
         with pytest.raises(HarnessError):
             dataclasses.replace(claimed, **change)
@@ -1728,20 +1804,44 @@ def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
     ):
         with pytest.raises(HarnessError):
             dataclasses.replace(completed, coverage=partial)
-    for invalid in (
-        dataclasses.replace(recorder, role="watcher"),
-        dataclasses.replace(recorder, source="file"),
-    ):
-        with pytest.raises(HarnessError):
-            dataclasses.replace(turn, provenance=invalid)
-    with pytest.raises(HarnessError):
-        dataclasses.replace(turn, ref=base.ref)
+    if aborted:
+        # A recorder can close the exact claim after the watch authority retires.
+        leadership = s.append(_project_scope(), expected_revision=0).version
+        revoke(s, parent)
+        assert s.check_current(start.version).status == "invalidated"
+        for active in (claimed, completed):
+            with pytest.raises(HarnessError):
+                dataclasses.replace(active, parent=leadership)
+        key = leadership.ref.key
+        for wrong_key in (
+            parent.ref.key,
+            dataclasses.replace(key, unit=digest("unit")),
+            dataclasses.replace(key, action="read"),
+        ):
+            ref = dataclasses.replace(leadership.ref, key=wrong_key)
+            with pytest.raises(HarnessError):
+                dataclasses.replace(
+                    claimed,
+                    parent=dataclasses.replace(leadership, ref=ref),
+                    outcome=d.ObservationStatus.FAILED,
+                    gaps=("failed",),
+                )
+        terminal = dataclasses.replace(
+            claimed,
+            parent=leadership,
+            outcome=d.ObservationStatus.FAILED,
+            gaps=("failed",),
+        )
+    else:
+        terminal = completed
+    for item in (claimed, terminal):
+        _check_watch_constraints(item, turn, base.ref)
     assert s.check_current(start.version).record == claimed
     done = dataclasses.replace(
-        turn, event_id=digest("finish")[:32], sequence=2, body=completed
+        turn, event_id=digest("finish")[:32], sequence=2, body=terminal
     )
     finish = s.append(done, expected_revision=1)
-    assert s.check_current(finish.version).record == completed
+    assert s.check_current(finish.version).record == terminal
     assert s.check_current(start.version).status == "invalidated"
     for action in ("release", "approve", "approve_unit"):
         proposed = event("clearance", body=claim(finish.version))
@@ -1756,4 +1856,10 @@ def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
                 ),
                 expected_revision=0,
             )
-    assert s.rebuild().through == 3
+    report = s.rebuild()
+    assert not report.gaps and report.through == (5 if aborted else 3)
+    view = s.check_current(finish.version)
+    assert view.status == "current" and not view.gaps and view.record == terminal
+    assert s.append(done, expected_revision=1) == dataclasses.replace(
+        finish, replayed=True
+    )
