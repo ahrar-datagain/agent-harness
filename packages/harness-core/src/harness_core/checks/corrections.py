@@ -407,6 +407,21 @@ def _validate_record(saved: Recorded) -> None:
     )
 
 
+def _confirm_reuse(
+    store: d.DecisionStore, key: ClassKey, prior: History, *, dispositions: bool = False
+) -> History | Result:
+    # Event IDs span the stream. An empty family may have gained its first
+    # entry since our read, or another kind may occupy the ID.
+    if prior.count:
+        return prior
+    head = _read(store, key, dispositions=dispositions)
+    if head.count is None:
+        return _unknown(head)
+    if not head.count:
+        return Result("hold", "event_collision", "verify_history")
+    return head
+
+
 def _duplicate(
     head: History, event: d.Event, receipt: d.Receipt | None = None
 ) -> Result:
@@ -469,15 +484,10 @@ def record_miss(
         except HarnessError as exc:
             if exc.code != "decision_event_reused":
                 raise
-            if not head.count:
-                # A concurrent first report and an unrelated kind occupying
-                # the stream-wide ID are indistinguishable until this read.
-                head = _read(store, key)
-                if head.count is None:
-                    return _unknown(head)
-                if not head.count:
-                    return Result("hold", "event_collision", "verify_history")
-            return _duplicate(head, event)
+            confirmed = _confirm_reuse(store, key, head)
+            if isinstance(confirmed, Result):
+                return confirmed
+            return _duplicate(confirmed, event)
         if receipt.replayed:
             return _duplicate(head, event, receipt)
         repeat = sequence > 1
@@ -913,7 +923,6 @@ def check_closure(
         last = store.check_many((*pins, request.head))
         require(
             len(last) == len(pins) + 1
-            and last[-1].status == "current"
             and _history(last[-1], key.family()) == counts
             and all(
                 type(v) is d.View
@@ -932,25 +941,45 @@ def check_closure(
         )
         _live(store, auth)
         if not settle:
+            # With one disposition we know its identity. With more, the head
+            # cannot say which earlier occurrences already have a disposition.
+            if (
+                closed.count > 1
+                and closed.version
+                and saved.version.position < closed.version.position
+            ):
+                return Result(
+                    "report",
+                    "class-only",
+                    count=counts.count,
+                    settled=closed.count,
+                    summary="These totals describe the class. Only a settlement attempt can tell whether this earlier mistake is already settled.",
+                )
             return Result("allow", "eligible", count=counts.count, settled=closed.count)
         event = _claim(saved.filing, closed.count + 1, resolution=request)
         try:
             receipt = store.append(
                 event,
                 expected_revision=closed.count,
-                preconditions=tuple(
-                    (pin.ref.family, pin.revision) for pin in (*pins, request.head)
+                preconditions=(
+                    *((pin.ref.family, pin.revision) for pin in pins),
+                    # The count survives the grant that recorded the last miss.
+                    (request.head.ref.family, request.head.revision, "unchanged"),
                 ),
             )
         except HarnessError as exc:
-            if exc.code == "decision_event_reused":
-                return Result(
-                    "report",
-                    "already-settled",
-                    count=counts.count,
-                    settled=closed.count,
-                )
-            raise
+            if exc.code != "decision_event_reused":
+                raise
+            confirmed = _confirm_reuse(store, key, closed, dispositions=True)
+            if isinstance(confirmed, Result):
+                return confirmed
+            require(
+                confirmed.count is not None and confirmed.count <= counts.count,
+                "decision_conflict",
+            )
+            return Result(
+                "report", "already-settled", count=counts.count, settled=confirmed.count
+            )
         if receipt.replayed:
             return Result("report", "already-settled", receipt=receipt)
         return Result(

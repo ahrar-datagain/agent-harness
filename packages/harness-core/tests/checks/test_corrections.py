@@ -582,6 +582,7 @@ def resolve_one(
     complete: bool,
     fault: str = "none",
     settle: bool = True,
+    adjudicate: bool = False,
 ) -> c.Result:
     incident = saved.filing.incident
     key = incident.key
@@ -613,11 +614,18 @@ def resolve_one(
         correction=digest("corrected") if complete or trial.corrected else None,
         regression=digest("regression") if complete or trial.regression else None,
     )
+    if adjudicate:
+        resolution = replace(
+            resolution,
+            recorded_in_error=digest("adjudication"),
+            correction=None,
+            regression=None,
+        )
     # The independent fixture registry knows the producer selected by the lead.
     allow(
         issuer,
         replace(resolution, producer=incident.producer or digest("renderer")),
-        "close",
+        "adjudicate" if adjudicate else "close",
     )
     return c.check_closure(
         ctx.store,
@@ -2245,23 +2253,315 @@ def test_unchanged_delivery_without_original_reports_same() -> None:
         assert before == snapshot(ctx.store)
 
 
-def test_late_change_to_a_counter_cannot_win_during_closure() -> None:
+def historical_miss(ctx: Fixture, state: str, number: int = 1) -> c.Recorded:
+    """Only the recording grant ends. The action and closing grant stay usable."""
+    template = filing_for(ctx, number)
+    issuer = template.authority
+    body = ctx.store.check_current(issuer.scope).record
+    assert isinstance(body, d.Scope)
+    limited = replace(body, expires=clock.utc_stamp(2 * 10**9))
+    grant = ctx.store.append(
+        grant_event(ctx.store, "recording", limited), expected_revision=0
+    ).version
+    old = replace(issuer, scope=grant, expires=limited.expires, run=digest("past-run"))
+    record = admit(ctx, replace(template, authority=old))
+    assert family(ctx.store).status == "current"
+    if state == "expired":
+        ctx.clock.advance(3)
+    elif state == "renewed":
+        ctx.store.append(
+            grant_event(ctx.store, "recording", body, generation=2, sequence=2),
+            expected_revision=1,
+        )
+    elif state == "revoked":
+        withdraw(ctx.store, grant)
+    else:
+        assert state == "current"
+        return record
+    stale = family(ctx.store)
+    assert stale.version == record.version and stale.status == "invalidated"
+    assert stale.invalidation == (
+        "expired" if state == "expired" else "stale_dependency"
+    )
+    assert ctx.store.check_current(issuer.scope).status == "current"
+    assert c.read_history(ctx.store, template.incident.key).count == number
+    return record
+
+
+@pytest.mark.parametrize("state", ["expired", "renewed", "revoked", "current"])
+@pytest.mark.parametrize("mode", ["preview", "settle", "adjudicate"])
+def test_recording_grant_does_not_decide_closure(state: str, mode: str) -> None:
     with recording("acme") as ctx:
-        record = admit(ctx, filing_for(ctx))
+        record = historical_miss(ctx, state)
+        before = snapshot(ctx.store)
+        settle = mode != "preview"
+        result = resolve_one(
+            ctx,
+            Trial(),
+            record,
+            "renderer",
+            complete=True,
+            settle=settle,
+            adjudicate=mode == "adjudicate",
+        )
+        assert (result.verdict, result.reason) == (
+            "allow",
+            "settled" if settle else "eligible",
+        )
+        assert (result.count, result.settled) == (1, int(settle))
+        assert (snapshot(ctx.store) != before) == settle
+        assert family(ctx.store).version == record.version
+        dispositions = c.read_history(
+            ctx.store, record.filing.incident.key, dispositions=True
+        )
+        assert dispositions.count == int(settle)
+        if settle:
+            assert dispositions.version
+            assert ctx.store.check_current(dispositions.version).status == "current"
+
+
+def test_withdrawn_miss_itself_cannot_be_settled() -> None:
+    with recording("acme") as ctx:
+        first = admit(ctx, filing_for(ctx))
+        ctx.store.invalidate(
+            first.version.ref,
+            "invalid_proof",
+            expected_revision=1,
+            event_id=digest("withdraw-miss")[:32],
+            sequence=2,
+            provenance=PERSON,
+        )
+        packet = c.Settlement(
+            record=first,
+            head=first.version,
+            authority=authority(ctx),
+            owner=OWNER,
+            producer=digest("renderer"),
+            recorded_in_error=digest("error"),
+        )
+        operation = c.Operation(
+            ctx.request, (scope.Destination("publish", BOARD, "direct"),)
+        )
+        before = snapshot(ctx.store)
+        result = c.check_closure(
+            ctx.store,
+            packet,
+            operation,
+            verifier=allow(ctx.verifier, packet, "adjudicate"),
+            settle=True,
+        )
+        assert (result.verdict, result.reason) == ("hold", "correction_history")
+        assert snapshot(ctx.store) == before
+
+
+@pytest.mark.parametrize("change", ["new-miss", "revoke-authority"])
+@pytest.mark.parametrize("state", ["current", "expired"])
+def test_late_change_to_a_counter_cannot_win_during_closure(
+    state: str, change: str
+) -> None:
+    with recording("acme") as ctx:
+        record = historical_miss(ctx, state)
         write = ctx.store.append
         other = reopen(ctx.store)
 
         def race(*args: Any, **kwargs: Any) -> d.Receipt:
-            assert deliver(other, filing_for(ctx, 2)).verdict == "allow"
+            if change == "new-miss":
+                assert deliver(other, filing_for(ctx, 2)).verdict == "allow"
+            else:
+                withdraw(other, authority(ctx).scope)
             return write(*args, **kwargs)
 
-        with patch.object(ctx.store, "append", side_effect=race):
+        with patch.object(ctx.store, "append", side_effect=race) as attempted:
             result = resolve_one(ctx, Trial(), record, "renderer", complete=True)
+        attempted.assert_called_once()
         assert (result.verdict, result.reason) == ("hold", "decision_conflict")
-        assert c.read_history(ctx.store, record.filing.incident.key).count == 2
+        assert c.read_history(ctx.store, record.filing.incident.key).count == (
+            2 if change == "new-miss" else 1
+        )
         assert (
             c.read_history(
                 ctx.store, record.filing.incident.key, dispositions=True
             ).count
             == 0
         )
+
+
+def test_two_occurrences_cannot_both_settle_against_one_disposition_count() -> None:
+    with recording("acme") as ctx:
+        first = admit(ctx, filing_for(ctx))
+        second = historical_miss(ctx, "renewed", 2)
+        other = replace(ctx, store=reopen(ctx.store))
+        write = ctx.store.append
+        winners: list[c.Result] = []
+
+        def between(*args: Any, **kwargs: Any) -> d.Receipt:
+            winners.append(
+                resolve_one(
+                    other,
+                    Trial(),
+                    second,
+                    "renderer",
+                    complete=False,
+                    adjudicate=True,
+                )
+            )
+            return write(*args, **kwargs)
+
+        with patch.object(ctx.store, "append", side_effect=between):
+            loser = resolve_one(ctx, Trial(), first, "renderer", complete=True)
+        assert [winner.reason for winner in winners] == ["settled"]
+        assert (loser.verdict, loser.reason) == ("hold", "decision_conflict")
+        key = first.filing.incident.key
+        assert c.read_history(ctx.store, key, dispositions=True).count == 1
+        assert c.read_history(ctx.store, key).count == 2
+        retry = resolve_one(ctx, Trial(), first, "renderer", complete=True)
+        assert (retry.reason, retry.count, retry.settled) == ("settled", 2, 2)
+
+
+@pytest.mark.parametrize(
+    "interleave", ["other-kind", "winner", "winner-then-newer", "gap"]
+)
+def test_first_disposition_reuse_needs_confirmation(interleave: str) -> None:
+    with recording("acme") as ctx:
+        first = admit(ctx, filing_for(ctx))
+        second = admit(ctx, filing_for(ctx, 2))
+        other = replace(ctx, store=reopen(ctx.store))
+        key = first.filing.incident.key
+        write = ctx.store.append
+        before: list[tuple[bytes, int]] = []
+        if interleave in ("other-kind", "gap"):
+            case = dispute(ctx)
+            ref = d.RecordRef(
+                case.binding.scope.ref.key, "observation", digest("unrelated")
+            )
+            foreign = checkpoints.event(ref, checkpoints.observation(case))
+            event_id = digest(
+                canonical(
+                    [
+                        "agent-harness/correction/settle/1",
+                        first.filing.incident.occurrence,
+                    ]
+                )
+            )[:32]
+            ctx.store.append(replace(foreign, event_id=event_id), expected_revision=0)
+
+        def between(*args: Any, **kwargs: Any) -> d.Receipt:
+            if interleave.startswith("winner"):
+                for record in [first] if interleave == "winner" else [first, second]:
+                    winner = resolve_one(
+                        other,
+                        Trial(),
+                        record,
+                        "renderer",
+                        complete=False,
+                        adjudicate=True,
+                    )
+                    assert winner.reason == "settled"
+            before.append(snapshot(ctx.store))
+            return write(*args, **kwargs)
+
+        reads = 0
+        read = ctx.store.read_family
+
+        def observed(*args: Any, **kwargs: Any) -> d.View:
+            nonlocal reads
+            if args[3] == key.family(dispositions=True).record_id:
+                reads += 1
+                if reads == 3 and interleave == "gap":
+                    return d.View("gap", gaps=("incomplete_history",))
+            return read(*args, **kwargs)
+
+        with (
+            patch.object(ctx.store, "append", side_effect=between) as attempt,
+            patch.object(ctx.store, "read_family", side_effect=observed),
+        ):
+            result = resolve_one(ctx, Trial(), first, "renderer", complete=True)
+        attempt.assert_called_once()
+        expected = {
+            "other-kind": ("hold", "event_collision", None),
+            "winner": ("report", "already-settled", 1),
+            "winner-then-newer": ("report", "already-settled", 2),
+            "gap": ("hold", "incomplete_history", None),
+        }
+        assert (result.verdict, result.reason, result.settled) == expected[interleave]
+        # The fixture reads the predecessor once, then the checker reads and confirms.
+        assert reads == 3
+        assert before == [snapshot(ctx.store)]
+        assert c.read_history(ctx.store, key, dispositions=True).count == (
+            result.settled or 0
+        )
+
+
+def test_preview_only_reports_the_class_for_an_older_disposition() -> None:
+    with recording("acme") as ctx:
+        first, second, third = (admit(ctx, filing_for(ctx, i)) for i in (1, 2, 3))
+        assert (
+            resolve_one(ctx, Trial(), first, "renderer", complete=True).reason
+            == "settled"
+        )
+        assert (
+            resolve_one(
+                ctx, Trial(), second, "renderer", complete=False, adjudicate=True
+            ).reason
+            == "settled"
+        )
+        before = snapshot(ctx.store)
+        older = resolve_one(
+            ctx, Trial(), first, "renderer", complete=True, settle=False
+        )
+        assert (older.verdict, older.reason, older.count, older.settled) == (
+            "report",
+            "class-only",
+            3,
+            2,
+        )
+        assert "settle" in older.summary
+        latest = resolve_one(
+            ctx,
+            Trial(),
+            second,
+            "renderer",
+            complete=False,
+            settle=False,
+            adjudicate=True,
+        )
+        assert latest.reason == "already-settled"
+        retry = resolve_one(ctx, Trial(), first, "renderer", complete=True)
+        assert retry.reason == "already-settled"
+        assert before == snapshot(ctx.store)
+        untouched = resolve_one(
+            ctx, Trial(), third, "renderer", complete=False, adjudicate=True
+        )
+        assert (untouched.reason, untouched.settled) == ("settled", 3)
+
+
+@pytest.mark.parametrize(
+    "case", ["self", "false-lead", "false-deputy", "lead", "deputy"]
+)
+def test_recording_authority_requires_independent_actor_and_matching_role(
+    case: str,
+) -> None:
+    with recording("acme") as ctx:
+        packet = filing_for(ctx)
+        auth = packet.authority
+        if case == "self":
+            packet = replace(
+                packet, incident=replace(packet.incident, actor=auth.actor, role="lead")
+            )
+        elif case == "false-lead":
+            auth = replace(auth, actor=digest("alternate"))
+        elif case == "false-deputy":
+            auth = replace(auth, role="deputy")
+        elif case == "deputy":
+            auth = replace(auth, actor=digest("alternate"), role="deputy")
+        assert packet.incident.run != auth.run
+        packet = replace(packet, authority=auth)
+        # Even an exact matching grant cannot override the two local invariants.
+        issuer = allow(Authority(), packet, "record")
+        before = snapshot(ctx.store)
+        result = c.record_miss(ctx.store, packet, verifier=issuer)
+        if case in ("lead", "deputy"):
+            assert result.verdict == "allow" and result.count == 1
+        else:
+            assert (result.verdict, result.reason) == ("hold", "decision_authority")
+            assert before == snapshot(ctx.store) and not issuer.calls
