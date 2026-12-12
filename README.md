@@ -5,10 +5,8 @@ with a `SKILL.md` file. It tells an agent when to use the skill, what to do
 and how to check the result. For example, [centaur](skills/centaur/SKILL.md)
 asks the agent to check its assumptions against evidence before acting.
 
-**Skills work today.** You can write, check and install them. The automatic
-checks under [packages](packages/) are still being built. Nothing switches
-them on in your agent. Installing skills adds no hook (a command that runs
-automatically) and changes no settings.
+Installing skills links their folders and leaves your agent settings alone.
+You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).
 
 ## Quick start
 
@@ -22,7 +20,6 @@ automatically) and changes no settings.
 Your agent gets the repository, links the skills and reports what it could
 verify. You approve installing uv if needed and handle sign-ins yourself.
 Never paste a password, key or sign-in code into chat.
-You can also [review and add the shared rules](docs/shared-rules.md) to your agents’ personal instruction files.
 
 ### Set up from a terminal
 
@@ -54,7 +51,16 @@ new folder to redirect the links. A skill found only in the old copy keeps
 its link. If you delete that copy, run the same command in the remaining
 one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-problems).
 
-To [check commits and pushes for private names and keys](docs/protect-a-repository.md), run `harness leak protect` in each project.
+## Optional checks and shared rules
+
+Choose each separately. Run the first two commands in the harness folder.
+For the third, [put the command on your path](docs/protect-a-repository.md) and open your project.
+
+| What you get | Start here | Guide |
+| --- | --- | --- |
+| Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
+| Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
+| Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 
 ## Contribute
 
