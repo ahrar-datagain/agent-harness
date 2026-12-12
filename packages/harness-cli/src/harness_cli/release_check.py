@@ -16,7 +16,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Never
 
 from harness_core import leak, matrix, rules, skills
 from harness_core.errors import HarnessError
@@ -606,8 +606,13 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     stage("comparison")
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        self.exit(2, "Use harness release check --help for usage.\n")
+
+
 def run(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="harness release", allow_abbrev=False)
+    parser = Parser(prog="harness release", allow_abbrev=False)
     parser.add_argument("action", choices=["check"])
     parser.add_argument(
         "--base", help="approved full commit (default last fetched origin/main)"
@@ -633,18 +638,8 @@ def run(argv: Sequence[str]) -> int:
     try:
         with TemporaryDirectory() as work:
             check(args, Path(work).resolve(), report)
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        AttributeError,
-        IndexError,
-        HarnessError,
-        subprocess.TimeoutExpired,
-        tarfile.TarError,
-        StopIteration,
-    ):
+    except Exception as exc:
+        report["error"] = exc.code if isinstance(exc, HarnessError) else "unavailable"
         report["verdict"] = "unchecked"
         status = 1
     else:
@@ -673,5 +668,7 @@ def run(argv: Sequence[str]) -> int:
         if "matrix" in report:
             print("Matrix", json.dumps(report["matrix"]))
         print("Seconds", json.dumps(report["seconds"]))
-        print(report["verdict"].upper(), report.get("retry", ""))
+        print(
+            report["verdict"].upper(), report.get("error", ""), report.get("retry", "")
+        )
     return status

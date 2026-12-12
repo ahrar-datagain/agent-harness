@@ -53,6 +53,7 @@ class Result:
     reason: str
     remedy: str
     waits: bool
+    error: str | None = None
 
 
 def _named(name: object) -> bool:
@@ -68,12 +69,14 @@ def _valid(pair: Generation) -> bool:
 
 
 def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
-    def answer(status: Status, reason: str, remedy: str) -> Result:
+    def answer(
+        status: Status, reason: str, remedy: str, error: str | None = None
+    ) -> Result:
         waits = status != "proved"
         if need.kind == "hook" and waits and need.sole is False:
             waits = False
             remedy = "Give the hook no credit. Check the step at the receiver."
-        return Result(need.key, need.steps, status, reason, remedy, waits)
+        return Result(need.key, need.steps, status, reason, remedy, waits, error)
 
     def unknown(reason: str) -> Result:
         return answer(
@@ -82,6 +85,11 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
 
     if (
         not _named(need.key)
+        or type(need.steps) is not tuple
+        or type(need.kind) is not str
+        or type(need.fields) is not dict
+        or type(need.records) is not tuple
+        or type(need.holds) is not tuple
         or not need.steps
         or not all(map(_named, need.steps))
         or need.kind not in ("proof", "hook", "skill", "store", "rollback", "payload")
@@ -90,7 +98,7 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
         return unknown("invalid requirement")
     if duplicate:
         return unknown("ambiguous observations")
-    if fact is None or fact.verified is not True:
+    if fact is None or fact.verified is not True or type(fact.fields) is not dict:
         return unknown("no verified observation")
     if need.kind in ("store", "rollback"):
         if fact.refused is not None:
@@ -106,7 +114,7 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
             )
         if not need.records or not all(map(_valid, need.records)):
             return unknown("unmeasured store generations")
-        if fact.reads is None or not all(map(_valid, fact.reads)):
+        if type(fact.reads) is not tuple or not all(map(_valid, fact.reads)):
             return unknown("unmeasured reader")
         if not set(need.records).issubset(fact.reads):
             return answer(
@@ -119,7 +127,7 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
     if need.kind == "rollback":
         if not {"policy", "reader"} <= need.fields.keys():
             return unknown("missing rollback identity")
-        if fact.held is None or not all(map(_named, need.holds + fact.held)):
+        if type(fact.held) is not tuple or not all(map(_named, need.holds + fact.held)):
             return unknown("current holds unverified")
         if not set(need.holds).issubset(fact.held):
             return answer(
@@ -130,15 +138,16 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
     elif need.holds:
         return unknown("holds require rollback evidence")
     if need.kind == "payload":
-        if fact.payload is None:
+        if type(fact.payload) is not str:
             return unknown("record missing")
         try:
             model.decode(fact.payload)
-        except HarnessError:
+        except HarnessError as exc:
             return answer(
                 "incompatible",
                 "bad-payload",
                 "Ask the lead to reconcile the refused decision record.",
+                exc.code,
             )
     elif need.kind != "store" and not need.fields:
         return unknown("empty requirement")
@@ -171,6 +180,12 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
                     "stale-rollback",
                     "Restore the matching reader and policy together.",
                 )
+            if type(value) is bool:
+                return answer(
+                    "incompatible",
+                    f"{name} contradicted",
+                    "Use a capability supporting this requirement.",
+                )
             return unknown(f"{name} changed")
     return answer("proved", "required facts match", "Keep the normal receiver checks.")
 
@@ -181,24 +196,53 @@ def check_compatibility(
     """Visit each observation once. An ambiguous key affects only its own uses."""
     by_key: dict[str, Fact] = {}
     duplicates: set[str] = set()
-    for fact in facts:
-        if not _named(fact.key):
-            continue
-        if fact.key in by_key:
-            duplicates.add(fact.key)
-        by_key[fact.key] = fact
+
+    def failed(
+        exc: Exception, key: str = "", steps: tuple[str, ...] = (), waits: bool = True
+    ) -> Result:
+        code = exc.code if isinstance(exc, HarnessError) else "unavailable"
+        return Result(
+            key,
+            steps,
+            "unknown",
+            code,
+            "Obtain complete evidence at the receiver.",
+            waits,
+            code,
+        )
+
+    interrupted = None
+    try:
+        for fact in facts:
+            if type(fact) is not Fact or not _named(getattr(fact, "key", None)):
+                continue
+            if fact.key in by_key:
+                duplicates.add(fact.key)
+            by_key[fact.key] = fact
+    except Exception as exc:
+        # A partial stream could hide a second, conflicting observation.
+        interrupted = exc
+
     results: list[Result] = []
-    for need in needs:
-        try:
-            result = _compare(need, by_key.get(need.key), need.key in duplicates)
-        except (
-            AttributeError,
-            TypeError,
-            ValueError,
-            LookupError,
-            RuntimeError,
-            HarnessError,
-        ):
-            result = _compare(need, None, False)
-        results.append(result)
+    try:
+        for need in needs:
+            key, steps, waits = "", (), True
+            try:
+                if type(need) is not Need or not _named(need.key):
+                    raise ValueError
+                key = need.key
+                if type(need.steps) is not tuple or not all(map(_named, need.steps)):
+                    raise ValueError
+                steps = need.steps
+                waits = not (need.kind == "hook" and need.sole is False)
+                result = (
+                    failed(interrupted, key, steps, waits)
+                    if interrupted is not None
+                    else _compare(need, by_key.get(key), key in duplicates)
+                )
+            except Exception as exc:
+                result = failed(exc, key, steps, waits)
+            results.append(result)
+    except Exception as exc:
+        results.append(failed(exc))
     return tuple(results)

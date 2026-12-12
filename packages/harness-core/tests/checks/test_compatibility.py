@@ -234,18 +234,25 @@ def test_one_batch_and_no_unrelated_drift(size: int) -> None:
     needs = tuple(Need(str(i), ("edit",), {"meaning": 4}) for i in range(size))
     facts = tuple(Fact(row.key, {"meaning": 4, "build": "changed"}) for row in needs)
 
-    class Counted(dict[str, int]):
-        visits = 0
+    from collections.abc import Iterator
 
-        def __getitem__(self, key: str) -> int:
-            self.visits += 1
-            return super().__getitem__(key)
+    visits = 0
 
-    proof = Counted(meaning=4)
-    seen = check_compatibility(needs, (replace(row, fields=proof) for row in facts))
+    def observations() -> Iterator[Fact]:
+        nonlocal visits
+        for row in facts:
+            visits += 1
+            yield row
+
+    seen = check_compatibility(needs, observations())
     assert len(seen) == size and all(x.status == "proved" for x in seen)
-    assert proof.visits == size
-    assert check_compatibility(needs[:1], reversed(facts)) == seen[:1]
+    assert visits == size
+    visits = 0
+    assert check_compatibility(needs[:1], observations()) == seen[:1]
+    assert visits == size
+    # Calibrate the counter against the repeated-scan mistake.
+    tuple(observations())
+    assert visits == 2 * size
 
 
 def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
