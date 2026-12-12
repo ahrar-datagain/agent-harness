@@ -3,7 +3,7 @@
 from dataclasses import replace
 from itertools import permutations
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -1006,12 +1006,13 @@ def test_product_example_label_is_allowed_only_by_product_rules() -> None:
     )
 
 
-def test_an_open_sweep_prevents_a_clean_statement_for_the_same_artifact() -> None:
+def clean_reading() -> tuple[stages.DisplayNames, stages.Reading]:
     target, rev = digest("search"), digest("r42")
     names = stages.DisplayNames(
         targets=((target, "Search"),),
-        revisions=((rev, "revision 42"),),
+        revisions=((rev, "revision 42"), (digest("r43"), "revision 43")),
         environments=(),
+        owners=((digest("lead"), "Lead"),),
     )
     clean = stages.Reading(
         target=target,
@@ -1021,6 +1022,11 @@ def test_an_open_sweep_prevents_a_clean_statement_for_the_same_artifact() -> Non
         stamp=MEASURED,
         sweep=stages.Sweep(items=(), processes=()),
     )
+    return names, clean
+
+
+def test_an_open_sweep_prevents_a_clean_statement_for_the_same_artifact() -> None:
+    names, clean = clean_reading()
     due = clock.utc_stamp(10 * HOUR)
     zone = clock.zone("UTC")
     assert (
@@ -1043,3 +1049,40 @@ def test_an_open_sweep_prevents_a_clean_statement_for_the_same_artifact() -> Non
                 assert "until 1970-01-01 at 10:00 UTC" in statement
                 assert "One check found no open items or kept processes" in statement
                 assert WHEN in statement and "Not checked again since" in statement
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("stage", "state", "words"),
+    [
+        ("reviewed", "gap", "Not reviewed. The Lead owns the open item."),
+        ("checked", "gap", "No test result. The Lead owns the open item."),
+        ("reviewed", "unproven", "Review not proven."),
+        ("checked", "unproven", "Test result not proven."),
+        ("reviewed", "absent", "Not reviewed."),
+        ("checked", "absent", "No test result."),
+    ],
+)
+def test_incomplete_revision_limits_a_clean_sweep_to_its_own_check(
+    stage: d.Stage,
+    state: Literal["gap", "unproven", "absent"],
+    words: str,
+    reverse: bool,
+) -> None:
+    names, clean = clean_reading()
+    other = stages.Reading(
+        target=clean.target,
+        revision=clean.revision,
+        stage=stage,
+        state=state,
+        owner=digest("lead") if state == "gap" else None,
+    )
+    order = (other, clean) if reverse else (clean, other)
+    zone = clock.zone("UTC")
+    assert stages.render(names, order, zone) == (
+        "Search, revision 42. One check found no open items or kept processes. " + words
+    )
+    separate = replace(other, revision=digest("r43"))
+    assert stages.render(names, (clean, separate), zone).startswith(
+        "Search, revision 42. Nothing left over. At revision 43, "
+    )

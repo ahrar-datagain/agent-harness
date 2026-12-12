@@ -164,6 +164,7 @@ def _sweep(sweep: Sweep, zone: ZoneInfo, artifact_has_open_work: bool) -> str:
     return "Nothing left over"
 
 
+_INCOMPLETE = ("absent", "gap", "unproven")
 _ABSENT = {
     "written": "No written result",
     "checked": "No test result",
@@ -270,11 +271,13 @@ def render(names: DisplayNames, readings: tuple[Reading, ...], zone: ZoneInfo) -
                 # A clean check can speak for the artifact only if every
                 # check of that revision agrees, including dated ones.
                 has_open_work = any(
-                    r.sweep and (r.sweep.items or r.sweep.processes) for r in rows
+                    r.state in _INCOMPLETE
+                    or (r.sweep and (r.sweep.items or r.sweep.processes))
+                    for r in rows
                 )
                 for r in _artifact_rows(rows):
                     part = _words(r, environments, owners, zone, has_open_work)
-                    if r.state in ("absent", "gap", "unproven"):
+                    if r.state in _INCOMPLETE:
                         unknown.append(part)
                     elif r.state in ("ended", "historical"):
                         older.append(part)
