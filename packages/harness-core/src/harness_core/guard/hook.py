@@ -68,16 +68,16 @@ def advice(hit: Refusal) -> str:
     if hit.substitution:
         return "The shell runs the Git command inside backticks or $(), which can change shared work. Put the message in single quotes or use git commit -F message.txt -- <your files>"
     if hit.rule == "push":
-        return "This could overwrite or delete the shared main branch. Push your work to a new branch instead, for example git push origin HEAD:refs/heads/acme-fix"
+        return "This could overwrite or delete the shared main branch. Use a new branch name in git push origin HEAD:refs/heads/<your-branch>"
     if hit.rule == "clean":
         return "A forced clean could delete another person's files. Preview with git clean -nd and name only your own paths."
     if hit.rule == "stash":
-        return 'The stash is shared and this can move someone else’s work. To test HEAD separately, use d=$(mktemp -d) && git archive HEAD | tar -x -C "$d"'
+        return "The stash is shared and this can move someone else’s work. To test HEAD separately, use git archive HEAD | tar -x -C <new-empty-folder>"
     changes = _changes(hit)
     if hit.rule in ("add", "commit"):
         warning = f"This can include other people's changes.{changes}"
         if (hit.gitdir / "MERGE_HEAD").is_file():
-            return f"{warning} Stage just your resolved files with git add -- <your files> and review git diff --cached before finishing the merge with git commit"
+            return f"{warning} Stage just your resolved files with git add -- <your files> and review git diff --cached before committing the merge without paths or -a."
         return f"{warning} Stage new files first with git add -- <your files> and commit only your changes with git commit -m 'describe the change' -- <your files>"
     option = "--staged " if hit.staged else ""
     return f"This can discard other people's changes.{changes} Check git diff HEAD first and restore only your own changes with git restore {option}-- <your file>"

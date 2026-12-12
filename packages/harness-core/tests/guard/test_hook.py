@@ -1,6 +1,7 @@
 """Exercise the actual POSIX shell and isolated interpreter without running the input."""
 
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from harness_core.guard import Refusal, hook, launcher
+from harness_core.guard import Refusal, decision, hook, launcher
 
 
 def shell(script: str, command: str, folder: Path) -> str:
@@ -116,6 +117,38 @@ def test_failure_modes(tmp_path: Path) -> None:
         )
         assert not result.stdout + result.stderr and result.returncode == 0
         (tmp_path / "fault").rmdir()
+
+
+def test_all_advice_is_harmless_when_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hook, "_changes", lambda hit: "")
+    commands: set[str] = set()
+    for rule in decision.RULES:
+        hit = Refusal(rule, tmp_path, tmp_path, tmp_path)
+        messages = [hook.advice(hit), hook.advice(hit._replace(substitution=True))]
+        if rule == "restore":
+            messages.append(hook.advice(hit._replace(staged=True)))
+        if rule in ("add", "commit"):
+            merge = tmp_path / "MERGE_HEAD"
+            merge.touch()
+            messages.append(hook.advice(hit))
+            merge.unlink()
+        for message in messages:
+            examples = re.findall(r"\bgit .*?(?= and | before | first |$)", message)
+            assert examples and len(examples) == message.count("git ")
+            commands.update(examples)
+    # Parse only. No example is ever executed, even if an edit makes it runnable.
+    runnable = {
+        cmd
+        for cmd in commands
+        if subprocess.run(
+            ["/bin/sh", "-n", "-c", cmd], capture_output=True, timeout=5
+        ).returncode
+        == 0
+    }
+    assert runnable == {"git diff HEAD", "git diff --cached", "git clean -nd"}
+    assert "git push origin HEAD:refs/heads/<your-branch>" in commands
 
 
 def test_substitution_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
