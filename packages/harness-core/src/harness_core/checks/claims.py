@@ -516,8 +516,44 @@ def _check_leftover_suites(
 type Snapshot = dict[d.VersionRef, d.View]
 
 
+def _check_release(receiver: ClaimRequest, pair: Issued, views: Snapshot) -> None:
+    """Bind the issued answer to the operation, independently of its artifact."""
+    if receiver.boundary == "draft":
+        return
+    request = pair[0]
+    if isinstance(request, leftovers.Inventory):
+        release, policy = request.request.release_id, request.approved.policy_version
+    elif isinstance(request, calibration.CalibrationPlan):
+        release, policy = request.release_id, request.policy_version
+    elif isinstance(request, coverage.CoverageBinding):
+        release = request.release_id
+        # Coverage has no policy field. Use the actual pinned grant, never
+        # the policy of a replacement grant (which only supports history).
+        scope = views[request.scope]
+        if scope.version != request.scope:
+            _require(release == receiver.release_id)
+            return
+        if not isinstance(scope.record, d.Scope):
+            raise _Hold("stale")
+        policy = scope.record.policy_version
+    else:
+        if isinstance(request, journey.JourneyRequest):
+            _require(request.plan.suite.release_id == receiver.release_id)
+            request = request.freshness
+        release, policy = (
+            request.target.context.release_id,
+            request.target.scope.policy_version,
+        )
+    _require((release, policy) == (receiver.release_id, receiver.policy_version))
+
+
 def _upstream(
-    item: EvidenceRecord, key: ClaimKey, use: Use, views: Snapshot, now: int
+    item: EvidenceRecord,
+    key: ClaimKey,
+    use: Use,
+    views: Snapshot,
+    now: int,
+    receiver: ClaimRequest,
 ) -> tuple[stages.Tests | stages.Sweep | None, bool]:
     pair = item.issued
     lineage = item.lineage
@@ -525,6 +561,7 @@ def _upstream(
         _require(lineage.issuer == "field", "empty", "pending")
         return lineage.tests, False
     _require(type(pair) is tuple)
+    _check_release(receiver, pair, views)
     if len(pair) == 3:
         req, suite, answer = pair
         _require(
@@ -904,13 +941,16 @@ def _ended(
 
 @dataclass
 class _Resolved:
+    request: ClaimRequest
     records: dict[SourceRef, EvidenceRecord]
     actual: set[tuple[SourceRef, ClaimKey, Use]]
     revisions: set[tuple[d.VersionRef, str, str, str, d.Stage, Use]]
     pins: dict[SourceRef, Pins]
 
 
-def _resolve(refs: tuple[SourceRef, ...], batch: EvidenceBatch) -> _Resolved:
+def _resolve(
+    request: ClaimRequest, refs: tuple[SourceRef, ...], batch: EvidenceBatch
+) -> _Resolved:
     _require(
         type(batch) is EvidenceBatch
         and type(batch.records) is tuple
@@ -918,7 +958,7 @@ def _resolve(refs: tuple[SourceRef, ...], batch: EvidenceBatch) -> _Resolved:
         and type(batch.authority) is tuple,
         "authority",
     )
-    index = _Resolved({}, set(), set(), {})
+    index = _Resolved(request, {}, set(), set(), {})
     seen: set[int] = set()
     for item in batch.records:
         _require(
@@ -1060,7 +1100,7 @@ def _reading(
         and (origin.actor, origin.role, origin.run)
         == (use.origin.actor, use.origin.role, use.origin.run)
     )
-    outcome, history = _upstream(item, key, use, views, now)
+    outcome, history = _upstream(item, key, use, views, now, idx.request)
     tests = outcome if isinstance(outcome, stages.Tests) else None
     sweep = outcome if isinstance(outcome, stages.Sweep) else None
     authority = None
@@ -1588,7 +1628,7 @@ def _check(
     verified = verifier.verify(request, submission, batch)
     if verified is not True:
         raise _Hold("authority", "pending" if verified is None else "invalid")
-    index = _resolve(refs, batch)
+    index = _resolve(request, refs, batch)
     formal_grant = _grant(request.intake, grant_verifier)
     authority = _unique((*_operation(request), *batch.authority))
     formal = request.intake.versions() if request.intake else ()

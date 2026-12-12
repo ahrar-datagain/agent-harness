@@ -1722,6 +1722,7 @@ def test_paired_3a_to_3e_envelopes_recheck_expiries_and_bindings_at_final_clock(
 
     if deadline is not None:
         end = clock.parse_utc_stamp(deadline)
+        at = end - 1
         assert supplied(pair, stage, store=store, at=end - 1).decision == ALLOW
         actual = supplied(pair, stage, store=store, at=end)
         assert actual.decision == ("hold", "expired", "invalid")
@@ -1743,6 +1744,9 @@ def test_paired_3a_to_3e_envelopes_recheck_expiries_and_bindings_at_final_clock(
         actual = supplied(changed, stage, store=store, at=at, expected=pair)
         assert actual.decision == ("hold", "wrong-proof", "invalid")
     assert not actual.proof
+    with patch.object(grants, "RELEASE", digest("next-release")):
+        replay = supplied(pair, stage, store=store, at=at)
+    assert replay.decision == ("hold", "wrong-proof", "invalid") and not replay.proof
 
 
 def test_freshness_report_allows_dated_status_without_promotion() -> None:
@@ -3322,3 +3326,49 @@ def test_carried_observations_must_match_the_recording(damage: str) -> None:
     step["sources"]["receipt"][damage] = digest("other")
     answer = decision(step, Receiver(after_resolution_ns=2 * 10**9))
     assert answer.decision == ("hold", "wrong-proof", "invalid") and not answer.proof
+
+
+@pytest.mark.parametrize("change", ["same", "release", "policy"])
+def test_open_work_is_accepted_for_only_one_release_and_policy(
+    lifetime: ExitStack, change: str
+) -> None:
+    from .test_stages import direct_trial
+
+    handoff = sweeps.Handoffs(lifetime)
+    pair = release_sweep(handoff, "r42", (20,), (30,))
+    inventory, result = pair
+    assert result.assignments and result.keeps and result.release_cleared
+    db = handoff.projects["acme"].store
+    release = digest("next") if change == "release" else inventory.request.release_id
+    policy = inventory.approved.policy_version + int(change == "policy")
+    with (
+        patch.object(grants, "RELEASE", release),
+        issued_claim(pair, "reviewed", store=db, at=10 * 10**9) as (step, receiver),
+    ):
+        trial = cast(
+            ScopeFixture[scope.LeadScopeRequest],
+            report_context(db, (digest("search"),), inventory.request.leadership),
+        )
+        request = replace(
+            trial.request,
+            policy_version=policy,
+            approved=replace(trial.request.approved, policy_version=policy),
+        )
+        receiver.context = direct_trial(replace(trial, request=request), "release")
+        step.update(boundary="release", promote=step["rows"])
+        with prepared(step, receiver) as call:
+            assert (call.request.release_id, call.request.policy_version) == (
+                release,
+                policy,
+            )
+            answer = call.check()
+    (row,) = answer.decisions
+    if change == "same":
+        assert answer.proof and row.proof
+    else:
+        assert (answer.verdict, answer.reason, row.reason) == (
+            "hold",
+            "wrong-proof",
+            "wrong-proof",
+        )
+        assert not row.proof and not answer.proof
