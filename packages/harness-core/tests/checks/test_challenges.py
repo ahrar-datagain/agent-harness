@@ -62,6 +62,7 @@ def exchange(
     revise_last: bool = False,
     late_probe: str = "",
     exemption: dict[str, str] | None = None,
+    carry_order: tuple[int, ...] = (0, 1, 2),
 ) -> Exchange:
     """One project stream, separate observers. Save the original before supersession."""
     tenant_project = digest(project)
@@ -124,17 +125,32 @@ def exchange(
             parent = put("renewed", primary.SCOPE)
         if count != carry_after[-1]:
             return False
-        for index, row in enumerate(observed):
+        order = (
+            carry_order
+            if len(observed) == len(carry_order)
+            else tuple(range(len(observed)))
+        )
+        reordered_decisions: list[d.VersionRef] = []
+        reordered_observed: list[Evidence] = []
+        for index in order:
+            row = observed[index]
             new_probe = copy(f"carried-probe-{index}", row.probe)
-            decisions[index] = copy(f"carried-answer-{index}", row.decision)
+            new_decision = copy(f"carried-answer-{index}", row.decision)
             old_body = carried[-1].body
             assert isinstance(old_body, d.PremiseCheckpoint)
-            observed[index] = replace(
-                row,
-                probe=new_probe,
-                decision=decisions[index],
-                checkpoint=premise.checkpoint_digest(replace(old_body, parent=parent)),
+            reordered_decisions.append(new_decision)
+            reordered_observed.append(
+                replace(
+                    row,
+                    probe=new_probe,
+                    decision=new_decision,
+                    checkpoint=premise.checkpoint_digest(
+                        replace(old_body, parent=parent)
+                    ),
+                )
             )
+        decisions[:] = reordered_decisions
+        observed[:] = reordered_observed
         return True
 
     sentences = (
@@ -1499,3 +1515,922 @@ def test_an_observation_cannot_pose_as_an_ended_assignment(tmp_path: Path) -> No
     probe, answer, *others = item.carried
     changed = replace(answer, body=replace(answer.body, parent=probe.original))
     assert decide(replace(item, carried=(probe, changed, *others))).verdict == "hold"
+
+
+def _intervene_body(
+    record: d.Observation | d.PremiseCheckpoint,
+    parent: d.VersionRef,
+    fault: str,
+) -> d.Observation | d.PremiseCheckpoint:
+    if isinstance(record, d.Observation):
+        return replace(
+            record,
+            parent=parent,
+            outcome=d.ObservationStatus.FAILED,
+            gaps=("failed",),
+        )
+    if fault == "checkpoint-withdraw":
+        return replace(
+            record,
+            parent=parent,
+            verdict="REFUTED",
+            action_taken="withdraw",
+        )
+    return replace(
+        record,
+        parent=parent,
+        verdict="REFUTED",
+        action_taken="revise",
+    )
+
+
+def _carried_target_exchange(
+    root: Path,
+    *,
+    which: str,
+    same_family: bool,
+    grant_fault: str = "",
+    record_faults: tuple[str, ...] = (),
+    extra_renewals: int = 0,
+    revise: bool = False,
+    delegated: bool = False,
+    cross_clean_head: bool = False,
+    wrong_original_run: bool = False,
+    wrong_original_body: bool = False,
+) -> tuple[Exchange, d.VersionRef, d.VersionRef]:
+    """Build a real carried exchange isolating the target record or grant history."""
+    tenant_project = digest("acme")
+    db = primary.store(root, tenant_project)
+    generation = 1
+    run = primary.RUN
+    expiry = 10**9
+    owner_origin = replace(primary.ORIGIN, actor=digest("owner"))
+    lead_scope = replace(primary.SCOPE, actor=primary.LEAD, role="lead")
+    delegation = replace(
+        primary.ORIGIN, source="delegation", actor=primary.LEAD, role="lead"
+    )
+
+    def put_event(
+        name: str,
+        record: d.Record,
+        *,
+        previous_pin: d.VersionRef | None = None,
+        origin: d.Provenance | None = None,
+        run_id: str | None = None,
+        gen: int | None = None,
+        seq: int | None = None,
+    ) -> d.VersionRef:
+        g = generation if gen is None else gen
+        key = d.DecisionKey(
+            primary.TENANT,
+            tenant_project,
+            primary.UNIT,
+            "edit",
+            g,
+            digest(f"{name}/{g}"),
+        )
+        record_id = previous_pin.ref.record_id if previous_pin else digest(name)
+        ref = d.RecordRef(key, record.kind, record_id)
+        sequence = (
+            seq
+            if seq is not None
+            else (previous_pin.revision + 1 if previous_pin is not None else g)
+        )
+        default_prov = (
+            primary.ORIGIN if isinstance(record, d.Scope) else primary.RECORDER
+        )
+        prov = origin if origin is not None else default_prov
+        if run_id is not None:
+            prov = replace(prov, run=run_id)
+        elif origin is None:
+            prov = replace(prov, run=run)
+        ev = d.Event(ref, key.input_digest[:32], sequence, prov, record)
+        return db.append(
+            ev,
+            expected_revision=previous_pin.revision if previous_pin else 0,
+        ).version
+
+    def new_scope(
+        name: str,
+        *,
+        previous_pin: d.VersionRef | None = None,
+        expires: str | None = None,
+        parent_pin: d.VersionRef | None = None,
+    ) -> d.VersionRef:
+        body = replace(
+            primary.SCOPE,
+            expires=expires or primary.SCOPE.expires,
+            parent=parent_pin,
+        )
+        return put_event(
+            name,
+            body,
+            previous_pin=previous_pin,
+            origin=delegation if parent_pin is not None else None,
+        )
+
+    root_grant: d.VersionRef | None = None
+    if delegated:
+        root_grant = put_event("root-lead", lead_scope, origin=owner_origin)
+        parent = new_scope(
+            "scope", expires=clock.utc_stamp(expiry), parent_pin=root_grant
+        )
+    else:
+        parent = new_scope(
+            "scope",
+            expires=clock.utc_stamp(expiry) if which in ("answer", "effect") else None,
+        )
+
+    def revoke_and_reissue(
+        scope_pin: d.VersionRef,
+        *,
+        label: str,
+        reason: str = "revoked",
+        is_root: bool = False,
+        parent_pin: d.VersionRef | None = None,
+    ) -> d.VersionRef:
+        nonlocal generation
+        db.invalidate(
+            scope_pin.ref,
+            reason,
+            expected_revision=scope_pin.revision,
+            event_id=digest(f"inv-{label}-{scope_pin.position}")[:32],
+            sequence=scope_pin.revision + 1,
+            provenance=owner_origin if is_root else primary.ORIGIN,
+        )
+        generation += 1
+        if is_root:
+            return put_event(
+                label,
+                lead_scope,
+                previous_pin=replace(scope_pin, revision=scope_pin.revision + 1),
+                origin=owner_origin,
+                seq=scope_pin.revision + 2,
+            )
+        return new_scope(
+            label,
+            previous_pin=replace(scope_pin, revision=scope_pin.revision + 1),
+            parent_pin=parent_pin,
+        )
+
+    def renew_scope(
+        scope_pin: d.VersionRef, *, label: str, fault: str = ""
+    ) -> d.VersionRef:
+        nonlocal generation, root_grant
+        if fault == "delegated-parent-reissued":
+            assert root_grant is not None
+            root_grant = revoke_and_reissue(root_grant, label="root-lead", is_root=True)
+            assert isinstance(db.clock, clock.ManualClock)
+            db.clock.set(expiry)
+            return new_scope("post-delegated")
+        if delegated and not fault:
+            assert isinstance(db.clock, clock.ManualClock)
+            db.clock.set(expiry)
+            return new_scope("post-delegated")
+        if fault in ("reissued", "explicit-expired", "explicit-superseded"):
+            reason = (
+                "revoked" if fault == "reissued" else fault.removeprefix("explicit-")
+            )
+            return revoke_and_reissue(
+                scope_pin, label=label, reason=reason, parent_pin=root_grant
+            )
+        if fault == "renewal-reissued":
+            generation += 1
+            mid = new_scope(label, previous_pin=scope_pin, parent_pin=root_grant)
+            return revoke_and_reissue(mid, label=label, parent_pin=root_grant)
+        generation += 1
+        if root_grant is not None:
+            root_grant = put_event(
+                "root-lead",
+                lead_scope,
+                previous_pin=root_grant,
+                origin=owner_origin,
+            )
+        return new_scope(label, previous_pin=scope_pin, parent_pin=root_grant)
+
+    def advance_to_isolated_scope(name: str) -> d.VersionRef:
+        assert isinstance(db.clock, clock.ManualClock)
+        db.clock.set(expiry)
+        return new_scope(name)
+
+    sentences = (
+        "The caller holds the lock through the write.",
+        "The destination belongs to the selected scope.",
+        "The reader verifies the whole artifact.",
+    )
+    prior_runs: dict[d.VersionRef, str] = {}
+    carried: list[Link] = []
+    decisions: list[d.VersionRef] = []
+    observed: list[Evidence] = []
+    previous = original = effect = None
+    target_scope = parent
+    target_original: d.VersionRef | None = None
+    latest_pin: dict[d.VersionRef, d.VersionRef] = {}
+
+    def record_carry(
+        name: str,
+        orig_pin: d.VersionRef,
+        *,
+        to_scope: d.VersionRef,
+        faults: tuple[str, ...] = (),
+        claimed_body: d.Observation | d.PremiseCheckpoint | None = None,
+        claimed_run: str | None = None,
+    ) -> d.VersionRef:
+        nonlocal generation, parent
+        old = db.check_current(orig_pin).record
+        assert isinstance(old, d.PremiseCheckpoint | d.Observation)
+        carry_body = claimed_body if claimed_body is not None else old
+        head = latest_pin.get(orig_pin, orig_pin)
+        if same_family:
+            active_scope = to_scope
+            for step_idx, fault in enumerate(faults):
+                if fault == "withdrawn":
+                    reason = (
+                        "changed_input"
+                        if isinstance(old, d.PremiseCheckpoint)
+                        else "intervening_change"
+                    )
+                    head = db.invalidate(
+                        head.ref,
+                        reason,
+                        expected_revision=head.revision,
+                        event_id=digest(f"wd-{name}-{step_idx}")[:32],
+                        sequence=head.revision + 1,
+                        provenance=primary.RECORDER,
+                    ).version
+                    if head.ref.key.scope_revision >= generation:
+                        active_scope = renew_scope(
+                            active_scope, label=f"post-wd-{name}-{step_idx}"
+                        )
+                        parent = active_scope
+                else:
+                    bad = _intervene_body(old, active_scope, fault)
+                    head = put_event(f"bad-{name}-{step_idx}", bad, previous_pin=head)
+            current = put_event(
+                name, replace(carry_body, parent=active_scope), previous_pin=head
+            )
+        else:
+            current = put_event(name, replace(carry_body, parent=to_scope))
+            for step_idx, fault in enumerate(faults):
+                if fault == "withdrawn":
+                    reason = (
+                        "changed_input"
+                        if isinstance(old, d.PremiseCheckpoint)
+                        else "intervening_change"
+                    )
+                    head = db.invalidate(
+                        head.ref,
+                        reason,
+                        expected_revision=head.revision,
+                        event_id=digest(f"wd-{name}-{step_idx}")[:32],
+                        sequence=head.revision + 1,
+                        provenance=primary.RECORDER,
+                    ).version
+                else:
+                    bad = _intervene_body(old, to_scope, fault)
+                    head = put_event(
+                        f"bad-{name}-{step_idx}",
+                        bad,
+                        previous_pin=head,
+                        gen=generation,
+                    )
+            if faults and cross_clean_head:
+                head = put_event(
+                    f"clean-{name}",
+                    replace(carry_body, parent=to_scope),
+                    previous_pin=head,
+                    gen=generation + 1,
+                )
+        latest_pin[orig_pin] = current if same_family else head
+        carried.append(
+            Link(
+                current,
+                orig_pin,
+                carry_body,
+                claimed_run if claimed_run is not None else prior_runs[old.parent],
+            )
+        )
+        return current
+
+    for i in range(3):
+        question = digest(f"counterexample-{i}")
+        body = d.PremiseCheckpoint(
+            parent,
+            "approval",
+            "edit",
+            sentences[i],
+            question,
+            digest(f"expected-{i}"),
+            digest(f"source-{i}"),
+            digest(f"bytes-{i}"),
+            digest(f"observed-{i}"),
+            "CONFIRMED",
+            "proceed",
+            primary.PIN,
+        )
+        if revise and i == 0:
+            original = replace(
+                body,
+                premise="A separate helper protects the write.",
+                actual=digest("unprotected"),
+                verdict="REFUTED",
+                action_taken="withdraw",
+            )
+            previous = put_event(f"decision-{i}", original)
+        probe_body = replace(
+            primary.observation(parent, "evidence"),
+            coverage=d.Coverage(1, 1, body.expected, body.actual),
+        )
+        stored_probe = (
+            replace(
+                probe_body,
+                coverage=replace(probe_body.coverage, result=digest("tampered-orig")),
+            )
+            if i == 0 and which == "probe" and wrong_original_body
+            else probe_body
+        )
+        probe = put_event(
+            f"evidence-{i}",
+            stored_probe,
+            run_id=digest("other-run")
+            if i == 0 and which == "probe" and wrong_original_run
+            else run,
+        )
+        if i == 0 and which == "probe":
+            target_scope = parent
+            target_original = probe
+            prior_runs[parent] = run
+            parent = renew_scope(parent, label="scope", fault=grant_fault)
+            probe = record_carry(
+                "carried-probe-0",
+                probe,
+                to_scope=parent,
+                faults=record_faults,
+                claimed_body=probe_body if wrong_original_body else None,
+                claimed_run=run if wrong_original_run else None,
+            )
+            for r in range(extra_renewals):
+                parent = renew_scope(parent, label="scope")
+                if same_family:
+                    prev_head = carried[-1].current
+                    probe = put_event(
+                        f"renew-probe-{r}",
+                        replace(probe_body, parent=parent),
+                        previous_pin=prev_head,
+                    )
+                    carried[-1] = replace(carried[-1], current=probe)
+            body = replace(body, parent=parent)
+        elif i == 0 and which == "answer":
+            prior_runs[parent] = run
+            parent = advance_to_isolated_scope("answer-scope")
+            target_scope = parent
+            body = replace(body, parent=parent)
+        if revise and i == 0:
+            assert previous is not None
+            decision = put_event("revised", body, previous_pin=previous, seq=2)
+        else:
+            decision = put_event(f"decision-{i}", body)
+        decisions.append(decision)
+        observed.append(
+            Evidence(
+                decision,
+                probe,
+                body.source,
+                body.source_digest,
+                body.actual,
+                digest("r42"),
+                question,
+                premise.checkpoint_digest(body),
+            )
+        )
+        if i == 0 and which == "answer":
+            target_original = decision
+            prior_runs[parent] = run
+            parent = renew_scope(parent, label="answer-scope", fault=grant_fault)
+            new_probe = record_carry("carried-probe-0", probe, to_scope=parent)
+            new_decision = record_carry(
+                "carried-answer-0",
+                decision,
+                to_scope=parent,
+                faults=record_faults,
+            )
+            for r in range(extra_renewals):
+                parent = renew_scope(parent, label="answer-scope")
+                if same_family:
+                    new_probe = put_event(
+                        f"renew-probe-{r}",
+                        replace(probe_body, parent=parent),
+                        previous_pin=new_probe,
+                    )
+                    new_decision = put_event(
+                        f"renew-answer-{r}",
+                        replace(body, parent=parent),
+                        previous_pin=new_decision,
+                    )
+                    carried[-2] = replace(carried[-2], current=new_probe)
+                    carried[-1] = replace(carried[-1], current=new_decision)
+            decisions[0] = new_decision
+            observed[0] = replace(
+                observed[0],
+                probe=new_probe,
+                decision=new_decision,
+                checkpoint=premise.checkpoint_digest(replace(body, parent=parent)),
+            )
+
+    if which == "effect":
+        prior_runs[parent] = run
+        parent = advance_to_isolated_scope("effect-scope")
+        target_scope = parent
+        effect_body = primary.observation(parent, "artifact")
+        effect = put_event("effect", effect_body)
+        target_original = effect
+        prior_runs[parent] = run
+        parent = renew_scope(parent, label="effect-scope", fault=grant_fault)
+        if not same_family:
+            for _ in range(extra_renewals):
+                parent = renew_scope(parent, label="effect-scope")
+        for index, row in enumerate(observed):
+            new_probe = record_carry(
+                f"carried-probe-{index}", row.probe, to_scope=parent
+            )
+            new_decision = record_carry(
+                f"carried-answer-{index}", row.decision, to_scope=parent
+            )
+            old_body = carried[-1].body
+            assert isinstance(old_body, d.PremiseCheckpoint)
+            decisions[index] = new_decision
+            observed[index] = replace(
+                row,
+                probe=new_probe,
+                decision=new_decision,
+                checkpoint=premise.checkpoint_digest(replace(old_body, parent=parent)),
+            )
+        effect = record_carry(
+            "carried-effect",
+            effect,
+            to_scope=parent,
+            faults=record_faults,
+        )
+        if same_family:
+            for r in range(extra_renewals):
+                parent = renew_scope(parent, label="effect-scope")
+                for link_idx, link in enumerate(carried):
+                    new_pin = put_event(
+                        f"renew-all-{r}-{link_idx}",
+                        replace(link.body, parent=parent),
+                        previous_pin=link.current,
+                    )
+                    carried[link_idx] = replace(link, current=new_pin)
+                for idx in range(3):
+                    p_pin = carried[2 * idx].current
+                    a_pin = carried[2 * idx + 1].current
+                    old_b = carried[2 * idx + 1].body
+                    assert isinstance(old_b, d.PremiseCheckpoint)
+                    decisions[idx] = a_pin
+                    observed[idx] = replace(
+                        observed[idx],
+                        probe=p_pin,
+                        decision=a_pin,
+                        checkpoint=premise.checkpoint_digest(
+                            replace(old_b, parent=parent)
+                        ),
+                    )
+                effect = carried[-1].current
+    else:
+        effect = put_event("effect", primary.observation(parent, "artifact"))
+
+    measurements = tuple(
+        put_event(subject, primary.observation(parent, subject))
+        for subject in primary.SUBJECTS[2:]
+    )
+    sweep = put_event("sweep", primary.observation(parent, "ownership"))
+    selected = tuple(decisions)
+    claim = put_event(
+        "claim",
+        d.Claim(
+            digest("proposed"),
+            "status",
+            "supported",
+            "checked",
+            ("read",),
+            (d.Evidence(digest("artifact"), "outcome"),),
+            (parent, *selected, effect, sweep),
+            "pending",
+            None,
+        ),
+    )
+    trail = primary.History(
+        db, parent, selected, effect, sweep, measurements, claim, ()
+    )
+    step, owner = claims_fixture.checked_handoff(trail)
+    step["boundary"] = "acceptance"
+    with claims_fixture.prepared(step, owner) as call:
+        req = call.request
+        assert req.intake and req.scope and req.intake.boundary == "handoff"
+        tested = observed[1]
+        expected = db.check_current(tested.decision).record
+        assert isinstance(expected, d.PremiseCheckpoint)
+        test = replace(
+            primary.observation(req.scope, "evidence"),
+            role=req.role,
+            runtime=req.intake.runtime,
+            outcome=d.ObservationStatus.OK,
+            gaps=(),
+            coverage=d.Coverage(1, 1, expected.expected, tested.actual),
+        )
+        reopen = primary.event("reopened", test, project=tenant_project)
+        retest_pin = db.append(
+            replace(
+                reopen,
+                ref=replace(reopen.ref, key=req.scope.ref.key),
+                provenance=replace(reopen.provenance, run=req.run, source="recorder"),
+            ),
+            expected_revision=0,
+        ).version
+        check = Reread(tested, req.actor, req.run, retest_pin)
+        assert target_original is not None
+        return (
+            Exchange(
+                call,
+                trail,
+                req.intake,
+                selected,
+                tuple(observed),
+                selected[1],
+                check,
+                previous,
+                original,
+                tuple(carried),
+            ),
+            target_scope,
+            target_original,
+        )
+
+
+@pytest.mark.parametrize("same_family", [False, True])
+@pytest.mark.parametrize("which", ["probe", "answer", "effect"])
+def test_reissued_grant_after_withdrawal_holds_as_revoked(
+    tmp_path: Path, same_family: bool, which: str
+) -> None:
+    control, clean_scope, _ = _carried_target_exchange(
+        tmp_path / "control", which=which, same_family=same_family
+    )
+    assert control.trail.db.check_current(clean_scope).fate
+    assert decide(control) == Decision("allow")
+
+    item, bad_scope, _ = _carried_target_exchange(
+        tmp_path / "revoked",
+        which=which,
+        same_family=same_family,
+        grant_fault="reissued",
+    )
+    view = item.trail.db.check_current(bad_scope)
+    assert type(view.record) is d.Scope and view.version != bad_scope
+    assert view.fate and view.fate.worst and view.fate.worst.cause == "withdrawn"
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "revoked", "inspect_effects")
+
+
+@pytest.mark.parametrize(
+    "grant_fault",
+    [
+        "renewal-reissued",
+        "explicit-expired",
+        "explicit-superseded",
+        "delegated-parent-reissued",
+    ],
+)
+def test_grant_withdrawal_variants_hold_as_revoked(
+    tmp_path: Path, grant_fault: str
+) -> None:
+    delegated = grant_fault == "delegated-parent-reissued"
+    if delegated:
+        control, _, _ = _carried_target_exchange(
+            tmp_path / "control", which="probe", same_family=False, delegated=True
+        )
+        assert decide(control) == Decision("allow")
+
+    item, bad_scope, _ = _carried_target_exchange(
+        tmp_path / "attack",
+        which="probe",
+        same_family=not delegated,
+        grant_fault=grant_fault,
+        delegated=delegated,
+    )
+    view = item.trail.db.check_current(bad_scope)
+    assert type(view.record) is d.Scope
+    assert view.fate and view.fate.interruption
+    assert view.fate.interruption.cause == "withdrawn"
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "revoked", "inspect_effects")
+
+
+@pytest.mark.parametrize("same_family", [False, True])
+@pytest.mark.parametrize("which", ["probe", "answer", "effect"])
+@pytest.mark.parametrize("fault", ["withdrawn", "failed"])
+def test_intervening_withdrawal_or_failure_holds_for_its_own_reason(
+    tmp_path: Path, same_family: bool, which: str, fault: str
+) -> None:
+    item, _, orig = _carried_target_exchange(
+        tmp_path,
+        which=which,
+        same_family=same_family,
+        record_faults=(fault,),
+        cross_clean_head=not same_family,
+    )
+    view = item.trail.db.check_current(orig)
+    assert view.record is not None and view.fate and view.fate.worst
+    assert view.fate.worst.cause == fault
+    assert item.call.check().verdict == "allow"
+    expected_reason = "revoked" if fault == "withdrawn" else "failed"
+    assert decide(item) == Decision("hold", expected_reason, "inspect_effects")
+
+
+@pytest.mark.parametrize("which", ["answer", "effect"])
+def test_cross_family_trailing_failure_holds_as_failed(
+    tmp_path: Path, which: str
+) -> None:
+    item, _, orig = _carried_target_exchange(
+        tmp_path,
+        which=which,
+        same_family=False,
+        record_faults=("failed",),
+        cross_clean_head=False,
+    )
+    view = item.trail.db.check_current(orig)
+    assert view.fate and view.fate.worst and view.fate.worst.cause == "failed"
+    assert decide(item) == Decision("hold", "failed", "inspect_effects")
+
+
+@pytest.mark.parametrize(
+    ("faults", "expected_reason"),
+    [
+        (("failed", "withdrawn"), "revoked"),
+        (("withdrawn", "failed"), "revoked"),
+        (("checkpoint-withdraw",), "revoked"),
+    ],
+)
+def test_withdrawal_takes_precedence_over_failure_in_carried_history(
+    tmp_path: Path, faults: tuple[str, ...], expected_reason: str
+) -> None:
+    which = "answer" if faults == ("checkpoint-withdraw",) else "probe"
+    item, _, orig = _carried_target_exchange(
+        tmp_path, which=which, same_family=True, record_faults=faults
+    )
+    view = item.trail.db.check_current(orig)
+    assert view.fate and view.fate.worst and view.fate.worst.cause == "withdrawn"
+    assert decide(item) == Decision("hold", expected_reason, "inspect_effects")
+
+
+@pytest.mark.parametrize("fault", ["wrong-run", "wrong-body"])
+def test_same_family_carry_authenticates_original_event(
+    tmp_path: Path, fault: str
+) -> None:
+    item, _, _ = _carried_target_exchange(
+        tmp_path,
+        which="probe",
+        same_family=True,
+        wrong_original_run=fault == "wrong-run",
+        wrong_original_body=fault == "wrong-body",
+    )
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+@pytest.mark.parametrize("same_family", [False, True])
+@pytest.mark.parametrize("revise", [False, True])
+def test_multiple_clean_renewals_in_a_row_keep_passing(
+    tmp_path: Path, same_family: bool, revise: bool
+) -> None:
+    item, _, _ = _carried_target_exchange(
+        tmp_path / "clean",
+        which="effect",
+        same_family=same_family,
+        extra_renewals=2,
+        revise=revise,
+    )
+    if same_family:
+        assert all(
+            link.current.revision - link.original.revision == 3 for link in item.carried
+        )
+    assert decide(item) == Decision("allow")
+
+    if same_family and not revise:
+        bad, _, orig = _carried_target_exchange(
+            tmp_path / "buried-fail",
+            which="probe",
+            same_family=True,
+            record_faults=("failed",),
+            extra_renewals=2,
+        )
+        view = bad.trail.db.check_current(orig)
+        assert view.fate and view.fate.worst and view.fate.worst.cause == "failed"
+        assert decide(bad) == Decision("hold", "failed", "inspect_effects")
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_reason"),
+    [
+        ("withdrawn", "revoked"),
+        ("failed", "failed"),
+        ("skipped-clean", "unanchored"),
+        ("tampered-body", "unanchored"),
+    ],
+)
+def test_revised_answer_uses_first_successor_and_authenticated_original(
+    tmp_path: Path, fault: str, expected_reason: str
+) -> None:
+    tenant_project = digest("acme")
+    db = primary.store(tmp_path, tenant_project)
+    generation = 1
+    parent = db.append(
+        primary.event("scope", primary.SCOPE, project=tenant_project),
+        expected_revision=0,
+    ).version
+
+    def put_rec(
+        name: str,
+        record: d.Record,
+        previous_pin: d.VersionRef | None = None,
+        seq: int | None = None,
+    ) -> d.VersionRef:
+        ev = primary.event(name, record, project=tenant_project, generation=generation)
+        if previous_pin is not None:
+            ev = replace(
+                ev,
+                ref=replace(ev.ref, record_id=previous_pin.ref.record_id),
+                sequence=previous_pin.revision + 1 if seq is None else seq,
+            )
+        return db.append(
+            ev, expected_revision=previous_pin.revision if previous_pin else 0
+        ).version
+
+    sentences = (
+        "The caller holds the lock through the write.",
+        "The destination belongs to the selected scope.",
+        "The reader verifies the whole artifact.",
+    )
+    decisions: list[d.VersionRef] = []
+    observed: list[Evidence] = []
+    previous: d.VersionRef | None = None
+    claimed_original: d.PremiseCheckpoint | None = None
+    for i in range(3):
+        question = digest(f"counterexample-{i}")
+        body = d.PremiseCheckpoint(
+            parent,
+            "approval",
+            "edit",
+            sentences[i],
+            question,
+            digest(f"expected-{i}"),
+            digest(f"source-{i}"),
+            digest(f"bytes-{i}"),
+            digest(f"observed-{i}"),
+            "CONFIRMED",
+            "proceed",
+            primary.PIN,
+        )
+        if i == 0:
+            claimed_original = replace(
+                body,
+                premise="A separate helper protects the write.",
+                actual=digest("unprotected"),
+                verdict="REFUTED",
+                action_taken="withdraw",
+            )
+            stored_original = (
+                replace(claimed_original, action_taken="investigate")
+                if fault == "tampered-body"
+                else claimed_original
+            )
+            previous = put_rec("decision-0", stored_original)
+            head = previous
+            if fault == "withdrawn":
+                head = db.invalidate(
+                    previous.ref,
+                    "changed_input",
+                    expected_revision=1,
+                    event_id=digest("wd-revised")[:32],
+                    sequence=2,
+                    provenance=primary.RECORDER,
+                ).version
+                generation += 1
+                parent = put_rec("scope", primary.SCOPE, previous_pin=parent)
+                body = replace(body, parent=parent)
+            elif fault == "failed":
+                head = put_rec(
+                    "mid-hold",
+                    replace(
+                        claimed_original,
+                        verdict="UNPROVEN",
+                        action_taken="hold",
+                    ),
+                    previous_pin=previous,
+                )
+            elif fault == "skipped-clean":
+                head = put_rec(
+                    "mid-clean",
+                    replace(body, premise="An intermediate confirmed premise."),
+                    previous_pin=previous,
+                )
+            probe = put_rec(
+                "evidence-0",
+                replace(
+                    primary.observation(parent, "evidence"),
+                    coverage=d.Coverage(1, 1, body.expected, body.actual),
+                ),
+            )
+            decision = put_rec("revised", body, previous_pin=head)
+        else:
+            probe = put_rec(
+                f"evidence-{i}",
+                replace(
+                    primary.observation(parent, "evidence"),
+                    coverage=d.Coverage(1, 1, body.expected, body.actual),
+                ),
+            )
+            decision = put_rec(f"decision-{i}", body)
+        decisions.append(decision)
+        observed.append(
+            Evidence(
+                decision,
+                probe,
+                body.source,
+                body.source_digest,
+                body.actual,
+                digest("r42"),
+                question,
+                premise.checkpoint_digest(body),
+            )
+        )
+    effect = put_rec("effect", primary.observation(parent, "artifact"))
+    measurements = tuple(
+        put_rec(subject, primary.observation(parent, subject))
+        for subject in primary.SUBJECTS[2:]
+    )
+    sweep = put_rec("sweep", primary.observation(parent, "ownership"))
+    selected = tuple(decisions)
+    claim = put_rec(
+        "claim",
+        d.Claim(
+            digest("proposed"),
+            "status",
+            "supported",
+            "checked",
+            ("read",),
+            (d.Evidence(digest("artifact"), "outcome"),),
+            (parent, *selected, effect, sweep),
+            "pending",
+            None,
+        ),
+    )
+    trail = primary.History(
+        db, parent, selected, effect, sweep, measurements, claim, ()
+    )
+    step, owner = claims_fixture.checked_handoff(trail)
+    step["boundary"] = "handoff"
+    with claims_fixture.prepared(step, owner) as call:
+        assert call.request.intake and previous and claimed_original
+        item = Exchange(
+            call,
+            trail,
+            call.request.intake,
+            selected,
+            tuple(observed),
+            selected[1],
+            None,
+            previous,
+            claimed_original,
+            (),
+        )
+        assert item.call.check().verdict == "allow"
+        assert decide(item) == Decision("hold", expected_reason, "inspect_effects")
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (0, 2, 1)])
+def test_carried_answers_must_keep_original_decision_order(
+    tmp_path: Path, order: tuple[int, ...]
+) -> None:
+    item = exchange(
+        tmp_path,
+        carry="scope",
+        carry_after=(2, 4, 6),
+        carry_order=order,
+    )
+    by_current = {link.current: link.original for link in item.carried}
+    orig_answers = [by_current[s.decision].position for s in item.sources]
+    cur_answers = [s.decision.position for s in item.sources]
+    assert cur_answers == sorted(cur_answers)
+    assert all(
+        by_current[s.probe].position
+        < by_current[s.decision].position
+        < item.trail.effect.position
+        for s in item.sources
+    )
+    assert item.call.check().verdict == "allow"
+    if order == (0, 1, 2):
+        assert orig_answers == sorted(orig_answers)
+        assert decide(item) == Decision("allow")
+    else:
+        assert orig_answers != sorted(orig_answers)
+        assert decide(item) == Decision("hold", "decision_order", "inspect_effects")

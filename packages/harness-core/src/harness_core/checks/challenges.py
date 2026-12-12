@@ -154,60 +154,102 @@ def _observation(
     )
 
 
-def _carried(link: Link, current: d.View, history: claims.Snapshot) -> None:
-    """An old pin projects its own ended record or this exact re-recording."""
-    pin, body = link.original, link.body
-    grant = history[body.parent]
-    observed = history[pin]
-    record = current.record
-    _require(observed.record is not None, "revoked")
-    if type(observed.record) is d.Observation:
-        _require(
-            observed.record.outcome is d.ObservationStatus.OK
-            and not observed.record.gaps,
-            "failed",
+def _adverse(*changes: d.PinChange | None) -> str | None:
+    causes = {c.cause for c in changes if c is not None and c.cause != "replaced"}
+    if "withdrawn" in causes:
+        return "revoked"
+    if "failed" in causes:
+        return "failed"
+    return None
+
+
+def _origin(link: Link, view: d.View) -> d.PinFate:
+    """Authenticate the exact historical event named by the link."""
+    fate = view.fate
+    if fate is None or fate.pin != link.original:
+        raise _Refusal("unanchored")
+    original = fate.original
+    _require(
+        original.ref == link.original.ref
+        and original.event_id == link.original.event_id
+        and original.body == link.body
+        and original.provenance.source == "recorder"
+        and original.provenance.run == link.run
+        and len(fate.parents) == 1
+        and fate.parents[0].pin == link.body.parent
+    )
+    return fate
+
+
+def _ended_scope(scope: d.VersionRef, grant: d.View) -> None:
+    """Require ordinary expiry or uninterrupted renewal through 4A's shared rule."""
+    if claims.scope_ended(scope, grant):
+        return
+    fate = grant.fate
+    if scope.ref.kind == "scope" and (
+        grant.record is None
+        or (
+            fate is not None
+            and fate.pin == scope
+            and isinstance(fate.original.body, d.Scope)
+            and _adverse(fate.interruption) == "revoked"
         )
+    ):
+        raise _Refusal("revoked")
+    raise _Refusal("unanchored")
+
+
+def _carried(link: Link, fate: d.PinFate, current: d.View, observed: d.View) -> None:
+    """Require clean history from the authenticated original to the named current record."""
+    pin, body = link.original, link.body
+    record = current.record
     _require(
         isinstance(record, d.Observation | d.PremiseCheckpoint)
         and replace(body, parent=record.parent) == record
     )
-    if observed.version == pin:
+    if reason := _adverse(fate.interruption):
+        raise _Refusal(reason)
+    _require(observed.record is not None, "revoked")
+    if pin.ref.family == link.current.ref.family:
         _require(
-            observed.record == body
-            and observed.provenance is not None
-            and observed.provenance.source == "recorder"
-            and observed.provenance.run == link.run
-            and observed.invalidation
-            == ("expired" if grant.version == body.parent else "stale_dependency")
+            observed.version == link.current
+            and observed.record == record
+            and fate.first is not None
+            and fate.worst is not None
+            and fate.worst.cause == "replaced"
         )
     else:
         _require(
-            pin.ref.family == link.current.ref.family
-            and pin.revision < link.current.revision
-            and observed
-            == replace(current, status="invalidated", invalidation="superseded")
+            observed.version == pin
+            and observed.record == body
+            and fate.first is None
+            and fate.worst is None
         )
 
 
 def _revised(
     previous: Link,
+    fate: d.PinFate,
+    observed: d.View,
     answer: d.VersionRef,
     head: d.View,
     probe: d.VersionRef,
     body: d.PremiseCheckpoint,
-    history: claims.Snapshot,
 ) -> None:
-    """Only the answer or its named carry may have displaced the earlier question."""
+    """Require this answer as the first clean successor of the authenticated earlier disposition."""
     old = previous.body
+    if reason := _adverse(fate.worst, fate.dependency):
+        raise _Refusal(reason)
     _require(
         type(old) is d.PremiseCheckpoint
         and previous.original.ref.family == answer.ref.family
-        and previous.original.revision + 1 == answer.revision
         and previous.original.position < probe.position
-        and history[previous.original]
-        == replace(
-            head, status="invalidated", invalidation=head.invalidation or "superseded"
-        )
+        and observed.version == head.version
+        and fate.first is not None
+        and fate.first.version == answer
+        and fate.first.cause == "replaced"
+        and fate.worst is not None
+        and fate.worst.cause == "replaced"
         and old.next_action == body.next_action
         and old.phase == body.phase
         and old.release_id == body.release_id
@@ -239,16 +281,10 @@ def _order(
     pins = tuple(p for s in item.sources for p in (s.probe, s.decision)) + (effect,)
     originals = {p: p for p in pins}
     _require(len({p.position for p in pins}) == len(pins), "checklist-only")
-    revisions: dict[d.VersionRef, Link] = {}
+    revisions: dict[d.VersionRef, tuple[Link, d.PinFate, d.View]] = {}
     for link in item.links:
         pin, body = link.original, link.body
         view = history[pin]
-        if body.parent != sender.scope:
-            grant = history[body.parent]
-            _require(
-                claims.scope_ended(body.parent, grant),
-                "revoked" if grant.record is None else "unanchored",
-            )
         _require(
             body.kind == pin.ref.kind == link.current.ref.kind
             and body.parent.position < pin.position < link.current.position
@@ -257,15 +293,18 @@ def _order(
             and view.status == "invalidated"
             and not view.gaps
         )
+        fate = _origin(link, view)
+        if body.parent != sender.scope:
+            _ended_scope(body.parent, history[body.parent])
         if type(body) is d.PremiseCheckpoint and body.action_taken != "proceed":
             _require(link.current not in revisions)
-            revisions[link.current] = link
+            revisions[link.current] = (link, fate, view)
         else:
             _require(
                 body.parent != sender.scope
                 and originals.get(link.current) == link.current
             )
-            _carried(link, views[link.current], history)
+            _carried(link, fate, views[link.current], view)
             originals[link.current] = pin
 
     _require(
@@ -281,12 +320,12 @@ def _order(
             continue
         if answer not in revisions:
             raise _Refusal("unanchored")
-        previous = revisions.pop(answer)
+        previous, prior_fate, prior_view = revisions.pop(answer)
         head = views[answer] if answer == source.decision else history[answer]
         body = views[source.decision].record
         if type(body) is not d.PremiseCheckpoint:
             raise _Refusal("unanchored")
-        _revised(previous, answer, head, probe, body, history)
+        _revised(previous, prior_fate, prior_view, answer, head, probe, body)
     _require(not revisions)
 
 
