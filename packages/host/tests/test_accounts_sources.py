@@ -299,7 +299,7 @@ def test_usage_document_parse_and_refusals() -> None:
     assert c.asked is False and c.cause == "nothing_cached"
     assert email("a") not in repr(a)
     loose = doc_of(entry(email("d"), "auth_broken", cause=f"refused for {email('d')}"))
-    assert loose.accounts[0].cause == "unspecified"  # a cause is a code, never a value
+    assert loose.accounts[0].cause == "<redacted>"  # a cause is a code, never a value
     wrong = [
         b"not json",
         json.dumps({"schema": "other/1", "read_at": iso(NOW), "accounts": []}).encode(),
@@ -944,3 +944,209 @@ def test_rejected_directory_does_not_leak_a_descriptor(tmp_path: Path) -> None:
     finally:
         with suppress(OSError):
             os.close(fd)
+
+
+def metadata_samples() -> dict[str, str]:
+    import base64
+    import hmac
+
+    def encode(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+    header = encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    body = encode(json.dumps({"sub": "acct-a"}).encode())
+    data = f"{header}.{body}"
+    signature = hmac.digest(b"fixture" * 5, data.encode(), "sha256")
+    return {
+        "jwt": f"{data}.{encode(signature)}",
+        "bearer": "Bearer " + "abc123" * 5,
+        "message": "upstream returned " + "Bearer " + "xy7" * 8,
+        "basic": "Basic " + base64.b64encode(b"acct-a:fixture").decode(),
+        "hex": "a9b0" * 10,
+        "opaque": base64.b64encode(bytes(range(32))).decode(),
+        "client": "client-example-enterprise-tier",
+        "domain": "internal.example.invalid",
+        "name": "example_user",
+        "organization": "org_" + "01j" * 6,
+    }
+
+
+@pytest.mark.parametrize("source", ["snapshot", "usage"])
+@pytest.mark.parametrize("sample", metadata_samples())
+def test_log_rejects_unknown_metadata(tmp_path: Path, source: str, sample: str) -> None:
+    value = metadata_samples()[sample]
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a", "acct-b"]))
+    home = t3_home(tmp_path, "acct-a")
+    item = entry("acct-b")
+    if source == "snapshot":
+        data = dict(
+            snapshot_json("acct-a", 5),
+            version=value,
+            usageLimits={
+                "checkedAt": iso(NOW),
+                "windows": [{"id": value, "usedPercent": 90}],
+            },
+        )
+        (home / "caches" / "claudeAgent.json").write_text(json.dumps(data))
+    else:
+        item.update(
+            cause=value, windows=[{"kind": "weekly", "scope": value, "used_pct": 90}]
+        )
+    log = tmp_path / "accounts.jsonl"
+    assert (
+        run_dry(policy, log, env_for(home, FakeHttp(doc_bytes(item))), max_checks=1)
+        == 0
+    )
+    line = log.read_text()
+    assert value not in line
+    record = json.loads(line)
+    target = "acct-a" if source == "snapshot" else "acct-b"
+    row = next(r for r in record["readings"] if r["account"] == target)
+    assert row["windows"][0]["scope"] == "<redacted>"
+    if source == "snapshot":
+        assert record["notes"]["claude"]["t3"]["version"] == "<redacted>"
+    else:
+        assert row["cause"] == "<redacted>"
+
+
+def test_metadata_is_field_specific_and_version_is_strict() -> None:
+    for version in ("0.0.0", "1.20.300"):
+        assert (
+            parse_snapshot(
+                "claude", dict(snapshot_json(None, 0), version=version)
+            ).version
+            == version
+        )
+    for invalid in (
+        "1.2",
+        "1.2.3\n",
+        "1.02.3",
+        "１.2.3",
+        "1.2.3-dev",
+        "usage_401",
+        "1.2." + "9" * 40,
+    ):
+        assert (
+            parse_snapshot(
+                "claude", dict(snapshot_json(None, 0), version=invalid)
+            ).version
+            == "<redacted>"
+        )
+    for code in ("seven_day_model", "1.2.3", "other_failure"):
+        assert doc_of(entry("acct-a", cause=code)).accounts[0].cause == "<redacted>"
+    for scope in ("usage_401", "1.2.3", ""):
+        item = dict(
+            entry("acct-b"),
+            windows=[{"kind": "weekly", "scope": scope, "used_pct": 20}],
+        )
+        assert doc_of(item).accounts[0].windows[0].scope == "<redacted>"
+
+
+def test_restored_last_ok_cannot_republish_old_metadata() -> None:
+    from harness_host.accounts.runner import state_from_records
+
+    raw = {
+        "provider": "claude",
+        "account": "acct-b",
+        "source": "usage",
+        "status": "ok",
+        "observed_at": NOW,
+        "cause": "example_user",
+        "windows": [
+            {"kind": "weekly", "used_pct": 10, "scope": "internal.example.invalid"}
+        ],
+    }
+    restored = state_from_records([{"last_ok": [raw]}])
+    reading = restored.book.last_ok_of("claude", "acct-b")
+    assert reading is not None
+    assert reading.cause == reading.windows[0].scope == "<redacted>"
+
+
+def test_log_retries_short_writes_under_the_runner_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log"
+    log.write_bytes(b'{"partial":')
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"], claude_sources=""))
+    write = os.write
+
+    def short(fd: int, data: bytes) -> int:
+        return write(fd, data[:7])
+
+    monkeypatch.setattr(os, "write", short)
+    assert (
+        run_dry(policy, log, env_for(tmp_path, FakeHttp(doc_bytes())), max_checks=2)
+        == 0
+    )
+    torn, first, second = log.read_bytes().splitlines()
+    assert torn == b'{"partial":'
+    assert [json.loads(row)["check"] for row in (first, second)] == [1, 2]
+    assert restore(log).checks == 2
+
+
+def test_log_rejects_zero_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"], claude_sources=""))
+    log = tmp_path / "log"
+
+    def stalled(fd: int, data: bytes) -> int:
+        return 0
+
+    monkeypatch.setattr(os, "write", stalled)
+    assert (
+        run_dry(policy, log, env_for(tmp_path, FakeHttp(doc_bytes())), max_checks=1)
+        == 2
+    )
+    assert log.read_bytes() == b""
+
+
+def test_recovery_budget_reports_and_refuses_partial_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_host.accounts import runner
+
+    monkeypatch.setattr(runner, "MAX_HISTORY_BYTES", 100)
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"], claude_sources=""))
+    log = tmp_path / "log"
+    log.write_bytes(b"x" * 80)
+    assert runner.log_records(log) == []
+    assert "accounts_history_near_limit bytes_read=80" in capsys.readouterr().err
+    log.write_bytes(b"x" * 101)
+    assert main(["plan", "--policy", str(policy), "--log", str(log)]) == 2
+    assert "accounts_history_too_large" in capsys.readouterr().err
+    assert (
+        run_dry(policy, log, env_for(tmp_path, FakeHttp(doc_bytes())), max_checks=1)
+        == 2
+    )
+    assert "accounts_history_too_large" in capsys.readouterr().err
+    assert log.read_bytes() == b"x" * 101
+
+
+@pytest.mark.parametrize("line", [b'{"schema":"other"}\n', b"x", b"x\n"])
+def test_log_recovery_has_a_total_byte_budget(
+    line: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_host.accounts import runner
+
+    log = tmp_path / "log"
+    payload = line * 31 + b"\n"
+    monkeypatch.setattr(runner, "TAIL_BYTES", 13)
+    monkeypatch.setattr(runner, "MAX_HISTORY_BYTES", len(payload))
+    log.write_bytes(payload)
+    assert runner.log_records(log) == []
+    log.write_bytes(b"x" + payload)
+    with pytest.raises(OSError, match="history"):
+        runner.log_records(log)
+    log.write_bytes(b"x" * (len(payload) + 1))
+    with pytest.raises(OSError, match="history"):
+        runner.log_records(log)
+    # Once enough good checks have been read, the older file size does not matter.
+    valid = (json.dumps({"schema": runner.LOG_SCHEMA}) + "\n").encode() * HISTORY
+    monkeypatch.setattr(runner, "MAX_HISTORY_BYTES", len(valid) + 1)
+    log.write_bytes(payload * 64 + valid)
+    assert len(runner.log_records(log)) == HISTORY

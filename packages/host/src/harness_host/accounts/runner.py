@@ -21,7 +21,12 @@ from types import FrameType
 from typing import BinaryIO
 
 from harness_core.errors import HarnessError
-from harness_core.files import ensure_private_dir, exclusive_lock, open_private_append
+from harness_core.files import (
+    ensure_private_dir,
+    exclusive_lock,
+    open_private_append,
+    write_all,
+)
 from harness_host.accounts._jsonish import arr, num, obj, text
 from harness_host.accounts.inputs import open_input
 from harness_host.accounts.planner import (
@@ -45,11 +50,27 @@ from harness_host.accounts.readings import HISTORY, Reading, ReadingBook, Status
 from harness_host.accounts.sources.t3cache import T3Snapshot, read_snapshot
 from harness_host.accounts.sources.usage_cache import fetch_usage_doc
 from harness_host.accounts.sources.usage_command import run_usage_command
-from harness_host.accounts.sources.usage_doc import DocAccount, DocProblem, UsageDoc
+from harness_host.accounts.sources.usage_doc import (
+    MAX_DOCUMENT_BYTES,
+    DocAccount,
+    DocProblem,
+    UsageDoc,
+)
 
 LOG_SCHEMA = "agent-harness/accounts-dryrun/1"
 TAIL_BYTES = 256 * 1024  # page size, independent of the number of accounts in a record
+# Bound recovery against a damaged or foreign log. Two 1,000-account checks
+# measured 1,695,285 bytes. Allow four 1 MiB usage documents per check
+# (4.9x measured), pooled across HISTORY for larger or split records.
+MAX_HISTORY_BYTES = HISTORY * 4 * MAX_DOCUMENT_BYTES
 WAIT_SLICE_S = 30.0  # a wait is cut into slices, so a wall clock that jumps (suspend, NTP) is noticed
+
+
+class HistoryTooLarge(OSError):
+    def __init__(self) -> None:
+        super().__init__(
+            "accounts_history_too_large: check the log or select a new log"
+        )
 
 
 def _wait(stop: threading.Event, seconds: float) -> object:
@@ -446,8 +467,17 @@ def _tail_lines(stream: BinaryIO) -> Generator[bytes]:
     """Newest complete lines first, in fixed-size reads. Never buffer a torn suffix."""
     pos = stream.seek(0, os.SEEK_END)
     parts: deque[bytes] | None = None
+    remaining = MAX_HISTORY_BYTES
     while pos:
-        size = min(pos, TAIL_BYTES)
+        if not remaining:
+            raise HistoryTooLarge
+        size = min(pos, TAIL_BYTES, remaining)
+        if remaining > MAX_HISTORY_BYTES // 5 >= remaining - size:
+            print(
+                f"accounts_history_near_limit bytes_read={MAX_HISTORY_BYTES - remaining + size}",
+                file=sys.stderr,
+            )
+        remaining -= size
         pos -= size
         stream.seek(pos)
         block = stream.read(size)
@@ -557,8 +587,8 @@ def _append_record(log_path: Path, record: dict[str, object]) -> None:
         if size and os.pread(fd, 1, size - 1) != b"\n":
             # Isolate a torn final record in the same append as the new one.
             line = b"\n" + line
-        if os.write(fd, line) != len(line):
-            raise OSError("short log write")
+        # The runner holds its exclusive log lock across all short writes.
+        write_all(fd, line)
     finally:
         os.close(fd)
 
@@ -606,6 +636,9 @@ def run_dry(
                     if left <= 0:
                         break
                     env.wait(stop, min(left, WAIT_SLICE_S))
+    except HistoryTooLarge as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except (HarnessError, OSError) as exc:
         if isinstance(exc, HarnessError) and exc.code in (
             "state_lock_busy",

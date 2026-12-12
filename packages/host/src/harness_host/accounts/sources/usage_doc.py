@@ -30,26 +30,30 @@
   read now, for example its access token ran out while idle).
 - `asked`: for `no_reading`, false when the tool did not ask (nothing cached yet, an expired token it will not
   refresh). Only asked readings count toward "no reading twice".
-- `cause`: a short code (`[a-z0-9_]`, at most 64 characters), never a value. Any other text is replaced.
+- `cause`: only a known status code from `readings._CAUSES` is logged. Other values become `<redacted>`.
 - `read_at`: when this account's reading was taken. Defaults to the document's `read_at`.
 - `windows[].kind`: `five_hour`, `weekly` or `other`. `scope` names a model-scoped limit, which is logged and not
-  planned on. `used_pct` is 0–100.
+  planned on. Only names from `readings._SCOPES` survive. Unknown names remain scoped as `<redacted>`.
+  `used_pct` is 0–100.
 
 A document that does not fit is refused as a whole (`usage_document_shape`), with its shape (schema fields and types
 only) kept for the log.
 """
 
 import json
-import string
 from dataclasses import dataclass, field
 
 from harness_host.accounts._jsonish import arr, num, obj, text
-from harness_host.accounts.readings import Status, Window
-from harness_host.accounts.sources.t3cache import parse_time, safe_metadata, shape_of
+from harness_host.accounts.readings import (
+    Status,
+    Window,
+    safe_cause,
+    safe_scope,
+)
+from harness_host.accounts.sources.t3cache import parse_time, shape_of
 
 SCHEMA = "agent-harness/usage/1"
 KINDS = frozenset({"five_hour", "weekly", "other"})
-_CAUSE_CHARS = frozenset(string.ascii_lowercase + string.digits + "_")
 # A usage document lists one person's accounts, a dozen or so. This bounds what the parser holds, and a larger
 # answer is refused, never cut.
 MAX_DOCUMENT_BYTES = 1024 * 1024
@@ -126,14 +130,9 @@ def parse_usage_doc(raw: bytes) -> UsageDoc | DocProblem:
                     str(kind),
                     used,
                     parse_time(w.get("resets_at")),
-                    safe_metadata(scope),
+                    safe_scope(scope),
                 )
             )
-        cause = text(a.get("cause"))
-        if cause is not None and not (
-            0 < len(cause) <= 64 and set(cause) <= _CAUSE_CHARS
-        ):
-            cause = "unspecified"
         retry = num(a.get("retry_after_s"))
         accounts.append(
             DocAccount(
@@ -141,7 +140,7 @@ def parse_usage_doc(raw: bytes) -> UsageDoc | DocProblem:
                 a.get("in_use") is True,
                 status,
                 a.get("asked") is not False,
-                safe_metadata(cause),
+                safe_cause(a.get("cause")),
                 parse_time(a.get("read_at")) or read_at,
                 retry if retry is not None and retry >= 0 else None,
                 a.get("limit_reached") is True,

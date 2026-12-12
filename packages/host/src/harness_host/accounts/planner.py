@@ -198,8 +198,45 @@ def broken_cause(series: Sequence[Reading]) -> str | None:
     return None
 
 
+def next_qualifying_reset(
+    windows: Sequence[Window],
+    blocked: bool,
+    reserve: float,
+    now: float,
+    minimum: float,
+    until_at: float | None,
+) -> float | None:
+    """All insufficient windows must reset. A standalone block clears on any general reset."""
+    first = last = None
+    for w in windows:
+        if w.scope is not None:
+            continue
+        reset = w.resets_at
+        if reset is not None:
+            if reset <= now:
+                blocked = False
+                continue
+            first = reset if first is None else min(first, reset)
+        limit = 100.0 - reserve if w.kind == "weekly" else 100.0
+        remaining = limit - w.used_pct
+        if remaining <= 0 or remaining < minimum:
+            if reset is None:
+                return None
+            last = reset if last is None else max(last, reset)
+    wake = last if last is not None else first if blocked else None
+    if wake is not None and until_at is not None and wake >= until_at:
+        return None
+    return wake
+
+
 def room(
-    windows: Sequence[Window], blocked: bool, reserve: float, now: float
+    windows: Sequence[Window],
+    blocked: bool,
+    reserve: float,
+    now: float,
+    *,
+    minimum: float = 0,
+    until_at: float | None = None,
 ) -> tuple[float, float, float | None, float | None, bool, float, float]:
     """(room at reserve, room at no reserve, regains room at reserve, at no reserve, a reset passed, and the room as
     read, before any passed reset, at reserve and at no reserve)."""
@@ -207,8 +244,6 @@ def room(
     heads0: list[float] = []
     heads_read: list[float] = []
     heads_read0: list[float] = []
-    blockers: list[float | None] = []
-    blockers0: list[float | None] = []
     reset_passed = False
     for w in windows:
         if w.scope is not None:
@@ -224,28 +259,21 @@ def room(
         h, h0 = limit - used, 100.0 - used
         heads.append(h)
         heads0.append(h0)
-        future = w.resets_at if w.resets_at is not None and w.resets_at > now else None
-        if h <= 0:
-            blockers.append(future)
-        if h0 <= 0:
-            blockers0.append(future)
     r = min(heads) if heads else 100.0 - reserve
     r0 = min(heads0) if heads0 else 100.0
     read = min(heads_read) if heads_read else r
     read0 = min(heads_read0) if heads_read0 else r0
-    if blocked and not reset_passed:
-        r, r0, read, read0 = min(r, 0.0), min(r0, 0.0), min(read, 0.0), min(read0, 0.0)
-        if not blockers:
-            blockers.append(None)
-        if not blockers0:
-            blockers0.append(None)
+    if blocked:
+        read, read0 = min(read, 0.0), min(read0, 0.0)
+        if not reset_passed:
+            r, r0 = min(r, 0.0), min(r0, 0.0)
 
-    def until(bs: list[float | None], value: float) -> float | None:
-        if value > 0 or not bs or any(b is None for b in bs):
+    def wake(remaining: float, keep: float) -> float | None:
+        if remaining > 0 and remaining >= minimum:
             return None
-        return max(b for b in bs if b is not None)
+        return next_qualifying_reset(windows, blocked, keep, now, minimum, until_at)
 
-    return r, r0, until(blockers, r), until(blockers0, r0), reset_passed, read, read0
+    return r, r0, wake(r, reserve), wake(r0, 0), reset_passed, read, read0
 
 
 def rate(series: Sequence[Reading], kind: str) -> float | None:
@@ -283,6 +311,8 @@ def view(
     book: ReadingBook,
     now: float,
     allowance: float,
+    *,
+    current: bool = True,
 ) -> View:
     series = book.series(provider, account.account)
     latest = series[-1] if series else None
@@ -304,7 +334,12 @@ def view(
     before = before0 = None
     if reading is not None:
         r, r0, bu, bu0, passed, before, before0 = room(
-            reading.windows, reading.blocked, account.reserve_pct, now
+            reading.windows,
+            reading.blocked,
+            account.reserve_pct,
+            now,
+            minimum=0 if current else account.min_room_pct,
+            until_at=account.until_at,
         )
     return View(
         provider,
@@ -457,7 +492,11 @@ def plan_provider(
     now: float,
 ) -> tuple[Decision, list[Alert], list[View], list[tuple[float, str]]]:
     allowance = allowance_s(policy)
-    views = [view(p.name, a, i, book, now, allowance) for i, a in enumerate(p.accounts)]
+    iu = in_use or InUse(None, False, "none", "no_in_use_source")
+    views = [
+        view(p.name, a, i, book, now, allowance, current=a.account == iu.account)
+        for i, a in enumerate(p.accounts)
+    ]
     alerts: list[Alert] = []
     events: list[tuple[float, str]] = []
     for v in views:
@@ -472,7 +511,6 @@ def plan_provider(
             and latest.cause == "no_source"
         ):
             alerts.append(Alert(p.name, v.account, "no_source"))
-    iu = in_use or InUse(None, False, "none", "no_in_use_source")
     if p.mode == "report":
         return (
             Decision(p.name, "report", iu.account, None, "report_only"),

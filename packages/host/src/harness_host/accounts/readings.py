@@ -51,6 +51,52 @@ NOT_ASKED = frozenset(
 )
 
 
+# Only documented metadata values can enter a log, including last_ok on restart.
+# An unknown model scope must stay non-null so it never consumes general room.
+REDACTED = "<redacted>"
+_SCOPES = frozenset({"model", "seven_day_model", "five_hour_model"})
+_CAUSES = NOT_ASKED | {
+    "cache_empty",
+    "nothing_cached",
+    "no_in_use_reading",
+    "t3_no_windows",
+    "t3_usage_stale",
+    "sign_in_dead",
+    "sign_in_refused",
+    "sign_in_conflict",
+    "token_expired",
+    "invalid_grant",
+    "usage_401",
+    "usage_auth",
+    "usage_other",
+    "refresh_outcome_unknown",
+    "rate_limited_429",
+    "upstream_502",
+    "upstream_no_answer",
+    "hub_404",
+    "hub_500",
+    "hub_busy",
+    "hub_blocked",
+    "hub_cooldown",
+}
+
+
+def safe_scope(value: object) -> str | None:
+    return (
+        value
+        if value is None or (isinstance(value, str) and value in _SCOPES)
+        else REDACTED
+    )
+
+
+def safe_cause(value: object) -> str | None:
+    return (
+        value
+        if value is None or (isinstance(value, str) and value in _CAUSES)
+        else REDACTED
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Window:
     """One usage window. `kind` is "five_hour", "weekly" or "other"; `scope` names a model-scoped limit, which is
@@ -77,7 +123,7 @@ class Window:
         kind, used = text(o.get("kind")), num(o.get("used_pct"))
         if kind is None or used is None:
             return None
-        return Window(kind, used, num(o.get("resets_at")), text(o.get("scope")))
+        return Window(kind, used, num(o.get("resets_at")), safe_scope(o.get("scope")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +200,7 @@ class Reading:
             source,
             windows,
             o.get("blocked") is True,
-            text(o.get("cause")),
+            safe_cause(o.get("cause")),
             text(o.get("detail")),
             num(o.get("retry_after_s")),
             o.get("asked") is not False,

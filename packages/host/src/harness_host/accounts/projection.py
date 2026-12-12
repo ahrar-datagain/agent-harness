@@ -18,6 +18,7 @@ from harness_host.accounts.planner import (
     allowance_s,
     candidate_rank,
     decide,
+    next_qualifying_reset,
     room,
     usable_reading,
     view,
@@ -83,12 +84,15 @@ class _Account:
             return
         updated: list[Window] = []
         passed = v.reset_passed
+        peak_room = v.room_before_reset
+        peak_room0 = v.room_before_reset_no_reserve
+        assert peak_room is not None and peak_room0 is not None
         for w in self.windows:
             start, used, reset = self.at, w.used_pct, w.resets_at
+            rate = rates.get(w.kind, 0)
             if reset is not None and reset <= now:
                 passed = True
                 self.blocked = False
-                used = 0.0
                 period = (
                     WEEK_S
                     if w.kind == "weekly"
@@ -96,26 +100,33 @@ class _Account:
                     if active and w.kind == "five_hour"
                     else None
                 )
+                # Integrate right up to the reset even if no earlier event
+                # inspected this account. A complete intervening period may
+                # also have filled before the last reset.
+                peak = used + rate * max(0, reset - start) / 3600
                 if period is not None:
+                    if now - reset >= period:
+                        peak = max(peak, rate * period / 3600)
                     reset += ((now - reset) // period) * period
+                headroom = 100.0 - min(100.0, peak)
+                reserve = self.policy.reserve_pct if w.kind == "weekly" else 0
+                peak_room = min(peak_room, headroom - reserve)
+                peak_room0 = min(peak_room0, headroom)
+                used = 0.0
                 start = max(start, reset)
                 reset = reset + period if period is not None else None
-            used = min(100.0, used + rates.get(w.kind, 0) * (now - start) / 3600)
+            used = min(100.0, used + rate * (now - start) / 3600)
             updated.append(Window(w.kind, used, reset))
         self.at = now
         self.windows = tuple(updated)
         r, r0, bu, bu0, _, before, before0 = room(
-            updated, self.blocked, self.policy.reserve_pct, now
+            updated, self.blocked, self.policy.reserve_pct, now, until_at=v.until_at
         )
         # A simulated reset is not a new reading. It cannot promote an
         # unconfirmed switch target above one that already had room.
-        if (
-            passed
-            and v.room_before_reset is not None
-            and v.room_before_reset_no_reserve is not None
-        ):
-            before = min(before, v.room_before_reset)
-            before0 = min(before0, v.room_before_reset_no_reserve)
+        if passed:
+            before = min(before, peak_room)
+            before0 = min(before0, peak_room0)
         self.state = replace(
             v,
             room_pct=r,
@@ -188,10 +199,16 @@ class _Rotation:
         if v.broken is None and v.skip is None and rank >= Rank.RESERVE:
             # Even a reserve candidate can regain ordinary room while we spend.
             fallback = self.spend and rank == Rank.SKIP
-            blocked = v.blocked_until_no_reserve if fallback else v.blocked_until
-            reset = blocked if blocked is not None else a.next_reset()
-            if v.until_at is not None and reset >= v.until_at:
-                reset = math.inf
+            wake = next_qualifying_reset(
+                a.windows,
+                a.blocked,
+                0 if fallback else a.policy.reserve_pct,
+                a.at,
+                a.policy.min_room_pct,
+                v.until_at,
+            )
+            if wake is not None:
+                reset = wake
         self.resets[self.base + i] = (reset, i)
 
     def _combine(self, node: int) -> None:
@@ -222,6 +239,17 @@ class _Rotation:
                 return self.ranks[node + 1]
             node //= 2
         return best
+
+    def earliest(self, now: float) -> float:
+        # Drift can delay a previously qualifying reset, even indefinitely.
+        # Verify just the earliest entry until the minimum is current.
+        while True:
+            reset, i = self.resets[1]
+            if reset == math.inf or self.accounts[i].at == now:
+                return reset
+            a = self.accounts[i]
+            a.advance(now, a.rates(), active=False)
+            self.update(i)
 
     def pick(self, now: float, after: int) -> tuple[Rank, _Account | None]:
         while self.resets[1][0] <= now:
@@ -270,16 +298,15 @@ def _project_provider(
     t = now
     while t < end:
         if current:
-            current.advance(t, {} if parked else workload, active=True)
+            current.advance(t, {} if parked else workload, active=not parked)
         v = current.state if current else None
         order = v.order if v else None
         rank, target = idle.pick(t, order if order is not None else -1)
-        earliest = idle.resets[1][0]
+        earliest = idle.earliest(t) if target is None else math.inf
         if current and v and v.skip is None and v.broken is None:
             blocked = v.blocked_until_no_reserve if spend else v.blocked_until
-            earliest = min(
-                earliest, blocked if blocked is not None else current.next_reset()
-            )
+            if blocked is not None:
+                earliest = min(earliest, blocked)
         d = decide(
             p,
             v,

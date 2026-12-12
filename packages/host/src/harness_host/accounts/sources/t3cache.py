@@ -12,10 +12,9 @@ from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
-from harness_core.leak import Ruleset, scan_text
 from harness_host.accounts._jsonish import arr, num, obj, text
 from harness_host.accounts.inputs import read_input
-from harness_host.accounts.readings import Window
+from harness_host.accounts.readings import REDACTED, Window, safe_scope
 
 DRIVER_FILES = {
     "claude": "claudeAgent.json",
@@ -71,9 +70,8 @@ def window_kind(seconds: float | None) -> str:
     return "other"
 
 
-_RULES = Ruleset.local()
 # Object keys can themselves be credentials or identities. Only the schema's
-# field names may appear in diagnostics, even if a new name passes the scanner.
+# field names may appear in diagnostics, even when a new name looks harmless.
 _FIELDS = frozenset(
     {
         "schema",
@@ -105,11 +103,20 @@ _FIELDS = frozenset(
 )
 
 
-def safe_metadata(value: str | None) -> str | None:
-    """Free-form source metadata may be logged, but never an identity or a leak hit."""
-    if value is not None and ("@" in value or not scan_text(_RULES, value).ok):
-        return "<redacted>"
-    return value
+def _version(value: object) -> str | None:
+    """Only a canonical numeric major.minor.patch with up to three digits per part."""
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) <= 11 and value.isascii():
+        parts = value.split(".")
+        if len(parts) == 3 and all(
+            1 <= len(part) <= 3
+            and part.isdecimal()
+            and (len(part) == 1 or part[0] != "0")
+            for part in parts
+        ):
+            return value
+    return REDACTED
 
 
 def shape_of(value: object, depth: int = 0) -> object:
@@ -156,7 +163,7 @@ def parse_snapshot(provider: str, data: object) -> T3Snapshot:
                     window_kind(None if minutes is None else minutes * 60),
                     used,
                     parse_time(w.get("resetsAt")),
-                    None if wid in GENERAL_IDS else safe_metadata(wid or "unnamed"),
+                    None if wid in GENERAL_IDS else safe_scope(wid),
                 )
             )
     identity = text(auth.get("email"))
@@ -167,7 +174,7 @@ def parse_snapshot(provider: str, data: object) -> T3Snapshot:
         parse_time(o.get("checkedAt")),
         usage_checked,
         tuple(windows),
-        safe_metadata(text(o.get("version"))),
+        _version(o.get("version")),
         text(o.get("instanceId")),
     )
 

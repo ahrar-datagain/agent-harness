@@ -32,6 +32,7 @@ from harness_host.accounts.projection import project, render
 from harness_host.accounts.readings import ReadingBook
 from harness_host.accounts.runner import (
     Env,
+    HistoryTooLarge,
     collect,
     describe,
     log_records,
@@ -102,6 +103,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
             records = log_records(Path(args.log))
             state = state_from_records(records)
             in_use, at = _newest_in_use(records)
+        except HistoryTooLarge as exc:
+            print(exc, file=sys.stderr)
+            return 2
         except OSError:
             print("accounts: the log cannot be read safely", file=sys.stderr)
             return 2

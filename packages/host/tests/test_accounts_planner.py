@@ -5,6 +5,8 @@ account, end when someone switches by hand), and must come out differently there
 """
 
 import datetime as dt
+import random
+from dataclasses import replace
 from pathlib import Path
 
 from harness_host.accounts.planner import (
@@ -628,3 +630,182 @@ def test_projection_crosses_the_reserve_boundary_before_exhaustion() -> None:
         B,
         NOW + H,
     )
+
+
+def test_permanent_blocker_cannot_wake_on_another_window() -> None:
+    windows = (Window("weekly", 100), Window("five_hour", 20, NOW + H))
+    b = book([ok(A, 100, NOW + 10 * H), replace(ok(B, 100), windows=windows)])
+    p = pol(acct(A), acct(B))
+    live = plan(p, b, using(A), NOW)
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and live.decisions[0].park_until == NOW + 10 * H
+    assert steps[0].park_until == live.decisions[0].park_until
+    assert [(s.at, s.action) for s in steps] == [
+        (NOW, "park"),
+        (NOW + 10 * H, "resume"),
+    ]
+
+
+def test_parked_account_with_no_possible_reset_stays_asleep() -> None:
+    from unittest.mock import patch
+
+    from harness_host.accounts import projection
+    from harness_host.accounts.planner import decide
+
+    windows = (Window("weekly", 100), Window("five_hour", 20, NOW + H))
+    b = book([replace(ok(A, 100), windows=windows)])
+    p = pol(acct(A))
+    assert plan(p, b, using(A), NOW).decisions[0].park_until is None
+    with patch.object(projection, "decide", wraps=decide) as decisions:
+        steps, complete = project(p, b, using(A), NOW)
+    assert complete and len(steps) == decisions.call_count == 1
+    assert steps[0].action == "park" and steps[0].park_until is None
+
+
+def test_parked_time_does_not_restart_a_five_hour_window() -> None:
+    p = pol(acct(A))
+    windows = (Window("weekly", 100, NOW + 2 * H), Window("five_hour", 20, NOW + H))
+    previous = replace(windows[1], used_pct=4)
+    b = book(
+        [replace(ok(A, 100, at=NOW - H), windows=(windows[0], previous))],
+        [replace(ok(A, 100), windows=windows)],
+    )
+    steps, complete = project(p, b, using(A), NOW, 10)
+    assert complete
+    assert [(s.action, s.at) for s in steps] == [
+        ("park", NOW),
+        ("resume", NOW + 2 * H),
+        ("park", NOW + 8.25 * H),
+    ]
+
+
+def test_minimum_room_wakes_only_when_the_target_can_qualify() -> None:
+    p = pol(acct(A), acct(B, min_room=15))
+    b = book(
+        [
+            ok(A, 100),
+            replace(
+                ok(B, 90),
+                windows=(
+                    Window("weekly", 90, NOW + 60),
+                    Window("five_hour", 95, NOW + 90),
+                    Window("other", 10, NOW + 10),
+                ),
+            ),
+        ]
+    )
+    live = plan(p, b, using(A), NOW)
+    assert live.decisions[0].park_until == NOW + 90
+    assert live.next_event == live.next_wake == NOW + 210
+    steps, _ = project(p, b, using(A), NOW)
+    assert steps[0].park_until == NOW + 90
+    assert steps[1].at == NOW + 90 and steps[1].account == B
+    assert act(plan(p, b, using(B), NOW)) == ("stay", B)
+
+
+def test_explicit_block_wakes_at_first_general_reset() -> None:
+    p = pol(acct(A), acct(B))
+    b = book(
+        [
+            ok(A, 100),
+            replace(
+                ok(B, 10),
+                blocked=True,
+                windows=(
+                    Window("weekly", 10, NOW + 80),
+                    Window("five_hour", 20, NOW + 60),
+                    Window("weekly", 90, NOW + 20, "model"),
+                ),
+            ),
+        ]
+    )
+    live = plan(p, b, using(A), NOW)
+    assert live.decisions[0].park_until == NOW + 60
+    assert live.next_event == live.next_wake == NOW + 180
+    steps, _ = project(p, b, using(A), NOW)
+    assert steps[0].park_until == NOW + 60 and steps[1].account == B
+    assert not plan(p, b, using(A), NOW + 60).decisions[0].confirmed
+
+
+def test_reset_after_policy_cutoff_cannot_qualify() -> None:
+    p = pol(acct(A), acct(B, until_at=NOW + 60))
+    b = book([ok(A, 100), ok(B, 100, NOW + 60)])
+    live = plan(p, b, using(A), NOW)
+    assert live.next_event == FAR + 120 and live.decisions[0].park_until == FAR
+    steps, _ = project(p, b, using(A), NOW)
+    assert steps[0].park_until == FAR
+
+
+def test_idle_drift_before_reset_is_independent_of_inspection_time() -> None:
+    p = pol(acct(A, until_at=NOW + 4 * H), acct(B), acct(C))
+    reset = NOW + 3 * H
+    targets: list[str | None] = []
+    for unrelated_reset in (None, 20):
+        b = book(
+            [ok(B, 20, resets=reset, at=NOW - H)],
+            [ok(A, 10, five=unrelated_reset), ok(B, 50, resets=reset), ok(C, 10)],
+        )
+        steps, complete = project(p, b, using(A), NOW, 5)
+        assert complete and steps[0].at == NOW + 4 * H
+        targets.append(steps[0].account)
+    # B fills before its reset. Only C has room confirmed by a reading.
+    assert targets == [C, C]
+
+
+def test_projection_matches_live_planner_with_idle_drift_and_missing_resets() -> None:
+    """Compare initial parks and forced rotations against independently aged readings."""
+    rng = random.Random(6751)
+    cutoff = NOW + 4 * H
+    mismatches: list[tuple[int, float, object, object]] = []
+    for trial in range(300):
+        policies = [acct(A, until_at=cutoff)]
+        previous: list[Reading] = []
+        initial: list[Reading] = []
+        aged: list[Reading] = []
+        for i in range(rng.randint(1, 6)):
+            label = f"acct-{i}"
+            policies.append(
+                acct(
+                    label,
+                    reserve=rng.choice([0, 10, 25]),
+                    min_room=rng.choice([0, 10, 30]),
+                )
+            )
+            prior: list[Window] = []
+            start: list[Window] = []
+            end: list[Window] = []
+            for kind in ("weekly", "five_hour"):
+                used = rng.choice([25, 50, 80, 95, 100])
+                drift = rng.choice([0, 5, 15, 25])
+                reset = rng.choice([None, NOW + H, NOW + 3 * H, NOW + 6 * H, FAR])
+                prior.append(Window(kind, used - drift, reset))
+                start.append(Window(kind, used, reset))
+                if reset is not None and reset <= cutoff:
+                    # Present the pre-reset peak as a passed window and the
+                    # subsequent usage as a new window to the live planner.
+                    end.append(
+                        Window(kind, min(100, used + drift * (reset - NOW) / H), reset)
+                    )
+                    following = reset + 7 * 24 * H if kind == "weekly" else None
+                    end.append(
+                        Window(kind, min(100, drift * (cutoff - reset) / H), following)
+                    )
+                else:
+                    end.append(Window(kind, min(100, used + 4 * drift), reset))
+            previous.append(replace(ok(label, 0, at=NOW - H), windows=tuple(prior)))
+            initial.append(replace(ok(label, 0), windows=tuple(start)))
+            aged.append(replace(ok(label, 0, at=cutoff), windows=tuple(end)))
+        p = pol(*policies, none=rng.choice(["park", "spend_reserves"]))
+        for when, readings in ((NOW, initial), (cutoff, aged)):
+            current = ok(A, 100 if when == NOW else 10)
+            inputs = book(previous, [current, *initial])
+            fresh = book([replace(current, observed_at=when), *readings])
+            d = plan(p, fresh, using(A), when).decisions[0]
+            steps, complete = project(p, inputs, using(A), NOW, 4.5)
+            assert complete
+            expected = (when, d.action, d.account, d.park_until)
+            first = steps[0]
+            actual = (first.at, first.action, first.account, first.park_until)
+            if actual != expected:
+                mismatches.append((trial, when, expected, actual))
+    assert not mismatches, (len(mismatches), mismatches[:3])
