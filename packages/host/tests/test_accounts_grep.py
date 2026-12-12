@@ -56,7 +56,7 @@ def offences(packages: Path) -> list[str]:
                     isinstance(fn, ast.Attribute)
                     and fn.attr in _CALLS
                     and isinstance(fn.value, ast.Name)
-                    and fn.value.id in modules
+                    and (fn.value.id == "re" or fn.value.id in modules)
                 )
             ):
                 continue
@@ -113,3 +113,9 @@ def test_multiline_parser_is_detected_without_flagging_adjacent_strings(
         "import re\nrow = re.compile(\n    r'other'\n)\nlabel = 'In use: '\n"
     )
     assert offences(tmp_path) == []
+
+
+def test_multiline_call_in_a_fragment_still_counts(tmp_path: Path) -> None:
+    path = tmp_path / "example.py"
+    path.write_text("row = re.compile(\n    r'In use: (.*)'\n)\n")
+    assert offences(tmp_path) == ["example.py:1: a regex over a table row for people"]

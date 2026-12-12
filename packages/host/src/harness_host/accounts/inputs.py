@@ -14,7 +14,7 @@ from harness_core.files import FILE_MODE
 def open_input(path: Path, *, private: bool = False) -> Generator[BinaryIO]:
     """Validate the opened file before reading any data, even on a concurrent rename."""
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
+    try:
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
@@ -23,7 +23,10 @@ def open_input(path: Path, *, private: bool = False) -> Generator[BinaryIO]:
             or (private and stat.S_IMODE(info.st_mode) != FILE_MODE)
         ):
             raise PermissionError("unsafe account input")
-        yield stream
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
 
 
 def read_input(path: Path, limit: int, *, private: bool = False) -> bytes:

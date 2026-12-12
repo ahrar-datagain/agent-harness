@@ -925,3 +925,22 @@ def test_log_pages_preserve_split_records_and_ignore_partial_suffix(
     for size in (1, 13, len(data) // 2, len(data), len(data) + 1):
         monkeypatch.setattr(runner, "TAIL_BYTES", size)
         assert runner.log_records(log) == records[-HISTORY:]
+
+
+def test_rejected_directory_does_not_leak_a_descriptor(tmp_path: Path) -> None:
+    import errno
+    from contextlib import suppress
+    from unittest.mock import patch
+
+    # Exercise a real directory descriptor. Constructing a buffered reader
+    # on it fails before the reader takes responsibility for closing it.
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        with patch.object(os, "open", return_value=fd):
+            assert read_key(tmp_path) == "usage_key_unsafe"
+        with pytest.raises(OSError) as exc:
+            os.fstat(fd)
+        assert exc.value.errno == errno.EBADF
+    finally:
+        with suppress(OSError):
+            os.close(fd)
