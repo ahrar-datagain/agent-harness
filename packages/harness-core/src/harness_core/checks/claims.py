@@ -875,30 +875,64 @@ def _current(pin: d.VersionRef, view: d.View, now: int) -> None:
         _require(clock.parse_utc_stamp(view.record.expires) > now, "revoked")
 
 
-def scope_ended(pin: d.VersionRef, view: d.View) -> bool:
-    """An expiry or a renewal in this family, as of the receiver's snapshot."""
-    head = view.version
+def _bound_fate(pin: d.VersionRef, view: d.View | d.PinFate) -> d.PinFate | None:
+    if isinstance(view, d.View):
+        if view.gaps or view.status == "missing":
+            return None
+        fate = view.fate
+    else:
+        fate = view
+    if fate is None or fate.pin != pin:
+        return None
+    original = fate.original
     if (
-        pin.ref.kind != "scope"
-        or view.status != "invalidated"
-        or view.gaps
-        or type(view.record) is not d.Scope
-        or view.provenance is None
-        or view.provenance.source not in ("person", "policy", "delegation")
-        or head is None
+        original.ref != pin.ref
+        or original.event_id != pin.event_id
+        or original.parents != tuple(parent.pin for parent in fate.parents)
     ):
-        return False
-    if head == pin:
-        return view.invalidation == "expired"
-    before, after = pin.ref.key, head.ref.key
+        return None
+    return fate
+
+
+def scope_ended(pin: d.VersionRef, view: d.View | d.PinFate) -> bool:
+    """Accept an exact view or a parent proof from a gap-free, bound snapshot."""
+    fate = _bound_fate(pin, view)
     return (
-        view.invalidation in ("superseded", "expired")
-        and head.ref.family == pin.ref.family
-        and (before.tenant, before.project) == (after.tenant, after.project)
-        and after.scope_revision > before.scope_revision
-        and head.revision > pin.revision
-        and head.position > pin.position
+        fate is not None
+        and pin.ref.kind == "scope"
+        and fate.original.provenance.source in ("person", "policy", "delegation")
+        and fate.interruption is None
+        and fate.scope_ended
     )
+
+
+def _history(
+    pin: d.VersionRef, view: d.View, held: frozenset[d.VersionRef] = frozenset()
+) -> d.PinFate:
+    """Check the original and the store's complete interval, including parents."""
+    if view.gaps:
+        raise _Hold(view.gaps[0], "pending", d.GAP_REMEDIES[view.gaps[0]])
+    fate = _bound_fate(pin, view)
+    if fate is None:
+        raise _Hold()
+    change = fate.interruption
+    # Formal gaps and accepted work are explicitly named, held claim pins.
+    # Their status also appears in a dependent claim's parent summary.
+    if change and not (
+        change.cause == "failed"
+        and change.version.ref.kind == "claim"
+        and change.version in held
+    ):
+        if change.version == pin and type(fate.original.body) is d.Claim:
+            raise _Hold()
+        if change.cause == "failed":
+            raise _Hold("failed")
+        if change.version.ref.kind == "scope":
+            raise _Hold("revoked")
+        raise _Hold("stale")
+    if view.version != pin and not scope_ended(pin, fate):
+        raise _Hold("stale")
+    return fate
 
 
 def _ended(
@@ -910,6 +944,7 @@ def _ended(
 ) -> bool:
     """Follow actual parents. A stale dependency alone proves no history."""
     ended: set[d.VersionRef] = set()
+    held = gaps | open_work if open_work else gaps
     # An ancestor can also be named by a neighbour. Walk it here even
     # when only the other row supplied that pin to the common snapshot.
     closure = set(pins)
@@ -927,16 +962,17 @@ def _ended(
         body = view.record
         if _watch(pin, view):
             raise _Hold("watch")
-        if view.gaps:
-            raise _Hold(view.gaps[0], "pending", d.GAP_REMEDIES[view.gaps[0]])
         if view.status == "missing":
             raise _Hold("missing", "pending")
-        if view.version != pin and scope_ended(pin, view):
+        fate = _history(pin, view, held)
+        if scope_ended(pin, fate):
             ended.add(pin)
             continue
         if (
             body is None
             or view.version != pin
+            or body != fate.original.body
+            or view.provenance != fate.original.provenance
             or view.provenance is None
             or view.provenance.source == "file"
         ):
@@ -1137,27 +1173,28 @@ def _reading(
     _require(lineage.expires_ns is None or now < lineage.expires_ns, "expired")
     _require(clock.parse_utc_stamp(item.observed_at) <= now, "expired")
     _require(lineage.previous != item.source.pin, "stale")
-    original_scope = views[use.origin.scope]
-    if (
-        original_scope.version == use.origin.scope
-        and type(original_scope.record) is d.Scope
-    ):
-        _require(original_scope.record.expires > item.observed_at)
+    grant = _history(use.origin.scope, views[use.origin.scope]).original.body
+    _require(type(grant) is d.Scope and grant.expires > item.observed_at)
     if recording := lineage.recording:
         # Re-authenticate the original observation separately. Only its
         # assignment may have ended. It cannot provide today's authority.
-        original = views[recording.pin]
-        _ended((recording.pin, recording.original_scope), views, now, frozenset())
+        reading_fate = _history(recording.pin, views[recording.pin])
+        grant_fate = _history(recording.original_scope, views[recording.original_scope])
+        observation = reading_fate.original.body
+        origin = reading_fate.original.provenance
+        scope = grant_fate.original.body
         _require(
-            type(original.record) is d.Observation
-            and original.record.parent == recording.original_scope
-            and original.record.subject in _SUBJECTS[key.stage]
-            and original.record.runtime == recording.original.runtime
-            and original.record.observed_at == item.observed_at
-            and original.record.coverage.result == item.source.record
-            and type(original.provenance) is d.Provenance
-            and original.provenance.run == recording.original.run
-            and original.provenance.source == "recorder"
+            type(observation) is d.Observation
+            and type(scope) is d.Scope
+            and scope.expires > item.observed_at
+            and observation.parent == recording.original_scope
+            and reading_fate.parents == (grant_fate,)
+            and observation.subject in _SUBJECTS[key.stage]
+            and observation.runtime == recording.original.runtime
+            and observation.observed_at == item.observed_at
+            and observation.coverage.result == item.source.record
+            and origin.run == recording.original.run
+            and origin.source == "recorder"
             and recording.pin.position < item.source.pin.position
         )
         _require(
@@ -1172,6 +1209,7 @@ def _reading(
             and recording.original.environment == use.environment
             and recording.pin != item.source.pin
         )
+        _ended((recording.pin, recording.original_scope), views, now, frozenset())
     view = views[item.source.pin]
     body, origin = view.record, view.provenance
     if view.version != item.source.pin or body is None:
@@ -1313,12 +1351,8 @@ def _row(
                 _current(p, views[p], now)
             _require(not _watch(p, views[p]), "watch")
         record, origin = view.record, view.provenance
-        scope_body = views[key.scope].record
-        if (
-            type(scope_body) is d.Scope
-            and views[key.scope].version == key.scope
-            and req.origin.role != "recorder"
-        ):
+        scope_body = _history(key.scope, views[key.scope]).original.body
+        if type(scope_body) is d.Scope and req.origin.role != "recorder":
             _require(
                 (scope_body.actor, scope_body.role)
                 == (req.origin.actor, req.origin.role)
@@ -1418,6 +1452,21 @@ def _row(
         if exc.reason in _MISSING_PROOF and (
             exc.reason == "unproven" or any(scope_ended(p, views[p]) for p in pins)
         ):
+            # Missing information can short-circuit _reading before it has
+            # considered another use or the original behind a recording.
+            try:
+                for p in pins:
+                    if views[p].status != "missing":
+                        _history(p, views[p], gaps)
+                for use in req.uses:
+                    item = idx.records.get(use.source)
+                    if item and (rec := item.lineage.recording):
+                        _history(rec.pin, views[rec.pin])
+                        _history(rec.original_scope, views[rec.original_scope])
+            except _Hold as broken:
+                return decision(
+                    "hold", broken.status, broken.reason, broken.remedy
+                ), base
             return decision("report", "pending", "unproven", "reread_source"), base
         return decision("hold", exc.status, exc.reason, exc.remedy), base
 

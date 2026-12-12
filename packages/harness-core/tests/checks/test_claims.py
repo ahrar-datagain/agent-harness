@@ -757,11 +757,25 @@ def prepare(step: Facts, receiver: Receiver, stack: ExitStack) -> Call:
         if "original" in data:
             rec = data["recording"]
             prior = execution(data["original"])
-            prior_scope = add(
-                "prior" + name,
-                replace(primary.SCOPE, targets=targets, expires=clock.utc_stamp(10**9)),
-                primary.ORIGIN,
-            )
+            prior_template = replace(primary.SCOPE, targets=targets)
+            prior_grant = replace(prior_template, expires=clock.utc_stamp(10**9))
+            if data.get("delegated"):
+                parent = add("parent" + name, prior_template, primary.ORIGIN)
+                delegated = grants.grant_event(
+                    db,
+                    label + "prior" + name,
+                    replace(prior_grant, parent=parent),
+                    unit=primary.UNIT,
+                    origin=replace(
+                        primary.ORIGIN,
+                        source="delegation",
+                        actor=prior_template.actor,
+                        role=prior_template.role,
+                    ),
+                )
+                prior_scope = db.append(delegated, expected_revision=0).version
+            else:
+                prior_scope = add("prior" + name, prior_grant, primary.ORIGIN)
             old = replace(
                 primary.observation(
                     prior_scope, "review" if stage == "reviewed" else "test"
@@ -775,16 +789,39 @@ def prepare(step: Facts, receiver: Receiver, stack: ExitStack) -> Call:
             source = add(
                 "original" + name, old, replace(primary.RECORDER, run=prior.run)
             )
-            if data.get("renewed"):
+            if data.get("failed_between"):
+                recorded = db.check_current(source).fate
+                assert recorded
+                failed = replace(
+                    old, outcome=d.ObservationStatus.FAILED, gaps=("failed",)
+                )
                 db.append(
-                    primary.event(
-                        label + "prior" + name,
-                        replace(primary.SCOPE, targets=targets),
-                        project=db.project,
-                        generation=2,
+                    replace(
+                        recorded.original,
+                        body=failed,
+                        event_id=digest("failed")[:32],
+                        sequence=2,
                     ),
                     expected_revision=1,
                 )
+                db.append(
+                    replace(
+                        recorded.original, event_id=digest("recovered")[:32], sequence=3
+                    ),
+                    expected_revision=2,
+                )
+            if data.get("renewed"):
+                renewal = primary.event(
+                    label + "prior" + name,
+                    prior_template,
+                    project=db.project,
+                    generation=2,
+                )
+                if data.get("reissued"):
+                    grants.withdraw(db, prior_scope)
+                    db.append(replace(renewal, sequence=3), expected_revision=2)
+                else:
+                    db.append(renewal, expected_revision=1)
             producer = replace(primary.RECORDER, run=rec["run"])
             recording = c.Recording(
                 original_scope=prior_scope,
@@ -3168,6 +3205,8 @@ def test_scope_ended_distinguishes_renewal_from_withdrawal(tmp_path: Path) -> No
     assert not c.scope_ended(pin, live)
     assert c.scope_ended(pin, expired)
     assert c.scope_ended(pin, renewed)
+    assert not c.scope_ended(pin, replace(renewed, fate=None))
+    assert not c.scope_ended(pin, replace(renewed, fate=current.fate))
     assert not c.scope_ended(other, renewed)
     assert not c.scope_ended(
         pin, replace(renewed, status="gap", gaps=("incomplete_history",))
@@ -3176,6 +3215,46 @@ def test_scope_ended_distinguishes_renewal_from_withdrawal(tmp_path: Path) -> No
     assert not c.scope_ended(pin, withdrawn[0])
     assert not c.scope_ended(newer, withdrawn[1])
     assert not c.scope_ended(pin, d.View("missing"))
+
+
+def test_scope_ended_uses_the_bound_parent_from_the_same_snapshot(
+    tmp_path: Path,
+) -> None:
+    db = primary.store(tmp_path)
+    old = db.append(primary.event("grant"), expected_revision=0).version
+    reading = db.append(
+        primary.event("dispatch", primary.observation(old, "test")), expected_revision=0
+    ).version
+    new = db.append(primary.event("grant", generation=2), expected_revision=1).version
+
+    def parent() -> d.PinFate:
+        view = db.check_current(reading)
+        assert not view.gaps and view.fate and view.fate.pin == reading
+        (grant,) = view.fate.parents
+        return grant
+
+    prior = parent()
+    assert c.scope_ended(old, prior)
+    assert not c.scope_ended(new, prior)
+    grants.withdraw(db, new)
+    db.append(
+        replace(primary.event("grant", generation=3), sequence=4), expected_revision=3
+    )
+    assert not c.scope_ended(old, parent())
+
+
+def test_incomplete_use_cannot_hide_a_withdrawn_writer() -> None:
+    step, receiver = recipe("02.r.review-as-live")
+    with prepared(step, receiver) as call:
+        (item,) = call.batch.records
+        call.batch = replace(
+            call.batch,
+            records=(replace(item, lineage=replace(item.lineage, complete=False)),),
+        )
+        grants.withdraw(call.db, call.request.plan[0].key.scope)
+        result = call.check()
+        assert (result.verdict, result.reason) == ("hold", "revoked")
+        assert not result.statement and not result.proof
 
 
 @pytest.mark.parametrize(
@@ -3283,40 +3362,143 @@ def test_partition_local_row_refusals() -> None:
     assert c._MISSING_PROOF == missing  # pyright: ignore[reportPrivateUsage] -- partition internal refusal reasons
 
 
-@pytest.mark.parametrize("renewed", [False, True])
-def test_carried_reading_retains_its_separate_assignment(renewed: bool) -> None:
+@pytest.mark.parametrize("history", ["expired", "renewed", "reissued", "delegated"])
+def test_carried_reading_retains_its_separate_assignment(history: str) -> None:
     step = carried_result()
-    step["sources"]["receipt"]["renewed"] = renewed
+    step["sources"]["receipt"].update(
+        renewed=history != "expired",
+        reissued=history == "reissued",
+        delegated=history == "delegated",
+    )
     with prepared(step, Receiver(after_resolution_ns=2 * 10**9)) as call:
         (item,) = call.batch.records
         recording = item.lineage.recording
         assert recording
         original = call.db.check_current(recording.pin).record
         assert (
-            isinstance(original, d.Observation) and original.parent != item.source.pin
+            isinstance(original, d.Observation)
+            and original.parent
+            == recording.original_scope
+            != item.uses[0][1].origin.scope
         )
         with patch.object(call.db, "check_many", wraps=call.db.check_many) as snapshots:
             actual = call.check()
         prior = call.db.check_current(original.parent)
-        assert c.scope_ended(original.parent, prior)
-        assert (prior.version != original.parent) == renewed
-        assert actual.verdict == "allow" and actual.proof
-        (decision,) = actual.decisions
-        assert decision.proof and recording.pin in decision.proof.dependencies
         final = snapshots.call_args.args[0]
         assert (
             original.parent in final
             and recording.pin in final
             and item.source.pin in final
         )
-        assert prior.version
-        grants.withdraw(call.db, prior.version)
-        revoked = call.check()
+        assert prior.fate and prior.version
+        assert (prior.version != original.parent) == (history != "expired")
+        if history != "reissued":
+            assert c.scope_ended(original.parent, prior)
+            assert actual.verdict == "allow" and actual.proof
+            (decision,) = actual.decisions
+            assert decision.proof and recording.pin in decision.proof.dependencies
+            if history == "delegated":
+                (parent,) = prior.fate.parents
+                assert parent.pin not in final
+                grants.withdraw(call.db, parent.pin)
+            else:
+                grants.withdraw(call.db, prior.version)
+            actual = call.check()
+        broken, reading = call.db.check_many((original.parent, recording.pin))
         assert (
-            revoked.verdict == "hold"
-            and not revoked.proof
-            and revoked.reason == "stale"
+            broken.fate
+            and broken.fate.interruption
+            and broken.fate.interruption.cause == "withdrawn"
         )
+        assert not c.scope_ended(original.parent, broken)
+        assert reading.fate and reading.fate.interruption == broken.fate.interruption
+        if history == "delegated":
+            assert broken.fate.first and broken.fate.first.cause == "replaced"
+            assert broken.fate.dependency == broken.fate.interruption
+        if history in ("reissued", "delegated"):
+            assert (
+                broken.version
+                and call.db.check_current(broken.version).status == "current"
+            )
+        assert (actual.verdict, actual.reason, actual.status) == (
+            "hold",
+            "revoked",
+            "invalid",
+        )
+        assert not actual.proof and not actual.statement
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_interrupted_recording_precedes_missing_lineage(
+    failed: bool, complete: bool
+) -> None:
+    step = carried_result()
+    step["sources"]["receipt"].update(
+        renewed=True, reissued=not failed, failed_between=failed
+    )
+    with prepared(step, Receiver(after_resolution_ns=2 * 10**9)) as call:
+        (item,) = call.batch.records
+        call.batch = replace(
+            call.batch,
+            records=(replace(item, lineage=replace(item.lineage, complete=complete)),),
+        )
+        answer = call.check()
+        (row,) = answer.decisions
+        reason = "failed" if failed else "revoked"
+        assert (answer.verdict, answer.status, answer.reason, row.reason) == (
+            "hold",
+            "invalid",
+            reason,
+            reason,
+        )
+        assert not answer.proof and not answer.statement
+
+
+@pytest.mark.parametrize("damage", ["missing", "other-pin", "event", "parent", "grant"])
+def test_carry_requires_the_exact_original_and_parent_proofs(damage: str) -> None:
+    step = carried_result()
+    step["sources"]["receipt"]["renewed"] = True
+    with prepared(step, Receiver(after_resolution_ns=2 * 10**9)) as call:
+        (item,) = call.batch.records
+        recording = item.lineage.recording
+        assert recording
+        read = call.db.check_many
+
+        def snapshot(versions: c.Pins) -> tuple[d.View, ...]:
+            results = list(read(versions))
+            if recording.pin in versions:
+                i = versions.index(recording.pin)
+                grant = versions.index(recording.original_scope)
+                view = results[i]
+                fate = view.fate
+                assert fate
+                if damage == "missing":
+                    results[i] = replace(view, fate=None)
+                elif damage == "other-pin":
+                    results[i] = replace(
+                        view, fate=results[versions.index(item.source.pin)].fate
+                    )
+                elif damage == "event":
+                    results[i] = replace(
+                        view,
+                        fate=replace(
+                            fate,
+                            original=replace(
+                                fate.original, event_id=digest("wrong-event")[:32]
+                            ),
+                        ),
+                    )
+                elif damage == "parent":
+                    results[i] = replace(view, fate=replace(fate, parents=()))
+                else:
+                    results[grant] = replace(results[grant], fate=None)
+            return tuple(results)
+
+        with patch.object(call.db, "check_many", new=snapshot):
+            actual = call.check()
+        assert actual.verdict == "hold" and not actual.proof and not actual.statement
+        assert actual.reason == "wrong-proof"
 
 
 @pytest.mark.parametrize("damage", ["prior_runtime", "new_runtime", "prior_content"])

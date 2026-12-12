@@ -886,6 +886,15 @@ def test_expiry_cannot_hide_a_false_or_withdrawn_measurement(
         None,
         (),
     )
+    with claims.prepared(step, receiver) as call:
+        (item,) = call.batch.records
+        call.batch = replace(
+            call.batch,
+            records=(replace(item, lineage=replace(item.lineage, complete=False)),),
+        )
+        incomplete = call.output()
+        assert incomplete.decision == actual.decision
+        assert not incomplete.statement and not incomplete.proof
 
 
 def test_destination_chooses_product_or_strict_independently_of_the_store(
