@@ -107,6 +107,12 @@ def _visit(
         return description, True
     if change.status == "missing" and action in ("note", "status"):
         return "No guard entry. Run uv run harness guard show.", False
+    if change.status == "moved":
+        return (
+            "The Codex guard changed position. Preview with uv run harness guard remove --dry-run, "
+            "then remove and add the guard again and review trust in /hooks.",
+            False,
+        )
     if change.disabled:
         return "Hooks are disabled. Review disableAllHooks in Claude Code.", False
     if not shutil.which(binary):
@@ -172,7 +178,7 @@ def _problem(exc: Exception, variable: str) -> str:
     if isinstance(exc, settings.Unsafe):
         return str(exc)
     if isinstance(exc, settings.Edited):
-        return "The guard was edited, moved or copied, or its registration record is missing. Review the entry by hand."
+        return "The guard was edited or copied, or its registration record is missing. Review the entry by hand."
     if isinstance(exc, InvalidAgentHome):
         return exc.hint
     if isinstance(exc, (ValueError, RecursionError, IndexError)):

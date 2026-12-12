@@ -250,6 +250,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
                 break
             pos = members[member].value
     depth = len(containers)
+    slot = record.get("slot")
     if indexes:
         index = indexes[0]
         change.slot = index
@@ -257,7 +258,8 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         if (
             digest(existing.encode())
             not in (record.get("digest"), record.get("previous"))
-            or record.get("slot") != index
+            or type(slot) is not int
+            or slot < 0
         ):
             raise Edited
         original = record.get("depth")
@@ -274,17 +276,23 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         change.status = "current" if value == existing else "outdated"
         current = containers[-1][1][index]
         if not remove:
+            # The digest proves ownership even when a neighbour was inserted.
+            # Codex also ties trust to the position in the array.
+            if codex and slot != index:
+                change.status = "moved"
+                return change
             if value != existing:
                 change.splice(text, current.start, current.end, value)
                 change.receipt = {
                     **record,
+                    "slot": index,
                     "previous": digest(existing.encode()),
                     "digest": digest(value.encode()),
                 }
             return change
         if codex and index + 1 < len(groups):
             change.splice(text, current.start, current.end, compact(EMPTY))
-            change.receipt = {**record, "vacant": digest(change.after)}
+            change.receipt = {**record, "slot": index, "vacant": digest(change.after)}
             return change
         change.forget = True
         # Collapse an owned parent only while it still contains just this entry.
@@ -315,7 +323,6 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             json.loads(change.after)
         return change
 
-    slot = record.get("slot")
     if (
         record
         and "vacant" not in record

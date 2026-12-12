@@ -128,6 +128,43 @@ def test_unavailable(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert json.loads(claude.read_bytes()) == {"disableAllHooks": True}
 
 
+@pytest.mark.parametrize("codex_only", [True, False])
+def test_added_neighbour(
+    home: Path, capsys: pytest.CaptureFixture[str], codex_only: bool
+) -> None:
+    from harness_core.guard import settings
+
+    claude = home / ".claude"
+    codex_home = home / ".codex"
+    if codex_only:
+        claude.rmdir()
+        path = codex_home / "hooks.json"
+    else:
+        codex_home.rmdir()
+        path = claude / "settings.json"
+    state = home / ".local/state/agent-harness/guard"
+    state.mkdir(parents=True, mode=0o700)
+    settings.plan(path, state).save()
+    neighbour = {"hooks": [{"type": "command", "command": "echo example"}]}
+    root = json.loads(path.read_bytes())
+    root["hooks"]["PreToolUse"].insert(0, neighbour)
+    before = json.dumps(root).encode()
+    path.write_bytes(before)
+    for action in ("status", "add", "add --dry-run"):
+        report = call(capsys, action, 3 if codex_only else 0)
+        if codex_only:
+            assert (
+                "position" in report and "guard remove" in report and "/hooks" in report
+            )
+        else:
+            assert "registered" in report
+        assert path.read_bytes() == before
+    call(capsys, "remove --dry-run")
+    assert path.read_bytes() == before
+    call(capsys, "remove")
+    assert json.loads(path.read_bytes())["hooks"]["PreToolUse"] == [neighbour]
+
+
 def test_terminal(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -199,11 +236,14 @@ if stop != "eof":
     )
     assert codex.listing(home / ".codex")["disabled"]
     assert (home / "finished").read_text() == "eof"
-    assert signals == {
-        "eof": [],
-        "term": [signal.SIGTERM],
-        "kill": [signal.SIGTERM, signal.SIGKILL],
-    }[stop]
+    assert (
+        signals
+        == {
+            "eof": [],
+            "term": [signal.SIGTERM],
+            "kill": [signal.SIGTERM, signal.SIGKILL],
+        }[stop]
+    )
     program.write_text("#!/bin/sh\nexit 1\n")
     assert not (home / ".codex/hooks.json").exists()
 

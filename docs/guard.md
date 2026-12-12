@@ -141,6 +141,11 @@ When someone added a later Codex group, an empty group stays behind so
 the later hook keeps its position. A private receipt identifies that
 empty slot for reuse. Otherwise removal deletes the registration receipt.
 
+If another hook moves the guard to a different position, Claude Code
+can keep using the unchanged entry. Codex ties trust to its position.
+Preview removal, remove the guard, add it again and review `/hooks`.
+These commands apply to both available agents.
+
 - A return code of **3** means a step needs attention, often Codex trust.
   One agent can succeed while the other needs work. Read both lines.
 - If the checkout moved or an interpreter changed, preview and add again

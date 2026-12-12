@@ -8,8 +8,7 @@ from typing import Any
 import pytest
 
 from harness_core import files
-from harness_core.errors import HarnessError
-from harness_core.guard.settings import EMPTY, plan
+from harness_core.guard.settings import EMPTY, Edited, plan
 from harness_core.rules.publish import staging
 
 
@@ -84,6 +83,63 @@ def test_preserve_later_groups_and_other_keys(state: Path) -> None:
     assert json.loads(path.read_bytes()) == obj
 
 
+@pytest.mark.parametrize("filename", ["settings.json", "hooks.json"])
+@pytest.mark.parametrize("later", [True, False])
+def test_shifted_entry_and_neighbours(state: Path, filename: str, later: bool) -> None:
+    path = state.parent / filename
+    path.write_bytes(EXISTING.encode())
+    added = plan(path, state)
+    added.save()
+    assert added.slot == 1
+    original = path.read_bytes()
+    first = OTHER.replace("example", "first").encode()
+    last = OTHER.replace("example", "last").encode()
+    moved = original.replace(OTHER.encode(), first + b"," + OTHER.encode())
+    ours = added.inserted.removeprefix(",").encode()
+    if later:
+        moved = moved.replace(ours, ours + b"," + last)
+    path.write_bytes(moved)
+    check = plan(path, state)
+    assert check.slot == 2 and check.before == check.after == moved
+    assert check.status == ("moved" if filename == "hooks.json" else "current")
+    plan(path, state, remove=True).save()
+    if later and filename == "hooks.json":
+        empty = json.dumps(EMPTY, separators=(",", ":"), sort_keys=True).encode()
+        assert path.read_bytes() == moved.replace(ours, empty)
+        assert json.loads(added.record.read_bytes())["slot"] == 2
+        plan(path, state).save()
+        assert path.read_bytes() == moved
+        assert plan(path, state).status == "current"
+    else:
+        assert path.read_bytes() == moved.replace(b"," + ours, b"")
+        assert not added.record.exists()
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "hooks.json"])
+def test_shifted_but_unproven_entry(state: Path, filename: str) -> None:
+    path = state.parent / filename
+    added = plan(path, state)
+    added.save()
+    root = json.loads(path.read_bytes())
+    groups = root["hooks"]["PreToolUse"]
+    groups.insert(0, json.loads(OTHER))
+    for mode in ("copied", "edited", "missing proof"):
+        if mode == "copied":
+            groups.append(groups[1])
+        elif mode == "edited":
+            groups.pop()
+            groups[1]["hooks"][0]["timeout"] = 15
+        else:
+            groups[1]["hooks"][0]["timeout"] = 5
+            added.record.unlink()
+        before = json.dumps(root).encode()
+        path.write_bytes(before)
+        for remove in (True, False):
+            with pytest.raises(Edited):
+                plan(path, state, remove=remove)
+        assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "other",
     [
@@ -143,12 +199,15 @@ def test_recheck(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         original(fd, data)
         path.write_text('{"saved":true}')
 
-    monkeypatch.setattr(files, "write_all", edit)
-    with pytest.raises(ValueError):
-        plan(path, state, remove=True).save()
+    with monkeypatch.context() as race:
+        race.setattr(files, "write_all", edit)
+        with pytest.raises(ValueError):
+            plan(path, state, remove=True).save()
     assert json.loads(path.read_bytes()) == {"saved": True}
-    with pytest.raises(HarnessError):
-        plan(path, state).save()
+    assert not staging(path).exists()
+    plan(path, state).save()
+    plan(path, state, remove=True).save()
+    assert path.read_bytes() == b'{"saved":true}'
 
 
 def test_settings_edit_after_install(state: Path) -> None:
