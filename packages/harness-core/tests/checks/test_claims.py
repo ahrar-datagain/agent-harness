@@ -769,7 +769,7 @@ def prepare(step: Facts, receiver: Receiver, stack: ExitStack) -> Call:
                 coverage=d.Coverage(
                     1, 1, result=data.get("prior_content", measurement)
                 ),
-                runtime=prior.runtime,
+                runtime=data.get("prior_runtime", prior.runtime),
                 observed_at=timestamp,
             )
             source = add(
@@ -2060,6 +2060,9 @@ def test_direct_and_transitive_watch_lineage_refused(tmp_path: Path, hops: int) 
         d.Event(ref, digest("watch-only")[:32], 1, primary.RECORDER, observation),
         expected_revision=0,
     ).version
+    dependency = replace(receiver, dependencies=(pin,), resolved_at=[])
+    refused = compare(deepcopy(step), dependency)
+    assert refused.decision == ("hold", "watch", "invalid") and not refused.proof
     if hops == 2:
         body = h.db.check_current(h.claim).record
         assert isinstance(body, d.Claim)
@@ -3313,7 +3316,7 @@ def test_carried_reading_retains_its_separate_assignment(renewed: bool) -> None:
         )
 
 
-@pytest.mark.parametrize("damage", ["new_runtime", "prior_content"])
+@pytest.mark.parametrize("damage", ["prior_runtime", "new_runtime", "prior_content"])
 def test_carried_observations_must_match_the_recording(damage: str) -> None:
     step = carried_result()
     step["sources"]["receipt"][damage] = digest("other")
