@@ -921,39 +921,56 @@ def test_product_rules_still_require_the_project_list_and_minimum_profile() -> N
     )
 
 
+@pytest.mark.parametrize("where", ["targets", "revisions", "environments", "owners"])
 @pytest.mark.parametrize(
-    "where",
-    [
-        "text",
-        "statement",
-        "targets",
-        "revisions",
-        "environments",
-        "owners",
-        "draft",
-        "quoted",
-    ],
+    "profile", [leak.PRODUCT, leak.STRICT], ids=["product", "strict"]
 )
-def test_private_filenames_are_checked_in_every_output_field(where: str) -> None:
+def test_private_filenames_are_checked_as_labels(
+    where: str, profile: frozenset[str]
+) -> None:
     step, receiver = claims.recipe("02.g.both-live")
-    if where == "draft":
-        step.update(boundary="draft", text="Draft", rows=[], sources={})
+    receiver.rules = leak.Ruleset.local(leak.Denylist.empty(), classes=profile)
     with claims.prepared(step, receiver) as call:
         planted = "a/.env"
-        if where in ("text", "statement", "draft", "quoted"):
-            if where == "statement":
-                call.submission = replace(call.submission, statement=planted)
-            else:
-                value = f"Read `{planted}`." if where == "quoted" else planted
-                call.submission = replace(call.submission, text=value)
-        else:
-            names = call.request.names
-            values: tuple[tuple[str, str], ...] = getattr(names, where)
-            label = ((values[0][0], planted), *values[1:])
-            call.request = replace(call.request, names=replace(names, **{where: label}))
+        names = call.request.names
+        values: tuple[tuple[str, str], ...] = getattr(names, where)
+        label = ((values[0][0], planted), *values[1:])
+        call.request = replace(call.request, names=replace(names, **{where: label}))
         result = call.check()
     assert (result.verdict, result.reason) == ("hold", "disclosure")
     assert planted not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "The app now reads `.env`.",
+        "Restored from backup.dump.",
+        "The build ignores a/.env.",
+    ],
+)
+@pytest.mark.parametrize(
+    "profile", [leak.PRODUCT, leak.STRICT], ids=["product", "strict"]
+)
+def test_a_sentence_can_name_a_file(sentence: str, profile: frozenset[str]) -> None:
+    step, receiver = claims.recipe("02.g.both-live")
+    receiver.rules = leak.Ruleset.local(leak.Denylist.empty(), classes=profile)
+    step["text"] = sentence
+    assert claims.decision(step, receiver).decision == claims.ALLOW
+    # An author's proposed sentence still has to match the receiver's words.
+    step["statement"] = sentence
+    assert claims.decision(step, receiver).decision == (
+        "hold",
+        "implied-promotion",
+        "invalid",
+    )
+    draft: claims.Facts = {
+        "boundary": "draft",
+        "text": sentence,
+        "rows": [],
+        "sources": {},
+    }
+    assert claims.decision(draft, receiver).decision == claims.ALLOW
 
 
 @pytest.mark.parametrize("field", ["text", "statement"])
@@ -965,9 +982,7 @@ def test_nul_holds_the_entire_submission(field: str) -> None:
     )
 
 
-def test_product_example_filename_in_a_sentence_is_allowed_only_by_product_rules() -> (
-    None
-):
+def test_product_example_label_is_allowed_only_by_product_rules() -> None:
     step, receiver = claims.recipe("02.g.both-live")
     receiver.names[digest("search")] = "a/.env.template"
     receiver.rules = leak.Ruleset.local(leak.Denylist.empty(), classes=leak.PRODUCT)

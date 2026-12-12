@@ -5,7 +5,6 @@ resolver and verifier are independent, receiver-owned services. A result is
 a reading at the time of this call and never a durable capability.
 """
 
-import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, fields, replace
@@ -1611,18 +1610,14 @@ def _formal(
 def _scan(
     rules: leak.Ruleset, submission: Submission, names: DisplayNames, statement: str
 ) -> None:
+    # A display label may itself be a private filename. Prose may mention a
+    # filename without publishing its contents.
     fields = [submission.text, submission.statement or "", statement]
-    fields.extend(
-        name
-        for group in (names.targets, names.revisions, names.environments, names.owners)
-        for _, name in group
-    )
-    # Structured scanning covers values. Filename rules also apply inside
-    # a sentence, a Markdown link or quoted code, before punctuation.
-    for value in fields:
-        _require("\x00" not in value, "disclosure")
-        for token in re.finditer(r"[\w./\\+-]+", value):
-            _require(not rules.path_hits(token[0].rstrip(".")), "disclosure")
+    for group in (names.targets, names.revisions, names.environments, names.owners):
+        for _, name in group:
+            _require(not rules.path_hits(name), "disclosure")
+            fields.append(name)
+    _require(all("\x00" not in value for value in fields), "disclosure")
     _require(leak.scan_fields(rules, fields).ok is True, "disclosure")
 
 
