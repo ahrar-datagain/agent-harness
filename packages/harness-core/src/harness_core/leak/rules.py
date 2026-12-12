@@ -44,8 +44,8 @@ from .denylist import (
 from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
-# Product literals now require token boundaries unless the entry opens an edge.
-ENGINE_VERSION: Final = "6"
+# Earlier clean results could omit a literal default inside a template.
+ENGINE_VERSION: Final = "7"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 

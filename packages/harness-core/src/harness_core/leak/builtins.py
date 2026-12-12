@@ -154,9 +154,20 @@ _VARIABLE: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 _REFERENCE: Final = re.compile(
     rf"\$(?:{_VARIABLE}|[0-9]+)|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s"
 )
-_OPENER: Final = re.compile(r"[$#]?\{|\$\(")
+_OPENER: Final = re.compile(r"(?:\${1,2}|#)?\{|\$\(")
+_AFFIX: Final = re.compile(r"[a-zA-Z_.-]*")
+_QUOTED: Final = (
+    r"""'(?:[^'\\]|\\.)*+'|"(?:[^"\\]|\\.)*+"|\x60(?:[^\x60\\]|\\.)*+\x60"""
+)
+# A subscript or the first key argument selects a name. Consume its quotes
+# with the lookup so that the next argument is still checked as a value.
+_LOOKUP: Final = r"(?:\[|\b(?:getenv|get)\s*\(|\bindex\s+[\w.$-]+)\s*"
 _LITERAL: Final = re.compile(
-    r"""(?::?-|:=|\|\||\?\?|\bor\b|['"\x60])[ \t]*([^\s'"\x60}\]),]+)"""
+    rf"(?P<lookup>{_LOOKUP}(?:{_QUOTED}))|(?P<quoted>{_QUOTED})"
+    r"|(?::?[-+=]|\|\||\?\?|\bor\b|\b(?:echo|default)\s++|(?P<call>\bcoalesce\([^(),]*,))"
+    # Let the next match handle a nested lookup or expression after a fallback.
+    rf"""[ \t]*+(?!{_OPENER.pattern}|[\w.]*?{_LOOKUP}['"\x60])"""
+    r"""(?P<bare>[^\s'"\x60}]+)"""
 )
 
 
@@ -190,16 +201,43 @@ def _expression_end(text: str, start: int, limit: int) -> int:
     return start
 
 
+def _expressions(text: str, start: int, stop: int) -> Iterator[tuple[int, int]]:
+    """Each outer expression once. Stop on malformed input without rescanning its suffix."""
+    for opening in _OPENER.finditer(text, start, stop):
+        if opening.start() < start:
+            continue
+        start = _expression_end(text, opening.start(), stop)
+        if start == opening.start():
+            break
+        yield opening.start(), start
+
+
 def _reference(value: str) -> bool:
-    return bool(value) and (
-        _REFERENCE.fullmatch(value) is not None
-        or _expression_end(value, 0, len(value)) == len(value)
-    )
+    if _REFERENCE.fullmatch(value):
+        return True
+    pos = 0
+    for start, stop in _expressions(value, 0, len(value)):
+        if not _AFFIX.fullmatch(value, pos, start):
+            return False
+        pos = stop
+    return pos > 0 and pos == len(value)
+
+
+def _separator(text: str, start: int, stop: int, pattern: re.Pattern[str]) -> int:
+    """Find a field separator outside templates, including compound usernames."""
+    for opening, end in _expressions(text, start, stop):
+        if match := pattern.search(text, start, opening):
+            return match.start()
+        start = end
+    match = pattern.search(text, start, stop)
+    return match.start() if match else -1
+
+
+_COLON: Final = re.compile(":")
 
 
 def _split_pair(value: str) -> tuple[str, str, str]:
-    # The first colon may introduce a default inside the username.
-    colon = value.find(":", _expression_end(value, 0, len(value)))
+    colon = _separator(value, 0, len(value), _COLON)
     if colon < 0:
         return value, "", ""
     return value[:colon], ":", value[colon + 1 :]
@@ -295,27 +333,21 @@ _SCHEME_REVERSED: Final = re.compile(
     r"|spqma|pqma|lqssm|revreslqs|sptth|ptth)",
     re.IGNORECASE,
 )
-_USER_TAIL: Final = re.compile(r"[^/\s:@]*:")
-_PASSWORD_TAIL: Final = re.compile(r"[^/\s@]*@")
+_USER_END: Final = re.compile(r"[/\s:@]")
+_PASSWORD_END: Final = re.compile(r"[/\s@]")
 
 
 def _userinfo_end(text: str, start: int) -> int:
-    # Preserve the existing field widths, including any template and tail.
+    # Preserve the existing field widths, including any templates.
     # A missing closing brace must not rescan all following addresses.
     boundary = text.find("://", start, start + 256 + 1 + 1024 + 1)
     stop = len(text) if boundary < 0 else boundary
-    user_limit = min(stop, start + 256)
-    user = _USER_TAIL.match(
-        text, _expression_end(text, start, user_limit), user_limit + 1
-    )
-    if user is None:
+    colon = _separator(text, start, min(stop, start + 257), _USER_END)
+    if colon < 0 or text[colon] != ":":
         return start
-    sep = user.end()
-    limit = min(stop, sep + 1024)
-    password = _PASSWORD_TAIL.match(text, _expression_end(text, sep, limit), limit + 1)
-    if password is None or password.end() == sep + 1:
-        return start
-    return password.end()
+    sep = colon + 1
+    end = _separator(text, sep, min(stop, sep + 1025), _PASSWORD_END)
+    return end + 1 if end > sep and text[end] == "@" else start
 
 
 _ATTRIBUTE_PATH: Final = re.compile(
@@ -363,9 +395,22 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
     return _generic_value(value)
 
 
+def _defaults(value: str) -> Iterator[str]:
+    """Visit each expression once. A closing command parenthesis is syntax,
+    while the same character inside a braced default belongs to the value."""
+    for start, end in _expressions(value, 0, len(value)):
+        body = value[start : end - 1].replace(r"\"", '"')
+        for match in _LITERAL.finditer(body):
+            if match["quoted"]:
+                yield match["quoted"][1:-1]
+            elif match["bare"]:
+                bare = match["bare"]
+                yield bare.removesuffix(")") if match["call"] else bare
+
+
 def _generic_value(value: str) -> bool:
     if _reference(value):
-        return any(_random_value(m[1]) for m in _LITERAL.finditer(value))
+        return any(not _example_password(v, default=True) for v in _defaults(value))
     if _placeholder(value):
         return False
     return _random_value(value)
@@ -861,7 +906,24 @@ def _password_label(value: str) -> bool:
 
 def _dsn_field(value: str) -> str:
     # A variable starting with two hex digits is not percent-encoded.
-    return value if _reference(value) else unquote(value)
+    return value if _REFERENCE.fullmatch(value) else unquote(value)
+
+
+def _example_password(
+    password: str, *, user: str = "", strict: bool = False, default: bool = False
+) -> bool:
+    """Apply the same password policy to an extracted literal and a bare field."""
+    if _placeholder(password):
+        return True
+    if strict:
+        return False
+    return (
+        _password_label(password)
+        or password == user
+        or password.casefold() in _DEFAULT_PASSWORDS
+        or (default and password == "app")
+        or password == "…"
+    )
 
 
 def _example_pair(
@@ -875,21 +937,13 @@ def _example_pair(
     if local:
         return True
     for field in (user, password):
-        if len(field) >= 16 and _generic_value(field):
+        if _generic_value(field):
             if field == user:
                 name, _, domain = user.partition("@")
                 if _LOCAL_REVERSED.fullmatch(name) and _DOMAIN.fullmatch(domain):
                     continue
             return False
-    if strict:
-        return _placeholder(password)
-    return (
-        _password_label(password)
-        or password == user
-        or password.casefold() in _DEFAULT_PASSWORDS
-        or _placeholder(password)
-        or password == "…"
-    )
+    return _example_password(password, user=user, strict=strict)
 
 
 def is_example(
@@ -1031,7 +1085,7 @@ VALUE_RULES: Final = (
         ("token.dsn",),
         _find_dsn,
         (_SCHEME_SEP, _SCHEME_REVERSED),
-        (_USER_TAIL, _PASSWORD_TAIL),
+        (_USER_END, _PASSWORD_END),
     ),
     _when_present(
         _ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)
@@ -1195,6 +1249,7 @@ def _digest() -> str:
         _PLACEHOLDER_WORDS,
         _REFERENCE.pattern,
         _OPENER.pattern,
+        _AFFIX.pattern,
         _LITERAL.pattern,
         _DEFAULT_PASSWORDS,
         _DSN_HOST.pattern,

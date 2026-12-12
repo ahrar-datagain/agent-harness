@@ -10,7 +10,14 @@ from typing import SupportsIndex
 
 import pytest
 
-from harness_core.leak import Denylist, Ruleset, Salt, SealedDenylist, scan_text
+from harness_core.leak import (
+    PRODUCT,
+    Denylist,
+    Ruleset,
+    Salt,
+    SealedDenylist,
+    scan_text,
+)
 from harness_core.leak.ac import Automaton
 from harness_core.leak.builtins import VALUE_RULES
 
@@ -156,6 +163,17 @@ def test_dense_literal_offsets_do_not_rescan_the_line(prefix: str) -> None:
     assert calls <= 1
 
 
+class Counted(str):
+    steps = 0
+
+    def __getitem__(self, key: SupportsIndex | slice, /) -> str:
+        result = super().__getitem__(key)
+        if isinstance(key, slice):
+            return Counted(result)
+        Counted.steps += 1
+        return result
+
+
 @pytest.mark.parametrize(
     "unit",
     [
@@ -167,18 +185,34 @@ def test_dense_literal_offsets_do_not_rescan_the_line(prefix: str) -> None:
     ids=["password", "username", "braces", "addresses"],
 )
 def test_expression_work_is_bounded_by_input(unit: str) -> None:
-    class Counted(str):
-        steps = 0
-
-        def __getitem__(self, key: SupportsIndex | slice, /) -> str:
-            if not isinstance(key, slice):
-                self.steps += 1
-            return super().__getitem__(key)
-
     for size in (2048, 8192):
+        Counted.steps = 0
         text = Counted((unit * (size // len(unit) + 1))[:size])
         for rule in VALUE_RULES:
             list(rule.find(text))
         # One walk per scheme for the login and email rules, plus their
         # prefix checks. Count indexed characters, independent of CPU speed.
         assert text.steps <= 4 * len(text)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "https://" + "$" + "{ENV}_$" + "{USER:-app}:pre_$" + "{DB_PASS}@db ",
+        "https://a:" + "{os.environ['PROD_DB_PASSWORD_01']}@db ",
+        "https://a:" + "$" + "{PW:-" + "{" * 40,
+        "https://a:" + "$" + "(echo " + ("x" + "@a.co ") * 150,
+        "https://a:" + "{pw or os.getenv('DB_PASSWORD_V2_PROD','postgres')}@db ",
+        "https://a:" + "$" + "{PW:+$" + "{OTHER:-postgres}}@db ",
+        "https://a:" + "{{ index .Values " + '"param2026" ' * 45 + "}}@db ",
+    ],
+    ids=["compound", "lookup", "unclosed", "echo", "nested", "fallback", "index"],
+)
+def test_template_scan_cost(unit: str) -> None:
+    # Count indexed characters through matching AND the product exception.
+    rules = Ruleset.local(classes=PRODUCT)
+    for size in (1, 1000):
+        Counted.steps = 0
+        text = Counted(unit * size)
+        rules.spans(text)
+        assert Counted.steps <= 16 * len(text)

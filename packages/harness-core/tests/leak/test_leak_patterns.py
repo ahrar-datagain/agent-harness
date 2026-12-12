@@ -923,3 +923,115 @@ def test_expression_pairs_and_literal_defaults(classes: frozenset[str]) -> None:
         assert found(
             rules, "postgres://" + dollar + "{DB_USER}:" + default + "@db.acme.io/app"
         )
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize(
+    ("user", "password"),
+    [
+        ("app", "{os.environ['PROD_DB_PASSWORD_01']}"),
+        ("app", "{os.getenv('DB_PASSWORD_V2_PROD', 'postgres')}"),
+        ("app", "{settings.get('DB_PASSWORD_V2_PROD', 'changeme')}"),
+        ("app", "$" + '{process.env["PROD_DB_PASSWORD_01"]}'),
+        ("app", '{{ index .Values "postgresPassword2026" }}'),
+        ("app", r"{{ index .Values \"postgresPassword2026\" }}"),
+        ("app", "$$" + "{DB_PASSWORD}"),
+        ("$" + "{ENV}_" + "$" + "{DB_USER:-app}", "$" + "{DB_PASSWORD:-postgres}"),
+        ("app", "pre_$" + "{DB_PASS}"),
+        ("app", "$" + '{PW || process.env["PROD_DB_PASSWORD_01"]}'),
+        ("app", "{pw or os.getenv('DB_PASSWORD_V2_PROD', 'postgres')}"),
+        ("app", "$" + "{ENV}_" + "$" + "{DB_PASSWORD:-postgres}"),
+        ("app", "$" + "{ENV}_" + "{{ index .Values 'postgresPassword2026' }}"),
+    ],
+    ids=[
+        "subscript",
+        "getenv",
+        "get",
+        "javascript",
+        "index",
+        "escaped",
+        "compose",
+        "compound-user",
+        "prefix",
+        "fallback-key",
+        "fallback-getenv",
+        "compound-password",
+        "compound-index",
+    ],
+)
+def test_template_lookups(classes: frozenset[str], user: str, password: str) -> None:
+    rules = Ruleset.local(classes=classes)
+    for sample in _pair_samples(user, password):
+        assert not found(rules, sample)
+    assert not found(rules, 'password = "' + password + '"')
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize("kind", ["basic", "connection"])
+def test_login_default_uses_password_rule(classes: frozenset[str], kind: str) -> None:
+    rules = Ruleset.local(classes=classes)
+
+    def stops(password: str) -> bool:
+        basic, dsn = _pair_samples("app", password)
+        return bool(found(rules, basic if kind == "basic" else dsn))
+
+    for operator in (":-", "-", ":=", "=", ":+", "+", " || ", " ?? ", " or "):
+        for value in ("postgres", "password", "changeme", "app"):
+            assert not stops("$" + "{PW" + operator + value + "}")
+        for value in (
+            "k9#mP" + "2$vL8xQ",
+            "-".join(("correct", "horse", "battery", "staple")),
+            "hunter" + "2",
+            "x," + mixed(24),
+            "x)" + mixed(24),
+            "x]" + mixed(24),
+        ):
+            assert stops(value)
+            for operand in (value, repr(value)):
+                assert stops("$" + "{PW" + operator + operand + "}"), operator
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize(
+    "template",
+    [
+        "$(echo VALUE)",
+        "$(echo 'VALUE')",
+        '{{ .Values.pw | default "VALUE" }}',
+        "{{ default 'VALUE' .Values.pw }}",
+        "{os.getenv('DB_PASSWORD_V2_PROD', 'VALUE')}",
+        "{settings.get('PROD_DB_PASSWORD_01', 'VALUE')}",
+        "{coalesce(pw, 'VALUE')}",
+        "{coalesce(pw, VALUE)}",
+        "{pw or os.getenv('DB_PASSWORD_V2_PROD', 'VALUE')}",
+        "{'VALUE'}",
+        "$" + "{ENV}_$" + "{PW:-VALUE}",
+        "$$" + "{PW:-VALUE}",
+        "$" + "{PW:-$" + "{OTHER:-VALUE}}",
+    ],
+)
+def test_lookup_name_does_not_exempt_returned_value(
+    classes: frozenset[str], template: str
+) -> None:
+    rules = Ruleset.local(classes=classes)
+    for value, stop in (
+        ("postgres", False),
+        ("changeme", False),
+        ("test" + "123", True),
+        ("-".join(["three", "ordinary", "words"]), True),
+        (mixed(24), True),
+    ):
+        field = template.replace("VALUE", value)
+        for user, password in (("app", field), (field, "$OTHER")):
+            for sample in _pair_samples(user, password):
+                assert bool(found(rules, sample)) == stop
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_percent_encoded_key_in_template(classes: frozenset[str]) -> None:
+    rules = Ruleset.local(classes=classes)
+    encoded = "".join(f"%{ord(c):02X}" for c in "gh" + "p_" + word(36))
+    for value in ("$" + "{PW:-" + encoded + "}", "{coalesce(pw,'" + encoded + "')}"):
+        for host in ("localhost", "db", "db.example.com"):
+            for pair in ("app:" + value, value + ":$OTHER"):
+                assert found(rules, "postgres://" + pair + "@" + host + "/app")
