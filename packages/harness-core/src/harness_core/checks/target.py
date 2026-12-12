@@ -84,6 +84,7 @@ class TargetInventory:
     publisher: d.Provenance = field(kw_only=True)
     venue: d.Venue = field(kw_only=True)
     mode: d.Mode = field(kw_only=True)
+    _indexed: tuple[InventorySpec, Digest] = field(init=False, repr=False)
     _aliases: Mapping[tuple[str, str], Binding] = field(init=False, repr=False)
     _defaults: Mapping[str, Binding] = field(init=False, repr=False)
     _actions: Mapping[tuple[str, str], Action] = field(init=False, repr=False)
@@ -98,11 +99,15 @@ class TargetInventory:
             or self.pin.ref.kind != "observation"
             or self.pin.ref.record_id != INVENTORY_ID
             or self.pin.ref.key.action != "verify"
-            or self.pin.ref.key.input_digest != self.spec.digest()
             or not self.spec.bindings
             or not self.spec.operations
         ):
             raise HarnessError("target_invalid_inventory")
+        # Index and hash the same immutable policy once, outside per-page reads.
+        digest = self.spec.digest()
+        if self.pin.ref.key.input_digest != digest:
+            raise HarnessError("target_invalid_inventory")
+        object.__setattr__(self, "_indexed", (self.spec, digest))
         aliases: dict[tuple[str, str], Binding] = {}
         defaults: dict[str, Binding] = {}
         identities: dict[str, tuple[str, bool]] = {}
@@ -126,6 +131,11 @@ class TargetInventory:
         object.__setattr__(self, "_aliases", MappingProxyType(aliases))
         object.__setattr__(self, "_defaults", MappingProxyType(defaults))
         object.__setattr__(self, "_actions", MappingProxyType(actions))
+
+    def matches_pin(self) -> bool:
+        """Check that the current key still names this exact indexed specification."""
+        spec, digest = self._indexed
+        return self.spec is spec and self.pin.ref.key.input_digest == digest
 
     def lookup(self, context: str, alias: str | None) -> Binding | None:
         if alias is None:
@@ -202,12 +212,46 @@ class TargetResult:
 
 
 @dataclass(frozen=True)
-class _Batch:
+class ResolvedContacts:
     resolved: tuple[Contact, ...]
     production: tuple[Contact, ...]
 
 
-def _resolve(req: TargetRequest, inv: TargetInventory) -> _Batch | str:
+def _inventory_error(req: TargetRequest, inv: TargetInventory) -> str | None:
+    assignment = req.scope.assignment
+    claims = assignment.claims
+    key = inv.pin.ref.key
+    if (key.tenant, key.project, key.unit) != (
+        claims.tenant,
+        claims.project,
+        claims.unit,
+    ):
+        return "wrong-project"
+    if (
+        type(req.scope.policy_version) is not int
+        or req.scope.policy_version != req.scope.approved.policy_version
+        or req.scope.policy_version != inv.spec.policy_version
+    ):
+        return "request"
+    route = assignment.routes.lookup(
+        claims.tenant, assignment.environment, claims.project
+    )
+    if (
+        route is None
+        or key.scope_revision != route.leadership.ref.key.scope_revision
+        or key.action != "verify"
+        or inv.pin.ref.kind != "observation"
+        or inv.pin.ref.record_id != INVENTORY_ID
+        or not inv.matches_pin()
+    ):
+        return "inventory"
+    return None
+
+
+def resolve_contacts(
+    req: TargetRequest, inv: TargetInventory
+) -> ResolvedContacts | str:
+    """Resolve local routing facts only. No grant check or connector access."""
     if (
         type(req) is not TargetRequest
         or type(inv) is not TargetInventory
@@ -221,19 +265,11 @@ def _resolve(req: TargetRequest, inv: TargetInventory) -> _Batch | str:
         or req.action not in ("read", "write")
         or type(req.contacts) is not tuple
         or not req.contacts
-        or type(req.scope.policy_version) is not int
-        or req.scope.policy_version != inv.spec.policy_version
     ):
         return "request"
-    # All identifiers, including a supplied inherited context, are opaque.
-    claims = req.scope.assignment.claims
-    key = inv.pin.ref.key
-    if (key.tenant, key.project, key.unit) != (
-        claims.tenant,
-        claims.project,
-        claims.unit,
-    ):
-        return "wrong-project"
+    problem = _inventory_error(req, inv)
+    if problem:
+        return problem
     if not _opaque(req.purpose) or (
         req.inherited_context is not None and not _opaque(req.inherited_context)
     ):
@@ -260,11 +296,14 @@ def _resolve(req: TargetRequest, inv: TargetInventory) -> _Batch | str:
         resolved.append(contact)
         if row.production:
             production.append(contact)
-    return _Batch(tuple(resolved), tuple(production))
+    return ResolvedContacts(tuple(resolved), tuple(production))
 
 
 def _intent(
-    req: TargetRequest, inv: TargetInventory, batch: _Batch, duration: Duration
+    req: TargetRequest,
+    inv: TargetInventory,
+    batch: ResolvedContacts,
+    duration: Duration,
 ) -> Intent:
     if not batch.production or type(duration) not in (Run, Window):
         raise HarnessError("target_invalid_grant")
@@ -299,7 +338,7 @@ def target_intent(
     conditions, delegation, current run, approval period and policy. A digest
     alone is never permission. Only production members enter this intent.
     """
-    batch = _resolve(req, inventory)
+    batch = resolve_contacts(req, inventory)
     if isinstance(batch, str):
         raise HarnessError("target_unresolved")
     return _intent(req, inventory, batch, duration)
@@ -337,7 +376,8 @@ def inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) ->
     )
     record, origin = view.record, view.provenance
     return (
-        view.status == "current"
+        _inventory_error(req, inv) is None
+        and view.status == "current"
         and not view.gaps
         and view.version == inv.pin
         and type(record) is d.Observation
@@ -358,6 +398,17 @@ def inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) ->
         and record.runtime == assignment.environment
         and record.coverage.inventory == inv.pin.ref.key.input_digest
     )
+
+
+def grant_pin_error(grant: ProductionGrant, inv: TargetInventory) -> str | None:
+    """Check a grant's structural scope without assuming it is still authorized."""
+    pin, key = grant.pin, inv.pin.ref.key
+    owner = pin.ref.key
+    if (owner.tenant, owner.project, owner.unit) != (key.tenant, key.project, key.unit):
+        return "wrong-project"
+    if pin.ref.kind != "scope" or owner.action != "production":
+        return "authority"
+    return None
 
 
 def _production_error(
@@ -442,7 +493,7 @@ def _check(
     ):
         return hold("request")
     try:
-        batch = _resolve(req, inv)
+        batch = resolve_contacts(req, inv)
         if isinstance(batch, str):
             return hold(batch)
         request, grant = req.scope, req.grant
@@ -462,18 +513,11 @@ def _check(
                 return hold("quoted", "verify_grant")
             if type(grant) is not ProductionGrant:
                 return hold("authority")
-            pin = grant.pin
-            owner = pin.ref.key
-            if (owner.tenant, owner.project, owner.unit) != (
-                key.tenant,
-                key.project,
-                key.unit,
-            ):
-                return hold("wrong-project")
-            if pin.ref.kind != "scope" or owner.action != "production":
-                return hold("authority")
+            error = grant_pin_error(grant, inv)
+            if error:
+                return hold(error)
             intent = _intent(req, inv, batch, grant.duration)
-            dependencies += (pin,)
+            dependencies += (grant.pin,)
         elif grant is not None:
             return hold("unexpected-grant")
         binding = _digest(

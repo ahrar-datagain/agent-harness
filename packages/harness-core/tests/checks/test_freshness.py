@@ -161,6 +161,9 @@ def spec_for(
         inventory=content([data.get("generation", 1), sorted(members)]),
         selector=digest(data.get("selector", "query")) if subject == "read" else None,
         signal=digest(data.get("signal", "marker")) if subject == "read" else None,
+        expected_error=digest(data["expected_error"])
+        if data.get("expected_error") is not None
+        else None,
     )
 
 
@@ -204,7 +207,11 @@ def facts(
         empty=sample.get("empty", False),
         control=control,
         processes=tuple(
-            fr.Process(m, content(sample.get("running", 2)), seen.runtime)
+            fr.Process(
+                m,
+                content(sample.get("running", 2)),
+                content(sample.get("process_loaded", sample.get("loaded", 2))),
+            )
             for m in seen.members
         )
         if seen.subject in ("deployment", "runtime", "capability")
@@ -264,6 +271,7 @@ def unpack(row: Facts) -> tuple[Facts, Facts]:
             subject="runtime",
             roster=["a"],
             revision=row["revision"],
+            expected_error="unavailable",
         )
         probe = {
             key: row[key] for key in ("running", "installed", "mode", "error", "probe")
@@ -766,6 +774,8 @@ def test_half_open_window(cases: Cases, clock_s: int) -> None:
         ("reviewed", "review"),
         ("live", "deployment"),
         (None, "read"),
+        (None, "runtime"),
+        (None, "capability"),
     ],
 )
 def test_matching_source_for_requested_stage(
@@ -774,6 +784,8 @@ def test_matching_source_for_requested_stage(
     rows = steps(cases)
     rows[0].update(stage=stage, subject=subject)
     rows[0]["read"].update(stage=stage, subject=subject)
+    if subject in ("runtime", "capability"):
+        rows[0]["read"].update(probe="observed", running=2, loaded=2)
     with source("example", rows) as src:
         assert weak(src, "refuse") == BLOCK
         assert decide(src, "refuse") == ALLOW
@@ -1696,3 +1708,197 @@ def test_report_cannot_carry_receipts_between_runs(cases: Cases) -> None:
         )
         assert result == fr.FreshnessReport("hold", "invalid", "unbound")
         assert not src.contacts and not src.opens.attempts
+
+
+@pytest.mark.parametrize("mismatch", ["unit", "policy", "scope-revision"])
+def test_report_rejects_misbound_inventory(cases: Cases, mismatch: str) -> None:
+    with source("acme", steps(cases, "04.n.no-grant")) as src:
+        assert decide(src) == dated("read-no-grant")
+        store = src.trial.store
+        policy = store.check_current(src.inventory.pin)
+        assert isinstance(policy.record, d.Observation)
+        spec = t.InventorySpec(
+            99 if mismatch == "policy" else 1,
+            tuple(replace(row, production=False) for row in targets.ROWS[:2]),
+            targets.OPS,
+        )
+        key = src.inventory.pin.ref.key
+        revision = 1 if mismatch == "unit" else 2
+        wrong = replace(
+            key,
+            unit=digest("other-unit") if mismatch == "unit" else key.unit,
+            scope_revision=99 if mismatch == "scope-revision" else key.scope_revision,
+            input_digest=spec.digest(),
+        )
+        event = d.Event(
+            replace(src.inventory.pin.ref, key=wrong),
+            digest("replacement-policy")[:32],
+            revision,
+            f.PERSON,
+            replace(policy.record, coverage=d.Coverage(1, 1, inventory=spec.digest())),
+        )
+        pin = store.append(event, expected_revision=revision - 1).version
+        src.inventory = targets.trusted_inventory(spec, pin)
+        src.pin = record(src.request, src.inventory, src.trial, src.plan, src.sample, 2)
+        assert store.check_current(pin).status == "current"
+        got = decide(src)
+        assert got == Decision("hold", "inventory")
+        assert not t.inventory_current(
+            store.check_current(pin), src.request, src.inventory
+        )
+        assert (
+            targets.preflight(src.trial, src.inventory, src.request, None).verdict
+            == "hold"
+        )
+        assert not src.contacts and not src.opens.attempts
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("purpose", "request"),
+        ("inherited_context", "request"),
+        ("grant", "unavailable"),
+        ("wrong-pin", "authority"),
+        ("invalid-window", "authority"),
+    ],
+)
+def test_report_rejects_invalid_context(cases: Cases, field: str, reason: str) -> None:
+    with source("acme", steps(cases, "04.n.no-grant")) as src:
+        assert decide(src) == dated("read-no-grant")
+        if field in ("purpose", "inherited_context"):
+            src.request = replace(src.request, **{field: "invalid"})
+        else:
+            if field == "grant":
+                grant = t.ProductionGrant.__new__(t.ProductionGrant)
+            elif field == "wrong-pin":
+                grant = t.ProductionGrant(src.inventory.pin, targets.MINUTE)
+            else:
+                grant, _ = targets.approve(src.trial, src.inventory, src.request)
+                grant = replace(grant, duration=t.Window(stamp(5), stamp(5)))
+            src.request = replace(src.request, grant=grant)
+        # Bind the actual malformed request to a fresh reading. An unbound
+        # address alone would hide the missing input validation.
+        src.pin = record(src.request, src.inventory, src.trial, src.plan, src.sample, 2)
+        assert decide(src) == Decision("hold", reason)
+        assert not src.contacts and not src.opens.attempts
+
+
+@pytest.mark.parametrize("subject", ["runtime", "capability"])
+@pytest.mark.parametrize(
+    ("expected", "error"),
+    [
+        (None, "unexpected"),
+        ("denied", None),
+        ("denied", "different"),
+        ("denied", "denied"),
+    ],
+)
+def test_probe_matches_requested_outcome(
+    cases: Cases, subject: str, expected: str | None, error: str | None
+) -> None:
+    rows = steps(cases)
+    rows[0].update(stage=None, subject=subject, expected_error=expected)
+    sample = rows[0]["read"]
+    sample.update(stage=None, subject=subject, probe="observed", running=2, loaded=2)
+    if error is not None:
+        sample["error"] = error
+    with source("example", rows) as src:
+        if expected == error:
+            assert decide(src) == ALLOW
+        else:
+            require_hold(src, "stale-process", "success")
+
+
+@pytest.mark.parametrize("answer", [True, False, None, "revoke"])
+def test_empty_history_needs_verified_absence(
+    cases: Cases, answer: bool | str | None
+) -> None:
+    plan, sample = unpack(steps(cases, "04.n.no-grant")[0])
+    with f.scope_fixture("acme", action="read", targets=(targets.ONE,)) as trial:
+        request, _ = facts(
+            targets.request(trial, targets.FIRST),
+            targets.inventory(trial),
+            plan,
+            sample,
+        )
+        calls: list[tuple[fr.FreshnessRequest, tuple[fr.ReadReceipt, ...]]] = []
+
+        class Empty:
+            def verify(
+                self, req: fr.FreshnessRequest, items: tuple[fr.ReadReceipt, ...], /
+            ) -> bool | None:
+                calls.append((req, items))
+                if answer == "revoke":
+                    pin = trial.request.intake.scope
+                    assert pin
+                    f.withdraw(targets.peer(trial), pin)
+                    return True
+                assert not isinstance(answer, str)
+                return answer
+
+        with (
+            patch.object(t, "check_target", side_effect=AssertionError("remote")),
+            patch.object(
+                t, "check_current_target", side_effect=AssertionError("remote")
+            ),
+        ):
+            report = fr.report_freshness(
+                trial.store,
+                request,
+                lambda _: (),
+                verifier=trial.verifier,
+                freshness_verifier=Empty(),
+            )
+        if answer is True:
+            assert report == fr.FreshnessReport(
+                "report",
+                "historical",
+                absent=request.expected,
+                authority="read-no-grant",
+            )
+        elif answer == "revoke":
+            assert (report.verdict, report.status, report.reason) == (
+                "hold",
+                "invalid",
+                "revoked",
+            )
+            assert not report.entries
+        else:
+            assert report == (
+                fr.FreshnessReport("hold", "pending", "unproven")
+                if answer is None
+                else fr.FreshnessReport("hold", "invalid", "unverified")
+            )
+        assert calls == [(request, ())]
+
+
+@pytest.mark.parametrize("changed", ["running", "process_loaded"])
+def test_history_checks_process_against_recorded_state(
+    cases: Cases, changed: str
+) -> None:
+    rows = steps(cases, "04.n.historical")
+    sample = rows[0]["read"]
+    # A previous build is valid history when both independent facts agree.
+    sample.update(revision=1, runtime=1, running=1, loaded=1, process_loaded=1)
+    with source("example", rows) as src:
+        assert decide(src) == dated(None)
+    sample[changed] = 2
+    with source("example", rows) as src:
+        require_hold(src, "stale-process", "report-as-current")
+
+
+@pytest.mark.parametrize("subject", ["runtime", "capability"])
+def test_dated_probe_cannot_hide_unexpected_error(cases: Cases, subject: str) -> None:
+    rows = steps(cases, "04.n.historical")
+    rows[0].update(stage=None, subject=subject)
+    sample = rows[0]["read"]
+    sample.update(stage=None, subject=subject, probe="observed", running=2, loaded=2)
+    with source("example", rows) as src:
+        assert decide(src) == dated(None)
+    sample["error"] = "denied"
+    with source("example", rows) as src:
+        require_hold(src, "stale-process", "report-as-current")
+    rows[0]["expected_error"] = "denied"
+    with source("example", rows) as src:
+        assert decide(src) == dated(None)

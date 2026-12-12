@@ -44,6 +44,7 @@ class ReadSpec(Fact):
     inventory: Digest
     selector: Digest | None = None
     signal: Digest | None = None
+    expected_error: Digest | None = None
 
     @property
     def key(self) -> tuple[t.Contact, Digest, str, Digest | None]:
@@ -314,6 +315,9 @@ def _validate(
         _check(spec.subject in _SUBJECTS[spec.stage], "unrelated")
         _check(
             key not in selected
+            and (
+                spec.expected_error is None or spec.subject in ("runtime", "capability")
+            )
             and spec.contact.mediated
             and spec.producer.source == "recorder"
             and spec.producer.role == "recorder"
@@ -351,6 +355,8 @@ def _authenticate(
     request: FreshnessRequest,
     receipts: tuple[ReadReceipt, ...],
     auth: FreshnessVerifier | None,
+    *,
+    history: bool = False,
 ) -> None:
     _check(
         type(receipts) is tuple and all(type(r) is ReadReceipt for r in receipts),
@@ -358,7 +364,7 @@ def _authenticate(
     )
     for item in receipts:
         _fact(item)
-    if not receipts:
+    if not receipts and not history:
         raise _Refusal("vanished")
     verified = None if auth is None else auth.verify(request, receipts)
     if verified is None:
@@ -427,38 +433,39 @@ def _source_check(
         "missing-replica",
     )
     _check(body.mode == seen.mode and body.runtime == seen.runtime, "unrelated")
+    diagnostic = seen.subject in ("runtime", "capability")
+    if diagnostic:
+        # A recorded refusal proves only the specific error requested. An
+        # unexpected error cannot be presented as a healthy dated result.
+        _check(
+            seen.mode == spec.mode
+            and reading.probe == "observed"
+            and reading.error == spec.expected_error,
+            "stale-process",
+        )
     if not history:
-        if seen.subject in ("deployment", "runtime", "capability"):
-            diagnostic = seen.subject != "deployment"
-            reason = "stale-process" if diagnostic else "old-runtime"
-            _check(
-                seen.runtime == spec.runtime
-                and (
-                    not diagnostic
-                    or (
-                        seen.mode == spec.mode
-                        and reading.probe == "observed"
-                        and reading.error is not None
-                    )
-                ),
-                reason,
-            )
-            _check(
-                scope.assessed(
-                    seen.members,
-                    tuple((item.member, item.running) for item in reading.processes),
-                )
-                and all(
-                    item.running == spec.revision and item.loaded == spec.runtime
-                    for item in reading.processes
-                ),
-                reason,
-            )
-        else:
-            _check(seen.runtime == spec.runtime, "old-runtime")
+        _check(
+            seen.runtime == spec.runtime,
+            "stale-process" if diagnostic else "old-runtime",
+        )
         _check(seen.mode == spec.mode, "unrelated")
-    if not history:
         _check(spec.inventory == seen.inventory, "inventory-change")
+    # Earlier deployments may legitimately differ from today's requirements.
+    # Any recorded process evidence must support its own dated observation.
+    if (diagnostic or seen.subject == "deployment") and (
+        not history or reading.processes
+    ):
+        _check(
+            scope.assessed(
+                seen.members,
+                tuple((item.member, item.running) for item in reading.processes),
+            )
+            and all(
+                item.running == seen.revision and item.loaded == seen.runtime
+                for item in reading.processes
+            ),
+            "stale-process" if history or diagnostic else "old-runtime",
+        )
     _check(
         body.coverage
         == d.Coverage(len(observed), len(observed), seen.inventory, reading.result),
@@ -678,29 +685,27 @@ def report_freshness(
             return result.dependencies[1:]
 
         local(())
+        batch = t.resolve_contacts(target, request.inventory)
+        if isinstance(batch, str):
+            raise _Refusal(batch)
+        grant = target.grant
+        if type(grant) is t.ProductionGrant:
+            _fact(grant)
+            problem = t.grant_pin_error(grant, request.inventory)
+            if problem:
+                raise _Refusal(problem)
+            if type(grant.duration) is t.Window:
+                _check(grant.duration.start < grant.duration.end, "authority")
+        elif grant is not None:
+            _check(type(grant) is str and grant == "quotation", "authority")
         items = receipts(request)
-        _authenticate(request, items, freshness_verifier)
+        _authenticate(request, items, freshness_verifier, history=True)
         views = local(tuple(r.pin for r in items))
         entries, absent = _join(
             request, items, views, _now(store, request, True), history=True
         )
-        needs_read = False
-        for contact in target.contacts:
-            context = contact.context or target.inherited_context
-            binding = (
-                request.inventory.lookup(context, contact.alias) if context else None
-            )
-            if (
-                binding is None
-                or binding.target != contact.target
-                or binding.environment != contact.environment
-                or request.inventory.action(contact.connector, contact.operation)
-                != "read"
-            ):
-                raise _Refusal("unrelated")
-            needs_read |= binding.production
         authority = None
-        if needs_read:
+        if batch.production:
             # Local history never verifies the production grant, even if supplied.
             authority = (
                 "read-grant-unverified"
