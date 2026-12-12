@@ -9,7 +9,7 @@ from typing import Any
 
 from harness_core import files
 from harness_core.rules import digest
-from harness_core.rules.publish import publish_bytes
+from harness_core.rules.publish import PlannedStage, publish_bytes, stage_name
 from harness_core.skills import tree
 
 from .launcher import MARKER, command
@@ -133,6 +133,8 @@ class Change:
     forget: bool = False
     inserted: str = ""
     receipt: dict[str, Any] = field(default_factory=dict[str, Any])
+    planned_stage: PlannedStage | None = None
+    refilling: bool = False
 
     @property
     def record(self) -> Path:
@@ -146,6 +148,19 @@ class Change:
         self.after = None if delete and not raw else raw
 
     def save(self) -> None:
+        receipt = self.receipt
+        if receipt and self.status == "missing":
+            # Only a new registration is provisional. An update already owns
+            # a live entry and its receipt must continue to protect that slot.
+            receipt = {
+                **receipt,
+                "phase": "planned",
+                "stage": stage_name(self.before, self.after),
+            }
+            if self.refilling:
+                # Until the exchange, the previously proven empty slot still belongs to us.
+                receipt["vacant"] = digest(self.before)
+
         def check() -> None:
             info, raw = _snapshot(self.path)
             if (
@@ -154,16 +169,19 @@ class Change:
                 and (not info or tree.key(self.info) != tree.key(info))
             ):
                 raise ValueError
-            # The receipt contains only the structural edit and our own digest.
+            # The receipt contains structural metadata and digests, never settings text.
             # Persist it before exchange so an interruption never strands an unowned hook.
-            if self.receipt and files.read_state(self.record) != self.receipt:
-                files.atomic_write(self.record, compact(self.receipt).encode())
+            if receipt and files.read_state(self.record) != receipt:
+                files.atomic_write(self.record, compact(receipt).encode())
 
-        def forget() -> None:
+        def finish() -> None:
             # Still under the publisher lock. A concurrent add must not lose its proof.
             if _snapshot(self.path)[1] != self.after:
                 raise Edited
-            self.record.unlink(missing_ok=True)
+            if self.forget:
+                self.record.unlink(missing_ok=True)
+            elif files.read_state(self.record) != self.receipt:
+                files.atomic_write(self.record, compact(self.receipt).encode())
 
         publish_bytes(
             self.path,
@@ -172,7 +190,8 @@ class Change:
             self.info,
             write=self.before != self.after,
             recheck=check,
-            on_success=forget if self.forget else None,
+            on_success=finish if self.forget or self.receipt else None,
+            planned=self.planned_stage,
         )
 
 
@@ -238,6 +257,27 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         if MARKER in compact(g) or "from guard.hook import run" in compact(g)
     ]
     if len(indexes) > 1:
+        raise Edited
+    # Keep the existing ownership checks for receipts written before phases.
+    phase = record.get("phase", "in_place")
+    if phase == "planned":
+        stage = record.pop("stage", None)
+        if isinstance(stage, str):
+            change.planned_stage = PlannedStage(stage)
+        record["phase"] = "in_place"
+        if not indexes and record.get("vacant") != digest(raw):
+            # A proposed position is not evidence that an unrelated hook was edited.
+            change.forget = remove
+            record = {}
+        elif indexes:
+            # The digest and slot checks below still apply. Only a modifying
+            # command may finish the receipt left by an interrupted add.
+            record.pop("vacant", None)
+            if not remove:
+                change.receipt = record
+        elif remove:
+            change.receipt = record
+    elif phase != "in_place":
         raise Edited
     top = _skip(text, len(bom)) if not blank else len(text)
     containers: list[tuple[int, dict[str | int, Span]]] = []
@@ -332,8 +372,9 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         # The marker and import may both have been edited out of an installed command.
         raise Edited
     if remove:
-        change.forget = bool(record) and "vacant" not in record
-        return change
+        change.forget = change.forget or bool(record) and "vacant" not in record
+        if not change.planned_stage:
+            return change
     if (
         codex
         and type(slot) is int
@@ -343,6 +384,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
     ):
         span = containers[-1][1][slot]
         change.splice(text, span.start, span.end, value)
+        change.refilling = True
         depth = 3
     else:
         slot = len(groups)
@@ -356,8 +398,17 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             pos, members = containers[-1]
             at = next(reversed(members.values())).end if members else pos + 1
             change.splice(text, at, at, ("," if members else "") + value)
+    if change.planned_stage:
+        # A retry can prove a partial write only by reconstructing the exact
+        # intended bytes, even when the next operation is removal.
+        change.planned_stage = PlannedStage(change.planned_stage.name, change.after)
+        if remove:
+            change.after = raw
+            change.inserted = ""
+            return change
     change.slot = slot
     change.receipt = {
+        "phase": "in_place",
         "new": raw is None,
         "depth": depth,
         "slot": slot,

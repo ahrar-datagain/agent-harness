@@ -2,7 +2,9 @@
 
 import json
 import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,10 @@ import pytest
 import harness_cli
 from harness_cli import guard
 from harness_core import terminal
-from harness_core.guard import codex, decision, hook
+from harness_core.errors import HarnessError
+from harness_core.guard import codex, decision, hook, settings
+from harness_core.rules.publish import publish_bytes, staging
+from harness_core.skills import swap
 
 
 @pytest.fixture
@@ -139,8 +144,6 @@ def test_unavailable(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 def test_added_neighbour(
     home: Path, capsys: pytest.CaptureFixture[str], codex_only: bool
 ) -> None:
-    from harness_core.guard import settings
-
     claude = home / ".claude"
     codex_home = home / ".codex"
     if codex_only:
@@ -170,6 +173,142 @@ def test_added_neighbour(
     assert path.read_bytes() == before
     call(capsys, "remove")
     assert json.loads(path.read_bytes())["hooks"]["PreToolUse"] == [neighbour]
+
+
+_INTERRUPT_ADD = """
+import os, signal, sys
+from pathlib import Path
+from harness_core import files
+from harness_core.guard import settings
+from harness_core.skills import swap
+
+path, state, at = sys.argv[1:]
+change = settings.plan(Path(path), Path(state))
+write, move = files.atomic_write, swap.move_at
+write_all = files.write_all
+def partial(fd, data):
+    if at == "partial" and b"agent-harness-guard-v1" in data:
+        write_all(fd, data[:len(data)//2])
+        os.kill(os.getpid(), signal.SIGKILL)
+    write_all(fd, data)
+def writing(*args, **kwargs):
+    write(*args, **kwargs)
+    if at == "record":
+        os.kill(os.getpid(), signal.SIGKILL)
+def moving(*args, **kwargs):
+    if at == "before":
+        os.kill(os.getpid(), signal.SIGKILL)
+    move(*args, **kwargs)
+    if at == "after":
+        os.kill(os.getpid(), signal.SIGKILL)
+files.atomic_write, swap.move_at = writing, moving
+files.write_all = partial
+change.save()
+"""
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize(
+    "at", ["first", "second", "exchange", "record", "partial", "before", "after"]
+)
+@pytest.mark.parametrize("remove_first", [False, True])
+def test_recover_registration(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str,
+    at: str,
+    remove_first: bool,
+) -> None:
+    (home / (".claude" if agent == "codex" else ".codex")).rmdir()
+    path = (
+        home / ("." + agent) / ("hooks.json" if agent == "codex" else "settings.json")
+    )
+    state = home / ".local/state/agent-harness/guard"
+    state.mkdir(parents=True, mode=0o700)
+    other = b'{"matcher":"Bash", "hooks":[{"type":"command","command":"echo example"}]}'
+    original = b'{"hooks": {"PreToolUse":[\r\n ' + other + b" ]}}\r\n"
+    edited = original.replace(
+        other, other + b",\r\n  " + other.replace(b"example", b"second")
+    )
+    path.write_bytes(original)
+    change = settings.plan(path, state)
+
+    if at in ("first", "second", "exchange"):
+        move = swap.move_at
+
+        def publish(*args: Any, **kwargs: Any) -> None:
+            check = kwargs["recheck"]
+            checks = 0
+
+            def recheck() -> None:
+                nonlocal checks
+                checks += 1
+                if (checks, at) in ((1, "first"), (2, "second")):
+                    path.write_bytes(edited)
+                check()
+
+            kwargs["recheck"] = recheck
+            publish_bytes(*args, **kwargs)
+
+        def exchanging(*args: Any, **kwargs: Any) -> None:
+            if at == "exchange" and path.read_bytes() == original:
+                path.write_bytes(edited)
+            move(*args, **kwargs)
+
+        with monkeypatch.context() as race:
+            race.setattr(settings, "publish_bytes", publish)
+            race.setattr(swap, "move_at", exchanging)
+            with pytest.raises(HarnessError if at == "exchange" else ValueError):
+                change.save()
+        assert not staging(path).exists()
+    else:
+        with subprocess.Popen(
+            [sys.executable, "-B", "-c", _INTERRUPT_ADD, path, state, at],
+            start_new_session=True,
+        ) as child:
+            try:
+                assert child.wait(timeout=20) == -signal.SIGKILL
+            finally:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+        assert change.record.exists()
+        assert path.read_bytes() == (change.after if at == "after" else original)
+        if at not in ("after", "partial"):
+            # Someone saves their own hook in the proposed slot before we retry.
+            path.write_bytes(edited)
+
+    def trust(plan: settings.Change, *, timeout: float = 15) -> str:
+        return "trusted" if plan.existing else "missing"
+
+    monkeypatch.setattr(codex, "trust", trust)
+    installed = at == "after"
+    expected = original if installed or at == "partial" else edited
+    before = path.read_bytes()
+    receipt = change.record.read_bytes() if change.record.exists() else None
+    assert before == (change.after if installed else expected)
+    report = call(capsys, "status", 0 if installed else 3)
+    assert ("registered" if installed else "No guard entry") in report
+    call(capsys, "add --dry-run")
+    call(capsys, "remove --dry-run")
+    assert path.read_bytes() == before
+    assert (change.record.read_bytes() if change.record.exists() else None) == receipt
+    assert staging(path).exists() == (at in ("partial", "before", "after"))
+    if at != "first":
+        assert receipt and json.loads(receipt)["phase"] == "planned"
+    if remove_first:
+        call(capsys, "remove")
+        assert not change.record.exists() and not staging(path).exists()
+        assert path.read_bytes() == expected
+    call(capsys, "add")
+    assert not staging(path).exists()
+    assert path.read_bytes().count(b"agent-harness-guard-v1") == 1
+    assert json.loads(change.record.read_bytes())["phase"] == "in_place"
+    assert "registered" in call(capsys, "status")
+    call(capsys, "remove")
+    assert path.read_bytes() == expected
+    assert not change.record.exists()
 
 
 def test_terminal(
@@ -217,9 +356,6 @@ def test_terminal(
 
 @pytest.mark.parametrize("stop", ["eof", "term", "kill"])
 def test_rpc(home: Path, stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    import signal
-    import sys
-
     signals: list[int] = []
     killpg = os.killpg
 

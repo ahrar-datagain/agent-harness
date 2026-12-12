@@ -4,6 +4,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from harness_core import files, paths
@@ -15,6 +16,32 @@ from . import Plan, Team, digest, inspect, source
 
 def staging(path: Path) -> Path:
     return path.with_name(f".agent-harness-{path.name}.tmp")
+
+
+def stage_name(before: bytes | None, after: bytes | None) -> str:
+    return digest(before) + "." + digest(after)
+
+
+@dataclass(frozen=True, repr=False)
+class PlannedStage:
+    """Only the digest pair is persisted. Reconstruct the candidate for a partial write."""
+
+    name: str
+    candidate: bytes | None = None
+
+    def is_partial(self, data: bytes | None, after: str) -> bool:
+        return (
+            self.candidate is not None
+            and data is not None
+            and self.candidate.startswith(data)
+            and digest(self.candidate) == after
+        )
+
+
+def check_staging(path: Path, planned: PlannedStage) -> None:
+    """Run the same recovery checks as a retry, without removing anything."""
+    with tree.directory(path.parent, owned=True) as parent:
+        _clean(parent, staging(path), path, planned=planned, check_only=True)
 
 
 def _contents(fd: int, name: str) -> tuple[os.stat_result | None, bytes | None]:
@@ -39,6 +66,8 @@ def _clean(
     path: Path,
     *,
     aborted: tuple[str, os.stat_result | None] | None = None,
+    planned: PlannedStage | None = None,
+    check_only: bool = False,
 ) -> None:
     """The staged name records both byte digests, never a user's path or prose."""
     with tree.directory(folder, owned=True) as stage:
@@ -69,12 +98,22 @@ def _clean(
                     return
             else:
                 live = digest(_contents(parent, path.name)[1])
-                if not (live == before or live == after and saved == before):
+                exchanged = live == after and saved == before
+                if planned is not None:
+                    # The receipt proves the candidate even when an editor changed
+                    # the live settings after an interrupted add. Keep unknown saves.
+                    if name != planned.name or not (
+                        exchanged or saved == after or planned.is_partial(data, after)
+                    ):
+                        raise HarnessError("rules_stage")
+                elif live != before and not exchanged:
                     raise HarnessError("rules_stage")
-            os.unlink(name, dir_fd=stage)
-            os.fsync(stage)
-    os.rmdir(folder.name, dir_fd=parent)
-    os.fsync(parent)
+            if not check_only:
+                os.unlink(name, dir_fd=stage)
+                os.fsync(stage)
+    if not check_only:
+        os.rmdir(folder.name, dir_fd=parent)
+        os.fsync(parent)
 
 
 def _same(
@@ -119,15 +158,16 @@ def publish_bytes(
     write: bool,
     recheck: Callable[[], None],
     on_success: Callable[[], None] | None = None,
+    planned: PlannedStage | None = None,
 ) -> None:
     """Revalidate ownership and content both before staging and just before publication."""
     config = paths.resolve()
     lock = config.ensure_state_dir(config.state / "rules") / "update.lock"
     folder = staging(path)
-    name = digest(before) + "." + digest(after)
+    name = stage_name(before, after)
     with files.exclusive_lock(lock), tree.directory(path.parent, owned=True) as parent:
         if os.path.lexists(folder):
-            _clean(parent, folder, path)
+            _clean(parent, folder, path, planned=planned)
         if not write:
             if on_success:
                 on_success()

@@ -14,7 +14,7 @@ from harness_core import files, paths, terminal
 from harness_core.errors import HarnessError
 from harness_core.guard import codex, hook, launcher, settings
 from harness_core.guard.decision import VERBS, repository
-from harness_core.rules.publish import staging
+from harness_core.rules.publish import check_staging, staging
 
 from .discovery import InvalidAgentHome, agent_home
 from .probes import Check
@@ -94,15 +94,23 @@ def _visit(
     change = settings.plan(path, state, remove=remove)
     pending = os.path.lexists(staging(path))
     if pending and (preview or action not in ("add", "remove")):
-        return (
-            f"Interrupted write. Check {staging(path).name} beside this file and retry the original command.",
-            False,
-        )
+        if not change.planned_stage:
+            return (
+                f"Interrupted write. Check {staging(path).name} beside this file and retry the original command.",
+                False,
+            )
+        check_staging(path, change.planned_stage)
     description = _description(change, remove, preview)
+    needs_save = (
+        change.before != change.after
+        or pending
+        or change.forget
+        or bool(change.receipt)
+    )
     if remove:
         if preview and change.existing:
             scripts.add(change.existing)
-        if not preview and (change.before != change.after or pending or change.forget):
+        if not preview and needs_save:
             change.save()
         return description, True
     if change.status == "missing" and action in ("note", "status"):
@@ -146,7 +154,7 @@ def _visit(
                 False,
             )
         config.ensure_state_dir(state)
-        if change.before != change.after or pending:
+        if needs_save:
             change.save()
             if is_codex:
                 trust = codex.trust(settings.plan(path, state))

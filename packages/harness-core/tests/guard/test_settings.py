@@ -8,8 +8,10 @@ from typing import Any
 import pytest
 
 from harness_core import files
+from harness_core.errors import HarnessError
 from harness_core.guard.settings import EMPTY, Edited, plan
 from harness_core.rules.publish import staging
+from harness_core.skills import swap
 
 
 @pytest.fixture
@@ -159,9 +161,14 @@ def test_malformed(state: Path, other: str) -> None:
     assert path.read_text() == other
 
 
-def test_dont_take_over(state: Path) -> None:
+@pytest.mark.parametrize("phase", ["planned", "in_place"])
+def test_dont_take_over(state: Path, phase: str) -> None:
     path = state.parent / "settings.json"
-    plan(path, state).save()
+    change = plan(path, state)
+    change.save()
+    record = json.loads(change.record.read_bytes())
+    record["phase"] = phase
+    change.record.write_text(json.dumps(record))
     path.write_text(path.read_text().replace('"timeout":5', '"timeout":15'))
     with pytest.raises(ValueError):
         plan(path, state, remove=True)
@@ -242,3 +249,87 @@ def test_lost_marker_is_not_a_free_slot(state: Path) -> None:
         plan(path, state)
     with pytest.raises(ValueError):
         plan(path, state, remove=True)
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "hooks.json"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_confirmed_receipt_still_protects_edited_slot(
+    state: Path, filename: str, legacy: bool
+) -> None:
+    path = state.parent / filename
+    change = plan(path, state)
+    change.save()
+    record = json.loads(change.record.read_bytes())
+    if legacy:
+        record.pop("phase", None)
+        change.record.write_text(json.dumps(record))
+    assert plan(path, state).status == "current"
+    assert plan(path, state, remove=True).after is None
+    path.write_bytes(EXISTING.encode())
+    for remove in (False, True):
+        with pytest.raises(Edited):
+            plan(path, state, remove=remove)
+    assert path.read_bytes() == EXISTING.encode()
+
+
+def test_unknown_receipt_phase_is_not_a_plan(state: Path) -> None:
+    path = state.parent / "hooks.json"
+    change = plan(path, state)
+    change.save()
+    record = json.loads(change.record.read_bytes())
+    record["phase"] = "unknown"
+    change.record.write_text(json.dumps(record))
+    with pytest.raises(Edited):
+        plan(path, state, remove=True)
+
+
+def test_unfinished_refill_retains_vacant_codex_slot(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = state.parent / "hooks.json"
+    plan(path, state).save()
+    root = json.loads(path.read_bytes())
+    root["hooks"]["PreToolUse"].append(json.loads(OTHER))
+    path.write_text(json.dumps(root))
+    plan(path, state, remove=True).save()
+    refill = plan(path, state)
+    assert refill.slot == 0
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError
+
+    with monkeypatch.context() as race:
+        race.setattr(swap, "move_at", refuse)
+        with pytest.raises(OSError):
+            refill.save()
+    assert path.read_bytes() == refill.before
+    plan(path, state).save()
+    assert path.read_bytes() == refill.after
+
+
+@pytest.mark.parametrize("editor_saved", [False, True])
+def test_ambiguous_staged_bytes_survive_a_planned_add(
+    state: Path, monkeypatch: pytest.MonkeyPatch, editor_saved: bool
+) -> None:
+    path = state.parent / "settings.json"
+    path.write_bytes(b"{}")
+
+    def interrupted(*args: Any, **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as race:
+        race.setattr(swap, "move_at", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            plan(path, state).save()
+    candidate = next(staging(path).iterdir())
+    candidate.write_bytes(EXISTING.encode())
+    if editor_saved:
+        path.write_bytes(b'{"other":1}')
+    before = path.read_bytes()
+    for remove in (True, False):
+        with pytest.raises(HarnessError) as error:
+            plan(path, state, remove=remove).save()
+        assert error.value.code == "rules_stage"
+        assert (
+            path.read_bytes() == before and candidate.read_bytes() == EXISTING.encode()
+        )
