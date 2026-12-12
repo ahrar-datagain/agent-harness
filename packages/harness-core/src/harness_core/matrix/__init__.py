@@ -63,6 +63,12 @@ class Outcome:
     counts: tuple[tuple[str, int], ...] = field(default=(), kw_only=True)
     steps: tuple[Verdict, ...] = field(default=(), kw_only=True)
 
+    def __post_init__(self) -> None:
+        # Counters are a JSON object. Preserve duplicate keys for validation.
+        # Only steps and effects carry sequence semantics.
+        if type(self.counts) is tuple and len(self.counts) > 1:
+            object.__setattr__(self, "counts", tuple(sorted(self.counts)))
+
     def validate(self) -> None:
         _check(
             type(self.id) is str

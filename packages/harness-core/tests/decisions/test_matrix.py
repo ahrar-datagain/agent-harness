@@ -9,7 +9,7 @@ import pytest
 
 from harness_core import matrix as m
 
-PIN = "b38e5c1b6684c8c8835d5b3e9b0287bfe79d4dbe4d8cfa8bb0d88988af9775f1"
+PIN = "4edff5960cb360ef5f8ea63ea4214e77cb65f8976b7a8c994392e45329538460"
 
 
 def test_inventory() -> None:
@@ -196,3 +196,31 @@ def test_reject_invalid_bindings_and_external_inventory(
     cases[index] = dataclasses.replace(cases[index], payload_by_proposal={3: None})  # pyright: ignore[reportArgumentType]
     monkeypatch.setattr(m, "corpus", lambda: tuple(cases))
     assert m.run_matrix({3: lambda batch: ()}).state == "fail"
+
+
+def test_counter_order_is_not_a_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    cases = list(m.corpus())
+    i = next(i for i, c in enumerate(cases) if c.id == "17.g.changed-proof")
+    selected = cases[i]
+    expected = selected.expected[17]
+    reversed_counts = dataclasses.replace(expected, counts=expected.counts[::-1])
+    cases[i] = dataclasses.replace(
+        selected, payload_by_proposal={17: ({"synthetic": True},)}
+    )
+    monkeypatch.setattr(m, "corpus", lambda: tuple(cases))
+
+    def check(batch: tuple[m.CaseInput, ...]) -> Iterable[m.Outcome]:
+        by_id = {c.id: c.expected[17] for c in cases if 17 in c.proposals}
+        return [reversed_counts if c.id == selected.id else by_id[c.id] for c in batch]
+
+    assert m.run_matrix({17: check}).cases[selected.id] == "pass"
+    assert (
+        dataclasses.replace(selected, expected={17: reversed_counts}).fingerprint()
+        == selected.fingerprint()
+    )
+    assert expected == reversed_counts
+    assert expected != dataclasses.replace(expected, counts=expected.counts[:-1])
+    assert expected != dataclasses.replace(expected, counts=(("generation", 0),))
+    for field in ("steps", "effects"):
+        original = dataclasses.replace(expected, **{field: ("allow", "hold")})
+        assert original != dataclasses.replace(original, **{field: ("hold", "allow")})
