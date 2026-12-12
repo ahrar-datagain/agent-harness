@@ -184,6 +184,13 @@ SOURCE = Path("packages/harness-cli/src/harness_cli/release_check.py")
 
 
 @dataclass(frozen=True)
+class NewIdentity:
+    commit: str
+    role: str
+    fingerprint: str
+
+
+@dataclass(frozen=True)
 class Changes:
     digest: str | None
     details: list[str]
@@ -194,7 +201,12 @@ def digest(raw: bytes) -> str:
 
 
 def changes(
-    base: str, candidate: str, before: dict[str, bytes], after: dict[str, bytes]
+    base: str,
+    candidate: str,
+    before: dict[str, bytes],
+    after: dict[str, bytes],
+    *,
+    identities: tuple[NewIdentity, ...] = (),
 ) -> Changes:
     """Bind the unabridged byte differences, including deleted and new slices."""
     rows: list[tuple[str, str | None, str | None]] = []
@@ -260,6 +272,12 @@ def changes(
             details.append(f"{name} {action} " + ", ".join(touched))
         else:
             details.append(f"{name} {action}")
+    for person in identities:
+        rows.append((person.role, person.commit, person.fingerprint))
+        details.append(
+            f"New {person.role} name and email. Inspect the first occurrence with "
+            f"git show -s --format=raw --encoding=none --no-use-mailmap {person.commit}"
+        )
     return Changes(
         digest(json.dumps([base, candidate, rows]).encode()) if rows else None, details
     )
@@ -296,12 +314,60 @@ def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
         archive.extractall(root, filter="data")
 
 
+def new_identities(
+    repo: Repository, candidate: str, outgoing: Sequence[str]
+) -> tuple[NewIdentity, ...]:
+    """Read both sides in one walk. The range check proved the base is an ancestor."""
+    # Raw headers keep the stored bytes. Pretty placeholders trim name whitespace.
+    raw = repo.run(
+        "rev-list",
+        "--header",
+        "--encoding=none",
+        "--reverse",
+        "--topo-order",
+        candidate,
+        "--",
+    )
+    pending = set(outgoing)
+    public: set[bytes] = set()
+    first: dict[bytes, tuple[str, str]] = {}
+    for record in raw.removesuffix(b"\0").split(b"\0"):
+        header = record.partition(b"\n\n")[0].split(b"\n")
+        commit = oid(header[0].decode("ascii"))
+        new = commit in pending
+        pending.discard(commit)
+        roles: set[bytes] = set()
+        for line in header[1:]:
+            role, _, value = line.partition(b" ")
+            if role not in (b"author", b"committer"):
+                continue
+            pair, _, _ = value.rsplit(b" ", 2)
+            if role in roles or b" <" not in pair or not pair.endswith(b">"):
+                raise ValueError
+            roles.add(role)
+            if new:
+                first.setdefault(pair, (commit, role.decode("ascii")))
+            else:
+                public.add(pair)
+        if len(roles) != 2:
+            raise ValueError
+    if pending:
+        raise ValueError
+    # In a merge, an outgoing branch may precede the base in topological order.
+    return tuple(
+        NewIdentity(commit, role, digest(pair))
+        for pair, (commit, role) in first.items()
+        if pair not in public
+    )
+
+
 def history(
     repo: Repository, base: str, candidate: str, rules: leak.Ruleset
-) -> list[str]:
+) -> tuple[list[str], tuple[NewIdentity, ...]]:
     """Strict range review without the daily hook's approvals, baseline or disk cache."""
     selection = repo.commit_range(f"{base}..{candidate}")
-    review = Review(repo, rules, State(strict=True), {}, repo.identity())
+    identities = new_identities(repo, candidate, selection.commits)
+    review = Review(repo, rules, State(strict=True), {}, None)
     proof = review.state.evidence()
     by_blob: dict[leak.BlobRef, str] = {}
     for commit, change in selection.changes.items():
@@ -312,18 +378,26 @@ def history(
         blobs=list(by_blob),
         commits=selection.commits,
         paths_only=selection.gitlinks,
-        identity=review.identity,
         evidence=proof,
     )
+    # The pair review replaces private-list matching only for these commit
+    # fields. A blob can have the same path. Built-in checks still apply.
+    fields = {
+        proof.token("path", f"commit:{role}-{field}")
+        for role in ("author", "committer")
+        for field in ("name", "email")
+    }
     locations: dict[str, set[str]] = {}
     for item in review.filter(proof.matches):
+        if item.commit and item.path in fields and item.hit.is_denylist:
+            continue
         blob = leak.BlobRef(item.hit.path, item.source)
         commit = by_blob.get(blob, item.source)
         locations.setdefault(item.hit.render(), set()).add(commit[:12])
     return [
         f"{location} in {', '.join(sorted(commits))}"
         for location, commits in locations.items()
-    ]
+    ], identities
 
 
 def compare(raw: dict[str, Any], root: Path, inventory: bytes) -> matrix.MatrixReport:
@@ -535,7 +609,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     if notice:
         notes.append("Private names were not checked. " + notice)
     report["changed_adapters"] = adapters(repo, base, candidate)
-    findings = history(repo, base, candidate, policy)
+    findings, identities = history(repo, base, candidate, policy)
     report["findings"] = findings
     if findings:
         holds.append(
@@ -551,7 +625,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     export(repo, candidate, tree)
     export(repo, base, approved, CORE / "matrix", PIN)
     before, after = catalog(approved), catalog(tree)
-    delta = changes(base, candidate, before, after)
+    delta = changes(base, candidate, before, after, identities=identities)
     accepted = bool(delta.digest and args.accept == delta.digest)
     report.update(changes=delta.details, digest=delta.digest, accepted=accepted)
     if delta.digest and not accepted:
@@ -559,7 +633,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
             f"Review the listed changes, then rerun harness release check --base {base} --candidate {candidate} --accept {delta.digest}"
         )
     elif args.accept and not accepted:
-        holds.append("There are no case changes to accept. Remove --accept and rerun.")
+        holds.append("There are no changes to accept. Remove --accept and rerun.")
     if after.get("pin") != digest(after["inventory.json"]).encode():
         holds.append("Regenerate and review the inventory and its test pin together.")
     report["retry"] = (
@@ -626,7 +700,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         },
     )
     if not result.ready or data["errors"] or data["issues"]:
-        if delta.digest and not accepted:
+        if before != after and not accepted:
             holds.append(
                 "The approved case list differs. Review its changes and rerun against the accepted inputs."
             )
