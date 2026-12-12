@@ -175,147 +175,157 @@ def read_activity(
     used: int = 0,
 ) -> ActivityResult:
     """Read only the outstanding interval. Never turn a truncated page into coverage."""
-    if (
-        type(window) is not Window
-        or type(budget) is not WatchBudget
-        or (prior is not None and type(prior) is not Cursor)
-        or type(used) is not int
-        or used < 0
-    ):
-        return ActivityResult(
-            prior if type(prior) is Cursor else None,
-            (),
-            0,
-            0,
-            frozenset({"unavailable"}),
-            False,
-            window if type(window) is Window else None,
-            "unavailable",
-        )
-    current = window
     pages = tool_bytes = 0
-    pending = {item.position: item for item in prior.pending} if prior else {}
-    observed: dict[tuple[str, int], Item] = {}
-    updates: dict[str, Item] = {}
-    gaps: set[str] = set()
+    try:
+        if (
+            type(window) is not Window
+            or type(budget) is not WatchBudget
+            or (prior is not None and type(prior) is not Cursor)
+            or type(used) is not int
+            or used < 0
+        ):
+            return ActivityResult(
+                prior if type(prior) is Cursor else None,
+                (),
+                0,
+                0,
+                frozenset({"unavailable"}),
+                False,
+                window if type(window) is Window else None,
+                "unavailable",
+            )
+        current = window
+        pending = {item.position: item for item in prior.pending} if prior else {}
+        observed: dict[tuple[str, int], Item] = {}
+        updates: dict[str, Item] = {}
+        gaps: set[str] = set()
 
-    def finish(
-        problem: str | None = None, *, fault: str | None = None
-    ) -> ActivityResult:
-        if problem:
-            gaps.add(problem)
-        if fault:
-            gaps.add(fault)
-        if fault or "conflict" in gaps:
-            # Even earlier pages are speculative until this entire read agrees.
-            start = prior or Cursor(
-                window.writer, window.environment, window.run, window.after, ()
+        def finish(
+            problem: str | None = None, *, fault: str | None = None
+        ) -> ActivityResult:
+            if problem:
+                gaps.add(problem)
+            if fault:
+                gaps.add(fault)
+            if fault or "conflict" in gaps:
+                # Even earlier pages are speculative until this entire read agrees.
+                start = prior or Cursor(
+                    window.writer, window.environment, window.run, window.after, ()
+                )
+                return ActivityResult(
+                    start, (), pages, tool_bytes, frozenset(gaps), False, window, fault
+                )
+            if pending:
+                gaps.add("pending")
+            cursor = Cursor(
+                window.writer,
+                window.environment,
+                window.run,
+                current.after,
+                tuple(pending[k] for k in sorted(pending)),
+            )
+            facts = tuple(
+                (item.source, item.summary)
+                for item in updates.values()
+                if item.completed and item.relevant and item.summary
             )
             return ActivityResult(
-                start, (), pages, tool_bytes, frozenset(gaps), False, window, fault
+                cursor,
+                facts,
+                pages,
+                tool_bytes,
+                frozenset(gaps),
+                "ceiling" in gaps,
+                current if current.after < current.through else None,
             )
-        if pending:
-            gaps.add("pending")
-        cursor = Cursor(
+
+        if prior and (prior.writer, prior.environment, prior.run, prior.position) != (
             window.writer,
             window.environment,
             window.run,
-            current.after,
-            tuple(pending[k] for k in sorted(pending)),
-        )
-        facts = tuple(
-            (item.source, item.summary)
-            for item in updates.values()
-            if item.completed and item.relevant and item.summary
-        )
-        return ActivityResult(
-            cursor,
-            facts,
-            pages,
-            tool_bytes,
-            frozenset(gaps),
-            "ceiling" in gaps,
-            current if current.after < current.through else None,
-        )
-
-    if prior and (prior.writer, prior.environment, prior.run, prior.position) != (
-        window.writer,
-        window.environment,
-        window.run,
-        window.after,
-    ):
-        return finish("cursor")
-    if window.after == window.through:
-        return finish()
-    try:
-        if source is None or source.consuming is not False:
-            return finish("unavailable")
-    except Exception as exc:
-        return finish(fault=_fault(exc))
-    while current.after < current.through:
-        if used + pages >= budget.pages:
-            return finish("ceiling")
-        for _ in range(min(budget.slice_pages, budget.pages - used - pages)):
-            pages += 1
-            try:
-                page = source.read(current, limit=budget.page_size)
-            except Exception as exc:
-                return finish(fault=_fault(exc))
-            if page is None:
-                return finish("missing")
-            if type(page) is not Page or page.window != current:
-                return finish("window")
-            tool_bytes += page.tool_bytes
-            if (
-                len(page.items) > budget.page_size
-                or not current.after < page.next_position <= current.through
-                or page.has_more != (page.next_position < current.through)
-                or any(item.position > page.next_position for item in page.items)
-                or any(
-                    left.position > right.position
-                    or (
-                        left.position == right.position
-                        and left.identity != right.identity
-                    )
-                    for left, right in pairwise(page.items)
-                )
-            ):
-                return finish("page")
-            for item in page.items:
+            window.after,
+        ):
+            return finish("cursor")
+        if window.after == window.through:
+            return finish()
+        try:
+            if source is None or source.consuming is not False:
+                return finish("unavailable")
+        except Exception as exc:
+            return finish(fault=_fault(exc))
+        while current.after < current.through:
+            if used + pages >= budget.pages:
+                return finish("ceiling")
+            for _ in range(min(budget.slice_pages, budget.pages - used - pages)):
+                pages += 1
+                try:
+                    page = source.read(current, limit=budget.page_size)
+                except Exception as exc:
+                    return finish(fault=_fault(exc))
+                if page is None:
+                    return finish("missing")
+                if type(page) is not Page or page.window != current:
+                    return finish("window")
+                tool_bytes += page.tool_bytes
                 if (
-                    not item.local
-                    or item.synthetic
-                    or not item.visible
-                    or not item.permitted
-                    or item.kind == "other"
-                ):
-                    continue
-                if observed.setdefault((item.identity, item.revision), item) != item:
-                    return finish("conflict")
-                previous = updates.get(item.identity)
-                if previous and item.revision <= previous.revision:
-                    continue
-                waiting = pending.get(item.position)
-                if item.position <= current.after and (
-                    not waiting
-                    or waiting.identity != item.identity
-                    or item.revision <= waiting.revision
-                ):
-                    gaps.add("late")
-                    continue
-                if not item.completed:
-                    pending[item.position] = Pending(
-                        item.position, item.identity, item.revision
+                    len(page.items) > budget.page_size
+                    or not current.after < page.next_position <= current.through
+                    or page.has_more != (page.next_position < current.through)
+                    or any(item.position > page.next_position for item in page.items)
+                    or any(
+                        left.position > right.position
+                        or (
+                            left.position == right.position
+                            and left.identity != right.identity
+                        )
+                        for left, right in pairwise(page.items)
                     )
-                else:
-                    pending.pop(item.position, None)
-                    if item.relevant and not item.summary:
-                        gaps.add("unavailable")
-                updates[item.identity] = item
-            current = replace(current, after=page.next_position)
-            if not page.has_more:
-                return finish()
-    return finish()
+                ):
+                    return finish("page")
+                for item in page.items:
+                    if (
+                        not item.local
+                        or item.synthetic
+                        or not item.visible
+                        or not item.permitted
+                        or item.kind == "other"
+                    ):
+                        continue
+                    if (
+                        observed.setdefault((item.identity, item.revision), item)
+                        != item
+                    ):
+                        return finish("conflict")
+                    previous = updates.get(item.identity)
+                    if previous and item.revision <= previous.revision:
+                        continue
+                    waiting = pending.get(item.position)
+                    if item.position <= current.after and (
+                        not waiting
+                        or waiting.identity != item.identity
+                        or item.revision <= waiting.revision
+                    ):
+                        gaps.add("late")
+                        continue
+                    if not item.completed:
+                        pending[item.position] = Pending(
+                            item.position, item.identity, item.revision
+                        )
+                    else:
+                        pending.pop(item.position, None)
+                        if item.relevant and not item.summary:
+                            gaps.add("unavailable")
+                    updates[item.identity] = item
+                current = replace(current, after=page.next_position)
+                if not page.has_more:
+                    return finish()
+        return finish()
+    except Exception as exc:
+        # A partially initialized fact cannot supply a safe cursor or window.
+        code = _fault(exc)
+        return ActivityResult(
+            None, (), pages, tool_bytes, frozenset({code}), False, None, code
+        )
 
 
 @dataclass(frozen=True)

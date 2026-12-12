@@ -3695,6 +3695,65 @@ def test_r3_invalid_activity_inputs_fail_closed() -> None:
         assert not seen.facts and seen.gaps == {"unavailable"} and not source.reads
 
 
+@pytest.mark.parametrize(
+    ("broken", "pages", "tool_bytes"),
+    [("window", 0, 0), ("cursor", 0, 0), ("page", 1, 0), ("item", 1, 1)],
+)
+def test_activity_uninitialized_fact(broken: str, pages: int, tool_bytes: int) -> None:
+    window, source = feed(1)
+    prior = None
+    if broken == "window":
+        window = Window.__new__(Window)
+    elif broken == "cursor":
+        prior = g.Cursor.__new__(g.Cursor)
+    elif broken == "page":
+        source.pages[window.after] = Page.__new__(Page)
+    else:
+        page = source.pages[window.after]
+        assert page
+        source.pages[window.after] = replace(page, items=(Item.__new__(Item),))
+
+    seen = g.read_activity(
+        source if pages else None, window, g.WatchBudget(), prior=prior
+    )
+    assert seen == g.ActivityResult(
+        None,
+        (),
+        pages,
+        tool_bytes,
+        frozenset({"unavailable"}),
+        False,
+        None,
+        "unavailable",
+    )
+    assert len(source.reads) == pages
+
+
+def test_activity_cursor_fault_preserves_code() -> None:
+    window, source = feed(1)
+    with patch.object(g, "Cursor", side_effect=HarnessError("watch_cursor_fault")):
+        seen = g.read_activity(source, window, g.WatchBudget())
+    assert seen == g.ActivityResult(
+        None,
+        (),
+        1,
+        1,
+        frozenset({"watch_cursor_fault"}),
+        False,
+        None,
+        "watch_cursor_fault",
+    )
+
+
+def test_activity_cursor_interrupt_propagates() -> None:
+    window, source = feed(1)
+    with (
+        patch.object(g, "Cursor", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        g.read_activity(source, window, g.WatchBudget())
+
+
 @pytest.mark.parametrize("stage", ["missing", "property", "reserve", "ready"])
 @pytest.mark.parametrize("code", ["watch_route_error", None])
 def test_r3_reservation_fault_never_launches(
