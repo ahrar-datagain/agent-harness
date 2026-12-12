@@ -7,10 +7,12 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from harness_core.errors import HarnessError
 from harness_core.leak.builtins import path_classes
-from harness_core.leak.repository import Repository, export, oid
+from harness_core.leak.repository import Repository, export, git, oid
+from harness_core.project import local_git
 from harness_core.skills import tree
 
 type Entry = tuple[str, str]  # Git mode and object ID
@@ -34,9 +36,6 @@ def _path(raw: bytes) -> str:
     name = os.fsdecode(raw)
     if not tree.valid_path(name) or ".git" in name.casefold().split("/"):
         raise HarnessError("check_path")
-    # Check names before opening anything, including a new, untracked file.
-    if path_classes(name):
-        raise HarnessError("project_private")
     return name
 
 
@@ -50,6 +49,10 @@ def manifest(repo: Repository, commit: str) -> tuple[str, dict[str, Entry]]:
         header, raw = row.split(b"\t", 1)
         mode, kind, value = header.decode("ascii").split()
         name = _path(raw)
+        if mode == "120000":
+            raise HarnessError("check_link")
+        if mode == "160000":
+            raise HarnessError("check_submodule")
         if (
             kind != "blob"
             or mode not in {"100644", "100755"}
@@ -99,8 +102,9 @@ def _algorithm(commit: str) -> str:
 
 
 def _index(repo: Repository) -> tuple[bytes, bytes]:
-    args = ("--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-z")
-    return repo.run(*args, "--stage"), repo.run(*args, "--others", "--exclude-standard")
+    return local_git(repo, "ls-files", "-z", "--stage"), local_git(
+        repo, "ls-files", "-z", "--others", "--exclude-standard"
+    )
 
 
 def _working(
@@ -123,6 +127,8 @@ def _working(
     h = hashlib.sha256(index + b"\0" + others)
     generations: dict[Path, tuple[int, ...] | None] = {}
     for name in sorted(names):
+        if name not in files and path_classes(name):
+            return "", True
         path = repo.root / name
         try:
             actual, key = _blob(path, _algorithm(commit), exported=False)
@@ -160,10 +166,65 @@ def snapshot(repo: Repository) -> Snapshot:
     return Snapshot(commit, root, digest, files, working, dirty)
 
 
-def compare(root: Path, pinned: Snapshot) -> dict[str, tuple[int, ...]]:
+@dataclass
+class Changes:
+    created: int = 0
+
+
+def source_roots(pinned: Snapshot) -> tuple[str, ...]:
+    """The selected source layout is shown to the person during approval."""
+    roots: set[str] = set()
+    for name in pinned.files:
+        parts = name.split("/")
+        if parts[0] == "src" and len(parts) > 1:
+            roots.add("src")
+        elif len(parts) > 3 and parts[0] == "packages" and parts[2] == "src":
+            roots.add("/".join(parts[:3]))
+    return tuple(sorted(roots))
+
+
+def _created(root: Path, pinned: Snapshot, names: set[str]) -> int:
+    if not names:
+        return 0
+    ignores = [name for name in pinned.files if Path(name).name == ".gitignore"]
+    if not ignores:
+        return len(names)
+    # Use Git's own matching on just the checked rules. The live excludes,
+    # user settings and any newly generated ignore file have no vote.
+    with TemporaryDirectory() as temp:
+        rules = Path(temp).resolve()
+        env = {
+            "HOME": str(rules),
+            "PATH": os.environ.get("PATH", os.defpath),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        git(rules, "init", "-q", "--template=", env=env)
+        for name in ignores:
+            dest = rules / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(tree.read(root / name))
+        data = b"".join(os.fsencode(name) + b"\0" for name in names)
+        ignored = git(
+            rules,
+            "check-ignore",
+            "--no-index",
+            "-z",
+            "--stdin",
+            data=data,
+            missing=True,
+            env=env,
+        )
+        return len(names) - ignored.count(b"\0")
+
+
+def compare(
+    root: Path, pinned: Snapshot, changes: Changes | None = None
+) -> dict[str, tuple[int, ...]]:
     try:
         entries = tree.inventory(root)
-        if entries.keys() != pinned.files.keys():
+        if not pinned.files.keys() <= entries.keys() or (
+            changes is None and entries.keys() != pinned.files.keys()
+        ):
             raise HarnessError("check_changed")
         for name, expected in pinned.files.items():
             value, stamp = _blob(root / name, _algorithm(pinned.commit), exported=True)
@@ -174,7 +235,11 @@ def compare(root: Path, pinned: Snapshot) -> dict[str, tuple[int, ...]]:
             tree.key(after[k]) != tree.key(v) for k, v in entries.items()
         ):
             raise HarnessError("check_changed")
-        return {k: tree.key(v) for k, v in after.items()}
+        if changes is not None:
+            changes.created = _created(
+                root, pinned, set(entries).difference(pinned.files)
+            )
+        return {k: tree.key(after[k]) for k in pinned.files}
     except (OSError, HarnessError) as exc:
         if isinstance(exc, HarnessError) and exc.code.startswith("check_"):
             raise
@@ -182,11 +247,19 @@ def compare(root: Path, pinned: Snapshot) -> dict[str, tuple[int, ...]]:
 
 
 @contextmanager
-def export_verified(repo: Repository, root: Path, pinned: Snapshot) -> Generator[None]:
+def export_verified(
+    repo: Repository, root: Path, pinned: Snapshot
+) -> Generator[Changes]:
     export(repo, pinned.commit, root)
-    before = compare(root, pinned)
-    yield
-    if before != compare(root, pinned):
+    try:
+        before = compare(root, pinned)
+    except HarnessError as exc:
+        if exc.code == "check_changed":
+            raise HarnessError("check_attributes") from None
+        raise
+    changes = Changes()
+    yield changes
+    if before != compare(root, pinned, changes):
         raise HarnessError("check_changed")
 
 
@@ -194,4 +267,4 @@ def checked_files(repo: Repository, commit: str, expected: str) -> tuple[str, ..
     digest, files = manifest(repo, commit)
     if digest != expected:
         raise HarnessError("check_changed")
-    return tuple(files)
+    return tuple(name for name in files if not path_classes(name))

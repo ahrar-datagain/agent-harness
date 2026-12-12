@@ -1,0 +1,403 @@
+"""Private pytest plugin and frame reader. No harness imports in the child's interpreter."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any, BinaryIO
+
+
+@dataclass(frozen=True)
+class Attempt:
+    case: str
+    number: int
+    outcome: str
+    called: bool
+    phases: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Report:
+    version: str
+    controls: str
+    settings: tuple[str, ...]
+    plugins: tuple[str, ...]
+    discovered: tuple[str, ...]
+    selected: tuple[str, ...]
+    deselected: tuple[str, ...]
+    xfails: tuple[str, ...]
+    attempts: tuple[Attempt, ...]
+    errors: int
+    exit: int
+    retry: bool
+    copied: int
+    working: int
+    origins: str
+
+
+_stream: BinaryIO
+_hash = hashlib.sha256()
+_count = 0
+
+
+def _emit(*args: object) -> None:
+    global _count
+    raw = json.dumps(args, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    _stream.write(raw)
+    _hash.update(raw)
+    _count += 1
+
+
+def _settings(config: Any) -> list[str]:
+    # Pin selection and counting. An unrelated reporting preference is not a new suite.
+    options = (
+        "keyword",
+        "markexpr",
+        "deselect",
+        "ignore",
+        "ignore_glob",
+        "collect_in_virtualenv",
+        "pyargs",
+        "continue_on_collection_errors",
+        "confcutdir",
+        "noconftest",
+        "keepduplicates",
+        "collect_imported_tests",
+        "importmode",
+        "runxfail",
+        "reruns",
+        "force_reruns",
+        "maxfail",
+        "lf",
+        "failedfirst",
+        "newfirst",
+        "stepwise",
+        "shard_id",
+        "numprocesses",
+    )
+    result: list[str] = []
+    for key in options:
+        value = config.getoption(key, default=None)
+        if value:
+            result.append(f"{key}={value}")
+    for key in (
+        "testpaths",
+        "python_files",
+        "python_classes",
+        "python_functions",
+        "norecursedirs",
+        "collect_imported_tests",
+        "strict_xfail",
+        "xfail_strict",
+        "empty_parameter_set_mark",
+    ):
+        if key in config.inicfg:
+            result.append(f"{key}={config.inicfg[key]}")
+    # Include opaque options too. A plugin can introduce its own selection flags.
+    for source, value in (
+        ("options", config.inicfg.get("addopts")),
+        ("environment", os.environ.get("PYTEST_ADDOPTS")),
+    ):
+        if value:
+            result.append(f"{source}={value}")
+    return result
+
+
+_seen: set[str] = set()
+_copy = ""
+_checkout = ""
+
+
+def _executed(event: str, args: tuple[Any, ...]) -> None:
+    if event == "exec":
+        _seen.add(args[0].co_filename)
+
+
+def _modules() -> None:
+    for module in tuple(sys.modules.values()):
+        name = vars(module).get("__file__") if hasattr(module, "__dict__") else None
+        if type(name) is str:
+            _seen.add(name)
+
+
+def _origins() -> tuple[int, int, str]:
+    # Only emit counts and a digest. Look at executed code as well as modules
+    # still present at exit (a test can remove something from sys.modules).
+    import sysconfig
+
+    _modules()
+    copied: set[str] = set()
+    working: set[str] = set()
+    site = tuple(
+        os.path.realpath(sysconfig.get_path(k)) + os.sep for k in ("purelib", "platlib")
+    )
+    for name in _seen:
+        if not os.path.isabs(name):
+            continue
+        path = os.path.realpath(name)
+        if path.startswith(_copy):
+            copied.add(path[len(_copy) :])
+        elif _checkout and path.startswith(_checkout) and not path.startswith(site):
+            working.add(path[len(_checkout) :])
+    proof = hashlib.sha256(
+        json.dumps([sorted(copied), sorted(working)]).encode()
+    ).hexdigest()
+    return len(copied), len(working), proof
+
+
+if __name__.startswith("_local_check_"):
+    _copy = os.path.realpath(os.getcwd()) + os.sep
+    location = os.environ.pop("HARNESS_CHECKOUT", "")
+    _checkout = os.path.realpath(location) + os.sep if location else ""
+    _modules()
+    sys.addaudithook(_executed)
+
+
+def pytest_sessionstart(session: Any) -> None:
+    global _stream
+    import pytest
+
+    fd = int(os.environ.pop("HARNESS_EVENTS_FD"))
+    os.set_inheritable(fd, False)
+    _stream = os.fdopen(fd, "wb")
+    config = session.config
+    settings = _settings(config)
+    manager = config.pluginmanager
+    plugins: list[str] = []
+    sources: list[str] = []
+    for name, plugin in manager.list_name_plugin():
+        if plugin is None or plugin is sys.modules[__name__]:
+            continue
+        module = getattr(plugin, "__name__", type(plugin).__module__)
+        if module.startswith("_pytest.") or module.startswith("pluggy."):
+            continue
+        hooks = manager.get_hookcallers(plugin) or ()
+        relevant = any(
+            hook.name.startswith(
+                (
+                    "pytest_collect",
+                    "pytest_generate",
+                    "pytest_ignore",
+                    "pytest_runtest",
+                    "pytest_pycollect",
+                    "pytest_make_parametrize",
+                    "pytest_item",
+                )
+            )
+            for hook in hooks
+        )
+        if not relevant:
+            continue
+        path = getattr(plugin, "__file__", None)
+        if not path:
+            sources.append("unknown")
+            continue
+        label = "conftest" if os.path.basename(path) == "conftest.py" else name
+        plugins.append(label)
+        with open(path, "rb") as source:
+            sources.append(hashlib.file_digest(source, "sha256").hexdigest())
+    retry = any("rerun" in key or "retry" in key for key in settings + plugins)
+    controls = hashlib.sha256(
+        json.dumps([settings, sorted(plugins), sorted(sources)]).encode()
+    ).hexdigest()
+    _emit(
+        "begin",
+        os.environ.pop("HARNESS_EVENTS_NONCE"),
+        pytest.__version__,
+        controls,
+        settings,
+        sorted(plugins),
+        retry,
+        "unknown" in sources,
+    )
+
+
+def pytest_itemcollected(item: Any) -> None:
+    _emit("case", item.nodeid, item.get_closest_marker("xfail") is not None)
+
+
+def pytest_deselected(items: Any) -> None:
+    for item in items:
+        _emit("out", item.nodeid)
+
+
+def pytest_collection_finish(session: Any) -> None:
+    for item in session.items:
+        _emit("in", item.nodeid)
+    _emit("ready")
+
+
+def pytest_collectreport(report: Any) -> None:
+    if report.failed:
+        _emit("collection_error")
+
+
+def pytest_runtest_logreport(report: Any) -> None:
+    outcome = report.outcome
+    if report.when == "call":
+        if hasattr(report, "wasxfail"):
+            outcome = {"skipped": "xfail", "passed": "xpass"}.get(outcome, outcome)
+        elif (
+            report.failed
+            and isinstance(report.longrepr, str)
+            and report.longrepr.startswith("[XPASS(strict)]")
+        ):
+            outcome = "xpass"
+    _emit("phase", report.nodeid, report.when, outcome)
+
+
+def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
+    _emit("origins", *_origins())
+    _emit("end", _count, _hash.hexdigest(), int(exitstatus))
+    _stream.close()
+
+
+def _require(ok: bool) -> None:
+    if not ok:
+        raise ValueError
+
+
+def _strings(value: Any) -> tuple[str, ...]:
+    _require(type(value) is list and all(type(v) is str for v in value))
+    return tuple(value)
+
+
+def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
+    """Check frame order, the exact stream and complete attempt lifetimes."""
+    first = source.readline()
+    kind, token, version, controls, settings, plugins, retry, unknown = json.loads(
+        first
+    )
+    _require(
+        kind == "begin"
+        and token == nonce
+        and type(version) is str
+        and type(controls) is str
+        and type(retry) is bool
+        and unknown is False
+    )
+    digest = hashlib.sha256(first)
+    errors = 0
+    ready = False
+    discovered: list[str] = []
+    xfails: list[str] = []
+    selected: list[str] = []
+    dropped: list[str] = []
+    attempts: list[Attempt] = []
+    numbers: dict[str, int] = defaultdict(int)
+    running: dict[str, list[str]] = {}
+    origin: tuple[int, int, str] | None = None
+    for count, raw in enumerate(source, 1):
+        event: list[Any] = json.loads(raw)
+        _require(type(event) is list and bool(event))
+        name, *values = event
+        if name == "end":
+            if origin is None:
+                raise ValueError
+            total, seal, status = values
+            _require(
+                ready
+                and not running
+                and type(total) is int
+                and total == count
+                and seal == digest.hexdigest()
+                and type(status) is int
+                and not source.read(1)
+            )
+            _require(
+                len(set(discovered)) == len(discovered)
+                and len(set(selected + dropped)) == len(selected + dropped)
+                and set(discovered) == set(selected + dropped)
+            )
+            _require(not (set(numbers) - set(selected)))
+            return Report(
+                version,
+                controls,
+                _strings(settings),
+                _strings(plugins),
+                tuple(discovered),
+                tuple(selected),
+                tuple(dropped),
+                tuple(xfails),
+                tuple(attempts),
+                errors,
+                status,
+                retry,
+                *origin,
+            )
+        digest.update(raw)
+        _require(origin is None)
+        if name == "origins":
+            copied, working, proof = values
+            _require(
+                ready
+                and type(copied) is int
+                and copied >= 0
+                and type(working) is int
+                and working >= 0
+                and type(proof) is str
+                and len(proof) == 64
+            )
+            origin = (copied, working, proof)
+        elif name == "ready":
+            _require(not ready and not values)
+            ready = True
+        elif name == "collection_error":
+            _require(not values)
+            errors += 1
+        elif name in ("in", "out", "case"):
+            _require(not ready and type(values[0]) is str and bool(values[0]))
+            if name == "case":
+                case, xfail = values
+                _require(type(xfail) is bool)
+                discovered.append(case)
+                if xfail:
+                    xfails.append(case)
+            else:
+                (case,) = values
+                (selected if name == "in" else dropped).append(case)
+        elif name == "phase":
+            case, phase, result = values
+            _require(
+                ready and not collect and type(case) is str and type(result) is str
+            )
+            if phase == "setup":
+                _require(
+                    case not in running and result in ("passed", "failed", "skipped")
+                )
+                running[case] = [result]
+            elif phase == "call":
+                _require(
+                    running.get(case) == ["passed"]
+                    and result
+                    in ("passed", "failed", "skipped", "xpass", "xfail", "rerun")
+                )
+                running[case].append(result)
+            else:
+                _require(
+                    phase == "teardown"
+                    and case in running
+                    and result in ("passed", "failed", "skipped")
+                )
+                parts = running.pop(case)
+                called = len(parts) == 2
+                _require((parts[0] == "passed") == called)
+                if "failed" in (parts[0], result):
+                    outcome = "error"
+                elif called and parts[1] in ("failed", "rerun", "xpass"):
+                    outcome = "xpass" if parts[1] == "xpass" else "failed"
+                elif "skipped" in (parts[0], result):
+                    outcome = "skipped"
+                else:
+                    outcome = parts[1]
+                numbers[case] += 1
+                attempts.append(
+                    Attempt(case, numbers[case], outcome, called, (*parts, result))
+                )
+        else:
+            raise ValueError
+    raise ValueError

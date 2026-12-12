@@ -64,7 +64,7 @@ def test_export_tracks_the_pinned_commit(
 
 
 @pytest.mark.parametrize(
-    "change", ["ignore", "substitute", "pointer", "collision", "link", "sensitive"]
+    "change", ["ignore", "substitute", "pointer", "collision", "link"]
 )
 def test_unsafe_input_never_reaches_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -88,17 +88,13 @@ def test_unsafe_input_never_reaches_runner(
         (root / "CASE.py").write_text("value = 4\n")
     if change == "link":
         (root / "link").symlink_to("case.py")
-    if change == "sensitive":
-        (root / (".en" + "v")).touch()
     commit(repo)
     with pytest.raises(HarnessError):
         with candidate(repo, tmp_path / "copy"):
             pytest.fail("unverified input reached the runner")
 
 
-@pytest.mark.parametrize(
-    "change", ["bytes", "mode", "removed", "extra", "link", "replaced"]
-)
+@pytest.mark.parametrize("change", ["bytes", "mode", "removed", "link", "replaced"])
 def test_mutation_loses_the_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -117,8 +113,6 @@ def test_mutation_loses_the_result(
                 path.chmod(0o755)
             if change == "removed":
                 path.unlink()
-            if change == "extra":
-                (dest / "created.py").write_text("changed")
             if change == "link":
                 path.unlink()
                 path.symlink_to(repo.root / "case.py")
@@ -149,3 +143,74 @@ def test_dirty_state(
         path.rename(path.with_name("moved"))
     dirty = snapshot(repo).dirty
     assert dirty is (change != "ignored")
+
+
+@pytest.mark.parametrize("kind", ["link", "submodule", "attributes"])
+def test_unsupported_export_explains_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    repo = repository(tmp_path, monkeypatch)
+    if kind == "attributes":
+        (repo.root / ".gitattributes").write_text("case.py export-ignore\n")
+        commit(repo)
+    elif kind == "link":
+        (repo.root / "alias").symlink_to("case.py")
+        commit(repo)
+    else:
+        head = repo.run("rev-parse", "HEAD").decode().strip()
+        repo.run("update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+        repo.run(
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.com",
+            "commit",
+            "-qm",
+            "fixture",
+        )
+    with pytest.raises(HarnessError, match="check_" + kind):
+        with candidate(repo, tmp_path / "copy"):
+            pytest.fail("unverified input")
+
+
+def test_sensitive_name_compared_but_never_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_evidence.workspace import checked_files
+
+    repo = repository(tmp_path, monkeypatch)
+    name = ".en" + "v"
+    (repo.root / name).write_text("synthetic marker")
+    commit(repo)
+    start = snapshot(repo)
+    assert start.dirty is False
+    assert name not in checked_files(repo, start.commit, start.manifest)
+    with pytest.raises(HarnessError, match="check_changed"):
+        with candidate(repo, tmp_path / "copy"):
+            (tmp_path / "copy" / name).write_text("changed")
+    (repo.root / name).write_text("changed")
+    assert snapshot(repo).dirty is True
+
+
+@pytest.mark.parametrize("engine", ["pytest", "direct"])
+def test_new_files_use_only_tracked_ignores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    import sys
+
+    from harness_evidence.run import run_suite
+
+    repo = repository(tmp_path, monkeypatch)
+    source = "from pathlib import Path\nPath('ignored').write_text('x')\nPath('new').write_text('x')\n"
+    if engine == "pytest":
+        (repo.root / "test_ok.py").write_text(source + "def test_example(): pass\n")
+        argv = (sys.executable, "-m", "pytest", "-q")
+        commit(repo)
+    else:
+        argv = (sys.executable, "-c", source)
+    (repo.gitdir / "info" / "exclude").write_text("new\n")
+    dest = tmp_path / "copy"
+    with export_verified(repo, dest, snapshot(repo)) as result:
+        run = run_suite(argv, dest, timeout=15)
+        assert run.code == 0
+    assert result.created == 1
