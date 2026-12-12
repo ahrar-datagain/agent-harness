@@ -687,7 +687,20 @@ def test_literal_boundaries(
 
 
 @pytest.mark.parametrize(
-    "entry", ["*", "**", "***", "ac*me", "**acme", "acme**", "* *"]
+    "entry",
+    [
+        "*",
+        "**",
+        "***",
+        "ac*me",
+        "**acme",
+        "acme**",
+        "* *",
+        "* Ana",
+        "Ana *",
+        "*\tAna*",
+        "*Ana\u00a0*",
+    ],
 )
 def test_misplaced_star(entry: str) -> None:
     with pytest.raises(LeakError) as err:
@@ -803,3 +816,58 @@ def test_binary_read_edges_do_not_create_boundaries(
             assert [h.col for h in scan_text(rs, data).hits] == [start + 1]
         data = b"\0" * 255 + b"ana\0"
         assert [h.col for h in scan_text(rs, data).hits] == [256]
+
+
+@pytest.mark.parametrize(
+    ("entry", "sample", "expected"),
+    [
+        ("Ana", "mañana", False),
+        ("Ana", "Anaïs", False),
+        ("José", "joséphine", False),
+        ("René", "Renée", False),
+        ("Ali", "Alişan", False),
+        ("Ana", "anaЖена", True),
+        ("Ana", "anaжена", False),
+        ("Ana", "anaЖ", True),
+        ("Ana", "anaЖΩ", True),
+        ("José", "getJoséName", True),
+        ("José", "HTTPJosé", True),
+        ("Иван", "имяИванТекст", True),
+        ("Иван", "Иванович", False),
+        ("Иван", "Иван٣", True),
+        ("Ana", r"…\nana said", True),
+        ("Ana", r"\tana", True),
+        ("Ana", r"\rana", True),
+        ("Ana", r"\analysis", False),
+        ("Ana Maria", r"\nana maria", True),
+        ("Ana Maria", "mañana maria", False),
+        ("Ana Maria", "ana mariaïs", False),
+        ("Жан Поль", "имяЖан ПольИмя", True),
+        ("李小龙", "用户李小龙先生", True),
+        ("あいう", "かなあいうえお", True),
+        ("アイウ", "カナアイウエオ", True),
+        ("가나다", "한국가나다라", True),
+        ("สมชาย", "คุณสมชายครับ", True),
+        ("ກຂຄ", "ລກຂຄມ", True),
+        ("កខគ", "បកខគង", True),
+        ("ကခဂ", "စကခဂတ", True),
+        ("*Ana", "mañana", True),
+        ("Ana*", "Anaïs", True),
+    ],
+)
+def test_product_unicode_edges(entry: str, sample: str, expected: bool) -> None:
+    for rules in both(entry, PRODUCT):
+        assert bool(deny_positions(rules, sample)) == expected
+
+
+def test_product_edges_keep_strict_tokens() -> None:
+    from harness_core.leak.text import token_count
+
+    for entry, sample in (
+        ("Ana", "mañana"),
+        ("José", "joséphine"),
+        ("李小龙", "用户李小龙先生"),
+    ):
+        for rules in both(entry):
+            assert deny_positions(rules, sample)
+    assert token_count("José") == 2 and token_count("李小龙") == 1

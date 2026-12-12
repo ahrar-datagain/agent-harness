@@ -51,8 +51,7 @@ For a common word like Max or Grant, list the full name.
 The preview shows which lines already occur in committed files at `HEAD`,
 and how many files use each. Those terms are allowed here after protection.
 This lets you use your own project's name inside the project. Read the
-preview first. Run `protect` again after changing the list or upgrading
-from substring matching to recalculate these allowances.
+preview first. Run `protect` again after changing the list.
 An uncommitted edit cannot grant itself that allowance.
 
 ## Try it in a disposable repository

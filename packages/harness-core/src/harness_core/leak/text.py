@@ -169,6 +169,47 @@ def _punctuation(gap: str) -> str:
     )
 
 
+# Product treats adjacent letters in these scripts as possible word edges.
+# Block names include the extensions from this interpreter's Unicode tables.
+_UNSPACED: Final = (
+    "CJK Unified Ideographs",
+    "CJK Compatibility Ideographs",
+    "CJK Symbols and Punctuation",
+    "Hiragana",
+    "Katakana",
+    "Kana ",
+    "Small Kana",
+    "Hangul",
+    "Thai",
+    "Lao",
+    "Khmer",
+    "Myanmar",
+)
+
+
+def _unspaced(c: str) -> bool:
+    return (
+        not c.isascii() and c.isalpha() and unicodedata.block(c).startswith(_UNSPACED)
+    )
+
+
+def _word_edge(line: str, i: int, previous: str, gap: list[str]) -> bool:
+    """Compare original case before folding, including the last capital of an acronym."""
+    if not previous or (
+        gap and any(not unicodedata.category(mark).startswith("M") for mark in gap)
+    ):
+        return True
+    c = line[i]
+    if previous.isdigit() != c.isdigit() or _unspaced(previous) or _unspaced(c):
+        return True
+    if previous in "nrt" and i >= 2 and line[i - 2] == "\\":
+        return True
+    return c.isupper() and (
+        previous.islower()
+        or (previous.isupper() and i + 1 < len(line) and line[i + 1].islower())
+    )
+
+
 type Profile = frozenset[str]
 
 
@@ -195,15 +236,20 @@ class GluedLine:
     ends: frozenset[int]
 
     @classmethod
-    def build(cls, line: str, *, capture: set[str] | None = None) -> Self:
+    def build(
+        cls, line: str, *, capture: set[str] | None = None, product: bool = False
+    ) -> Self:
         """Optionally capture an entry's own joins, including generic single separators."""
         raw = line
         line = _normalize(raw)
         first: set[int] = set()
         last: set[int] = set()
-        for m in TOKEN_RE.finditer(line):
-            first.add(m.start())
-            last.add(m.end() - 1)
+        # Token counts in the sealed format and strict scans use the original grammar.
+        if not product:
+            for m in TOKEN_RE.finditer(line):
+                first.add(m.start())
+                last.add(m.end() - 1)
+        previous = ""
         chars: list[str] = []
         cols: list[int] = []
         stops: list[int] = []
@@ -220,8 +266,14 @@ class GluedLine:
             if not f:
                 gap.append(c)
                 continue
+            if product:
+                if _word_edge(line, i, previous, gap):
+                    if chars:
+                        ends.add(len(chars))
+                    starts.add(len(chars))
+                previous = c
             # A combining mark can casefold to a letter, e.g. U+0345.
-            if i in first or not c.isalnum():
+            elif i in first or not c.isalnum():
                 starts.add(len(chars))
             for j, x in enumerate(f):
                 if not chars:
@@ -247,8 +299,10 @@ class GluedLine:
                 cols.append(start)
                 stops.append(stop)
             gap = []
-            if i in last or not c.isalnum():
+            if not product and (i in last or not c.isalnum()):
                 ends.add(len(chars))
+        if product and chars:
+            ends.add(len(chars))
         return cls(
             "".join(chars),
             tuple(cols),

@@ -45,7 +45,7 @@ from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
 # Product literals now require token boundaries unless the entry opens an edge.
-ENGINE_VERSION: Final = "5"
+ENGINE_VERSION: Final = "6"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 
@@ -344,7 +344,7 @@ class Ruleset:
             if line is None:
                 gs, ge = _line_bounds(g_newlines, k, len(data))
                 ts, te = _line_bounds(t_newlines, k, len(text))
-                line = GluedLine.build(text[ts:te])
+                line = GluedLine.build(text[ts:te], product=self.classes == PRODUCT)
                 if line.text.encode("utf-8", "surrogatepass") != data[gs:ge]:
                     raise LeakError("leak_internal_glue_mismatch", rule="G.1")
                 ascii_line = line.text.isascii()
@@ -399,7 +399,7 @@ class Ruleset:
             if entry is None:
                 gs, ge = _line_bounds(g_newlines, k, len(glued))
                 ts, te = _line_bounds(t_newlines, k, len(text))
-                line = GluedLine.build(text[ts:te])
+                line = GluedLine.build(text[ts:te], product=self.classes == PRODUCT)
                 if line.text != glued[gs:ge]:
                     raise LeakError("leak_internal_glue_mismatch", rule="G.1")
                 entry = (line, ts, gs)

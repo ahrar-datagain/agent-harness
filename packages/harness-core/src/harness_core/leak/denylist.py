@@ -203,7 +203,8 @@ class Denylist:
             if entry.endswith("*"):
                 capture.add(OPEN_RIGHT)
                 entry = entry[:-1]
-            if not entry.strip() or "*" in entry:
+            # A Markdown list bullet must not silently widen a name.
+            if not entry or entry != entry.strip() or "*" in entry:
                 raise LeakError(
                     "leak_denylist_bad_star", rule="S10", detail={"line": number}
                 )
