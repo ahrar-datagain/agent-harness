@@ -2,16 +2,19 @@
 
 T3 writes it from its own live session with the provider, so reading it adds no call and cannot refresh a sign-in.
 It is T3's internal cache, not an interface, so every field is checked; an unknown shape is `t3_cache_shape`, with
-the shape (keys and types, never values) kept for the log. The account's email stays in memory only.
+the shape (schema fields and types only) kept for the log. The account's email stays in memory only.
 """
 
 import datetime as dt
 import json
 import os
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 
+from harness_core.leak import Ruleset, scan_text
 from harness_host.accounts._jsonish import arr, num, obj, text
+from harness_host.accounts.inputs import read_input
 from harness_host.accounts.readings import Window
 
 DRIVER_FILES = {
@@ -68,13 +71,57 @@ def window_kind(seconds: float | None) -> str:
     return "other"
 
 
+_RULES = Ruleset.local()
+# Object keys can themselves be credentials or identities. Only the schema's
+# field names may appear in diagnostics, even if a new name passes the scanner.
+_FIELDS = frozenset(
+    {
+        "schema",
+        "accounts",
+        "account",
+        "in_use",
+        "status",
+        "asked",
+        "cause",
+        "read_at",
+        "retry_after_s",
+        "limit_reached",
+        "windows",
+        "kind",
+        "used_pct",
+        "resets_at",
+        "scope",
+        "version",
+        "instanceId",
+        "checkedAt",
+        "auth",
+        "email",
+        "usageLimits",
+        "id",
+        "usedPercent",
+        "windowDurationMins",
+        "resetsAt",
+    }
+)
+
+
+def safe_metadata(value: str | None) -> str | None:
+    """Free-form source metadata may be logged, but never an identity or a leak hit."""
+    if value is not None and ("@" in value or not scan_text(_RULES, value).ok):
+        return "<redacted>"
+    return value
+
+
 def shape_of(value: object, depth: int = 0) -> object:
     """Keys and types only, for logging a shape the parser does not know."""
     if depth > 3:
         return "…"
     o = obj(value)
     if o is not None:
-        return {k: shape_of(v, depth + 1) for k, v in list(o.items())[:30]}
+        return {
+            k if k in _FIELDS else "<unknown>": shape_of(v, depth + 1)
+            for k, v in islice(o.items(), 30)
+        }
     a = arr(value)
     if a is not None:
         return [shape_of(a[0], depth + 1)] if a else []
@@ -109,7 +156,7 @@ def parse_snapshot(provider: str, data: object) -> T3Snapshot:
                     window_kind(None if minutes is None else minutes * 60),
                     used,
                     parse_time(w.get("resetsAt")),
-                    None if wid in GENERAL_IDS else (wid or "unnamed"),
+                    None if wid in GENERAL_IDS else safe_metadata(wid or "unnamed"),
                 )
             )
     identity = text(auth.get("email"))
@@ -120,7 +167,7 @@ def parse_snapshot(provider: str, data: object) -> T3Snapshot:
         parse_time(o.get("checkedAt")),
         usage_checked,
         tuple(windows),
-        text(o.get("version")),
+        safe_metadata(text(o.get("version"))),
         text(o.get("instanceId")),
     )
 
@@ -132,11 +179,7 @@ def read_snapshot(provider: str, home: Path) -> T3Snapshot:
         return T3Snapshot(provider, problem="t3_cache_missing")
     path = home / "caches" / name
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
-        try:
-            raw = os.read(fd, MAX_BYTES + 1)
-        finally:
-            os.close(fd)
+        raw = read_input(path, MAX_BYTES)
     except OSError:
         return T3Snapshot(provider, problem="t3_cache_missing")
     if len(raw) > MAX_BYTES:

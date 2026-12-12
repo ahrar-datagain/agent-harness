@@ -5,12 +5,11 @@ without following links). It is held in memory, sent in one request header, and 
 argv or environment.
 """
 
-import os
-import stat
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
+from harness_host.accounts.inputs import read_input
 from harness_host.accounts.proc import HttpResult, http_request
 from harness_host.accounts.sources.usage_doc import (
     DocProblem,
@@ -44,24 +43,11 @@ class UsageKey:
 def read_key(path: Path) -> UsageKey | str:
     """The key, or a value-free problem: usage_key_missing or usage_key_unsafe."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        raw = read_input(path, KEY_MAX_BYTES, private=True)
     except FileNotFoundError:
         return "usage_key_missing"
     except OSError:
-        return "usage_key_unsafe"  # a link (ELOOP), no permission, or not a file we may open
-    try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-        ):
-            return "usage_key_unsafe"
-        raw = os.read(fd, KEY_MAX_BYTES + 1)
-    except OSError:
         return "usage_key_unsafe"
-    finally:
-        os.close(fd)
     if len(raw) > KEY_MAX_BYTES:
         return "usage_key_unsafe"
     try:
@@ -97,6 +83,8 @@ def fetch_usage_doc(
         headers=headers,
         deadline=deadline,
     )
+    if result.error == "oversize":
+        return DocProblem("usage_document_too_large")
     if result.status is None:
         return DocProblem("usage_source_unreachable")
     if result.status in (401, 403):

@@ -26,6 +26,8 @@ def run_usage_command(
     result = runner(tuple(argv), timeout_s=min(COMMAND_TIMEOUT_S, left - 5))
     if result.timed_out:
         return DocProblem("usage_command_timed_out")
+    if result.error == "oversize":
+        return DocProblem("usage_document_too_large")
     if result.error is not None or result.returncode != 0:
         return DocProblem("usage_command_failed")
     return parse_usage_doc(result.stdout)

@@ -6,22 +6,23 @@
 
 Every source is configured in the policy's `[<provider>.sources]` tables; `--t3-home` only moves T3's data folder.
 
-Exit codes: 0 done; 1 the policy is invalid; 2 no valid policy at start; 64 a usage error, or `run` without
+Exit codes: 0 done; 1 the policy is invalid; 2 no valid policy or inaccessible log; 64 a usage error, or `run` without
 --dry-run (this tool never switches or nudges); 75 another runner holds the log.
 """
 
 import argparse
 import datetime as dt
-import json
+import math
 import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness_host.accounts._files import read_tail
 from harness_host.accounts._jsonish import obj, text
+from harness_host.accounts.inputs import read_input
 from harness_host.accounts.planner import InUse, plan
 from harness_host.accounts.policy import (
+    MAX_POLICY_BYTES,
     PolicyError,
     PolicyKeeper,
     load_policy,
@@ -30,13 +31,12 @@ from harness_host.accounts.policy import (
 from harness_host.accounts.projection import project, render
 from harness_host.accounts.readings import ReadingBook
 from harness_host.accounts.runner import (
-    LOG_SCHEMA,
-    TAIL_BYTES,
     Env,
     collect,
     describe,
-    restore,
+    log_records,
     run_dry,
+    state_from_records,
 )
 from harness_host.accounts.sources.t3cache import t3_home
 
@@ -66,7 +66,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_check(path: Path) -> int:
     try:
-        policy = load_policy(path.read_bytes())
+        policy = load_policy(read_input(path, MAX_POLICY_BYTES))
     except OSError:
         print("accounts: the policy file cannot be read", file=sys.stderr)
         return 2
@@ -88,6 +88,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if not args.policy:
         print("accounts: plan needs --check FILE, or --policy FILE", file=sys.stderr)
         return 64
+    if not math.isfinite(args.hours * 3600) or args.hours <= 0:
+        print("accounts: --hours must be finite and positive", file=sys.stderr)
+        return 64
     keeper = PolicyKeeper(Path(args.policy))
     reload = keeper.reload()
     if reload.policy is None:
@@ -95,8 +98,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
             print(f"invalid: {problem.render()}")
         return 1 if reload.problems else 2
     if args.log:
-        state = restore(Path(args.log))
-        in_use, at = _newest_in_use(Path(args.log))
+        try:
+            records = log_records(Path(args.log))
+            state = state_from_records(records)
+            in_use, at = _newest_in_use(records)
+        except OSError:
+            print("accounts: the log cannot be read safely", file=sys.stderr)
+            return 2
         now = at if at is not None else time.time()
         policy, _ = resolve_untils(reload.policy, state.pins, now)
         book = state.book
@@ -118,15 +126,10 @@ def cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _newest_in_use(log: Path) -> tuple[dict[str, InUse], float | None]:
-    for line in reversed(read_tail(log, TAIL_BYTES)):
-        try:
-            value: object = json.loads(line)
-        except ValueError:
-            continue
-        rec = obj(value)
-        if rec is None or rec.get("schema") != LOG_SCHEMA:
-            continue
+def _newest_in_use(
+    records: list[dict[str, object]],
+) -> tuple[dict[str, InUse], float | None]:
+    for rec in reversed(records):
         out: dict[str, InUse] = {}
         for k, v in (obj(rec.get("in_use")) or {}).items():
             o = obj(v)

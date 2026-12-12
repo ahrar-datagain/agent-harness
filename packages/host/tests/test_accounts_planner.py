@@ -356,7 +356,9 @@ def test_an_invalid_edit_keeps_the_last_valid_policy(tmp_path: Path) -> None:
     assert reload.status == "invalid" and keeper.policy is first
     assert {p.code for p in reload.problems} == {"account_duplicate", "unknown_key"}
     assert all(A not in p.render() for p in reload.problems)  # value-free
-    assert keeper.reload().status == "unchanged"  # the same bad file is reported once
+    assert (
+        keeper.reload() == reload
+    )  # the alert stays active, deduplicated by the runner
     naive = [a["account"] for a in tomllib.loads(f.read_text())["claude"]["accounts"]]
     assert naive == [A, A, C]  # red: a loader without validation applies the edit
 
@@ -507,4 +509,122 @@ def test_a_confirmed_candidate_ranks_before_a_reset_passed_by_the_clock() -> Non
         B,
         False,
         "reset_passed_by_clock",
+    )
+
+
+def test_projection_reaches_a_late_cutoff_after_staggered_idle_resets() -> None:
+    labels = [f"acct-{i}" for i in range(999)]
+    cutoff = NOW + 23 * H
+    p = pol(acct(A, until_at=cutoff), *(acct(label) for label in labels))
+    b = book(
+        [
+            ok(A, 10),
+            *(ok(label, 100, resets=NOW + i + 1) for i, label in enumerate(labels)),
+        ]
+    )
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete
+    assert [(s.at, s.action, s.account) for s in steps] == [
+        (cutoff, "switch", labels[0])
+    ]
+
+
+def test_projection_can_make_more_than_five_hundred_real_switches() -> None:
+    labels = [f"acct-{i}" for i in range(601)]
+    p = pol(*(acct(label, until_at=NOW + i + 1) for i, label in enumerate(labels)))
+    b = book([ok(label, 20) for label in labels])
+    steps, complete = project(p, b, using(labels[0]), NOW)
+    assert complete
+    assert [s.account for s in steps if s.action == "switch"] == labels[1:]
+    assert (steps[-1].action, steps[-1].at) == ("park", NOW + len(labels))
+
+
+def test_spending_reserves_ignores_an_unrelated_reset() -> None:
+    p = pol(acct(A, 10), acct(B), none="spend_reserves")
+    windows = (Window("weekly", 92, FAR), Window("five_hour", 30, NOW - 1))
+    b = book([Reading("claude", A, Status.OK, NOW - 60, "test", windows), ok(B, 100)])
+    d = plan(p, b, using(A), NOW).decision("claude")
+    assert d is not None
+    assert (d.action, d.reason, d.basis, d.confirmed, d.room_pct) == (
+        "stay",
+        "spending_reserves",
+        "reading",
+        True,
+        8,
+    )
+
+
+def test_projection_spends_the_reserve_then_parks() -> None:
+    p = pol(acct(A, 10), acct(B), none="spend_reserves")
+    b = book([ok(A, 88, at=NOW - H)], [ok(A, 92), ok(B, 100)])
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete
+    assert [(s.action, s.at, s.account) for s in steps] == [("park", NOW + 2 * H, A)]
+    # As soon as another account regains ordinary room, leave the reserve.
+    b = book([ok(A, 88, at=NOW - H)], [ok(A, 92), ok(B, 100, NOW + H)])
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and (steps[0].action, steps[0].at, steps[0].account) == (
+        "switch",
+        NOW + H,
+        B,
+    )
+
+
+def test_equal_reset_times_use_policy_rotation() -> None:
+    p = pol(acct(A), acct(B), acct(C))
+    b = book([ok(A, 100), ok(B, 100, NOW + H), ok(C, 100, NOW + H)])
+    assert act(plan(p, b, using(A), NOW)) == ("park", A)
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and [(s.action, s.account, s.at) for s in steps] == [
+        ("park", A, NOW),
+        ("switch", B, NOW + H),
+    ]
+
+
+def test_single_account_parks_and_resumes_without_switching() -> None:
+    p = pol(acct(A))
+    b = book([ok(A, 100, NOW + H)])
+    assert act(plan(p, b, using(A), NOW)) == ("park", A)
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and [(s.action, s.account, s.at) for s in steps] == [
+        ("park", A, NOW),
+        ("resume", A, NOW + H),
+    ]
+
+
+def test_projection_rechecks_idle_drift_expiry_and_confirmation_before_rotating() -> (
+    None
+):
+    p = pol(
+        acct(A, until_at=NOW + H),
+        acct(B),
+        acct(C),
+        acct("acct-d", until_at=NOW + 60),
+        acct("acct-e"),
+    )
+    b = book(
+        [ok(B, 80, at=NOW - H)],
+        [
+            ok(A, 10),
+            ok(B, 95),
+            ok(C, 100, resets=NOW + 300),
+            ok("acct-d", 10),
+            ok("acct-e", 50),
+        ],
+    )
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and [(s.at, s.account) for s in steps] == [(NOW + H, "acct-e")]
+
+
+def test_projection_crosses_the_reserve_boundary_before_exhaustion() -> None:
+    p = pol(acct(A, 10), acct(B), none="spend_reserves")
+    b = book([ok(A, 82, at=NOW - H)], [ok(A, 86), ok(B, 100)])
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and [(s.action, s.at) for s in steps] == [("park", NOW + 3.5 * H)]
+    b = b.add([ok(B, 5)])
+    steps, complete = project(p, b, using(A), NOW)
+    assert complete and (steps[0].action, steps[0].account, steps[0].at) == (
+        "switch",
+        B,
+        NOW + H,
     )

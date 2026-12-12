@@ -4,7 +4,6 @@ A reading never holds a sign-in, a token or an email the policy does not name. E
 to the policy's labels in memory and returns records keyed by label.
 """
 
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -192,23 +191,3 @@ class ReadingBook:
 
     def last_ok_of(self, provider: str, account: str) -> Reading | None:
         return self.last_ok.get((provider, account))
-
-
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_SECRETS = (
-    re.compile(r"(?i)bearer\s+\S+"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*"),
-    re.compile(r"\b(?:sk|rk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{8,}"),
-    re.compile(r"\b[A-Za-z0-9+/_-]{32,}={0,2}"),
-)
-
-
-def redact(value: str, keep: Iterable[str] = ()) -> str:
-    """The text with token shapes removed and every email replaced, except the policy's own labels."""
-    kept = {k.casefold() for k in keep}
-    out = value
-    for pattern in _SECRETS:
-        out = pattern.sub("<secret>", out)
-    return _EMAIL.sub(
-        lambda m: m.group(0) if m.group(0).casefold() in kept else "<email>", out
-    )

@@ -4,6 +4,8 @@ import datetime as dt
 import json
 import os
 import pickle
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -13,13 +15,26 @@ from pathlib import Path
 
 import pytest
 
+from harness_core.files import exclusive_lock
 from harness_host.accounts.__main__ import main
-from harness_host.accounts._files import exclusive_lock
 from harness_host.accounts.planner import OUTSIDE
-from harness_host.accounts.policy import ProviderPolicy, load_policy
+from harness_host.accounts.policy import (
+    MAX_POLICY_BYTES,
+    PolicyKeeper,
+    ProviderPolicy,
+    load_policy,
+)
 from harness_host.accounts.proc import HttpResult, ProcResult, http_request, run
-from harness_host.accounts.readings import Status
-from harness_host.accounts.runner import Env, assemble, collect, restore, run_dry
+from harness_host.accounts.readings import HISTORY, Status
+from harness_host.accounts.runner import (
+    Env,
+    State,
+    assemble,
+    check,
+    collect,
+    restore,
+    run_dry,
+)
 from harness_host.accounts.sources.t3cache import parse_snapshot, read_snapshot
 from harness_host.accounts.sources.usage_cache import (
     UsageKey,
@@ -28,6 +43,7 @@ from harness_host.accounts.sources.usage_cache import (
 )
 from harness_host.accounts.sources.usage_command import run_usage_command
 from harness_host.accounts.sources.usage_doc import (
+    MAX_DOCUMENT_BYTES,
     DocProblem,
     UsageDoc,
     parse_usage_doc,
@@ -594,3 +610,318 @@ def test_a_subprocess_is_killed_whole_at_its_limit(tmp_path: Path) -> None:
         threading.Event().wait(0.02)
     else:
         raise AssertionError("the grandchild outlived the limit")
+
+
+def test_malformed_documents_never_log_private_object_keys(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    home = t3_home(tmp_path, "acct-a")
+    planted = [email("private"), "sk" + "-ant-api03-" + "Az7x" * 12, "opaqueIdentifier"]
+    data = {"accounts": {k: {"used_pct": 12} for k in planted}}
+    (home / "caches" / "claudeAgent.json").write_text(json.dumps(data))
+    http = FakeHttp(json.dumps(dict(data, schema="agent-harness/usage/1")).encode())
+    log = tmp_path / "accounts.jsonl"
+    assert run_dry(policy, log, env_for(home, http), max_checks=1) == 0
+    raw = log.read_text()
+    note = json.loads(raw)["notes"]["claude"]
+    for shape in (note["t3"]["shape"], note["usage_shape"]):
+        assert "accounts" in shape
+        assert all(secret not in shape for secret in planted)
+    assert all(secret not in raw for secret in planted)
+
+
+def test_policy_diagnostics_never_echo_unknown_key_names(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    keeper = PolicyKeeper(policy)
+    env = env_for(tmp_path, FakeHttp(doc_bytes()))
+    _, state, _ = check(keeper, env, State())
+    private = email("unconfigured")
+    policy.write_text(policy_text(["acct-a"]) + f'"{private}" = 1\n')
+    record, _, _ = check(keeper, env, state)
+    assert "unknown_key" in json.dumps(record)
+    assert private not in json.dumps(record)
+
+
+def test_invalid_alert_stays_active_until_repaired(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    valid = policy_text(["acct-a"])
+    policy.write_text(valid)
+    keeper = PolicyKeeper(policy)
+    env = env_for(t3_home(tmp_path, "acct-a"), FakeHttp(doc_bytes()))
+    _, state, _ = check(keeper, env, State())
+    saved = keeper.policy
+    policy.write_text("invalid")
+    first, state, _ = check(keeper, env, state)
+    (key,) = state.alerts_active
+    assert key.startswith("policy//policy_invalid:") and first["alerts_new"]
+    again, state, _ = check(keeper, env, state)
+    assert keeper.policy is saved
+    assert again["alerts_active"] == first["alerts_active"]
+    assert again["alerts_new"] == again["alerts_cleared"] == []
+    assert "toml_syntax" in json.dumps(again["policy"])
+    policy.write_text("still invalid")
+    edited, state, _ = check(keeper, env, state)
+    assert edited["alerts_cleared"] == [key] and edited["alerts_new"]
+    policy.unlink()
+    missing, state, _ = check(keeper, env, state)
+    assert (
+        list(state.alerts_active) == ["policy//policy_missing"]
+        and missing["alerts_cleared"]
+    )
+    policy.write_text("still invalid")
+    _, state, _ = check(keeper, env, state)
+    (last,) = state.alerts_active
+    assert last.startswith("policy//policy_invalid:")
+    policy.write_text(valid)
+    repaired, state, _ = check(keeper, env, state)
+    assert repaired["alerts_cleared"] == [last] and not state.alerts_active
+
+
+def test_future_snapshot_ages_never_go_negative(tmp_path: Path) -> None:
+    home = t3_home(tmp_path, "acct-a")
+    (home / "caches" / "claudeAgent.json").write_text(
+        json.dumps(snapshot_json("acct-a", 40, age=-300))
+    )
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    log = tmp_path / "accounts.jsonl"
+    assert run_dry(policy, log, env_for(home, FakeHttp(doc_bytes())), max_checks=1) == 0
+    row = json.loads(log.read_bytes())
+    assert row["views"][0]["age_s"] == 0
+    assert row["notes"]["claude"]["t3"]["usage_age_s"] == 0
+    assert row["notes"]["claude"]["t3"]["clock_skew"] is True
+
+
+def test_restore_ignores_a_torn_final_line_and_restarts(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    log = tmp_path / "accounts.jsonl"
+    env = env_for(t3_home(tmp_path, "acct-a"), FakeHttp(doc_bytes()))
+    assert run_dry(policy, log, env, max_checks=1) == 0
+    with log.open("ab") as stream:
+        stream.write(b'{"schema":')
+    assert restore(log).checks == 1
+    assert run_dry(policy, log, env, max_checks=1) == 0
+    assert restore(log).checks == 2
+
+
+def test_check_budget_exhaustion_skips_sources_and_is_logged(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    env = env_for(tmp_path, FakeHttp(doc_bytes()))
+    ticks = iter((0.0, env.budget_s + 1, env.budget_s + 2))
+    env.monotonic = lambda: next(ticks)
+    record, state, _ = check(PolicyKeeper(policy), env, State())
+    reading = state.book.latest("claude", "acct-a")
+    assert record["budget_exceeded"] is True and not env.calls
+    assert reading is not None and not reading.asked and reading.cause == "check_budget"
+
+
+def test_command_output_is_bounded_and_oversize_is_explicit() -> None:
+    def command(n: int) -> list[str]:
+        return [
+            sys.executable,
+            "-I",
+            "-c",
+            f"import sys; sys.stdout.buffer.write(b'x' * {n})",
+        ]
+
+    exact = run(command(MAX_DOCUMENT_BYTES), timeout_s=10)
+    assert exact.returncode == 0 and len(exact.stdout) == MAX_DOCUMENT_BYTES
+    large = run(command(5_000_000), timeout_s=10)
+    assert len(large.stdout) == 0
+    assert large.error == "oversize" and not large.timed_out
+    doc = run_usage_command(
+        command(MAX_DOCUMENT_BYTES + 1), deadline=_mono() + 20, now_monotonic=_mono
+    )
+    assert isinstance(doc, DocProblem) and doc.code == "usage_document_too_large"
+
+
+def test_timeout_never_drains_an_inherited_pipe_without_a_deadline() -> None:
+    from unittest.mock import patch
+
+    original = subprocess.Popen[bytes].communicate
+
+    def bounded(
+        child: subprocess.Popen[bytes], *, timeout: float | None = None
+    ) -> tuple[bytes, bytes]:
+        if timeout is None:
+            child.wait(timeout=2)
+            if child.stdout is not None:
+                child.stdout.close()
+            pytest.fail("unbounded drain after killing the process group")
+        return original(child, timeout=timeout)
+
+    with patch.object(subprocess.Popen, "communicate", bounded):
+        assert run(
+            [sys.executable, "-c", "import time; time.sleep(3)"], timeout_s=0.1
+        ).timed_out
+
+
+def test_cli_policy_read_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "policy"
+    path.write_bytes(b" " * (MAX_POLICY_BYTES + 1))
+
+    def unbounded(_: Path) -> bytes:
+        pytest.fail("unbounded read of the policy")
+
+    monkeypatch.setattr(Path, "read_bytes", unbounded)
+    assert main(["plan", "--check", str(path)]) == 1
+    assert "policy_too_large" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["fifo", "symlink", "hardlink"])
+@pytest.mark.parametrize("reader", ["policy", "key", "snapshot", "check", "log"])
+def test_inputs_refuse_non_regular_or_linked_files(
+    tmp_path: Path, kind: str, reader: str
+) -> None:
+    data = {
+        "policy": policy_text(["acct-a"]),
+        "key": KEY,
+        "snapshot": json.dumps(snapshot_json("acct-a", 5)),
+    }
+    source = tmp_path / "ordinary"
+    source.write_text(data.get(reader, data["policy"]))
+    source.chmod(0o600)
+    (tmp_path / "caches").mkdir()
+    path = tmp_path / "caches" / "claudeAgent.json"
+    if kind == "fifo":
+        os.mkfifo(path, 0o600)
+    elif kind == "symlink":
+        path.symlink_to(source)
+    else:
+        path.hardlink_to(source)
+
+    def blocked(*_: object) -> None:
+        pytest.fail("blocked on FIFO")
+
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+    try:
+        if reader == "policy":
+            assert PolicyKeeper(path).reload().policy is None
+        elif reader == "key":
+            assert read_key(path) == "usage_key_unsafe"
+        elif reader == "snapshot":
+            assert read_snapshot("claude", tmp_path).problem is not None
+        elif reader == "log":
+            valid = tmp_path / "policy"
+            valid.write_text(policy_text(["acct-a"]))
+            assert main(["plan", "--policy", str(valid), "--log", str(path)]) == 2
+        else:
+            assert main(["plan", "--check", str(path)]) == 2
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("target", ["directory", "log", "lock"])
+def test_runner_secures_existing_modes(tmp_path: Path, target: str) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    directory = tmp_path / "state"
+    directory.mkdir()
+    log = directory / "log"
+    lock = directory / "log.lock"
+    log.touch()
+    lock.touch()
+    path = {"directory": directory, "log": log, "lock": lock}[target]
+    path.chmod(0o755 if target == "directory" else 0o644)
+    assert (
+        run_dry(policy, log, env_for(tmp_path, FakeHttp(doc_bytes())), max_checks=1)
+        == 0
+    )
+    assert path.stat().st_mode & 0o777 == (0o700 if target == "directory" else 0o600)
+
+
+@pytest.mark.parametrize("target", ["directory", "log", "lock"])
+def test_runner_refuses_linked_log_targets(tmp_path: Path, target: str) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"]))
+    directory = tmp_path / "state"
+    other = tmp_path / "other"
+    if target == "directory":
+        other.mkdir()
+        directory.symlink_to(other)
+    else:
+        directory.mkdir()
+        other.write_text("unchanged")
+        (directory / ("log" if target == "log" else "log.lock")).hardlink_to(other)
+    assert (
+        run_dry(
+            policy,
+            directory / "log",
+            env_for(tmp_path, FakeHttp(doc_bytes())),
+            max_checks=1,
+        )
+        == 2
+    )
+    if target == "directory":
+        assert not list(other.iterdir())
+    else:
+        assert other.read_text() == "unchanged"
+
+
+def test_free_form_source_metadata_cannot_carry_secrets(tmp_path: Path) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a", "acct-b"]))
+    home = t3_home(tmp_path, "acct-a")
+    token = "sk" + "-ant-api03-" + "Az7x" * 12
+    data = dict(snapshot_json("acct-a", 5), version=token)
+    (home / "caches" / "claudeAgent.json").write_text(json.dumps(data))
+    scope = email("unconfigured")
+    http = FakeHttp(
+        doc_bytes(
+            dict(
+                entry("acct-b"),
+                windows=[{"kind": "weekly", "used_pct": 10, "scope": scope}],
+            )
+        )
+    )
+    record, state, _ = check(PolicyKeeper(policy), env_for(home, http), State())
+    assert token not in json.dumps(record) and scope not in json.dumps(record)
+    reading = state.book.latest("claude", "acct-b")
+    assert reading is not None and reading.windows[0].scope is not None
+
+
+def test_thousand_account_check_uses_one_batch_and_restores_large_records(
+    tmp_path: Path,
+) -> None:
+    labels = [f"acct-{i}" for i in range(1000)]
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(labels))
+    http = FakeHttp(doc_bytes(*(entry(label) for label in labels[1:])))
+    env = env_for(t3_home(tmp_path, labels[0]), http)
+    log = tmp_path / "accounts.jsonl"
+    assert run_dry(policy, log, env, max_checks=2) == 0
+    assert http.calls == [("GET", "/usage")] * 2
+    assert env.calls == {"t3_snapshot_read": 1, "usage_url": 1}
+    state = restore(log)
+    assert state.checks == 2 and len(state.book.history) == len(labels)
+    assert len(state.book.series("claude", labels[-1])) == 2
+
+
+@pytest.mark.parametrize("hours", ["0", "-1", "inf", "nan"])
+def test_invalid_projection_hours_fail_before_collection(
+    tmp_path: Path, hours: str
+) -> None:
+    policy = tmp_path / "policy"
+    policy.write_text(policy_text(["acct-a"], claude_sources=""))
+    assert main(["plan", "--policy", str(policy), "--hours", hours]) == 64
+
+
+def test_log_pages_preserve_split_records_and_ignore_partial_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_host.accounts import runner
+
+    log = tmp_path / "log"
+    records = [{"schema": runner.LOG_SCHEMA, "check": i} for i in range(20)]
+    data = b"".join(json.dumps(row).encode() + b"\n" for row in records)
+    log.write_bytes(data + b'{"partial":' + b"x" * 256)
+    for size in (1, 13, len(data) // 2, len(data), len(data) + 1):
+        monkeypatch.setattr(runner, "TAIL_BYTES", size)
+        assert runner.log_records(log) == records[-HISTORY:]

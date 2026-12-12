@@ -23,6 +23,7 @@ The rules (the accounts design, and the policy schema S14):
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import IntEnum
 
 from harness_host.accounts.policy import AccountPolicy, Policy, ProviderPolicy
 from harness_host.accounts.readings import Reading, ReadingBook, Status, Window
@@ -350,13 +351,102 @@ def _keeps(v: View, *, no_reserve: bool) -> bool:
     return v.broken is None and v.skip is None and room_pct is not None and room_pct > 0
 
 
-def _rotation(p: ProviderPolicy, current: str | None) -> list[int]:
-    n = len(p.accounts)
-    start = 0
-    idx = p.index_of(current) if current is not None else None
-    if idx is not None:
-        start = idx + 1
-    return [(start + k) % n for k in range(n) if idx is None or (start + k) % n != idx]
+class Rank(IntEnum):
+    """Lower is better. Policy rotation breaks ties within a rank."""
+
+    READING = 0
+    RESET = 1
+    RESERVE = 2
+    RESERVE_RESET = 3
+    SKIP = 4
+
+
+def candidate_rank(v: View, account: AccountPolicy, spend: bool) -> Rank:
+    if _qualifies(v, account, no_reserve=False):
+        return (
+            Rank.READING
+            if _qualifies(v, account, no_reserve=False, as_read=True)
+            else Rank.RESET
+        )
+    if spend and _qualifies(v, account, no_reserve=True):
+        return (
+            Rank.RESERVE
+            if _qualifies(v, account, no_reserve=True, as_read=True)
+            else Rank.RESERVE_RESET
+        )
+    return Rank.SKIP
+
+
+def decide(
+    p: ProviderPolicy,
+    cur_view: View | None,
+    candidate: View | None,
+    rank: Rank,
+    earliest: float | None,
+) -> Decision:
+    """One selection rule for a live check and for every projected event."""
+    current = cur_view.account if cur_view is not None else None
+    spend = p.when_none_has_room == "spend_reserves"
+    if (
+        cur_view is not None
+        and cur_view.broken is None
+        and cur_view.skip == "no_usable_reading"
+    ):
+        return Decision(p.name, "stay", current, None, "in_use_no_reading")
+    if cur_view is not None:
+        normal = _keeps(cur_view, no_reserve=False)
+        if normal or (
+            spend and rank >= Rank.RESERVE and _keeps(cur_view, no_reserve=True)
+        ):
+            before = (
+                cur_view.room_before_reset
+                if normal
+                else cur_view.room_before_reset_no_reserve
+            )
+            remaining = cur_view.room_pct if normal else cur_view.room_no_reserve
+            if cur_view.reset_passed and before is not None and before <= 0:
+                return Decision(
+                    p.name,
+                    "resume",
+                    current,
+                    None,
+                    "reset_passed",
+                    confirmed=False,
+                    room_pct=remaining,
+                    basis="reset_passed_by_clock",
+                )
+            return Decision(
+                p.name,
+                "stay",
+                current,
+                None,
+                "in_use_has_room" if normal else "spending_reserves",
+                room_pct=remaining,
+            )
+
+    if cur_view is None:
+        why = "no_sign_in"
+    elif cur_view.broken is not None:
+        why = "in_use_broken"
+    elif cur_view.skip == "until_passed":
+        why = "in_use_until_passed"
+    else:
+        why = "in_use_full"
+
+    if candidate is None:
+        return Decision(p.name, "park", current, None, why, park_until=earliest)
+    reserve = rank >= Rank.RESERVE
+    confirmed = rank in (Rank.READING, Rank.RESERVE)
+    return Decision(
+        p.name,
+        "switch",
+        candidate.account,
+        current,
+        "spending_reserves" if reserve else why,
+        confirmed=confirmed,
+        room_pct=candidate.room_no_reserve if reserve else candidate.room_pct,
+        basis="reading" if confirmed else "reset_passed_by_clock",
+    )
 
 
 def plan_provider(
@@ -431,103 +521,37 @@ def plan_provider(
     ):
         events.append((cur_view.until_at, "until"))
 
-    def stay_or_resume(v: View, reason: str, *, no_reserve: bool) -> Decision:
-        room_pct = v.room_no_reserve if no_reserve else v.room_pct
-        if (
-            v.reset_passed
-            and v.room_before_reset is not None
-            and v.room_before_reset <= 0
-        ):
-            return Decision(
-                p.name,
-                "resume",
-                v.account,
-                None,
-                "reset_passed",
-                confirmed=False,
-                room_pct=room_pct,
-                basis="reset_passed_by_clock",
-            )
-        return Decision(p.name, "stay", v.account, None, reason, room_pct=room_pct)
-
-    if cur_view is not None and _keeps(cur_view, no_reserve=False):
-        return (
-            stay_or_resume(cur_view, "in_use_has_room", no_reserve=False),
-            alerts,
-            views,
-            events,
-        )
-
-    if (
-        cur_view is not None
-        and cur_view.broken is None
-        and cur_view.skip == "no_usable_reading"
-    ):
-        # The account in use cannot be judged, and nothing says it is broken: stay, and say so.
-        alerts.append(Alert(p.name, current, "in_use_no_reading"))
-        return (
-            Decision(p.name, "stay", current, None, "in_use_no_reading"),
-            alerts,
-            views,
-            events,
-        )
-
-    if cur_view is None:
-        why = "no_sign_in"
-    elif cur_view.broken is not None:
-        why = "in_use_broken"
-    elif cur_view.skip == "until_passed":
-        why = "in_use_until_passed"
-    else:
-        why = "in_use_full"
-
-    def pick(no_reserve: bool) -> Decision | None:
-        # A candidate whose reading, as read, shows room always ranks before one that has room only because a reset
-        # has passed by the clock; an unconfirmed one is chosen only when no confirmed one has room.
-        for as_read in (True, False):
-            for i in _rotation(p, current):
-                a, v = p.accounts[i], views[i]
-                if _qualifies(v, a, no_reserve=no_reserve, as_read=as_read):
-                    room_pct = v.room_no_reserve if no_reserve else v.room_pct
-                    reason = "spending_reserves" if no_reserve else why
-                    return Decision(
-                        p.name,
-                        "switch",
-                        a.account,
-                        current,
-                        reason,
-                        confirmed=as_read,
-                        room_pct=room_pct,
-                        basis="reading" if as_read else "reset_passed_by_clock",
-                    )
-        return None
-
-    decision = pick(False)
-    if decision is None and p.when_none_has_room == "spend_reserves":
-        if cur_view is not None and _keeps(cur_view, no_reserve=True):
-            decision = stay_or_resume(cur_view, "spending_reserves", no_reserve=True)
-        else:
-            decision = pick(True)
-    if decision is not None:
-        return decision, alerts, views, events
-
-    no_reserve = p.when_none_has_room == "spend_reserves"
-    regains = [
-        t
-        for v in unbroken
-        if v.skip != "until_passed"
-        and (t := (v.blocked_until_no_reserve if no_reserve else v.blocked_until))
-        is not None
-        and t > now
-    ]
-    earliest = min(regains) if regains else None
-    alerts.append(Alert(p.name, None, "none_has_room", earliest))
-    return (
-        Decision(p.name, "park", current, None, why, park_until=earliest),
-        alerts,
-        views,
-        events,
+    spend = p.when_none_has_room == "spend_reserves"
+    earliest = min(
+        (
+            t
+            for v in unbroken
+            if (t := (v.blocked_until_no_reserve if spend else v.blocked_until))
+            is not None
+            and t > now
+        ),
+        default=None,
     )
+    candidate = None
+    rank = Rank.SKIP
+    start = (
+        cur_view.order + 1 if cur_view is not None and cur_view.order is not None else 0
+    )
+    for offset in range(len(p.accounts)):
+        i = (start + offset) % len(p.accounts)
+        if views[i] is cur_view:
+            continue
+        priority = candidate_rank(views[i], p.accounts[i], spend)
+        if priority < rank:
+            candidate, rank = views[i], priority
+            if rank == Rank.READING:
+                break
+    decision = decide(p, cur_view, candidate, rank, earliest)
+    if decision.action == "park":
+        alerts.append(Alert(p.name, None, "none_has_room", earliest))
+    elif decision.reason == "in_use_no_reading":
+        alerts.append(Alert(p.name, current, "in_use_no_reading"))
+    return decision, alerts, views, events
 
 
 def plan(

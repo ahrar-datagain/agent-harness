@@ -3,17 +3,17 @@ service with a connect limit and a total deadline."""
 
 import http.client
 import os
+import selectors
 import signal
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from harness_host.accounts.sources.usage_doc import MAX_DOCUMENT_BYTES
+
 CONNECT_S = 15.0
 TOTAL_S = 30.0
-MAX_BODY = (
-    1024 * 1024
-)  # a usage source answers a few KB; a larger answer is refused, never cut
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +30,7 @@ def run(
     """Run a command in its own session with no input; at the limit its whole process group is killed."""
     if timeout_s <= 0:
         return ProcResult(None, b"", True, "no_time_left")
+    deadline = time.monotonic() + timeout_s
     try:
         child = subprocess.Popen(
             list(argv),
@@ -40,17 +41,45 @@ def run(
             close_fds=True,
             env=dict(env) if env is not None else None,
         )
-    except OSError as error:
-        return ProcResult(None, b"", False, type(error).__name__)
-    try:
-        out, _ = child.communicate(timeout=timeout_s)
-        return ProcResult(child.returncode, out)
-    except subprocess.TimeoutExpired:
         try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.communicate()
+            return _read_command(child, deadline)
+        finally:
+            if child.returncode is None:
+                # A detached descendant may hold the write end. Close the pipe
+                # in _read_command and never wait for EOF after killing the group.
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return ProcResult(None, b"", True, "reap_timeout")
+    except OSError as error:
+        return ProcResult(None, b"", error=type(error).__name__)
+
+
+def _read_command(child: subprocess.Popen[bytes], deadline: float) -> ProcResult:
+    assert child.stdout is not None
+    data = bytearray()
+    try:
+        with child.stdout, selectors.DefaultSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not selector.select(left):
+                    return ProcResult(None, b"", True, "timed_out")
+                chunk = os.read(
+                    child.stdout.fileno(),
+                    min(65536, MAX_DOCUMENT_BYTES + 1 - len(data)),
+                )
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > MAX_DOCUMENT_BYTES:
+                    return ProcResult(None, b"", error="oversize")
+        code = child.wait(timeout=max(0, deadline - time.monotonic()))
+        return ProcResult(code, bytes(data))
+    except subprocess.TimeoutExpired:
         return ProcResult(None, b"", True, "timed_out")
 
 
@@ -97,7 +126,7 @@ def http_request(
             if not piece:
                 break
             size += len(piece)
-            if size > MAX_BODY:
+            if size > MAX_DOCUMENT_BYTES:
                 return HttpResult(None, b"", "oversize")
             parts.append(piece)
         return HttpResult(response.status, b"".join(parts))

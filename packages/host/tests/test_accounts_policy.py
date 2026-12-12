@@ -117,13 +117,14 @@ def test_refusals() -> None:
     )
     src = HEAD + '[claude]\nmode = "switch"\n[claude.sources]\n'
     for url in (
-        "http://example.com:8318/u",
-        "https://127.0.0.1:8318/u",
+        "http://example.com:8000/u",
+        "https://127.0.0.1:8000/u",
         "http://127.0.0.1/u",
     ):
         assert "usage_url_not_loopback" in codes(src + f'usage_url = "{url}"\n'), url
+    userinfo = "user:pw"
     assert "usage_url_invalid" in codes(
-        src + 'usage_url = "http://user:pw@127.0.0.1:1/u"\n'
+        src + f'usage_url = "http://{userinfo}@127.0.0.1:1/u"\n'
     )
     both = 'usage_url = "http://127.0.0.1:1/u"\nusage_command = ["/bin/usage-tool"]\n'
     assert "usage_source_ambiguous" in codes(src + both)

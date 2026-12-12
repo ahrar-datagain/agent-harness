@@ -7,23 +7,23 @@ state: a restart reads the log's tail back.
 """
 
 import json
+import os
 import signal
+import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
+from typing import BinaryIO
 
-from harness_host.accounts._files import (
-    LockBusy,
-    append_line,
-    ensure_private_dir,
-    exclusive_lock,
-    read_tail,
-)
+from harness_core.errors import HarnessError
+from harness_core.files import ensure_private_dir, exclusive_lock, open_private_append
 from harness_host.accounts._jsonish import arr, num, obj, text
+from harness_host.accounts.inputs import open_input
 from harness_host.accounts.planner import (
     CHECK_BUDGET_S,
     OUTSIDE,
@@ -48,7 +48,7 @@ from harness_host.accounts.sources.usage_command import run_usage_command
 from harness_host.accounts.sources.usage_doc import DocAccount, DocProblem, UsageDoc
 
 LOG_SCHEMA = "agent-harness/accounts-dryrun/1"
-TAIL_BYTES = 256 * 1024
+TAIL_BYTES = 256 * 1024  # page size, independent of the number of accounts in a record
 WAIT_SLICE_S = 30.0  # a wait is cut into slices, so a wall clock that jumps (suspend, NTP) is noticed
 
 
@@ -293,7 +293,11 @@ def collect(policy: Policy, env: Env, now: float, deadline: float) -> Collected:
                 "windows": len(snap.windows),
                 "usage_age_s": None
                 if snap.usage_checked_at is None
-                else round(now - snap.usage_checked_at),
+                else max(0, round(now - snap.usage_checked_at)),
+                "clock_skew": any(
+                    t is not None and t > now
+                    for t in (snap.checked_at, snap.usage_checked_at)
+                ),
             }
         doc: UsageDoc | DocProblem | None = None
         if src is not None and src.usage_url is not None:
@@ -438,17 +442,56 @@ def _would(d: Mapping[str, object]) -> str:
     return f"WOULD stay on {account} for {provider} ({d.get('reason')})"
 
 
-def restore(log_path: Path) -> State:
-    """The state from the log's tail: readings of the last checks, the last `ok` of each account, alerts and pins."""
+def _tail_lines(stream: BinaryIO) -> Generator[bytes]:
+    """Newest complete lines first, in fixed-size reads. Never buffer a torn suffix."""
+    pos = stream.seek(0, os.SEEK_END)
+    parts: deque[bytes] | None = None
+    while pos:
+        size = min(pos, TAIL_BYTES)
+        pos -= size
+        stream.seek(pos)
+        block = stream.read(size)
+        if len(block) != size:
+            raise OSError("log changed during read")
+        right = size
+        while True:
+            i = block.rfind(b"\n", 0, right)
+            if parts is not None:
+                parts.appendleft(block[i + 1 : right])
+                if i >= 0 or pos == 0:
+                    yield b"".join(parts)
+            if i < 0:
+                break
+            parts = deque()
+            right = i
+
+
+def log_records(log_path: Path) -> list[dict[str, object]]:
+    """Page back to the last HISTORY complete checks, even when one spans several pages."""
     records: list[dict[str, object]] = []
-    for line in read_tail(log_path, TAIL_BYTES):
-        try:
-            value: object = json.loads(line)
-        except ValueError:
-            continue  # a cut last line, or a line from something else
-        o = obj(value)
-        if o is not None and o.get("schema") == LOG_SCHEMA:
-            records.append(o)
+    try:
+        with open_input(log_path) as stream:
+            for line in _tail_lines(stream):
+                try:
+                    record = obj(json.loads(line))
+                except ValueError, RecursionError:
+                    continue
+                if record is not None and record.get("schema") == LOG_SCHEMA:
+                    records.append(record)
+                    if len(records) == HISTORY:
+                        break
+    except FileNotFoundError:
+        return []
+    records.reverse()
+    return records
+
+
+def restore(log_path: Path) -> State:
+    """Recover recent readings, last known windows, alerts and pins."""
+    return state_from_records(log_records(log_path))
+
+
+def state_from_records(records: list[dict[str, object]]) -> State:
     if not records:
         return State()
     book = ReadingBook()
@@ -506,6 +549,20 @@ def next_wake(start: float, check_s: int, now: float, event: float | None) -> fl
     return min(tick, event) if event is not None and event > now else tick
 
 
+def _append_record(log_path: Path, record: dict[str, object]) -> None:
+    line = (json.dumps(record, sort_keys=True) + "\n").encode()
+    fd = open_private_append(log_path)
+    try:
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            # Isolate a torn final record in the same append as the new one.
+            line = b"\n" + line
+        if os.write(fd, line) != len(line):
+            raise OSError("short log write")
+    finally:
+        os.close(fd)
+
+
 def run_dry(
     policy_path: Path,
     log_path: Path,
@@ -516,11 +573,11 @@ def run_dry(
     on_record: Callable[[dict[str, object]], None] | None = None,
 ) -> int:
     """Run checks until stopped (or `max_checks`). Returns an exit code."""
-    ensure_private_dir(log_path.parent)
     stop = stop or threading.Event()
     try:
+        ensure_private_dir(log_path.parent)
         with (
-            exclusive_lock(log_path.with_name(log_path.name + ".lock")),
+            exclusive_lock(log_path.with_name(log_path.name + ".lock"), timeout_s=0),
             _signals(stop),
         ):
             state = restore(log_path)
@@ -529,9 +586,7 @@ def run_dry(
             done = 0
             while not stop.is_set():
                 record, state, result = check(keeper, env, state)
-                append_line(
-                    log_path, (json.dumps(record, sort_keys=True) + "\n").encode()
-                )
+                _append_record(log_path, record)
                 if on_record is not None:
                     on_record(record)
                 done += 1
@@ -551,8 +606,14 @@ def run_dry(
                     if left <= 0:
                         break
                     env.wait(stop, min(left, WAIT_SLICE_S))
-    except LockBusy:
-        return 75
+    except (HarnessError, OSError) as exc:
+        if isinstance(exc, HarnessError) and exc.code in (
+            "state_lock_busy",
+            "state_lock_reentrant",
+        ):
+            return 75
+        print("accounts: cannot access private runner state", file=sys.stderr)
+        return 2
     return 0
 
 

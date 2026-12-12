@@ -61,6 +61,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness_host.accounts._jsonish import arr, num, obj, text
+from harness_host.accounts.inputs import read_input
 
 SCHEMA = "agent-harness/accounts/1"
 PROVIDERS = ("claude", "codex", "antigravity")
@@ -284,8 +285,8 @@ def _sources(name: str, value: object, problems: list[Problem]) -> Sources | Non
     if table is None:
         problems.append(Problem("not_a_table", path))
         return None
-    for key in sorted(set(table) - SOURCE_KEYS):
-        problems.append(Problem("unknown_key", f"{path}.{key}"))
+    if table.keys() - SOURCE_KEYS:
+        problems.append(Problem("unknown_key", path))
     in_use = None
     if "in_use" in table:
         raw = table.get("in_use")
@@ -334,8 +335,8 @@ def _provider(
     if table is None:
         problems.append(Problem("not_a_table", name))
         return None
-    for key in sorted(set(table) - PROVIDER_KEYS[name]):
-        problems.append(Problem("unknown_key", f"{name}.{key}"))
+    if table.keys() - PROVIDER_KEYS[name]:
+        problems.append(Problem("unknown_key", name))
     mode = text(table.get("mode"))
     if mode is None:
         problems.append(
@@ -365,8 +366,8 @@ def _provider(
         if entry is None:
             problems.append(Problem("not_a_table", path))
             continue
-        for key in sorted(set(entry) - ACCOUNT_KEYS):
-            problems.append(Problem("unknown_key", f"{path}.{key}"))
+        if entry.keys() - ACCOUNT_KEYS:
+            problems.append(Problem("unknown_key", path))
         account = text(entry.get("account"))
         if account is None or not account.strip() or any(ord(c) < 32 for c in account):
             problems.append(Problem("account_missing_or_invalid", f"{path}.account"))
@@ -424,8 +425,8 @@ def load_policy(
     except tomllib.TOMLDecodeError as error:
         raise PolicyError((Problem("toml_syntax", "(file)", error.lineno),)) from None
     problems: list[Problem] = []
-    for key in sorted(set(doc) - TOP_KEYS):
-        problems.append(Problem("unknown_key", key))
+    if doc.keys() - TOP_KEYS:
+        problems.append(Problem("unknown_key", "(file)"))
     if doc.get("schema") != SCHEMA:
         problems.append(Problem("schema_missing_or_wrong", "schema"))
     check_s = _int(
@@ -534,23 +535,23 @@ class PolicyKeeper:
         self.path = path
         self.known_instances = known_instances
         self.policy: Policy | None = None
-        self._seen: str | None = None
+        self._invalid: Reload | None = None
 
     def reload(self) -> Reload:
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC)
-            try:
-                data = os.read(fd, MAX_POLICY_BYTES + 1)
-            finally:
-                os.close(fd)
+            data = read_input(self.path, MAX_POLICY_BYTES)
         except OSError:
+            self._invalid = None
             return Reload("missing", self.policy)
         digest = hashlib.sha256(data).hexdigest()
-        if digest == self._seen:
+        if self._invalid is not None and digest == self._invalid.sha256:
+            return self._invalid
+        self._invalid = None
+        if self.policy is not None and digest == self.policy.sha256:
             return Reload("unchanged", self.policy, digest)
-        self._seen = digest
         try:
             self.policy = load_policy(data, known_instances=self.known_instances)
         except PolicyError as error:
-            return Reload("invalid", self.policy, digest, error.problems)
+            self._invalid = Reload("invalid", self.policy, digest, error.problems)
+            return self._invalid
         return Reload("loaded", self.policy, digest)

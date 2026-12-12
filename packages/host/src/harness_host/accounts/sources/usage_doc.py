@@ -35,8 +35,8 @@
 - `windows[].kind`: `five_hour`, `weekly` or `other`. `scope` names a model-scoped limit, which is logged and not
   planned on. `used_pct` is 0–100.
 
-A document that does not fit is refused as a whole (`usage_document_shape`), with its shape (keys and types, never
-values) kept for the log.
+A document that does not fit is refused as a whole (`usage_document_shape`), with its shape (schema fields and types
+only) kept for the log.
 """
 
 import json
@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 
 from harness_host.accounts._jsonish import arr, num, obj, text
 from harness_host.accounts.readings import Status, Window
-from harness_host.accounts.sources.t3cache import parse_time, shape_of
+from harness_host.accounts.sources.t3cache import parse_time, safe_metadata, shape_of
 
 SCHEMA = "agent-harness/usage/1"
 KINDS = frozenset({"five_hour", "weekly", "other"})
@@ -122,7 +122,12 @@ def parse_usage_doc(raw: bytes) -> UsageDoc | DocProblem:
             if scope is not None and not isinstance(scope, str):
                 return _shape(data)
             windows.append(
-                Window(str(kind), used, parse_time(w.get("resets_at")), scope)
+                Window(
+                    str(kind),
+                    used,
+                    parse_time(w.get("resets_at")),
+                    safe_metadata(scope),
+                )
             )
         cause = text(a.get("cause"))
         if cause is not None and not (
@@ -136,7 +141,7 @@ def parse_usage_doc(raw: bytes) -> UsageDoc | DocProblem:
                 a.get("in_use") is True,
                 status,
                 a.get("asked") is not False,
-                cause,
+                safe_metadata(cause),
                 parse_time(a.get("read_at")) or read_at,
                 retry if retry is not None and retry >= 0 else None,
                 a.get("limit_reached") is True,
