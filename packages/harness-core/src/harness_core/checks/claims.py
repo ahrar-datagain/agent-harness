@@ -1039,8 +1039,10 @@ def _reading(
         )
     view = views[item.source.pin]
     body, origin = view.record, view.provenance
-    if key.stage == "live" and (view.version != item.source.pin or body is None):
-        raise _Hold("rollback-stale")
+    if view.version != item.source.pin or body is None:
+        if key.stage == "live":
+            raise _Hold("rollback-stale")
+        raise _Hold("stale")
     _require(
         type(body) is d.Observation
         and body.subject in _SUBJECTS[key.stage]
@@ -1107,6 +1109,11 @@ def _accepted_decisions(
     return frozenset(accepted.difference(row.dependencies))
 
 
+# Only an absence of present proof can become an unproven status.
+# Producer refusals and store integrity gaps never enter this category.
+_MISSING_PROOF = frozenset({"empty", "missing", "unproven"})
+
+
 def _row(
     req: Requirement,
     row: Assertion,
@@ -1148,7 +1155,6 @@ def _row(
         (
             pin,
             key.scope,
-            *row.dependencies,
             *(
                 p
                 for u in req.uses
@@ -1163,7 +1169,10 @@ def _row(
         if (evidence := idx.records.get(use.source)) is not None
     }
     try:
-        _require(not any(_watch(p, views[p]) for p in pins), "watch")
+        for p in pins:
+            if views[p].gaps:
+                _current(p, views[p], now)
+            _require(not _watch(p, views[p]), "watch")
         record, origin = view.record, view.provenance
         scope_body = views[key.scope].record
         if (
@@ -1175,7 +1184,7 @@ def _row(
                 (scope_body.actor, scope_body.role)
                 == (req.origin.actor, req.origin.role)
             )
-        if view.gaps or view.status == "missing":
+        if view.status == "missing":
             _current(pin, view, now)
         if (
             type(record) is not d.Claim
@@ -1205,6 +1214,12 @@ def _row(
             and row.evidence == record.evidence
             and row.dependencies == record.dependencies
         )
+        # Only the stored, matched dependencies may explain an old result.
+        pins = _unique((*pins, *record.dependencies))
+        for dependency in record.dependencies:
+            if views[dependency].gaps:
+                _current(dependency, views[dependency], now)
+            _require(not _watch(dependency, views[dependency]), "watch")
         if row.intent == "gap":
             _require(
                 view.status == "held"
@@ -1261,10 +1276,9 @@ def _row(
             return decision(
                 "hold", exc.status, exc.reason, "run_full_leftovers_check"
             ), base
-        ended = any(
-            p.ref.kind == "scope" and views[p].status == "invalidated" for p in pins
-        )
-        if exc.reason != "watch" and (ended or exc.reason == "unproven"):
+        if exc.reason in _MISSING_PROOF and (
+            exc.reason == "unproven" or any(scope_ended(p, views[p]) for p in pins)
+        ):
             return decision("report", "pending", "unproven", "reread_source"), base
         return decision("hold", exc.status, exc.reason, exc.remedy), base
 

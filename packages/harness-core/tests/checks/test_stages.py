@@ -752,11 +752,8 @@ def test_replaced_writer_superseded_scope_preserves_unrevoked_evidence_across_ru
             and WHEN in status.statement
             and "Not checked again since" in status.statement
         )
-        assert (
-            withdrawn.decision == claims.PARTIAL
-            and withdrawn.statement
-            and "test passed" not in withdrawn.statement
-        )
+        assert withdrawn.decision == ("hold", "stale", "invalid")
+        assert not withdrawn.statement
         assert not release.proof and not withdrawn.proof
 
 
@@ -877,8 +874,12 @@ def test_expiry_cannot_hide_a_false_or_withdrawn_measurement(
     receiver = claims.Receiver(store=db, timer=timer, after_resolution_ns=11 * HOUR)
     actual = claims.compare(step, receiver)
     assert (actual.decision, actual.statement, actual.proof) == (
-        claims.PARTIAL,
-        "Search, revision 42. Test result not proven.",
+        (
+            "hold",
+            {"refuted": "wrong-proof", "failed": "failed"}.get(damage, "stale"),
+            "invalid",
+        ),
+        None,
         (),
     )
 

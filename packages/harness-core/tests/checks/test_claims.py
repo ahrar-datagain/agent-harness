@@ -4,6 +4,7 @@ A deliberately weak reader trusts any successful receipt in the document.
 Recipes contain observations and proposed actions, never expected answers.
 """
 
+import ast
 import gc
 import hashlib
 import json
@@ -3134,3 +3135,108 @@ def test_scope_ended_distinguishes_renewal_from_withdrawal(tmp_path: Path) -> No
     assert not c.scope_ended(pin, withdrawn[0])
     assert not c.scope_ended(newer, withdrawn[1])
     assert not c.scope_ended(pin, d.View("missing"))
+
+
+@pytest.mark.parametrize(
+    "damage", ["padding", "gap", "source-gap", "wrong-stage", "absent"]
+)
+def test_scope_expiry_only_excuses_missing_proof(damage: str) -> None:
+    step, receiver = recipe("02.r.review-as-live")
+    receiver.after_resolution_ns = 10**9
+    step["boundary"] = "status"
+    if damage != "padding":
+        step["sources"]["review"].update(
+            scope_expires=clock.utc_stamp(10**9), observed_at=clock.utc_stamp(0)
+        )
+    with prepared(step, receiver) as call:
+        (row,) = call.submission.rows
+        (source,) = call.batch.records
+        scope_to_check = row.key.scope
+        if damage == "padding":
+            unrelated = call.db.append(
+                primary.event(
+                    "unrelated",
+                    replace(primary.SCOPE, expires=clock.utc_stamp(10**9)),
+                    project=call.db.project,
+                ),
+                expected_revision=0,
+            ).version
+            scope_to_check = unrelated
+            call.submission = replace(
+                call.submission,
+                rows=(replace(row, dependencies=(*row.dependencies, unrelated)),),
+            )
+        if damage == "absent":
+            call.batch = replace(call.batch, records=(), missing=(source.source,))
+        read = call.db.check_many
+
+        def snapshot(versions: c.Pins) -> tuple[d.View, ...]:
+            affected = {"gap": row.pin, "source-gap": source.source.pin}.get(damage)
+            return tuple(
+                d.View("gap", gaps=("incomplete_history",)) if pin == affected else view
+                for pin, view in zip(versions, read(versions), strict=True)
+            )
+
+        with patch.object(call.db, "check_many", new=snapshot):
+            answer = call.check()
+        assert c.scope_ended(scope_to_check, call.db.check_current(scope_to_check))
+        (decision,) = answer.decisions
+        if damage == "absent":
+            assert (answer.verdict, decision.reason) == ("report", "unproven")
+        else:
+            expected = {"padding": "wrong-proof", "wrong-stage": "review-as-live"}.get(
+                damage, "incomplete_history"
+            )
+            assert (answer.verdict, answer.reason, decision.reason) == (
+                "hold",
+                expected,
+                expected,
+            )
+            assert not answer.statement and not answer.proof
+            if "gap" in damage:
+                assert (
+                    decision.remedy
+                    == answer.remedy
+                    == d.GAP_REMEDIES["incomplete_history"]
+                )
+
+
+def test_partition_local_row_refusals() -> None:
+    # Follow the local calls, including a helper introduced in a later change.
+    # Issued refusals always keep their producer's status, reason and remedy.
+    tree = ast.parse(Path(c.__file__).read_text())
+    functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
+    todo, seen = ["_row"], set()
+    reasons: set[str] = set()
+    while todo:
+        fn = todo.pop()
+        if fn in seen:
+            continue
+        seen.add(fn)
+        for node in ast.walk(functions[fn]):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            name = node.func.id
+            if name in functions:
+                todo.append(name)
+            if fn != "_require" and name in ("_require", "_Hold"):
+                index = int(name == "_require")
+                if len(node.args) <= index:
+                    reasons.add("wrong-proof")
+                else:
+                    reasons.add(ast.unparse(node.args[index]).strip("'"))
+    missing = {"empty", "missing", "unproven"}
+    holds = {
+        "watch",
+        "revoked",
+        "expired",
+        "stale",
+        "leadership",
+        "rollback-stale",
+        "view.gaps[0]",
+        "wrong-proof",
+        "failed",
+        "review-as-live",
+    }
+    assert reasons == missing | holds
+    assert c._MISSING_PROOF == missing
