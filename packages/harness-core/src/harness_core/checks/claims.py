@@ -28,6 +28,7 @@ from harness_core.checks import (
 from harness_core.checks import (
     scope as scopes,
 )
+from harness_core.decisions import contract
 from harness_core.decisions.model import Count, Digest, Fact, Positive, Stamp
 from harness_core.errors import HarnessError
 
@@ -906,8 +907,51 @@ def scope_ended(pin: d.VersionRef, view: d.View | d.PinFate) -> bool:
     )
 
 
+type _Interruptions = dict[d.VersionRef, d.PinChange | None]
+
+
+def _exempt(change: d.PinChange, held: frozenset[d.VersionRef]) -> bool:
+    return (
+        change.cause == "failed"
+        and change.version.ref.kind == "claim"
+        and change.version in held
+    )
+
+
+def _remaining_interruption(
+    fate: d.PinFate, held: frozenset[d.VersionRef], checked: _Interruptions
+) -> d.PinChange | None:
+    """Fold original parents before children, once per snapshot and held set.
+
+    A summary names just one witness. Exempt only a named claim's own
+    failed status. Its parents and later changes still count.
+    """
+    stack = [(fate, False)]
+    while stack:
+        node, ready = stack.pop()
+        if node.pin in checked:
+            continue
+        if not ready:
+            stack.append((node, True))
+            stack.extend((parent, False) for parent in node.parents)
+            continue
+        changes = [checked[parent.pin] for parent in node.parents]
+        if node.worst and node.worst.cause != "replaced":
+            changes.append(node.worst)
+        cause = contract.signal(node.original.body)
+        if cause != "replaced":
+            original = d.PinChange(node.pin, cause)
+            if not _exempt(original, held):
+                changes.append(original)
+        checked[node.pin] = contract.strongest(changes)
+    return checked[fate.pin]
+
+
 def _history(
-    pin: d.VersionRef, view: d.View, held: frozenset[d.VersionRef] = frozenset()
+    pin: d.VersionRef,
+    view: d.View,
+    held: frozenset[d.VersionRef] = frozenset(),
+    checked: _Interruptions | None = None,
 ) -> d.PinFate:
     """Check the original and the store's complete interval, including parents."""
     if view.gaps:
@@ -916,13 +960,11 @@ def _history(
     if fate is None:
         raise _Hold()
     change = fate.interruption
-    # Formal gaps and accepted work are explicitly named, held claim pins.
-    # Their status also appears in a dependent claim's parent summary.
-    if change and not (
-        change.cause == "failed"
-        and change.version.ref.kind == "claim"
-        and change.version in held
-    ):
+    if change and _exempt(change, held):
+        change = _remaining_interruption(
+            fate, held, checked if checked is not None else {}
+        )
+    if change:
         if change.version == pin and type(fate.original.body) is d.Claim:
             raise _Hold()
         if change.cause == "failed":
@@ -941,10 +983,14 @@ def _ended(
     now: int,
     gaps: frozenset[d.VersionRef],
     open_work: frozenset[d.VersionRef] = frozenset(),
+    checked: _Interruptions | None = None,
 ) -> bool:
     """Follow actual parents. A stale dependency alone proves no history."""
     ended: set[d.VersionRef] = set()
     held = gaps | open_work if open_work else gaps
+    # Accepted work is local to this row. Only the formal gaps are common.
+    if open_work or checked is None:
+        checked = {}
     # An ancestor can also be named by a neighbour. Walk it here even
     # when only the other row supplied that pin to the common snapshot.
     closure = set(pins)
@@ -964,7 +1010,7 @@ def _ended(
             raise _Hold("watch")
         if view.status == "missing":
             raise _Hold("missing", "pending")
-        fate = _history(pin, view, held)
+        fate = _history(pin, view, held, checked)
         if scope_ended(pin, fate):
             ended.add(pin)
             continue
@@ -1025,6 +1071,9 @@ class _Resolved:
     revisions: set[tuple[d.VersionRef, str, str, str, d.Stage, Use]]
     pins: dict[SourceRef, Pins]
     receipts: set[d.VersionRef] = field(default_factory=set[d.VersionRef])
+    gap_history: _Interruptions = field(
+        default_factory=dict[d.VersionRef, d.PinChange | None]
+    )
     lookups: dict[_PairId, _Lookup | _Hold] = field(
         default_factory=dict[_PairId, _Lookup | _Hold]
     )
@@ -1417,7 +1466,9 @@ def _row(
         readings = tuple(_reading(req, u, idx, views, now) for u in req.uses)
         measured = readings[0]
         _require(all(r == measured for r in readings))
-        if _ended(pins, views, now, gaps, _accepted_decisions(req, idx, row)):
+        if _ended(
+            pins, views, now, gaps, _accepted_decisions(req, idx, row), idx.gap_history
+        ):
             return decision(
                 "report", "pending", "historical", "reread_source"
             ), replace(measured, state="ended")
@@ -1457,7 +1508,7 @@ def _row(
             try:
                 for p in pins:
                     if views[p].status != "missing":
-                        _history(p, views[p], gaps)
+                        _history(p, views[p], gaps, idx.gap_history)
                 for use in req.uses:
                     item = idx.records.get(use.source)
                     if item and (rec := item.lineage.recording):

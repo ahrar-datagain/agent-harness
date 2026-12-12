@@ -44,7 +44,7 @@ from harness_core.checks import (
 from harness_core.checks import (
     claims as c,
 )
-from harness_core.decisions import database
+from harness_core.decisions import contract, database
 from harness_core.errors import HarnessError
 
 from ..decisions.test_store import sql_work
@@ -3716,3 +3716,194 @@ def test_shared_pair_retains_individual_bindings_and_common_refusals(
                     and not good.proof
                     and not bad.proof
                 )
+
+
+def history_claim(
+    db: d.DecisionStore, name: str, parents: c.Pins, *, gap: bool = False
+) -> d.VersionRef:
+    body = d.Claim(
+        digest(name),
+        "behavior",
+        "gap" if gap else "supported",
+        "checked",
+        ("read",),
+        () if gap else (d.Evidence(digest("ev"), "outcome"),),
+        parents,
+        "open" if gap else "accepted",
+        primary.LEAD if gap else None,
+    )
+    return db.append(primary.event(name, body), expected_revision=0).version
+
+
+def history_reading(
+    db: d.DecisionStore, scope: d.VersionRef, *, failed: bool
+) -> d.VersionRef:
+    reading = primary.observation(scope, "files_present")
+    if failed:
+        reading = replace(
+            reading,
+            outcome=d.ObservationStatus.FAILED,
+            coverage=d.Coverage(1, 0),
+            gaps=("failed",),
+        )
+    return db.append(primary.event("reading", reading), expected_revision=0).version
+
+
+def test_named_gap_cannot_hide_a_failed_sibling(tmp_path: Path) -> None:
+    db = primary.store(tmp_path)
+    scope = db.append(primary.event("grant"), expected_revision=0).version
+    bad = history_reading(db, scope, failed=True)
+    gap = history_claim(db, "gap", (scope,), gap=True)
+    combined = history_claim(db, "combined", (bad, gap))
+    view = db.check_current(combined)
+    assert (scope.position, bad.position, gap.position, combined.position) == (
+        1,
+        2,
+        3,
+        4,
+    )
+    assert view.fate and view.fate.interruption == d.PinChange(gap, "failed")
+    with pytest.raises(c._Hold) as refusal:  # pyright: ignore[reportPrivateUsage] -- RV-S exercises the history reader directly
+        c._history(combined, view, frozenset({gap}))  # pyright: ignore[reportPrivateUsage]
+    assert refusal.value.reason == "failed"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["gap", "clean", "failed", "nested", "under-gap", "not-named", "failed-between"],
+)
+def test_missing_lineage_exempts_only_the_named_gap(tmp_path: Path, case: str) -> None:
+    h = primary.history(tmp_path)
+    db = h.db
+    reading = history_reading(
+        db, h.scope, failed=case in ("failed", "nested", "under-gap")
+    )
+    parent = reading
+    if case in ("nested", "under-gap", "failed-between"):
+        parent = history_claim(db, "earlier-check", (reading,))
+    if case == "not-named":
+        parent = history_claim(db, "other-gap", (h.scope,), gap=True)
+    gap = history_claim(
+        db, "gap", (h.scope, parent) if case == "under-gap" else (h.scope,), gap=True
+    )
+    # Formal intake names one gap explicitly. The source also depends on
+    # a stored result whose own parents are outside the selected pins.
+    root = db.check_current(h.claim).record
+    assert isinstance(root, d.Claim)
+    formal = replace(root, dependencies=(*root.dependencies, gap))
+    claim = db.append(primary.event("formal", formal), expected_revision=0).version
+    h = replace(h, claim=claim, unresolved=(gap,))
+    link = history_claim(
+        db, "combined", (gap,) if case in ("gap", "under-gap") else (parent, gap)
+    )
+    if case == "failed-between":
+        body = primary.observation(h.scope, "files_present")
+        bad = replace(body, outcome=d.ObservationStatus.FAILED, gaps=("failed",))
+        db.append(primary.event("reading", bad, generation=2), expected_revision=1)
+        db.append(primary.event("reading", body, generation=3), expected_revision=2)
+    step, receiver = checked_handoff(h)
+    step["rows"].append(
+        {"target": "reports", "stage": "checked", "intent": "gap", "pin": gap}
+    )
+    with prepared(step, receiver) as call:
+        (item,) = call.batch.records
+        call.batch = replace(
+            call.batch,
+            records=(
+                replace(
+                    item,
+                    lineage=replace(item.lineage, complete=False, ancestors=(link,)),
+                ),
+            ),
+        )
+        with patch.object(db, "check_many", wraps=db.check_many) as snapshots:
+            actual = call.check()
+    selection = snapshots.call_args.args[0]
+    assert link in selection and gap in selection and reading not in selection
+    assert not actual.proof
+    result, open_row = actual.decisions
+    assert open_row.reason == "held"
+    if case in ("gap", "clean"):
+        assert (actual.verdict, result.reason) == ("report", "unproven")
+        assert actual.statement
+    else:
+        assert (actual.verdict, actual.status, actual.reason, result.reason) == (
+            "hold",
+            "invalid",
+            "failed",
+            "failed",
+        )
+        assert not actual.statement
+
+
+def test_a_named_gap_is_not_an_exemption_for_a_changed_predecessor(
+    tmp_path: Path,
+) -> None:
+    db = primary.store(tmp_path)
+    scope = db.append(primary.event("grant"), expected_revision=0).version
+    original = history_claim(db, "work", (scope,))
+    dependent = history_claim(db, "combined", (original,))
+    body = db.check_current(original).record
+    assert isinstance(body, d.Claim)
+    changed = replace(
+        body, status="gap", disposition="open", next_owner=primary.LEAD, evidence=()
+    )
+    gap = db.append(
+        primary.event("work", changed, generation=2), expected_revision=1
+    ).version
+    view = db.check_current(dependent)
+    assert view.fate and view.fate.interruption == d.PinChange(gap, "failed")
+    with pytest.raises(c._Hold) as refusal:  # pyright: ignore[reportPrivateUsage]
+        c._history(dependent, view, frozenset({gap}))  # pyright: ignore[reportPrivateUsage]
+    assert refusal.value.reason == "failed"
+
+
+def test_named_gap_history_walks_each_shared_parent_once(tmp_path: Path) -> None:
+    db = primary.store(tmp_path)
+    scope = db.append(primary.event("grant"), expected_revision=0).version
+    gap = history_claim(db, "gap", (scope,), gap=True)
+    held = frozenset({gap})
+    branches: list[d.VersionRef] = []
+
+    def measure_graph(
+        width: int, unrelated: int, wide: d.VersionRef, diamond: d.VersionRef
+    ) -> tuple[int, int, int]:
+        checked: dict[d.VersionRef, d.PinChange | None] = {}
+        with sql_work() as io:
+            one, two = db.check_many((wide, diamond))
+            with patch.object(contract, "signal", wraps=contract.signal) as examined:
+                c._history(wide, one, held, checked)  # pyright: ignore[reportPrivateUsage]
+                assert examined.call_count == width + 3
+                c._history(diamond, two, held, checked)  # pyright: ignore[reportPrivateUsage]
+                assert examined.call_count == len(checked) == width + 6
+        print(
+            "Named gap history",
+            width,
+            "parents",
+            unrelated,
+            "unrelated",
+            len(checked),
+            "distinct nodes",
+            2 * width + 5,
+            "edges",
+            dict(io),
+        )
+        assert not io["sql_writes"] and io["index_reads"] == 1
+        return io["index_reads"], io["sql_rows"], len(checked)
+
+    db.append(primary.event("unrelated-0"), expected_revision=0)
+    for width in (1, 1000):
+        # Restore normal durability before measuring the read.
+        with patch.object(storage_files, "_sync", walks.skip_fixture_sync):
+            for i in range(len(branches), width):
+                branches.append(history_claim(db, f"branch-{i}", (gap,)))
+            wide = history_claim(db, f"wide-{width}", tuple(branches))
+            left = history_claim(db, f"left-{width}", (wide,))
+            right = history_claim(db, f"right-{width}", (wide,))
+            diamond = history_claim(db, f"diamond-{width}", (left, right))
+        before = measure_graph(width, 1, wide, diamond)
+        if width == 1000:
+            with patch.object(storage_files, "_sync", walks.skip_fixture_sync):
+                for i in range(1, 1000):
+                    db.append(primary.event(f"unrelated-{i}"), expected_revision=0)
+            assert measure_graph(width, 1000, wide, diamond) == before
