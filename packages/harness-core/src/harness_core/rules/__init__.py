@@ -16,6 +16,7 @@ from harness_core.skills import tree
 # https://antigravity.google/docs/rules/ (bytes after inline expansion)
 # Codex's project_doc_max_bytes limits project files, not its global AGENTS.md.
 LIMITS = {"CLAUDE.md": 4 * 1024 * 1024, "GEMINI.md": 24_000}
+ANTIGRAVITY_NOTE = "Antigravity shares 20,000 tokens across active rules."
 NAMES = {*LIMITS, "AGENTS.md"}
 HEADER = re.compile(rb"<!-- Team rules, version ([1-9][0-9]*) -->")
 START = b"<!-- BEGIN agent-harness "
@@ -107,6 +108,8 @@ def _splice(plan: Plan, team: Team | None, remove: bool) -> None:
             prefix = prefix[: -len(nl)]
         if checksum != digest(kind + nl + rest).encode():
             plan.state = "edited"
+            if team:
+                plan.block = team.block(kind, nl)
             expected = team.body.splitlines() if team else []
             actual = rest.splitlines()
             offset = next(
@@ -135,6 +138,7 @@ def _splice(plan: Plan, team: Team | None, remove: bool) -> None:
     if old and old.version > team.version:
         plan.state = "newer"
         return
+    plan.block = team.block(kind, nl)
     if old and old.version == team.version and old != team:
         plan.state = "different"
         return
@@ -142,7 +146,6 @@ def _splice(plan: Plan, team: Team | None, remove: bool) -> None:
         plan.state = "shared"
         return
     plan.state = "current" if old == team else "older" if old else "missing"
-    plan.block = team.block(kind, nl)
     plan.after = prefix + (nl if kind == b"join" else b"") + plan.block + tail
 
 
@@ -254,7 +257,7 @@ def inspect(
                     sibling = path.parent / other
                     if os.path.lexists(sibling) and MARK.search(_read(sibling)[1]):
                         return Plan("shared")
-                plan.detail = "Antigravity shares 20,000 tokens across active rules."
+                plan.detail = ANTIGRAVITY_NOTE
             if (
                 path.name == "CLAUDE.md"
                 and b"@" in data

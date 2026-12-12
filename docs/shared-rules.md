@@ -11,7 +11,7 @@ uv run harness rules show
 uv run harness rules add --dry-run
 ```
 
-Read the team text and check **every destination**. The preview shows the paths, the proposed block with both markers, the byte counts for planned changes and any reason to leave a file alone. It never prints your own instructions. Neither command changes them.
+Both commands show the same preview. Read the team text once, then check **every destination**. Each file has a short summary of the planned change and its size in bytes before and after, or the reason it will stay as it is. Antigravity also shows its shared token budget. Neither command prints or changes your personal instructions.
 
 **Only if you agree**, run the next command yourself or ask your agent to run it. It applies to all eligible files in the listed homes. Run the preview again if you change checkouts or agent folders.
 
@@ -66,7 +66,7 @@ Use absolute paths or a leading `~/`. Only the selected homes and existing T3 pr
 
 ## If a file was left alone
 
-- **Changed by hand.** Compare the reported lines in your editor with the manual block from `rules show`. Keep your version if you prefer. To resume updates, move any wording you want to keep outside the markers, then replace just the marked section with the complete manual block, including its two markers. Check `rules status` again.
+- **Changed by hand.** In `rules show`, find the manual block number listed for your file. Compare that block with the reported lines in your editor. Keep your version if you prefer. To resume updates, move any wording you want to keep outside the markers, then replace just the marked section with the matching block, including both markers. Check `rules status` again.
 - **Damaged or repeated markers.** Review the file yourself. Keep your personal text and at most one complete team block. Check for an existing copy before adding another.
 - **Newer installed version.** Update the checkout you intend to use with `git pull` when ready. If two copies disagree at the same version, check which team text was approved before replacing anything by hand.
 - **Links, read-only files or version control.** The command leaves these files alone. A symbolic link to a file or its folder can be checked if the target is a regular instruction file you own with one of the three names above. Other links, including hard links, are skipped. For a private dotfiles repository, review who can see it before copying the manual block. Future updates there are manual too.

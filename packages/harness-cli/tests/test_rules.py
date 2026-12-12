@@ -88,6 +88,104 @@ def profile(home: Path) -> Path:
     return folder / "GEMINI.md"
 
 
+def test_short_preview(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    claude = home / ".claude/CLAUDE.md"
+    codex = home / ".codex/AGENTS.md"
+    gemini = home / ".gemini/GEMINI.md"
+    for path in (claude, codex, gemini):
+        path.parent.mkdir()
+    claude.write_bytes(PERSONAL.encode() + b"\r\n")
+    codex.write_text(PERSONAL)
+    paths = (claude, codex, gemini, profile(home))
+    before = [snapshot(p) if p.exists() else None for p in paths]
+    text = "\n".join(f"Example rule {i}." for i in range(50))
+    team(1, text)
+    preview = call(capsys, "rules", "show")
+    assert preview.count("Example rule 49.") == 1
+    assert (
+        text in preview
+        and BEGIN.decode() not in preview
+        and END.decode() not in preview
+    )
+    assert preview == call(capsys, "rules", "add", "--dry-run")
+    assert preview.count("20,000 tokens") == 2 and "rules show" not in preview
+    assert preview.count("will be created") == 2
+    assert "at the end" in preview and "new line break" in preview
+    for path in paths:
+        assert preview.count(str(path.relative_to(home))) == 1
+    assert before == [snapshot(p) if p.exists() else None for p in paths]
+    call(capsys, "rules", "add")
+    for path, old in zip(paths, before, strict=True):
+        assert (
+            f"{len(old[3]) if old else 0} bytes before, {path.stat().st_size} bytes after"
+            in preview
+        )
+    current = call(capsys, "rules", "show")
+    assert current.count("in place") == 4 and BEGIN.decode() not in current
+    team(2)
+    update = call(capsys, "rules", "show")
+    assert update.count("replaced") == 4 and BEGIN.decode() not in update
+    assert update == call(capsys, "rules", "add", "--dry-run")
+
+
+def test_preview_preserves_removal_and_pending_advice(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = profile(home)
+    path.write_text(PERSONAL)
+    before = snapshot(path)
+    removal = call(capsys, "rules", "remove", "--dry-run")
+    assert "are absent" in removal and "will be added" not in removal
+    staging(path).mkdir()
+    text = call(capsys, "rules", "show")
+    assert staging(path).name in text and "will be added" not in text
+    assert text == call(capsys, "rules", "add", "--dry-run", expected=3)
+    assert snapshot(path) == before and staging(path).is_dir()
+
+
+def test_same_manual_block_once(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for path in (profile(home), home / ".codex/AGENTS.md"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(PERSONAL)
+        path.chmod(0o444)
+    text = call(capsys, "rules", "show")
+    assert text.count("Check your work.") == 1
+    assert text.count("block 1 above") == 2
+    assert "v1 join " in text
+
+
+@pytest.mark.parametrize("reason", ["read-only", "edited", "repository"])
+def test_manual_preview(
+    home: Path, capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    path = profile(home)
+    path.write_bytes(PERSONAL.encode() + b"\r\n")
+    if reason == "edited":
+        call(capsys, "rules", "add")
+        path.write_bytes(
+            path.read_bytes().replace(b"Check your work.", b"Example change.")
+        )
+    elif reason == "repository":
+        (path.parent / ".git").mkdir()
+    else:
+        path.chmod(0o444)
+    (home / ".codex").mkdir()
+    before = snapshot(path)
+    text = call(capsys, "rules", "show")
+    assert text.count("Check your work.") == 1
+    assert text.count(BEGIN.decode()) == 1 and text.count(END.decode()) == 1
+    assert text.count("20,000 tokens") == 1
+    assert (
+        rules.Team.parse(Path("team/agents.md").read_bytes())
+        .block(b"file", b"\r\n")
+        .decode()
+        in text
+    )
+    assert "manual" in text.lower() and "Example change." not in text
+    assert text == call(capsys, "rules", "add", "--dry-run", expected=3)
+    assert snapshot(path) == before and not (home / ".codex/AGENTS.md").exists()
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -109,9 +207,8 @@ def test_round_trip(
         path.write_bytes(data)
         path.chmod(0o640)
     preview = call(capsys, "rules", "show")
-    assert (
-        BEGIN.decode() in preview and END.decode() in preview and "GEMINI.md" in preview
-    )
+    assert BEGIN.decode() not in preview and END.decode() not in preview
+    assert "GEMINI.md" in preview
     assert "harness onboard" in preview and "harness rules remove" in preview
     dry = call(capsys, "rules", "add", "--dry-run")
     assert "Check your work." in dry

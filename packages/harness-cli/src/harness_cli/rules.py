@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from harness_core import paths, rules
@@ -119,40 +120,63 @@ def _check(agent: Agent, plan: rules.Plan, action: str) -> Check:
     )
 
 
-def _preview(agent: Agent, plan: rules.Plan, remove: bool) -> None:
+def _preview(
+    agent: Agent, plan: rules.Plan, item: Check, blocks: dict[bytes, int] | None
+) -> Check:
     path = agent.instructions
     home = Path.home()
     label = (
         "~/" + str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
     )
-    print(f"{agent.provider} {label!r}")
+    parts = [f"{agent.provider} {label!r}"]
     if plan.span:
-        print(f"  Existing block on lines {plan.span[0]}–{plan.span[1]}.")
-    if plan.manual or plan.state not in ("missing", "older", "remove"):
-        print("  No automatic change.")
-        return
-    if plan.after is not None or plan.state == "remove":
-        print(f"  {len(plan.before or b'')} bytes before, {plan.size} bytes after.")
-    if plan.state == "remove":
-        print(
-            "  Remove the file created for this block."
-            if plan.after is None
-            else "  Remove only the marked block."
-        )
-    elif plan.block and not remove:
-        if plan.before is None:
-            print("  Create this file.")
-        elif plan.state == "missing":
+        parts.append(f"Existing block on lines {plan.span[0]}–{plan.span[1]}.")
+    sizes = f"{len(plan.before or b'')} bytes before, {plan.size} bytes after."
+    if blocks is None:  # Removal preview
+        print("\n  ".join(parts))
+        if item.code == "rules.remove":
+            print("  " + sizes)
             print(
-                "  Append after a new line break."
-                if b"v1 join " in plan.block.splitlines()[0]
-                else "  Append to the end."
+                "  Remove the file created for this block."
+                if plan.after is None
+                else "  Remove only the marked block."
             )
-        elif plan.state == "older":
-            print("  Replace the existing marked block.")
+        elif plan.state != "missing" or plan.manual:
+            print("  No automatic change.")
+        return item
+    if item.code in ("rules.missing", "rules.older"):
+        if plan.state == "older":
+            parts.append("The marked block will be replaced.")
+        elif plan.before is None:
+            parts.append("This file will be created.")
+        elif plan.block.startswith(rules.START + b"v1 join "):
+            parts.append("The rules will be added at the end after a new line break.")
+        else:
+            parts.append("The rules will be added at the end.")
+        parts.append(sizes)
         if plan.detail:
-            print("  " + plan.detail)
-        print(plan.block.decode(), end="")
+            parts.append(plan.detail)
+    else:
+        parts.append(
+            item.message.replace(agent.provider + " team rules", "Team rules", 1)
+        )
+        if plan.before is not None:
+            parts.append(f"{len(plan.before)} bytes unchanged.")
+        if (
+            item.code in ("rules.manual", "rules.edited", "rules.different")
+            and plan.block
+        ):
+            number = blocks.setdefault(plan.block, len(blocks) + 1)
+            parts.append(f"For manual placement use block {number} above.")
+            if plan.detail and item.code == "rules.manual":
+                parts.append(plan.detail)
+        if step := item.next.removesuffix(DIFF).strip():
+            parts.append(step)
+    if path.name == "GEMINI.md" and not any(
+        rules.ANTIGRAVITY_NOTE in part for part in parts
+    ):
+        parts.append(rules.ANTIGRAVITY_NOTE)
+    return replace(item, message=parts[0] + "\n  " + " ".join(parts[1:]), next="")
 
 
 def _visit(
@@ -163,12 +187,11 @@ def _visit(
     changes: list[str],
     dry: bool,
     destinations: frozenset[Path],
+    blocks: dict[bytes, int] | None,
 ) -> Check:
     path = agent.instructions
     remove = action == "remove"
     plan = rules.inspect(path, team, remove=remove, destinations=destinations)
-    if plan.state != "absent" and (dry or action == "show"):
-        _preview(agent, plan, remove)
     item = _check(agent, plan, action)
     write = (
         action == "add"
@@ -185,16 +208,19 @@ def _visit(
         or plan.manual
         or plan.state not in ("missing", "current", "older", "remove")
     ):
-        return Check(
+        item = Check(
             "rules",
             "rules.pending",
             "unknown",
             f"An earlier write for {agent.provider} needs checking.",
             f"Look in {staging(path).name} beside {path.name}. Check the file before retrying.",
         )
+        if not (dry or action == "show"):
+            return item
+    if dry or action == "show":
+        return item if plan.state == "absent" else _preview(agent, plan, item, blocks)
     if (
-        dry
-        or action not in ("add", "onboard", "remove")
+        action not in ("add", "onboard", "remove")
         or plan.manual
         or not (write or leftover)
     ):
@@ -256,17 +282,23 @@ def checks(
         return []
     if action in ("show", "add"):
         print(CONSENT)
-    if action == "show" or action == "add" and dry:
-        assert team
-        print("Team block for manual placement")
-        print(team.block().decode(), end="")
+    blocks: dict[bytes, int] | None = (
+        {} if action == "show" or action == "add" and dry else None
+    )
     destinations = frozenset(
         a.instructions for a in agents if a.instructions.parent.is_dir()
     )
     items = [
-        _visit(root, team, agent, action, changes, dry, destinations)
+        _visit(root, team, agent, action, changes, dry, destinations, blocks)
         for agent in agents
     ]
+    if blocks is not None:
+        assert team
+        if not blocks:
+            print("\n" + team.body.decode(), end="")
+        for block, number in blocks.items():
+            print(f"\nManual block {number}")
+            print(block.decode(), end="")
     absent = [item.message for item in items if item.code == "rules.absent"]
     if absent and action == "status":
         print("Not set up here: " + ", ".join(absent) + ".")
@@ -311,7 +343,12 @@ def run(argv: Sequence[str]) -> int:
     if action in ("add", "remove") and not dry:
         print("\n".join(changes) or "No changes.")
     for item in items:
-        print(f"[{item.state}] {item.message} {item.next}".rstrip())
+        if (
+            action == "show" or action == "add" and dry
+        ) and item.code != "rules.failed":
+            print("\n" + item.message)
+        else:
+            print(f"[{item.state}] {item.message} {item.next}".rstrip())
     if any(item.code == "rules.failed" for item in items):
         return 1
     if action == "show":
