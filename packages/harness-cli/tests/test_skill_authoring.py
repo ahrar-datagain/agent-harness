@@ -364,3 +364,136 @@ def test_only_checkout_links_advance_in_place(
     (directory / "centaur").unlink()
     assert run(*args) == 0
     assert (directory / "centaur").resolve() == entry.parent
+
+
+@pytest.fixture
+def second(checkout: Path, capsys: pytest.CaptureFixture[str]) -> Path:
+    assert run("new", "release-notes", "--description", "Summarize changes.") == 0
+    capsys.readouterr()
+    return checkout / "skills/release-notes"
+
+
+@pytest.mark.parametrize(
+    "leftover",
+    [
+        ".DS_Store",
+        "release-notes/.DS_Store",
+        "release-notes/.SKILL.md.swp",
+        "Thumbs.db",
+        "desktop.ini",
+        "release-notes/SKILL.md~",
+        "__pycache__/example.pyc",
+        "release-notes/scripts/__pycache__/generated.md",
+        "release-notes/example.pyc",
+        "release-notes/example.pyo",
+        "release-notes/example.pyd",
+    ],
+)
+def test_checkout_leftovers(
+    second: Path, leftover: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = second.parent
+    path = base / leftover
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x00Use the Bash tool\xff")
+    manifest = base / "manifest.json"
+    original = manifest.read_bytes()
+    assert run("update") == 0
+    assert "up to date" in capsys.readouterr().out
+    assert manifest.read_bytes() == original
+    assert run("validate") == 0
+    assert run("new", "example", "--description", "Write a summary.") == 0
+    assert path.name not in manifest.read_text()
+    directory = base.parents[1] / "destination"
+    args = ("install", "--home", f"example={directory}")
+    assert run(*args, "--dry-run") == 0
+    assert run(*args) == 0
+    assert (directory / second.name).resolve() == second
+    assert path.is_file()
+
+
+def test_checkout_filter_does_not_change_release_policy(second: Path) -> None:
+    root = second.parents[1]
+    pin = hashlib.sha256((second.parent / "manifest.json").read_bytes()).hexdigest()
+    directory = root.parent / "destination"
+    (second / ".DS_Store").touch()
+    report = skills.check(
+        root,
+        [skills.Home("example", directory)],
+        pin=pin,
+        state_dir=paths.resolve().skills_dir,
+        repair=True,
+    )
+    assert report.issue == "skill_source_invalid" and not directory.exists()
+    (second / "unlisted.md").touch()
+    assert run("install", "--home", f"example={directory}") == 1
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize(
+    "filename", ["scripts/notes.py", "scripts/notes.sh", "notes.txt"]
+)
+def test_text_and_script_examples(
+    second: Path, filename: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = second / filename
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(
+        "def read_file(): ...\ndef run_command(): ...\nclass Task: ...\n# [link](missing)\n"
+        if file.suffix == ".py"
+        else "read_file\n# [link](missing)\n"
+    )
+    assert run("update") == 0
+    assert filename in (second.parent / "manifest.json").read_text()
+    assert run("validate") == 0
+    deny = paths.resolve().leak_denylist
+    deny.parent.mkdir(parents=True)
+    value = "acme" + secrets.token_hex(8)
+    deny.write_text(value)
+    token = "gh" + "p_" + secrets.token_hex(20)
+    file.write_text(f"# {value}\n# {token}\n")
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert filename + ":1" in err and "denylist:L1" in err
+    assert filename + ":2" in err and "token.github" in err
+    assert value not in err and token not in err
+
+
+@pytest.mark.parametrize("path", ["guide.md", "guide.MD", "guide.markdown"])
+def test_instruction_checks_remain(
+    second: Path, path: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (second / path).write_text("Use the Bash tool\n[broken](missing)\n")
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert "skill_tool_reference" in err and "skill_link_invalid" in err
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "explanation"),
+    [
+        ("release-notes/assets/logo.png", "skill_binary", "text files only"),
+        ("README.md", "skill_loose_file", "Only skill folders"),
+    ],
+)
+def test_unsupported_content(
+    second: Path,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    code: str,
+    explanation: str,
+) -> None:
+    item = second.parent / path
+    item.parent.mkdir(exist_ok=True)
+    item.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" if item.suffix == ".png" else b"read me"
+    )
+    for action in ("update", "validate", "install"):
+        assert run(action) == 1
+        err = capsys.readouterr().err
+        assert err.count("skills/" + path) == 1 and f"[{code}]" in err
+        assert (
+            explanation in err
+            and "leak-allow-binary" not in err
+            and err.strip().endswith("1 problem")
+        )

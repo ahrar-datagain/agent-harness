@@ -69,7 +69,7 @@ def _sources(
     }
     try:
         if (
-            manifest.folders(root) != tuple(spec.skills)
+            manifest.folders(root, checkout=visit.checkout) != tuple(spec.skills)
             or manifest.load(root, spec.release_id) != spec
         ):
             raise HarnessError("skill_source_changed")
@@ -308,7 +308,7 @@ def check(
     except HarnessError:
         return Report(None, (), 0, "unverifiable")
     evidence = external(ownership)
-    visit = Visit(None if repair else snapshot, clock)
+    visit = Visit(None if repair else snapshot, clock, checkout=checkout)
     issues = _sources(root, spec, visit)
     listing: dict[tuple[Home, str], Outcome] = {}
     for probe in discoveries:

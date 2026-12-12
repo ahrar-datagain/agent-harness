@@ -132,7 +132,7 @@ def test_name_and_quoted_colon(release: Path) -> None:
 def test_tool_context_and_host_exception(release: Path, tool: str) -> None:
     refs = release / "skills/example/references"
     (refs / "hosts").mkdir()
-    file = refs / "extra.txt"
+    file = refs / "extra.md"
     file.write_text(tool)
     refuse(release, "skill_tool_reference")
     file.rename(refs / "hosts/example.md")

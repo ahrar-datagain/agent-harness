@@ -75,14 +75,21 @@ class Snapshot:
 class Visit:
     """Hash count belongs to a check, never to the shared cache."""
 
-    def __init__(self, snapshot: Snapshot | None = None, clock: Clock = SYSTEM) -> None:
+    def __init__(
+        self,
+        snapshot: Snapshot | None = None,
+        clock: Clock = SYSTEM,
+        *,
+        checkout: bool = False,
+    ) -> None:
+        self.checkout = checkout
         self.snapshot = snapshot
         self.clock = clock
         self.hashed_files = 0
 
     def compare(self, path: Path, pin: str, expected: tuple[Entry, ...]) -> str | None:
         try:
-            actual = tree.inventory(path)
+            actual = tree.inventory(path, checkout=self.checkout)
             if any(row.path not in actual for row in expected):
                 return "skill_file_missing"
             if len(expected) != len(actual):

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+import shutil
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 
 import harness_cli
 from harness_core import leak
+from harness_core.skills import tree
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -80,13 +82,29 @@ def test_cli_modes(
     assert key not in out + err and value not in out + err
 
 
+@pytest.fixture
+def shipped(tmp_path: Path) -> Path:
+    """Pinned commands receive the shipped files, without local editor or Python state."""
+    root = tmp_path / "shipped"
+
+    def ignored(folder: str, names: list[str]) -> list[str]:
+        return [
+            name
+            for name in names
+            if tree.leftover(name, (Path(folder) / name).lstat().st_mode)
+        ]
+
+    shutil.copytree(ROOT / "skills", root / "skills", ignore=ignored, symlinks=True)
+    return root
+
+
 def test_repair_alias_and_read_only(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    shipped: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    pin = hashlib.sha256((shipped / "skills/manifest.json").read_bytes()).hexdigest()
     args = [
         "--release-root",
-        str(ROOT),
+        str(shipped),
         "--pin",
         pin,
         "--home",
@@ -116,14 +134,16 @@ def test_board_unavailable(
 
 
 @pytest.mark.parametrize("verb", [["repair"], ["check", "--repair"]])
-def test_installed_repair_commands(tmp_path: Path, verb: list[str]) -> None:
+def test_installed_repair_commands(
+    shipped: Path, tmp_path: Path, verb: list[str]
+) -> None:
     import os
     import signal
     import subprocess
     import sysconfig
 
     binary = Path(sysconfig.get_path("scripts")) / "harness"
-    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    pin = hashlib.sha256((shipped / "skills/manifest.json").read_bytes()).hexdigest()
     target = tmp_path / "home"
     process = subprocess.Popen(
         [
@@ -131,7 +151,7 @@ def test_installed_repair_commands(tmp_path: Path, verb: list[str]) -> None:
             "skills",
             *verb,
             "--release-root",
-            str(ROOT),
+            str(shipped),
             "--pin",
             pin,
             "--home",
@@ -157,7 +177,7 @@ def test_installed_repair_commands(tmp_path: Path, verb: list[str]) -> None:
             process.communicate(timeout=10)
     assert process.returncode == 0, err
     assert json.loads(out)["rows"][0]["before"] == "missing"
-    assert (target / "centaur").resolve() == ROOT / "skills/centaur"
+    assert (target / "centaur").resolve() == shipped / "skills/centaur"
 
 
 def test_board_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,19 +220,19 @@ def test_check_exit_contract(
 
 @pytest.mark.parametrize("pending", [False, True])
 def test_link_upgrade_without_exchange(
+    shipped: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     pending: bool,
 ) -> None:
     import errno
-    import shutil
 
     from harness_core.skills import install, swap
 
-    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    pin = hashlib.sha256((shipped / "skills/manifest.json").read_bytes()).hexdigest()
     new_root = tmp_path / "next"
-    shutil.copytree(ROOT / "skills", new_root / "skills")
+    shutil.copytree(shipped / "skills", new_root / "skills")
     home = tmp_path / "home"
 
     def repair(root: Path, directory: Path) -> int:
@@ -232,7 +252,7 @@ def test_link_upgrade_without_exchange(
             ]
         )
 
-    assert repair(ROOT, home) == 0
+    assert repair(shipped, home) == 0
     link = home / "centaur"
     inode = link.lstat().st_ino
     if pending:
@@ -262,7 +282,7 @@ def test_link_upgrade_without_exchange(
     assert "reason=skill_link_upgrade_unsupported" in out
     assert "Preserve the existing link" in err
     assert link.lstat().st_ino == inode
-    assert link.resolve() == ROOT / "skills/centaur"
+    assert link.resolve() == shipped / "skills/centaur"
 
 
 @pytest.mark.parametrize(
@@ -314,12 +334,14 @@ def test_cli_tool_inventory(
         assert text not in err and str(tmp_path) not in err
 
 
-def test_copy_required_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+def test_copy_required_cli(
+    shipped: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = hashlib.sha256((shipped / "skills/manifest.json").read_bytes()).hexdigest()
     directory = tmp_path / "home"
     args = [
         "--release-root",
-        str(ROOT),
+        str(shipped),
         "--pin",
         pin,
         "--home",

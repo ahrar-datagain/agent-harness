@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from harness_core.skills import tree
+
 
 def test_shipped_inventory() -> None:
     root = Path(__file__).resolve().parents[4]
@@ -15,6 +17,14 @@ def test_shipped_inventory() -> None:
     assert path.is_file(), "missing release pin"
     manifest = json.loads(path.read_bytes())
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+
+    def included(path: Path) -> bool:
+        while path != folder:
+            if tree.leftover(path.name, path.lstat().st_mode):
+                return False
+            path = path.parent
+        return True
+
     expected = {
         skill.name: [
             {
@@ -23,10 +33,10 @@ def test_shipped_inventory() -> None:
                 "sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
             }
             for f in sorted(skill.rglob("*"), key=lambda p: p.as_posix())
-            if f.is_file()
+            if f.is_file() and included(f)
         ]
         for skill in folder.iterdir()
-        if skill.is_dir()
+        if skill.is_dir() and included(skill)
     }
     assert len(expected["centaur"]) >= 5
     assert manifest == {

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from harness_core import leak
 from harness_core.errors import HarnessError
-from harness_core.paths import safe_name
+from harness_core.leak.scan import Scanner
 
 from . import content, manifest, tree
 from .budgets import Budgets
@@ -45,9 +45,9 @@ def review(
     limits = budgets or Budgets.load()
     problems: list[Problem] = []
     inventory: dict[str, tuple[manifest.Entry, ...]] = {}
-    for name in manifest.names(release_root):
+    for name, mode in manifest.contents(release_root, checkout=True).items():
         try:
-            safe_name(name, what="skill")
+            manifest.folder_name(name, mode)
             rows = manifest.entries(root / name)
         except (HarnessError, OSError) as exc:
             code = (
@@ -80,7 +80,13 @@ def review(
     scan = leak.scan_tree(ruleset, root, paths=paths)
     hits = set(scan.hits)
     hits.update(leak.scan_text(ruleset, data, path="manifest.json").hits)
+    binary = {hit.path for hit in hits if hit.pattern_id == "binary.not_allowed"}
+    scanner = Scanner(ruleset)
+    for path in sorted(binary):
+        problems.append(Problem(path, "skill_binary"))
     for hit in sorted(hits, key=lambda h: (h.path, h.line, h.col, h.pattern_id)):
+        if hit.pattern_id == "binary.not_allowed":
+            continue
         problems.append(
             Problem(
                 hit.path,
@@ -103,13 +109,19 @@ def review(
                 if hashlib.sha256(body).hexdigest() != row.sha256:
                     raise HarnessError("skill_tree_changed")
                 text = body.decode("utf-8")
-            except (OSError, UnicodeError, HarnessError) as exc:
+            except UnicodeError:
+                if scanner.display(path) not in binary:
+                    problems.append(Problem(path, "skill_binary"))
+                continue
+            except (OSError, HarnessError) as exc:
                 code = (
                     exc.code
                     if isinstance(exc, HarnessError)
                     else "skill_tree_unreadable"
                 )
                 problems.append(Problem(path, code))
+                continue
+            if not row.path.casefold().endswith((".md", ".markdown")):
                 continue
             issues: list[content.TextIssue] = []
             if row.path == "SKILL.md":

@@ -17,6 +17,14 @@ from harness_core.skills import manifest, tree, validation
 
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
 _MESSAGES = {
+    "skill_binary": (
+        "This is a binary file.",
+        "Skills can hold text files only. Remove it or replace it with text.",
+    ),
+    "skill_loose_file": (
+        "Only skill folders belong here.",
+        "Move this file into a skill folder or delete it.",
+    ),
     "skill_locations_invalid": (
         "The skills folders overlap protected or other folders.",
         "Use --home PROVIDER=DIR to choose separate folders outside the checkout and harness state.",
