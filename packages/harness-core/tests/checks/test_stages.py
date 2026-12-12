@@ -937,7 +937,7 @@ def test_product_rules_still_require_the_project_list_and_minimum_profile() -> N
 def test_private_filenames_are_checked_in_every_output_field(where: str) -> None:
     step, receiver = claims.recipe("02.g.both-live")
     if where == "draft":
-        step = {"boundary": "draft", "text": "Draft", "rows": [], "sources": {}}
+        step.update(boundary="draft", text="Draft", rows=[], sources={})
     with claims.prepared(step, receiver) as call:
         planted = "a/.env"
         if where in ("text", "statement", "draft", "quoted"):

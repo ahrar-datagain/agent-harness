@@ -3413,3 +3413,139 @@ def test_shared_artifact_reports_all_sweeps_once(
         answer.statement
         == "Search, revision 42. Reviewed. At revision 43, " + expected[total]
     )
+
+
+@pytest.mark.parametrize("size", [1, 100, 1000])
+def test_shared_freshness_pair_costs_one_pass_per_batch(size: int) -> None:
+    with reads.source("example", reads.steps(cases_for(4))) as src:
+        trial = src.trial
+        receipts: list[freshness.ReadReceipt] = []
+        query, _ = reads.facts(src.request, src.inventory, src.plan, src.sample)
+        with (
+            patch.object(storage_files, "_sync", walks.skip_fixture_sync),
+            patch.object(Index, "flush", walks.skip_fixture_flush),
+        ):
+            for i in range(size):
+                plan = {**src.plan, "source": f"replica-{i}"}
+                sample = {**src.sample, "source": f"replica-{i}"}
+                _, reading = reads.facts(src.request, src.inventory, plan, sample)
+                pin = reads.record(src.request, src.inventory, trial, plan, sample, 1)
+                receipts.append(freshness.ReadReceipt(pin, reading))
+        items = tuple(receipts)
+        request = replace(query, expected=tuple(row.reading.spec for row in items))
+        auth = reads.VerifiedSource(src, request, items)
+        live = freshness.check_freshness(
+            trial.store,
+            request,
+            lambda _: items,
+            verifier=trial.verifier,
+            freshness_verifier=auth,
+        )
+        dated = freshness.report_freshness(
+            trial.store,
+            request,
+            lambda _: items,
+            verifier=trial.verifier,
+            freshness_verifier=auth,
+        )
+        assert live.verdict == "allow" and len(live.receipts) == size
+        assert dated.verdict == "report" and len(dated.entries) == size
+        now = trial.clock.now_ns()
+        with issued_claim((request, live), "live", at=now, store=trial.store) as (
+            step,
+            receiver,
+        ):
+            step["rows"] = [
+                {"target": "search", "stage": "live", "source": str(i)}
+                for i in range(size)
+            ]
+            step["sources"] = {
+                str(i): {**step["rows"][i], "pin": item.pin}
+                for i, item in enumerate(items)
+            }
+            with prepared(step, receiver) as call:
+                costs: list[int] = []
+                for issued in (live, dated):
+                    # Separate tuple wrappers around the same immutable pair.
+                    call.batch = replace(
+                        call.batch,
+                        records=tuple(
+                            replace(r, issued=(request, issued))
+                            for r in call.batch.records
+                        ),
+                    )
+                    counts: Counter[str] = Counter()
+                    original_hash = freshness.ReadSpec.__hash__
+                    original_key = freshness.ReadSpec.key
+
+                    def count_hash(spec: freshness.ReadSpec) -> int:
+                        counts["spec hash"] += 1
+                        return original_hash(spec)
+
+                    def count_key(spec: freshness.ReadSpec) -> object:
+                        counts["selection key"] += 1
+                        return original_key.__get__(spec)
+
+                    with (
+                        patch.object(freshness.ReadSpec, "__hash__", count_hash),
+                        patch.object(freshness.ReadSpec, "key", property(count_key)),
+                        patch.object(
+                            trial.store, "check_many", wraps=trial.store.check_many
+                        ) as snapshots,
+                    ):
+                        start = time.process_time_ns()
+                        result = call.check()
+                        elapsed = time.process_time_ns() - start
+                    if issued is live:
+                        receiver.resolved_at.clear()
+                        receiver.timer.set(now - 1)
+                    print(
+                        "Shared 3A",
+                        issued.verdict,
+                        size,
+                        dict(counts),
+                        "snapshots",
+                        snapshots.call_count,
+                        "CPU ns",
+                        elapsed,
+                    )
+                    assert (result.verdict, len(result.decisions)) == (
+                        issued.verdict,
+                        size,
+                    )
+                    assert snapshots.call_count == 2
+                    costs.append(counts.total())
+                assert all(0 < n <= 4 * size for n in costs)
+
+
+@pytest.mark.parametrize("damage", ["binding", "expired"])
+def test_shared_pair_retains_individual_bindings_and_common_refusals(
+    lifetime: ExitStack, damage: str
+) -> None:
+    req, result, db = current_read(False, lifetime)
+    end = clock.parse_utc_stamp(req.window.end)
+    with issued_claim(
+        (req, result), "live", store=db, at=end - int(damage == "binding")
+    ) as (step, receiver):
+        step["rows"] *= 2
+        with prepared(step, receiver) as call:
+            first, second = call.request.plan
+            if damage == "binding":
+                other = replace(second.uses[0], environment=digest("other"))
+                call.request = replace(
+                    call.request, plan=(first, replace(second, uses=(other,)))
+                )
+                (record,) = call.batch.records
+                changed = replace(record, uses=(record.uses[0], (second.key, other)))
+                call.batch = replace(call.batch, records=(changed,))
+            answer = call.check()
+            good, bad = answer.decisions
+            assert answer.verdict == "hold" and not answer.proof
+            if damage == "binding":
+                assert good.proof and bad.reason == "wrong-proof" and not bad.proof
+            else:
+                assert (
+                    good.reason == bad.reason == "expired"
+                    and not good.proof
+                    and not bad.proof
+                )

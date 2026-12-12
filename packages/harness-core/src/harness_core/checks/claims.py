@@ -6,8 +6,9 @@ a reading at the time of this call and never a durable capability.
 """
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Literal, Protocol, cast
 
 from harness_core import clock, leak, markdown, publication, skills
@@ -287,8 +288,8 @@ def _validate(fact: Fact, seen: set[int]) -> None:
         return
     seen.add(id(fact))
     fact.__post_init__()
-    for field in fields(fact):
-        value = getattr(fact, field.name)
+    for member in fields(fact):
+        value = getattr(fact, member.name)
         if isinstance(value, Fact):
             _validate(value, seen)
         elif type(value) is tuple:
@@ -338,13 +339,8 @@ def _read_pins(req: freshness.FreshnessRequest) -> Pins:
     return (*_authority(req.target.scope), req.inventory.pin, *extra)
 
 
-def _issued_pins(item: EvidenceRecord) -> Iterable[d.VersionRef]:
-    yield item.source.pin
-    yield from item.pins
-    yield from item.lineage.ancestors
-    pair = item.issued
-    if pair is None:
-        return
+def _issued_pins(pair: Issued) -> Iterable[d.VersionRef]:
+    """Common dependencies. The observation for each use is its own source pin."""
     if len(pair) == 3:
         req, _, result = pair
         yield from _read_pins(req.freshness)
@@ -358,7 +354,6 @@ def _issued_pins(item: EvidenceRecord) -> Iterable[d.VersionRef]:
             yield pair[0].inventory.pin
         if isinstance(pair[1], freshness.FreshnessResult):
             yield from _read_pins(pair[0])
-            yield from (r.pin for r in pair[1].receipts)
             yield from (v.version for v in pair[1].dependencies if v.version)
     elif isinstance(pair[0], leftovers.Inventory):
         inventory = pair[0]
@@ -416,8 +411,7 @@ def _suite(
     outcome: coverage.CoverageOutcome,
     binding: coverage.CoverageBinding,
     now: int,
-    case: str | None,
-) -> stages.Tests:
+) -> Callable[[str | None], stages.Tests]:
     _require(
         type(binding) is coverage.CoverageBinding
         and type(outcome) is coverage.CoverageOutcome
@@ -450,24 +444,33 @@ def _suite(
         and outcome.expected == outcome.executed | outcome.waived
         and frozenset(w.case_id for w in outcome.waivers) == outcome.waived
     )
-    if case is not None:
-        attempts = [a for a in outcome.attempts if a.case_id == case]
-        _require(
-            case in outcome.executed
-            and case not in outcome.xfailed | outcome.waived
-            and len(attempts) == 1
-            and attempts[0].number == 1
-            and attempts[0].outcome == "passed"
-        )
-        return stages.Tests(required=1, executed=1, passed=1)
+    attempts = Counter(a.case_id for a in outcome.attempts)
+    passed = {
+        a.case_id
+        for a in outcome.attempts
+        if attempts[a.case_id] == 1
+        and a.number == 1
+        and a.outcome == "passed"
+        and a.case_id in outcome.executed
+        and a.case_id not in outcome.xfailed
+        and a.case_id not in outcome.waived
+    }
     n = len(outcome.executed)
-    return stages.Tests(
+    total = stages.Tests(
         required=n,
         executed=n,
         passed=n - len(outcome.xfailed),
         skipped=len(outcome.waived),
         expected_failures=len(outcome.xfailed),
     )
+
+    def cases(case: str | None) -> stages.Tests:
+        if case is None:
+            return total
+        _require(case in passed)
+        return stages.Tests(required=1, executed=1, passed=1)
+
+    return cases
 
 
 def _accepted_items(result: leftovers.LeftoversResult) -> set[str]:
@@ -499,7 +502,7 @@ def _check_leftover_suites(
             and binding == suite.binding == answer.binding
         )
         if suite.required_gate or not accepted or answer.verdict == "allow":
-            _suite(answer, binding, now, None)
+            _suite(answer, binding, now)
         else:
             failures = answer.failed | answer.errors | answer.xpassed
             _require(
@@ -548,28 +551,27 @@ def _check_release(receiver: ClaimRequest, pair: Issued, views: Snapshot) -> Non
     _require((release, policy) == (receiver.release_id, receiver.policy_version))
 
 
-def _upstream(
-    item: EvidenceRecord,
-    key: ClaimKey,
-    use: Use,
-    views: Snapshot,
-    now: int,
-    receiver: ClaimRequest,
-) -> tuple[stages.Tests | stages.Sweep | None, bool]:
-    pair = item.issued
-    lineage = item.lineage
-    if pair is None:
-        _require(lineage.issuer == "field", "empty", "pending")
-        return lineage.tests, False
-    _require(type(pair) is tuple)
+type _Answer = tuple[stages.Tests | stages.Sweep | None, bool]
+type _Lookup = Callable[[EvidenceRecord, ClaimKey, Use], _Answer]
+type _PairId = tuple[int, ...]
+
+
+def _identity(pair: Issued) -> _PairId:
+    # Batch records retain the objects through the whole check. Hashing the
+    # pair by value would itself traverse all receipts for every use.
+    return tuple(map(id, pair))
+
+
+def _index_pair(
+    pair: Issued, receiver: ClaimRequest, views: Snapshot, now: int
+) -> _Lookup:
+    """Check common facts once. The returned lookup still binds each use."""
     _check_release(receiver, pair, views)
     if len(pair) == 3:
         req, suite, answer = pair
         _require(
-            lineage.issuer == "journey"
-            and type(req) is journey.JourneyRequest
+            type(req) is journey.JourneyRequest
             and type(answer) is journey.JourneyResult
-            and key.stage == "checked"
         )
         if answer.verdict != "allow":
             raise _IssuedHold(
@@ -582,11 +584,8 @@ def _upstream(
         if type(proof) is not journey.Proof or type(plan) is not journey.Plan:
             raise _Hold()
         _require(
-            proof.assertion == req.assertion == key.assertion
+            proof.assertion == req.assertion
             and plan.suite == suite.binding == proof.binding
-            and plan.suite.revision == key.revision
-            and plan.private_qa.target == key.target
-            and plan.private_qa.environment == use.environment
             and proof.requirements == journey.requirements_digest(plan)
         )
         assigned = req.freshness.target.scope
@@ -611,15 +610,11 @@ def _upstream(
                 else "invalid",
                 slot.remedy,
             )
-        _require(
-            proof.judgment.accepted
-            and proof.judgment.observation == item.source.pin
-            and proof.observed_at == item.observed_at
-        )
+        _require(proof.judgment.accepted)
         judgment = views[proof.judgment.pin].record
         _require(
             type(judgment) is d.Observation
-            and judgment.parent == item.source.pin
+            and judgment.parent == proof.judgment.observation
             and judgment.coverage.result == proof.receipts
             and judgment.coverage.inventory == proof.requirements
             and suite.started_at is not None
@@ -630,10 +625,22 @@ def _upstream(
             and clock.parse_utc_stamp(judgment.observed_at) <= now
         )
         _window(req.freshness, now)
-        return _suite(suite, plan.suite, now, use.case), False
+        journey_cases = _suite(suite, plan.suite, now)
+
+        def walkthrough(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+            _require(
+                proof.assertion == key.assertion
+                and plan.suite.revision == key.revision
+                and plan.private_qa.target == key.target
+                and plan.private_qa.environment == use.environment
+                and proof.judgment.observation == item.source.pin
+                and proof.observed_at == item.observed_at
+            )
+            return journey_cases(use.case), False
+
+        return walkthrough
     request, result = pair
     if type(request) is freshness.FreshnessRequest:
-        _require(lineage.issuer == "freshness")
         if type(result) is freshness.FreshnessReport:
             if result.verdict != "report":
                 raise _IssuedHold(
@@ -642,21 +649,35 @@ def _upstream(
                     result.remedy or "verify_reading",
                 )
             _require(result.status == "historical" and result.reason is None)
-            matched = [
-                entry
+            expected = {spec.key for spec in request.expected}
+            dated = Counter(
+                (
+                    entry.spec.contact.target,
+                    entry.spec.stage,
+                    entry.spec.revision,
+                    entry.spec.contact.environment,
+                    entry.result,
+                    entry.observed_at,
+                )
                 for entry in result.entries
-                if entry.spec.contact.target == key.target
-                and entry.spec.stage == key.stage
-                and entry.spec.revision == key.revision
-                and entry.spec.contact.environment == use.environment
-                and any(entry.spec.key == expected.key for expected in request.expected)
-                and entry.result == item.source.record
-                and not entry.missing
-                and entry.observed_at == item.observed_at
-                and not entry.empty
-            ]
-            _require(len(matched) == 1, "unproven", "pending")
-            return lineage.tests, True
+                if entry.spec.key in expected and not entry.missing and not entry.empty
+            )
+
+            def history(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+                if use.environment is None:
+                    raise _Hold("unproven", "pending")
+                locator = (
+                    key.target,
+                    key.stage,
+                    key.revision,
+                    use.environment,
+                    item.source.record,
+                    item.observed_at,
+                )
+                _require(dated.get(locator) == 1, "unproven", "pending")
+                return item.lineage.tests, True
+
+            return history
         if type(result) is not freshness.FreshnessResult:
             raise _Hold()
         if result.verdict != "allow":
@@ -671,49 +692,60 @@ def _upstream(
             and len(result.receipts) == len(request.expected)
             and {r.reading.spec for r in result.receipts} == set(request.expected)
         )
-        matches = [r for r in result.receipts if r.pin == item.source.pin]
-        _require(len(matches) == 1)
-        reading = matches[0].reading
-        spec = reading.spec
-        _require(
-            not reading.empty
-            and spec.stage == key.stage
-            and spec.contact.target == key.target
-            and spec.contact.environment == use.environment
-            and spec.revision == key.revision
-            and reading.turn == request.turn
-            and reading.request_id == request.request_id
-        )
-        view = views[item.source.pin]
-        record = view.record
-        _require(
-            view.provenance == spec.producer
-            and item.source.pin.ref == freshness.observation_ref(request, reading)
-            and type(record) is d.Observation
-            and record.parent == request.target.scope.intake.scope
-            and record.subject == spec.subject
-            and record.runtime == spec.runtime
-            and record.release_id == request.target.context.release_id
-            and record.mode == spec.mode
-            and record.venue == spec.venue
-            and record.coverage.result == reading.result
-            and record.coverage.inventory == spec.inventory
-            and record.observed_at >= request.window.start
-        )
+        live = {r.pin: r.reading for r in result.receipts}
+        _require(len(live) == len(result.receipts))
         _window(request, now)
-        return lineage.tests, False
+
+        def current(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+            reading = live.get(item.source.pin)
+            if reading is None:
+                raise _Hold()
+            spec = reading.spec
+            _require(
+                not reading.empty
+                and spec.stage == key.stage
+                and spec.contact.target == key.target
+                and spec.contact.environment == use.environment
+                and spec.revision == key.revision
+                and reading.turn == request.turn
+                and reading.request_id == request.request_id
+            )
+            view = views[item.source.pin]
+            record = view.record
+            _require(
+                view.provenance == spec.producer
+                and item.source.pin.ref == freshness.observation_ref(request, reading)
+                and type(record) is d.Observation
+                and record.parent == request.target.scope.intake.scope
+                and record.subject == spec.subject
+                and record.runtime == spec.runtime
+                and record.release_id == request.target.context.release_id
+                and record.mode == spec.mode
+                and record.venue == spec.venue
+                and record.coverage.result == reading.result
+                and record.coverage.inventory == spec.inventory
+                and record.observed_at >= request.window.start
+            )
+            return item.lineage.tests, False
+
+        return current
     if (
         type(request) is coverage.CoverageBinding
         and type(result) is coverage.CoverageOutcome
     ):
-        _require(
-            lineage.issuer == "coverage"
-            and key.stage == "checked"
-            and request.revision == key.revision
-            and request.suite == use.suite
-            and request.environment == use.environment
-        )
-        return _suite(result, request, now, use.case), False
+        suite_cases = _suite(result, request, now)
+
+        def tests(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+            _require(
+                item.lineage.issuer == "coverage"
+                and key.stage == "checked"
+                and request.revision == key.revision
+                and request.suite == use.suite
+                and request.environment == use.environment
+            )
+            return suite_cases(use.case), False
+
+        return tests
     if (
         type(request) is calibration.CalibrationPlan
         and type(result) is calibration.CalibrationResult
@@ -724,28 +756,31 @@ def _upstream(
                 "pending" if result.pending else "invalid",
                 result.next_step,
             )
+        if type(result.proof) is not calibration.CalibrationProof:
+            raise _Hold()
         _require(
-            lineage.issuer == "calibration"
-            and key.stage == "checked"
-            and not result.pending
-            and type(result.proof) is calibration.CalibrationProof
-            and result.proof.plan == request
-            and result.proof.batch == item.source.record
-            and request.integrated == key.revision
+            not result.pending and result.proof.plan == request and bool(result.suites)
         )
-        _require(
-            any(
-                o.change == use.obligation
-                and o.case_id == use.case
-                and o.body
-                and o.failure_class
-                for o in request.obligations
-            )
-            and bool(result.suites)
-        )
+        batch = result.proof.batch
+        obligations = {
+            (o.change, o.case_id)
+            for o in request.obligations
+            if o.body and o.failure_class
+        }
         for nested in result.suites:
             _suite_time(nested, now)
-        return stages.Tests(required=1, executed=1, passed=1), False
+
+        def calibrated(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+            _require(
+                item.lineage.issuer == "calibration"
+                and key.stage == "checked"
+                and batch == item.source.record
+                and request.integrated == key.revision
+                and (use.obligation, use.case) in obligations
+            )
+            return stages.Tests(required=1, executed=1, passed=1), False
+
+        return calibrated
     if (
         type(request) is leftovers.Inventory
         and type(result) is leftovers.LeftoversResult
@@ -763,14 +798,10 @@ def _upstream(
                 result.reason or "leftovers", status, result.remedy or action
             )
         _require(
-            lineage.issuer == "leftovers"
-            and key.stage == "reviewed"
-            and result.hold_kind is None
+            result.hold_kind is None
             and result.reason is None
             and result.request == request.request
             and result.generation == request.generation
-            and request.request.artifact == key.revision
-            and request.observed_at == item.observed_at
             and (
                 result.release_cleared
                 if request.request.purpose == "release"
@@ -792,10 +823,21 @@ def _upstream(
             all(o.item in items and not o.blocker for o in result.outstanding)
             and result.clean == (not result.outstanding and not result.keeps)
         )
-        return stages.Sweep(
+        sweep = stages.Sweep(
             items=tuple(a.expires for a in result.assignments if a.item in items),
             processes=tuple(k.expires for k in result.keeps if k.expires is not None),
-        ), False
+        )
+
+        def swept(item: EvidenceRecord, key: ClaimKey, use: Use) -> _Answer:
+            _require(
+                item.lineage.issuer == "leftovers"
+                and key.stage == "reviewed"
+                and request.request.artifact == key.revision
+                and request.observed_at == item.observed_at
+            )
+            return sweep, False
+
+        return swept
     raise _Hold()
 
 
@@ -947,6 +989,44 @@ class _Resolved:
     actual: set[tuple[SourceRef, ClaimKey, Use]]
     revisions: set[tuple[d.VersionRef, str, str, str, d.Stage, Use]]
     pins: dict[SourceRef, Pins]
+    receipts: set[d.VersionRef] = field(default_factory=set[d.VersionRef])
+    lookups: dict[_PairId, _Lookup | _Hold] = field(
+        default_factory=dict[_PairId, _Lookup | _Hold]
+    )
+    accepted: dict[_PairId, frozenset[d.VersionRef]] = field(
+        default_factory=dict[_PairId, frozenset[d.VersionRef]]
+    )
+
+
+def _upstream(
+    item: EvidenceRecord,
+    key: ClaimKey,
+    use: Use,
+    views: Snapshot,
+    now: int,
+    idx: _Resolved,
+) -> _Answer:
+    pair = item.issued
+    if pair is None:
+        _require(item.lineage.issuer == "field", "empty", "pending")
+        return item.lineage.tests, False
+    _require(type(pair) is tuple)
+    if isinstance(pair[0], freshness.FreshnessRequest):
+        _require(item.lineage.issuer == "freshness")
+    elif isinstance(pair[0], journey.JourneyRequest):
+        _require(item.lineage.issuer == "journey" and key.stage == "checked")
+    identity = _identity(pair)
+    lookup = idx.lookups.get(identity)
+    if lookup is None:
+        try:
+            lookup = _index_pair(pair, idx.request, views, now)
+        except _Hold as exc:
+            # Cache producer refusals too, without retaining traceback frames.
+            lookup = type(exc)(exc.reason, exc.status, exc.remedy)
+        idx.lookups[identity] = lookup
+    if isinstance(lookup, _Hold):
+        raise type(lookup)(lookup.reason, lookup.status, lookup.remedy)
+    return lookup(item, key, use)
 
 
 def _resolve(
@@ -960,6 +1040,7 @@ def _resolve(
         "authority",
     )
     index = _Resolved(request, {}, set(), set(), {})
+    shared: dict[_PairId, Pins] = {}
     seen: set[int] = set()
     for item in batch.records:
         _require(
@@ -980,7 +1061,17 @@ def _resolve(
             "authority",
         )
         index.records[item.source] = item
-        index.pins[item.source] = _unique(_issued_pins(item))
+        common: Pins = ()
+        if item.issued is not None:
+            identity = _identity(item.issued)
+            if identity not in shared:
+                shared[identity] = _unique(_issued_pins(item.issued))
+                if isinstance(item.issued[1], freshness.FreshnessResult):
+                    index.receipts.update(r.pin for r in item.issued[1].receipts)
+            common = shared[identity]
+        index.pins[item.source] = _unique(
+            (item.source.pin, *item.pins, *item.lineage.ancestors, *common)
+        )
         for pair in item.uses:
             _require(
                 type(pair) is tuple
@@ -1101,7 +1192,7 @@ def _reading(
         and (origin.actor, origin.role, origin.run)
         == (use.origin.actor, use.origin.role, use.origin.run)
     )
-    outcome, history = _upstream(item, key, use, views, now, idx.request)
+    outcome, history = _upstream(item, key, use, views, now, idx)
     tests = outcome if isinstance(outcome, stages.Tests) else None
     sweep = outcome if isinstance(outcome, stages.Sweep) else None
     authority = None
@@ -1146,12 +1237,15 @@ def _accepted_decisions(
             and inventory.request.purpose == "release"
             and result.release_cleared
         ):
-            items = _accepted_items(result)
-            accepted.update(
-                decision.pin
-                for decision in inventory.decisions
-                if decision.pin.ref.record_id in items
-            )
+            identity = _identity(pair)
+            if identity not in idx.accepted:
+                items = _accepted_items(result)
+                idx.accepted[identity] = frozenset(
+                    decision.pin
+                    for decision in inventory.decisions
+                    if decision.pin.ref.record_id in items
+                )
+            accepted.update(idx.accepted[identity])
     return frozenset(accepted.difference(row.dependencies))
 
 
@@ -1658,8 +1752,14 @@ def _check(
             ),
         )
     )
-    _require(set(history).isdisjoint(required_pins), "history-overlap")
-    versions = _unique((*required_pins, *history))
+    # Read the full receipt inventory once, even for a subset of a batch.
+    # Only each row's own selected receipts may support that row.
+    audit = set(history)
+    _require(
+        audit.isdisjoint(required_pins) and audit.isdisjoint(index.receipts),
+        "history-overlap",
+    )
+    versions = _unique((*required_pins, *index.receipts, *history))
     all_views, now = _snapshot(
         store, request, versions, batch.authority, grant_verifier
     )
