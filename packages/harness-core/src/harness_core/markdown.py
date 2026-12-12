@@ -115,7 +115,15 @@ def _structure(text: str) -> Iterator[Span]:
             elif paragraph == offset and body.expandtabs(4).startswith("    "):
                 yield Span("indented_code", offset + lead, end)
                 paragraph = end
-            elif marker or re.match(r" {0,3}#{1,6}\s", body):
+            elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (
+                paragraph < offset and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", body)
+            ):
+                # A heading ends the block. The next indented line cannot be
+                # a hanging paragraph continuation. Isolate backticks too.
+                yield from _inline(text, paragraph, offset)
+                yield from _inline(text, offset, end)
+                paragraph = end
+            elif marker:
                 yield from _inline(text, paragraph, offset)
                 paragraph = offset
         offset = end
@@ -143,6 +151,28 @@ _HIDDEN: frozenset[Kind] = CODE | frozenset[Kind]({"comment"})
 def unescape(value: str) -> str:
     """Decode ASCII punctuation escapes exactly once, after slicing the source."""
     return _ESCAPED.sub(r"\1", value)
+
+
+_ENTITY = re.compile(
+    r"\\[\\&]|&(?:#(?:[0-9]{1,7}|[Xx][0-9a-fA-F]{1,6})|[A-Za-z][A-Za-z0-9]*);"
+)
+
+
+def decode_entities(prose: str) -> str:
+    """Decode once in visible prose, after all offset-based markup decisions."""
+    if "&" not in prose:
+        return prose
+    import html.entities
+
+    def decode(match: re.Match[str]) -> str:
+        value = match[0]
+        if value[0] == "\\":
+            return value[1:]
+        if value.startswith("&#"):
+            return html.unescape(value)
+        return html.entities.html5.get(value[1:], value)
+
+    return _ENTITY.sub(decode, prose)
 
 
 def _regions(text: str) -> list[Span]:

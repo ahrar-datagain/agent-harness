@@ -55,8 +55,50 @@ LEAD_HISTORY = (
     "Run 12's last update was 09:07:45Z.",
     "The owner stopped the old run at 12:11:33 (transport item time).",
 )
+REVIEW_CURRENT = (
+    "Current time: 16:40 UTC.",
+    "Current time: 16.40 UTC.",
+    "At the moment [UTC] it is sixteen forty.",
+    "The example passed, and the time right now (UTC) is 16:40.",
+    "The build finished earlier, and the time right now (UTC) is 16:40.",
+    "Current time: 16&#58;40 UTC.",
+    "Current time: 16&#x3A;40 UTC.",
+    "The test passed, now [UTC] it is 16.40.",
+    "Current time: &#49;6&colon;40 UTC.",
+    "Current time: 16.40.03 UTC.",
+    "Status (UTC): 16.40",
+    "The operation required 01:45 of wall time, now (UTC) it is 16:40.",
+    "Le déploiement s’est achevé à 16:40 UTC d’après le compte rendu, now (UTC) is 17:50.",
+    "## Example\n    label\nCurrent time: 16&#58;40 UTC.",
+    "Paragraph\n    Current time: 16:40 UTC.",
+)
+REVIEW_HISTORY = (
+    "The deployment finished at 16:40 UTC according to the build log.",
+    "El despliegue terminó a las 16:40 UTC según el acta de despliegue.",
+    "Le déploiement s’est achevé à 16:40 UTC d’après le compte rendu.",
+    "The board records: the maintenance window began at 16:40 UTC.",
+    "El envío finalizó a las 18:20 UTC según el registro.",
+    "Le traitement a pris fin à 18:20 UTC d'après le journal.",
+)
+REVIEW_OTHER = (
+    "The operation required 01:45 of wall time.",
+    "The operation required 01:45:02 of CPU time.",
+    "A note <!-- internal marker\nnow 16:40 UTC -->\nEnd of note.",
+    "## Example\n    Current time: 16:40 UTC.",
+    "Heading\n=======\n    Current time: 16:40 UTC.",
+    "# Heading\r\n\tCurrent time: 16:40 UTC.",
+    "`Current time: 16&#58;40 UTC.`",
+    "For example, current time (UTC) is 16:40.",
+    "Current version: 16.40.",
+    "The total is 16.40 units.",
+    "The ratio is 16.40%.",
+    "See [file](example/16&#58;40).",
+    "Price 16.40 USD",
+    "At the moment it is sixteen forty dollars.",
+)
 CURRENT = (
-    INCIDENTS
+    REVIEW_CURRENT
+    + INCIDENTS
     + WATCH_CURRENT
     + LEAD_CURRENT
     + (
@@ -98,7 +140,8 @@ CURRENT = (
     )
 )
 HISTORY = (
-    WATCH_HISTORY
+    REVIEW_HISTORY
+    + WATCH_HISTORY
     + LEAD_HISTORY
     + (
         "The board says 02:15.",
@@ -138,7 +181,7 @@ HISTORY = (
         "The correction refers to yesterday’s 08:21 report.",
     )
 )
-OTHER = (
+OTHER = REVIEW_OTHER + (
     "`status 11:11`",
     "``a ` 11:11``",
     "```txt\n11:11\n```",
@@ -210,6 +253,7 @@ def test_labelled_corpus() -> None:
         ("watch", WATCH_CURRENT[:4], WATCH_HISTORY[:12]),
         ("quote-and-history-controls", WATCH_CURRENT[4:], WATCH_HISTORY[12:]),
         ("lead", LEAD_CURRENT, LEAD_HISTORY),
+        ("review", REVIEW_CURRENT, REVIEW_HISTORY + REVIEW_OTHER),
     ]:
         print(
             label,

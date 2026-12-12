@@ -272,15 +272,28 @@ class TimeVerdict(NamedTuple):
 # structural pass, then evaluate the roles of the individual tokens in prose.
 _TIME = re.compile(
     r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
+    r"|(?P<dot>(?<![\w.])(?:[01]?\d|2[0-3])\.[0-5]\d(?:\.[0-5]\d)?(?![\w.]?\d))"
     r"|\b(?:1[0-2]|0?[1-9])\s*[ap]\.?m\b",
     re.I,
 )
 _CURRENT = re.compile(
     r"\b(?:right now|now|as of|at present|currently|current time|local time|"
     r"time check|hook clock|by the clock|it['’]s|it is)\b"
-    r"(?:\s+(?:here|is|at|was|utc|local|in|the|clock))*[\W_]*$",
+    r"(?:[\W_]+(?:here|is|at|was|utc|local|in|the|clock))*[\W_]*$",
     re.I,
 )
+# Decimal numbers and number words need explicit clock context.
+_DOT_LABEL = re.compile(r"\b(?:status|time)(?:\s*\(UTC\))?[\W_]*$", re.I)
+_SMALL = r"(?:one|two|three|four|five|six|seven|eight|nine)"
+_TEENS = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+_SPOKEN = re.compile(
+    rf"\b(?:current time|time now|at the moment) (?:\[UTC\] )?(?:it )?is "
+    rf"(?:{_SMALL}|{_TEENS}|twenty(?:[ -](?:one|two|three))?) "
+    rf"(?:oh {_SMALL}|{_TEENS}|(?:twenty|thirty|forty|fifty)(?:[ -]{_SMALL})?)"
+    r"(?: UTC)?\s*$",
+    re.I,
+)
+_EXAMPLE = re.compile(r"\b(?:example|sample)(?: header)?[\W_]*$", re.I)
 _BY_CLOCK = re.compile(
     r"^[\W_]*(?:[A-Za-z]{2,6}[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
     re.I,
@@ -299,8 +312,15 @@ _NONCURRENT = re.compile(
 )
 _AFTER = re.compile(
     r"^[^,.;!?]*\b(?:yesterday|tomorrow|ago|elapsed|scheduled|duration|per the board|previous)\b"
+    r"|^\s+of (?:wall|cpu|run) time\b"
     r"|^(?:\s+[a-z]{2,6})?\s+(?:was|were|showed|marked)\b",
     re.I,
+)
+_PAST_EVENT = re.compile(
+    r"\b(?:(?:terminó|finalizó) a las|(?:achevé|pris fin) à)\s*$", re.I
+)
+_ATTRIBUTION = re.compile(
+    r"^\s+(?:UTC|GMT|[A-Z]{2,5})\s+(?:según|d['’]après)\s+\S", re.I
 )
 _RECORD = re.compile(
     r"^(?:\s+[a-z]{2,6})?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
@@ -327,6 +347,8 @@ _EVENT = re.compile(r" \[event ([0-9a-f]{32})\]")
 def _typed(clause: str, *, quoted: bool) -> bool:
     # Each gap is examined at most twice. A source qualifying an earlier event
     # never grants permission to an unrelated timestamp later in the paragraph.
+    if _SPOKEN.search(clause):
+        return True
     tokens = list(_TIME.finditer(clause))
     last = 0
     contextual = False
@@ -335,11 +357,15 @@ def _typed(clause: str, *, quoted: bool) -> bool:
         end = tokens[i + 1].start() if i + 1 < len(tokens) else len(clause)
         after = clause[token.end() : end]
         last = token.end()
+        current = _CURRENT.search(before)
         if _BY_CLOCK.match(after) or (
-            _CURRENT.search(before)
-            and not re.search(r"\b(?:example|sample)\b", before, re.I)
+            current and not _EXAMPLE.search(before[: current.start()])
         ):
             return True
+        if token.lastgroup == "dot" and not (
+            _DOT_LABEL.search(before) or re.match(r"\s+(?:UTC|GMT)\b", after, re.I)
+        ):
+            continue
         if (
             quoted
             and re.fullmatch(r"[ >\t\[]+", before)
@@ -354,6 +380,7 @@ def _typed(clause: str, *, quoted: bool) -> bool:
         if (
             _NONCURRENT.search(before)
             or _AFTER.match(after)
+            or (_PAST_EVENT.search(before) and _ATTRIBUTION.match(after))
             or (re.search(r"\bat\s*$", before, re.I) and _RECORD.match(after))
             or (
                 re.search(
@@ -405,7 +432,7 @@ def check_author_time(
             line = _GENERATED.sub(" ", line)
         elif _GENERATED.search(line):
             return current
-        prose = _PATH.sub(" ", line)
+        prose = _PATH.sub(" ", markdown.decode_entities(line))
         for clause in _CLAUSE.split(prose):
             if _typed(clause, quoted=quoted):
                 return current
