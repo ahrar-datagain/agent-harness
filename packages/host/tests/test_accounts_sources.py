@@ -17,7 +17,7 @@ import pytest
 
 from harness_core.files import exclusive_lock
 from harness_host.accounts.__main__ import main
-from harness_host.accounts.planner import OUTSIDE
+from harness_host.accounts.planner import OUTSIDE, InUse, plan
 from harness_host.accounts.policy import (
     MAX_POLICY_BYTES,
     PolicyKeeper,
@@ -25,7 +25,7 @@ from harness_host.accounts.policy import (
     load_policy,
 )
 from harness_host.accounts.proc import HttpResult, ProcResult, http_request, run
-from harness_host.accounts.readings import HISTORY, Status
+from harness_host.accounts.readings import HISTORY, Reading, ReadingBook, Status
 from harness_host.accounts.runner import (
     Env,
     State,
@@ -1150,3 +1150,66 @@ def test_log_recovery_has_a_total_byte_budget(
     monkeypatch.setattr(runner, "MAX_HISTORY_BYTES", len(valid) + 1)
     log.write_bytes(payload * 64 + valid)
     assert len(runner.log_records(log)) == HISTORY
+
+
+# Keep this inventory independent of the production allowlist. It includes
+# codes understood by the planner even when the runner only emits them as detail.
+_SOURCE_PROBLEMS = (
+    "usage_source_unreachable",
+    "usage_key_missing",
+    "usage_key_unsafe",
+    "usage_key_rejected",
+    "usage_command_failed",
+    "usage_command_timed_out",
+    "usage_document_shape",
+    "usage_document_not_json",
+    "usage_document_too_large",
+)
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "no_source",
+        "no_source_configured",
+        "source_failed",
+        "check_budget",
+        "in_use_uncertain",
+        "unknown_to_tools",
+        "t3_cache_missing",
+        "t3_cache_shape",
+        "t3_no_windows",
+        "t3_usage_stale",
+        "no_in_use_reading",
+        *_SOURCE_PROBLEMS,
+    ],
+)
+def test_reading_causes_survive_restart(cause: str) -> None:
+    unreadable = cause in {"t3_no_windows", "t3_usage_stale", "no_in_use_reading"}
+    status = Status.IN_USE_UNREADABLE if unreadable else Status.NO_READING
+    original = Reading("claude", "acct-a", status, NOW, "runner", cause=cause)
+    restored = Reading.from_json(json.loads(json.dumps(original.to_json())))
+    assert restored is not None and restored == original
+    assert not restored.counts_as_failure
+    if cause in {"no_source", "unknown_to_tools"}:
+        policy = load_policy(policy_text(["acct-a"]))
+        result = plan(
+            policy,
+            ReadingBook().add([restored]),
+            {"claude": InUse(None, True, "test")},
+            NOW,
+        )
+        assert any(a.account == "acct-a" and a.cause == cause for a in result.alerts)
+        if cause == "unknown_to_tools":
+            assert result.views[0].skip == cause
+
+
+@pytest.mark.parametrize("problem", [*_SOURCE_PROBLEMS, "usage_source_http_503"])
+def test_document_problems_remain_detail_on_restart(problem: str) -> None:
+    p = provider(policy_text(["acct-a"], ["acct-b"]), "codex")
+    readings, iu = assemble(p, None, DocProblem(problem), NOW, 660)
+    assert iu.cause == problem and not iu.certain
+    restored = Reading.from_json(readings[0].to_json())
+    assert restored is not None
+    assert restored.cause == "source_failed" and restored.detail == problem
+    assert not restored.counts_as_failure
