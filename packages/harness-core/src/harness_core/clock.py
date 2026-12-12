@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time
+import uuid
 import zoneinfo
 from collections.abc import Mapping
 from typing import Final, Protocol
@@ -34,10 +35,12 @@ __all__ = [
     "ManualClock",
     "SystemClock",
     "elapsed_ms",
+    "filename_stamp",
     "format_line",
     "line",
     "local_date",
     "parse_utc_stamp",
+    "read_ns",
     "system_zone",
     "utc_stamp",
     "zone",
@@ -191,6 +194,26 @@ def utc_stamp(epoch_ns: int) -> str:
     seconds, rest = divmod(epoch_ns, _NS)
     moment = dt.datetime.fromtimestamp(seconds, dt.UTC)
     return f"{moment:%Y-%m-%dT%H:%M:%S}.{rest // 1_000_000:03d}Z"
+
+
+def read_ns(*, clock: Clock = SYSTEM) -> int:
+    """One validated reading for publishers. A backend failure never supplies a fallback."""
+    try:
+        value = clock.now_ns()
+        if type(value) is int:
+            return value
+    except Exception:
+        raise HarnessError("clock_unavailable") from None
+    raise HarnessError("clock_unavailable")
+
+
+def filename_stamp(*, clock: Clock = SYSTEM) -> str:
+    """A portable UTC millisecond stamp. Still use exclusive creation at the destination."""
+    try:
+        stamp = utc_stamp(read_ns(clock=clock))
+    except OSError, OverflowError, ValueError:
+        raise HarnessError("clock_unavailable") from None
+    return stamp.replace("-", "").replace(":", "") + "-" + uuid.uuid4().hex
 
 
 def parse_utc_stamp(text: str) -> int:

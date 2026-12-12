@@ -224,3 +224,32 @@ def test_cli_prints_the_line_and_refuses_bad_zones() -> None:
     )
     assert bad.returncode == 1
     assert bad.stderr == "error code=clock_zone_unknown\n"
+
+
+def test_filename_stamp_is_unique_and_one_read() -> None:
+    import re
+
+    class Counted(clock.ManualClock):
+        calls = 0
+
+        def now_ns(self) -> int:
+            self.calls += 1
+            return super().now_ns()
+
+    fixed = Counted(1_735_689_599_999_999_999)
+    names = {clock.filename_stamp(clock=fixed) for _ in range(10)}
+    assert fixed.calls == len(names) == 10
+    assert all(
+        re.fullmatch(r"20241231T235959\.999Z-[0-9a-f]{32}", name) for name in names
+    )
+
+
+def test_filename_stamp_fails_without_exposing_values() -> None:
+    class Broken(clock.ManualClock):
+        def now_ns(self) -> int:
+            raise OSError("private test marker")
+
+    with pytest.raises(HarnessError) as failure:
+        clock.filename_stamp(clock=Broken(0))
+    assert failure.value.code == "clock_unavailable"
+    assert "private test marker" not in str(failure.value)
