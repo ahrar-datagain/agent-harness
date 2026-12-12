@@ -395,11 +395,7 @@ def _window(req: freshness.FreshnessRequest, now: int) -> None:
         )
 
 
-def _suite_time(
-    outcome: coverage.CoverageOutcome,
-    now: int,
-    assigned_skips: frozenset[str] = frozenset(),
-) -> None:
+def _suite_time(outcome: coverage.CoverageOutcome, now: int) -> None:
     _require(
         type(outcome) is coverage.CoverageOutcome
         and outcome.started_at is not None
@@ -409,10 +405,7 @@ def _suite_time(
     for waiver in outcome.waivers:
         _require(
             type(waiver) is coverage.OptionalSkip
-            and (
-                now < clock.parse_utc_stamp(waiver.expires)
-                or waiver.case_id in assigned_skips
-            ),
+            and now < clock.parse_utc_stamp(waiver.expires),
             "expired",
         )
 
@@ -422,8 +415,6 @@ def _suite(
     binding: coverage.CoverageBinding,
     now: int,
     case: str | None,
-    *,
-    assigned_skips: frozenset[str] = frozenset(),
 ) -> stages.Tests:
     _require(
         type(binding) is coverage.CoverageBinding
@@ -439,7 +430,7 @@ def _suite(
     _require(
         outcome.status == "complete" and outcome.reason is None and not outcome.issues
     )
-    _suite_time(outcome, now, assigned_skips)
+    _suite_time(outcome, now)
     _require(
         not (
             outcome.failed
@@ -498,14 +489,6 @@ def _check_leftover_suites(
     # a pass nor a clean inventory. A waiver still relied on must stay valid.
     _require(len(inventory.suites) == len(result.coverage_results))
     accepted = _accepted_items(result)
-    skips = (
-        frozenset(
-            o.item
-            for o in result.outstanding
-            if o.reason == "skip" and o.item in accepted
-        )
-        - result.exceptions
-    )
     for suite, (binding, answer) in zip(
         inventory.suites, result.coverage_results, strict=True
     ):
@@ -513,10 +496,8 @@ def _check_leftover_suites(
             type(answer) is coverage.CoverageOutcome
             and binding == suite.binding == answer.binding
         )
-        if suite.required_gate or not accepted:
+        if suite.required_gate or not accepted or answer.verdict == "allow":
             _suite(answer, binding, now, None)
-        elif answer.verdict == "allow":
-            _suite(answer, binding, now, None, assigned_skips=skips)
         else:
             failures = answer.failed | answer.errors | answer.xpassed
             _require(
@@ -528,7 +509,7 @@ def _check_leftover_suites(
                 and bool(failures)
                 and failures <= accepted
             )
-            _suite_time(answer, now, skips)
+            _suite_time(answer, now)
 
 
 type Snapshot = dict[d.VersionRef, d.View]

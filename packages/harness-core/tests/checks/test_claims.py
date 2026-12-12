@@ -2706,22 +2706,14 @@ def test_foreign_hold_after_operator_assignment_is_withdrawn(tmp_path: Path) -> 
 
 
 def leftovers_pair(
-    stack: ExitStack, data: Facts, *, tick: bool = False
+    stack: ExitStack, data: Facts
 ) -> tuple[d.DecisionStore, leftovers.Inventory, leftovers.LeftoversResult]:
     trial = sweeps.Handoffs(stack)({"repositories": [sweeps.PUBLISHED], **data})
     request, snapshot, issuer = sweeps._receipts(trial)  # pyright: ignore[reportPrivateUsage] -- reuse the real producer fixture
     db = trial.setup.store
-    read = db.check_many
-
-    def snapshot_at_use(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
-        if tick:
-            trial.setup.clock.advance(1)
-        return read(pins)
-
-    with patch.object(db, "check_many", new=snapshot_at_use):
-        answer = leftovers.check_leftovers(
-            db, request, snapshot, verifier=issuer, coverage_verifier=issuer
-        )
+    answer = leftovers.check_leftovers(
+        db, request, snapshot, verifier=issuer, coverage_verifier=issuer
+    )
     return db, issuer.inventory, answer
 
 
@@ -2755,9 +2747,7 @@ def test_foreign_hold_classification_on_leftovers(
     )
 
 
-@pytest.mark.parametrize(
-    "mode", ["keep", "assignment", "open", "optional_failure", "assigned_skip"]
-)
+@pytest.mark.parametrize("mode", ["keep", "assignment", "open", "optional_failure"])
 def test_accepted_release_never_represents_clean_or_passing(
     lifetime: ExitStack, mode: str
 ) -> None:
@@ -2770,19 +2760,6 @@ def test_accepted_release_never_represents_clean_or_passing(
         data["follow_up"]["expires"] = 20
         if mode == "open":
             data["finding"]["claim_status"] = "supported"
-        if mode == "assigned_skip":
-            suite = sweeps.sample("07.r.skip")["suite"]
-            suite.update(
-                required_gate=False,
-                required=["first"],
-                optional=["second"],
-                alternate="first",
-                expires=11,
-            )
-            data = {
-                "suite": suite,
-                "follow_up": {**data["follow_up"], "item": "second"},
-            }
         if mode == "optional_failure":
             data = {
                 "suite": {
@@ -2794,13 +2771,11 @@ def test_accepted_release_never_represents_clean_or_passing(
                 "follow_up": {**data["follow_up"], "item": "first"},
             }
     data.update(purpose="release", repositories=[sweeps.PUBLISHED])
-    db, inv, result = leftovers_pair(lifetime, data, tick=mode == "assigned_skip")
+    db, inv, result = leftovers_pair(lifetime, data)
     assert result.verdict == "allow" and result.release_cleared and not result.clean
     assert result.keeps or (result.outstanding and result.assignments)
     if mode == "optional_failure":
         assert result.coverage_results[0][1].verdict == "hold"
-    if mode == "assigned_skip":
-        assert "expired-waiver" in result.issues and not result.exceptions
     at = clock.read_ns(clock=db.clock)
     actual = supplied((inv, result), "reviewed", store=db, at=at)
     print(
