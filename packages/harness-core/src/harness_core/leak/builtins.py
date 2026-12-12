@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final, cast
+from urllib.parse import unquote
 
 from .text import MAX_BUILTIN_WIDTH
 
@@ -287,6 +288,10 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
     after = text[m.end() : m.end() + 1]
     if not m.group("q") and (after in ("(", "[") or _ATTRIBUTE_PATH.fullmatch(value)):
         return False  # a call, an index or an attribute path
+    return _generic_value(value)
+
+
+def _generic_value(value: str) -> bool:
     if _placeholder(value):
         return False
     low = value.lower()
@@ -413,7 +418,7 @@ def _find_dsn(text: str) -> Iterator[Span]:
         if start > 0 and _word_char(text[start - 1]):
             continue
         info = _USERINFO.match(text, m.end())
-        if info is None or _placeholder(info.group("p")):
+        if info is None:
             continue
         yield (start, info.end(), "token.dsn")
 
@@ -749,7 +754,25 @@ def _local_host(text: str, end: int) -> bool:
         return False
 
 
-def _example_pair(user: str, password: str) -> bool:
+def _example_pair(
+    user: str, password: str, *, local: bool = False, strict: bool = False
+) -> bool:
+    # A service key may occupy either field, even with a dummy password
+    # or a local host. Basic hides these formats from the outer scan.
+    for field in (user, password):
+        if any(any(rule.find(field)) for rule in _KEY_RULES):
+            return False
+    if local:
+        return True
+    for field in (user, password):
+        if len(field) >= 16 and _generic_value(field):
+            if field == user:
+                name, _, domain = user.partition("@")
+                if _LOCAL_REVERSED.fullmatch(name) and _DOMAIN.fullmatch(domain):
+                    continue
+            return False
+    if strict:
+        return _placeholder(password)
     return (
         password == user
         or password.casefold() in _DEFAULT_PASSWORDS
@@ -759,10 +782,20 @@ def _example_pair(user: str, password: str) -> bool:
     )
 
 
-def product_example(
-    text: str, start: int, end: int, cls: str, logins: frozenset[str]
+def is_example(
+    text: str, start: int, end: int, cls: str, logins: frozenset[str] | None
 ) -> bool:
-    """Whether a particular built-in span is tolerated in a product checkout."""
+    """Decide exceptions after extracting the candidate. Only product has logins."""
+    if cls == "token.dsn":
+        user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
+        return _example_pair(
+            unquote(user),
+            unquote(password),
+            local=logins is not None and _local_host(text, end),
+            strict=logins is None,
+        )
+    if logins is None:
+        return False
     if cls == "path.home":
         return (
             text[start:end].replace("\\", "/").rsplit("/", 1)[-1].casefold()
@@ -773,9 +806,6 @@ def product_example(
         return text[start:end] == "100." + "64.0.0" or (
             prefix is not None and int(prefix[1]) <= 32
         )
-    if cls == "token.dsn":
-        user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
-        return _example_pair(user, password) or _local_host(text, end)
     if cls != "token.generic":
         return False
     auth = _AUTH_SCHEME.match(text, start, end)
@@ -802,6 +832,7 @@ def product_example(
         return True
     if not (value.islower() or value.isupper() or value.istitle()):
         return False
+    # A trailing _12 is indistinguishable from a two-digit version.
     # Admit one short version suffix or numeric word in a label.
     words, versions = _VERSION.subn("a", value)
     return versions <= 1 and _WORDS.fullmatch(words) is not None
@@ -860,7 +891,7 @@ _ASSIGNMENT = (
 _SCHEME_WORD = r"b(?:asic|earer)[ \t]"
 
 
-VALUE_RULES: Final = (
+_KEY_RULES: Final = (
     _rule("token.anthropic", _ANTHROPIC, _api_key_ok),
     _rule("token.openai", _OPENAI, _api_key_ok),
     _rule("token.github", _GITHUB_CLASSIC, _token_ok),
@@ -878,6 +909,10 @@ VALUE_RULES: Final = (
         (_PREFIXED, _PREFIX_REVERSED, _HEX_KEY),
         (_CAMEL_WORDS,),
     ),
+    ValueRule(("token.jwt",), _find_jwt, (_JWT_HEADER,), (_JWT_TAIL,)),
+)
+VALUE_RULES: Final = (
+    *_KEY_RULES,
     ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
     _when_present(
         _ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)
@@ -887,7 +922,6 @@ VALUE_RULES: Final = (
         ValueRule(("token.generic",), _find_auth, (_AUTH_SCHEME, _BASIC, _BEARER)),
         re.ASCII,
     ),
-    ValueRule(("token.jwt",), _find_jwt, (_JWT_HEADER,), (_JWT_TAIL,)),
     ValueRule(
         ("addr.ipv4_private", "addr.ipv4_tailnet", "addr.ipv4_target"),
         _find_ipv4,

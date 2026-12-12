@@ -187,7 +187,7 @@ If agent-harness is missing, restore it. In its **current folder**, even
 if you moved it, rebuild the command and put it on your path.
 
 ```sh
-uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"
+uv sync --frozen --reinstall-package harness-cli && export PATH="$PWD/.venv/bin:$PATH"
 ```
 
 Return to your **project** in the same terminal. Refresh the hook so it

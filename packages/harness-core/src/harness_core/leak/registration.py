@@ -146,7 +146,7 @@ def command(event: str) -> str:
         )
     else:
         fallback = f"""echo 'Push not checked. Restore agent-harness if missing. In its current folder run' >&2
-echo 'uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"' >&2
+echo 'uv sync --frozen --reinstall-package harness-cli && export PATH="$PWD/.venv/bin:$PATH"' >&2
 echo 'Then return to your project in the same terminal and run' >&2
 echo 'harness leak protect' >&2
 echo 'Retry the push. To remove protection instead, run in the project' >&2

@@ -12,6 +12,7 @@ import re
 import secrets
 import string
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -761,3 +762,62 @@ def test_product_examples_still_stop_keys() -> None:
         "test_token_12_34",
     ):
         assert found(product, 'token = "' + value + '"')
+
+
+@pytest.mark.parametrize("target", ["basic", "service", "localhost", "db.example.net"])
+@pytest.mark.parametrize(
+    "dummy", ["x", "password", "token", "none", "null", "postgres"]
+)
+def test_keys_in_either_field(target: str, dummy: str) -> None:
+    product = Ruleset.local(classes=PRODUCT)
+    keys = [
+        (cls, key)
+        for cls, key in red_values()
+        if cls.startswith("token.") and cls not in {"token.dsn", "token.generic"}
+    ]
+    keys += [
+        ("token.stripe", "r" + "k_live_" + mixed(24)),
+        ("token.jwt", encoded('{"alg":"HS256"}') + ".payload.signature"),
+        ("random", mixed(24)),
+    ]
+    failed: list[tuple[str, str]] = []
+    for cls, value in keys:
+        for location, user, password in (
+            ("user", value, dummy),
+            ("password", dummy, value),
+            ("both", value, value),
+        ):
+            if target == "basic":
+                pair = f"{user}:{password}".encode()
+                text = "Authorization: Basic " + base64.b64encode(pair).decode()
+                expected = "token.generic"
+            else:
+                text = (
+                    "https://"
+                    + f"{quote(user, safe='')}:{quote(password, safe='')}@{target}/"
+                )
+                expected = "token.dsn"
+            stop = cls != "random" or target in ("basic", "service")
+            if ((1, 1, expected) in found(product, text)) != stop:
+                failed.append((cls, location))
+    assert not failed
+
+
+@pytest.mark.parametrize(
+    ("user", "password"),
+    [
+        ("user", "pass"),
+        ("admin", "admin"),
+        ("postgres", "postgres"),
+        ("app", "pw"),
+        ("guest", "guest"),
+        ("developer42@example.org", "x"),
+        ("{user}", "{password}"),
+    ],
+)
+def test_ordinary_pairs_still_pass(user: str, password: str) -> None:
+    product = Ruleset.local(classes=PRODUCT)
+    pair = f"{user}:{password}".encode()
+    assert not found(product, "Authorization: Basic " + base64.b64encode(pair).decode())
+    for host in ("db", "localhost", "db.example.net"):
+        assert not found(product, "https://" + f"{quote(user)}:{password}@{host}/")

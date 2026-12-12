@@ -364,7 +364,7 @@ def test_broken_and_disabled(repo: Repo) -> None:
     out = repo.git("push", "--dry-run", str(remote), "main", ok=1)
     assert "uv run harness onboard" not in out
     assert (
-        'uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"'
+        'uv sync --frozen --reinstall-package harness-cli && export PATH="$PWD/.venv/bin:$PATH"'
         in out.splitlines()
     )
     assert "harness leak protect" in out.splitlines()

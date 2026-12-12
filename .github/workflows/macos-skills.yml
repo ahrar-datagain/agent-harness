@@ -40,7 +40,11 @@ jobs:
               .venv/bin/python -c 'from harness_core.leak.registration import clients; raise SystemExit(not clients()[0][1])'
           }
           if ! supports_hooks; then
-            if ! brew install git || ! prefix=$(brew --prefix git); then
+            action=install
+            if brew list --versions git >/dev/null 2>&1; then
+              action=upgrade
+            fi
+            if ! brew "$action" git || ! prefix=$(brew --prefix git); then
               echo "Git 2.54 or newer is required for hook tests. Homebrew could not provide it." >&2
               exit 1
             fi

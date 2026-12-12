@@ -30,15 +30,15 @@ from .builtins import (
     VALUE_RULES,
     Span,
     ValueRule,
+    is_example,
     path_classes,
-    product_example,
 )
 from .denylist import PREFIX_CHARS, Denylist, Salt, SealedDenylist
 from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
-# Old scan results did not check each literal's punctuation.
-ENGINE_VERSION: Final = "3"
+# Previous clean results could hide a service key in a login's user field.
+ENGINE_VERSION: Final = "4"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 
@@ -244,9 +244,8 @@ class Ruleset:
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
-                if cls in self.classes and (
-                    self._logins is None
-                    or not product_example(text, start, end, cls, self._logins)
+                if cls in self.classes and not is_example(
+                    text, start, end, cls, self._logins
                 ):
                     found.append((start, prio, end, cls))
         if denylist:
