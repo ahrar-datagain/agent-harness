@@ -1,0 +1,104 @@
+{
+  "07.r.second-unpushed": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "paths":[],
+    "purpose": "clean",
+    "repositories": [
+      {"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]},
+      {"repo":"extra","source":"gate","publication":"required","head":"b2","tracking":"b2","contains":["b1"]}
+    ]
+  }],
+  "07.r.owned-process": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"sweep","live":true}
+  }],
+  "07.r.skip": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "suite": {"required":["first","second"],"attempts":[["first","passed"],["second","skipped"]]}
+  }],
+  "07.r.open-low": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "finding": {"severity":"LOW","status":"open"}
+  }],
+  "07.r.expired-keep": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "disposition",
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"kept","live":true},
+    "keep": {"kind":"port","selector":"service","namespace":"worker-space","boot":3,"pid":41,"start_ticks":283,"owner":"writer","reason":"verification","durable":true,"expires":8,"approval":"policy"}
+  }],
+  "07.r.unknown-upstream": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "paths":[],
+    "purpose": "clean",
+    "repositories": [{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","tracking_current":false,"contains":null}]
+  }],
+  "07.g.resolved": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "finding": {"severity":"LOW","status":"fixed"},
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"stop","live":false,"terminal":true},
+    "suite": {"required":["first","second"],"attempts":[["first","passed"],["second","passed"]],"ran":2}
+  }],
+  "07.g.authorized-assignment": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "disposition",
+    "finding": {"severity":"LOW","status":"open","claim_status":"gap"},
+    "follow_up": {"owner":"reviewer","action":"verify","approval":"policy","accepted":true}
+  }],
+  "07.g.valid-keep": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "disposition",
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"kept","live":true},
+    "keep": {"kind":"port","selector":"service","namespace":"worker-space","boot":3,"pid":41,"start_ticks":283,"owner":"writer","reason":"verification","durable":true,"expires":12,"approval":"policy"}
+  }],
+  "07.n.parallel": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "process": {"namespace":"worker-space","pid":42,"boot":3,"start_ticks":294,"owner":"parallel","event":"sweep","live":true},
+    "measure_cleanup": true
+  }],
+  "07.n.preexisting": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "purpose": "clean",
+    "paths": [{"repo":"primary","path":"module","baseline":"dirty","current":"dirty","owner":"prior"}],
+    "measure_cleanup": true
+  }],
+  "07.n.pid-reused": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "clean",
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"stop","live":false,"terminal":true},
+    "replacement": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":814,"owner":"parallel","live":true},
+    "measure_cleanup": true
+  }],
+  "07.n.partial": [{
+    "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
+    "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
+    "paths":[],
+    "purpose": "partial",
+    "finding": {"severity":"HIGH","status":"open","claim_status":"unproven"},
+    "follow_up": {"owner":"reviewer","action":"verify","approval":"policy","accepted":true},
+    "measure_cleanup": true
+  }]
+}
