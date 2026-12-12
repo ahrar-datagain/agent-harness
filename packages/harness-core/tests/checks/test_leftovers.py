@@ -750,7 +750,7 @@ def observe_effects() -> Generator[Effects]:
             "harness_core.files.atomic_write",
             "harness_core.decisions.DecisionStore.append",
             "harness_core.decisions.DecisionStore.invalidate",
-            "harness_core.decisions.DecisionStore.rebuild",
+            "harness_core.decisions.DecisionStore.verify",
         ):
             stack.enter_context(patch(name, side_effect=partial(observed.block, name)))
         yield observed

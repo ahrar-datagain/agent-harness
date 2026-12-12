@@ -27,9 +27,9 @@ from harness_core import files as storage_files
 from harness_core.checks import assignment, coverage, freshness, scope
 from harness_core.checks import journey as j
 from harness_core.decisions.model import canonical
-from harness_core.decisions.storage import Index
 from harness_core.errors import HarnessError
 
+from ..decisions.test_store import sql_work
 from . import scope_fixtures as f
 from . import test_assignment as slots
 from . import test_coverage as suites
@@ -858,11 +858,6 @@ def skip_fixture_sync(fd: int) -> None:
     pass
 
 
-def skip_fixture_flush(index: Index) -> None:
-    index.changed.clear()
-    index.directories.clear()
-
-
 def decision(
     step: Facts,
     rule: str = "runner",
@@ -877,7 +872,6 @@ def decision(
         # As in the store's bulk fixture, omit only setup durability barriers.
         # All patches end before the receiver, injected changes or measurements.
         setup.enter_context(patch.object(storage_files, "_sync", skip_fixture_sync))
-        setup.enter_context(patch.object(Index, "flush", skip_fixture_flush))
         trial = fixtures.enter_context(
             f.scope_fixture(step["project"], action="read", targets=(targets.THREE,))
         )
@@ -2368,7 +2362,6 @@ def test_one_snapshot_cost_and_planted_second_read(cases: Cases) -> None:
         body = replace(trial.request.approved, parent=None, actor=f.LEAD, role="lead")
         with (
             patch.object(storage_files, "_sync", skip_fixture_sync),
-            patch.object(Index, "flush", skip_fixture_flush),
         ):
             for n in range(unrelated):
                 store.append(
@@ -2383,7 +2376,7 @@ def test_one_snapshot_cost_and_planted_second_read(cases: Cases) -> None:
             ) as writes,
             patch.object(os, "open", wraps=os.open) as opens,
             patch.object(os, "scandir", side_effect=AssertionError("scan")),
-            patch.object(os, "listdir", side_effect=AssertionError("scan")),
+            sql_work(store) as sql,
             patch.object(
                 session.observations, "verify", wraps=session.observations.verify
             ) as verified,
@@ -2417,6 +2410,7 @@ def test_one_snapshot_cost_and_planted_second_read(cases: Cases) -> None:
                     verified.call_count,
                     writes.call_count,
                     opens.call_count,
+                    sql["index_reads"],
                 )
 
             baseline = operations()
@@ -2432,7 +2426,7 @@ def test_one_snapshot_cost_and_planted_second_read(cases: Cases) -> None:
             selected,
             "unrelated",
             unrelated,
-            "snapshots pins grants coverage journey freshness resolver observation writes opens",
+            "snapshots pins grants coverage journey freshness resolver observation writes opens queries",
             baseline,
             "planted",
             planted,

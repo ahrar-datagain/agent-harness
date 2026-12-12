@@ -8,7 +8,6 @@ import ast
 import gc
 import hashlib
 import json
-import os
 import sys
 import time
 import tracemalloc
@@ -45,9 +44,10 @@ from harness_core.checks import (
 from harness_core.checks import (
     claims as c,
 )
-from harness_core.decisions.storage import Index
+from harness_core.decisions import database
 from harness_core.errors import HarnessError
 
+from ..decisions.test_store import sql_work
 from . import scope_fixtures as grants
 from . import test_calibration as repairs
 from . import test_coverage as suites
@@ -1023,7 +1023,6 @@ def prepared(step: Facts, receiver: Receiver) -> Generator[Call]:
     with ExitStack() as stack:
         with (
             patch.object(storage_files, "_sync", walks.skip_fixture_sync),
-            patch.object(Index, "flush", walks.skip_fixture_flush),
         ):
             call = prepare(step, receiver, stack)
         yield call
@@ -1377,7 +1376,7 @@ def count_operations(
             "_read",
             "append",
             "invalidate",
-            "rebuild",
+            "verify",
         }:
             counts["store"] += 1
             if phases is not None:
@@ -2082,23 +2081,10 @@ def test_direct_and_transitive_watch_lineage_refused(tmp_path: Path, hops: int) 
 def measure(call: Call) -> tuple[int, int, int]:
     """Record low-level OM-R work separately from the invocation counter."""
     samples: list[tuple[int, int, int, int]] = []
-    io: Counter[str] = Counter()
-    original_read, original_open = os.read, os.open
-
-    def read(fd: int, size: int, /) -> bytes:
-        data = original_read(fd, size)
-        io["reads"] += 1
-        io["bytes"] += len(data)
-        return data
-
-    def opened(*args: Any, **kwargs: Any) -> int:
-        io["opens"] += 1
-        return original_open(*args, **kwargs)
-
-    with patch.object(os, "read", read), patch.object(os, "open", opened):
+    with sql_work() as io:
         answer = call.check()
     assert answer.proof
-    assert io["bytes"] and io["reads"] and io["opens"]
+    assert io["bytes_read"] and io["index_reads"] and not io["sql_writes"]
     enabled = gc.isenabled()
     gc.collect()
     gc.disable()
@@ -2127,7 +2113,9 @@ def measure(call: Call) -> tuple[int, int, int]:
         "minima of three, wall ns, CPU ns, retained bytes, peak bytes",
         tuple(map(min, zip(*samples, strict=True))),
     )
-    return len(answer.proof.pins), io["reads"], io["opens"]
+    # Positions take more decimal digits as unrelated records are added.
+    # Retain bytes above, compare statements and result rows exactly.
+    return len(answer.proof.pins), io["index_reads"], io["sql_rows"]
 
 
 def test_constant_counts_with_unrelated_records_and_projects() -> None:
@@ -2148,7 +2136,6 @@ def test_constant_counts_with_unrelated_records_and_projects() -> None:
             # Use OM-R's bulk setup convention. Restore real durability before counting.
             with (
                 patch.object(storage_files, "_sync", walks.skip_fixture_sync),
-                patch.object(Index, "flush", walks.skip_fixture_flush),
             ):
                 for i in range(start, end):
                     for archive in (db, other):
@@ -2215,20 +2202,19 @@ def test_audit_history_must_be_disjoint(
     [
         ("missing", "missing"),
         ("other-project", "context"),
-        ("unreadable", "missing_validity_entry"),
+        ("unreadable", "incomplete_history"),
     ],
 )
 def test_unusable_audit_history_holds(tmp_path: Path, damage: str, reason: str) -> None:
     h = primary.history(tmp_path)
     step, receiver = checked_handoff(h)
-    before = set(h.db.root.glob("*/validity/*/*.json"))
     original = h.db.append(primary.event("audit-only"), expected_revision=0).version
     receiver.history = (original,)
-    (path,) = set(h.db.root.glob("*/validity/*/*.json")) - before
     assert compare(deepcopy(step), receiver).decision == ALLOW
     if damage == "unreadable":
-        path.unlink()
-        assert h.db.check_current(original).gaps == ("missing_validity_entry",)
+        with database.connection(h.db.root / "history", write=True) as db:
+            db.execute("UPDATE ev SET body=x'FF' WHERE p=?", (original.position,))
+        assert h.db.check_current(original).gaps == ("incomplete_history",)
     elif damage == "other-project":
         other = primary.store(tmp_path, primary.EXAMPLE)
         receiver.history = (
@@ -3423,7 +3409,6 @@ def test_shared_freshness_pair_costs_one_pass_per_batch(size: int) -> None:
         query, _ = reads.facts(src.request, src.inventory, src.plan, src.sample)
         with (
             patch.object(storage_files, "_sync", walks.skip_fixture_sync),
-            patch.object(Index, "flush", walks.skip_fixture_flush),
         ):
             for i in range(size):
                 plan = {**src.plan, "source": f"replica-{i}"}

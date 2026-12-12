@@ -19,6 +19,7 @@ from harness_core.checks import scope
 from harness_core.checks import target as t
 from harness_core.errors import HarnessError
 
+from ..decisions.test_store import sql_work
 from . import scope_fixtures as f
 from .scope_fixtures import digest as ref
 
@@ -1278,9 +1279,7 @@ def test_selected_cost(selected: int, unrelated: int) -> None:
                 patch.object(
                     os, "scandir", side_effect=AssertionError("unexpected scan")
                 ),
-                patch.object(
-                    os, "listdir", side_effect=AssertionError("unexpected listing")
-                ),
+                sql_work(trial.store) as sql,
                 patch.object(
                     os, "write", side_effect=AssertionError("unexpected write")
                 ),
@@ -1296,6 +1295,11 @@ def test_selected_cost(selected: int, unrelated: int) -> None:
                         verifier=trial.verifier,
                         production_verifier=auth,
                     )
+                assert (
+                    sql["index_reads"] == snapshots.call_count and not sql["sql_writes"]
+                )
+                with pytest.raises(AssertionError):
+                    os.listdir(trial.store.root.parent)
             print(
                 stage,
                 "batch reads",

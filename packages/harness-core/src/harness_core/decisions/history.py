@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 from harness_core.errors import HarnessError
 
 from . import contract, model
-from .database import BOUNDARY
+from .database import BOUNDARY, FORMAT
 from .model import (
     Event,
     Family,
@@ -37,7 +37,7 @@ BUILD = digest(
             "contract",
             "database",
             "history",
-            "sqlite_store",
+            "store",
             "audit",
         )
     ]
@@ -62,7 +62,7 @@ SNAPSHOT = f"""WITH RECURSIVE
  need(asked,p) AS (SELECT f,p FROM roots UNION ALL SELECT NULL,p FROM walk)
  SELECT n.asked,n.p,b.hi,{DETAILS}
  FROM boundary b CROSS JOIN need n LEFT JOIN ev x ON n.asked IS NULL AND x.p=n.p
- WHERE b.stream=:stream AND b.fmt=1 AND b.hi=b.last AND b.tip=b.seal"""
+ WHERE b.stream=:stream AND b.fmt={FORMAT} AND b.hi=b.last AND b.tip=b.seal"""
 RECHECK = f"""SELECT w.value,({HEAD}) FROM json_each(?) w"""
 INSERT = (
     f"INSERT INTO ev({COLUMNS}) VALUES({','.join('?' for _ in COLUMNS.split(','))})"

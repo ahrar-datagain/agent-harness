@@ -372,19 +372,18 @@ def test_reader_bound_includes_new_decision_modules(
                     "store.py",
                     "storage.py",
                     "contract.py",
-                    "sqlite_store.py",
+                    "database.py",
+                    "history.py",
+                    "audit.py",
                 )
             )
         return b"a" * 40
 
     monkeypatch.setattr(Repository, "run", query)
-    data = {"generation": [1, 4], "marker": 1}
-    assert (
-        binding(Repository(ROOT, ROOT, ROOT), "b" * 40, ROOT, data, None)[
-            "oldest_reader"
-        ]
-        == "a" * 40
-    )
+    data = {"generation": [1, 4], "marker": "agent-harness/decision-sqlite/1"}
+    result = binding(Repository(ROOT, ROOT, ROOT), "b" * 40, ROOT, data, None)
+    assert result["oldest_reader"] == "a" * 40
+    assert result["marker"] == data["marker"]
 
 
 @pytest.fixture

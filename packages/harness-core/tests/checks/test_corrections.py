@@ -2,7 +2,7 @@
 
 import gc
 import json
-import os
+import sqlite3
 from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -18,13 +18,12 @@ from harness_core import files as storage
 from harness_core.checks import corrections as c
 from harness_core.checks import intake, premise, scope
 from harness_core.checks.corrections import _claim as claim_event  # pyright: ignore[reportPrivateUsage]  # Synthetic history only.
+from harness_core.decisions import database
 from harness_core.decisions.model import canonical
-from harness_core.decisions.storage import Index
 from harness_core.errors import HarnessError
 
 from ..decisions.test_store import (
     _cost,  # pyright: ignore[reportPrivateUsage]  # Same OM-R instrumentation.
-    _interrupt_after_line,  # pyright: ignore[reportPrivateUsage]  # OM-R crash fixture.
 )
 from ..test_publication_matrix import check_times
 from . import test_calibration as calibration_cases
@@ -55,17 +54,12 @@ AUTHOR_SAMPLES = CASES["03.r.repeat"].payload_by_proposal[3]
 
 @contextmanager
 def bulk_setup() -> Generator[None]:
-    # As in the store cost tests, only synthetic setup skips flush barriers.
-    def omit_fixture_barriers(index: Index) -> None:
-        index.changed.clear()
-        index.directories.clear()
-
+    # Skip only fixture directory barriers. SQL writes still use FULL.
     def omit_sync(fd: int) -> None:
         pass
 
     with (
         patch.object(storage, "_sync", omit_sync),
-        patch.object(Index, "flush", omit_fixture_barriers),
     ):
         yield
 
@@ -1058,9 +1052,9 @@ def deliver(store: d.DecisionStore, packet: c.Filing) -> Report:
     )
 
 
-def snapshot(store: d.DecisionStore) -> tuple[bytes, int]:
-    (journal,) = store.root.glob("*.jsonl")
-    return (store.root / "commit.json").read_bytes(), journal.stat().st_size
+def snapshot(store: d.DecisionStore) -> tuple[int, str]:
+    with database.connection(store.root / "history", write=False) as db:
+        return database.boundary(db, store.root.name)
 
 
 def measure_io(
@@ -1072,13 +1066,12 @@ def measure_io(
     gc.disable()
     try:
         with (
-            patch.object(Index, "data", autospec=True, side_effect=Index.data) as data,
             patch.object(store, "read_family", wraps=store.read_family) as lookups,
             patch.object(store, "append", wraps=store.append) as appends,
         ):
             calls = _cost(lambda: obtained.append(operation()))
             calls.update(
-                index_reads=data.call_count,
+                index_reads=calls.get("index_reads", 0),
                 lookups=lookups.call_count,
                 appends=appends.call_count,
             )
@@ -1089,12 +1082,21 @@ def measure_io(
 
 
 def flat_io(one: dict[str, int], many: dict[str, int], max_extra: int) -> bool:
-    # Shards are precreated identically. Even one growth of the full head's
-    # serialized size would exceed the allowance for decimal counter widths.
-    for name in ("open", "index_reads", "lookups", "appends", "write", "atomic_write"):
+    # A full extra record in the SQL result or statement
+    # would exceed the allowance for decimal counter widths.
+    for name in (
+        "open",
+        "listdir",
+        "index_reads",
+        "lookups",
+        "appends",
+        "sql_writes",
+        "write",
+        "atomic_write",
+    ):
         if one.get(name, 0) != many.get(name, 0):
             return False
-    for name in ("scandir", "listdir", "read_since", "Popen", "socket"):
+    for name in ("scandir", "read_since", "Popen", "socket"):
         if one.get(name) or many.get(name):
             return False
     return all(
@@ -1141,13 +1143,6 @@ def io_sample(group: str, size: int) -> tuple[dict[str, dict[str, int]], Report,
                         ),
                         expected_revision=0,
                     )
-        # Match OM-R's own cold-store fixture so shard creation cannot hide a walk.
-        generation = json.loads((store.root / "commit.json").read_bytes())["generation"]
-        for directory in ("events", "receipts", "revisions", "validity"):
-            for prefix in range(256):
-                (store.root / generation / directory / f"{prefix:02x}").mkdir(
-                    mode=0o700, exist_ok=True
-                )
         fresh = reopen(store)
         retry = filing_for(ctx, 1, "other")
         before = snapshot(fresh)
@@ -1161,13 +1156,14 @@ def io_sample(group: str, size: int) -> tuple[dict[str, dict[str, int]], Report,
         )
         assert (
             metrics["retry"].get("atomic_write", 0)
+            == metrics["retry"].get("sql_writes", 0)
             == metrics["retry"].get("write", 0)
             == 0
         )
         print(
             f"history={group} n={size} oldest retry changed reporter, no original command or attribution",
             observed,
-            "unchanged marker and extent",
+            "unchanged history position and seal",
             before == snapshot(fresh),
         )
         writer = reopen(store)
@@ -1182,17 +1178,13 @@ def io_sample(group: str, size: int) -> tuple[dict[str, dict[str, int]], Report,
             assert sample["lookups"] == sample["appends"] == 1
             assert min(sample["open"], sample["index_reads"], sample["bytes_read"]) > 0
         if group == "same":
-            (journal,) = fresh.root.glob("*.jsonl")
 
             def planted_walk() -> int:
-                fd = os.open(journal, os.O_RDONLY)
-                try:
-                    return len(os.pread(fd, journal.stat().st_size, 0))
-                finally:
-                    os.close(fd)
+                with database.connection(fresh.root / "history", write=False) as db:
+                    return sum(len(row[0]) for row in db.execute("SELECT body FROM ev"))
 
             metrics["walk"], _ = measure_io(fresh, planted_walk)
-            print("planted journal walk", size, metrics["walk"]["bytes_read"])
+            print("planted history scan", size, metrics["walk"]["bytes_read"])
         return metrics, observed, len(d.encode(claim_event(retry, 1)))
 
 
@@ -1309,7 +1301,7 @@ def test_empty_read_then_reused_id_with_two_real_handles(interleave: str) -> Non
         assert mine.event_id == winner.event_id
         assert mine.ref.key.input_digest != winner.ref.key.input_digest
         reads: list[str] = []
-        before: list[tuple[bytes, int]] = []
+        before: list[tuple[int, str]] = []
         read_head = second.read_family
 
         def between(*args: Any, **kwargs: Any) -> d.View:
@@ -2008,25 +2000,21 @@ def test_unknown_history_never_becomes_zero_or_usable_authority(damage: str) -> 
     with recording("acme") as ctx:
         store = ctx.store
         store.append(recorded_event(ctx, 1, "first", 1), expected_revision=0)
-        marker = store.root / "commit.json"
-        if damage == "torn":
-            (journal,) = store.root.glob("*.jsonl")
-            with journal.open("r+b") as f:
-                f.truncate(journal.stat().st_size - 1)
-        elif damage == "lost-marker":
-            marker.unlink()
-        elif damage == "marker-gap":
-            storage.atomic_write(
-                marker,
-                canonical({**json.loads(marker.read_bytes()), "phase": "gap"}).encode(),
-            )
+        if damage == "lost-marker":
+            (store.root / "history").unlink()
+        elif damage != "malformed-head":
+            with database.connection(store.root / "history", write=True) as db:
+                if damage == "torn":
+                    db.execute("UPDATE ev SET body=x'FF' WHERE p=(SELECT hi FROM meta)")
+                else:
+                    db.execute("UPDATE meta SET hi=hi+1")
         head = family(store)
         if damage == "malformed-head":
             head = replace(head, record=None)
         else:
             assert head.status == "gap" and head.gaps
             if damage == "marker-gap":
-                assert isinstance(head.record, d.Claim)
+                head = replace(head, record=recorded_event(ctx, 1, "first", 1).body)
         assert history(ctx, head) == (None, True, False)
 
 
@@ -2225,23 +2213,31 @@ def test_recorded_in_error_needs_separate_authority_and_settles_only_once() -> N
         )
 
 
-def test_interrupted_append_needs_recovery_before_recording_again() -> None:
+def test_interrupted_append_rolls_back_before_recording_again() -> None:
     with recording("acme") as ctx:
         first = admit(ctx, filing_for(ctx))
         packet = filing_for(ctx, 2)
-        _interrupt_after_line(ctx.store, claim_event(packet, 2), 1)
         before = snapshot(ctx.store)
-        with patch.object(ctx.store, "append", wraps=ctx.store.append) as write:
-            blocked = c.record_miss(
-                ctx.store, packet, verifier=allow(Authority(), packet, "record")
-            )
-        assert (blocked.verdict, blocked.reason, blocked.remedy) == (
-            "hold",
-            "dirty_preparing",
-            d.GAP_REMEDIES["dirty_preparing"],
-        )
-        assert not write.called and before == snapshot(ctx.store)
-        assert c.read_history(ctx.store, first.filing.incident.key).count is None
+        connect = sqlite3.connect
+
+        class Interrupted(sqlite3.Connection):
+            def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+                if sql == "COMMIT":
+                    assert self.in_transaction
+                    raise sqlite3.OperationalError("interrupted")
+                return super().execute(sql, parameters)
+
+        def open_db(*args: Any, **kw: Any) -> sqlite3.Connection:
+            return connect(*args, **kw, factory=Interrupted)
+
+        with patch.object(sqlite3, "connect", open_db):
+            with pytest.raises(HarnessError, match="decision_gap"):
+                ctx.store.append(claim_event(packet, 2), expected_revision=1)
+        assert before == snapshot(ctx.store)
+        key = first.filing.incident.key
+        assert c.read_history(ctx.store, key).count == 1
+        admit(ctx, packet)
+        assert c.read_history(ctx.store, key).count == 2
 
 
 def test_unchanged_delivery_without_original_reports_same() -> None:
@@ -2428,7 +2424,7 @@ def test_first_disposition_reuse_needs_confirmation(interleave: str) -> None:
         other = replace(ctx, store=reopen(ctx.store))
         key = first.filing.incident.key
         write = ctx.store.append
-        before: list[tuple[bytes, int]] = []
+        before: list[tuple[int, str]] = []
         if interleave in ("other-kind", "gap"):
             case = dispute(ctx)
             ref = d.RecordRef(

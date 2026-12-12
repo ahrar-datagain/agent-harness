@@ -12,6 +12,7 @@ import pytest
 
 from harness_core import clock, leak, matrix, paths, skills
 from harness_core import decisions as d
+from harness_core.decisions import database
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
@@ -296,7 +297,7 @@ def test_store_gap_with_retained_body(sample: History, reason: d.GapReason) -> N
     gap = replace(body, status="gap", gaps=(reason,))
     with (
         patch.object(sample.db, "check_many", return_value=(gap,)) as batch,
-        patch.object(sample.db, "rebuild") as repair,
+        patch.object(sample.db, "verify") as repair,
         patch.object(sample.db, "append") as write,
     ):
         result = read(
@@ -698,15 +699,20 @@ def test_only_verified_original_event_counts(tmp_path: Path) -> None:
 def test_partial_history_with_retained_body(tmp_path: Path) -> None:
     h = history(tmp_path)
     request = h.request()
-    with next(h.db.root.glob("*.jsonl")).open("ab") as stream:
-        stream.write(b'{"v":')
-    assert h.db.rebuild().gaps == ("extent",)
-    assert h.db.check_current(h.scope).record == SCOPE
-    with patch.object(h.db, "rebuild") as repair:
+    previous = h.db.check_current(h.scope)
+    assert previous.record == SCOPE
+    with database.connection(h.db.root / "history", write=True) as db:
+        db.execute("UPDATE meta SET hi=hi+1")
+    assert h.db.verify().problems[0].reason == "incomplete_history"
+    with patch.object(h.db, "verify") as repair:
         result = read(h, request)
-    held(result)
-    assert "incomplete_history" in result.unmet
-    repair.assert_not_called()
+        held(result)
+        assert "incomplete_history" in result.unmet
+        # A caller retaining the previously good body must still honor its gap.
+        retained = replace(previous, status="gap", gaps=("incomplete_history",))
+        with patch.object(h.db, "check_many", return_value=(retained,)):
+            held(read(h, request))
+        repair.assert_not_called()
 
 
 def test_invalidation_before_batch(tmp_path: Path) -> None:

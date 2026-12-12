@@ -6,21 +6,26 @@ import hashlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from itertools import product
 from pathlib import Path
 from typing import Any, Literal, cast, get_args, get_type_hints
+from unittest.mock import patch
 
 import pytest
 
 from harness_core import clock, files, journal, leak, paths
 from harness_core import decisions as d
+from harness_core.decisions import database, history
 from harness_core.decisions import model as dm
-from harness_core.decisions import storage
 from harness_core.errors import HarnessError
 
 
@@ -185,7 +190,7 @@ def test_replay_does_not_authorize_or_reopen(tmp_path: Path) -> None:
         s.append(event(key="late"), expected_revision=2)
     with pytest.raises(HarnessError, match="decision_conflict"):
         s.append(event(sequence=3), expected_revision=2)
-    assert s.rebuild().through == 2
+    assert s.verify().through == 2
     assert s.append(a, expected_revision=0) == dataclasses.replace(first, replayed=True)
     assert s.append(retry, expected_revision=0) == dataclasses.replace(
         first, replayed=True
@@ -215,7 +220,7 @@ def test_diamond_and_pinned_ancestors(tmp_path: Path) -> None:
             expected_revision=0,
         )
     revoke(s, scope)
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     assert s.check_current(both).status == "invalidated"
     s.append(event(sequence=3, generation=2), expected_revision=2)
     assert s.check_current(both).status == "invalidated"
@@ -240,7 +245,7 @@ def test_advisory_scope_cannot_delegate(tmp_path: Path, source: str) -> None:
         event(origin=dataclasses.replace(ORIGIN, source=source, role="writer"))
     base = s.append(event("base"), expected_revision=0).version
     assert s.check_current(base).record == SCOPE
-    forged_root = _hand_write_scope_line(
+    forged_root = _publish_historical_scope(
         s,
         name=f"forged-{source}",
         action="edit",
@@ -252,7 +257,7 @@ def test_advisory_scope_cannot_delegate(tmp_path: Path, source: str) -> None:
         holder_actor=SCOPE.actor,
         lead=SCOPE.lead,
     )
-    child = _hand_write_scope_line(
+    child = _publish_historical_scope(
         s,
         name=f"child-{source}",
         action="edit",
@@ -265,8 +270,12 @@ def test_advisory_scope_cannot_delegate(tmp_path: Path, source: str) -> None:
         lead=SCOPE.lead,
         parent=forged_root,
     )
-    report = s.rebuild()
-    assert "incomplete_history" in report.gaps and report.through == 1
+    report = s.verify()
+    assert (
+        len(report.problems) == 1
+        and report.problems[0].position == report.through + 1
+        and report.through == 1
+    )
     assert s.read(forged_root.ref).status != "current"
     assert s.read(child.ref).status != "current"
 
@@ -280,8 +289,8 @@ def test_delegation_chain_tracks_its_root(tmp_path: Path, source: str) -> None:
     leaf = _delegation("leaf", child)
     receipt = s.append(leaf, expected_revision=0)
     replay = dataclasses.replace(receipt, replayed=True)
-    report = s.rebuild()
-    assert report.through == 3 and not report.gaps
+    report = s.verify()
+    assert report.through == 3 and not report.problems
     assert s.append(leaf, expected_revision=0) == replay
     assert s.check_current(receipt.version).status == "current"
     revoke(s, parent)
@@ -289,12 +298,14 @@ def test_delegation_chain_tracks_its_root(tmp_path: Path, source: str) -> None:
     assert s.check_current(receipt.version).status == "invalidated"
     with pytest.raises(HarnessError, match="decision_conflict"):
         s.append(_delegation("later", receipt.version), expected_revision=0)
-    report = s.rebuild()
-    assert report.through == 4 and not report.gaps
+    report = s.verify()
+    assert report.through == 4 and not report.problems
     assert s.check_current(receipt.version).status == "invalidated"
 
 
-@pytest.mark.parametrize("pending", [False, True], ids=("complete", "preparing"))
+@pytest.mark.parametrize(
+    "pending", [False, True], ids=("committed", "observe-before-commit")
+)
 def test_legacy_delegation_stops_at_forbidden_edge(
     tmp_path: Path, pending: bool
 ) -> None:
@@ -302,11 +313,7 @@ def test_legacy_delegation_stops_at_forbidden_edge(
     with pytest.raises(HarnessError, match="decision_authority"):
         event(origin=dataclasses.replace(ORIGIN, source="file", role="writer"))
     base = s.append(event("base"), expected_revision=0).version
-    path = day_file(s)
-    prefix = path.stat().st_size
-    # Model an old writer that recorded a file-sourced Scope line in either phase.
-    # Keep real journal bytes and markers; all recovery runs with the actual checks.
-    legacy = _hand_write_scope_line(
+    legacy = _publish_historical_scope(
         s,
         name="legacy-file-scope",
         action="edit",
@@ -319,18 +326,13 @@ def test_legacy_delegation_stops_at_forbidden_edge(
         lead=SCOPE.lead,
         pending=pending,
     )
-    history = path.read_bytes()
-    assert history.count(b"\n") == 2
-    if pending:
-        assert s.read(legacy.ref).gaps == ("dirty_preparing",)
-    report = s.rebuild()
-    assert "incomplete_history" in report.gaps and report.through == 1
-    assert report.cursor.offset(path.stem) == prefix
-    assert s.check_current(base).gaps == ("incomplete_history",)
-    assert s.read(legacy.ref).status != "current"
-    with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(event("after"), expected_revision=0)
-    assert path.read_bytes() == history
+    assert s.read(legacy.ref).status == "gap"
+    for _ in range(2):
+        report = s.verify()
+        assert report.through == 1 and len(report.problems) == 1
+        assert report.problems[0].position == legacy.position
+        assert s.check_current(base).status == "current"
+    assert s.append(event("after"), expected_revision=0).version.position == 3
 
 
 def test_scope_and_expiry(tmp_path: Path) -> None:
@@ -353,7 +355,7 @@ def test_scope_and_expiry(tmp_path: Path) -> None:
             s.append(event("bad", body=wider, origin=grant), expected_revision=0)
     now.set(128 * DAY)
     assert s.check_current(v).invalidation == "expired"
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     assert s.check_current(v).invalidation == "expired"
 
 
@@ -375,7 +377,7 @@ def test_assertion_cannot_grant(tmp_path: Path, protected: Any) -> None:
         body=dataclasses.replace(SCOPE, allowed=("edit", protected)),
     )
     s.append(reported, expected_revision=0)
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     assert s.read(reported.ref).trust == "advisory"
 
 
@@ -423,7 +425,7 @@ def test_refuse_shapes(tmp_path: Path, unsafe: str) -> None:
             event("decision", body=checkpoint(parent, unsafe)), expected_revision=0
         )
     assert unsafe not in str(err.value)
-    assert s.rebuild().through == 1
+    assert s.verify().through == 1
 
 
 def test_free_text_and_pointers(
@@ -455,7 +457,11 @@ def test_free_text_and_pointers(
     assert leak.scan_fields(rules, {"source": SOURCE}).ok
     with pytest.raises(HarnessError):
         dataclasses.replace(checkpoint(parent), source=pointer)
-    assert store(tmp_path, deny="Larger examples").rebuild().gaps
+    stricter = store(tmp_path, deny="Larger examples")
+    assert not stricter.verify().problems
+    stored = stricter.read(good.ref).record
+    assert isinstance(stored, d.PremiseCheckpoint) and stored == good.body
+    assert not leak.scan_text(stricter.rules, stored.premise.encode()).ok
 
 
 def test_wire_rejects_bad_nested_data_and_duplicate_keys(tmp_path: Path) -> None:
@@ -520,166 +526,90 @@ def test_publication_conformance(tmp_path: Path) -> None:
         with pytest.raises(HarnessError):
             d.decode(d.encode(a))
         s.append(a, expected_revision=0)
-        assert not s.rebuild().gaps
+        assert not s.verify().problems
         assert s.read(a.ref).record == attached
         assert store(tmp_path / case).read(a.ref).gaps
 
 
-def day_file(s: d.DecisionStore) -> Path:
-    return next(s.root.glob("*.jsonl"))
+@contextmanager
+def sql_work(stream: d.DecisionStore | None = None) -> Generator[Counter[str]]:
+    """Count real SQL statements and bytes returned to Python, including empty results."""
+    counts: Counter[str] = Counter()
+    connect = sqlite3.connect
+    listdir = os.listdir
+
+    def trace(sql: str) -> None:
+        op = sql.split(None, 1)[0].upper()
+        if op in ("SELECT", "WITH"):
+            counts["index_reads"] += 1
+        elif op in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
+            counts["sql_writes"] += 1
+            counts["bytes_written"] += len(sql.encode())
+
+    def row(_: sqlite3.Cursor, values: tuple[Any, ...]) -> tuple[Any, ...]:
+        counts["sql_rows"] += 1
+        counts["bytes_read"] += sum(
+            len(item) if isinstance(item, bytes) else len(str(item).encode())
+            for item in values
+        )
+        return values
+
+    def instrument(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(trace)
+        db.row_factory = row
+        return db
+
+    def local(fd: int) -> list[str]:
+        assert stream is not None and type(fd) is int
+        assert os.path.samestat(stream.root.stat(), os.fstat(fd))
+        counts["stream_checks"] += 1
+        return listdir(fd)
+
+    with patch.object(sqlite3, "connect", instrument):
+        if stream is None:
+            yield counts
+        else:
+            with patch.object(os, "listdir", local):
+                yield counts
 
 
-def test_partial_is_a_crash_under_shared_lock(tmp_path: Path) -> None:
+def test_failed_replay_is_never_an_empty_success(tmp_path: Path) -> None:
     s = store(tmp_path)
-    a = event()
-    v = s.append(a, expected_revision=0)
-    with day_file(s).open("ab") as stream:
-        stream.write(b'{"v":')
-    result = journal.read_since(s.root.parent, s.root.name)
-    assert len(result.entries) == 1 and result.skipped.total == 0
-    assert s.read(a.ref).gaps
-    assert s.check_current(v.version).status == "gap"
+    a = s.append(event(), expected_revision=0).version
+    with database.connection(s.root / "history", write=True) as db:
+        db.execute("DELETE FROM meta")
     for _ in range(2):
-        report = s.rebuild()
-        assert report.through == 1 and report.gaps
-        old = s.read(a.ref)
-        assert old.gaps and old.record == a.body and old.status == "gap"
-    with pytest.raises(HarnessError, match="decision_gap"):
+        assert s.verify().problems and s.check_current(a).status == "gap"
+    with pytest.raises(HarnessError):
         s.append(event("other"), expected_revision=0)
 
 
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "marker",
-        "day",
-        "middle",
-        "last",
-        "reorder",
-        "symlink",
-        "torn",
-        "foreign",
-        "unknown",
-        "digest",
-        "unreadable",
-    ],
-)
-def test_failed_replay_is_never_an_empty_success(
-    tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    s = store(tmp_path)
-    for index in range(3):
-        s.append(event(str(index)), expected_revision=0)
-    target = event("0").ref
-    path = day_file(s)
-    a, b, c = path.read_bytes().splitlines(keepends=True)
-    if damage == "marker":
-        (s.root / "commit.json").unlink()
-        assert s.read(target).gaps == ("missing_marker",)
-    elif damage == "day":
-        path.unlink()
-    elif damage == "symlink":
-        path.rename(path.with_suffix(".old"))
-        path.symlink_to(path.with_suffix(".old"))
-    elif damage == "unreadable":
-
-        def unavailable(*args: object, **kwargs: object) -> None:
-            raise OSError
-
-        monkeypatch.setattr(journal, "read_since", unavailable)
-    elif damage == "foreign":
-        journal.JournalWriter(
-            s.root.parent, clock=clock.ManualClock(0), tz=dt.UTC
-        ).append(
-            session=s.root.name,
-            kind="system",
-            provider="harness",
-            source="decision",
-            text="{}",
-        )
-    else:
-        raw = {
-            "middle": a + c,
-            "last": a + b,
-            "reorder": b + a + c,
-            "torn": a + b[:12] + b"\n" + c,
-            "unknown": a + b.replace(b"decision/1", b"decision/9") + c,
-            "digest": a + b.replace(ACTOR.encode(), digest("forgery").encode()) + c,
-        }[damage]
-        assert raw != a + b + c
-        path.write_bytes(raw)
-    assert s.rebuild().gaps
-    assert s.read(target).status == "gap"
-    assert s.rebuild().gaps
-
-
-def test_days_pages_spill_and_deleted_projection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_large_body_crosses_pages_without_spill(tmp_path: Path) -> None:
     now = clock.ManualClock(0)
     s = store(tmp_path, now=now)
-    real = journal.read_since
-    pages: list[bool] = []
-
-    def read(*args: Any, **kwargs: Any) -> journal.Batch:
-        kwargs["max_bytes"] = journal.LINE_MAX
-        batch = real(*args, **kwargs)
-        pages.append(batch.more)
-        return batch
-
-    monkeypatch.setattr(journal, "read_since", read)
-    for index in range(30):
-        now.set((index % 2) * DAY)
-        s.append(event(str(index)), expected_revision=0)
     large = event(
-        "large",
         body=dataclasses.replace(
-            SCOPE, targets=tuple(digest(str(i)) for i in range(600))
-        ),
+            SCOPE, targets=tuple(digest(str(i)) for i in range(1200))
+        )
     )
-    s.append(large, expected_revision=0)
-    assert len(list(s.root.glob("*.jsonl"))) == 2
-    assert any((s.root / "spill").iterdir())
-    for path in s.root.glob("*/heads/*/*.json"):
-        path.unlink()
-    assert s.read(large.ref).status != "current"
-    report = s.rebuild()
-    assert report.through == 31 and not report.gaps and any(pages)
-    assert s.read(large.ref).record == large.body
-    next((s.root / "spill").iterdir()).unlink()
-    assert s.rebuild().gaps
+    assert len(d.encode(large)) > journal.LINE_MAX
+    a = s.append(large, expected_revision=0).version
+    now.set(DAY)
+    s.append(event("later"), expected_revision=0)
+    assert s.check_current(a).record == large.body
+    report = s.verify(page_bytes=journal.LINE_MAX)
+    assert report.through == report.pages == 2 and not report.problems
 
 
-def test_lock_boundary_and_busy_gap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_uncommitted_tip_is_invisible_to_readers(tmp_path: Path) -> None:
     s = store(tmp_path)
-    a = event()
-    appended, release = threading.Event(), threading.Event()
-    real = journal.JournalWriter.append
-
-    def pause(writer: journal.JournalWriter, **kwargs: Any) -> journal.Appended:
-        result = real(writer, **kwargs)
-        appended.set()
-        assert release.wait(5)
-        return result
-
-    monkeypatch.setattr(journal.JournalWriter, "append", pause)
-    with ThreadPoolExecutor(2) as pool:
-        try:
-            writing = pool.submit(s.append, a, expected_revision=0)
-            assert appended.wait(3)
-            assert (
-                json.loads((s.root / "commit.json").read_bytes())["phase"]
-                == "preparing"
-            )
-            assert s.read(a.ref, timeout_s=0).gaps == ("busy",)
-            reading = pool.submit(s.read, a.ref, timeout_s=3)
-            assert reading.result(1).gaps == ("busy",)
-        finally:
-            release.set()
-        receipt = writing.result(5)
-        assert s.read(a.ref).version == receipt.version
+    pin = s.append(event(), expected_revision=0).version
+    with database.connection(s.root / "history", write=True) as db:
+        with database.transaction(db, s.root):
+            db.execute("UPDATE meta SET hi=100")
+            assert s.check_current(pin, timeout_s=0).status == "current"
+    assert s.verify().through == 1
 
 
 def _worker() -> None:
@@ -687,54 +617,27 @@ def _worker() -> None:
 
     mode, root, num = sys.argv[1:]
     s = store(Path(root))
-    if mode in {"race", "mutant"}:
-        scope = s.read(event().ref).version
-        assert scope is not None
-        a = event("observed", body=observation(scope), sequence=int(num) + 1)
-        if mode == "mutant":
+    scope = s.read(event().ref).version
+    assert scope is not None
+    a = event("observed", body=observation(scope), sequence=int(num) + 1)
+    if mode == "mutant":
+        # Bypass both the CAS and the uniqueness collision. Giving each
+        # contender its own revision must let a second writer win.
+        original = history.Proposal.row
 
-            def skip_compare(*args: object) -> None:
-                pass
+        def forged(proposal: history.Proposal, *args: Any) -> history.Row:
+            return original(dataclasses.replace(proposal, expected=int(num)), *args)
 
-            patch(
-                "harness_core.decisions.contract.compare_revision", skip_compare
-            ).start()
-        print("ready", flush=True)
-        assert sys.stdin.buffer.read(1) == b"x"
-        try:
-            s.append(a, expected_revision=0)
-        except HarnessError as exc:
-            print(str(exc), flush=True)
-        else:
-            print("won", flush=True)
-        return
-    write = os.write
-
-    def fault(fd: int, data: bytes) -> int:
-        data = bytes(data)
-        if b'"source":"decision"' in data:
-            if mode == "pause":
-                print("prepared", flush=True)
-                assert sys.stdin.buffer.read(1) == b"x"
-            if mode == "partial":
-                write(fd, data[:18])
-                os._exit(51)
-            if mode == "full":
-                write(fd, data)
-                os._exit(51)
-        if (
-            mode == "commit"
-            and b'"phase":"complete"' in data
-            or mode == "index"
-            and b'"revision":1' in data
-            and b'"phase"' not in data
-            and b'"source":"decision"' not in data
-        ):
-            os._exit(51)
-        return write(fd, data)
-
-    with patch.object(os, "write", fault):
-        s.append(event("pending"), expected_revision=0)
+        patch("harness_core.decisions.contract.compare_revision").start()
+        patch.object(history.Proposal, "row", forged).start()
+    print("ready", flush=True)
+    assert sys.stdin.buffer.read(1) == b"x"
+    try:
+        s.append(a, expected_revision=0)
+    except HarnessError as exc:
+        print(str(exc), flush=True)
+    else:
+        print("won", flush=True)
 
 
 def _start(root: Path, mode: str, index: int = 0) -> subprocess.Popen[bytes]:
@@ -758,39 +661,18 @@ def _reap(child: subprocess.Popen[bytes]) -> None:
             stream.close()
 
 
-@pytest.mark.parametrize("mode", ["partial", "full", "index", "commit"])
-def test_crash(tmp_path: Path, mode: str) -> None:
-    s = store(tmp_path)
-    s.append(event(), expected_revision=0)
-    child = _start(tmp_path, mode)
-    try:
-        assert child.wait(10) == 51
-    finally:
-        _reap(child)
-    dirty = s.read(event().ref)
-    assert dirty.gaps == ("dirty_preparing",) and dirty.record is None
-    if mode == "full":
-        retry = dataclasses.replace(event("pending"), event_id="b" * 32)
-        result = s.append(retry, expected_revision=0)
-        assert result.replayed and result.version.event_id == event("pending").event_id
-    replay = s.rebuild()
-    if mode == "partial":
-        assert replay.gaps and replay.through == 1
-    else:
-        assert not replay.gaps and replay.through == 2
-        assert s.append(event("pending"), expected_revision=0).version.position == 2
-        assert s.rebuild().through == 2
-
-
 @pytest.mark.parametrize("mode", ["mutant", "race"])
-def test_ten_processes_one_revision(tmp_path: Path, mode: str, fs_type: str) -> None:
+@pytest.mark.parametrize("writers", [2, 10], ids=["pair", "ten_processes"])
+def test_processes_one_revision(
+    tmp_path: Path, mode: str, fs_type: str, writers: int
+) -> None:
     import select
 
     s = store(tmp_path)
     s.append(event(), expected_revision=0)
     children: list[subprocess.Popen[bytes]] = []
     try:
-        for i in range(10):
+        for i in range(writers):
             children.append(_start(tmp_path, mode, i))
         for child in children:
             assert child.stdout and select.select([child.stdout], [], [], 12)[0]
@@ -814,9 +696,9 @@ def test_ten_processes_one_revision(tmp_path: Path, mode: str, fs_type: str) -> 
     if mode == "mutant":
         assert wins > 1
     else:
-        assert wins == 1 and out.count("error code=decision_conflict") == 9
-        report = s.rebuild()
-        assert report.through == 2 and not report.gaps
+        assert wins == 1 and out.count("error code=decision_conflict") == writers - 1
+        report = s.verify()
+        assert report.through == 2 and not report.problems
 
 
 if __name__ == "__main__":
@@ -838,17 +720,6 @@ def _cost(fn: Any) -> dict[str, int]:
 
         def counted(*args: Any, **kwargs: Any) -> Any:
             counts[name] += 1
-            if name in {"open", "read_state", "atomic_write"}:
-                for key in (
-                    "heads",
-                    "validity",
-                    "receipts",
-                    "events",
-                    "days",
-                    "commit.json",
-                ):
-                    if key in Path(args[0]).parts:
-                        counts[key] += 1
             out = real(*args, **kwargs)
             if name in {"read", "pread"}:
                 counts["bytes_read"] += len(out)
@@ -859,6 +730,7 @@ def _cost(fn: Any) -> dict[str, int]:
         return counted
 
     with ExitStack() as stack:
+        sql = stack.enter_context(sql_work())
         for module, names in (
             (os, "open read write pread listdir scandir fsync"),
             (fcntl, "flock"),
@@ -879,6 +751,7 @@ def _cost(fn: Any) -> dict[str, int]:
             counts["wall_us"] = (time.perf_counter_ns() - start) // 1000
             counts["peak_bytes"] = tracemalloc.get_traced_memory()[1]
             tracemalloc.stop()
+    counts.update(sql)
     return dict(counts)
 
 
@@ -886,7 +759,7 @@ def _flat(one: dict[str, int], many: dict[str, int]) -> bool:
     for key in one.keys() | many.keys():
         if key in ("peak_bytes", "cpu_us", "wall_us"):
             continue
-        if key in ("read_since", "listdir", "scandir", "Popen", "socket"):
+        if key in ("read_since", "scandir", "Popen", "socket"):
             if one.get(key) or many.get(key):
                 return False
         elif key.startswith("bytes"):
@@ -922,34 +795,8 @@ def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
         )
         target = store(root, **options)
         body = observation(parent) if group == "children" else SCOPE
-        # Only bulk fixture setup omits flushes. Measured operations below use real fsync.
-        from unittest.mock import patch
-
-        def skip_fixture_flush(fd: int) -> None:
-            pass
-
-        from harness_core.decisions.storage import Index
-
-        def omit_fixture_barriers(index: Index) -> None:
-            # All names and bytes were already published by atomic_write.
-            # Do not start a parallel fsync pool for each fixture record.
-            index.changed.clear()
-            index.directories.clear()
-
-        with (
-            patch.object(files, "_sync", skip_fixture_flush),
-            patch.object(Index, "flush", omit_fixture_barriers),
-        ):
-            for i in range(n):
-                target.append(event(str(i), body=body, **options), expected_revision=0)
-        # Keep directory state identical. A cold shard creation otherwise adds
-        # directory opens and parent syncs in the smaller fixture only.
-        generation = json.loads((s.root / "commit.json").read_bytes())["generation"]
-        for group_name in ("events", "receipts", "revisions", "validity"):
-            for prefix in range(256):
-                (s.root / generation / group_name / f"{prefix:02x}").mkdir(
-                    mode=0o700, exist_ok=True
-                )
+        for i in range(n):
+            target.append(event(str(i), body=body, **options), expected_revision=0)
         fresh = store(root)
         for action, fn in (
             ("current", lambda: fresh.check_current(selected)),
@@ -958,11 +805,12 @@ def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
         ):
             sample = _cost(fn)
             print(f"{group} n={n} {action} {json.dumps(sample, sort_keys=True)}")
+            assert sample["index_reads"] > 0
             costs.append(sample)
         assert s.check_current(selected).status == "invalidated"
         if group == "same":
             pending = event(generation=2, sequence=3)
-            _interrupt_after_line(s, pending, 2)
+            s.append(pending, expected_revision=2)
 
             def retry() -> None:
                 receipt = s.append(pending, expected_revision=2)
@@ -1005,19 +853,13 @@ def test_durable_exclusive_hold_and_read_budget(
 
     monkeypatch.setattr(fcntl, "flock", measure)
 
-    def read_continuously() -> tuple[int, int, int]:
-        dirty = busy = 0
+    def read_continuously() -> int:
         total = 0
         while not stop.is_set():
             view = s.check_current(scope)
-            assert view.status == "current" or view.gaps in (
-                ("busy",),
-                ("dirty_preparing",),
-            )
-            busy += int(view.gaps == ("busy",))
-            dirty += int(view.gaps == ("dirty_preparing",))
+            assert view.status == "current", view.gaps
             total += 1
-        return busy, dirty, total
+        return total
 
     stop = threading.Event()
     with ThreadPoolExecutor(1) as pool:
@@ -1027,24 +869,21 @@ def test_durable_exclusive_hold_and_read_budget(
                 s.append(event(str(i), body=observation(scope)), expected_revision=0)
         finally:
             stop.set()
-        busy, dirty, total = reader.result(10)
+        total = reader.result(10)
     p99 = statistics.quantiles(durations, n=100, method="inclusive")[98]
-    print(
-        f"holds={len(durations)} p99_ns={p99:.0f} twice_s={p99 * 2 / 1e9:.6f} busy={busy} dirty={dirty} reads={total}"
-    )
-    assert total > 0 and len(durations) == 200 and dirty == 0
+    print(f"holds={len(durations)} p99_ns={p99:.0f} reads={total}")
+    assert total > 0 and len(durations) == 200
 
 
-def test_missing_head_cannot_reset_revision(tmp_path: Path) -> None:
+def test_damaged_head_cannot_reset_revision(tmp_path: Path) -> None:
     s = store(tmp_path)
     first = s.append(event(), expected_revision=0)
-    (head,) = s.root.glob("*/heads/*/*.json")
-    head.unlink()
+    with database.connection(s.root / "history", write=True) as db:
+        db.execute("UPDATE ev SET body=x'FF'")
     assert s.check_current(first.version).gaps
     with pytest.raises(HarnessError):
         s.append(event(key="other"), expected_revision=0)
-    assert not s.rebuild().gaps
-    assert s.check_current(first.version).status == "current"
+    assert s.verify().problems[0].position == 1
 
 
 def test_invalidated_reason_vocabulary(tmp_path: Path) -> None:
@@ -1107,7 +946,7 @@ def test_invalidated_reason_vocabulary(tmp_path: Path) -> None:
                 provenance=ORIGIN,
             )
             assert s.check_current(v).invalidation == reason
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     with pytest.raises(HarnessError):
         s.invalidate(
             parent.ref,
@@ -1165,37 +1004,32 @@ def test_matching_stage_does_not_replace_gate_evidence(tmp_path: Path) -> None:
         assert d.decode(d.encode(event(body=item))).body == item
 
 
-@pytest.mark.parametrize("fault", ["short", "sync"])
-def test_failed_journal_write_never_publishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+def test_failed_sql_write_never_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     s = store(tmp_path)
     v = s.append(event(), expected_revision=0).version
-    inode = day_file(s).stat().st_ino
-    write = os.write
-    sync = os.fsync
+    connect = sqlite3.connect
 
-    def short(fd: int, data: bytes) -> int:
-        return write(fd, data[:18] if os.fstat(fd).st_ino == inode else data)
+    def limit(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        assert db.execute(f"PRAGMA max_page_count={pages}").fetchone() == (pages,)
+        return db
 
-    def failed(fd: int) -> None:
-        if os.fstat(fd).st_ino == inode:
-            raise OSError
-        sync(fd)
-
-    with monkeypatch.context() as patch:
-        if fault == "short":
-            patch.setattr(os, "write", short)
-        else:
-            patch.setattr(os, "fsync", failed)
-        with pytest.raises(HarnessError):
-            revoke(s, v)
-    assert s.check_current(v).status == "gap"
-    report = s.rebuild()
-    if fault == "short":
-        assert report.gaps
-    else:
-        assert not report.gaps and s.check_current(v).status == "invalidated"
+    big = event(
+        "wide",
+        body=dataclasses.replace(
+            SCOPE, targets=tuple(digest(str(i)) for i in range(1000))
+        ),
+    )
+    with monkeypatch.context() as limited:
+        limited.setattr(sqlite3, "connect", limit)
+        with pytest.raises(HarnessError, match="decision_gap"):
+            s.append(big, expected_revision=0)
+    assert s.check_current(v).status == "current"
+    assert s.read(big.ref).status == "missing" and s.verify().through == 1
+    assert s.append(big, expected_revision=0).version.position == 2
 
 
 def test_premise_limits_and_alarm(tmp_path: Path) -> None:
@@ -1243,23 +1077,23 @@ def test_rollover_and_fragment_only_day(tmp_path: Path) -> None:
     s = store(tmp_path, now=now)
     s.append(event(), expected_revision=0)
     assert now.reads == 1
-    assert day_file(s).stem == clock.local_date(DAY - 1, dt.UTC).isoformat()
-    (s.root / f"{clock.local_date(DAY, dt.UTC)}.jsonl").write_bytes(b"{")
-    assert s.rebuild().gaps
+    with database.connection(s.root / "history", write=False) as db:
+        assert db.execute("SELECT at FROM ev").fetchone() == (clock.utc_stamp(DAY - 1),)
+    (s.root / "foreign.jsonl").write_bytes(b"{")
+    assert s.verify().problems
 
 
-def test_same_input_across_records_and_missing_validity(tmp_path: Path) -> None:
+def test_same_input_across_records_and_missing_edge(tmp_path: Path) -> None:
     s = store(tmp_path)
-    a = event(key="input")
-    parent = s.append(a, expected_revision=0).version
+    parent = s.append(event(key="input"), expected_revision=0).version
     other = dataclasses.replace(
         event("other", key="input", body=checkpoint(parent)), event_id="a" * 32
     )
     assert s.append(other, expected_revision=0).version.position == 2
-    for p in s.root.glob("*/validity/*/*.json"):
-        p.unlink()
-    assert s.read(other.ref).gaps == ("missing_validity_entry",)
-    assert not s.rebuild().gaps
+    with database.connection(s.root / "history", write=True) as db:
+        db.execute("DELETE FROM edge")
+    assert s.read(other.ref).gaps == ("incomplete_history",)
+    assert s.verify().problems[0].reason == "decision_pins"
 
 
 def test_lease_change_between_read_and_assignment(tmp_path: Path) -> None:
@@ -1283,36 +1117,27 @@ def test_lease_change_between_read_and_assignment(tmp_path: Path) -> None:
 def test_publication_sync_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core.decisions import storage
-
     s = store(tmp_path)
-    actual = storage.sync
-    calls: list[tuple[Path, bool]] = []
+    barriers: list[Path] = []
+    from harness_core.decisions.storage import sync as real
 
-    def record(
-        path: Path, *, directory: bool = False, expected: int | None = None
-    ) -> None:
-        actual(path, directory=directory, expected=expected)
-        calls.append((path, directory))
+    def record(path: Path, *, directory: bool = False) -> None:
+        real(path, directory=directory)
+        barriers.append(path)
 
-    monkeypatch.setattr(storage, "sync", record)
+    monkeypatch.setattr(database, "sync", record)
     s.append(event(), expected_revision=0)
-    assert [flag for _, flag in calls] == sorted(flag for _, flag in calls)
-    directories = [p for p, flag in calls if flag]
-    assert directories and len(set(directories)) == len(directories)
-    assert all(p.parent in directories for p, flag in calls if not flag)
-
-    def failed(
-        path: Path, *, directory: bool = False, expected: int | None = None
-    ) -> None:
-        if "receipts" in path.parts:
-            raise OSError
-        actual(path, directory=directory, expected=expected)
-
-    monkeypatch.setattr(storage, "sync", failed)
-    with pytest.raises(HarnessError):
-        s.append(event("other"), expected_revision=0)
-    assert s.read(event().ref).gaps == ("dirty_preparing",)
+    assert barriers == [
+        s.root / "starting",
+        s.root,
+        s.root / "initial",
+        s.root,
+        s.root / "initialized",
+        s.root,
+    ]
+    with database.connection(s.root / "history", write=True) as db:
+        assert db.execute("PRAGMA synchronous").fetchone() == (2,)
+        assert db.execute("PRAGMA fullfsync").fetchone() == (1,)
 
 
 def test_confirmed_assignment_stays_historical_after_transfer(tmp_path: Path) -> None:
@@ -1359,51 +1184,7 @@ def test_confirmed_assignment_stays_historical_after_transfer(tmp_path: Path) ->
         successor, expected_revision=1, preconditions=[(current.ref.family, 3)]
     )
     assert s.check_current(transferred.version).status == "current"
-    assert not s.rebuild().gaps
-
-
-def test_killed_writer_changes_gap_remedy(tmp_path: Path) -> None:
-    import select
-
-    s = store(tmp_path)
-    s.append(event(), expected_revision=0)
-    child = _start(tmp_path, "pause")
-    try:
-        assert child.stdout and select.select([child.stdout], [], [], 12)[0]
-        assert child.stdout.readline() == b"prepared\n"
-        assert s.read(event().ref).gaps == ("busy",)
-    finally:
-        _reap(child)
-    assert s.read(event().ref).gaps == ("dirty_preparing",)
-    assert d.GAP_REMEDIES["busy"] == "retry_later"
-    assert d.GAP_REMEDIES["dirty_preparing"] == "rebuild"
-
-
-@pytest.mark.parametrize("again", [False, True])
-def test_probe_races_a_commit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool
-) -> None:
-    from harness_core.decisions.storage import Marker, Pending
-
-    s = store(tmp_path)
-    a = event()
-    v = s.append(a, expected_revision=0).version
-    mark = Marker.from_dict(files.read_state(s.root / "commit.json"))
-    dirty = dataclasses.replace(
-        mark,
-        phase="preparing",
-        pending=Pending(
-            2, "e" * 32, SOURCE, "1970-01-01", mark.end, clock.utc_stamp(0)
-        ),
-    )
-    moving = dataclasses.replace(mark, generation="f" * 32)
-    sequence = iter((dirty, mark, mark, moving if again else mark))
-    monkeypatch.setattr(s, "_marker", lambda: next(sequence))
-    view = s.read(a.ref)
-    if again:
-        assert view.gaps == ("busy",)
-    else:
-        assert view.version == v
+    assert not s.verify().problems
 
 
 def test_gap_vocabulary_is_closed() -> None:
@@ -1425,7 +1206,8 @@ def test_empty_snapshot_is_an_error(tmp_path: Path) -> None:
     for corrupt in (False, True):
         if corrupt:
             s.append(event(), expected_revision=0)
-            (s.root / "commit.json").write_bytes(b"{")
+            with database.connection(s.root / "history", write=True) as db:
+                db.execute("DELETE FROM meta")
         with pytest.raises(HarnessError) as err:
             s.check_many(())
         assert str(err.value) == "error code=decision_empty_batch"
@@ -1445,37 +1227,6 @@ def test_view_status_is_closed() -> None:
         d.View("closed")  # pyright: ignore[reportArgumentType]
 
 
-def test_two_crash_probes_do_not_block_or_repair(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import fcntl
-
-    s = store(tmp_path)
-    a = event()
-    s.append(a, expected_revision=0)
-    child = _start(tmp_path, "full")
-    try:
-        assert child.wait(10) == 51
-    finally:
-        _reap(child)
-    before = (s.root / "commit.json").read_bytes()
-    real = fcntl.flock
-    together = threading.Barrier(2)
-
-    def overlap(fd: int, op: int) -> None:
-        real(fd, op)
-        assert op == (fcntl.LOCK_SH | fcntl.LOCK_NB)
-        together.wait(timeout=3)
-
-    monkeypatch.setattr(fcntl, "flock", overlap)
-    with ThreadPoolExecutor(2) as pool:
-        views = [pool.submit(s.read, a.ref) for _ in range(2)]
-        assert all(
-            result.result(timeout=5).gaps == ("dirty_preparing",) for result in views
-        )
-    assert (s.root / "commit.json").read_bytes() == before
-
-
 def test_public_binding_types() -> None:
     from typing import get_args, get_type_hints
 
@@ -1489,58 +1240,28 @@ def test_public_binding_types() -> None:
         assert get_args(alias) and alias == get_type_hints(record)[field]
 
 
-def test_damaged_page_keeps_verified_prefix(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import tracemalloc
-
+def test_damaged_page_keeps_verified_prefix(tmp_path: Path) -> None:
     s = store(tmp_path)
-    a = event()
-    s.append(a, expected_revision=0)
-    path = day_file(s)
-    good = path.stat().st_size
-    budget = 2 * journal.LINE_MAX
-    damage = 128 * budget
-    with path.open("ab") as tail:
-        tail.write(b"x" * damage)
-
-    real = journal.read_since
-    peaks: list[int] = []
-    sizes: list[int] = []
-
-    def bounded(*args: Any, **kwargs: Any) -> journal.Batch:
-        tracemalloc.start()
-        try:
-            page = real(*args, **kwargs, max_bytes=budget)
-            peaks.append(tracemalloc.get_traced_memory()[1])
-            sizes.append(page.bytes_read)
-            return page
-        finally:
-            tracemalloc.stop()
-
-    monkeypatch.setattr(journal, "read_since", bounded)
-    report = s.rebuild()
-    print(
-        f"damage={damage} budget={budget} pages={len(sizes)} peak={max(peaks)} max_page={max(sizes)} through={report.through} gaps={report.gaps} skipped={report.skipped}"
-    )
-    assert max(sizes) <= budget and max(peaks) < damage
-    assert report.through == 1 and report.cursor.offset(path.stem) == good
-    assert report.pages == 129 and report.skipped == 1
-    assert "incomplete_history" in report.gaps
-    held = s.read(a.ref)
-    assert held.status == "gap" and held.record == a.body
+    for i in range(129):
+        s.append(event(str(i)), expected_revision=0)
+    with database.connection(s.root / "history", write=True) as db:
+        db.execute("UPDATE ev SET body=x'FF' WHERE p=2")
+    report = s.verify(page_bytes=1)
+    assert report.through == 1 and report.examined == report.pages == 129
+    assert [(p.position, p.reason) for p in report.problems] == [
+        (2, "decision_payload")
+    ]
+    assert s.read(event("128").ref).status == "current"
 
 
 @pytest.mark.parametrize(
-    "damage", ["lost", "changed", "truncated", "spill", "mode", "boundary"]
+    "damage", ["changed", "truncated", "large", "edge", "predecessor"]
 )
 def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> None:
-    now = clock.ManualClock(0)
-    s = store(tmp_path, now=now)
-    # A nonzero source offset and a live, unrelated newer day.
+    s = store(tmp_path)
     s.append(event("before"), expected_revision=0)
     a = event()
-    if damage == "spill":
+    if damage == "large":
         a = dataclasses.replace(
             a,
             body=dataclasses.replace(
@@ -1548,233 +1269,49 @@ def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> 
             ),
         )
     parent = s.append(a, expected_revision=0).version
-    old = day_file(s)
-    now.set(DAY)
     child = s.append(
         event("child", body=checkpoint(parent)), expected_revision=0
     ).version
-    grandchild = s.append(event("leaf", body=claim(child)), expected_revision=0).version
+    leaf = s.append(event("leaf", body=claim(child)), expected_revision=0).version
     unrelated = s.append(event("other"), expected_revision=0).version
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     assert all(
-        v.status == "current"
-        for v in s.check_many((parent, child, grandchild, unrelated))
+        v.status == "current" for v in s.check_many((parent, child, leaf, unrelated))
     )
-    if damage == "lost":
-        old.unlink()
-    elif damage == "spill":
-        next((s.root / "spill").iterdir()).unlink()
-    elif damage == "mode":
-        old.chmod(0o644)
-    elif damage == "boundary":
-        old.write_bytes(old.read_bytes().replace(b"\n", b"!", 1))
-    else:
-        raw = old.read_bytes()
-        old.write_bytes(raw[:-2] + (b"!\n" if damage == "changed" else b""))
+    with database.connection(s.root / "history", write=True) as db:
+        db.execute(
+            {
+                "changed": "UPDATE ev SET body=x'FF' WHERE p=2",
+                "truncated": "UPDATE ev SET body=substr(body,1,length(body)-1) WHERE p=2",
+                "large": "UPDATE ev SET body=x'' WHERE p=2",
+                "edge": "DELETE FROM edge WHERE child=3",
+                "predecessor": "UPDATE ev SET prev='broken' WHERE p=2",
+            }[damage]
+        )
     assert s.check_current(unrelated).status == "current"
-    for v in (parent, child, grandchild):
+    damaged = child if damage == "edge" else parent
+    for v in (damaged, child, leaf):
         result = s.check_current(v)
         assert result.status == "gap" and result.gaps == ("incomplete_history",)
         assert result.record is None
-    with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(event("next", body=checkpoint(parent)), expected_revision=0)
-    with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(a, expected_revision=0)
+    with pytest.raises(HarnessError, match="decision_gap|decision_conflict"):
+        s.append(event("next", body=claim(damaged)), expected_revision=0)
+    assert s.verify().through == damaged.position - 1
+    if damage != "edge":
+        with pytest.raises(HarnessError, match="decision_gap"):
+            s.append(a, expected_revision=0)
 
 
-@pytest.mark.parametrize("damage", ["mode", "hardlink", "framing"])
-def test_rebuild_checks_independent_older_sources(tmp_path: Path, damage: str) -> None:
-    now = clock.ManualClock(0)
-    s = store(tmp_path, now=now)
-    # No parent lookup or later revision will implicitly verify either older record.
-    first = s.append(event("first"), expected_revision=0).version
-    second = s.append(event("second"), expected_revision=0).version
-    old = day_file(s)
-    now.set(DAY)
-    latest = s.append(event("latest"), expected_revision=0).version
-    clean = s.rebuild()
-    assert clean.through == 3 and not clean.gaps
-    assert all(v.status == "current" for v in s.check_many((first, second, latest)))
-
-    prefix = 0
-    if damage == "mode":
-        old.chmod(0o644)
-    elif damage == "hardlink":
-        (tmp_path / "alias").hardlink_to(old)
-    else:
-        # Keep the second frame's exact length and decoded content, change key order.
-        before, frame = old.read_bytes().splitlines(keepends=True)
-        record: dict[str, object] = json.loads(frame)
-        reordered = dict(reversed(record.items()))
-        encoded = json.dumps(reordered, separators=(",", ":")).encode() + b"\n"
-        assert encoded != frame and len(encoded) == len(frame)
-        old.write_bytes(before + encoded)
-        prefix = len(before)
-    assert s.check_current(first).status == ("current" if prefix else "gap")
-    assert s.check_current(second).gaps == ("incomplete_history",)
-    assert s.check_current(latest).status == "current"
-
-    report = s.rebuild()
-    assert report.gaps == ("incomplete_history",)
-    assert report.through == (1 if prefix else 0)
-    assert report.cursor.offset(old.stem) == prefix
-    assert json.loads((s.root / "commit.json").read_bytes())["phase"] == "gap"
-    assert s.check_current(latest).status != "current"
-    if prefix:
-        held = s.check_current(first)
-        assert held.record == SCOPE and held.gaps == ("incomplete_history",)
-
-
-def test_unlocated_legacy_projection_needs_rebuild(tmp_path: Path) -> None:
-    from harness_core.decisions.storage import digest as checksum
-
+def test_lost_answer_never_replays_history(tmp_path: Path) -> None:
     s = store(tmp_path)
-    version = s.append(event(), expected_revision=0).version
-    path = next(s.root.glob("*/validity/*/*.json"))
-    original = json.loads(path.read_bytes())
-    del original["data"]["source"]
-    original["digest"] = checksum(["validity", path.stem, original["data"]])
-    files.atomic_write(path, json.dumps(original).encode())
-    assert s.check_current(version).gaps == ("missing_validity_entry",)
-    assert not s.rebuild().gaps
-    assert s.check_current(version).status == "current"
-
-
-def _interrupt_after_line(s: d.DecisionStore, pending: d.Event, revision: int) -> None:
-    from unittest.mock import patch
-
-    write = journal.JournalWriter.append
-
-    def interrupt(writer: journal.JournalWriter, **kwargs: Any) -> None:
-        write(writer, **kwargs)
-        raise OSError
-
-    with (
-        patch.object(journal.JournalWriter, "append", interrupt),
-        pytest.raises(HarnessError),
-    ):
-        s.append(pending, expected_revision=revision)
-    assert s.read(pending.ref).gaps == ("dirty_preparing",)
-
-
-def test_one_pending_line_never_replays_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    s = store(tmp_path)
-    s.append(event(), expected_revision=0)
-    pending = event("retry")
-    _interrupt_after_line(s, pending, 0)
-
-    def forbid(*args: object, **kwargs: object) -> None:
-        pytest.fail("foreground journal scan")
-
-    monkeypatch.setattr(journal, "read_since", forbid)
-    assert s.append(pending, expected_revision=0).replayed
-    assert s.read(pending.ref).status == "current"
-
-
-def test_rebuild_is_visibly_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    s = store(tmp_path)
-    v = s.append(event(), expected_revision=0).version
-    original = journal.read_since
-
-    def inspect(*args: Any, **kwargs: Any) -> journal.Batch:
-        during = s.check_current(v)
-        assert during.status == "gap" and during.record is None
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(journal, "read_since", inspect)
-    assert not s.rebuild().gaps
-    assert s.check_current(v).status == "current"
-
-
-@pytest.mark.parametrize(
-    "cut", ["families", "heads", "revisions", "validity", "receipts", "events", "days"]
-)
-def test_finish_partial_projections(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
-) -> None:
-    from harness_core.decisions.storage import Index
-
-    clock_source = clock.ManualClock(0)
-    s = store(tmp_path, now=clock_source)
-    s.append(event(), expected_revision=0)
-    clock_source.set(DAY)
-    original = Index.put
-
-    def interrupt(index: Index, group: str, key: str, item: Any) -> None:
-        original(index, group, key, item)
-        if group == cut:
-            raise OSError
-
-    big = event(
-        "pending",
-        body=dataclasses.replace(
-            SCOPE, targets=tuple(digest(str(i)) for i in range(600))
-        ),
-    )
-    with monkeypatch.context() as patch:
-        patch.setattr(Index, "put", interrupt)
-        with pytest.raises(HarnessError):
-            s.append(big, expected_revision=0)
-    assert s.read(big.ref).gaps == ("dirty_preparing",)
-    clock_source.set(2 * DAY)
-    receipt = s.append(dataclasses.replace(big, event_id="d" * 32), expected_revision=0)
-    assert receipt.replayed and receipt.version.event_id == big.event_id
-    assert s.check_current(receipt.version).record == big.body
-    assert len(list(s.root.glob("*.jsonl"))) == 2
-    assert s.rebuild().through == 2
-
-
-@pytest.mark.parametrize("damage", ["extra", "missing", "fragment", "intent", "stamp"])
-def test_unproved_intent_stays_held(tmp_path: Path, damage: str) -> None:
-    s = store(tmp_path)
-    s.append(event(), expected_revision=0)
-    pending = event("retry")
-    _interrupt_after_line(s, pending, 0)
-    path = day_file(s)
-    marker = s.root / "commit.json"
-    mark = json.loads(marker.read_bytes())
-    if damage == "intent":
-        mark["pending"]["event_digest"] = digest("different")
-        files.atomic_write(marker, json.dumps(mark).encode())
-    elif damage == "stamp":
-        mark["pending"]["at"] = clock.utc_stamp(DAY)
-        files.atomic_write(marker, json.dumps(mark).encode())
-    elif damage == "extra":
-        with path.open("ab") as tail:
-            tail.write(b"{}\n")
-    else:
-        end = mark["pending"]["expected_prior_offset"]
-        path.write_bytes(path.read_bytes()[: end + int(damage == "fragment")])
-    before = marker.read_bytes(), path.read_bytes()
-    with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(pending, expected_revision=0)
-    assert before == (marker.read_bytes(), path.read_bytes())
-    assert s.read(pending.ref).gaps == ("dirty_preparing",)
-
-
-def test_killed_rebuild_requires_explicit_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    s = store(tmp_path)
-    a = event()
-    v = s.append(a, expected_revision=0).version
-
-    def interrupt(*args: object, **kwargs: object) -> None:
-        raise SystemExit
-
-    with monkeypatch.context() as patch:
-        patch.setattr(journal, "read_since", interrupt)
-        with pytest.raises(SystemExit):
-            s.rebuild()
-    assert s.check_current(v).gaps == ("incomplete_history",)
-    with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(a, expected_revision=0)
-    assert not s.rebuild().gaps
-    assert s.check_current(v).status == "current"
+    pending = event()
+    original = s.append(pending, expected_revision=0)
+    with patch.object(s, "verify", side_effect=AssertionError), sql_work(s) as work:
+        result = s.append(
+            dataclasses.replace(pending, event_id="e" * 32), expected_revision=0
+        )
+    assert result.replayed and result.version == original.version
+    assert work["index_reads"] == 3 and not work["sql_writes"]
 
 
 def _project_scope() -> d.Event:
@@ -1976,8 +1513,8 @@ def test_watch_observation_is_coverage_only(tmp_path: Path, aborted: bool) -> No
                 ),
                 expected_revision=0,
             )
-    report = s.rebuild()
-    assert not report.gaps and report.through == (5 if aborted else 3)
+    report = s.verify()
+    assert not report.problems and report.through == (5 if aborted else 3)
     view = s.check_current(finish.version)
     assert view.status == "current" and not view.gaps and view.record == terminal
     assert s.append(done, expected_revision=1) == dataclasses.replace(
@@ -1985,7 +1522,7 @@ def test_watch_observation_is_coverage_only(tmp_path: Path, aborted: bool) -> No
     )
 
 
-def _hand_write_scope_line(
+def _publish_historical_scope(
     s: d.DecisionStore,
     *,
     name: str,
@@ -2003,7 +1540,7 @@ def _hand_write_scope_line(
     parent: d.VersionRef | None = None,
     pending: bool = False,
 ) -> d.VersionRef:
-    """Append a valid chain-linked journal line by hand, bypassing Event.validate and _check."""
+    """Publish a historical event independently of the current admission rules."""
     key = d.DecisionKey(TENANT, ACME, digest("unit"), action, 1, digest(f"raw-{name}"))
     ref = d.RecordRef(key, "scope", digest(name))
     event_id = digest(f"ev-{name}")[:32]
@@ -2033,52 +1570,23 @@ def _hand_write_scope_line(
             "parent": parent.to_dict() if parent is not None else None,
         },
     }
-    marker_path = s.root / "commit.json"
-    old_marker = json.loads(marker_path.read_bytes())
-    line_dict: dict[str, Any] = {
-        "schema": dm.SCHEMA,
-        "position": old_marker["position"] + 1,
-        "previous": old_marker["chain"],
-        "expected_revision": 0,
-        "preconditions": [],
-        "event": event_dict,
-    }
-    raw = journal.encode_line(
-        at=clock.utc_stamp(0),
-        kind="system",
-        provider="harness",
-        source="decision",
-        session=s.root.name,
-        text=dm.canonical(line_dict),
-    )
-    path = day_file(s)
-    with path.open("ab") as fh:
-        fh.write(raw)
-    if pending:
-        new_marker = {
-            **old_marker,
-            "phase": "preparing",
-            "pending": storage.Pending(
-                line_dict["position"],
-                event_id,
-                storage.digest(line_dict),
-                old_marker["day"],
-                old_marker["end"],
-                clock.utc_stamp(0),
-            ).to_dict(),
-        }
-    else:
-        new_marker = {
-            **old_marker,
-            "phase": "complete",
-            "position": line_dict["position"],
-            "chain": storage.digest(line_dict),
-            "event_id": event_id,
-            "end": old_marker["end"] + len(raw),
-            "pending": None,
-        }
-    files.atomic_write(marker_path, dm.canonical(new_marker).encode())
-    return d.VersionRef(ref, 1, event_id, line_dict["position"])
+    # Bypass only the old writer's cross-field check. Seal real canonical
+    # bytes and pins so the current reader must detect a semantic fault.
+    with patch.object(dm.Event, "validate", return_value=None):
+        data = dm.Event.from_dict(event_dict)
+    proposal = history.Proposal.make(data, 0, (), d.encode(data).encode())
+    with database.connection(s.root / "history", write=True) as db:
+        with database.transaction(db, s.root):
+            hi, tip = database.boundary(db, s.root.name)
+            row = proposal.row(s.root.name, hi + 1, tip, clock.utc_stamp(0))
+            db.execute(history.INSERT, row)
+            if parent:
+                db.execute(history.EDGES, (row.p, dm.canonical([parent.position])))
+            db.execute("UPDATE meta SET hi=?,tip=?", (row.p, row.seal))
+            if pending:
+                assert s.read(ref).status == "missing"
+            db.execute("COMMIT")
+    return d.VersionRef(ref, 1, event_id, row.p)
 
 
 def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
@@ -2297,7 +1805,7 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             expected_revision=0,
         ).version
         assert s.check_current(obs).status == "current"
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
 
 
 _FORBIDDEN_GRANT_CASES = [
@@ -2487,7 +1995,7 @@ def test_forbidden_grants_cannot_be_recorded(
     _FORBIDDEN_GRANT_CASES,
     ids=[row[0] for row in _FORBIDDEN_GRANT_CASES],
 )
-def test_forbidden_grants_do_not_survive_rebuild(
+def test_forbidden_grants_fail_verification(
     tmp_path: Path,
     case_name: str,
     action: d.Action,
@@ -2507,7 +2015,7 @@ def test_forbidden_grants_do_not_survive_rebuild(
     )
     s.append(event("base", origin=good_origin), expected_revision=0)
 
-    tampered_ver = _hand_write_scope_line(
+    tampered_ver = _publish_historical_scope(
         s,
         name=case_name,
         action=action,
@@ -2519,23 +2027,27 @@ def test_forbidden_grants_do_not_survive_rebuild(
         holder_actor=holder,
         lead=lead,
     )
-    report = s.rebuild()
-    assert "incomplete_history" in report.gaps
+    report = s.verify()
+    assert (
+        len(report.problems) == 1 and report.problems[0].position == report.through + 1
+    )
     assert report.through == 1
     assert s.read(tampered_ver.ref).status != "current"
 
 
-@pytest.mark.parametrize("pending", [False, True], ids=("complete", "preparing"))
-def test_hand_written_valid_grant_rebuilds_cleanly(
+@pytest.mark.parametrize(
+    "pending", [False, True], ids=("committed", "observe-before-commit")
+)
+def test_hand_written_valid_grant_verifies_cleanly(
     tmp_path: Path, pending: bool
 ) -> None:
-    """Calibrates _hand_write_scope_line so rebuild failures above prove Event.validate."""
+    """Calibrates _publish_historical_scope so verification failures above prove Event.validate."""
     s = store(tmp_path)
     good_origin = d.Provenance(
         "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
     )
     s.append(event("base", origin=good_origin), expected_revision=0)
-    valid_ver = _hand_write_scope_line(
+    valid_ver = _publish_historical_scope(
         s,
         name="valid-policy",
         action="read",
@@ -2548,8 +2060,8 @@ def test_hand_written_valid_grant_rebuilds_cleanly(
         lead=digest("lead-actor"),
         pending=pending,
     )
-    report = s.rebuild()
-    assert not report.gaps and report.through == 2
+    report = s.verify()
+    assert not report.problems and report.through == 2
     assert s.read(valid_ver.ref).status == "current"
 
 
@@ -2770,7 +2282,7 @@ def test_delegation_chain_of_three_requires_each_holder(tmp_path: Path) -> None:
         f"{hop3_mismatches[:5]}"
     )
     assert sub_writer_pin is not None
-    assert not s.rebuild().gaps
+    assert not s.verify().problems
     assert s.check_current(writer_pin).status == "current"
     assert s.check_current(sub_writer_pin).status == "current"
     revoke(s, root)
@@ -2799,7 +2311,7 @@ _FORGED_DELEGATION_CASES = [
     _FORGED_DELEGATION_CASES,
     ids=[row[0] for row in _FORGED_DELEGATION_CASES],
 )
-def test_forged_delegation_and_children_do_not_survive_rebuild(
+def test_forged_delegation_and_children_fail_verification(
     tmp_path: Path,
     case_name: str,
     forged_parent_hop: int,
@@ -2867,7 +2379,7 @@ def test_forged_delegation_and_children_do_not_survive_rebuild(
         expected_through = 2
 
     recipient = actors[recipient_kind]
-    forged = _hand_write_scope_line(
+    forged = _publish_historical_scope(
         s,
         name=f"forged-{case_name}",
         action="edit",
@@ -2881,8 +2393,8 @@ def test_forged_delegation_and_children_do_not_survive_rebuild(
         targets=(target,),
         parent=parent_ver,
     )
-    # Child legitimately delegated by the forged grant's holder must also fail rebuild.
-    child = _hand_write_scope_line(
+    # Child legitimately delegated by the forged grant's holder must also fail verification.
+    child = _publish_historical_scope(
         s,
         name=f"child-{case_name}",
         action="edit",
@@ -2897,17 +2409,19 @@ def test_forged_delegation_and_children_do_not_survive_rebuild(
         parent=forged,
     )
 
-    report = s.rebuild()
-    assert "incomplete_history" in report.gaps
-    assert report.through == expected_through
+    report = s.verify()
+    assert (
+        len(report.problems) == 1 and report.problems[0].position == report.through + 1
+    )
+    assert report.through == expected_through and report.problems[0].dependents == 1
     assert s.read(forged.ref).status != "current"
     assert s.read(child.ref).status != "current"
     assert s.check_current(forged).status != "current"
     assert s.check_current(child).status != "current"
 
 
-def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) -> None:
-    """Calibrates hand-written 2-hop delegation so forged-rebuild failures above prove _check."""
+def test_hand_written_valid_delegation_chain_verifies_cleanly(tmp_path: Path) -> None:
+    """Calibrates hand-written 2-hop delegation so forged grants fail the authority check."""
     lead = digest("lead-actor")
     writer = digest("writer-actor")
     sub_writer = digest("sub-writer-actor")
@@ -2930,7 +2444,7 @@ def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) ->
     root = s.append(
         event("lead-root", body=root_body, origin=root_origin), expected_revision=0
     ).version
-    mid = _hand_write_scope_line(
+    mid = _publish_historical_scope(
         s,
         name="valid-mid",
         action="edit",
@@ -2944,7 +2458,7 @@ def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) ->
         targets=(target,),
         parent=root,
     )
-    leaf = _hand_write_scope_line(
+    leaf = _publish_historical_scope(
         s,
         name="valid-leaf",
         action="edit",
@@ -2958,8 +2472,8 @@ def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) ->
         targets=(target,),
         parent=mid,
     )
-    report = s.rebuild()
-    assert not report.gaps and report.through == 3
+    report = s.verify()
+    assert not report.problems and report.through == 3
     assert s.check_current(mid).status == "current"
     assert s.check_current(leaf).status == "current"
 
@@ -3201,7 +2715,7 @@ def test_parent_source_mismatch_cannot_be_recorded(
     _PARENT_MISMATCH_CASES,
     ids=[row[0] for row in _PARENT_MISMATCH_CASES],
 )
-def test_parent_source_mismatch_does_not_survive_rebuild(
+def test_parent_source_mismatch_fails_verification(
     tmp_path: Path,
     case_name: str,
     origin_source: Literal["delegation", "person", "policy"],
@@ -3217,7 +2731,7 @@ def test_parent_source_mismatch_does_not_survive_rebuild(
     base, actors, target = _parent_mismatch_base(
         s, base_role=base_role, base_actor_key=base_actor_key
     )
-    tampered = _hand_write_scope_line(
+    tampered = _publish_historical_scope(
         s,
         name=case_name,
         action="edit",
@@ -3231,8 +2745,10 @@ def test_parent_source_mismatch_does_not_survive_rebuild(
         targets=(target,),
         parent=base if with_parent else None,
     )
-    report = s.rebuild()
-    assert "incomplete_history" in report.gaps
+    report = s.verify()
+    assert (
+        len(report.problems) == 1 and report.problems[0].position == report.through + 1
+    )
     assert report.through == 1
     assert s.read(tampered.ref).status != "current"
     assert s.check_current(tampered).status != "current"

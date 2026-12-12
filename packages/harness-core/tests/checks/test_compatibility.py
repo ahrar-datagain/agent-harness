@@ -159,7 +159,7 @@ def test_rollback_cannot_recover_permission(tmp_path: Path) -> None:
     original = records.event()
     pin = store.append(original, expected_revision=0).version
     records.revoke(store, pin)
-    assert not store.rebuild().gaps
+    assert not store.verify().problems
     assert store.append(original, expected_revision=0).replayed
     assert store.check_current(pin).status == "invalidated"
     from harness_core.checks.compatibility import Fact, Need, check_compatibility
@@ -203,6 +203,7 @@ def test_project_only_required_fields_and_preserve_local_failures() -> None:
     assert a.status == "proved" and b.status == "unknown" and b.waits
     assert c.status == "unknown" and "reread" in c.remedy.lower()
     assert e.status == "incompatible" and "scope" in e.reason and "lead" in e.remedy
+    assert "verify" in e.remedy and "affected record" in e.remedy
     v2 = Fact("old", {"format": 2, "flag": False, "introduced": True})
     assert (
         check_compatibility((same, replace(newer, fields={"introduced": True})), (v2,))[
@@ -307,7 +308,7 @@ def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
             assert op == "restore"
             first = store.append(original, expected_revision=0)
             records.revoke(store, first.version)
-            assert not store.rebuild().gaps
+            assert not store.verify().problems
             assert store.check_current(first.version).status == "invalidated"
             prior = records.digest("prior")
             need = check.Need(

@@ -1,5 +1,13 @@
-"""Typed decision records and the advisory file backend. See DecisionStore for operations."""
+"""Typed decision records and the advisory SQLite store. See DecisionStore for operations."""
 
+from .audit import Problem, Report
+from .contract import (
+    GAP_REMEDIES,
+    GapReason,
+    Limits,
+    Receipt,
+    View,
+)
 from .model import (
     Action,
     Assignment,
@@ -33,15 +41,7 @@ from .model import (
     encode,
     publication,
 )
-from .store import (
-    GAP_REMEDIES,
-    DecisionStore,
-    GapReason,
-    Limits,
-    Receipt,
-    ReplayReport,
-    View,
-)
+from .store import DecisionStore
 
 __all__ = [
     "Action",
@@ -72,7 +72,8 @@ __all__ = [
     "Receipt",
     "Record",
     "RecordRef",
-    "ReplayReport",
+    "Problem",
+    "Report",
     "Role",
     "Scope",
     "Stage",

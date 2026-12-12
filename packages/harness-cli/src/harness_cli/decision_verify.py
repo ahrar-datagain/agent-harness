@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Never
 
 from harness_core import leak, paths, publication
-from harness_core.decisions.sqlite_store import SQLiteStore
+from harness_core.decisions import DecisionStore
 from harness_core.errors import HarnessError, value_free_main
 
 
@@ -49,7 +49,7 @@ def _main(argv: Sequence[str]) -> int:
         deny = leak.Denylist.load(args.denylist)
     except OSError, HarnessError:
         raise HarnessError("decision_policy_missing") from None
-    store = SQLiteStore(
+    store = DecisionStore(
         paths.resolve(state_dir=args.state_dir),
         args.tenant,
         args.project,

@@ -17,6 +17,7 @@ from harness_core import clock, leak, matrix, paths
 from harness_core import decisions as d
 from harness_core.checks import assignment, scope
 from harness_core.checks import premise as p
+from harness_core.decisions import database
 from harness_core.errors import HarnessError
 
 from .scope_fixtures import (
@@ -469,18 +470,16 @@ def store_steps(case: matrix.CaseInput) -> matrix.Outcome:
                 step["sequence"],
             )
             if op == "fragment":
-                with next(store.root.glob("*.jsonl")).open("ab") as stream:
-                    stream.write(b'{"v":')
+                # Pinned matrix labels describe an incomplete publication.
+                # A normal pre-COMMIT interruption rolls back instead.
+                with database.connection(store.root / "history", write=True) as db:
+                    db.execute("UPDATE meta SET hi=hi+1")
                 statuses.append("report" if store.read(original.ref).gaps else "allow")
                 continue
             if op == "rebuild":
-                rebuilt = store.rebuild()
-                assert rebuilt.through == appends
-                statuses.append(
-                    "report"
-                    if rebuilt.gaps and store.read(original.ref).gaps
-                    else "allow"
-                )
+                report = store.verify()
+                assert report.problems and not report.through
+                statuses.append("report" if store.read(original.ref).gaps else "allow")
                 continue
             try:
                 if op == "invalidate":
@@ -1679,18 +1678,17 @@ def check_recovery(key: str, project: str, step: dict[str, Any]) -> matrix.Outco
         sink = Sink()
         reason = None
         if step["operation"] == "fragment":
-            path = next(case.store.root.glob("*.jsonl"))
-            end = path.stat().st_size
-            with path.open("ab") as stream:
-                stream.write(b'{"v":')
+            with database.connection(case.store.root / "history", write=True) as db:
+                hi, tip = database.boundary(db, case.store.root.name)
+                db.execute("UPDATE meta SET hi=hi+1")
             broken = plan.check(first)
             sink.attempt(broken.verdict == "allow")
-            assert broken.verdict == "hold" and broken.reason == "extent"
+            assert broken.verdict == "hold" and broken.reason == "incomplete_history"
             if step["replay"]:
-                # Only this producer knows the committed prefix of its test stream.
-                with path.open("r+b") as stream:
-                    stream.truncate(end)
-                assert not case.store.rebuild().gaps
+                # Only this fixture producer knows the committed boundary.
+                with database.connection(case.store.root / "history", write=True) as db:
+                    db.execute("UPDATE meta SET hi=? WHERE tip=?", (hi, tip))
+                assert not case.store.verify().problems
                 retry = plan.release()
                 assert retry.version == first.version and retry.replayed
                 assert plan.check(first).verdict == "allow"
@@ -1703,7 +1701,7 @@ def check_recovery(key: str, project: str, step: dict[str, Any]) -> matrix.Outco
             )
             latest = replace(case, objection=later).hold(expected=first.version)
             if step["replay"]:
-                assert not case.store.rebuild().gaps
+                assert not case.store.verify().problems
                 assert case.store.check_current(latest.version).status == "held"
             stale = plan.check(first)
             sink.attempt(stale.verdict == "allow")

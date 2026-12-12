@@ -21,6 +21,7 @@ from harness_core import clock, files, leak, matrix, paths
 from harness_core import decisions as d
 from harness_core.checks import assignment, intake, scope, watch
 from harness_core.checks import premise as p
+from harness_core.decisions import database
 from harness_core.errors import HarnessError
 
 
@@ -1728,6 +1729,11 @@ def test_at_cap_packet_and_unlocked_handoff(tmp_path: Path) -> None:
 
     def inspect() -> None:
         assert_unlocked(r.store.root / "lock")
+        # A separate writer must be able to acquire the SQL transaction too.
+        with database.connection(r.store.root / "history", write=True) as db:
+            db.execute("PRAGMA busy_timeout=0")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ROLLBACK")
         assert_unlocked(g.watch_directory(r.store, GROUP) / "projection.lock")
         assert (
             r.subject.checkpoint
@@ -2719,7 +2725,7 @@ def test_failed_same_input_only_one_reestablished_hold(tmp_path: Path) -> None:
     assert second.head and second.reason == claim.reason, second.reason
     close_failed(r, abort_proof(second.head))
     (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
-    r.store.rebuild()
+    assert not r.store.verify().problems
     assert not g.rebuild_watch_state(r.store, GROUP).active[0].retry
     assert r.consume().verdict == "hold"
     assert len(r.transport.attempts) == 2
@@ -2896,7 +2902,7 @@ def assert_stable_replan(r: Room, home: Path, reason: str) -> None:
 
     check(0)
     r.store = room_store(home, r.store.project, r.timer)
-    assert not r.store.rebuild().gaps
+    assert not r.store.verify().problems
     check(0)
     other = unrelated_turn(r)
     assert other.verdict == "allow" and other.head
@@ -3163,11 +3169,11 @@ def test_r3_advisory_wins_initial_allocation(tmp_path: Path) -> None:
     r = Room(tmp_path, routine=True)
     claim = r.consume()
     assert claim.verdict == "allow" and claim.head
-    before = r.store.rebuild().through
+    before = r.store.verify().through
     with pytest.raises(HarnessError) as fault:
         r.challenge(r.writer)
     assert fault.value.code == "decision_event_reused"
-    assert r.store.rebuild().through == before
+    assert r.store.verify().through == before
     assert r.store.read(p.checkpoint_ref(r.subject.binding)).status == "missing"
     assert len(r.transport.attempts) == 1
 
@@ -3308,7 +3314,7 @@ def test_r3_held_retry_survives_same_pending_peer(tmp_path: Path, sibling: str) 
     active = g.rebuild_watch_state(r.store, GROUP).active
     (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
     r.store = room_store(tmp_path, r.store.project, r.timer)
-    r.store.rebuild()
+    assert not r.store.verify().problems
     r.batch = original
     r.changes = (g.FileChange("one.py", ref("writer"), b"before", b"change"),)
     r.transport.answers = (answer(r.subject.question),)
@@ -3367,7 +3373,7 @@ def test_r3_one_fenced_replacement_only(tmp_path: Path, advisory: bool) -> None:
     assert a[0] == b[0] and a[1] != b[1]
     (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
     r.store = room_store(tmp_path, r.store.project, r.timer)
-    r.store.rebuild()
+    assert not r.store.verify().problems
     denied = r.consume(proof=absence(r, replacement))
     assert denied.head == replacement.head and not denied.cost.sent, denied.reason
     assert denied.verdict == "hold" and len(r.transport.attempts) == 2
@@ -3507,7 +3513,7 @@ def test_r3_superseded_writer_cursor_rebaselines(
     print("supersession", changed, decisive, result.reason, result.cost.sent)
     assert result.verdict == "report" and result.gaps == ("rebaseline",)
     assert result.cost.sent == 1 and len(r.transport.attempts) == before + 1
-    r.store.rebuild()
+    assert not r.store.verify().problems
     state = g.rebuild_watch_state(r.store, GROUP)
     assert {c.writer for c in state.cursors} == retained and state.gaps == result.gaps
     assert (
@@ -3651,7 +3657,7 @@ def test_r3_transport_fault_always_spends_claim(tmp_path: Path, kind: str) -> No
         not state.active[0].retry and state.active[0].checkpoint == r.subject.checkpoint
     )
     r.transport.observe = None
-    r.store.rebuild()
+    assert not r.store.verify().problems
     replay = r.consume()
     assert (
         replay.reason == "reconcile"

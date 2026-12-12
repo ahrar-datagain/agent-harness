@@ -261,14 +261,21 @@ def worker(root: Path, mode: str, index: int) -> None:
     checks = [(parent.ref.family, parent.revision)]
     event = observation(parent, destination)
     if mode == "interrupted":
-        write = journal.JournalWriter.append
+        import sqlite3
 
-        def pause(writer: journal.JournalWriter, **kwargs: Any) -> journal.Appended:
-            result = write(writer, **kwargs)
-            barrier()
-            return result
+        connect = sqlite3.connect
 
-        with patch.object(journal.JournalWriter, "append", pause):
+        class Paused(sqlite3.Connection):
+            def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+                if sql == "COMMIT":
+                    assert self.in_transaction
+                    barrier()
+                return super().execute(sql, parameters)
+
+        def open_db(*args: Any, **kw: Any) -> sqlite3.Connection:
+            return connect(*args, **kw, factory=Paused)
+
+        with patch.object(sqlite3, "connect", open_db):
             s.append(event, expected_revision=0, preconditions=checks)
         return
     if mode == "product":
@@ -387,8 +394,8 @@ def test_race_control(tmp_path: Path, fs_type: str, mode: str, second: int) -> N
     setup_store(tmp_path)
     with contenders(tmp_path, mode, 0, second) as children:
         results = finish(children, both_committed=mode == "candidate")
-    report = store(tmp_path).rebuild()
-    assert not report.gaps
+    report = store(tmp_path).verify()
+    assert not report.problems
     actual = effects(tmp_path)
     print(
         mode,
@@ -396,7 +403,7 @@ def test_race_control(tmp_path: Path, fs_type: str, mode: str, second: int) -> N
         results,
         "effects:",
         len(actual),
-        "journal positions:",
+        "committed positions:",
         report.through,
     )
     if mode == "candidate":
@@ -436,7 +443,7 @@ def test_competing_transfers_control(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(2) as pool:
         results = sorted(pool.map(transfer, (OTHER, DEPUTY), timeout=20))
-    assert results == ["fresh", "held"] and s.rebuild().through == 2
+    assert results == ["fresh", "held"] and s.verify().through == 2
     assert s.check_current(old).status == "invalidated"
     print("two handovers on the same revision:", results)
 
@@ -476,11 +483,8 @@ def test_overlapping_snapshot(tmp_path: Path) -> None:
     with contenders(tmp_path, "interrupted", 0):
         live = slot(s)
     crashed = slot(s)
-    print("live writer:", live.gaps, "crash residue:", crashed.gaps)
-    assert live.status == crashed.status == "gap"
-    assert live.record is crashed.record is None and not effects(tmp_path)
-    assert crashed.gaps == ("dirty_preparing",)
-    assert live.gaps == ("busy",)
+    assert live == crashed == d.View("missing")
+    assert s.verify().through == 1 and not effects(tmp_path)
 
 
 class Verifier:
@@ -828,7 +832,7 @@ def test_planning_lead_uses_supplied_snapshot(tmp_path: Path) -> None:
         ):
             held(check(bad))
         held(check(view, environment=digest("remote")))
-    assert slot(s).status == "missing" and s.rebuild().through == 1
+    assert slot(s).status == "missing" and s.verify().through == 1
 
 
 def test_scope_and_handover_preflight(tmp_path: Path) -> None:
@@ -976,7 +980,7 @@ def test_consultation(tmp_path: Path) -> None:
         held(
             assignment.reserve_assignment(s, replace(req, operation=op), verifier=auth)
         )
-    assert slot(s).status == "missing" and s.rebuild().through == 1
+    assert slot(s).status == "missing" and s.verify().through == 1
 
 
 def evidence(
@@ -1433,7 +1437,7 @@ def test_two_process_reservations(tmp_path: Path, second: int, fs_type: str) -> 
         verifier=Verifier(),
     )
     assert result.receipt and not result.launch
-    assert s.rebuild().through == 3
+    assert s.verify().through == 3
     view = slot(store(tmp_path))
     assert view.version == result.receipt.version and isinstance(
         view.record, d.Observation
@@ -1590,7 +1594,7 @@ def test_group_roles(tmp_path: Path) -> None:
             different, claims=replace(different.claims, group=digest("next"))
         )
         assert assignment.reserve_assignment(s, different_group, verifier=auth).launch
-    assert s.rebuild().through == 7
+    assert s.verify().through == 7
 
 
 def test_watcher_continues_across_units_only_in_its_group(tmp_path: Path) -> None:
@@ -1619,7 +1623,7 @@ def test_watcher_continues_across_units_only_in_its_group(tmp_path: Path) -> Non
         replace(follow, claims=replace(follow.claims, group=digest("other"))),
     ):
         held(assignment.check_current_assignment(s, wrong, current, verifier=auth))
-    assert slot(s, GROUP, "watcher").version == current and s.rebuild().through == 3
+    assert slot(s, GROUP, "watcher").version == current and s.verify().through == 3
 
 
 @pytest.mark.parametrize("size", [1, 1000])
@@ -1673,7 +1677,7 @@ def test_gap_remedies(tmp_path: Path) -> None:
     req = request(parent)
     assert d.GAP_REMEDIES["busy"] == "retry_later"
     assert d.GAP_REMEDIES["dirty_preparing"] == "rebuild"
-    with patch.object(s, "append") as write, patch.object(s, "rebuild") as repair:
+    with patch.object(s, "append") as write, patch.object(s, "verify") as repair:
         assert set(d.GAP_REMEDIES) == set(get_args(d.GapReason))
         for reason in get_args(d.GapReason):
             remedy = d.GAP_REMEDIES[reason]

@@ -1,4 +1,4 @@
-"""Private history checks. No change to public backend selection."""
+"""Storage checks through the public decision store."""
 
 import datetime as dt
 import os
@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from harness_core import clock, leak, paths
-from harness_core.decisions.sqlite_store import SQLiteStore as Store
+from harness_core.decisions import DecisionStore as Store
 from harness_core.errors import HarnessError
 
 from .test_store import ACME, ORIGIN, TENANT, claim, event
@@ -179,10 +179,8 @@ WORKER = """
 import sys,sqlite3
 from pathlib import Path
 from harness_core.decisions import model, history
-from harness_core.decisions.sqlite_store import SQLiteStore
-from test_store import event,claim,store,leak
-s0=store(Path(sys.argv[1]))
-s=SQLiteStore(s0.paths,s0.tenant,s0.project,clock=s0.clock,denylist=leak.Denylist.parse(''))
+from test_store import event,claim,store
+s=store(Path(sys.argv[1]))
 mode=sys.argv[2]
 v=s.read(event().ref).version
 if mode=='generation':
@@ -248,7 +246,15 @@ def test_process_death(tmp_path: Path, statement: str) -> None:
         assert s.read(candidate.ref).status == ("current" if committed else "missing")
         assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in s.root.iterdir())
     reopened = stream(tmp_path)
-    result = reopened.append(candidate, expected_revision=0)
+    # Both readers must see the same committed prefix without application repair.
+    with ThreadPoolExecutor(2) as pool:
+        views = list(pool.map(reopened.read, (candidate.ref, candidate.ref)))
+    assert views[0] == views[1] and views[0].status == (
+        "current" if committed else "missing"
+    )
+    retry = replace(candidate, event_id="e" * 32) if committed else candidate
+    result = reopened.append(retry, expected_revision=0)
+    assert result.version.event_id == candidate.event_id
     assert result.replayed == committed and result.version.position == 2
     assert reopened.check_current(result.version).status == "current"
 
@@ -489,6 +495,26 @@ def test_verify_reports_lost_boundary(tmp_path: Path) -> None:
     assert s.verify().problems and not s.verify().through
 
 
+def test_interrupted_verification_never_blocks_a_new_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import history
+
+    s = stream(tmp_path)
+    v = s.append(event(), expected_revision=0).version
+
+    def stop(*args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(history, "resolve", stop)
+        with pytest.raises(KeyboardInterrupt):
+            s.verify(page_bytes=1)
+    assert s.check_current(v).status == "current"
+    assert s.append(event("later"), expected_revision=0).version.position == 2
+    assert s.verify(page_bytes=1).through == 2
+
+
 def test_verify_stops_at_its_captured_tip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -571,3 +597,33 @@ def test_verify_rejects_an_unsafe_root_without_empty_success(tmp_path: Path) -> 
     s.root.parent.mkdir(parents=True)
     s.root.symlink_to(tmp_path)
     assert s.verify().problems[0].reason == "incomplete_history"
+
+
+@pytest.mark.parametrize(
+    "name", ["history-wal", "history-shm", "history", "initialized"]
+)
+@pytest.mark.parametrize("links", [0, 2])
+def test_last_close_can_unlink_only_a_side_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, links: int
+) -> None:
+    from harness_core.decisions import database
+
+    s = stream(tmp_path)
+    root = s.append(event(), expected_revision=0).version
+    original = os.stat
+    seen = False
+
+    def during_close(path: Any, *args: Any, **kw: Any) -> os.stat_result:
+        nonlocal seen
+        info = original(path, *args, **kw)
+        if path == name and kw.get("dir_fd") is not None:
+            seen = True
+            return os.stat_result((*info[:3], links, *info[4:]))
+        return info
+
+    with database.connection(s.root / "history", write=True):
+        monkeypatch.setattr(os, "stat", during_close)
+        result = s.check_current(root)
+        assert seen
+        vanished = links == 0 and name in {"history-wal", "history-shm"}
+        assert result.status == ("current" if vanished else "gap")

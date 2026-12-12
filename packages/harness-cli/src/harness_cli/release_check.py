@@ -524,7 +524,7 @@ def adapters(repo: Repository, base: str, candidate: str) -> list[str]:
 def binding(
     repo: Repository, commit: str, tree: Path, data: dict[str, Any], release: str | None
 ) -> dict[str, Any]:
-    # The conservative reader floor starts at the last change of the record or marker reader.
+    # The conservative reader floor starts at the last change of the record or storage reader.
     decisions = CORE / "decisions"
     floor = oid(
         repo.run(
@@ -730,7 +730,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         data = observe(tree, lib, work)
     stage("installed_matrix")
     report["retry"] = (
-        "Verify the decision and marker versions, team rules and the matrix driver output."
+        "Verify the decision and storage versions, team rules and the matrix driver output."
     )
     report["binding"] = binding(repo, candidate, tree, data, release)
     if catalog(tree) != after or catalog(approved) != before:

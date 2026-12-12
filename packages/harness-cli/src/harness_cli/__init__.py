@@ -14,6 +14,7 @@ _COMMANDS = {
     "leak": ("harness_cli.leak", "run"),
     "guard": ("harness_cli.guard", "run"),
     "board": ("harness_core.publication", "board_main"),
+    "decision": ("harness_cli.decision_verify", "run"),
     "release": ("harness_cli.release_check", "run"),
 }
 

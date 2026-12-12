@@ -1,55 +1,52 @@
-"""Call the read-only handler directly until the store switch."""
+"""Exercise the public store through the dispatcher and the read-only handler."""
 
 import json
 import sqlite3
 from contextlib import closing
-from unittest.mock import patch
 
 import pytest
 
-from harness_core import decisions as d
-from harness_core.decisions.sqlite_store import SQLiteStore
+from harness_cli import main
 
 from .test_decision_read import Invocation, digest
 from .test_decision_read import call as call
 
 
-@pytest.fixture
-def history(request: pytest.FixtureRequest) -> Invocation:
-    with patch.object(d, "DecisionStore", SQLiteStore):
-        return request.getfixturevalue("call")
-
-
-def test_verify_handler(
-    history: Invocation, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_verify_handler(call: Invocation, capsys: pytest.CaptureFixture[str]) -> None:
     from harness_cli import decision_verify
 
     args = [
         "verify",
         "--state-dir",
-        str(history.state),
+        str(call.state),
         "--tenant",
         digest("tenant"),
         "--project",
         digest("acme"),
         "--denylist",
-        str(history.denylist),
+        str(call.denylist),
     ]
-    assert decision_verify.run(args) == 0
+    assert main(["decision", *args]) == 0
     assert json.loads(capsys.readouterr().out)["examined"] == 1
-    (dbpath,) = history.state.glob("decisions/*/history")
+    (dbpath,) = call.state.glob("decisions/*/history")
     with closing(sqlite3.connect(dbpath, autocommit=True)) as db:
         db.execute("UPDATE ev SET body=?", (b"example-private-payload",))
-    assert decision_verify.run(args) == 3
+    assert main(["decision", *args]) == 3
     output = capsys.readouterr()
     assert (
         "example-private" not in output.out + output.err
-        and str(history.state) not in output.out
+        and str(call.state) not in output.out
     )
     (problem,) = json.loads(output.out)["problems"]
     assert problem["reason"] == "decision_payload" and problem["next_step"]
     assert problem["position"] == 1 and problem["dependents"] == 0 and problem["build"]
-    history.denylist.write_text("decision_payload\n")
+    call.denylist.write_text("decision_payload\n")
     assert decision_verify.run(args) == 1
     assert not capsys.readouterr().out
+
+
+def test_verify_requires_identity_and_policy(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["decision", "verify"]) == 2
+    assert "decision_usage" in capsys.readouterr().err

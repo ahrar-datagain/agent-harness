@@ -12,15 +12,15 @@ from harness_core import clock, files, journal, markdown, matrix, publication, s
 from harness_core import decisions as d
 from harness_core.checks import challenges, intake, premise
 from harness_core.checks.challenges import Evidence, Link, Reread
-from harness_core.decisions.storage import Index
 from harness_core.errors import HarnessError
 
+from ..decisions.test_store import sql_work
 from . import test_claims as claims_fixture
 from . import test_intake as primary
 from . import test_premise as prior
 from .scope_fixtures import Authority, scope_fixture, withdraw
 from .test_intake import digest
-from .test_journey import skip_fixture_flush, skip_fixture_sync
+from .test_journey import skip_fixture_sync
 
 
 class Decision(NamedTuple):
@@ -44,7 +44,6 @@ class Exchange:
 
 
 @patch.object(files, "_sync", skip_fixture_sync)
-@patch.object(Index, "flush", skip_fixture_flush)
 def exchange(
     root: Path,
     *,
@@ -752,7 +751,6 @@ def preflight(plan: prior.Proposal, receipt: d.Receipt) -> Decision:
 
 
 @patch.object(files, "_sync", skip_fixture_sync)
-@patch.object(Index, "flush", skip_fixture_flush)
 def single(
     *,
     phase: d.Phase = "edit",
@@ -896,7 +894,6 @@ def add_prior(
     # Same bulk-setup exception as the store tests. Restore barriers before measurement.
     with (
         patch.object(files, "_sync", skip_fixture_sync),
-        patch.object(Index, "flush", skip_fixture_flush),
     ):
         for i in range(start, end):
             ref = prior.raw_ref(parent, digest(f"earlier-{i}"))
@@ -918,7 +915,7 @@ def measure(
         patch.object(authority, "verify", wraps=authority.verify) as grants,
         patch.object(clock, "read_ns", wraps=clock.read_ns) as clocks,
         patch.object(markdown, "spans", wraps=markdown.spans) as parses,
-        patch.object(files, "read_state", wraps=files.read_state) as read,
+        sql_work() as sql,
         patch.object(journal, "read_since", wraps=journal.read_since) as scan,
         patch.object(store, "append", wraps=store.append) as write,
     ):
@@ -926,7 +923,7 @@ def measure(
     observed = (
         batch.call_count,
         sum(len(call.args[0]) for call in batch.call_args_list),
-        read.call_count,
+        sql["index_reads"],
         family.call_count,
         grants.call_count,
         clocks.call_count,
@@ -936,13 +933,14 @@ def measure(
         label,
         "unrelated",
         earlier,
-        "batches/pins/state/family/grants/clocks/parses",
+        "batches/pins/queries/family/grants/clocks/parses",
         observed,
         "journal scans",
         scan.call_count,
         "writes",
         write.call_count,
     )
+    assert sql["index_reads"] and not sql["sql_writes"]
     assert result.verdict == "allow" and not scan.called and not write.called
     return observed
 

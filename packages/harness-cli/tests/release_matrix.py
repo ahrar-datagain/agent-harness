@@ -13,7 +13,7 @@ from typing import Any
 
 from harness_core import matrix, skills
 from harness_core.checks import compatibility
-from harness_core.decisions import storage
+from harness_core.decisions import database
 
 
 def exercise(tree: Path, lib: Path) -> dict[str, Any]:
@@ -99,7 +99,7 @@ def exercise(tree: Path, lib: Path) -> dict[str, Any]:
         errors=errors,
         issues=report.issues,
         generation=compatibility.CURRENT,
-        marker=storage.Marker.schema,
+        marker=f"agent-harness/decision-sqlite/{database.FORMAT}",
         packages=packages,
     )
 

@@ -110,7 +110,7 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
             return answer(
                 "incompatible",
                 f"refused {family} record",
-                "Ask the lead to reconcile the whole store. A rebuild can leave a lasting gap.",
+                "Ask the lead to verify the decision history and reconcile the affected record or its reader.",
             )
         if not need.records or not all(map(_valid, need.records)):
             return unknown("unmeasured store generations")

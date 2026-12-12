@@ -1,7 +1,7 @@
 """Versioned decision facts. Only the premise can contain ordinary prose.
 
 An opaque digest identifies a source. It conveys no authority. All records from
-the file backend remain advisory at read time, while a Scope is a permission
+the decision store remain advisory at read time, while a Scope is a permission
 recorded only with source person, policy, or delegation; what a file or tool
 says about permissions is an Observation with subject="source".
 """

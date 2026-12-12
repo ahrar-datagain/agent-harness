@@ -1,4 +1,4 @@
-"""One public contract for each backend. Never inspect a journal or SQL table here."""
+"""The public contract. Never inspect a journal or SQL table here."""
 
 import datetime as dt
 from dataclasses import replace
@@ -8,8 +8,8 @@ import pytest
 
 from harness_core import clock, leak, paths
 from harness_core import decisions as d
-from harness_core.decisions.contract import Precondition, Store
-from harness_core.decisions.sqlite_store import SQLiteStore
+from harness_core.decisions import DecisionStore as Store
+from harness_core.decisions.contract import Precondition
 from harness_core.errors import HarnessError
 
 from .test_store import (
@@ -25,9 +25,9 @@ from .test_store import (
 )
 
 
-@pytest.fixture(params=[d.DecisionStore, SQLiteStore])
-def stream(request: pytest.FixtureRequest, tmp_path: Path) -> Store:
-    return request.param(
+@pytest.fixture
+def stream(tmp_path: Path) -> Store:
+    return Store(
         paths.resolve({"HOME": str(tmp_path)}),
         TENANT,
         ACME,
@@ -175,11 +175,8 @@ def test_unchanged_counter_survives_renewal(stream: Store) -> None:
         ).version.position
         == 6
     )
-    if isinstance(stream, d.DecisionStore):
-        assert stream.rebuild().through == 6
-    if isinstance(stream, SQLiteStore):
-        checked = stream.verify(page_bytes=1)
-        assert not checked.problems and checked.through == 6
+    checked = stream.verify(page_bytes=1)
+    assert not checked.problems and checked.through == 6
 
 
 def test_family_and_version_share_one_snapshot(stream: Store) -> None:

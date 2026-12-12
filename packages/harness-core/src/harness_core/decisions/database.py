@@ -14,6 +14,7 @@ from .contract import READ_BUDGET
 from .model import require
 from .storage import ZERO, sync
 
+FORMAT = 1
 DDL = """
 CREATE TABLE meta(
  id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT NOT NULL, fmt INTEGER NOT NULL,
@@ -38,7 +39,8 @@ BOUNDARY = """SELECT stream,fmt,hi,tip,
  coalesce((SELECT p FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),0),
  coalesce((SELECT seal FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),:zero)
  FROM meta WHERE id=1"""
-LIVE = {"history", "history-wal", "history-shm", "initialized", "lock", "lock.turn"}
+SIDE_FILES = {"history-wal", "history-shm"}
+LIVE = {"history", *SIDE_FILES, "initialized", "lock", "lock.turn"}
 STAGING = {"initial", "initial-journal", "initial-wal", "initial-shm"}
 
 
@@ -88,13 +90,16 @@ def check_files(root: Path, *, bootstrap: bool = False) -> bool:
                 entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 # The last connection can close while the side files are inspected.
-                if name in {"history-wal", "history-shm"}:
+                if name in SIDE_FILES:
                     continue
                 raise
             require(
                 stat.S_ISREG(entry.st_mode)
                 and entry.st_uid == os.geteuid()
-                and entry.st_nlink == 1
+                # stat can finish after the last close unlinks a side file.
+                and (
+                    entry.st_nlink == 1 or (entry.st_nlink == 0 and name in SIDE_FILES)
+                )
                 and stat.S_IMODE(entry.st_mode) == files.FILE_MODE,
                 "decision_gap",
             )
@@ -156,7 +161,7 @@ def boundary(db: sqlite3.Connection, stream: str) -> tuple[int, str]:
     if row is None:
         raise HarnessError("decision_gap")
     require(
-        row[:2] == (stream, 1) and row[2:4] == row[4:],
+        row[:2] == (stream, FORMAT) and row[2:4] == row[4:],
         "decision_gap",
     )
     return row[2], row[3]
@@ -187,8 +192,8 @@ def initialize(root: Path) -> None:
         with connection(stage, write=True, initial=True) as db:
             db.executescript(DDL)
             db.execute(
-                "INSERT INTO meta(id,stream,fmt,hi,tip) VALUES(1,?,1,0,?)",
-                (root.name, ZERO),
+                "INSERT INTO meta(id,stream,fmt,hi,tip) VALUES(1,?,?,0,?)",
+                (root.name, FORMAT, ZERO),
             )
             require(
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0),

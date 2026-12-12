@@ -25,6 +25,7 @@ from harness_core.checks import scope
 from harness_core.checks import target as t
 from harness_core.errors import HarnessError
 
+from ..decisions.test_store import sql_work
 from . import scope_fixtures as f
 from . import test_target as targets
 from .scope_fixtures import digest
@@ -1440,7 +1441,7 @@ def test_cost_scoped_record_counts(cases: Cases) -> None:
                 patch.object(store, "check_many", wraps=store.check_many) as snapshots,
                 patch.object(os, "open", wraps=os.open) as opens,
                 patch.object(os, "scandir", side_effect=AssertionError("scan")),
-                patch.object(os, "listdir", side_effect=AssertionError("listing")),
+                sql_work(store) as sql,
                 patch.object(store, "append", side_effect=AssertionError("write")),
             ):
                 got = check()
@@ -1451,8 +1452,12 @@ def test_cost_scoped_record_counts(cases: Cases) -> None:
                     src.resolves,
                     src.checks,
                     opens.call_count,
+                    sql["index_reads"],
                 )
                 assert operations[:4] == (4, 4, 1, 1)
+                assert (
+                    sql["index_reads"] == snapshots.call_count and not sql["sql_writes"]
+                )
                 counts.append(operations)
                 with pytest.raises(AssertionError, match="scan"):
                     os.scandir(store.root)
@@ -1491,7 +1496,7 @@ def test_cost_scoped_record_counts(cases: Cases) -> None:
                 selected,
                 "unrelated inventory records",
                 unrelated,
-                "snapshots grants resolutions authentications opens",
+                "snapshots grants resolutions authentications opens queries",
                 operations,
                 "minimum wall_ns cpu_ns peak_bytes",
                 tuple(map(min, zip(*timing, strict=True))),
