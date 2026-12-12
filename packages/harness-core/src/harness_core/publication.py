@@ -4,11 +4,13 @@ Only the publisher constructs a header. A parsed stamp proves field consistency,
 not origin. Receivers must supply trusted evidence for historical quotations.
 """
 
+import os
 import re
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Literal, NamedTuple, Self, cast
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Literal, NamedTuple, Never, Self, cast, override
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from zoneinfo import ZoneInfo
 
     from harness_core.clock import Clock
@@ -419,3 +421,198 @@ def check_author_time(
         except Exception:
             return unverified
     return TimeVerdict("allow", "clean")
+
+
+# A receipt records the exact input length so an added line terminator cannot
+# make two different bodies equivalent. The display line is always generated.
+def _entry(stamp: PublicationStamp, zone: str, body: bytes) -> bytes:
+    utc = stamp.published_at.utc if stamp.published_at else "unavailable"
+    start = f"<!-- publication {stamp.event_id} {utc} {zone} {len(body)} -->\n"
+    newline = b"" if body.endswith(b"\n") else b"\n"
+    end = f"<!-- end {stamp.event_id} -->\n"
+    return (start + stamp.header() + "\n").encode() + body + newline + end.encode()
+
+
+def _previous(
+    fd: int, offset: int, eof: int, event_id: str, zone: str, body: bytes
+) -> PublicationStamp | None:
+    """Scan only the supplied suffix, in buffered chunks even for very long lines.
+
+    Another writer may have landed first. Recover only a fully matching receipt,
+    never just the ID or a rerendering of a body with different line endings.
+    """
+    import io
+
+    from harness_core import clock
+    from harness_core.errors import HarnessError
+
+    prefix = f"<!-- publication {event_id} ".encode()
+    found = None
+    with os.fdopen(fd, "rb", closefd=False) as reader:
+        reader.seek(offset)
+        start = True
+        while offset < eof:
+            part = reader.readline(min(io.DEFAULT_BUFFER_SIZE, eof - offset))
+            if not part or (start and prefix.startswith(part)):
+                raise HarnessError("board_conflict")
+            if start and part.startswith(prefix):
+                if found is not None:
+                    raise HarnessError("board_conflict")
+                utc = part[len(prefix) :].partition(b" ")[0]
+                try:
+                    if utc == b"unavailable":
+                        stamp = PublicationStamp(event_id, "unavailable", None)
+                    else:
+                        instant = _projection(
+                            _validate_time(utc.decode("ascii")), clock.zone(zone)
+                        )
+                        stamp = PublicationStamp(event_id, "ok", instant)
+                except HarnessError, ValueError, OverflowError:
+                    raise HarnessError("board_conflict") from None
+                block = _entry(stamp, zone, body)
+                if os.pread(fd, len(block), offset) != block:
+                    raise HarnessError("board_conflict")
+                found = stamp
+            offset += len(part)
+            start = part.endswith(b"\n")
+    return found
+
+
+def _board_size(fd: int, path: Path) -> int:
+    import stat
+
+    from harness_core.errors import HarnessError
+
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+        or not os.path.samestat(info, path.lstat())
+    ):
+        raise HarnessError("board_unsafe")
+    return info.st_size
+
+
+def append_board(
+    path: Path,
+    text: str,
+    *,
+    zone: str,
+    clock: Clock | None = None,
+    event_id: str | None = None,
+    expected_offset: int | None = None,
+    lookup: EventLookup | None = None,
+) -> PublicationStamp:
+    """Append one exact UTF-8 body under a cooperative sibling lock.
+
+    For retries supply the same event ID and a lower bound taken before the
+    first attempt. A mismatch or uncertain write needs reconciliation. With
+    neither argument every invocation is a new event. Preserve existing modes.
+    """
+    from harness_core import clock as clocks
+    from harness_core import files
+    from harness_core.errors import HarnessError, os_error
+
+    if (event_id is None) != (expected_offset is None) or (
+        event_id is not None
+        and (
+            not re.fullmatch("[0-9a-f]{32}", _string(event_id))
+            or type(expected_offset) is not int
+            or expected_offset < 0
+        )
+    ):
+        raise HarnessError("board_invalid_retry")
+    if not _string(text).strip():
+        raise HarnessError("board_empty")
+    verdict = check_author_time(text, lookup=lookup)
+    if verdict.action != "allow":
+        raise HarnessError(f"board_{verdict.reason}")
+    clocks.zone(_string(zone))
+    try:
+        body = text.encode("utf-8")
+        lock = path.with_name(f".{path.name}.lock")
+        # open_private_append would chmod an existing shared board.
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        if not expected_offset:
+            flags |= os.O_CREAT
+        with files.exclusive_lock(lock):
+            fd = os.open(path, flags, files.FILE_MODE)
+            try:
+                size = _board_size(fd, path)
+                stamp = None
+                if expected_offset is not None and event_id is not None:
+                    if size < expected_offset:
+                        raise HarnessError("board_conflict")
+                    stamp = _previous(fd, expected_offset, size, event_id, zone, body)
+                if stamp is None:
+                    tail = os.pread(fd, 1, size - 1) if size else b""
+                    if size and not tail:
+                        raise HarnessError("board_conflict")
+                    stamp = publication_stamp(zone=zone, clock=clock, event_id=event_id)
+                    separator = b"\n" if tail and tail != b"\n" else b""
+                    data = separator + _entry(stamp, zone, body)
+                    if os.write(fd, data) != len(data):
+                        raise HarnessError("board_short_write")
+                    size += len(data)
+                # Re-sync even after a retry of an uncertain previous sync.
+                os.fsync(fd)
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+                if _board_size(fd, path) != size:
+                    raise HarnessError("board_conflict")
+                return stamp
+            finally:
+                os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise os_error("board", exc) from None
+
+
+def board_main(argv: Sequence[str]) -> int:
+    """Receive the dispatcher tail. Never echo argparse input or stdin on errors."""
+    import argparse
+    import sys
+    from pathlib import Path
+
+    from harness_core.errors import HarnessError, value_free_main
+
+    class Parser(argparse.ArgumentParser):
+        @override
+        def error(self, message: str) -> Never:
+            self.exit(2, "error code=board_usage\n")
+
+    def main() -> int:
+        parser = Parser(prog="harness board", allow_abbrev=False)
+        parser.add_argument("action", choices=["append"])
+        parser.add_argument("path", type=Path)
+        parser.add_argument("--zone", required=True)
+        parser.add_argument("--event-id")
+        parser.add_argument("--expected-offset", type=int)
+        args = parser.parse_args(argv)
+        if (args.event_id is None) != (args.expected_offset is None):
+            parser.error("board_usage")
+        try:
+            stamp = append_board(
+                args.path,
+                sys.stdin.buffer.read().decode("utf-8"),
+                zone=args.zone,
+                event_id=args.event_id,
+                expected_offset=args.expected_offset,
+            )
+        except HarnessError as exc:
+            if exc.code == "board_current_stamp":
+                print(TimeVerdict("hold", "current_stamp").message, file=sys.stderr)
+            raise
+        print(f"clock_status={stamp.clock_status} event_id={stamp.event_id}")
+        return 0
+
+    return value_free_main(main)
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(board_main(sys.argv[1:]))
