@@ -262,7 +262,7 @@ def t3_check() -> Check:
         "t3",
         "t3.missing",
         "you",
-        "The optional T3 Code command is not on PATH.",
+        "The T3 Code command is not on PATH.",
         "Install T3 Code if you want to use it.",
         True,
     )

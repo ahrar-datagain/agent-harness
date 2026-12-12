@@ -483,6 +483,19 @@ def _home(item: str) -> skills.Home:
     return skills.Home(provider, Path(directory))
 
 
+def link_refusal(reason: str | None) -> tuple[str, str, str]:
+    """Return the explanation, next step and diagnostic code for a link left alone."""
+    code = reason or "skill_io_error"
+    what, fix = _MESSAGES.get(
+        code,
+        (
+            "Cannot verify this location.",
+            "Check the agent's skills folder and try again.",
+        ),
+    )
+    return f"left alone. {what}", fix, code
+
+
 def _install(
     root: Path,
     release: skills.Manifest,
@@ -518,15 +531,8 @@ def _install(
             message = "would install"
         else:
             blocked = True
-            code = row.reason or "skill_io_error"
-            what, fix = _MESSAGES.get(
-                code,
-                (
-                    "Cannot verify this location.",
-                    "Check the agent's skills folder and try again.",
-                ),
-            )
-            message = f"left alone. {what} {fix} [{code}]"
+            what, fix, code = link_refusal(row.reason)
+            message = f"{what} {fix} [{code}]"
         print(f"{label} / {name}  {message}")
     print(
         "Links point to this checkout. Use git pull to update existing skills. Run uv run harness skills install again for new skills."

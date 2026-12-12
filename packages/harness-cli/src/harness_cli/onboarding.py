@@ -148,32 +148,21 @@ def link_check(label: str, row: skills.Row) -> Check:
         return Check(
             "skills", "skills.link", "fix", f"The link for {label} is {reason}.", RETRY
         )
-    if row.state == "foreign" or row.reason in (
+    what, fix, code = authoring.link_refusal(row.reason)
+    needs_user = row.state == "foreign" or code in (
         "skill_darwin_copy_unsupported",
         "skill_identity_unsupported",
         "skill_existing_copy",
-    ):
-        return Check(
-            "skills",
-            "skills.link",
-            "you",
-            f"{label} was left alone. Something else has that name.",
-            "Preserve the existing item and choose a different skill name or agent.",
-        )
-    if row.reason == "skill_generation_conflict":
-        return Check(
-            "skills",
-            "skills.link",
-            "you",
-            f"{label} belongs to another release.",
-            "Check the existing link before using this checkout.",
-        )
+        "skill_generation_conflict",
+    )
+    if not needs_user:
+        what += f" [{code}]"
     return Check(
         "skills",
         "skills.link",
-        "unknown",
-        f"Could not verify {label} ({row.reason or row.state}).",
-        "Check permissions on the agent's skills folder, then run uv run harness doctor.",
+        "you" if needs_user else "unknown",
+        f"{label}  {what}",
+        fix,
     )
 
 

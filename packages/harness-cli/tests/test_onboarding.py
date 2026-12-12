@@ -361,6 +361,7 @@ def test_failed_repair_and_retry(
         c for c in data["checks"] if c["section"] == "skills" and c["state"] != "ok"
     ]
     assert len(blocked) == 1 and "permissions" in blocked[0]["next"]
+    assert "skill_io_error" in blocked[0]["message"]
     done = report(capsys, "onboard", 0)
     assert len(done["changes"]) == 1 and "Claude Code" in done["changes"][0]
 
@@ -544,3 +545,27 @@ def test_source_changed_during_install(
     assert not data["changes"] and not (home / ".claude/skills/example").exists()
     assert "example" in check(data, "checkout.validation")["message"]
     assert check(data, "skills.failed")["state"] == "unknown"
+
+
+def test_missing_t3_is_optional_once(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for command in ("doctor", "onboard"):
+        assert harness_cli.main([command]) == 3
+        output = capsys.readouterr().out
+        line = next(line for line in output.splitlines() if "T3 Code command" in line)
+        assert line.lower().count("optional") == 1
+
+
+def test_shared_refusal(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    agent(home, "claude")
+    original = home / ".claude/skills/example"
+    original.mkdir(parents=True)
+    assert harness_cli.main(["skills", "install"]) == 3
+    installed = capsys.readouterr().out
+    assert "your own older copy" in installed and "move it outside" in installed
+    for command in ("doctor", "onboard"):
+        item = check(report(capsys, command, 3), "skills.link")
+        assert item["state"] == "you"
+        assert f"{item['message']} {item['next']}" in installed
+    assert original.is_dir() and not original.is_symlink()
