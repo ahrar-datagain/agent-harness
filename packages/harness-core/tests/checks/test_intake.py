@@ -945,13 +945,19 @@ def test_receiver_selects_required_subjects(sample: History) -> None:
 
 
 def test_file_history_cannot_support_acceptance(tmp_path: Path) -> None:
-    h = history(tmp_path, file_sourced=True)
+    with pytest.raises(HarnessError, match="decision_authority"):
+        history(tmp_path / "file-scope", file_sourced=True)
+    h = history(tmp_path / "valid")
     request = replace(h.request(), boundary="acceptance")
-    assert all(
-        v.status == "current" and v.provenance and v.provenance.source == "file"
+    views = tuple(
+        replace(v, provenance=replace(v.provenance, source="file"))
+        if v.provenance and not isinstance(v.record, d.Scope)
+        else v
         for v in h.db.check_many(request.versions())
     )
-    held(read(h, request))
+    assert any(v.provenance and v.provenance.source == "file" for v in views)
+    with patch.object(h.db, "check_many", return_value=views):
+        held(read(h, request))
 
 
 def test_each_pin_requires_its_own_source(sample: History) -> None:

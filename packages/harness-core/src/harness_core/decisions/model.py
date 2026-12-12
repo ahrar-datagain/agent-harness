@@ -1,7 +1,9 @@
 """Versioned decision facts. Only the premise can contain ordinary prose.
 
 An opaque digest identifies a source. It conveys no authority. All records from
-the file backend, including person and policy references, remain advisory.
+the file backend remain advisory at read time, while a Scope is a permission
+recorded only with source person, policy, or delegation; what a file or tool
+says about permissions is an Observation with subject="source".
 """
 
 import json
@@ -355,9 +357,10 @@ class Provenance(Fact):
     """Identify who the authority comes from, not who typed the event.
 
     A person or policy Scope grant names the person or admin who approved it,
-    never a non-person holder who will use it, also when a lead applies the
-    policy or hands a project over. Everybody else delegates by narrowing a
-    parent Scope they already hold.
+    never whoever will use it except a person acting as a person, also when a
+    lead applies the policy or hands a project over. Everybody else delegates by
+    narrowing a parent Scope they already hold. Files and recorders cannot
+    issue Scope grants.
     """
 
     source: Literal["file", "person", "policy", "delegation", "recorder"]
@@ -370,6 +373,13 @@ class Provenance(Fact):
 
 @dataclass(frozen=True)
 class Scope(Fact):
+    """A recorded permission, sourced only from person, policy, or delegation.
+
+    A file or recorder cannot give a permission and is never recorded as a
+    Scope; what a file or tool says about permissions is an Observation with
+    subject="source".
+    """
+
     kind: ClassVar[Kind] = "scope"
     policy_version: Positive
     workflow: Digest
@@ -705,23 +715,19 @@ class Event(Fact):
         if isinstance(body, Scope):
             require(self.ref.key.action in body.allowed)
             origin = self.provenance
+            require(
+                origin.source in ("person", "policy", "delegation"),
+                "decision_authority",
+            )
             require((body.parent is not None) == (origin.source == "delegation"))
-            if origin.source in ("file", "recorder"):
-                require(
-                    not {
-                        "production",
-                        "elevate_reviewer",
-                        "approve_unit",
-                        "deploy",
-                    }.intersection(body.allowed)
-                    and body.role != "lead",
-                    "decision_authority",
-                )
-            elif origin.source in ("person", "policy"):
+            if origin.source in ("person", "policy"):
                 require(
                     origin.role in ("person", "admin")
                     and (origin.source != "person" or origin.role == "person")
-                    and (origin.actor != body.actor or body.role == "person"),
+                    and (
+                        origin.actor != body.actor
+                        or origin.role == body.role == "person"
+                    ),
                     "decision_authority",
                 )
         if isinstance(body, Observation):

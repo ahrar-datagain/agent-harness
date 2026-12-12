@@ -236,16 +236,39 @@ def _delegation(name: str, parent: d.VersionRef) -> d.Event:
 @pytest.mark.parametrize("source", ["file", "recorder"])
 def test_advisory_scope_cannot_delegate(tmp_path: Path, source: str) -> None:
     s = store(tmp_path)
-    root = event(origin=dataclasses.replace(ORIGIN, source=source, role="writer"))
-    parent = s.append(root, expected_revision=0).version
-    assert s.check_current(parent).record == SCOPE
-    child = _delegation("child", parent)
-    marker = s.root / "commit.json"
-    before = marker.read_bytes(), day_file(s).read_bytes()
     with pytest.raises(HarnessError, match="decision_authority"):
-        s.append(child, expected_revision=0)
-    assert (marker.read_bytes(), day_file(s).read_bytes()) == before
-    assert s.read(child.ref).status == "missing"
+        event(origin=dataclasses.replace(ORIGIN, source=source, role="writer"))
+    base = s.append(event("base"), expected_revision=0).version
+    assert s.check_current(base).record == SCOPE
+    forged_root = _hand_write_scope_line(
+        s,
+        name=f"forged-{source}",
+        action="edit",
+        allowed=("edit",),
+        origin_source=source,
+        origin_role="writer",
+        origin_actor=SCOPE.actor,
+        holder_role=SCOPE.role,
+        holder_actor=SCOPE.actor,
+        lead=SCOPE.lead,
+    )
+    child = _hand_write_scope_line(
+        s,
+        name=f"child-{source}",
+        action="edit",
+        allowed=("edit",),
+        origin_source="delegation",
+        origin_role=SCOPE.role,
+        origin_actor=SCOPE.actor,
+        holder_role=SCOPE.role,
+        holder_actor=SCOPE.actor,
+        lead=SCOPE.lead,
+        parent=forged_root,
+    )
+    report = s.rebuild()
+    assert "incomplete_history" in report.gaps and report.through == 1
+    assert s.read(forged_root.ref).status != "current"
+    assert s.read(child.ref).status != "current"
 
 
 @pytest.mark.parametrize("source", ["person", "policy"])
@@ -275,34 +298,38 @@ def test_delegation_chain_tracks_its_root(tmp_path: Path, source: str) -> None:
 def test_legacy_delegation_stops_at_forbidden_edge(
     tmp_path: Path, pending: bool
 ) -> None:
-    from unittest.mock import patch
-
     s = store(tmp_path)
-    root = event(origin=dataclasses.replace(ORIGIN, source="file", role="writer"))
-    parent = s.append(root, expected_revision=0).version
+    with pytest.raises(HarnessError, match="decision_authority"):
+        event(origin=dataclasses.replace(ORIGIN, source="file", role="writer"))
+    base = s.append(event("base"), expected_revision=0).version
     path = day_file(s)
     prefix = path.stat().st_size
-    child = _delegation("child", parent)
-    # Model the old writer admitting a new child family. Keep real journal bytes,
-    # intent, receipts and projections. All recovery runs with the actual checks.
-    with patch.object(s, "_check", return_value=None):
-        if pending:
-            _interrupt_after_line(s, child, 0)
-        else:
-            s.append(child, expected_revision=0)
+    # Model an old writer that recorded a file-sourced Scope line in either phase.
+    # Keep real journal bytes and markers; all recovery runs with the actual checks.
+    legacy = _hand_write_scope_line(
+        s,
+        name="legacy-file-scope",
+        action="edit",
+        allowed=("edit",),
+        origin_source="file",
+        origin_role="writer",
+        origin_actor=SCOPE.actor,
+        holder_role=SCOPE.role,
+        holder_actor=SCOPE.actor,
+        lead=SCOPE.lead,
+        pending=pending,
+    )
     history = path.read_bytes()
     assert history.count(b"\n") == 2
     if pending:
-        with pytest.raises(HarnessError, match="decision_gap"):
-            s.append(child, expected_revision=0)
-        assert s.read(child.ref).gaps == ("dirty_preparing",)
+        assert s.read(legacy.ref).gaps == ("dirty_preparing",)
     report = s.rebuild()
-    assert report.gaps == ("incomplete_history",) and report.through == 1
+    assert "incomplete_history" in report.gaps and report.through == 1
     assert report.cursor.offset(path.stem) == prefix
-    assert s.check_current(parent).gaps == ("incomplete_history",)
-    assert s.read(child.ref).status != "current"
+    assert s.check_current(base).gaps == ("incomplete_history",)
+    assert s.read(legacy.ref).status != "current"
     with pytest.raises(HarnessError, match="decision_gap"):
-        s.append(child, expected_revision=0)
+        s.append(event("after"), expected_revision=0)
     assert path.read_bytes() == history
 
 
@@ -1972,6 +1999,7 @@ def _hand_write_scope_line(
     conditions: tuple[str, ...] = (),
     exclusions: tuple[str, ...] = (),
     parent: d.VersionRef | None = None,
+    pending: bool = False,
 ) -> d.VersionRef:
     """Append a valid chain-linked journal line by hand, bypassing Event.validate and _check."""
     key = d.DecisionKey(TENANT, ACME, digest("unit"), action, 1, digest(f"raw-{name}"))
@@ -2024,13 +2052,29 @@ def _hand_write_scope_line(
     path = day_file(s)
     with path.open("ab") as fh:
         fh.write(raw)
-    new_marker = {
-        **old_marker,
-        "position": line_dict["position"],
-        "chain": storage.digest(line_dict),
-        "event_id": event_id,
-        "end": old_marker["end"] + len(raw),
-    }
+    if pending:
+        new_marker = {
+            **old_marker,
+            "phase": "preparing",
+            "pending": storage.Pending(
+                line_dict["position"],
+                event_id,
+                storage.digest(line_dict),
+                old_marker["day"],
+                old_marker["end"],
+                clock.utc_stamp(0),
+            ).to_dict(),
+        }
+    else:
+        new_marker = {
+            **old_marker,
+            "phase": "complete",
+            "position": line_dict["position"],
+            "chain": storage.digest(line_dict),
+            "event_id": event_id,
+            "end": old_marker["end"] + len(raw),
+            "pending": None,
+        }
     files.atomic_write(marker_path, dm.canonical(new_marker).encode())
     return d.VersionRef(ref, 1, event_id, line_dict["position"])
 
@@ -2098,14 +2142,16 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             )
         elif src == "policy":
             expected = issuer_role in ("person", "admin") and (
-                not same_actor or holder_role == "person"
+                not same_actor or issuer_role == holder_role == "person"
             )
         elif src == "delegation":
             # Holder authority is checked in DecisionStore._check, where the
             # parent record is read; Event.validate alone cannot know the holder.
             expected = True
         else:
-            expected = holder_role != "lead"
+            # Files and recorders cannot grant permissions; what a file or tool
+            # says about permissions is an Observation(subject="source").
+            expected = False
 
         try:
             ev = d.Event(child_ref, digest("ev")[:32], 1, origin, body)
@@ -2122,7 +2168,7 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             else:
                 assert dm.decode(dm.encode(ev)) == ev
 
-        # Also check privileged action ("production") for advisory sources.
+        # Also check privileged action ("production") for file and recorder sources.
         if src in ("file", "recorder"):
             priv_body = dataclasses.replace(body, allowed=("production",))
             with pytest.raises(HarnessError, match="decision_authority"):
@@ -2132,9 +2178,12 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
         f"{len(mismatches)} authority matrix mismatches, first 5: {mismatches[:5]}"
     )
 
-    # End-to-end real-store check: valid person/policy roots + lead narrowing delegation work,
-    # while wider delegation is still refused.
+    # End-to-end real-store check: valid person/policy roots (including a person
+    # holding their own grant and an admin policy for another person) + lead
+    # narrowing delegation work, wider delegation is refused, and file/recorder
+    # statements about permissions still record as Observation(subject="source").
     s = store(tmp_path)
+    last_root: d.VersionRef | None = None
     for src_name, issuer_role in (("person", "person"), ("policy", "admin")):
         root_origin = d.Provenance(
             cast(Any, src_name),
@@ -2155,6 +2204,7 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             event(f"root-{src_name}", body=lead_body, origin=root_origin),
             expected_revision=0,
         ).version
+        last_root = root
         delegated_origin = d.Provenance(
             "delegation",
             SOURCE,
@@ -2181,6 +2231,50 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
                 event(f"wider-{src_name}", body=wider, origin=delegated_origin),
                 expected_revision=0,
             )
+    self_person = digest("self-person")
+    for label, src_name, issuer_role, issuer_actor in (
+        ("person-self-person", "person", "person", self_person),
+        ("policy-person-self-person", "policy", "person", self_person),
+        ("policy-admin-other-person", "policy", "admin", digest("other-admin")),
+    ):
+        person_body = dataclasses.replace(
+            SCOPE,
+            actor=self_person,
+            role="person",
+            lead=lead_actor,
+            allowed=("edit", "read"),
+        )
+        person_origin = d.Provenance(
+            cast(Any, src_name),
+            SOURCE,
+            digest(label),
+            issuer_actor,
+            cast(Any, issuer_role),
+            digest("run"),
+        )
+        rec = s.append(
+            event(label, body=person_body, origin=person_origin), expected_revision=0
+        ).version
+        assert s.check_current(rec).status == "current"
+    assert last_root is not None
+    for obs_src in ("file", "recorder"):
+        obs_origin = d.Provenance(
+            cast(Any, obs_src),
+            SOURCE,
+            digest(f"obs-{obs_src}"),
+            digest(f"obs-actor-{obs_src}"),
+            "recorder",
+            digest("run"),
+        )
+        obs = s.append(
+            event(
+                f"obs-source-{obs_src}",
+                body=dataclasses.replace(observation(last_root), subject="source"),
+                origin=obs_origin,
+            ),
+            expected_revision=0,
+        ).version
+        assert s.check_current(obs).status == "current"
     assert not s.rebuild().gaps
 
 
@@ -2260,6 +2354,53 @@ _FORBIDDEN_GRANT_CASES = [
         False,
         "writer",
     ),
+    # B-37: an admin applying a policy cannot grant it to the same actor as person.
+    (
+        "b37-admin-policy-self-person",
+        "read",
+        ("read",),
+        "policy",
+        "admin",
+        True,
+        "person",
+    ),
+    # File and recorder sources cannot record a Scope grant at all.
+    (
+        "recorder-writer-self-edit",
+        "edit",
+        ("edit",),
+        "recorder",
+        "writer",
+        True,
+        "writer",
+    ),
+    (
+        "recorder-recorder-writer-edit",
+        "edit",
+        ("edit",),
+        "recorder",
+        "recorder",
+        False,
+        "writer",
+    ),
+    (
+        "file-writer-self-edit",
+        "edit",
+        ("edit",),
+        "file",
+        "writer",
+        True,
+        "writer",
+    ),
+    (
+        "file-person-writer-edit",
+        "edit",
+        ("edit",),
+        "file",
+        "person",
+        False,
+        "writer",
+    ),
 ]
 
 
@@ -2281,7 +2422,7 @@ def test_forbidden_grants_cannot_be_recorded(
     case_name: str,
     action: d.Action,
     allowed: tuple[d.Action, ...],
-    origin_source: Literal["person", "policy"],
+    origin_source: Literal["person", "policy", "file", "recorder"],
     origin_role: d.Role,
     self_actor: bool,
     holder_role: d.Role,
@@ -2329,7 +2470,7 @@ def test_forbidden_grants_do_not_survive_rebuild(
     case_name: str,
     action: d.Action,
     allowed: tuple[d.Action, ...],
-    origin_source: Literal["person", "policy"],
+    origin_source: Literal["person", "policy", "file", "recorder"],
     origin_role: d.Role,
     self_actor: bool,
     holder_role: d.Role,
@@ -2362,7 +2503,10 @@ def test_forbidden_grants_do_not_survive_rebuild(
     assert s.read(tampered_ver.ref).status != "current"
 
 
-def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
+@pytest.mark.parametrize("pending", [False, True], ids=("complete", "preparing"))
+def test_hand_written_valid_grant_rebuilds_cleanly(
+    tmp_path: Path, pending: bool
+) -> None:
     """Calibrates _hand_write_scope_line so rebuild failures above prove Event.validate."""
     s = store(tmp_path)
     good_origin = d.Provenance(
@@ -2380,6 +2524,7 @@ def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
         holder_role="lead",
         holder_actor=digest("lead-actor"),
         lead=digest("lead-actor"),
+        pending=pending,
     )
     report = s.rebuild()
     assert not report.gaps and report.through == 2
