@@ -39,6 +39,7 @@ _RUN = re.compile(r"\\.|`+")
 _ESCAPED = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
 _COMMENT = re.compile("<!--")
 _REF = re.compile(r"\[([^\[\]\r\n]+)\]\[([^\[\]\r\n]*)\]")
+_ANGLE = re.compile(r"[ \t]*(?:\r?\n[ \t]*)?<[^<>\r\n]*>")
 _AUTO = re.compile(r"<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>")
 _TITLE = re.compile(r"""\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\))\s*""")
 _DEF = re.compile(r"(?m)^[ \t>]*\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]*)?")
@@ -251,8 +252,11 @@ def _links(text: str) -> Iterator[Span]:
     parens: list[int] = []
     label_end = -1
     active = False
-    for m in re.finditer(r"[\[\]()]|<|\r?\n[ \t]*\r?\n", plain):
+    literal_end = 0
+    for m in re.finditer(r"""[\[\]()<"']|\r?\n[ \t]*\r?\n""", plain):
         p = m.start()
+        if p < literal_end:
+            continue
         match m[0]:
             case "[":
                 brackets += 1
@@ -264,6 +268,19 @@ def _links(text: str) -> Iterator[Span]:
                 parens.append(start)
                 if start:
                     active = True
+                    # An angle destination can contain literal parentheses.
+                    if angle := _ANGLE.match(plain, start):
+                        literal_end = angle.end()
+            case '"' | "'" if active and parens[-1] and plain[p - 1].isspace():
+                # Escapes are already masked. Only a complete quoted title
+                # at the outer link level shields its delimiters.
+                title = _TITLE.match(plain, p - 1)
+                if (
+                    title
+                    and plain.startswith(")", title.end())
+                    and not re.search(r"\r?\n[ \t]*\r?\n", title[0])
+                ):
+                    literal_end = title.end()
             case ")" if parens:
                 link_start = parens.pop()
                 if link_start:

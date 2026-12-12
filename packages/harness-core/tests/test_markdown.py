@@ -19,6 +19,12 @@ from harness_core.markdown import mask_code, spans
         ("[outer [inner]](a(b)c 'tip')", ["a(b)c"]),
         ('<https://example.test/a> [a](b "text")', ["https://example.test/a", "b"]),
         ("[label](\n  relative.md\n)", ["relative.md"]),
+        ('[a](<a(b> "quoted )") [b](b)', ["a(b", "b"]),
+        ("[a](a 'quoted (') [b](<a)b>)", ["a", "a)b"]),
+        (r'[a](<x\>a(b> "title \" (")', [r"x\>a(b"]),
+        ('"[x](a)" and <https://example.test/a>', ["a", "https://example.test/a"]),
+        ("[a](a(b)c 'line\n( title')", ["a(b)c"]),
+        ('[a](bad "unclosed (\n\n[b](b)', ["b"]),
     ],
 )
 def test_destinations(text: str, destinations: list[str]) -> None:
