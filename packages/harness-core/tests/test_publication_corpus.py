@@ -121,6 +121,9 @@ OFFSET_HISTORY = (
     "Run 3 ended at 2025-08-03T07:25:40+05:45.",
     "The board says 13:15 UTC +02:00.",
     "El envío finalizó a las 18:20 UTC+05:30 según el registro.",
+    "El envío finalizó a las 18:20 +05:30 según el registro.",
+    "Le traitement a pris fin à 18:20+05:30 d’après le journal.",
+    "At 15:10 UTC + 05:30, the run ended.",
 )
 OFFSET_CURRENT = (
     "Current time: 16&colon;40 UTC.",
@@ -134,6 +137,8 @@ OFFSET_CURRENT = (
     "The board says 14:36 (+05:30) by the hook clock.",
     "The build finished at 14:36 UTC+5:30, and now it is 15:10 UTC.",
     "Current time: 14:36 UTC (+05:30).",
+    "The job ended at 15:10 +05:30 and now it is 16:40 UTC.",
+    "The job ended at 15:10 UTC + 05:30 by the hook clock.",
     "The test ended at 14:36 +0545, now 15:10 -03:30.",
     "The test ended, and the time (UTC+05:45) is 15:10.",
     "At 14:36 UTC+05:30, the run ended and now it is 15:10.",
@@ -195,6 +200,8 @@ ILLUSTRATIONS = (
     "Sample status line: status (UTC) is 16:40.",
     "An illustrative header: current time: 16:40.",
     "For example, status at 12:11.",
+    "For example, the time is 16.40.",
+    "Example header text: the time is 16:40.",
     "Sample output: now (UTC) it is 12:11.",
     "Here is an example: current time is 12:11.",
     "As an example, the time (UTC) is 12:11.",
@@ -216,6 +223,10 @@ NEW_TOPIC = (
     "Example header text: ready, status 16:40.",
     "The sample was revised, now 16:40.",
     "The example passed and status 16:40 UTC.",
+    "The example passed, and the time is 11:10 UTC.",
+    "The job finished and the time is 11.10.",
+    "At 15:10 UTC+05:30, the run ended and status is 11:10 UTC.",
+    "At 15:10 UTC+05:30, the run ended and the time is 11:10 UTC.",
     "At 12:11 UTC+02:30, the job finished, status 14:18 UTC.",
     "Example: 12:11 and current time is sixteen forty.",
 )

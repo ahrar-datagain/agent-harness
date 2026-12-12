@@ -271,15 +271,15 @@ class TimeVerdict(NamedTuple):
 
 # Detection is independent of the wall clock. Find clock tokens only after the
 # structural pass, then evaluate the roles of the individual tokens in prose.
-# A signed zone qualifies a clock or a zone name. Normalize only the suffix
-# before tokenization, preserving UTC/GMT labels and the following prose.
+# Normalize a named zone to its label. A bare offset stays attached to
+# the time token as zone evidence for a source-attributed historical event.
+_ZONE_NUMBER = r"(?:[01]?\d|2[0-3])(?::?[0-5]\d)?(?!\d|:\d)"
 _OFFSET = re.compile(
-    r"(\b(?:UTC|GMT)|:\d\d(?:[.,]\d++)?)\s*+(\(\s*+)?"
-    r"[+−-](?:[01]?\d|2[0-3])(?::?[0-5]\d)?(?!\d|:\d)(?(2)\s*\))",
-    re.I,
+    rf"(\b(?:UTC|GMT))\s*+(\(\s*+)?[+−-]\s*+{_ZONE_NUMBER}(?(2)\s*\))", re.I
 )
 _TIME = re.compile(
     r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
+    rf"(?P<offset>\s*+(?P<paren>\(\s*+)?[+−-]{_ZONE_NUMBER}(?(paren)\s*\)))?"
     r"|(?P<dot>(?<![\w.])(?:[01]?\d|2[0-3])\.[0-5]\d(?:\.[0-5]\d)?(?![\w.]?\d))"
     r"|\b(?:1[0-2]|0?[1-9])\s*[ap]\.?m\b",
     re.I,
@@ -295,7 +295,7 @@ _CURRENT = re.compile(
     re.I,
 )
 # Decimal numbers and number words need explicit clock context.
-_DOT_LABEL = re.compile(r"\b(?:status|time)(?:\s*\(UTC\))?[\W_]*$", re.I)
+_DOT_LABEL = re.compile(r"\b(?:status|time)(?:\s*\(UTC\))?(?:\s+is)?[\W_]*$", re.I)
 _SMALL = r"(?:one|two|three|four|five|six|seven|eight|nine)"
 _TEENS = r"(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
 _SPOKEN = re.compile(
@@ -311,10 +311,12 @@ _EXAMPLE = re.compile(
     r"(?:^[\W_]*+(?:\d+[.)]\s+)?(?:an?\s+)?|\b(?:for|as an|here is an|this is an)\s+)"
     r"(?:examples?|sample|illustrative)\b"
     r"(?:[\s_-]++(?:message|header|text|output|line|format|label|status|template)\b)*+"
-    r"[\W_]*+(?:(?:the\s+)?(?:status|time)\b(?:\s+at)?[\W_]*+)?$",
+    r"[\W_]*+(?:(?:the\s+)?(?:status|time)\b(?:\s+(?:at|is))?[\W_]*+)?$",
     re.I,
 )
-_TOPIC = re.compile(r"(?:,|\band\b)\s*(?:the\s+)?(?:time|status)[\W_]*$", re.I)
+_TOPIC = re.compile(
+    r"(?:,|\band\b)\s*(?:the\s+)?(?:time|status)(?:\s+is)?[\W_]*$", re.I
+)
 _BY_CLOCK = re.compile(
     r"^[\W_]*(?:(?:Z|[A-Za-z]{2,6})[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
     re.I,
@@ -343,9 +345,7 @@ _AFTER = re.compile(
 _PAST_EVENT = re.compile(
     r"\b(?:(?:terminó|finalizó) a las|(?:achevé|pris fin) à)\s*$", re.I
 )
-_ATTRIBUTION = re.compile(
-    r"^\s+(?:UTC|GMT|[A-Z]{2,5})\s+(?:según|d['’]après)\s+\S", re.I
-)
+_ATTRIBUTION = re.compile(rf"^({_ZONE_SUFFIX})?\s+(?:según|d['’]après)\s+\S", re.I)
 _RECORD = re.compile(
     rf"^{_ZONE_SUFFIX}?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
     r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished|ran)\b",
@@ -413,7 +413,11 @@ def _typed(clause: str, *, quoted: bool) -> bool:
         if (
             _NONCURRENT.search(before)
             or _AFTER.match(after)
-            or (_PAST_EVENT.search(before) and _ATTRIBUTION.match(after))
+            or (
+                _PAST_EVENT.search(before)
+                and (source := _ATTRIBUTION.match(after))
+                and (source[1] or token["offset"])
+            )
             or (re.search(r"\bat\s*$", before, re.I) and _RECORD.match(after))
             or (
                 re.search(
