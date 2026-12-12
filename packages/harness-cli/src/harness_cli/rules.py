@@ -50,10 +50,6 @@ ISSUES = {
         "This is not a regular file owned by you.",
         "Check the file type and owner.",
     ),
-    "unreadable": (
-        "Could not read the file safely.",
-        "Check permissions and the folders leading to it.",
-    ),
 }
 
 
@@ -85,12 +81,20 @@ def _check(agent: Agent, plan: rules.Plan, action: str) -> Check:
             DIFF,
             not explicit,
         )
+    if state == "unreadable":
+        return Check(
+            "rules",
+            code,
+            "unknown",
+            f"{label}. Could not read {plan.detail or agent.instructions.name} safely.",
+            "Check the link, permissions and UTF-8 encoding.",
+        )
     if state in ISSUES:
         message, step = ISSUES[state]
         return Check(
             "rules",
             code,
-            "unknown" if state == "unreadable" else "you",
+            "you",
             f"{label}. {message}{detail}",
             step,
         )

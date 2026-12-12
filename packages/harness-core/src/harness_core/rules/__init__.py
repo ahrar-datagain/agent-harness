@@ -171,6 +171,29 @@ def source(root: Path) -> Team | None:
         return None
 
 
+def _related(folder: Path, name: str) -> Plan | None:
+    """Check another global instruction file without making it a write target."""
+    path = folder / name
+    try:
+        # A missing file is harmless. A dangling link needs attention.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        target = path.resolve(strict=True)
+        if target.name not in NAMES and target.name != "AGENTS.override.md":
+            raise HarnessError("rules_unsafe")
+        raw = _read(target)[1]
+        text = raw.decode()
+    except OSError, HarnessError, ValueError:
+        return Plan("unreadable", detail=name)
+    if name == "AGENTS.override.md":
+        return Plan("hidden") if text.strip() else None
+    if MARK.search(raw):
+        return Plan("shared", detail=f"Found a rules marker in {name}.")
+    return None
+
+
 def _duplicate(path: Path, data: bytes, destinations: frozenset[Path]) -> bool:
     """Check direct Claude imports outside code. Never open arbitrary @mentions."""
     for ref in REFERENCE.findall(markdown.mask_code(data.decode("utf-8-sig"))):
@@ -209,9 +232,8 @@ def inspect(
         with tree.directory(path.parent, owned=True) as parent:
             parent_info = os.fstat(parent)
         if path.name == "AGENTS.md" and not remove:
-            override = path.with_name("AGENTS.override.md")
-            if os.path.lexists(override) and _read(override)[1].decode().strip():
-                return Plan("hidden")
+            if issue := _related(path.parent, "AGENTS.override.md"):
+                return issue
         target = path
         if os.path.lexists(path):
             if path.is_symlink():
@@ -254,9 +276,8 @@ def inspect(
             data = plan.after
             if path.name == "GEMINI.md":
                 for other in ("AGENTS.md", "config/AGENTS.md", "config/GEMINI.md"):
-                    sibling = path.parent / other
-                    if os.path.lexists(sibling) and MARK.search(_read(sibling)[1]):
-                        return Plan("shared")
+                    if issue := _related(path.parent, other):
+                        return issue
                 plan.detail = ANTIGRAVITY_NOTE
             if (
                 path.name == "CLAUDE.md"

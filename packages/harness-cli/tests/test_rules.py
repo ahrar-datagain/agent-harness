@@ -792,6 +792,70 @@ def test_extra_global_rules(home: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "relative",
+    ["AGENTS.override.md", "AGENTS.md", "config/AGENTS.md", "config/GEMINI.md"],
+)
+@pytest.mark.parametrize(
+    "kind", ["link", "linked-rules", "unreadable", "broken", "encoding"]
+)
+def test_related_instruction(
+    home: Path, capsys: pytest.CaptureFixture[str], relative: str, kind: str
+) -> None:
+    override = relative == "AGENTS.override.md"
+    path = home / (".codex/AGENTS.md" if override else ".gemini/GEMINI.md")
+    other = path.parent / relative
+    other.parent.mkdir(parents=True)
+    path.write_text(PERSONAL)
+    target = home / "example" / other.name
+    target.parent.mkdir()
+    if kind in ("link", "linked-rules", "broken"):
+        other.symlink_to(target)
+        if kind == "link":
+            target.write_text(" \n" if override else PERSONAL)
+        elif kind == "linked-rules":
+            target.write_bytes(rules.Team.parse(team(1)).block())
+    elif kind == "encoding":
+        other.write_bytes(b"\xff")
+    else:
+        other.write_text(PERSONAL)
+        other.chmod(0)
+    before = snapshot(path)
+    inode = other.lstat().st_ino
+    original = snapshot(target) if target.exists() else None
+    if kind == "link":
+        call(capsys, "rules", "status")
+        call(capsys, "rules", "add")
+        assert BEGIN in path.read_bytes()
+        call(capsys, "rules", "remove")
+        assert path.read_text() == PERSONAL
+    else:
+        for action in ("status", "add"):
+            out = call(capsys, "rules", action, expected=3)
+            assert relative in out
+            if kind == "linked-rules":
+                assert ("hides" if override else "already") in out
+            else:
+                assert "[unknown]" in out and "read" in out
+        assert snapshot(path) == before
+    assert other.lstat().st_ino == inode
+    assert (snapshot(target) if target.exists() else None) == original
+
+
+def test_related_instruction_in_setup(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = profile(home)
+    other = path.parent / "config/AGENTS.md"
+    other.parent.mkdir()
+    other.symlink_to(home / "example/AGENTS.md")
+    for action in ("doctor", "onboard"):
+        checks = report(capsys, action, 3)["checks"]
+        row = next(c for c in checks if c["section"] == "rules")
+        assert row["state"] == "unknown" and "config/AGENTS.md" in row["message"]
+        assert not path.exists()
+
+
 def test_source_changed_before_publish(
     home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
