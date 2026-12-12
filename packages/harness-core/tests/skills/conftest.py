@@ -1,8 +1,29 @@
 """Synthetic release and installation. No provider settings are consulted."""
 
+from collections.abc import Callable
+from itertools import count
 from pathlib import Path
 
 import pytest
+
+from harness_core.clock import ManualClock
+from harness_core.skills import Snapshot, snapshot
+
+
+@pytest.fixture
+def calibrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Snapshot], None]:
+    """Keep the real ctime probe, charging its budget per write across preemption."""
+
+    def measure(cache: Snapshot) -> None:
+        with monkeypatch.context() as patch:
+            clock = ManualClock(0)
+            patch.setattr(clock, "monotonic_ns", count(0, 100).__next__)
+            patch.setattr(snapshot, "SYSTEM", clock)
+            assert cache.calibrate(tmp_path) is not None
+
+    return measure
 
 
 @pytest.fixture

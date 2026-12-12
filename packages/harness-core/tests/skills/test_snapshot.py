@@ -1,6 +1,7 @@
 """A same-tick overwrite can leave every cache-key field untouched."""
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 
 from harness_core.clock import ManualClock
@@ -17,9 +18,11 @@ def metadata(file: Path) -> tuple[int, ...]:
 ENTRY = Entry("SKILL.md", 1, hashlib.sha256(b"a").hexdigest())
 
 
-def test_same_tick_overwrite(tmp_path: Path, fs_type: str) -> None:
+def test_same_tick_overwrite(
+    tmp_path: Path, fs_type: str, calibrate: Callable[[Snapshot], None]
+) -> None:
     cache = Snapshot()
-    cache.calibrate(tmp_path)
+    calibrate(cache)
     file = tmp_path / "SKILL.md"
     for _ in range(200):
         file.write_bytes(b"a")
@@ -34,7 +37,9 @@ def test_same_tick_overwrite(tmp_path: Path, fs_type: str) -> None:
             break  # Other filesystems can advance on every write.
 
 
-def test_racy_boundaries_and_unknown_volume(tmp_path: Path) -> None:
+def test_racy_boundaries_and_unknown_volume(
+    tmp_path: Path, calibrate: Callable[[Snapshot], None]
+) -> None:
     cache = Snapshot()
     file = tmp_path / "SKILL.md"
     file.write_bytes(b"a")
@@ -48,8 +53,7 @@ def test_racy_boundaries_and_unknown_volume(tmp_path: Path) -> None:
 
     clock.advance(1)
     assert hashes() == hashes() == 1  # No volume evidence.
-    tick = cache.calibrate(tmp_path)
-    assert tick is not None
+    calibrate(cache)
     clock.set(when + 10_000_000)
     assert hashes() == hashes() == 1
     clock.advance(1)

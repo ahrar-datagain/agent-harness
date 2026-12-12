@@ -1,17 +1,20 @@
 """Managed and foreign targets, release lineage, recovery and readiness."""
 
 import hashlib
+import itertools
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from harness_core import skills
 from harness_core.clock import ManualClock
 from harness_core.errors import HarnessError
-from harness_core.skills import tree
+from harness_core.skills import snapshot, tree
 
 
 def publish(root: Path) -> str:
@@ -190,13 +193,15 @@ def test_readiness_is_independent(
     assert all(o.release_id == pin for o in obs.values())
 
 
-def test_cache_change_and_added_name(release: Path, tmp_path: Path) -> None:
+def test_cache_change_and_added_name(
+    release: Path, tmp_path: Path, calibrate: Callable[[skills.Snapshot], None]
+) -> None:
     pin = publish(release)
     state = tmp_path / "state"
     home = skills.Home("example", tmp_path / "home", "copy")
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     cache = skills.Snapshot()
-    assert cache.calibrate(tmp_path) is not None
+    calibrate(cache)
 
     def read() -> skills.Report:
         return skills.check(release, [home], state_dir=state, pin=pin, snapshot=cache)
@@ -245,7 +250,12 @@ def test_unsupported_exchange_keeps_old_copy(
 
 
 @pytest.mark.parametrize("count", [1, 1000])
-def test_one_snapshot_per_source(release: Path, tmp_path: Path, count: int) -> None:
+def test_one_snapshot_per_source(
+    release: Path,
+    tmp_path: Path,
+    count: int,
+    calibrate: Callable[[skills.Snapshot], None],
+) -> None:
     folder = release / "skills/example"
     (folder / "references/note.md").unlink()
     (folder / "SKILL.md").write_text(
@@ -258,7 +268,7 @@ def test_one_snapshot_per_source(release: Path, tmp_path: Path, count: int) -> N
     state = tmp_path / "state"
     assert skills.repair(release, homes, state_dir=state, pin=pin).ok
     cache = skills.Snapshot()
-    assert cache.calibrate(tmp_path) is not None
+    calibrate(cache)
     cold = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
     assert cold.ok and cold.hashed_files == count and len(cold.rows) == 3
     warm = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
@@ -268,6 +278,45 @@ def test_one_snapshot_per_source(release: Path, tmp_path: Path, count: int) -> N
     changed = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
     assert changed.hashed_files == 1
     assert [row.state for row in changed.rows] == ["incomplete"] * 3
+
+
+@pytest.mark.parametrize("tick", [0, 10_000_001], ids=["frozen", "coarse"])
+def test_refused_calibration_disables_warm_reuse(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    calibrate: Callable[[skills.Snapshot], None],
+    tick: int,
+) -> None:
+    pin = publish(release)
+    home = skills.Home("example", tmp_path / "home")
+    state = tmp_path / "state"
+    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
+    cache = skills.Snapshot()
+
+    def check() -> skills.Report:
+        return skills.check(release, [home], state_dir=state, pin=pin, snapshot=cache)
+
+    calibrate(cache)
+    count = 2  # The entry and its reference.
+    assert check().hashed_files == count
+    assert check().hashed_files == 0
+    with monkeypatch.context() as patch:
+        clock = ManualClock(0)
+        patch.setattr(clock, "monotonic_ns", itertools.count(0, 1_000_000).__next__)
+        patch.setattr(snapshot, "SYSTEM", clock)
+        timestamps = itertools.count(0, tick)
+
+        def fake_stat(fd: int) -> SimpleNamespace:
+            return SimpleNamespace(st_ctime_ns=next(timestamps))
+
+        patch.setattr(os, "fstat", fake_stat)
+        assert cache.calibrate(tmp_path) is None
+
+    cold = check()
+    warm = check()
+    assert cold.ok and cold.hashed_files == count
+    assert warm.ok and warm.hashed_files == count
 
 
 def test_foreign_parent_and_release_aliases(release: Path, tmp_path: Path) -> None:
