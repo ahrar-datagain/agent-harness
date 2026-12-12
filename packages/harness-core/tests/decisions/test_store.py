@@ -1700,7 +1700,7 @@ def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
     finish = s.append(done, expected_revision=1)
     assert s.check_current(finish.version).record == completed
     assert s.check_current(start.version).status == "invalidated"
-    for action in ("release", "approve"):
+    for action in ("release", "approve", "approve_unit"):
         proposed = event("clearance", body=claim(finish.version))
         with pytest.raises(HarnessError, match="decision_authority"):
             s.append(

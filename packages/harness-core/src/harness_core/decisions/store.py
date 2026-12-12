@@ -643,6 +643,7 @@ class DecisionStore:
             require(index.invalid(event.parents, now) is None, "decision_conflict")
             if isinstance(body, Claim) and event.ref.key.action in (
                 "approve",
+                "approve_unit",
                 "release",
             ):
                 # The verified dependencies are already in this snapshot's cache.
