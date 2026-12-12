@@ -13,7 +13,10 @@ For a literal entry, a changed blob is refused in CI exactly when the local pass
 
 import bisect
 import hashlib
+import os
+import pwd
 import re
+from pathlib import Path
 from typing import Final, Literal, Self, final
 
 from .ac import Automaton
@@ -22,11 +25,13 @@ from .builtins import (
     ALL_CLASSES,
     BUILTIN_DIGEST,
     DENYLIST_CLASS,
+    PRODUCT,
     STRICT,
     VALUE_RULES,
     Span,
     ValueRule,
     path_classes,
+    product_example,
 )
 from .denylist import PREFIX_CHARS, Denylist, Salt, SealedDenylist
 from .model import LeakError
@@ -58,6 +63,7 @@ class Ruleset:
         "_ci_macs",
         "_has_denylist",
         "_local_profiles",
+        "_logins",
         "_local_lengths",
         "_q",
         "_regexes",
@@ -115,6 +121,22 @@ class Ruleset:
             "classes=" + ",".join(sorted(classes)),
             "allow=" + self._allow.canonical(),
         ]
+        self._logins: frozenset[str] | None = None
+        if classes == PRODUCT:
+            # Cache entries are only valid for the same home names. Include
+            # the OS identity as well as environment overrides in containers.
+            names = {
+                Path.home().name,
+                os.environ.get("LOGNAME", ""),
+                os.environ.get("USER", ""),
+            }
+            try:
+                account = pwd.getpwuid(os.getuid())
+                names.update((account.pw_name, Path(account.pw_dir).name))
+            except KeyError:
+                pass
+            self._logins = frozenset(name.casefold() for name in names if name)
+            parts.append("logins=" + "\0".join(sorted(self._logins)))
         if denylist is not None:
             literals: dict[str, Profiles] = {}
             for (line, normal), profile in zip(
@@ -218,7 +240,10 @@ class Ruleset:
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
-                if cls in self.classes:
+                if cls in self.classes and (
+                    self._logins is None
+                    or not product_example(text, start, end, cls, self._logins)
+                ):
                     found.append((start, prio, end, cls))
         if denylist:
             deny: list[Span] = []

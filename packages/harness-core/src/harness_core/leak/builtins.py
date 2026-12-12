@@ -94,7 +94,6 @@ PRODUCT: Final = frozenset(
         "path.home",
         "path.uid_runtime",
         "addr.ipv4_tailnet",
-        "addr.ipv6_private",
         "addr.tailnet_host",
         "ref.t3",
         "file.env",
@@ -620,6 +619,8 @@ def _home_checker(allowed: frozenset[str]) -> Callable[[str, re.Match[str]], boo
         if not _path_start_ok(text, m.start()):
             return False
         name = m.group("name").casefold()
+        if name.isdecimal() and m.group().startswith("/" + "users/"):
+            return False  # Numeric web route.
         if name in _HOME_ALLOWED or name in allowed:
             return False
         return not (name[0] == "%" or set(name) <= {"."})
@@ -699,6 +700,96 @@ def _find_email(text: str) -> Iterator[Span]:
 _T3_LINK: Final = re.compile(r"t3-[a-z]{1,16}://v\d{1,4}/(?=[^\s<>\"'`])")
 _T3_TASK: Final = re.compile(r"(?:thread|node):delegated-task:")
 _T3_LAUNCH: Final = re.compile(r"mcp:launch:[0-9a-f]{8}")
+
+# The product profile admits ordinary configuration and code. Run these
+# exceptions only on a candidate of the indicated class. All other rules,
+# including the private list and vendor key formats, still see the text.
+_DEFAULT_PASSWORDS: Final = frozenset(("pw", "admin", "root", "postgres", "guest"))
+_DSN_HOST: Final = re.compile(
+    r"\[([^\]\s]{1,63})\]|([A-Za-z0-9._-]{1,254})(?![A-Za-z0-9._-])"
+)
+_PARAMETER: Final = re.compile(r"[a-z][a-z0-9_]*=")
+_WORDS: Final = re.compile(r"[A-Za-z]++(?:[._-][A-Za-z]++)++[.]?")
+_CAMEL_TEXT: Final = re.compile(r"[a-z]*+(?:[A-Z][a-z]{2,}+)++")
+
+
+def _local_host(text: str, end: int) -> bool:
+    match = _DSN_HOST.match(text, end)
+    if match is None:
+        return False
+    host = (match[1] or match[2]).lower().rstrip(".")
+    if host in {
+        "localhost",
+        "example.com",
+        "example.org",
+        "example.net",
+    } or host.endswith(
+        (
+            ".localhost",
+            ".example.com",
+            ".example.org",
+            ".example.net",
+            ".test",
+            ".example",
+            ".invalid",
+        )
+    ):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def product_example(
+    text: str, start: int, end: int, cls: str, logins: frozenset[str]
+) -> bool:
+    """Whether a particular built-in span is tolerated in a product checkout."""
+    if cls == "path.home":
+        return (
+            text[start:end].replace("\\", "/").rsplit("/", 1)[-1].casefold()
+            not in logins
+        )
+    if cls == "addr.ipv4_tailnet":
+        prefix = _CIDR.match(text, end)
+        return text[start:end] == "100." + "64.0.0" or (
+            prefix is not None and int(prefix[1]) <= 32
+        )
+    if cls == "token.dsn":
+        user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
+        return (
+            password == user
+            or password.casefold() in _DEFAULT_PASSWORDS
+            or password == "…"
+            or (password.startswith("{") and password.endswith("}"))
+            or _local_host(text, end)
+        )
+    if cls != "token.generic":
+        return False
+    auth = _AUTH_SCHEME.match(text, start, end)
+    if auth is not None:
+        if auth["scheme"].lower() == "basic":
+            return False
+        value = text[auth.end() : end]
+        if _PARAMETER.fullmatch(value) and text[end : end + 1] in ('"', "'"):
+            return True
+    else:
+        generic = _GENERIC.fullmatch(text, start, end)
+        if generic is None:
+            return False
+        value = generic["quoted"] or generic["bare"]
+    if value.startswith(("https://", "http://", "../", "./", "~/")):
+        return True
+    if value.startswith("/") and ("/" in value[1:] or "[" in value):
+        return True
+    return bool(
+        _CAMEL_TEXT.fullmatch(value)
+        or (
+            _WORDS.fullmatch(value)
+            and (value.islower() or value.isupper() or value.istitle())
+        )
+    )
+
 
 # --- the value rules, in priority order ------------------------------------------------
 
@@ -891,6 +982,11 @@ def _digest() -> str:
         _RESERVED_TLDS,
         _IMAGE_TLDS,
         _PLACEHOLDER_WORDS,
+        _DEFAULT_PASSWORDS,
+        _DSN_HOST.pattern,
+        _PARAMETER.pattern,
+        _WORDS.pattern,
+        _CAMEL_TEXT.pattern,
         SQLITE_MAGIC,
         STRICT,
         PRODUCT,

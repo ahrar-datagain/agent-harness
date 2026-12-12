@@ -856,3 +856,90 @@ def test_split_receiver_rechecks_after_approval_revoked(repo: Repo) -> None:
     repo.cli(*args, data=payload)
     repo.cli("revoke", identifier)
     assert "token." in repo.cli(*args, data=payload, ok=3)
+
+
+@pytest.mark.parametrize(
+    "filename,member",
+    [
+        ("example.xlsx", "xl/printerSettings/printerSettings1.bin"),
+        ("example.zip", ".DS_Store"),
+        ("example.jar", "example.class"),
+    ],
+)
+def test_one_approval_covers_unscannable_member_but_not_private_text(
+    repo: Repo, filename: str, member: str
+) -> None:
+    from zipfile import ZipFile
+
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names()
+    repo.cli("protect")
+
+    def write(note: str) -> None:
+        with ZipFile(repo.root / filename, "w") as archive:
+            archive.writestr(member, b"\0" * 20)
+            archive.writestr("notes.txt", note)
+        repo.git("add", "--", filename)
+
+    write("public")
+    for mode in ("--tree", "--staged"):
+        out = repo.cli("scan", mode, ok=3)
+        assert out.count("binary.not_allowed") == 1 and "scan.unsupported" not in out
+        assert out.count("harness leak approve") == 1
+    out = repo.git("commit", "-qm", "first", ok=1)
+    identifier = out.split("harness leak approve ", 1)[1].split()[0]
+    assert _terminal(repo, identifier, b"yes")[0] == 0
+    repo.commit()
+    write(TERM + "\n" + key())
+    out = repo.cli("scan", "--staged", ok=3)
+    assert out.count("binary.not_allowed") == 1 and "scan.unsupported" not in out
+    assert "denylist:L1" in out and "token." in out
+    assert TERM not in out and key() not in out
+
+
+def test_product_commit_examples_and_new_findings(repo: Repo) -> None:
+    import secrets
+
+    login = "acme-" + secrets.token_hex(4)
+    home = "/" + "home/"
+    repo.env["USER"] = login
+    repo.names()
+    ordinary = [
+        "DATABASE_URL=postgresql://" + "postgres:postgres" + "@localhost:5432/app",
+        "MQ=amqp://" + "guest:guest" + "@rabbitmq:5672/",
+        'url = f"https://' + "{user}:{password}" + '@proxy.example.com"',
+        "# Format: postgresql+asyncpg://" + "user:pw" + "@host:5432/db",
+        'open("https://' + "u:p" + '@hook.test/")',
+        '<img src="' + home + 'hero-1800.jpg"> and ' + home + "agents/logo.svg",
+        "GET /" + "users/42/settings",
+        'ip == "fe' + '80::1", ["fc' + '00::", 7], ["100.' + '64.0.0", 10]',
+        "The bearer " + "SubjectConfirmation names the service.",
+        "WWW-Authenticate: Bearer " + 'resource_metadata="https://example.com"',
+        "curl -H 'authorization: Bearer " + "not-a-real-session'",
+        "const INVITE_TOKEN = " + "'/invite/([A-Za-z0-9_-]+)';",
+    ]
+    for number, line in enumerate(ordinary):
+        repo.add(f"ordinary{number}", line + "\n")
+    repo.commit()
+    secret = secrets.token_urlsafe(27) + "7a"
+    blocked = [
+        ("token.dsn", "postgresql://app:" + secret + "@db:5432/app"),
+        ("token.generic", "Authorization: Bearer " + secret),
+        ("token.generic", 'API_KEY = "' + secret + '"'),
+        ("path.home", home + login + "/example"),
+        ("addr.ipv4_tailnet", "100." + "72.123.45"),
+        ("denylist:L1", TERM),
+    ]
+    for number, (_, line) in enumerate(blocked):
+        repo.add(f"blocked{number}", line + "\n")
+    repo.commit()
+    report = repo.cli("scan", "--range", "HEAD~1..HEAD", ok=3)
+    for number, (rule, _) in enumerate(blocked):
+        assert any(
+            rule in line and f"blocked{number}:1:" in line
+            for line in report.splitlines()
+        )
+    assert secret not in report and TERM not in report and login not in report
+    repo.cli("scan", "--range", "HEAD~1")

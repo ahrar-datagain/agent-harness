@@ -221,7 +221,6 @@ def test_profiles_are_the_documented_sets() -> None:
         "path.home",
         "path.uid_runtime",
         "addr.ipv4_tailnet",
-        "addr.ipv6_private",
         "addr.tailnet_host",
         "ref.t3",
         "file.env",
@@ -234,6 +233,7 @@ def test_profiles_are_the_documented_sets() -> None:
     }
     assert set(PRODUCT) == expected_product
     assert STRICT - PRODUCT == {
+        "addr.ipv6_private",
         "person.email",
         "addr.ipv4_private",
         "addr.ipv4_target",
@@ -255,7 +255,7 @@ def test_product_profile_skips_ordinary_product_content() -> None:
     assert rs.path_hits("locales/en/auth.json") == []
     secret = "gh" + "p_" + rnd(36)
     assert "token.github" in {p for _, _, p in found(rs, f"x {secret}\n")}
-    assert "path.home" in {p for _, _, p in found(rs, f"{H}/{word(6)}/x\n")}
+    assert not found(rs, f"{H}/{word(6)}/x\n")
 
 
 def test_unknown_class_refused() -> None:
@@ -352,7 +352,12 @@ def test_additional_forms_in_active_profiles(case: int) -> None:
     cls, value, col = additional_forms()[case]
     for classes in (STRICT, PRODUCT):
         hits = found(Ruleset.local(classes=classes), value)
-        assert ((1, col, cls) in hits) == (cls in classes), cls
+        tolerated = classes == PRODUCT and cls in {
+            "path.home",
+            "token.dsn",
+            "addr.ipv4_tailnet",
+        }
+        assert ((1, col, cls) in hits) == (cls in classes and not tolerated), cls
 
 
 def test_placeholder_and_address_boundaries() -> None:
@@ -472,7 +477,12 @@ def test_local_file_authority(classes: frozenset[str], case: int) -> None:
         ("path.uid_runtime", "/run/user/" + str(octet()) + "/bus"),
     )[case]
     for prefix in ("file://localhost", "FILE://LocalHost"):
-        assert found(rs, prefix + path) == {(1, len(prefix) + 1, cls)}
+        expected: set[tuple[int, int, str]] = (
+            set()
+            if classes == PRODUCT and cls == "path.home"
+            else {(1, len(prefix) + 1, cls)}
+        )
+        assert found(rs, prefix + path) == expected
     for prefix in (
         "https://localhost",
         "file://example.invalid",
@@ -601,3 +611,44 @@ def test_basic_context(header: bool, raw: bytes, kind: str) -> None:
     for classes in (STRICT, PRODUCT):
         actual = found(Ruleset.local(classes=classes), sample)
         assert actual == ({(1, 1, "token.generic")} if expected else set())
+
+
+def test_product_homes_follow_login_and_home_and_invalidate_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    login = word()
+    directory = word()
+    monkeypatch.setenv("LOGNAME", login)
+    monkeypatch.setenv("HOME", H + "/" + directory)
+    rules = Ruleset.local(classes=PRODUCT)
+    for name in (login, directory):
+        for root in (H, U):
+            assert found(rules, f"{root}/{name}/project") == {(1, 1, "path.home")}
+    monkeypatch.setenv("HOME", H + "/" + word())
+    assert rules.hash != Ruleset.local(classes=PRODUCT).hash
+    for classes in (STRICT, PRODUCT):
+        assert not found(
+            Ruleset.local(classes=classes), "GET " + U.lower() + "/42/settings"
+        )
+
+
+def test_product_dsn_context_does_not_weaken_strict() -> None:
+    secret = mixed(32)
+    prefix = "postgresql://" + word() + ":" + secret + "@"
+    strict = Ruleset.local()
+    product = Ruleset.local(classes=PRODUCT)
+    for host in (
+        "localhost:5432",
+        "127.0.0.1",
+        "[::1]:5432",
+        "db.example.net",
+        "db.invalid",
+        "acme.test",
+        "acme.example",
+    ):
+        assert not found(product, prefix + host)
+        assert any(p == "token.dsn" for _, _, p in found(strict, prefix + host))
+    for host in ("db", "example.com.acme.io", "localhost.acme.io"):
+        assert found(product, prefix + host) == {(1, 1, "token.dsn")}
+    for value in ("{password}", "$" + "{x}", "%s", "<x>", "…", "***"):
+        assert not found(product, "postgresql://" + "app:" + value + "@db")

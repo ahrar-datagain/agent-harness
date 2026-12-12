@@ -340,8 +340,19 @@ class Scanner:
     def emit(
         self, prefix: str, sink: Sink, *, source: str = "", binary: bool = False
     ) -> None:
+        # A product archive with an unreadable member already requires a
+        # decision on every byte of the outer file. Keep concrete findings
+        # inside it. Missing objects and failed reads have no whole-file key.
+        covered = (
+            self.evidence is not None
+            and self.rs.classes == PRODUCT
+            and sink.whole
+            and ("", 0, 0, "binary.not_allowed") in sink.items
+        )
         for item in sink.items:
             suffix, line, col, pid = item
+            if covered and pid.startswith("scan."):
+                continue
             hit = Hit(self.display(prefix + suffix), line, col, pid)
             self._hits.add(hit)
             if self.evidence is not None:

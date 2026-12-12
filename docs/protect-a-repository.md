@@ -111,11 +111,18 @@ are hidden. The matched value is never printed by the scanner.
 
 The default `product` profile checks keys, credentials, home paths,
 private names and sensitive file locations. A colleague's email and an
-ordinary private IPv4 default can pass. Pictures, icons, fonts, sound
+ordinary private IPv4 or IPv6 default can pass. The profile checks your
+own login and home directory, names on your list, and individual tailnet
+IPv4 addresses. Local connection defaults and placeholders can pass.
+Pictures, icons, fonts, sound
 and video need a recognized signature and matching extension. The
 scanner checks readable strings including metadata. **A screenshot
 showing private data can pass.** PDFs, archives, spreadsheets, databases,
-compiled files and other binaries stop for inspection. The harness
+compiled files and other binaries stop for inspection. An unreadable
+archive member is covered by the decision on the entire file. A key
+or private name the scanner finds inside still gets a separate finding.
+If the file itself cannot be read or a Git object is missing, restore
+access or fetch the missing history and retry. The harness
 repository uses `strict` rules, including email and private IPv4 checks
 and its committed `leak-allow-binary` policy.
 

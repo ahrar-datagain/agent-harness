@@ -4,6 +4,7 @@ import hashlib
 import struct
 import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -146,3 +147,66 @@ def test_failed_optional_cache_still_scans(
                 evidence=evidence(),
             )
             assert result.ok == (literal == "other")
+
+
+def test_product_media_cache_requires_clean_content_and_matching_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.leak.cache import ScanCache
+    from harness_core.leak.repository import git
+    from harness_core.leak.scan import Scanner
+
+    tmp_path.chmod(0o700)
+    for k, v in (
+        ("HOME", str(tmp_path)),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_TEMPLATE_DIR", str(tmp_path / "empty")),
+    ):
+        monkeypatch.setenv(k, v)
+    git(tmp_path, "init", "-q")
+    data = png(b"acme & example")
+    sha = git(tmp_path, "hash-object", "-w", "--stdin", data=data).decode().strip()
+    plain = (
+        git(tmp_path, "hash-object", "-w", "--stdin", data=b"notes").decode().strip()
+    )
+    rule = leak.Ruleset.local(classes=leak.PRODUCT)
+    listed = leak.Ruleset.local(
+        leak.Denylist.parse("acme & example"), classes=leak.PRODUCT
+    )
+    reads: list[int] = []
+    original = Scanner.object_content
+
+    def recorded(scanner: Scanner, *args: Any, **kwargs: Any) -> str:
+        reads.append(1)
+        return original(scanner, *args, **kwargs)
+
+    monkeypatch.setattr(Scanner, "object_content", recorded)
+    with ScanCache.open(tmp_path / "seen") as cache:
+        sql: list[str] = []
+        cache.connection.set_trace_callback(sql.append)
+
+        def inspect(
+            paths: list[str], rs: leak.Ruleset = rule, object_id: str = sha
+        ) -> set[str]:
+            refs = [leak.BlobRef(name, object_id) for name in paths]
+            sql.clear()
+            reads.clear()
+            result = leak.scan_git(
+                rs, tmp_path, blobs=refs, cache=cache, evidence=evidence()
+            )
+            return {hit.pattern_id for hit in result.hits}
+
+        assert not inspect(["example.png"]) and len(reads) == 1 and len(sql) == 2
+        assert not inspect(["other.PNG"]) and not reads and len(sql) == 1
+        assert (
+            inspect(["copy.png", "wrong.jpg", "noextension"]) == {"binary.not_allowed"}
+            and len(reads) == 1
+        )
+        assert inspect([".env.png"]) == {"file.env"} and not reads
+        for _ in range(2):
+            assert (
+                inspect(["example.png"], listed) == {"denylist:L1"} and len(reads) == 1
+            )
+        assert not inspect(["example.txt"], object_id=plain)
+        assert inspect(["example.png"], object_id=plain) == {"binary.not_allowed"}

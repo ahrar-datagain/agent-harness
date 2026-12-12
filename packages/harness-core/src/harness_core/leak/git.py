@@ -23,6 +23,7 @@ from typing import Final, Self, final
 
 from . import media
 from .archive import ArchiveLimits, read_upto
+from .builtins import PRODUCT
 from .cache import ScanCache
 from .model import BlobRef, Evidence, LeakError, ScanResult
 from .rules import Ruleset
@@ -263,23 +264,31 @@ def scan_git(
         sc.emit(ref.path, sink, source=ref.sha)
         by_sha.setdefault(ref.sha, []).append(ref)
     shas = list(by_sha)
-    namespace = rs.hash if evidence is None else rs.hash + ".objects2"
+    namespace = rs.hash if evidence is None else rs.hash + ".objects3"
+    product = evidence is not None and rs.classes == PRODUCT
+
+    def cache_key(ref: BlobRef) -> str:
+        # The same bytes saved as a different kind of file need a fresh
+        # signature check. Ordinary text still shares one entry per blob.
+        if product and media.binary_path(ref.path):
+            return ref.sha + ":" + media.suffix(ref.path)
+        return ref.sha
+
     todo = shas
     if cache is not None:
         try:
-            todo = cache.unseen(shas, namespace)
+            keys = [cache_key(ref) for ref in blobs] if product else shas
+            missing = cache.unseen(keys, namespace)
+            todo = (
+                list(dict.fromkeys(k.partition(":")[0] for k in missing))
+                if product
+                else missing
+            )
         except LeakError as exc:
             if evidence is None or exc.code != "leak_cache_unavailable":
                 raise
             cache = None
     clean: list[str] = []
-    if evidence is not None and cache is not None:
-        # Cached text may have acquired a binary extension since its last read.
-        todo = list(
-            dict.fromkeys(
-                [*todo, *(ref.sha for ref in blobs if media.binary_path(ref.path))]
-            )
-        )
     if todo or commits or tags:
         with (
             nullcontext(batch)
@@ -318,8 +327,9 @@ def scan_git(
                         source=sha,
                         binary=kind in ("binary", "archive") or refused,
                     )
-                if full and kind == "text" and not content.items:
-                    clean.append(sha)
+                    if cache is not None and full and not content.items and not refused:
+                        if kind == "text" or (product and content.media):
+                            clean.append(cache_key(ref))
             for oid, is_tag in [(c, False) for c in commits] + [
                 (t, True) for t in tags
             ]:
@@ -338,7 +348,7 @@ def scan_git(
         sc.emit("ref:", sink)
     if cache is not None and clean:
         try:
-            cache.record(clean, namespace)
+            cache.record(list(dict.fromkeys(clean)), namespace)
         except LeakError as exc:
             if evidence is None or exc.code != "leak_cache_unavailable":
                 raise
