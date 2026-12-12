@@ -1,0 +1,313 @@
+"""Edit only the registered JSON member. Never reserialize a person's settings."""
+
+import json
+import os
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from harness_core import files
+from harness_core.rules import digest
+from harness_core.rules.publish import publish_bytes
+from harness_core.skills import tree
+
+from .launcher import MARKER, command
+
+EVENT = "PreToolUse"
+EMPTY: dict[str, Any] = {"matcher": "^Bash$", "hooks": []}
+
+
+def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError
+    return result
+
+
+def _invalid(_: str) -> None:
+    raise ValueError
+
+
+def compact(data: object) -> str:
+    return json.dumps(data, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def group(state: Path, codex: bool) -> dict[str, Any]:
+    entry: dict[str, Any] = {"type": "command", "command": command(state), "timeout": 5}
+    if not codex:
+        entry["if"] = "Bash(*git*)"
+    return {**EMPTY, "hooks": [entry]}
+
+
+def _skip(text: str, start: int) -> int:
+    while text[start] in " \n\t\r":
+        start += 1
+    return start
+
+
+@dataclass(frozen=True)
+class Span:
+    start: int
+    value: int
+    end: int
+
+
+def _members(text: str, start: int) -> dict[str | int, Span]:
+    """The full document was validated first. Decode siblings to skip strings and nested values."""
+    decoder = json.JSONDecoder()
+    pos = _skip(text, start + 1)
+    result: dict[str | int, Span] = {}
+    while text[pos] not in "}]":
+        key: str | int = len(result)
+        value = pos
+        if text[start] == "{":
+            key, last = decoder.raw_decode(text, pos)
+            value = _skip(text, _skip(text, last) + 1)
+        _, last = decoder.raw_decode(text, value)
+        result[key] = Span(pos, value, last)
+        pos = _skip(text, last)
+        if text[pos] == ",":
+            pos = _skip(text, pos + 1)
+    return result
+
+
+def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
+    with tree.directory(path.parent, owned=True) as parent:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or not info.st_mode & stat.S_IWUSR:
+            raise PermissionError
+    if any(
+        os.path.lexists(p / marker)
+        for p in path.parents
+        for marker in (".git", ".hg", ".svn")
+    ):
+        raise PermissionError
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, None
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o7600 != 0o600
+    ):
+        raise PermissionError
+    if hasattr(os, "listxattr") and any(
+        not name.startswith("security.")
+        for name in os.listxattr(path, follow_symlinks=False)
+    ):
+        raise PermissionError
+    return info, tree.read(path, info)
+
+
+@dataclass(repr=False)
+class Change:
+    path: Path
+    state: Path
+    info: os.stat_result | None
+    before: bytes | None
+    after: bytes | None
+    status: str = "missing"
+    disabled: bool = False
+    slot: int = -1
+    start: int = 0
+    removed: str = ""
+    inserted: str = ""
+    receipt: dict[str, Any] = field(default_factory=dict[str, Any])
+
+    @property
+    def record(self) -> Path:
+        return self.state / ("registration-" + digest(os.fsencode(self.path)) + ".json")
+
+    def splice(
+        self, text: str, start: int, end: int, value: str, *, delete: bool = False
+    ) -> None:
+        self.start = len(text[:start].encode())
+        self.inserted = value
+        self.removed = text[start:end]
+        raw = (text[:start] + value + text[end:]).encode()
+        self.after = None if delete and not raw else raw
+
+    def save(self) -> None:
+        def check() -> None:
+            info, raw = _snapshot(self.path)
+            if (
+                raw != self.before
+                or self.info
+                and (not info or tree.key(self.info) != tree.key(info))
+            ):
+                raise ValueError
+            # The receipt contains only the structural edit and our own digest.
+            # Persist it before exchange so an interruption never strands an unowned hook.
+            if self.receipt and files.read_state(self.record) != self.receipt:
+                files.atomic_write(self.record, compact(self.receipt).encode())
+
+        publish_bytes(
+            self.path,
+            self.before,
+            self.after,
+            self.info,
+            write=self.before != self.after,
+            recheck=check,
+        )
+
+
+def _validate(root: files.JSON) -> list[dict[str, files.JSON]]:
+    if not isinstance(root, dict):
+        raise ValueError
+    hooks = root.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError
+    groups = hooks.get(EVENT, [])
+    if not isinstance(groups, list):
+        raise ValueError
+    checked: list[dict[str, files.JSON]] = []
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
+            raise ValueError
+        handlers = group.get("hooks")
+        if not isinstance(handlers, list):
+            raise ValueError
+        for item in handlers:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("type"), str)
+                or (
+                    item["type"] == "command"
+                    and not isinstance(item.get("command"), str)
+                )
+            ):
+                raise ValueError
+        checked.append(group)
+    return checked
+
+
+def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
+    info, raw = _snapshot(path)
+    change = Change(path, state, info, raw, raw)
+    text = (raw or b"").decode("utf-8-sig")
+    bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
+    blank = not text.strip(" \t\r\n")
+    root: dict[str, Any] = (
+        {}
+        if blank
+        else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
+    )
+    groups = _validate(root)
+    text = bom + text
+    codex = path.name == "hooks.json"
+    change.disabled = not codex and root.get("disableAllHooks") is True
+    desired = group(state, codex)
+    value = compact(desired)
+    record = files.read_state(change.record)
+    if not isinstance(record, dict):
+        raise ValueError
+    indexes = [
+        i
+        for i, g in enumerate(groups)
+        if MARKER in compact(g) or "from guard.hook import run" in compact(g)
+    ]
+    if len(indexes) > 1:
+        raise ValueError
+    top = _skip(text, len(bom)) if not blank else len(text)
+    containers: list[tuple[int, dict[str | int, Span]]] = []
+    if not blank:
+        pos = top
+        for member in ("hooks", EVENT, None):
+            members = _members(text, pos)
+            containers.append((pos, members))
+            if member is None or member not in members:
+                break
+            pos = members[member].value
+    depth = len(containers)
+    if indexes:
+        index = indexes[0]
+        change.slot = index
+        existing = compact(groups[index])
+        if (
+            digest(existing.encode())
+            not in (record.get("digest"), record.get("previous"))
+            or record.get("slot") != index
+        ):
+            raise ValueError
+        original = record.get("depth")
+        if type(original) is not int or original not in range(4):
+            raise ValueError
+        change.status = "current" if value == existing else "outdated"
+        current = containers[-1][1][index]
+        if not remove:
+            if value != existing:
+                change.splice(text, current.start, current.end, value)
+                change.receipt = {
+                    **record,
+                    "previous": digest(existing.encode()),
+                    "digest": digest(value.encode()),
+                }
+            return change
+        if codex and index + 1 < len(groups):
+            change.splice(text, current.start, current.end, compact(EMPTY))
+            change.receipt = {**record, "vacant": digest(change.after)}
+            return change
+        # Collapse an owned parent only while it still contains just this entry.
+        level = 3
+        key: str | int = index
+        while level > original and len(containers[level - 1][1]) == 1:
+            level -= 1
+            key = EVENT if level == 2 else "hooks"
+        if not level:
+            change.splice(
+                text,
+                top,
+                json.JSONDecoder().raw_decode(text, top)[1],
+                "",
+                delete=bool(record.get("new")),
+            )
+        else:
+            members = containers[level - 1][1]
+            span = members[key]
+            start, end = span.start, span.end
+            if len(members) > 1:
+                if next(iter(members)) == key:
+                    end = _skip(text, end) + 1
+                else:
+                    start = text.rindex(",", 0, start)
+            change.splice(text, start, end, "")
+        if change.after and change.after.decode("utf-8-sig").strip():
+            json.loads(change.after)
+        return change
+
+    if remove:
+        return change
+    slot = record.get("slot")
+    if (
+        codex
+        and type(slot) is int
+        and 0 <= slot < len(groups)
+        and groups[slot] == EMPTY
+        and record.get("vacant") == digest(raw)
+    ):
+        span = containers[-1][1][slot]
+        change.splice(text, span.start, span.end, value)
+        depth = 3
+    else:
+        slot = len(groups)
+        if depth < 3:
+            value = '"PreToolUse":[' + value + "]"
+        if depth < 2:
+            value = '"hooks":{' + value + "}"
+        if not depth:
+            change.splice(text, top, top, "{" + value + "}")
+        else:
+            pos, members = containers[-1]
+            at = next(reversed(members.values())).end if members else pos + 1
+            change.splice(text, at, at, ("," if members else "") + value)
+    change.slot = slot
+    change.receipt = {
+        "new": raw is None,
+        "depth": depth,
+        "slot": slot,
+        "digest": digest(compact(desired).encode()),
+    }
+    return change

@@ -20,7 +20,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from . import rules
+from . import guard, rules
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
@@ -371,6 +371,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         checks = rules.checks(result.root, result.agents, command, changes)
         result.checks.extend(checks)
         result.failed |= any(c.code == "rules.failed" for c in checks)
+    result.checks.append(guard.note())
     status = result.status()
     if argv:
         print(
