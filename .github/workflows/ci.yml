@@ -17,7 +17,9 @@ jobs:
   check:
     name: lock, lint, format, types, tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Only a guard against a hung run. On 2026-12-12 the whole suite took 980 s of pytest (about 17.5 min
+    # with setup) on a busy shared host, its durable store tests about 6 min of that. 45 min allows about 2.5 times.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
