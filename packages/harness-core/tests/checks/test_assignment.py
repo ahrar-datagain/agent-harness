@@ -666,6 +666,153 @@ def test_authority_and_claims(tmp_path: Path) -> None:
     assert target and len(target) == 64
 
 
+def test_planning_claims(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    _, pin = setup_store(tmp_path)
+    req = request(pin)
+    claims = req.claims
+    resource = claims.resources[0]
+    assert assignment.check_claims(claims) == assignment.Result("allow")
+    for bad in (
+        replace(claims, resources=()),
+        replace(claims, revision=True),
+        replace(claims, revision=0),
+        replace(claims, group="invalid"),
+        replace(claims, unit=""),
+        replace(claims, tenant=""),
+        replace(claims, project=""),
+        replace(claims, resources=(replace(resource, ref="invalid"),)),
+        replace(claims, resources=(resource, replace(resource, tenant=EXAMPLE))),
+        replace(claims, resources=(resource, replace(resource, project=EXAMPLE))),
+        replace(claims, resources=(resource, replace(resource, unit=GROUP))),
+    ):
+        result = assignment.check_claims(bad)
+        held(result)
+        assert not result.receipt
+        auth = Verifier()
+        held(assignment.check_assignment(replace(req, claims=bad), verifier=auth))
+        assert not auth.calls
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["deputy", "other", "claims", "project", "invalidated", "gap", "verify", "action"],
+)
+def test_planning_lead_holds(tmp_path: Path, fault: str) -> None:
+    from harness_core.checks import assignment
+
+    s, pin = setup_store(tmp_path)
+    req = request(pin)
+    (view,) = s.check_many((pin,))
+    scope = view.record
+    assert isinstance(scope, d.Scope)
+    actor, claims, routes = LEAD, req.claims, req.routes
+    action: d.Action = "verify"
+    if fault == "deputy":
+        actor = DEPUTY
+    elif fault == "other":
+        actor = OTHER
+    elif fault == "claims":
+        claims = replace(
+            claims, resources=(replace(claims.resources[0], project=EXAMPLE),)
+        )
+    elif fault == "project":
+        # The same actor really does lead both projects. The snapshot is for just one.
+        other = store(tmp_path, EXAMPLE)
+        second = other.append(leadership(project=EXAMPLE), expected_revision=0).version
+        routes = assignment.RouteConfig.from_dict(
+            {
+                "version": 1,
+                "bindings": [binding(pin), dict(binding(second), project=EXAMPLE)],
+            }
+        )
+        claims = replace(
+            claims,
+            project=EXAMPLE,
+            resources=(replace(claims.resources[0], project=EXAMPLE),),
+        )
+        assert assignment.check_claims(claims).verdict == "allow"
+    elif fault == "invalidated":
+        s.append(leadership(OTHER, 2), expected_revision=1)
+        (view,) = s.check_many((pin,))
+        assert view.status == "invalidated"
+    elif fault == "gap":
+        view = replace(view, status="gap", gaps=("busy",))
+    elif fault == "verify":
+        view = replace(view, record=replace(scope, allowed=("assign",)))
+    else:
+        action = "plan"
+        assert action not in scope.allowed
+    result = assignment.check_leadership(
+        view, routes, claims, environment=VENUE, actor=actor, action=action
+    )
+    held(result)
+    assert result.receipt is None
+    if fault == "gap":
+        assert (result.reason, result.remedy) == ("busy", d.GAP_REMEDIES["busy"])
+    assert slot(s).status == "missing"
+
+
+def test_planning_lead_uses_supplied_snapshot(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, pin = setup_store(tmp_path)
+    req = request(pin)
+    (view,) = s.check_many((pin,))
+    scope = view.record
+    assert isinstance(scope, d.Scope)
+
+    def check(
+        snapshot: d.View,
+        claims: assignment.Claims = req.claims,
+        environment: str = VENUE,
+    ) -> assignment.Result:
+        return assignment.check_leadership(
+            snapshot,
+            req.routes,
+            claims,
+            environment=environment,
+            actor=LEAD,
+            action="verify",
+        )
+
+    with (
+        patch.object(d.DecisionStore, "check_many", side_effect=AssertionError),
+        patch.object(d.DecisionStore, "read_family", side_effect=AssertionError),
+        patch.object(d.DecisionStore, "append", side_effect=AssertionError),
+        patch.object(os, "open", side_effect=AssertionError),
+    ):
+        for size in (1, 1000):
+            resources = tuple(
+                replace(req.claims.resources[0], ref=digest(str(i)))
+                for i in range(size)
+            )
+            claims = replace(req.claims, resources=resources)
+            with patch.object(
+                assignment.RouteConfig, "lookup", wraps=req.routes.lookup
+            ) as select:
+                assert assignment.check_claims(claims) == assignment.Result("allow")
+                assert check(view, claims) == assignment.Result("allow")
+                select.assert_called_once_with(TENANT, VENUE, ACME)
+        for bad in (
+            d.View("missing"),
+            d.View("held"),
+            replace(view, version=None),
+            replace(view, record=None),
+            replace(view, provenance=None),
+            replace(view, record=replace(scope, role="writer")),
+            replace(view, record=replace(scope, actor=DEPUTY)),
+            replace(view, record=replace(scope, lead=DEPUTY)),
+            replace(view, record=replace(scope, targets=(EXAMPLE,))),
+            replace(view, provenance=replace(ORIGIN, source="file")),
+            replace(view, provenance=replace(ORIGIN, source_digest=digest("wrong"))),
+        ):
+            held(check(bad))
+        held(check(view, environment=digest("remote")))
+    assert slot(s).status == "missing" and s.rebuild().through == 1
+
+
 def test_scope_and_handover_preflight(tmp_path: Path) -> None:
     from harness_core.checks import assignment
 

@@ -207,16 +207,9 @@ class AssignmentIntent:
     target: str
 
 
-def assignment_intent(
-    req: Request,
-    *,
-    evidence: Reconciliation | None = None,
-    successor: d.Event | None = None,
-) -> AssignmentIntent | Result:
-    """Derive the same authority target at grant issuance and at use."""
-    claims = req.claims
+def _claims_digest(claims: Claims) -> str | Result:
     if (
-        req.unit != claims.unit
+        type(claims) is not Claims
         or not claims.resources
         or type(claims.resources) is not tuple
         or type(claims.revision) is not int
@@ -235,15 +228,38 @@ def assignment_intent(
         ):
             return _hold("claims", "resolve_claims")
         refs.update(resource.ref.encode())
+    if not all(
+        map(_opaque, (claims.tenant, claims.project, claims.unit, claims.group))
+    ):
+        return _hold("invalid")
+    return refs.hexdigest()
+
+
+def check_claims(claims: Claims) -> Result:
+    """Check selected claim ownership locally. Freshness needs independent authority."""
+    checked = _claims_digest(claims)
+    return checked if isinstance(checked, Result) else Result("allow")
+
+
+def assignment_intent(
+    req: Request,
+    *,
+    evidence: Reconciliation | None = None,
+    successor: d.Event | None = None,
+) -> AssignmentIntent | Result:
+    """Derive the same authority target at grant issuance and at use."""
+    claims = req.claims
+    refs = _claims_digest(claims)
+    if isinstance(refs, Result):
+        return refs
+    if req.unit != claims.unit:
+        return _hold("claims", "resolve_claims")
     if (
         not all(
             map(
                 _opaque,
                 (
-                    claims.tenant,
-                    claims.project,
                     req.unit,
-                    claims.group,
                     req.actor,
                     req.destination,
                     req.environment,
@@ -322,7 +338,7 @@ def assignment_intent(
         claims.unit,
         claims.group,
         claims.revision,
-        refs.hexdigest(),
+        refs,
         req.environment,
         req.generation,
         route.lead,
@@ -400,6 +416,33 @@ def _scope(view: d.View, route: _Binding, action: d.Action) -> Result | None:
     ):
         return _hold("authority", "verify_grant")
     return None
+
+
+def check_leadership(
+    view: d.View,
+    routes: RouteConfig,
+    claims: Claims,
+    *,
+    environment: str,
+    actor: str,
+    action: d.Action,
+) -> Result:
+    """Check the designated lead on the caller's final snapshot, before assignment.
+
+    This pure check never authorizes a deputy or a dispatch. The caller must
+    independently verify the leadership grant and the requested action scope.
+    """
+    checked = check_claims(claims)
+    if checked.verdict == "hold":
+        return checked
+    if not _opaque(environment) or not _opaque(actor):
+        return _hold("invalid")
+    route = routes.lookup(claims.tenant, environment, claims.project)
+    if route is None:
+        return _hold("venue", "verify_route")
+    if actor != route.lead:
+        return _hold("other", "route_to_project_lead")
+    return _scope(view, route, action) or Result("allow")
 
 
 def _slot(view: d.View, req: Request) -> d.Assignment | None:
