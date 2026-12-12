@@ -355,6 +355,11 @@ def _snapshot(
         if destinations[0].action in _DIRECT_LEAD_ACTIONS and (
             grant.provenance.source not in ("person", "policy")
             or grant.record.parent is not None
+            or (
+                grant.provenance.source == "person"
+                and grant.provenance.role != "person"
+            )
+            or grant.provenance.actor == request.actor
         ):
             return refuse("direct-grant")
         lead = a.check_leadership(
@@ -583,11 +588,12 @@ def check_current_scope(
     assignment_intent; for LeadScopeRequest, leadership verification uses
     assignment.leadership_target (binding claims, environment, release and
     approved route). Lead publish, release and deploy actions require a direct
-    person or policy grant (never a delegated scope). The action scope target is
-    target_set_id of Scope.effective (approved targets minus exclusions),
-    including for a singleton. An empty effective set never reaches the verifier.
-    Local membership restricts each use to that set. A changed destination
-    requires another complete check.
+    person or policy grant from another actor (with provenance role "person"
+    when source is "person", never a delegated or self-issued scope). The action
+    scope target is target_set_id of Scope.effective (approved targets minus
+    exclusions), including for a singleton. An empty effective set never reaches
+    the verifier. Local membership restricts each use to that set. A changed
+    destination requires another complete check.
 
     Only allow applies to the returned tuple. Dependency views on a hold are
     diagnostic only. External commits need their own final authorization.

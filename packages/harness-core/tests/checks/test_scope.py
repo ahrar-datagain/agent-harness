@@ -1888,6 +1888,8 @@ def _direct_lead_fixture(
     action: d.Action,
     *,
     source: Literal["person", "policy"] = "person",
+    granter_role: d.Role = "person",
+    granter_actor: str | None = None,
     targets: tuple[str, ...] = (X, Y),
     exclusions: tuple[str, ...] = (),
 ) -> Generator[ScopeFixture[scope.LeadScopeRequest]]:
@@ -1906,7 +1908,12 @@ def _direct_lead_fixture(
             exclusions,
             EXPIRES,
         )
-        origin = PERSON if source == "person" else replace(PERSON, source="policy")
+        origin = replace(
+            PERSON,
+            source=source,
+            role=granter_role,
+            actor=PERSON.actor if granter_actor is None else granter_actor,
+        )
         pin = setup.store.append(
             grant_event(setup.store, f"direct-{action}", approved, origin=origin),
             expected_revision=0,
@@ -2150,3 +2157,46 @@ def test_reviewer_watcher_reader_cannot_publish_release_deploy(
             blocked = denied(trial, (scope.Destination(forbidden, X, "direct"),))
             assert blocked.reason == "action"
             assert not trial.verifier.calls
+
+
+@pytest.mark.parametrize("action", ["publish", "release", "deploy"])
+@pytest.mark.parametrize(
+    ("case_name", "source", "granter_role", "self_actor", "allowed"),
+    [
+        ("person-role-lead-self", "person", "lead", True, False),
+        ("person-role-lead-other", "person", "lead", False, False),
+        ("person-role-person-self", "person", "person", True, False),
+        ("person-role-person-other", "person", "person", False, True),
+        ("policy-self-lead", "policy", "lead", True, False),
+        ("policy-self-person", "policy", "person", True, False),
+        ("policy-other-lead", "policy", "lead", False, True),
+        ("policy-other-person", "policy", "person", False, True),
+    ],
+)
+def test_lead_direct_grant_requires_independent_granter(
+    action: Literal["publish", "release", "deploy"],
+    case_name: str,
+    source: Literal["person", "policy"],
+    granter_role: d.Role,
+    self_actor: bool,
+    allowed: bool,
+) -> None:
+    from harness_core.checks import scope
+
+    granter = LEAD if self_actor else digest("other-granter-" + case_name)
+    with _direct_lead_fixture(
+        action,
+        source=source,
+        granter_role=granter_role,
+        granter_actor=granter,
+        targets=(X,),
+    ) as trial:
+        dest = (scope.Destination(action, X, "remote"),)
+        if allowed:
+            out = Sink()
+            res = effect(trial, dest, receiver=out)
+            assert res.verdict == "allow"
+            out.expect((X,))
+        else:
+            blocked = denied(trial, dest)
+            assert blocked.reason == "direct-grant"
