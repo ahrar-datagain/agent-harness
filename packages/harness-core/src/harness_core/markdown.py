@@ -10,7 +10,7 @@ an extracted label or destination once, before URL decoding.
 
 import re
 import string
-from collections.abc import Iterator, Sequence, Set
+from collections.abc import Iterable, Iterator, Sequence, Set
 from typing import Literal, NamedTuple
 
 type Kind = Literal[
@@ -61,6 +61,41 @@ def _inline(text: str, start: int, end: int) -> Iterator[Span]:
             yield Span("inline_code", run.start(), start)
 
 
+class Fence(NamedTuple):
+    marker: str
+    width: int
+
+
+def fence_after(
+    line: str, active: Fence | None = None, *, tail: Iterable[str] = ()
+) -> Fence | None:
+    """Track one block fence. A streaming caller can supply remaining line chunks."""
+    match = _FENCE.fullmatch(line)
+    if not match:
+        return active
+    marker = match[1][0]
+    width = len(match[1])
+    info = match[2]
+    extending = not info
+    has_tick = "`" in info
+    has_info = bool(info.strip(" \t"))
+    for part in tail:
+        if extending:
+            rest = part.lstrip(marker)
+            width += len(part) - len(rest)
+            extending = not rest
+            part = rest
+        has_tick |= "`" in part
+        has_info |= bool(part.strip(" \t"))
+    if active:
+        if marker == active.marker and width >= active.width and not has_info:
+            return None
+        return active
+    if marker == "`" and has_tick:
+        return None
+    return Fence(marker, width)
+
+
 def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | None:
     """Remove list indentation by column, including partially consumed tabs."""
     column = len(line[:lead].expandtabs(4))
@@ -79,7 +114,7 @@ def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | N
 
 def _structure(text: str) -> Iterator[Span]:
     offset = paragraph = 0
-    fence = ""
+    fence: Fence | None = None
     depth = indent = 0
     for raw in text.splitlines(keepends=True):
         end = offset + len(raw)
@@ -95,7 +130,7 @@ def _structure(text: str) -> Iterator[Span]:
         if level != depth:
             if fence:
                 yield Span("fence", paragraph, offset)
-                fence = ""
+                fence = None
             else:
                 yield from _inline(text, paragraph, offset)
             paragraph = offset
@@ -106,10 +141,9 @@ def _structure(text: str) -> Iterator[Span]:
         if fence:
             continuation = _list_continuation(line, lead, indent) if indent else None
             stripped = continuation[1] if continuation else body
-            close = _FENCE.fullmatch(stripped)
-            if close and close[1].startswith(fence) and not close[2].strip():
+            fence = fence_after(stripped, fence)
+            if not fence:
                 yield Span("fence", paragraph, end)
-                fence = ""
                 paragraph = end
         elif not body.strip():
             yield from _inline(text, paragraph, offset)
@@ -139,10 +173,9 @@ def _structure(text: str) -> Iterator[Span]:
                 lead, body = continuation
             else:
                 indent = 0
-            opening = None if initial_code else _FENCE.fullmatch(body)
-            if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            fence = None if initial_code else fence_after(body)
+            if fence:
                 yield from _inline(text, paragraph, offset)
-                fence = opening[1]
                 paragraph = offset + lead
             elif initial_code or (
                 paragraph == offset and body.expandtabs(4).startswith("    ")

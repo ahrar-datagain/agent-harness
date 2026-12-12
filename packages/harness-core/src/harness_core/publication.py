@@ -6,7 +6,7 @@ not origin. Receivers must supply trusted evidence for historical quotations.
 
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, NamedTuple, Never, Self, cast, override
 
 if TYPE_CHECKING:
@@ -516,6 +516,78 @@ def _skip_entry(reader: BinaryIO, frame: re.Match[bytes], eof: int) -> int:
     return reader.tell()
 
 
+def _line_tail(reader: BinaryIO, eof: int) -> Iterator[str]:
+    """Drain a long physical line in chunks, preserving ASCII delimiters."""
+    import io
+
+    from harness_core.errors import HarnessError
+
+    remaining = eof - reader.tell()
+    while remaining > 0:
+        part = reader.readline(min(io.DEFAULT_BUFFER_SIZE, remaining))
+        if not part:
+            raise HarnessError("board_conflict")
+        remaining -= len(part)
+        yield part.rstrip(b"\r\n").decode("latin1")
+        if part.endswith(b"\n"):
+            break
+
+
+def _markers(reader: BinaryIO, eof: int) -> Iterator[tuple[int, bytes]]:
+    """Yield possible frame boundaries. The consumer seeks over verified bodies."""
+    import io
+
+    from harness_core import markdown
+    from harness_core.errors import HarnessError
+
+    # Only a *closed* example may hide a marker. If notes end mid-fence,
+    # revisit its candidates once as ordinary frames, including torn writes.
+    for parse_fences in (True, False):
+        fence = None
+        pending = None
+        position = reader.tell()
+        while position < eof:
+            offset = position
+            part = reader.readline(min(io.DEFAULT_BUFFER_SIZE, eof - offset))
+            if not part:
+                raise HarnessError("board_conflict")
+            complete = part.endswith(b"\n")
+            tail = iter(()) if complete else _line_tail(reader, eof)
+            if parse_fences and part.lstrip(b" ").startswith((b"```", b"~~~")):
+                fence = markdown.fence_after(
+                    part.rstrip(b"\r\n").decode("latin1"), fence, tail=tail
+                )
+                if not fence:
+                    pending = None
+            if complete:
+                position += len(part)
+            else:
+                for _ in tail:
+                    pass
+                position = reader.tell()
+            if not (
+                part.startswith(b"<!-- publication ")
+                or b"<!-- publication ".startswith(part)
+            ):
+                continue
+            if not fence:
+                yield offset, part
+                position = reader.tell()
+                continue
+            if pending is None:
+                pending = offset
+            if frame := _FRAME.fullmatch(part):
+                # Even in unfinished notes, a genuine entry may contain fence
+                # delimiters in its body. They cannot close the outer example.
+                try:
+                    position = _skip_entry(reader, frame, eof)
+                except HarnessError:
+                    reader.seek(position)
+        if pending is None:
+            return
+        reader.seek(pending)
+
+
 def _previous(
     fd: int, offset: int, eof: int, event_id: str, zone: str, body: bytes
 ) -> PublicationStamp | None:
@@ -524,8 +596,6 @@ def _previous(
     Another writer may have landed first. Recover only a fully matching receipt,
     never just the ID or a rerendering of a body with different line endings.
     """
-    import io
-
     from harness_core import clock
     from harness_core.errors import HarnessError
 
@@ -533,12 +603,10 @@ def _previous(
     found = None
     with os.fdopen(fd, "rb", closefd=False) as reader:
         reader.seek(offset)
-        start = True
-        while offset < eof:
-            part = reader.readline(min(io.DEFAULT_BUFFER_SIZE, eof - offset))
-            if not part or (start and prefix.startswith(part)):
+        for offset, part in _markers(reader, eof):
+            if not part.endswith(b"\n"):
                 raise HarnessError("board_conflict")
-            if start and part.startswith(prefix):
+            if part.startswith(prefix):
                 if found is not None:
                     raise HarnessError("board_conflict")
                 utc = part[len(prefix) :].partition(b" ")[0]
@@ -556,14 +624,9 @@ def _previous(
                 if os.pread(fd, len(block), offset) != block:
                     raise HarnessError("board_conflict")
                 found = stamp
-                offset += len(block)
-                reader.seek(offset)
-                continue
-            if start and (frame := _FRAME.fullmatch(part)):
-                offset = _skip_entry(reader, frame, eof)
-                continue
-            offset += len(part)
-            start = part.endswith(b"\n")
+                reader.seek(offset + len(block))
+            elif frame := _FRAME.fullmatch(part):
+                _skip_entry(reader, frame, eof)
     return found
 
 

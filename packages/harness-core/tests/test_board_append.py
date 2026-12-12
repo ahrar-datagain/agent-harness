@@ -10,6 +10,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -391,3 +392,142 @@ def test_board_retry_still_rejects_duplicate_boundary(
     with pytest.raises(HarnessError, match="board_conflict"):
         retry()
     assert path.read_bytes() == duplicate
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("```text", "```"),
+        ("  ~~~~example", " ~~~~~   "),
+        ("````", "```\n~~~\n````"),
+        (
+            "```" + "x" * (io.DEFAULT_BUFFER_SIZE * 2),
+            "```" + " " * io.DEFAULT_BUFFER_SIZE,
+        ),
+        ("~" * (io.DEFAULT_BUFFER_SIZE + 2), "~" * (io.DEFAULT_BUFFER_SIZE + 3)),
+    ],
+    ids=["ordinary", "tilde", "nested", "long-info", "long-run"],
+)
+@pytest.mark.parametrize("key", ["b" * 32, ID])
+def test_retry_past_fenced_marker_in_notes(
+    tmp_path: Path, opening: str, closing: str, key: str
+) -> None:
+    path = tmp_path / "example"
+    old = b"Earlier notes.\n" if key == ID else b""
+    notes = (
+        f"Release notes.\n\n{opening}\n"
+        f"<!-- publication {key} 1970-01-01T00:00:00.000Z UTC 25 -->\n"
+        f"{closing}\n"
+    ).encode()
+    path.write_bytes(old + notes)
+    source = Counted(0)
+
+    def send(text: str = "Ready for review.") -> pub.PublicationStamp:
+        return pub.append_board(
+            path, text, zone="UTC", clock=source, event_id=ID, expected_offset=len(old)
+        )
+
+    first = send()
+    pub.append_board(path, "```\nbody\n```", zone="UTC")
+    before = path.read_bytes()
+    assert before.startswith(old + notes) and before.count(b"Ready for review.") == 1
+    assert send() == first
+    with pytest.raises(HarnessError, match="board_conflict"):
+        send("Changed.")
+    assert source.reads == 1 and path.read_bytes() == before
+
+
+@pytest.mark.parametrize("key", [ID, "b" * 32])
+@pytest.mark.parametrize(
+    "damage", ["id", "timestamp", "opening", "body", "trailer", "unclosed"]
+)
+def test_notes_do_not_hide_torn_frames(tmp_path: Path, key: str, damage: str) -> None:
+    path = tmp_path / "example"
+    pub.append_board(path, BODY, zone="UTC", event_id=key, expected_offset=0)
+    block = path.read_bytes()
+    opening = block[: block.index(b"\n") + 1]
+    notes = b"Release notes.\n```\n" + opening
+    if damage == "unclosed":
+        data = notes
+    else:
+        cut = {
+            "id": len(b"<!-- publication ") + 14,
+            "timestamp": len(b"<!-- publication ") + 39,
+            "opening": len(opening),
+            "body": block.index(BODY.encode()) + 2,
+            "trailer": -2,
+        }
+        preceding = b"" if damage in {"id", "timestamp"} else notes + b"```\n"
+        data = preceding + block[: cut[damage]]
+    path.write_bytes(data)
+    with pytest.raises(HarnessError, match="board_conflict"):
+        pub.append_board(path, BODY, zone="UTC", event_id=ID, expected_offset=0)
+    assert path.read_bytes() == data
+
+
+def test_retry_after_unclosed_notes_keeps_real_body_opaque(tmp_path: Path) -> None:
+    path = tmp_path / "example"
+    path.write_bytes(b"Notes\n```\nunfinished\n")
+    source = Counted(0)
+
+    def send() -> pub.PublicationStamp:
+        return pub.append_board(
+            path,
+            "```\nbody\n```",
+            zone="UTC",
+            clock=source,
+            event_id=ID,
+            expected_offset=0,
+        )
+
+    first = send()
+    before = path.read_bytes()
+    assert send() == first
+    assert source.reads == 1 and path.read_bytes() == before
+
+
+def test_full_frame_example_is_not_a_delivery_receipt(tmp_path: Path) -> None:
+    path = tmp_path / "example"
+    source = Counted(0)
+
+    def send() -> pub.PublicationStamp:
+        return pub.append_board(
+            path, BODY, zone="UTC", clock=source, event_id=ID, expected_offset=0
+        )
+
+    literal = send()
+    notes = b"~~~~\n" + path.read_bytes() + b"~~~~\n"
+    path.write_bytes(notes)
+    source.advance(1_000_000_000)
+    actual = send()
+    assert actual != literal and path.read_bytes().startswith(notes)
+    before = path.read_bytes()
+    assert send() == actual and path.read_bytes() == before and source.reads == 2
+
+
+def test_retry_buffers_ordinary_note_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    positions: list[int] = []
+
+    class Raw(io.FileIO):
+        @override
+        def tell(self) -> int:
+            pos = super().tell()
+            positions.append(pos)
+            return pos
+
+    def reader(fd: int, mode: str, *, closefd: bool) -> io.BufferedReader:
+        return io.BufferedReader(Raw(fd, mode, closefd=closefd))
+
+    path = tmp_path / "example"
+    counts: list[int] = []
+    for lines in (1, 1000):
+        path.write_bytes(b"notes\n" * lines)
+        positions.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fdopen", reader)
+            pub.append_board(path, BODY, zone="UTC", event_id=ID, expected_offset=0)
+        counts.append(len(positions))
+    print("retry notes=1,1000 raw position calls", counts)
+    assert counts[0] == counts[1]
