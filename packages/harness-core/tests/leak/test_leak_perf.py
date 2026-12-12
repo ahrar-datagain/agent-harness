@@ -6,11 +6,13 @@ import random
 import secrets
 import string
 import time
+from typing import SupportsIndex
 
 import pytest
 
 from harness_core.leak import Denylist, Ruleset, Salt, SealedDenylist, scan_text
 from harness_core.leak.ac import Automaton
+from harness_core.leak.builtins import VALUE_RULES
 
 R = random.Random(secrets.randbits(64))
 ALNUM = string.ascii_letters + string.digits
@@ -152,3 +154,31 @@ def test_dense_literal_offsets_do_not_rescan_the_line(prefix: str) -> None:
     assert len(spans) == count
     assert spans[-1][:2] == (len(text) - len(needle), len(text))
     assert calls <= 1
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "https://a:{",
+        "https://{",
+        "https://a:" + "{" * 40,
+        "https://a:{" + ("x" + "@a.co ") * 150,
+    ],
+    ids=["password", "username", "braces", "addresses"],
+)
+def test_expression_work_is_bounded_by_input(unit: str) -> None:
+    class Counted(str):
+        steps = 0
+
+        def __getitem__(self, key: SupportsIndex | slice, /) -> str:
+            if not isinstance(key, slice):
+                self.steps += 1
+            return super().__getitem__(key)
+
+    for size in (2048, 8192):
+        text = Counted((unit * (size // len(unit) + 1))[:size])
+        for rule in VALUE_RULES:
+            list(rule.find(text))
+        # One walk per scheme for the login and email rules, plus their
+        # prefix checks. Count indexed characters, independent of CPU speed.
+        assert text.steps <= 4 * len(text)

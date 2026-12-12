@@ -301,14 +301,17 @@ _PASSWORD_TAIL: Final = re.compile(r"[^/\s@]*@")
 
 def _userinfo_end(text: str, start: int) -> int:
     # Preserve the existing field widths, including any template and tail.
-    user_limit = min(len(text), start + 256)
+    # A missing closing brace must not rescan all following addresses.
+    boundary = text.find("://", start, start + 256 + 1 + 1024 + 1)
+    stop = len(text) if boundary < 0 else boundary
+    user_limit = min(stop, start + 256)
     user = _USER_TAIL.match(
         text, _expression_end(text, start, user_limit), user_limit + 1
     )
     if user is None:
         return start
     sep = user.end()
-    limit = min(len(text), sep + 1024)
+    limit = min(stop, sep + 1024)
     password = _PASSWORD_TAIL.match(text, _expression_end(text, sep, limit), limit + 1)
     if password is None or password.end() == sep + 1:
         return start
@@ -770,6 +773,8 @@ def _email_allowed(local: str, domain: str, after: str) -> bool:
 
 
 def _find_email(text: str) -> Iterator[Span]:
+    previous = 0
+    reference_at = -1
     for at in _AT.finditer(text):
         i = at.start()
         lm = _LOCAL_REVERSED.match(text[max(0, i - 64) : i][::-1])
@@ -778,10 +783,17 @@ def _find_email(text: str) -> Iterator[Span]:
             continue
         # A connection's variable and its host can resemble an address.
         # Only exempt a complete reference inside the userinfo field.
-        sep = text.rfind("://", max(0, i - MAX_BUILTIN_WIDTH), i)
-        if sep >= 0 and _userinfo_end(text, sep + 3) == i + 1:
-            if _reference(_split_pair(text[sep + 3 : i])[2]):
-                continue
+        sep = text.rfind("://", max(previous, i - MAX_BUILTIN_WIDTH), i)
+        previous = i
+        if sep >= 0:
+            end = _userinfo_end(text, sep + 3)
+            reference_at = (
+                end - 1
+                if end > sep + 3 and _reference(_split_pair(text[sep + 3 : end - 1])[2])
+                else -1
+            )
+        if i == reference_at:
+            continue
         local = lm.group()[::-1]
         domain = dm.group()
         if _email_allowed(local, domain, text[dm.end() : dm.end() + 1]):
