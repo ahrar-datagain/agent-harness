@@ -822,11 +822,12 @@ class DecisionStore:
                         )
                     if old and position > old.position:
                         require(old.pending == line.intent(day, offset, at))
+                    # Page parsing alone cannot prove a private, canonical source.
+                    source = Location(day, offset, offset + size, at)
+                    source.verify(self.root, line)
                     require(self._delivery(index, line) is None)
                     prior = self._check(index, line, at)
-                    self._project(
-                        index, line, prior, Location(day, offset, offset + size, at)
-                    )
+                    self._project(index, line, prior, source)
                     good[day] = offset + size
                     if len(index.changed) >= 1024:
                         index.flush()

@@ -1462,6 +1462,49 @@ def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> 
         s.append(a, expected_revision=0)
 
 
+@pytest.mark.parametrize("damage", ["mode", "hardlink", "framing"])
+def test_rebuild_checks_independent_older_sources(tmp_path: Path, damage: str) -> None:
+    now = clock.ManualClock(0)
+    s = store(tmp_path, now=now)
+    # No parent lookup or later revision will implicitly verify either older record.
+    first = s.append(event("first"), expected_revision=0).version
+    second = s.append(event("second"), expected_revision=0).version
+    old = day_file(s)
+    now.set(DAY)
+    latest = s.append(event("latest"), expected_revision=0).version
+    clean = s.rebuild()
+    assert clean.through == 3 and not clean.gaps
+    assert all(v.status == "current" for v in s.check_many((first, second, latest)))
+
+    prefix = 0
+    if damage == "mode":
+        old.chmod(0o644)
+    elif damage == "hardlink":
+        (tmp_path / "alias").hardlink_to(old)
+    else:
+        # Keep the second frame's exact length and decoded content, change key order.
+        before, frame = old.read_bytes().splitlines(keepends=True)
+        record: dict[str, object] = json.loads(frame)
+        reordered = dict(reversed(record.items()))
+        encoded = json.dumps(reordered, separators=(",", ":")).encode() + b"\n"
+        assert encoded != frame and len(encoded) == len(frame)
+        old.write_bytes(before + encoded)
+        prefix = len(before)
+    assert s.check_current(first).status == ("current" if prefix else "gap")
+    assert s.check_current(second).gaps == ("incomplete_history",)
+    assert s.check_current(latest).status == "current"
+
+    report = s.rebuild()
+    assert report.gaps == ("incomplete_history",)
+    assert report.through == (1 if prefix else 0)
+    assert report.cursor.offset(old.stem) == prefix
+    assert json.loads((s.root / "commit.json").read_bytes())["phase"] == "gap"
+    assert s.check_current(latest).status != "current"
+    if prefix:
+        held = s.check_current(first)
+        assert held.record == SCOPE and held.gaps == ("incomplete_history",)
+
+
 def test_unlocated_legacy_projection_needs_rebuild(tmp_path: Path) -> None:
     from harness_core.decisions.storage import digest as checksum
 
