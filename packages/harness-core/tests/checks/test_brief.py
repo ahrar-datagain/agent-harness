@@ -1510,6 +1510,135 @@ def test_a_recheck_joins_the_complete_original_key_to_the_current_tree(
     refused(trial, "missing-recheck")
 
 
+def moved_unit(*, reply: bool = True, mode: str = "review") -> Trial:
+    """Unit one joined a new group after a HIGH stayed open in round three."""
+    trial = example(mode, reply=reply)
+    for source in (trial.request, trial.proof, trial.packet):
+        source["target"]["group"] = "new-group"
+        if mode == "review":
+            source["target"]["round"] = 4
+    first = trial.recorded["findings"][0]
+    first["state"] = "fixed"
+    trial.recorded["findings"].append(
+        {
+            **first,
+            "key": "F-2",
+            "source": "review-3",
+            "round": 3,
+            "state": "open",
+            "text": "HIGH. The retry can still create an extra entry.",
+        }
+    )
+    trial.packet["manifest"]["findings"] = deepcopy(trial.recorded["findings"])
+    if trial.answer:
+        trial.answer["findings"][0]["round"] = 4
+        previous = trial.answer["rechecks"][0]
+        previous["state"] = "fixed"
+        trial.answer["rechecks"].append(
+            {
+                **previous,
+                "key": "F-2",
+                "source": "review-3",
+                "round": 3,
+                "state": "open",
+            }
+        )
+    return trial
+
+
+@pytest.mark.parametrize(
+    ("mode", "reply"), [("review", False), ("watch", False), ("review", True)]
+)
+def test_moved_unit_keeps_both_origins(mode: str, reply: bool) -> None:
+    data = exchange(moved_unit(mode=mode, reply=reply))
+    history = data.evidence.inventory.manifest.findings
+    assert data.request.target.group == digest("new-group")
+    assert [row.state for row in history] == ["fixed", "open"]
+    assert all(row.origin and row.origin.group == digest("group") for row in history)
+    if data.answer:
+        assert [r.origin for r in data.answer.rechecks] == [
+            row.origin for row in history
+        ]
+        assert all(
+            r.checked_tree == TREE != r.origin.tree for r in data.answer.rechecks
+        )
+        assert data.answer.findings[0].round == data.request.target.round == 4
+    result = data.check()
+    assert result.verdict == "allow", result
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_moved_unit_requires_each_recorded_finding_and_exact_recheck(
+    index: int,
+) -> None:
+    trial = moved_unit()
+    offered = trial.packet["manifest"]["findings"]
+    offered.pop(index)
+    assert refused(trial, "missing-finding").gaps == {("findings", index)}
+    trial.packet["manifest"]["findings"] = deepcopy(trial.recorded["findings"])
+    assert trial.answer
+    trial.answer["rechecks"][index]["group"] = "new-group"
+    refused(trial, "missing-recheck")
+
+
+@pytest.mark.parametrize("defect", ["absent", "empty-repo", "bad-id", "bad-tree"])
+def test_moved_unit_needs_a_complete_origin_even_on_dispatch(defect: str) -> None:
+    data = exchange(moved_unit(reply=False))
+    inv = data.evidence.inventory
+    first, second = inv.manifest.findings
+    origin = second.origin
+    assert origin
+    broken = {
+        "absent": None,
+        "empty-repo": replace(origin, repo=" "),
+        "bad-id": replace(origin, key="F-0"),
+        "bad-tree": replace(origin, tree=PREVIOUS[:12]),
+    }[defect]
+    row = replace(second, origin=broken, key=broken.key if broken else second.key)
+    manifest = replace(inv.manifest, findings=(first, row))
+    packet = replace(data.packet, manifest=manifest)
+    evidence = replace(
+        data.evidence,
+        inventory=replace(inv, manifest=manifest),
+        packet=b.render(packet, data.request.form),
+    )
+    result = replace(data, packet=packet, evidence=evidence).check()
+    assert result.reason == "unverified-inventory" and result.gaps == (("findings", 1),)
+
+
+def test_moved_unit_cannot_bring_an_unknown_origin_on_matching_assertions() -> None:
+    trial = moved_unit()
+    issued = exchange(trial)
+    origins = {
+        row.origin: digest("one") for row in issued.evidence.inventory.manifest.findings
+    }
+
+    class Membership:
+        def verify(
+            self,
+            request: b.Request,
+            evidence: b.Evidence,
+            packet: str,
+            answer: str | None,
+            /,
+        ) -> bool:
+            manifest = evidence.inventory.manifest
+            units = {w.unit for w in manifest.writers}
+            return all(origins.get(row.origin) in units for row in manifest.findings)
+
+    verifier = Membership()
+    assert replace(issued, verifier=verifier).check().verdict == "allow"
+    assert trial.answer
+    for rows in (
+        trial.recorded["findings"],
+        trial.packet["manifest"]["findings"],
+        trial.answer["rechecks"],
+    ):
+        rows[1]["group"] = "unknown"
+    forged = replace(exchange(trial), verifier=verifier)
+    assert forged.check().reason == "unverified-inventory"
+
+
 def test_a_waived_quote_cannot_verify_a_closure() -> None:
     trial = waived_quote()
     assert trial.answer

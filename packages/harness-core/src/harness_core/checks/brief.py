@@ -39,6 +39,7 @@ _REASONS = {
 }
 CATEGORIES = tuple(_REASONS)
 _GIT = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
+_FINDING_ID = re.compile(r"F-[1-9][0-9]*")
 _LEADING = re.compile(
     r"\b(?:please confirm|obviously|clearly correct|just approve|must be right)\b", re.I
 )
@@ -311,6 +312,9 @@ class BriefVerifier(Protocol):
         Resolve membership and claims at their original assignments, both
         revisions, subject bindings, accessibility, U50 proofs and quote
         exceptions, selected/executed identity, and exact delivery in one batch.
+        Confirm that each historical finding belongs to a unit of the present
+        group, even when its authenticated origin names an earlier group.
+        New findings belong to the current review target.
         Check all pins against this request, including the original dispatch.
         """
         ...
@@ -646,7 +650,8 @@ def _compare(
                     category == "findings"
                     and (
                         not row.origin
-                        or row.origin.group != inv.target.group
+                        or not row.origin.repo.strip()
+                        or not _FINDING_ID.fullmatch(row.origin.key)
                         or row.origin.key != row.key
                         or row.origin.source != row.source
                         or not row.state
@@ -786,11 +791,7 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
     seen: set[tuple[str, int, str]] = set()
     for i, f in enumerate(answer.findings):
         key = (f.tree, f.round, f.key)
-        if (
-            key in seen
-            or f.round != target.round
-            or not re.fullmatch("F-[1-9][0-9]*", f.key)
-        ):
+        if key in seen or f.round != target.round or not _FINDING_ID.fullmatch(f.key):
             report.add("inventory", "findings", i)
         seen.add(key)
         if f.severity is None:
