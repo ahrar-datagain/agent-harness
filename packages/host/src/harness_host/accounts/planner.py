@@ -211,13 +211,15 @@ def next_qualifying_reset(
     for w in windows:
         if w.scope is not None:
             continue
+        limit = 100.0 - reserve if w.kind == "weekly" else 100.0
+        if limit <= 0 or limit < minimum:
+            return None
         reset = w.resets_at
         if reset is not None:
             if reset <= now:
                 blocked = False
                 continue
             first = reset if first is None else min(first, reset)
-        limit = 100.0 - reserve if w.kind == "weekly" else 100.0
         remaining = limit - w.used_pct
         if remaining <= 0 or remaining < minimum:
             if reset is None:

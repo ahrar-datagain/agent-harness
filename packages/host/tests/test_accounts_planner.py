@@ -9,6 +9,8 @@ import random
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from harness_host.accounts.planner import (
     OUTSIDE,
     InUse,
@@ -17,6 +19,7 @@ from harness_host.accounts.planner import (
     Plan,
     ThreadState,
     after_switch,
+    next_qualifying_reset,
     plan,
     rate,
 )
@@ -677,6 +680,27 @@ def test_parked_time_does_not_restart_a_five_hour_window() -> None:
         ("resume", NOW + 2 * H),
         ("park", NOW + 8.25 * H),
     ]
+
+
+@pytest.mark.parametrize(
+    ("reserve", "minimum", "expected"),
+    [(100, 0, None), (80, 21, None), (80, 20, NOW + 60)],
+)
+def test_reset_must_leave_positive_room_and_meet_the_minimum(
+    reserve: float, minimum: float, expected: float | None
+) -> None:
+    windows = (Window("weekly", 90, NOW + 60),)
+    assert (
+        next_qualifying_reset(windows, False, reserve, NOW, minimum, None) == expected
+    )
+
+
+def test_impossible_weekly_limit_still_blocks_after_its_reset() -> None:
+    weekly = Window("weekly", 90, NOW - 1)
+    short = Window("five_hour", 100, NOW + 60)
+    assert next_qualifying_reset((weekly, short), False, 80, NOW, 21, None) is None
+    scoped = replace(weekly, scope="model")
+    assert next_qualifying_reset((scoped, short), False, 80, NOW, 21, None) == NOW + 60
 
 
 def test_minimum_room_wakes_only_when_the_target_can_qualify() -> None:
