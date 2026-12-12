@@ -5,6 +5,7 @@ resolver and verifier are independent, receiver-owned services. A result is
 a reading at the time of this call and never a durable capability.
 """
 
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields, replace
 from typing import Literal, Protocol, cast
@@ -1522,6 +1523,12 @@ def _scan(
         for group in (names.targets, names.revisions, names.environments, names.owners)
         for _, name in group
     )
+    # Structured scanning covers values. Filename rules also apply inside
+    # a sentence, a Markdown link or quoted code, before punctuation.
+    for value in fields:
+        _require("\x00" not in value, "disclosure")
+        for token in re.finditer(r"[\w./\\+-]+", value):
+            _require(not rules.path_hits(token[0].rstrip(".")), "disclosure")
     _require(leak.scan_fields(rules, fields).ok is True, "disclosure")
 
 

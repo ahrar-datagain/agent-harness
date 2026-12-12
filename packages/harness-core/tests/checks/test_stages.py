@@ -919,3 +919,60 @@ def test_product_rules_still_require_the_project_list_and_minimum_profile() -> N
         claims.Output(("hold", "disclosure", "invalid")),
         claims.Output(("hold", "rules", "invalid")),
     )
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "text",
+        "statement",
+        "targets",
+        "revisions",
+        "environments",
+        "owners",
+        "draft",
+        "quoted",
+    ],
+)
+def test_private_filenames_are_checked_in_every_output_field(where: str) -> None:
+    step, receiver = claims.recipe("02.g.both-live")
+    if where == "draft":
+        step = {"boundary": "draft", "text": "Draft", "rows": [], "sources": {}}
+    with claims.prepared(step, receiver) as call:
+        planted = "a/.env"
+        if where in ("text", "statement", "draft", "quoted"):
+            if where == "statement":
+                call.submission = replace(call.submission, statement=planted)
+            else:
+                value = f"Read `{planted}`." if where == "quoted" else planted
+                call.submission = replace(call.submission, text=value)
+        else:
+            names = call.request.names
+            values: tuple[tuple[str, str], ...] = getattr(names, where)
+            label = ((values[0][0], planted), *values[1:])
+            call.request = replace(call.request, names=replace(names, **{where: label}))
+        result = call.check()
+    assert (result.verdict, result.reason) == ("hold", "disclosure")
+    assert planted not in repr(result)
+
+
+@pytest.mark.parametrize("field", ["text", "statement"])
+def test_nul_holds_the_entire_submission(field: str) -> None:
+    step, receiver = claims.recipe("02.g.both-live")
+    step[field] = "Done.\x00"
+    assert claims.decision(step, receiver) == claims.Output(
+        ("hold", "disclosure", "invalid")
+    )
+
+
+def test_product_example_filename_in_a_sentence_is_allowed_only_by_product_rules() -> (
+    None
+):
+    step, receiver = claims.recipe("02.g.both-live")
+    receiver.names[digest("search")] = "a/.env.template"
+    receiver.rules = leak.Ruleset.local(leak.Denylist.empty(), classes=leak.PRODUCT)
+    assert claims.decision(step, receiver).decision == claims.ALLOW
+    receiver.rules = claims.EMPTY_LIST
+    assert claims.decision(step, receiver) == claims.Output(
+        ("hold", "disclosure", "invalid")
+    )
