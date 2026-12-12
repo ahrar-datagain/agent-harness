@@ -488,9 +488,13 @@ class Room:
         return (scope, actor, role, action, target, run) in self.allowed
 
     def permit(
-        self, req: assignment.Request, evidence: assignment.Reconciliation | None = None
+        self,
+        req: assignment.Request,
+        evidence: assignment.Reconciliation | None = None,
+        *,
+        slot: d.VersionRef | None = None,
     ) -> None:
-        intent = assignment.assignment_intent(req, evidence=evidence)
+        intent = assignment.assignment_intent(req, evidence=evidence, slot=slot)
         assert isinstance(intent, assignment.AssignmentIntent)
         self.allowed.add(
             (
@@ -569,7 +573,7 @@ class Room:
             sequence=3,
             event_id=ref(name + " follow")[:32],
         )
-        self.permit(follow)
+        self.permit(follow, slot=assigned.receipt.version)
         direct = replace(self.lead, allowed=(action,), targets=(TARGET,))
         parent = self.grant(name + " original", direct, unit, ROOT)
         body = replace(direct, actor=actor, role=role, parent=parent)
@@ -1224,8 +1228,8 @@ def slot_case(r: Room, x: Step) -> Observed:
         else ref(str(x["destination"]))
     )
     req = replace(req, claims=claims, destination=actor, operation=x["operation"])
-    r.permit(req)
     if req.operation == "launch":
+        r.permit(req)
         choice = watch.select_watcher(
             (r.subject.question.actor,),
             (eligible(execution(str(x["destination"])), fresh=True),),
