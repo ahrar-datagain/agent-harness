@@ -1,12 +1,16 @@
 """Per-project compare-and-swap and crash recovery over the private S7 journal."""
 
 import datetime as dt
+import fcntl
 import json
+import os
+import stat
 import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, cast
 from uuid import uuid4
 
@@ -123,6 +127,19 @@ def _fingerprint(line: Line) -> str:
             [c.to_dict() for c in line.preconditions],
         ]
     )
+
+
+GAP_REMEDIES = MappingProxyType(
+    {
+        "busy": "retry_later",
+        "dirty_preparing": "rebuild",
+        "missing_validity_entry": "rebuild",
+        "missing_marker": "reconcile_history",
+        "extent": "reconcile_history",
+        "incomplete_history": "reconcile_history",
+        "unreadable": "investigate",
+    }
+)
 
 
 def _gap(reason: str) -> View:
@@ -276,42 +293,76 @@ class DecisionStore:
             gaps,
         )
 
+    def _probe(self, observed: Marker) -> str | None:
+        """Only on a preparing marker. Never queue, create a file or repair on read."""
+        fd = os.open(self.root / "lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            require(
+                stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid(),
+                "decision_gap",
+            )
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "busy"
+            return "dirty_preparing" if self._marker() == observed else None
+        finally:
+            os.close(fd)
+
     def _read(
         self,
         requests: Sequence[tuple[Family, RecordRef | VersionRef | None]],
         timeout_s: float,
     ) -> tuple[View, ...]:
+        count = len(requests)
         try:
             if not self._exists():
-                return (View("missing"),) * len(requests)
+                return (View("missing"),) * count
             deadline = time.monotonic() + timeout_s
-            while True:
+            for attempt in range(2):
                 marker = self._marker()
                 if marker is None:
-                    return (_gap("missing_marker"),) * len(requests)
+                    return (_gap("missing_marker"),) * count
                 if marker.phase == "preparing":
-                    return (_gap("dirty_preparing"),) * len(requests)
-                if (
-                    marker.phase == "complete"
-                    and marker.day
-                    and extent(self.root, marker.day) != marker.end
-                ):
+                    if attempt:
+                        return (_gap("busy"),) * count
+                    reason = self._probe(marker)
+                    if reason:
+                        return (_gap(reason),) * count
+                else:
+                    try:
+                        if (
+                            marker.phase == "complete"
+                            and marker.day
+                            and extent(self.root, marker.day) != marker.end
+                        ):
+                            views = (_gap("extent"),) * count
+                        else:
+                            index = Index(self.root, marker, self.codec)
+                            now = clocks.utc_stamp(clocks.read_ns(clock=self.clock))
+                            views = tuple(
+                                self._view(index, f, now, v) for f, v in requests
+                            )
+                            if marker.phase == "gap":
+                                views = tuple(
+                                    v if v.gaps else _gap("incomplete_history")
+                                    for v in views
+                                )
+                    except (
+                        HarnessError,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        OverflowError,
+                        RecursionError,
+                    ) as exc:
+                        views = (_gap(_reason(exc)),) * count
                     if marker == self._marker():
-                        return (_gap("extent"),) * len(requests)
-                    if time.monotonic() >= deadline:
-                        return (_gap("busy"),) * len(requests)
-                    continue
-                index = Index(self.root, marker, self.codec)
-                now = clocks.utc_stamp(clocks.read_ns(clock=self.clock))
-                views = tuple(self._view(index, f, now, v) for f, v in requests)
-                if marker.phase == "gap":
-                    views = tuple(
-                        v if v.gaps else _gap("incomplete_history") for v in views
-                    )
-                if marker == self._marker():
-                    return views
+                        return views
                 if time.monotonic() >= deadline:
-                    return (_gap("busy"),) * len(requests)
+                    break
+            return (_gap("busy"),) * count
         except (
             HarnessError,
             OSError,
@@ -320,7 +371,7 @@ class DecisionStore:
             OverflowError,
             RecursionError,
         ) as exc:
-            return (_gap(_reason(exc)),) * len(requests)
+            return (_gap(_reason(exc)),) * count
 
     def read(self, ref: RecordRef, *, timeout_s: float = READ_BUDGET) -> View:
         self._scope(ref)
@@ -612,7 +663,7 @@ class DecisionStore:
                     pages += 1
                     skipped += batch.skipped.total
                     if batch.skipped.total:
-                        gaps.append("skipped")
+                        gaps.append("incomplete_history")
                     for entry in batch.entries:
                         try:
                             largest = max(largest, self._stage(entry, temp))
@@ -624,7 +675,7 @@ class DecisionStore:
                             RecursionError,
                             OverflowError,
                         ):
-                            gaps.append("invalid_record")
+                            gaps.append("incomplete_history")
                     if batch.cursor is None or batch.more and batch.cursor == cursor:
                         raise HarnessError("decision_gap")
                     cursor = batch.cursor
@@ -636,7 +687,7 @@ class DecisionStore:
                         gaps.append("extent")
                     sync(path, expected=size)
                 if old and largest != old.position + int(old.pending is not None):
-                    gaps.append("high_water")
+                    gaps.append("incomplete_history")
                 for position in range(1, largest + 1):
                     day, offset, size, at, data = json.loads(
                         (temp / str(position)).read_bytes()

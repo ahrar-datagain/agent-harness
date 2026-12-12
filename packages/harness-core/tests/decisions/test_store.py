@@ -555,9 +555,9 @@ def test_lock_boundary_and_busy_gap(
                 json.loads((s.root / "commit.json").read_bytes())["phase"]
                 == "preparing"
             )
-            assert s.read(a.ref, timeout_s=0).gaps == ("dirty_preparing",)
+            assert s.read(a.ref, timeout_s=0).gaps == ("busy",)
             reading = pool.submit(s.read, a.ref, timeout_s=3)
-            assert reading.result(1).gaps == ("dirty_preparing",)
+            assert reading.result(1).gaps == ("busy",)
         finally:
             release.set()
         receipt = writing.result(5)
@@ -593,6 +593,9 @@ def _worker() -> None:
     def fault(fd: int, data: bytes) -> int:
         data = bytes(data)
         if b'"source":"decision"' in data:
+            if mode == "pause":
+                print("prepared", flush=True)
+                assert sys.stdin.buffer.read(1) == b"x"
             if mode == "partial":
                 write(fd, data[:18])
                 os._exit(51)
@@ -884,7 +887,7 @@ def test_exclusive_hold_and_read_budget(
     print(
         f"holds={len(durations)} p99_ns={p99:.0f} twice_s={p99 * 2 / 1e9:.6f} busy={busy} dirty={dirty} reads={total}"
     )
-    assert total > 0 and len(durations) == 200
+    assert total > 0 and len(durations) == 200 and dirty == 0
 
 
 def test_missing_head_cannot_reset_revision(tmp_path: Path) -> None:
@@ -1212,3 +1215,45 @@ def test_confirmed_assignment_stays_historical_after_transfer(tmp_path: Path) ->
     )
     assert s.check_current(transferred.version).status == "current"
     assert not s.rebuild().gaps
+
+
+def test_killed_writer_changes_gap_remedy(tmp_path: Path) -> None:
+    import select
+
+    s = store(tmp_path)
+    s.append(event(), expected_revision=0)
+    child = _start(tmp_path, "pause")
+    try:
+        assert child.stdout and select.select([child.stdout], [], [], 12)[0]
+        assert child.stdout.readline() == b"prepared\n"
+        assert s.read(event().ref).gaps == ("busy",)
+    finally:
+        _reap(child)
+    assert s.read(event().ref).gaps == ("dirty_preparing",)
+    assert d.GAP_REMEDIES["busy"] == "retry_later"
+    assert d.GAP_REMEDIES["dirty_preparing"] == "rebuild"
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_probe_races_a_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    from harness_core.decisions.storage import Marker, Pending
+
+    s = store(tmp_path)
+    a = event()
+    v = s.append(a, expected_revision=0).version
+    mark = Marker.from_dict(files.read_state(s.root / "commit.json"))
+    dirty = dataclasses.replace(
+        mark,
+        phase="preparing",
+        pending=Pending(2, "e" * 32, SOURCE, "1970-01-01", mark.end),
+    )
+    moving = dataclasses.replace(mark, generation="f" * 32)
+    sequence = iter((dirty, mark, mark, moving if again else mark))
+    monkeypatch.setattr(s, "_marker", lambda: next(sequence))
+    view = s.read(a.ref)
+    if again:
+        assert view.gaps == ("busy",)
+    else:
+        assert view.version == v
