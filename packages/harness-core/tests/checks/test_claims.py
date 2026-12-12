@@ -2842,6 +2842,49 @@ def test_accepted_release_never_represents_clean_or_passing(
         assert not stale.proof and not stale.statement and stale.decision[0] == "hold"
 
 
+@pytest.mark.parametrize("initial", ["failed", "xpass"])
+def test_release_distinguishes_assigned_xpass_from_hidden_failure(
+    lifetime: ExitStack, initial: str
+) -> None:
+    follow_up = sweeps.sample("07.g.authorized-assignment")["follow_up"]
+    db, inv, result = leftovers_pair(
+        lifetime,
+        {
+            "purpose": "release",
+            "suite": {
+                "required_gate": False,
+                "required": ["first"],
+                "attempts": [["first", initial], ["first", "passed"]],
+            },
+            "follow_up": {**follow_up, "item": "first", "expires": 20},
+        },
+    )
+    ((_, suite),) = result.coverage_results
+    assert suite.status == "complete" and suite.verdict == "hold" and suite.retried
+    assert suite.reason == ("retry-hidden" if initial == "failed" else "xpass")
+    assert result.assignments and result.outstanding and not result.clean
+    assert result.release_cleared == (initial == "xpass")
+    with issued_claim(
+        (inv, result), "reviewed", store=db, at=clock.read_ns(clock=db.clock)
+    ) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    print(
+        "optional retry",
+        suite.reason,
+        result.verdict,
+        result.hold_kind,
+        answer.verdict,
+        answer.reason,
+    )
+    if initial == "failed":
+        assert result.hold_kind == "integrity"
+        assert_refusal(answer, "invalid", "retry-hidden", "verify_leftovers_evidence")
+    else:
+        assert answer.verdict == "allow"
+        assert answer.statement == "Search, revision 42. Reviewed."
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_foreign_hold_on_invalid_work_is_visible_in_both_orders(
     lifetime: ExitStack, reverse: bool

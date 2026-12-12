@@ -521,8 +521,10 @@ def _check_leftover_suites(
             failures = answer.failed | answer.errors | answer.xpassed
             _require(
                 answer.status == "complete"
-                and not answer.retried
                 and answer.reason in ("failed", "error", "xpass")
+                # 3B reports retried failures and errors as retry-hidden.
+                # A retried xpass remains assigned work, never a pass.
+                and answer.retried <= answer.xpassed
                 and bool(failures)
                 and failures <= accepted
             )
