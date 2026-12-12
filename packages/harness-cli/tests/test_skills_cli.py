@@ -196,3 +196,70 @@ def test_check_exit_contract(
     assert harness_cli.main(["skills", "check", "--help"]) == 0
     assert "3" in capsys.readouterr().out
     assert harness_cli.main(["skills", "check"]) == 2
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_link_upgrade_without_exchange(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pending: bool,
+) -> None:
+    import errno
+    import shutil
+
+    from harness_core.skills import install, swap
+
+    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    new_root = tmp_path / "next"
+    shutil.copytree(ROOT / "skills", new_root / "skills")
+    home = tmp_path / "home"
+
+    def repair(root: Path, directory: Path) -> int:
+        return harness_cli.main(
+            [
+                "skills",
+                "check",
+                "--repair",
+                "--release-root",
+                str(root),
+                "--pin",
+                pin,
+                "--home",
+                "example=" + str(directory),
+                "--state-dir",
+                str(tmp_path / "state"),
+            ]
+        )
+
+    assert repair(ROOT, home) == 0
+    link = home / "centaur"
+    inode = link.lstat().st_ino
+    if pending:
+
+        def stop(*_: object) -> None:
+            raise OSError("interrupted before publication")
+
+        with monkeypatch.context() as changes:
+            changes.setattr(install, "publish", stop)
+            assert repair(new_root, home) == 3
+
+    rename = getattr(swap, "_rename")
+
+    def no_exchange(
+        src: int, name: bytes, dst: int, target: bytes, exchange: bool
+    ) -> None:
+        if exchange:
+            raise OSError(errno.EOPNOTSUPP, "exchange")
+        rename(src, name, dst, target, exchange)
+
+    monkeypatch.setattr(swap, "_CAPABILITIES", {})
+    monkeypatch.setattr(swap, "_rename", no_exchange)
+    assert repair(new_root, tmp_path / "fresh") == 0
+    capsys.readouterr()
+    assert repair(new_root, home) == 3
+    out, err = capsys.readouterr()
+    assert "reason=skill_link_upgrade_unsupported" in out
+    assert "Preserve the existing link" in err
+    assert link.lstat().st_ino == inode
+    assert link.resolve() == ROOT / "skills/centaur"

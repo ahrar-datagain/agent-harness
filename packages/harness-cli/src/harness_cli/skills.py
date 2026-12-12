@@ -139,6 +139,12 @@ def run(argv: Sequence[str]) -> int:
                         "Preserve the copy and move it aside manually before retrying.",
                         file=sys.stderr,
                     )
+                if row.reason == "skill_link_upgrade_unsupported":
+                    print(
+                        "This volume cannot exchange links atomically. Preserve the existing link "
+                        "and use a volume that supports atomic exchange.",
+                        file=sys.stderr,
+                    )
         return 0 if report.ok else 3
     except HarnessError as failure:
         raise HarnessError(failure.code, detail=failure.detail) from None

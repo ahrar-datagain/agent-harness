@@ -817,3 +817,72 @@ def test_fresh_inodes_are_inconclusive(
     finally:
         for fd in held:
             os.close(fd)
+
+
+@pytest.mark.parametrize("as_link", [False, True], ids=["file", "link"])
+@pytest.mark.parametrize("interrupted", [False, True], ids=["direct", "recovered"])
+def test_foreign_arrival_during_link_upgrade(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    as_link: bool,
+    interrupted: bool,
+) -> None:
+    from harness_core.skills import install, swap
+
+    home = skills.Home("example", tmp_path / "home")
+    state = tmp_path / "state"
+    old = publish(release)
+    assert skills.repair(release, [home], state_dir=state, pin=old).ok
+    dest = home.skills_dir / "example"
+    new_root = tmp_path / "next"
+    shutil.copytree(release, new_root)
+    (new_root / "skills/example/references/note.md").write_text("New")
+    pin = publish(new_root)
+    foreign = tmp_path / "third-party"
+    payload = b"\x00unrelated\xff\n"
+    if as_link:
+        foreign.symlink_to("../unrelated")
+    else:
+        foreign.write_bytes(payload)
+    inode = foreign.lstat().st_ino
+    receipt = next(state.rglob("receipt.json"))
+    committed = receipt.read_bytes()
+
+    def arrive(stage: Path, destination: Path, new: str, old: str | None) -> None:
+        assert new == old == "link"
+        foreign.rename(destination)
+        swap.publish(stage, destination, new, old)
+        if interrupted:
+            raise OSError("interrupted after publication")
+
+    def upgrade() -> skills.Report:
+        return skills.repair(
+            new_root, [home], state_dir=state, pin=pin, previous_pin=old
+        )
+
+    with monkeypatch.context() as changes:
+        changes.setattr(install, "publish", arrive)
+        result = upgrade()
+    if interrupted:
+        assert result.rows[0].reason == "skill_io_error"
+        result = upgrade()
+    assert (result.ok, result.rows[0].state, dest.lstat().st_ino) == (
+        False,
+        "foreign",
+        inode,
+    )
+    assert result.rows[0].reason == "skill_path_occupied"
+    if as_link:
+        assert os.readlink(dest) == "../unrelated"
+    else:
+        assert dest.read_bytes() == payload
+    assert receipt.read_bytes() == committed
+    assert not list((receipt.parent / "staging").iterdir())
+    assert (
+        skills.check(new_root, [home], state_dir=state, pin=pin).rows[0].state
+        == "foreign"
+    )
+    dest.unlink()
+    assert upgrade().ok
+    assert dest.resolve() == new_root / "skills/example"

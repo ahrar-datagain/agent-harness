@@ -116,10 +116,8 @@ def _prepare(
             raise HarnessError(ownership.identity_unavailable())
         if not proven:
             raise HarnessError("skill_identity_unproven")
-        if not swap.supported(work, "copy", "copy"):
-            raise HarnessError("skill_swap_unsupported")
-    if not swap.supported(work, dest.mode, old.mode if old else None):
-        raise HarnessError("skill_swap_unsupported")
+        swap.require_supported(work, "copy", "copy")
+    swap.require_supported(work, dest.mode, old.mode if old else None)
     stage = work / name
     try:
         if backup and pending.cross:
@@ -211,7 +209,7 @@ def install(
         )
     # A non-cooperating writer can replace the occupant just before exchange.
     # Check before reading or cleaning the displaced tree, also during recovery.
-    if plan.old and "copy" in (plan.old.mode, record.identity.mode):
+    if plan.old is not None:
         displaced = identify(stage)
         if displaced is not None and displaced != plan.old:
             if identify(dest.path) != record.identity:

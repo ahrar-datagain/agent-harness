@@ -1,4 +1,4 @@
-"""Atomic publication of prepared trees. No two-rename fallback for directories."""
+"""Install into vacant paths exclusively. Exchange every occupied path."""
 
 import ctypes
 import errno
@@ -41,28 +41,18 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
-def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
+def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
     with tree.directory(stage.parent) as src, tree.directory(destination.parent) as dst:
-        if old == new == "link":
-            os.replace(stage.name, destination.name, src_dir_fd=src, dst_dir_fd=dst)
-        else:
-            _rename(
-                src,
-                os.fsencode(stage.name),
-                dst,
-                os.fsencode(destination.name),
-                old is not None,
-            )
+        _rename(
+            src, os.fsencode(stage.name), dst, os.fsencode(destination.name), exchange
+        )
         os.fsync(dst)
         os.fsync(src)
 
 
 def exchange_back(stage: Path, dest: Path) -> None:
     """Undo an exchange with an unexpected occupant. Always preserve both names."""
-    with tree.directory(stage.parent) as src, tree.directory(dest.parent) as dst:
-        _rename(src, os.fsencode(stage.name), dst, os.fsencode(dest.name), True)
-        os.fsync(dst)
-        os.fsync(src)
+    _move(stage, dest, exchange=True)
 
 
 def _sample(path: Path, kind: str) -> int:
@@ -80,14 +70,14 @@ def _probe(scratch: Path, new: str, old: str | None) -> bool:
         incoming = _sample(first, new)
         previous = _sample(second, old) if old else None
         try:
-            publish(first, second, new, old)
+            _move(first, second, exchange=old is not None)
             if second.lstat().st_ino != incoming:
                 return False
             if old:
                 return first.lstat().st_ino == previous
             _sample(first, new)
             try:
-                publish(first, second, new, None)
+                _move(first, second, exchange=False)
             except FileExistsError:
                 return second.lstat().st_ino == incoming
             return False
@@ -103,8 +93,6 @@ def _probe(scratch: Path, new: str, old: str | None) -> bool:
 
 
 def supported(scratch: Path, new: str, old: str | None) -> bool:
-    if old == new == "link":
-        return True
     key = scratch.stat().st_dev, new, old
     with _LOCK:
         if key not in _CAPABILITIES:
@@ -113,3 +101,16 @@ def supported(scratch: Path, new: str, old: str | None) -> bool:
             except OSError:
                 raise HarnessError("skill_swap_probe_failed") from None
         return _CAPABILITIES[key]
+
+
+def require_supported(scratch: Path, new: str, old: str | None) -> None:
+    if not supported(scratch, new, old):
+        if old == new == "link":
+            raise HarnessError("skill_link_upgrade_unsupported")
+        raise HarnessError("skill_swap_unsupported")
+
+
+def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
+    # A resumed transaction can predate the current volume capability probe.
+    require_supported(stage.parent, new, old)
+    _move(stage, destination, exchange=old is not None)

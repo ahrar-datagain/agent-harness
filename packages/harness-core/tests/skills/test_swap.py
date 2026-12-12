@@ -13,6 +13,7 @@ from harness_core.skills import swap
     [
         ("copy", "copy"),
         ("link", "copy"),
+        ("link", "link"),
         ("copy", "link"),
         ("copy", None),
         ("link", None),
