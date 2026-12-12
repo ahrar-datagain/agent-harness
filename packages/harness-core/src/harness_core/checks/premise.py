@@ -261,6 +261,15 @@ def _conditions(
     return tuple((v.ref.family, v.revision) for v in pins)
 
 
+def _recorded(subject: d.Provenance | None, actors: _Actors, run: str) -> bool:
+    return (
+        subject is not None
+        and subject.source == "recorder"
+        and (subject.actor, subject.role, subject.run)
+        == (actors.subject, actors.role, run)
+    )
+
+
 def record_hold(
     store: d.DecisionStore,
     event: d.Event,
@@ -285,8 +294,7 @@ def record_hold(
         and body.release_id == request.intake.release_id
         and body.action_taken in ("hold", "withdraw")
         and body.verdict != "CONFIRMED"
-        and (event.provenance.actor, event.provenance.role, event.provenance.run)
-        == (actors.subject, actors.role, request.run)
+        and _recorded(event.provenance, actors, request.run)
     )
     if expected is not None:
         _require(
@@ -496,9 +504,7 @@ def release_hold(
         and prior.phase == binding.risk.phase
         and prior.release_id == binding.release_id
         and prior.actual != binding.evidence
-        and held.provenance is not None
-        and (held.provenance.actor, held.provenance.role, held.provenance.run)
-        == (actors.subject, actors.role, binding.run)
+        and _recorded(held.provenance, actors, binding.run)
     )
     target = _verified(request, destinations, binding, approval, actors, verifier)
     if target is None:

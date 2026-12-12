@@ -1818,3 +1818,21 @@ def test_same_operation_cannot_be_relabelled_routine() -> None:
             trial.store.check_current(trial.request.assignment_version).status
             == "current"
         )
+
+
+@pytest.mark.parametrize("direct", (False, True))
+def test_examined_subject_does_not_replace_the_recorder(direct: bool) -> None:
+    with scope_fixture("acme", action="edit", targets=(X,)) as trial:
+        case = dispute(trial)
+        source = replace(case.objection.provenance, source="file")
+        forged = replace(case.objection, provenance=source)
+        if direct:
+            held = case.store.append(forged, expected_revision=0).version
+            plan = authorize(proposal(case, held, observe(case, observation(case))))
+            with pytest.raises(HarnessError):
+                plan.release()
+            assert case.store.check_current(held).status == "held"
+        else:
+            with pytest.raises(HarnessError):
+                replace(case, objection=forged).hold()
+            assert case.store.read(forged.ref).status == "missing"
