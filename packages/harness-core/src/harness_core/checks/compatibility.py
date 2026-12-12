@@ -152,6 +152,7 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
     elif need.kind != "store" and not need.fields:
         return unknown("empty requirement")
 
+    skill_text_changed = False
     for name, value in need.fields.items():
         if (
             not _named(name)
@@ -166,12 +167,10 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
         if type(observed) is not type(value):
             return unknown(f"invalid field {name}")
         if observed != value:
-            if need.kind == "skill":
-                return answer(
-                    "unknown",
-                    "skill text changed",
-                    "Sessions using this skill can reread its updated references now.",
-                )
+            if need.kind == "skill" and type(value) is str:
+                # A changed digest can coexist with a contradicted capability.
+                skill_text_changed = True
+                continue
             if need.kind == "hook":
                 return unknown(f"hook {name} changed")
             if need.kind == "rollback":
@@ -187,6 +186,12 @@ def _compare(need: Need, fact: Fact | None, duplicate: bool) -> Result:
                     "Use a capability supporting this requirement.",
                 )
             return unknown(f"{name} changed")
+    if skill_text_changed:
+        return answer(
+            "unknown",
+            "skill text changed",
+            "Sessions using this skill can reread its updated references now.",
+        )
     return answer("proved", "required facts match", "Keep the normal receiver checks.")
 
 
