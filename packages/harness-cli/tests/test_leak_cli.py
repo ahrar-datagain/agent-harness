@@ -747,12 +747,14 @@ def test_known_receiver_walk_count(
     gitdir = repo.root / ".git"
     source = Repository(repo.root, gitdir, gitdir)
     state = State()
-    walk = push_selection(source, "example", payload, True, state)
+    walk = push_selection(source, "example", payload, True, state, shared=True)
     assert walk.commits == [tip]
     state.remember(source, dict([state.remote("example", "new")]))
-    stale = push_selection(source, "example", payload, True, state)
+    stale = push_selection(source, "example", payload, True, state, shared=True)
     assert stale.commits == ([tip] if old_tip == "available" else [tip, base])
-    assert push_selection(source, "example", payload, False, state).commits == [
+    assert push_selection(
+        source, "example", payload, False, state, shared=True
+    ).commits == [
         tip,
         base,
     ]
@@ -767,3 +769,90 @@ def test_single_revision_checks_the_root(repo: Repo) -> None:
     repo.cli("scan", "--range", "HEAD~1..HEAD")
     out = repo.cli("scan", "--range", "HEAD", ok=3)
     assert first[:12] in out and "one:1:" in out and key() not in out
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_split_destination_new_fetch_cannot_bound_push(repo: Repo, when: str) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names()
+    private = repo.root.parent / "private.git"
+    public = repo.root.parent / "public.git"
+    for path in (private, public):
+        repo.git("init", "--bare", "-q", str(path))
+    repo.git("remote", "add", "example", str(private))
+    if when == "before":
+        repo.git("remote", "set-url", "--push", "example", str(public))
+    repo.add("one", "baseline")
+    repo.commit()
+    repo.cli("protect")
+    if when == "after":
+        repo.git("remote", "set-url", "--push", "example", str(public))
+        repo.git("push", "--dry-run", "example", "main:refs/heads/first")
+    repo.add("one", TERM)
+    repo.git("commit", "--no-verify", "-qm", "intermediate")
+    repo.add("one", "clean")
+    repo.commit()
+    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.add("extra", "topic")
+    repo.commit()
+    out = repo.git("push", "--dry-run", "example", "main:refs/heads/topic", ok=1)
+    assert "denylist:L1" in out and TERM not in out
+    assert repo.git("--git-dir=" + str(public), "for-each-ref") == ""
+
+
+@pytest.mark.parametrize(
+    ("push", "same"),
+    [
+        ("git@example.com:acme/example.git", True),
+        ("ssh://git@EXAMPLE.com:22/acme/example.git/", True),
+        ("http://example.com:80/acme/example", True),
+        ("ssh://git@example.com:9999/acme/example", False),
+        ("git@example.com:acme/other.git", False),
+        ("git@other.example.com:acme/example.git", False),
+        ("example::acme/example", False),
+    ],
+)
+def test_receiver_comparison_after_git_rewrites(
+    repo: Repo, push: str, same: bool
+) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    # Remote lookups and hook input only. These URLs are never contacted.
+    fetch = "https://example.com:443/acme/example/"
+    repo.git("remote", "add", "example", fetch)
+    repo.git("config", f"url.{push}.pushInsteadOf", fetch)
+    assert repo.git("remote", "get-url", "--push", "example") == push
+    repo.add("one", key())
+    repo.commit()
+    repo.git("update-ref", "refs/remotes/example/main", "HEAD")
+    repo.cli("protect")
+    repo.add("one", "clean")
+    repo.commit()
+    tip = repo.git("rev-parse", "HEAD")
+    raw = f"HEAD {tip} refs/heads/example {'0' * len(tip)}\n".encode()
+    report = repo.cli(
+        "_hook", "pre-push", "example", push, data=raw, ok=0 if same else 3
+    )
+    assert ("token." in report) == (not same)
+
+
+def test_split_receiver_rechecks_after_approval_revoked(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.add("one", key())
+    repo.commit()
+    repo.cli("protect")
+    tip = repo.git("rev-parse", "HEAD")
+    args = ("_hook", "pre-push", "example", "public.git")
+    payload = f"HEAD {tip} refs/heads/topic {'0' * len(tip)}\n".encode()
+    report = repo.cli(*args, data=payload, ok=3)
+    identifier = report.split("harness leak approve ", 1)[1].split()[0]
+    assert _terminal(repo, identifier, b"yes")[0] == 0
+    repo.cli(*args, data=payload)
+    repo.cli(*args, data=payload)
+    repo.cli("revoke", identifier)
+    assert "token." in repo.cli(*args, data=payload, ok=3)

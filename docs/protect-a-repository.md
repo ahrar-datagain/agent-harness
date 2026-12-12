@@ -144,7 +144,9 @@ names, annotated tags and metadata. It catches skipped commits even if a
 later commit removed the finding. Changes inherited from a merge parent
 are checked in the source commits. A value already in the old side of
 the same change is allowed. A first push to a known remote uses its
-tracking refs to narrow the history. A new address triggers a full walk
+tracking refs to narrow the history only if Git fetches from the same
+place it pushes to. An HTTPS and SSH address can name the same place.
+A new address triggers a full walk
 of the available history. Old tracking tips left over from an address
 change are excluded from that shortcut. A shallow repository only has
 its local history. Protect submodules separately.

@@ -161,7 +161,13 @@ class Review:
 
 
 def push_selection(
-    repo: Repository, remote: str, raw: bytes, known: bool, state: State
+    repo: Repository,
+    remote: str,
+    raw: bytes,
+    known: bool,
+    state: State,
+    *,
+    shared: bool,
 ) -> Selection:
     """Use only the supplied ref input and this receiver's tracking namespace."""
     refs: list[str] = []
@@ -186,5 +192,7 @@ def push_selection(
         list(dict.fromkeys(positive)),
         list(dict.fromkeys(negative)),
         list(dict.fromkeys(refs)),
-        tracking=state.exclusions(repo, remote) if remote and negative else (),
+        tracking=state.exclusions(repo, remote)
+        if shared and remote and negative
+        else (),
     )

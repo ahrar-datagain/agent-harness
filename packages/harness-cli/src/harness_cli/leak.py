@@ -341,7 +341,8 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
             print(
                 "Checking full history because this remote address is new.", flush=True
             )
-        selected = push_selection(repo, argv[1], raw, known, state)
+        shared = hooks.same_receiver(repo, argv[1], argv[2])
+        selected = push_selection(repo, argv[1], raw, known, state, shared=shared)
         if known and len(selected.commits) >= 1000:
             print("Checking the outgoing history. This may take a moment.", flush=True)
         return _show(

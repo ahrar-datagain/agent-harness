@@ -11,6 +11,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from harness_core import files
 
@@ -21,6 +22,59 @@ INCLUDE = "harness-leak/hooks.config"
 REMOVE = f"git config --local --fixed-value --unset-all include.path {INCLUDE}"
 EVENTS = ("commit-msg", "pre-push")
 OWNER = "agent-harness.leak.v1"
+
+
+def _place(address: str) -> tuple[str, ...] | None:
+    """Compare Git's effective endpoints, never their login credentials."""
+    if not address or any(c in address for c in "\r\n\t"):
+        return None
+    if "://" not in address:
+        if ":" not in address or address.index(":") > address.find("/") >= 0:
+            return ("file", address)
+        # Git's scp shorthand, including a login and an optional leading slash.
+        alias, _, path = address.partition(":")
+        if not alias or path.startswith(":"):
+            return None
+        address = "ssh://" + alias + "/" + path.removeprefix("/")
+    try:
+        parts = urlsplit(address)
+        scheme = parts.scheme
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.query or parts.fragment or "%" in parts.path:
+        return None
+    if scheme == "file" and not parts.netloc:
+        return ("file", parts.path)
+    defaults = {
+        "http": 80,
+        "https": 443,
+        "ssh": 22,
+        "git+ssh": 22,
+        "ssh+git": 22,
+        "git": 9418,
+    }
+    if not host or scheme not in defaults or any(c.isspace() for c in host):
+        return None
+    path = parts.path.removeprefix("/").removesuffix("/").removesuffix(".git")
+    if any(segment in ("", ".", "..") for segment in path.split("/")):
+        return None
+    service = "" if port is None or port == defaults[scheme] else f"{scheme}:{port}"
+    return ("network", host.lower(), service, path)
+
+
+def same_receiver(repo: Repository, name: str, destination: str) -> bool:
+    """Recheck at push time. A fetch can add tips after the last protection run."""
+    target = _place(destination)
+    if target is None:
+        return False
+    fetches = [
+        place
+        for remote, place, kind in _endpoints(repo)
+        if name == remote and kind == "fetch"
+    ]
+    return len(fetches) == 1 and _place(fetches[0]) == target
 
 
 def probe(program: Path) -> bool:
@@ -139,7 +193,9 @@ class State:
 
     def remote(self, name: str, address: str) -> tuple[str, str]:
         evidence = self.evidence()
-        return evidence.token("remote", name), evidence.token("address", address)
+        return evidence.token("remote", name), evidence.token(
+            "address", *(_place(address) or ("unknown", address))
+        )
 
     def _tracking(self, repo: Repository) -> list[tuple[str, str, str]]:
         # set-url retains refs/remotes. A passed push (including a dry
@@ -339,11 +395,20 @@ def remove(repo: Repository) -> None:
         )
 
 
-def addresses(repo: Repository, state: State) -> dict[str, str]:
-    result: dict[str, str] = {}
+def _endpoints(repo: Repository) -> list[tuple[str, str, str]]:
+    # remote -v includes pushurl and Git's insteadOf/pushInsteadOf rewrites.
+    result: list[tuple[str, str, str]] = []
     for line in os.fsdecode(repo.run("remote", "-v")).splitlines():
         name, _, rest = line.partition("\t")
-        if name and rest.endswith(" (push)"):
-            k, v = state.remote(name, rest.removesuffix(" (push)"))
-            result[k] = v
+        address, _, suffix = rest.rpartition(" ")
+        if name and suffix in ("(push)", "(fetch)"):
+            result.append((name, address, suffix[1:-1]))
     return result
+
+
+def addresses(repo: Repository, state: State) -> dict[str, str]:
+    return dict(
+        state.remote(name, address)
+        for name, address, kind in _endpoints(repo)
+        if kind == "push"
+    )
