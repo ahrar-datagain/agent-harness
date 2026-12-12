@@ -652,3 +652,40 @@ def test_product_dsn_context_does_not_weaken_strict() -> None:
         assert found(product, prefix + host) == {(1, 1, "token.dsn")}
     for value in ("{password}", "$" + "{x}", "%s", "<x>", "…", "***"):
         assert not found(product, "postgresql://" + "app:" + value + "@db")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "api_key",
+        "access-key-id",
+        "privatekey",
+        "password",
+        "pwd",
+        "passWd",
+        "client_secret",
+        "refreſh-token",
+        "API_KEY",
+        "paſſword",
+        "auth_TOKEn",
+        "Authorization: BeArEr",
+    ],
+)
+def test_candidate_checks_keep_original_offsets(label: str) -> None:
+    lead = "İ𐐀 "
+    value = mixed(28)
+    line = label + (" " if "BeArEr" in label else '"\t\t\t\t\t\t\t\t:= ') + value
+    for end in ("", "\r\n"):
+        assert found(Ruleset.local(), lead + line + end) == {
+            (1, len(lead) + 1, "token.generic")
+        }
+
+
+def test_candidate_after_long_empty_prefix_across_read_boundary() -> None:
+    from harness_core.leak.text import SEGMENT_BYTES
+
+    prefix = " " * (SEGMENT_BYTES - 5)
+    sample = prefix + "API_KEY = " + mixed(32) + "\n"
+    assert found(Ruleset.local(classes=PRODUCT), sample) == {
+        (1, len(prefix) + 1, "token.generic")
+    }

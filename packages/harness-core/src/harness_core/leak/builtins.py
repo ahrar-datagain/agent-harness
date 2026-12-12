@@ -348,6 +348,8 @@ def _find_auth(text: str) -> Iterator[Span]:
 
 def _find_jwt(text: str) -> Iterator[Span]:
     """Visit each dotted segment once as a potential header, even after another dotted word."""
+    if "." not in text:
+        return
     for header in _JWT_HEADER.finditer(text):
         start = header.start()
         tail = _JWT_TAIL.match(text, header.end(), start + MAX_BUILTIN_WIDTH)
@@ -816,6 +818,34 @@ def _rule(
     return ValueRule((cls,), _regex(rx, cls, check, word_start=word_start), (rx,))
 
 
+def _when_present(pattern: str, rule: ValueRule, flags: int = 0) -> ValueRule:
+    """Skip a segment only if a required part of every match is absent."""
+    candidate = re.compile(pattern, re.IGNORECASE | flags)
+    ascii_candidate = re.compile(pattern)
+
+    def find(text: str) -> Iterator[Span]:
+        # A plain ASCII prefix scan can use the regex engine's fast search.
+        # For Unicode use exactly the rule's case flags. Never translate
+        # offsets between strings. Full matching always sees the original.
+        found = (
+            ascii_candidate.search(text.lower())
+            if text.isascii()
+            else candidate.search(text)
+        )
+        if found:
+            yield from rule.find(text)
+
+    return ValueRule(rule.classes, find, (*rule.regexes, candidate), rule.helpers)
+
+
+# Every key name in _GENERIC ends in one of these before its separator.
+# The separator matters for large JSON with names such as token_count.
+_ASSIGNMENT = (
+    r"""(?:key(?:[_-]?id)?|token|secret|passw(?:ord|d)|pwd)["']?[ \t]{0,8}[:=]"""
+)
+_SCHEME_WORD = r"b(?:asic|earer)[ \t]"
+
+
 VALUE_RULES: Final = (
     _rule("token.anthropic", _ANTHROPIC, _api_key_ok),
     _rule("token.openai", _OPENAI, _api_key_ok),
@@ -835,8 +865,14 @@ VALUE_RULES: Final = (
         (_CAMEL_WORDS,),
     ),
     ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
-    _rule("token.generic", _GENERIC, _generic_ok, word_start=False),
-    ValueRule(("token.generic",), _find_auth, (_AUTH_SCHEME, _BASIC, _BEARER)),
+    _when_present(
+        _ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)
+    ),
+    _when_present(
+        _SCHEME_WORD,
+        ValueRule(("token.generic",), _find_auth, (_AUTH_SCHEME, _BASIC, _BEARER)),
+        re.ASCII,
+    ),
     ValueRule(("token.jwt",), _find_jwt, (_JWT_HEADER,), (_JWT_TAIL,)),
     ValueRule(
         ("addr.ipv4_private", "addr.ipv4_tailnet", "addr.ipv4_target"),
