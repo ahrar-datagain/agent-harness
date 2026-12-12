@@ -6,6 +6,7 @@ at the effect. The caller supplies the original action reference independently
 of the handoff, and selects current run evidence after context loss.
 """
 
+import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
@@ -13,7 +14,7 @@ from typing import Literal, get_args, get_type_hints
 
 from harness_core import decisions as d
 from harness_core import skills
-from harness_core.decisions.model import Count, Digest, Fact, Positive
+from harness_core.decisions.model import Count, Digest, Fact, Positive, canonical
 from harness_core.errors import HarnessError
 
 SUBJECTS = (
@@ -109,6 +110,30 @@ class IntakeRequest(Fact):
             if form.sweep:
                 refs.append(form.sweep)
         return tuple(dict.fromkeys(refs))
+
+
+def intake_target(request: IntakeRequest) -> str:
+    """Bind the entire receiver selection, including absent proofs and pin order."""
+    payload = canonical(["agent-harness/intake/1", request.to_dict()])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+_CLAIM_SOURCES = {"person", "policy", "delegation", "recorder"}
+
+
+def claim_supports(view: d.View) -> bool:
+    """Callers must also bind the version, run, dependencies and evidence."""
+    claim = view.record
+    return (
+        view.status == "current"
+        and not view.gaps
+        and isinstance(claim, d.Claim)
+        and view.provenance is not None
+        and view.provenance.source in _CLAIM_SOURCES
+        and claim.status == "supported"
+        and claim.disposition in {"pending", "accepted"}
+        and (claim.finding is None or claim.finding.status in {"fixed", "declined"})
+    )
 
 
 @dataclass(frozen=True)
@@ -245,6 +270,15 @@ def _checked_records(
             findings.hold("unbound_record")
         elif view.provenance.run != request.run:
             findings.hold("wrong_run")
+        elif isinstance(view.record, d.Claim) and not claim_supports(view):
+            findings.hold("unbound_claim")
+        elif (
+            isinstance(view.record, d.Scope)
+            and view.provenance.source not in {"person", "policy", "delegation"}
+            or isinstance(view.record, (d.Observation, d.PremiseCheckpoint))
+            and view.provenance.source != "recorder"
+        ):
+            findings.hold("wrong_source")
         else:
             records[ref] = view.record
     return records
@@ -387,8 +421,6 @@ def _handoff(
     if (
         not isinstance(claim, d.Claim)
         or claim.stage != form.stage
-        or claim.status != "supported"
-        or claim.disposition not in {"pending", "accepted"}
         or not isinstance(artifact, d.Observation)
         or not any(
             e.id == artifact.coverage.result and e.field in {"outcome", "artifact"}
@@ -523,7 +555,7 @@ def read_intake(
                 actor=request.actor,
                 role=request.role,
                 action=key.action,
-                target=request.target,
+                target=intake_target(request),
                 run=request.run,
             )
         except Exception:

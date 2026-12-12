@@ -154,13 +154,15 @@ def history(
     revised: bool = False,
     project: str = ACME,
     entry: str = "current",
+    file_sourced: bool = False,
 ) -> History:
     """All producers start their own sequences at one. Only the stream orders them."""
     db = store(root, project)
-    scope = db.append(event("scope", project=project), expected_revision=0).version
 
     def add(name: str, body: d.Record) -> d.VersionRef:
         item = event(name, body, project=project)
+        if file_sourced:
+            item = replace(item, provenance=replace(item.provenance, source="file"))
         if name == "entry_read" and entry == "other_unit":
             item = replace(
                 item,
@@ -170,6 +172,7 @@ def history(
             )
         return db.append(item, expected_revision=0).version
 
+    scope = add("scope", SCOPE)
     measured = tuple(
         add(
             name,
@@ -386,7 +389,7 @@ def test_protected_use_requires_independent_authority(
             actor=ACTOR,
             role="writer",
             action="edit",
-            target=TARGET,
+            target=intake.intake_target(sample.request()),
             run=RUN,
         )
     if answer is True:
@@ -920,3 +923,184 @@ def test_receiver_selects_required_subjects(sample: History) -> None:
     result = read(sample, request)
     assert result.verdict == "allow" and result.warnings == ("transport_enforced",)
     held(read(sample, replace(request, formal=None)))
+
+
+def test_file_history_cannot_support_acceptance(tmp_path: Path) -> None:
+    h = history(tmp_path, file_sourced=True)
+    request = replace(h.request(), boundary="acceptance")
+    assert all(
+        v.status == "current" and v.provenance and v.provenance.source == "file"
+        for v in h.db.check_many(request.versions())
+    )
+    held(read(h, request))
+
+
+def test_each_pin_requires_its_own_source(sample: History) -> None:
+    from harness_core.checks import intake
+
+    request = sample.request()
+    views = sample.db.check_many(request.versions())
+    for i, view in enumerate(views):
+        assert view.provenance
+        invalid = [replace(view.provenance, source="file")]
+        if isinstance(view.record, d.Scope):
+            invalid.append(RECORDER)
+        elif not isinstance(view.record, d.Claim):
+            invalid.append(ORIGIN)
+        for source in invalid:
+            changed = (*views[:i], replace(view, provenance=source), *views[i + 1 :])
+            held(intake.evaluate_intake(request, changed, presence(), verified=True))
+
+
+def test_excluded_target_holds_even_with_a_grant(sample: History) -> None:
+    from harness_core.checks import intake
+
+    request = sample.request()
+    scope, *rest = sample.db.check_many(request.versions())
+    views = (replace(scope, record=replace(SCOPE, exclusions=(TARGET,))), *rest)
+    with patch.object(sample.db, "check_many", return_value=views):
+        result = read(sample, request)
+    held(result)
+    assert "wrong-scope" in result.unmet
+    held(intake.evaluate_intake(request, views, presence(), verified=True))
+
+
+def test_claim_support_requires_current_attributed_evidence(sample: History) -> None:
+    from harness_core.checks import intake
+
+    view = sample.db.check_current(sample.claim)
+    claim = view.record
+    assert isinstance(claim, d.Claim)
+    for source in ("person", "policy", "delegation", "recorder"):
+        assert intake.claim_supports(
+            replace(view, provenance=replace(RECORDER, source=source))
+        )
+    for invalid in (
+        replace(view, status="held"),
+        replace(view, status="invalidated"),
+        replace(view, status="gap", gaps=("busy",)),
+        d.View("missing"),
+        replace(view, provenance=None),
+        replace(view, provenance=replace(RECORDER, source="file")),
+        replace(view, record=SCOPE),
+    ):
+        assert not intake.claim_supports(invalid)
+    for status in ("gap", "refuted", "withdrawn", "unproven"):
+        assert not intake.claim_supports(
+            replace(view, record=replace(claim, status=status, next_owner=LEAD))
+        )
+    for disposition in (
+        "open",
+        "accepted",
+        "rejected",
+        "disputed",
+        "pending",
+        "waived",
+    ):
+        current = replace(view, record=replace(claim, disposition=disposition))
+        assert intake.claim_supports(current) == (
+            disposition in {"accepted", "pending"}
+        )
+
+
+@pytest.mark.parametrize("state", ["open", "disputed", "fixed", "declined"])
+def test_claim_finding_at_handoff(sample: History, state: str) -> None:
+    from harness_core.checks import intake
+
+    request = sample.request()
+    views = list(sample.db.check_many(request.versions()))
+    index = request.versions().index(sample.claim)
+    claim = views[index].record
+    assert isinstance(claim, d.Claim)
+    finding = d.Finding(
+        "F-1",
+        "HIGH",
+        "open",
+        1,
+        "defect",
+        digest("anchor"),
+        1,
+        "checks",
+        (ACTOR,),
+        "anchored",
+        digest("export")[:40],
+    )
+    updated = d.Finding.from_dict({**finding.to_dict(), "status": state})
+    views[index] = replace(views[index], record=replace(claim, finding=updated))
+    result = intake.evaluate_intake(request, views, presence(), verified=True)
+    supports = state in {"fixed", "declined"}
+    assert result.verdict == ("allow" if supports else "hold")
+    assert intake.claim_supports(views[index]) == supports
+
+
+def test_start_grant_cannot_authorize_acceptance(sample: History) -> None:
+    from harness_core.checks import intake
+
+    start = replace(sample.request(), boundary="start")
+    authority = verifier()
+    assert (
+        intake.read_intake(sample.db, start, presence(), verifier=authority).verdict
+        == "allow"
+    )
+    grant = authority.verify.call_args
+
+    def verify(scope: d.VersionRef, **fields: str) -> bool:
+        return (
+            scope.ref.kind == "scope"
+            and (scope,) == grant.args
+            and fields == grant.kwargs
+        )
+
+    authority.verify.side_effect = verify
+    accepted = replace(start, boundary="acceptance")
+    result = intake.read_intake(sample.db, accepted, presence(), verifier=authority)
+    held(result)
+    assert result.unmet == ("authority",)
+    assert (
+        intake.read_intake(sample.db, start, presence(), verifier=authority).verdict
+        == "allow"
+    )
+
+
+def test_intake_target_binds_every_request_field(sample: History) -> None:
+    from harness_core.checks import intake
+
+    request = sample.request()
+    form = request.formal
+    assert form
+    other = digest("different")
+    variants = [
+        replace(request, boundary="acceptance"),
+        replace(request, scope=replace(sample.scope, event_id=other[:32])),
+        replace(request, actor=other),
+        replace(request, role="reviewer"),
+        replace(request, target=other),
+        replace(request, run=other),
+        replace(request, policy_version=2),
+        replace(request, workflow=other),
+        replace(request, release_id=other),
+        replace(request, runtime=other),
+        replace(request, venue="remote"),
+        replace(request, mode="offline"),
+        replace(request, home=1),
+        replace(request, skill=1),
+        replace(request, required=SUBJECTS[:2]),
+        replace(request, observations=sample.measurements[::-1]),
+        replace(request, effect=None),
+        replace(request, formal=None),
+        replace(request, checkpoint_phase=None),
+    ]
+    for changed in (
+        replace(form, stage="live"),
+        replace(form, claim=replace(sample.claim, event_id=other[:32])),
+        replace(form, decisions=form.decisions[::-1]),
+        replace(form, sweep=None),
+        replace(form, unresolved=(sample.claim,)),
+    ):
+        variants.append(replace(request, formal=changed))
+    target = intake.intake_target(request)
+    assert target != TARGET and len(bytes.fromhex(target)) == 32
+    assert target == intake.intake_target(
+        intake.IntakeRequest.from_dict(request.to_dict())
+    )
+    assert len({target, *map(intake.intake_target, variants)}) == len(variants) + 1
