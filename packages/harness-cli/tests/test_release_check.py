@@ -1,0 +1,126 @@
+"""Public preflight, independent case selection and the contents that leave the checkout."""
+
+import json
+import shutil
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from harness_cli import main
+from harness_core import leak, matrix
+
+ROOT = Path(__file__).resolve().parents[3]
+MATRIX = ROOT / "packages/harness-core/src/harness_core/matrix"
+
+
+@pytest.mark.parametrize("machine", [False, True])
+def test_missing_repository(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    machine: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    assert main(["release", "check", *(["--json"] if machine else [])]) == 1
+    out, err = capsys.readouterr()
+    assert "repository" in (out + err).lower() and str(tmp_path) not in out + err
+    if machine:
+        assert json.loads(out)["verdict"] == "unchecked"
+    assert not list(tmp_path.iterdir())
+
+
+def test_independent_root_and_default(tmp_path: Path) -> None:
+    before = matrix.corpus()
+    shutil.copytree(MATRIX, tmp_path / "other")
+    (tmp_path / "other" / "inputs" / "2c-09.json").unlink()
+    alternate = matrix.corpus(resource_root=tmp_path / "other")
+    assert before != alternate and matrix.corpus() == before
+    partial = matrix.run_matrix({9: lambda rows: ()}, resource_root=tmp_path / "other")
+    assert ("09.g.resume", 9) in partial.pending and not partial.ready
+    assert ("09.g.resume", 9) in matrix.run_matrix({9: lambda rows: ()}).missing
+
+
+@pytest.mark.parametrize(
+    "file", ["cases.json", "inventory.json", "inputs/2c-09.json", "pin"]
+)
+def test_acceptance_binds_changes_and_both_commits(file: str) -> None:
+    from harness_cli.release_check import changes
+
+    a, b, c = "1" * 40, "2" * 40, "3" * 40
+    base = {
+        k: (MATRIX / k).read_bytes()
+        for k in ("cases.json", "inventory.json", "inputs/2c-09.json")
+    }
+    base["pin"] = b"first"
+    assert not changes(a, b, base, base).digest
+    candidate = base.copy()
+    item = json.loads(base["cases.json"])["cases"][0]
+    if file == "cases.json":
+        data = json.loads(base[file])
+        item = data["cases"][0]
+        item["expected"][str(item["proposals"][0])]["verdict"] = (
+            "hold" if item["kind"] == "positive" else "allow"
+        )
+        candidate[file] = json.dumps(data).encode()
+    elif file == "pin":
+        candidate[file] = b"other"
+    else:
+        candidate[file] += b"\n"
+    report = changes(a, b, base, candidate)
+    assert report.digest and report.details
+    if file == "cases.json":
+        assert item["id"] in str(report.details) and "allow" in str(report.details)
+    assert (
+        report.digest == changes(a, b, base, dict(reversed(candidate.items()))).digest
+    )
+    assert report.digest not in (
+        changes(a, c, base, candidate).digest,
+        changes(c, b, base, candidate).digest,
+        changes(a, b, base, candidate | {"inputs/new-11.json": b"{}"}).digest,
+    )
+
+
+def test_scan_includes_wheel_and_reference(tmp_path: Path) -> None:
+    from harness_cli.release_check import scan_outputs
+
+    private = "example" + "-private-marker"
+    rules = leak.Ruleset.local(leak.Denylist.parse(private))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    wheel = tmp_path / "example.whl"
+    ref = tree / "reference.md"
+    for in_tree, in_wheel in ((False, False), (True, False), (False, True)):
+        ref.write_text(private if in_tree else "example")
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("generated.md", private if in_wheel else "example")
+        hits = scan_outputs(rules, tree, (wheel,))
+        assert bool(hits) == (in_tree or in_wheel)
+        assert private not in str(hits)
+
+
+def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
+    from harness_cli.release_check import build, resources_match
+
+    wheels, lib = build(ROOT, tmp_path)
+    assert len(wheels) == len(list((ROOT / "packages").glob("*/pyproject.toml")))
+    assert (lib / "yaml/__init__.py").is_file()
+    installed = lib / "harness_core"
+    source = MATRIX.parent
+    assert resources_match(source, installed)
+    for name in (
+        "skills/budgets.toml",
+        "matrix/inventory.json",
+        "matrix/inputs/2c-09.json",
+    ):
+        path = installed / name
+        # The install may use hard links into the package cache.
+        path.unlink()
+        assert not resources_match(source, installed)
+        path.symlink_to(source / name)
+        assert not resources_match(source, installed)
+        path.unlink()
+        shutil.copyfile(source / name, path)
+        assert resources_match(source, installed)

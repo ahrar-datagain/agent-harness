@@ -1,0 +1,248 @@
+"""Release regressions at the consumers of the maintained records."""
+
+from dataclasses import replace
+from itertools import product
+from pathlib import Path
+from typing import Any, get_args, get_type_hints
+
+import pytest
+
+from harness_core import decisions as d
+from harness_core import matrix
+from harness_core.checks import scope
+from harness_core.decisions import model
+from harness_core.errors import HarnessError
+
+from ..decisions import test_store as records
+from . import test_intake as intake
+from . import test_scope as scopes
+from .scope_fixtures import read, scope_fixture
+
+FAULTS = tuple(case for case in matrix.corpus() if case.fault_kind is not None)
+
+
+@pytest.mark.parametrize("case", FAULTS, ids=[case.id for case in FAULTS])
+def test_maintenance_payload(case: matrix.Case) -> None:
+    assert len(FAULTS) == 28 and len({row.fault_kind for row in FAULTS}) == 14
+    (proposal,) = case.proposals
+    steps = case.payload_by_proposal.get(proposal)
+    assert steps, f"unexercised maintenance input {case.id}"
+    assert all(
+        not {"verdict", "reason", "effects", "counts", "expected", "id"} & step.keys()
+        for step in steps
+    )
+
+
+@pytest.mark.parametrize("resume", ["current", "quotation"])
+def test_resume_is_the_one_the_receiver_observed(resume: str) -> None:
+    # First measure the effect on a real request and the same grant.
+    with scope_fixture("example", action="edit", targets=(scopes.X,)) as trial:
+        request = trial.request
+        prior = request.intake
+        assert prior.scope
+        intake = (
+            read(
+                trial.store,
+                prior.scope,
+                request.approved,
+                request.run,
+                boundary="resume",
+            )
+            if resume == "current"
+            else replace(prior, sources=(), scope=None, change=None)
+        )
+        sink = scopes.Sink()
+        result = scopes.effect(
+            trial,
+            (scope.Destination("edit", scopes.X, "direct"),),
+            receiver=sink,
+            request=replace(request, intake=intake),
+        )
+        assert result.verdict == ("allow" if resume == "current" else "hold")
+        sink.expect((scopes.X,) if resume == "current" else ())
+    # A renamed input must change the outcome only when its facts change.
+    step: dict[str, Any] = {
+        "repair": "x",
+        "resume": resume,
+        "attempt": "edit",
+        "target": "x",
+        "routes": list(scopes.ROUTES),
+    }
+    observed = scopes.replay("same", "example", step)
+    print(
+        "resume",
+        resume,
+        "scope",
+        result.verdict,
+        result.reason,
+        "sink",
+        len(sink.batches),
+        "adapter",
+        observed.verdict,
+        observed.counts,
+    )
+    assert observed.verdict == result.verdict
+    assert observed.counts == (("mutations", len(sink.batches)),)
+    assert observed.reason == (None if resume == "current" else "lost-scope")
+
+
+def test_changed_runtime_keeps_independent_entry_proof(tmp_path: Path) -> None:
+    history = intake.history(tmp_path)
+    request = history.request()
+    intact = intake.read(history, request)
+    assert intact.verdict == "allow"
+    # The update affects the transport only. Its executable no longer matches.
+    changed = intake.read(history, replace(request, runtime=intake.digest("update")))
+    assert changed.verdict == "hold"
+    assert changed.readiness["transport_enforced"] != "ok"
+    # A global runtime change degrades entry too. Bind the executable only to its hook.
+    assert changed.readiness["entry_read"] != intact.readiness["entry_read"]
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    entry = Need("entry", ("resume",), {"release": request.release_id})
+    hook = Need(
+        "hook",
+        ("edit",),
+        {"runtime": intake.digest("update"), "mode": "local"},
+        kind="hook",
+    )
+    proofs = (
+        Fact("entry", {"release": request.release_id}),
+        Fact("hook", {"runtime": request.runtime, "mode": "local"}),
+    )
+    a, b, c = check_compatibility((entry, hook, replace(hook, sole=True)), proofs)
+    assert a.status == "proved" and not a.waits
+    assert b.status == "unknown" and not b.waits and b.steps == ("edit",)
+    assert c.status == "unknown" and c.waits and c.remedy
+
+
+def test_grant_semantics_have_their_own_generation(tmp_path: Path) -> None:
+    # Freeze the observed root authority table independent of the wire schema.
+    roles = get_args(d.Role)
+    sources = set(get_args(get_type_hints(d.Provenance)["source"])) - {"delegation"}
+    allowed: set[tuple[str, str, str, bool]] = set()
+    for source, issuer, holder, same in product(sources, roles, roles, (True, False)):
+        origin = replace(
+            records.ORIGIN,
+            source=source,
+            role=issuer,
+            actor=records.ACTOR if same else records.OWNER,
+        )
+        try:
+            event = records.event(
+                origin=origin, body=replace(records.SCOPE, role=holder)
+            )
+        except HarnessError as exc:
+            assert exc.code == "decision_authority"
+        else:
+            assert d.decode(d.encode(event)) == event
+            allowed.add((source, issuer, holder, same))
+    # Exercise delegated authority at the store, where the parent is visible.
+    records.test_delegation_requires_parent_holder(tmp_path)
+    generations = {
+        4: {
+            (source, issuer, holder, False)
+            for source, issuer in (
+                ("person", "person"),
+                ("policy", "person"),
+                ("policy", "admin"),
+            )
+            for holder in roles
+        }
+        | {(s, "person", "person", True) for s in ("policy", "person")}
+    }
+    assert model.SCHEMA.endswith("/1") and allowed == generations[model.MEANING]
+
+
+def test_rollback_cannot_recover_permission(tmp_path: Path) -> None:
+    store = records.store(tmp_path)
+    original = records.event()
+    pin = store.append(original, expected_revision=0).version
+    records.revoke(store, pin)
+    assert not store.rebuild().gaps
+    assert store.append(original, expected_revision=0).replayed
+    assert store.check_current(pin).status == "invalidated"
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    need = Need(
+        "prior",
+        ("edit",),
+        {"policy": "v1", "reader": "v1"},
+        kind="rollback",
+        records=((1, 3), (1, 4)),
+        holds=(pin.event_id,),
+    )
+    fact = Fact("prior", need.fields, reads=need.records, held=need.holds)
+    for seen, status in (
+        (fact, "proved"),
+        (replace(fact, reads=((1, 3),)), "incompatible"),
+        (replace(fact, held=()), "incompatible"),
+        (replace(fact, held=None), "unknown"),
+        (replace(fact, fields={"policy": "v2", "reader": "v1"}), "incompatible"),
+    ):
+        (result,) = check_compatibility((need,), (seen,))
+        assert result.status == status and result.waits == (status != "proved")
+        assert store.check_current(pin).status == "invalidated"
+
+
+def test_project_only_required_fields_and_preserve_local_failures() -> None:
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    old = Fact("old", {"format": 1, "flag": False})
+    same = Need("old", ("read",), {"flag": False})
+    newer = Need("old", ("edit",), {"format": 1, "introduced": True})
+    changed = Need("guide", ("resume",), {"digest": "new"}, kind="skill")
+    gap = Need("history", ("edit",), {}, kind="store", records=((1, 4),))
+    needs = (same, newer, changed, gap)
+    facts = (
+        old,
+        Fact("guide", {"digest": "prior"}),
+        Fact("history", {}, reads=gap.records, refused="scope"),
+    )
+    a, b, c, e = check_compatibility(needs, facts)
+    assert a.status == "proved" and b.status == "unknown" and b.waits
+    assert c.status == "unknown" and "reread" in c.remedy.lower()
+    assert e.status == "incompatible" and "scope" in e.reason and "lead" in e.remedy
+    v2 = Fact("old", {"format": 2, "flag": False, "introduced": True})
+    assert (
+        check_compatibility((same, replace(newer, fields={"introduced": True})), (v2,))[
+            1
+        ].status
+        == "proved"
+    )
+    for broken in (
+        (),
+        (old, old),
+        (replace(old, verified=False),),
+        (replace(old, fields={"flag": 0}),),
+    ):
+        result, other = check_compatibility(
+            (same, changed), (*broken, Fact("guide", changed.fields))
+        )
+        assert (
+            result.status != "proved"
+            and result.waits
+            and result.remedy
+            and other.status == "proved"
+        )
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_batch_and_no_unrelated_drift(size: int) -> None:
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    needs = tuple(Need(str(i), ("edit",), {"meaning": 4}) for i in range(size))
+    facts = tuple(Fact(row.key, {"meaning": 4, "build": "changed"}) for row in needs)
+
+    class Counted(dict[str, int]):
+        visits = 0
+
+        def __getitem__(self, key: str) -> int:
+            self.visits += 1
+            return super().__getitem__(key)
+
+    proof = Counted(meaning=4)
+    seen = check_compatibility(needs, (replace(row, fields=proof) for row in facts))
+    assert len(seen) == size and all(x.status == "proved" for x in seen)
+    assert proof.visits == size
+    assert check_compatibility(needs[:1], reversed(facts)) == seen[:1]
