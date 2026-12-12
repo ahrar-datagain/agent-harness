@@ -852,7 +852,11 @@ def test_expiry_cannot_hide_a_false_or_withdrawn_measurement(
         db.append(event, expected_revision=1)
     timer.set(11 * HOUR)
     claim, reading = db.check_many((pin, measurement))
-    assert claim.invalidation == "expired" and claim.version == pin
+    assert (
+        claim.invalidation
+        == ("stale_dependency" if damage in ("withdrawn", "superseded") else "expired")
+        and claim.version == pin
+    )
     assert (reading.version != measurement) == (damage in ("withdrawn", "superseded"))
     step: claims.Facts = {
         "boundary": "status",

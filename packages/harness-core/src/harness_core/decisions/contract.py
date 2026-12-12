@@ -219,6 +219,15 @@ def check_authority(event: Event, now: str, parents: Iterable[Event]) -> None:
             )
 
 
+def invalidation(retired: int | None, expires: str | None, now: str) -> str | None:
+    """A changed dependency takes precedence over expiry, in any traversal order."""
+    if retired is not None:
+        return "stale_dependency"
+    if expires is not None and expires <= now:
+        return "expired"
+    return None
+
+
 def as_view(
     event: Event,
     v: VersionRef,

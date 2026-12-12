@@ -192,3 +192,40 @@ def test_family_and_version_share_one_snapshot(stream: Store) -> None:
         stream.append(
             event("later"), expected_revision=0, preconditions=((b.ref.family, 0),)
         )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_dependency_change_precedes_expiry(
+    stream: Store, reverse: bool, withdraw: bool
+) -> None:
+    grant = stream.append(event(), expected_revision=0).version
+    original = event("reading", body=observation(grant))
+    reading = stream.append(original, expected_revision=0).version
+    pins = (grant, reading) if reverse else (reading, grant)
+    proof = stream.append(
+        event("proof", body=claim(*pins)), expected_revision=0
+    ).version
+    dependent = stream.append(
+        event("nested", body=claim(proof)), expected_revision=0
+    ).version
+    if withdraw:
+        stream.invalidate(
+            reading.ref,
+            "failed_producer",
+            expected_revision=1,
+            event_id="e" * 32,
+            sequence=2,
+            provenance=ORIGIN,
+        )
+    else:
+        stream.append(
+            event("reading", body=observation(grant), sequence=2), expected_revision=1
+        )
+    assert isinstance(stream.clock, clock.ManualClock)
+    stream.clock.set(clock.parse_utc_stamp(SCOPE.expires))
+    direct, nested, expired = stream.check_many((proof, dependent, grant))
+    assert direct.invalidation == nested.invalidation == "stale_dependency"
+    assert expired.invalidation == "expired"
+    assert stream.read(proof.ref) == direct
+    assert stream.check_current(dependent) == nested

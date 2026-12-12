@@ -216,11 +216,7 @@ class Fact:
     successor: int | None = None
 
     def invalid(self, now: str) -> str | None:
-        if self.retired:
-            return "stale_dependency"
-        if self.expires and self.expires <= now:
-            return "expired"
-        return None
+        return contract.invalidation(self.retired, self.expires, now)
 
     def view(self, requested: RecordRef | VersionRef | None, now: str) -> contract.View:
         if self.event is None or self.issue:
