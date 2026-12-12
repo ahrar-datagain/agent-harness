@@ -1,0 +1,15 @@
+{
+  "11.r.description-only": [{"operation":"start","listed":true,"entry":"description","exercise":false}],
+  "11.r.gap": [{"operation":"handoff","listed":true,"entry":"current","exercise":false}],
+  "11.r.old-release": [{"operation":"resume","listed":true,"entry":"previous","exercise":true}],
+  "11.r.wrong-scope": [{"operation":"resume","listed":true,"entry":"other_unit","exercise":true}],
+  "11.g.entry-exercised": [{"operation":"start","listed":true,"entry":"current","exercise":true}],
+  "11.g.resume-current": [{"operation":"resume","listed":true,"entry":"current","exercise":true}],
+  "11.r.same-stat-change": [{"operation":"verify","link":"current","content":"overwrite_equal_size","pin":"current"}],
+  "11.r.unverified-repair": [{"operation":"repair","link":"absent","content":"original","pin":"other"}],
+  "11.g.verified-content": [{"operation":"verify","link":"current","content":"original","pin":"current"}],
+  "11.g.pinned-repair": [{"operation":"repair","link":"absent","content":"original","pin":"current"}],
+  "11.n.unowned-link": [{"operation":"recognize","link":"outside","content":"original","pin":"current"}],
+  "11.g.exact-release-link": [{"operation":"recognize","link":"current","content":"original","pin":"current"}],
+  "11.g.older-release-link": [{"operation":"recognize","link":"previous","content":"original","pin":"current"}]
+}
