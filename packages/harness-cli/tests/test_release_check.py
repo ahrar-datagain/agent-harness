@@ -242,3 +242,77 @@ def test_check_preserves_error_code_and_interruption(
         assert json.loads(output)["error"] == code and "example-private" not in output
     monkeypatch.setattr(release_check, "check", Mock(side_effect=KeyboardInterrupt))
     assert main(["release", "check"]) == 130
+
+
+def test_unpushable_or_empty_range_stops_before_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+    from time import time
+    from unittest.mock import Mock
+
+    from harness_cli import release_check
+
+    from .test_leak_cli import Repo
+
+    local = Repo(tmp_path)
+    local.add("guide", "one")
+    local.commit()
+    start = local.git("rev-parse", "HEAD")
+    local.add("guide", "two")
+    local.commit()
+    middle = local.git("rev-parse", "HEAD")
+    local.add("guide", "three")
+    local.commit()
+    tip = local.git("rev-parse", "HEAD")
+    branch = local.git("commit-tree", "HEAD^{tree}", "-p", start, "-m", "example")
+    local.git("update-ref", "refs/remotes/origin/main", tip)
+    fetch = local.root / ".git/FETCH_HEAD"
+    fetch.touch()
+    previous = time() - 3 * 86400
+    os.utime(fetch, (previous, previous))
+    monkeypatch.chdir(local.root)
+    slow = Mock(side_effect=AssertionError)
+    for name in ("history", "build", "export"):
+        monkeypatch.setattr(release_check, name, slow)
+    for sha, count in ((start, 2), (middle, 1), (branch, 2)):
+        assert main(["release", "check", "--candidate", sha, "--json"]) == 3
+        report = json.loads(capsys.readouterr().out)
+        assert report["behind"] == count and report["fetch_age_seconds"] >= 3 * 86400
+        assert report["verdict"] == "hold" and len(report["holds"]) == 1
+        hint = report["holds"][0].lower()
+        assert "merge" in hint and "rebase" in hint and str(count) in hint
+        assert "matrix" not in report and not slow.called
+    assert main(["release", "check"]) == 0
+    text = capsys.readouterr().out.lower()
+    assert "nothing to release" in text and "git fetch" in text
+    assert not slow.called
+    assert main(["release", "check", "--base", start, "--json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert (
+        "too old" in str(report["holds"]).lower()
+        and "catalog" in str(report["holds"]).lower()
+    )
+    assert not slow.called
+
+
+@pytest.mark.parametrize("size", [20, 21, 75])
+def test_human_findings_have_a_complete_json_view(
+    size: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from typing import Any
+
+    from harness_cli import release_check
+
+    def findings(args: Any, work: Path, report: dict[str, Any]) -> None:
+        report["holds"] = ["Review unpublished commits before pushing."]
+        report["findings"] = [f"finding-{i:03d}" for i in range(size)]
+
+    monkeypatch.setattr(release_check, "check", findings)
+    assert main(["release", "check"]) == 3
+    text = capsys.readouterr().out
+    assert text.count("finding-") == 20 and "finding-019" in text
+    if size > 20:
+        assert str(size) in text and "--json" in text
+    assert main(["release", "check", "--json"]) == 3
+    assert len(json.loads(capsys.readouterr().out)["findings"]) == size
