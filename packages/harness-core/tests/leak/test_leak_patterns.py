@@ -4,7 +4,9 @@ addresses and example domains; the two profiles; the noreply allow set; window w
 No literal in this file matches a pattern: every red value is built by concatenation at run time.
 """
 
+import base64
 import importlib
+import json
 import random
 import re
 import secrets
@@ -214,6 +216,7 @@ def test_profiles_are_the_documented_sets() -> None:
         "token.brave",
         "token.pem",
         "token.generic",
+        "token.jwt",
         "token.dsn",
         "path.home",
         "path.uid_runtime",
@@ -359,3 +362,95 @@ def test_placeholder_and_address_boundaries() -> None:
     assert not found(rs, "Authorization: " + "Bearer " + "$" + "{API_TOKEN}")
     assert not found(rs, "https://example.com" + U.lower() + "/" + word())
     assert not found(rs, "2001:db8:" + "fd" + "12::1")
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize("case", range(5))
+def test_quoted_validation_messages(classes: frozenset[str], case: int) -> None:
+    messages = (
+        "password = " + '"Must be at least 12 characters long"',
+        "token: " + '"See RFC 6749 section 4.1 for details"',
+        "secret = " + '"Set via vault path /v1/app/config"',
+        "api_key = " + '"Missing env var (exit code 42)"',
+        json.dumps({"password": "Minimum length is 16 characters"}),
+    )
+    assert not found(Ruleset.local(classes=classes), messages[case])
+
+
+def encoded(value: str) -> str:
+    return base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize("case", range(6))
+def test_standalone_credentials(classes: frozenset[str], case: int) -> None:
+    header = json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":"))
+    payload = encoded(json.dumps({"sub": word()}))
+    signature = (
+        base64.urlsafe_b64encode(b"\xfb\xff" + mixed(30).encode()).decode().rstrip("=")
+    )
+    tail = "." + payload + "." + signature
+    basic = base64.b64encode(f"{word(4)}:{mixed(8)}".encode()).decode()
+    forms = (
+        ("token.jwt", encoded(header) + tail),
+        ("token.jwt", encoded(" \n" + json.dumps({"alg": word()})) + tail),
+        ("token.generic", "Bearer " + mixed(24)),
+        ("token.generic", "bEaReR\t" + word(9) + "_" + mixed(16)),
+        ("token.generic", "Basic " + basic),
+        ("token.generic", "basic " + basic.rstrip("=")),
+    )
+    cls, value = forms[case]
+    prefix = "upstream returned "
+    assert found(Ruleset.local(classes=classes), prefix + value) == {
+        (1, len(prefix) + 1, cls)
+    }
+
+
+def test_rejected_scheme_does_not_consume_the_next_credential() -> None:
+    rs = Ruleset.local()
+    basic = base64.b64encode(f"{word()}:{mixed(16)}".encode()).decode()
+    for credential in ("Bearer " + mixed(24), "Basic " + basic):
+        assert found(rs, "Basic " + credential) == {(1, 7, "token.generic")}
+        assert found(rs, "Authorization: " + credential) == {(1, 1, "token.generic")}
+
+
+def test_credential_prose_and_base64_controls() -> None:
+    rs = Ruleset.local()
+    plain = encoded(word(48))
+    header = encoded(json.dumps({"alg": word()}))
+    tail = "." + plain + "." + plain
+    for value in (
+        "Bearer authentication",
+        "Bearer responsibilities and basic implementation details",
+        "Basic authentication is optional",
+        "Basic " + plain,
+        "Bearer " + "<token>",
+        plain,
+        plain + tail,
+        encoded("[1, 2]") + tail,
+        encoded("{invalid}") + tail,
+        header + "." + plain,
+        header + ".." + plain,
+        header + "." + plain + ".",
+    ):
+        assert not found(rs, value)
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+@pytest.mark.parametrize("case", range(3))
+def test_local_file_authority(classes: frozenset[str], case: int) -> None:
+    rs = Ruleset.local(classes=classes)
+    cls, path = (
+        ("path.home", f"{H}/{word()}/x"),
+        ("path.home", f"{U}/{word()}/x"),
+        ("path.uid_runtime", "/run/user/" + str(octet()) + "/bus"),
+    )[case]
+    for prefix in ("file://localhost", "FILE://LocalHost"):
+        assert found(rs, prefix + path) == {(1, len(prefix) + 1, cls)}
+    for prefix in (
+        "https://localhost",
+        "file://example.invalid",
+        "profile://localhost",
+    ):
+        assert not found(rs, prefix + path)
+    assert not found(rs, "file://localhost" + H + "/example/x")

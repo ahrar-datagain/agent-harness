@@ -12,13 +12,17 @@ on their deny-list.
 Every class has a fix hint; none of them ever repeats a matched value.
 """
 
+import base64
 import hashlib
 import ipaddress
+import json
 import math
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final, cast
+
+from .text import MAX_BUILTIN_WIDTH
 
 type Span = tuple[int, int, str]
 """(start, end, class id) of one match, as offsets into the text given."""
@@ -39,6 +43,7 @@ TOKEN_CLASSES: Final = (
     "token.brave",
     "token.pem",
     "token.generic",
+    "token.jwt",
     "token.dsn",
 )
 VALUE_CLASSES: Final = (
@@ -219,13 +224,19 @@ _GENERIC: Final = re.compile(
     r"|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key"
     r"|token|secret|password|passwd|pwd)"
     r"[\"']?[ \t]{0,8}(?::=|=>|:|=)[ \t]{0,8}"
-    r"""(?:(?P<q>["'])(?P<quoted>(?:(?!(?P=q))[\x20-\x7e]){16,4096})(?P=q)"""
+    r"""(?:(?P<q>["'])(?P<quoted>(?:(?!(?P=q))[\x21-\x7e]){16,4096})(?P=q)"""
     r"|(?P<bare>[A-Za-z0-9/_+=.\-]{16,4096}))"
 )
-_BEARER: Final = re.compile(
-    r"""(?i)authorization["']?[ \t]{0,8}:[ \t]{0,8}["']?bearer[ \t]{1,8}"""
-    r"(?P<v>[A-Za-z0-9._~+/\-=]{16,4096})"
+_AUTH_SCHEME: Final = re.compile(
+    r"""(?ai)(?P<header>authorization["']?[ \t]{0,8}:[ \t]{0,8}["']?)?"""
+    r"(?P<scheme>bearer|basic)[ \t]{1,8}"
 )
+_BEARER: Final = re.compile(r"[A-Za-z0-9._~+/\-=]{16,4096}")
+_BASIC: Final = re.compile(r"[A-Za-z0-9+/]{2,4096}={0,2}")
+_JWT_HEADER: Final = re.compile(
+    rf"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{{3,{MAX_BUILTIN_WIDTH}}}+(?=\.)"
+)
+_JWT_TAIL: Final = re.compile(r"\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++")
 _SCHEME_SEP: Final = re.compile("://")
 _SCHEME_REVERSED: Final = re.compile(
     r"(?:[a-z0-9._-]{1,64}\+)?"
@@ -266,9 +277,57 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
     return has_digit and has_alpha and _entropy(value) >= 3.0
 
 
-def _bearer_ok(_text: str, m: re.Match[str]) -> bool:
-    value = m.group("v")
-    return not _placeholder(value) and _entropy(value) >= 3.0
+def _decode64(value: str, *, url: bool = False) -> bytes:
+    padded = value + "=" * (-len(value) % 4)
+    return base64.b64decode(padded, altchars=b"-_" if url else None, validate=True)
+
+
+def _find_auth(text: str) -> Iterator[Span]:
+    # Only advance past the scheme. An invalid value may itself start a new credential.
+    for m in _AUTH_SCHEME.finditer(text):
+        start = m.start()
+        if start and _word_char(text[start - 1]):
+            continue
+        basic = m.group("scheme").lower() == "basic"
+        token = (_BASIC if basic else _BEARER).match(text, m.end())
+        if token is None:
+            continue
+        value = token.group()
+        if basic:
+            # Basic encodes user:password, unlike ordinary base64 text.
+            try:
+                if b":" not in _decode64(value):
+                    continue
+            except ValueError:
+                continue
+        else:
+            if (
+                not m.group("header")
+                and value.rstrip(".").isalpha()
+                and (value.islower() or value.isupper() or value.istitle())
+            ):
+                continue  # a prose word after a bare scheme
+            if _placeholder(value) or _entropy(value) < 3.0:
+                continue
+        yield start, token.end(), "token.generic"
+
+
+def _find_jwt(text: str) -> Iterator[Span]:
+    """Visit each dotted segment once as a potential header, even after another dotted word."""
+    for header in _JWT_HEADER.finditer(text):
+        start = header.start()
+        tail = _JWT_TAIL.match(text, header.end(), start + MAX_BUILTIN_WIDTH)
+        if tail is None:
+            continue
+        try:
+            raw = _decode64(header.group(), url=True)
+            if not raw.lstrip().startswith(b"{"):
+                continue
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError, RecursionError:
+            continue
+        if isinstance(obj, dict):
+            yield start, tail.end(), "token.jwt"
 
 
 def _find_prefixed(text: str) -> Iterator[Span]:
@@ -498,10 +557,15 @@ _WINDOWS_ALLOWED: Final = frozenset(
 _UID_RUNTIME: Final = re.compile(r"/run/user/\d{1,10}(?!\w)")
 
 
+_LOCAL_FILE_PREFIXES: Final = ("file://", "file://localhost")
+
+
 def _path_start_ok(text: str, start: int) -> bool:
     """An absolute path starts the token: not inside a URL path or after ~, $ or a word."""
-    if start >= 7 and text[start - 7 : start].lower() == "file://":
-        return start == 7 or not _word_char(text[start - 8])
+    for prefix in _LOCAL_FILE_PREFIXES:
+        pos = start - len(prefix)
+        if pos >= 0 and text[pos:start].lower() == prefix:
+            return pos == 0 or not _word_char(text[pos - 1])
     return start == 0 or not (_word_char(text[start - 1]) or text[start - 1] in ".~$/")
 
 
@@ -632,7 +696,8 @@ VALUE_RULES: Final = (
     ),
     ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
     _rule("token.generic", _GENERIC, _generic_ok, word_start=False),
-    _rule("token.generic", _BEARER, _bearer_ok),
+    ValueRule(("token.generic",), _find_auth, (_AUTH_SCHEME, _BASIC, _BEARER)),
+    ValueRule(("token.jwt",), _find_jwt, (_JWT_HEADER,), (_JWT_TAIL,)),
     ValueRule(
         ("addr.ipv4_private", "addr.ipv4_tailnet", "addr.ipv4_target"),
         _find_ipv4,
@@ -766,6 +831,7 @@ def _digest() -> str:
         _GENERIC_NAMES,
         _AUTH_JSON.pattern,
         _LOCAL_STATE_SUFFIXES,
+        _LOCAL_FILE_PREFIXES,
         _HOME_ALLOWED,
         _HOME_ALLOWED_LINUX,
         _HOME_ALLOWED_MAC,
