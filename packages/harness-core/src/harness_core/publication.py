@@ -274,7 +274,8 @@ class TimeVerdict(NamedTuple):
 # A signed zone qualifies a clock or a zone name. Normalize only the suffix
 # before tokenization, preserving UTC/GMT labels and the following prose.
 _OFFSET = re.compile(
-    r"(\b(?:UTC|GMT)|:\d\d(?:[.,]\d++)?)\s*[+−-](?:[01]\d|2[0-3]):?[0-5]\d(?![\d:])",
+    r"(\b(?:UTC|GMT)|:\d\d(?:[.,]\d++)?)\s*+(\(\s*+)?"
+    r"[+−-](?:[01]?\d|2[0-3])(?::?[0-5]\d)?(?!\d|:\d)(?(2)\s*\))",
     re.I,
 )
 _TIME = re.compile(
@@ -315,7 +316,7 @@ _EXAMPLE = re.compile(
 )
 _TOPIC = re.compile(r"(?:,|\band\b)\s*(?:the\s+)?(?:time|status)[\W_]*$", re.I)
 _BY_CLOCK = re.compile(
-    r"^[\W_]*(?:[A-Za-z]{2,6}[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
+    r"^[\W_]*(?:(?:Z|[A-Za-z]{2,6})[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
     re.I,
 )
 _NONCURRENT = re.compile(
@@ -330,11 +331,13 @@ _NONCURRENT = re.compile(
     r"(?:reviewer|writer|owner|lead|we|they|run \d+|job \d+)\s+[a-z]+ed)\b",
     re.I,
 )
+_ZONE_SUFFIX = r"(?:Z\b|\s+(?:Z|[a-z]{2,6}|\((?:UTC|GMT)\)))"
 _AFTER = re.compile(
     r"^[^,.;!?]*\b(?:yesterday|tomorrow|ago|elapsed|scheduled|duration|per the board|previous)\b"
     # A duration's resource can have modifiers. Require the unit itself.
-    r"|^\s+of\s+(?:[\w-]+\s+)*(?:wall(?:[- ]clock)?|cpu|run|processing|compute|execution|user|system)\s+time\b"
-    r"|^(?:\s+[a-z]{2,6})?\s+(?:was|were|showed|marked)\b",
+    r"|^\s+of\s+(?:[\w-]+\s+)*(?:wall(?:[- ]clock)?|clock|real|cpu|run(?:ning)?|"
+    r"process(?:or|ing)?|comput(?:e|ing|ation)|execution|user|system)\s+time\b"
+    rf"|^{_ZONE_SUFFIX}?\s+(?:was|were|showed|marked)\b",
     re.I,
 )
 _PAST_EVENT = re.compile(
@@ -344,7 +347,7 @@ _ATTRIBUTION = re.compile(
     r"^\s+(?:UTC|GMT|[A-Z]{2,5})\s+(?:según|d['’]après)\s+\S", re.I
 )
 _RECORD = re.compile(
-    r"^(?:\s+(?:[a-z]{2,6}|\((?:UTC|GMT)\)))?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
+    rf"^{_ZONE_SUFFIX}?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
     r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished|ran)\b",
     re.I,
 )
