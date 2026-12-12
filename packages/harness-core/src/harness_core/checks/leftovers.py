@@ -1021,15 +1021,11 @@ def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
     release_cleared = req.purpose == "release" and clean
     verdict: Literal["allow", "hold", "report"] = "allow"
     reason = None
-    if invalid:
+    if req.purpose == "partial":
+        # The authenticated report lists every open item without clearing it.
+        verdict = "report"
+    elif invalid:
         verdict, reason = "hold", "invalid-assignment"
-    elif req.purpose == "partial":
-        # An unknown policy for our own work cannot be deferred, even when
-        # an ordinary publication blocker would be reported for escalation.
-        if any(i.reason == "unknown-upstream" and not i.blocker for i in report.open):
-            verdict, reason = "hold", "unknown-upstream"
-        else:
-            verdict = "report"
     elif req.purpose == "disposition":
         for issue in report.open:
             if issue.blocker:

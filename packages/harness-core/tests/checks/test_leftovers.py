@@ -2102,7 +2102,14 @@ def test_rvb_publication_policy_matters_for_own_work_or_release(
 ) -> None:
     repo = {**PRIMARY_STATUS, "publication": None}
     data: Data = {"purpose": purpose, "repositories": [repo]}
-    require_hold(handoff(data), "unknown-upstream")
+    if purpose == "partial":
+        result, _ = receive(handoff(data))
+        expect(result, "report", None)
+        assert result.outstanding == (
+            l.OpenItem(digest("primary:a2"), "unknown-upstream"),
+        )
+    else:
+        require_hold(handoff(data), "unknown-upstream")
     repo.update(head="primary:base", tracking="primary:base", commits=[])
     if purpose == "release":
         require_hold(handoff(data), "unknown-upstream")
@@ -2204,3 +2211,15 @@ def test_rvb_refused_optional_skip_has_no_exception_proof(
     assert not (checked.waived or checked.waivers or checked.empty_partitions)
     assert answer.coverage_results == ((run.binding, checked),)
     assert not answer.exceptions
+
+
+def test_partial_lists_an_invalid_assignment_without_accepting_it(
+    handoff: Handoffs,
+) -> None:
+    data = sample("07.n.partial")
+    data["follow_up"]["accepted"] = False
+    result, _ = receive(handoff(data))
+    expect(result, "report", None)
+    assert l.OpenItem(digest("current"), "invalid-assignment") in result.outstanding
+    assert result.follow_up is None and result.escalated == {digest("finding")}
+    require_hold(handoff({**data, "purpose": "disposition"}), "invalid-assignment")
