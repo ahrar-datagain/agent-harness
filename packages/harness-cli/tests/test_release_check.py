@@ -124,3 +124,96 @@ def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
         path.unlink()
         shutil.copyfile(source / name, path)
         assert resources_match(source, installed)
+
+
+def test_receiver_compares_individual_observations() -> None:
+    from dataclasses import asdict
+
+    from harness_cli.release_check import compare
+
+    rows: dict[str, list[dict[str, object]]] = {}
+    for case in matrix.corpus():
+        for proposal in case.proposals:
+            rows.setdefault(str(proposal), []).append(asdict(case.expected[proposal]))
+    data = {"observations": rows, "pass": True}
+
+    def assess() -> matrix.MatrixReport:
+        return compare(data, MATRIX, (MATRIX / "inventory.json").read_bytes())
+
+    baseline = assess()
+    assert baseline.ready and len(baseline.executed) == 320
+    record = rows["1"].pop()
+    pair = (str(record["id"]), 1)
+    assert pair in assess().missing
+    rows["1"].extend((record, record))
+    assert pair in assess().duplicate
+    rows["1"].pop()
+    rows["1"][-1] = dict(
+        record, verdict="report" if record["verdict"] != "report" else "allow"
+    )
+    assert pair in assess().failed
+    rows["1"][-1] = dict(record, id="01.r.unlisted")
+    assert ("01.r.unlisted", 1) in assess().unexpected
+    rows["1"][-1] = dict(record, counts=[("called", False)])
+    assert assess().issues
+
+
+def test_history_includes_superseded_files_identities_and_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_cli.release_check import export, history
+    from harness_core.leak.repository import Repository
+
+    from .test_leak_cli import Repo
+
+    local = Repo(tmp_path)
+    local.git("config", "user.email", "example@users.noreply.github.com")
+    local.add("guide", "example")
+    local.commit()
+    base = local.git("rev-parse", "HEAD")
+    term = "example" + "-private-marker"
+    local.git("config", "user.name", term)
+    local.add("guide", term)
+    local.commit(term)
+    flagged = local.git("rev-parse", "HEAD")
+    local.git("config", "user.name", "Example")
+    local.add("guide", "example")
+    local.commit()
+    tip = local.git("rev-parse", "HEAD")
+    (local.root / "guide").write_text("uncommitted")
+    monkeypatch.chdir(local.root)
+    repo = Repository.current()
+    export(repo, tip, tmp_path / "tree")
+    assert (tmp_path / "tree/guide").read_text() == "example"
+    policy = leak.Ruleset.local(leak.Denylist.parse(term))
+    issues = history(repo, base, tip, policy)
+    assert len(issues) >= 4 and term not in str(issues)
+    assert "message" in str(issues) and "author" in str(issues)
+    assert "guide" in str(issues) and flagged[:12] in str(issues)
+    assert not history(repo, flagged, tip, policy)
+
+
+def test_worker_environment_does_not_inherit_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_cli.release_check import DRIVER, observe
+
+    monkeypatch.setenv("EXAMPLE_PRIVATE", "hidden")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "unused")
+    tree = tmp_path / "tree"
+    driver = tree / DRIVER
+    driver.parent.mkdir(parents=True)
+    driver.write_text(
+        "import json,sys,os,pathlib\n"
+        "print(json.dumps(dict(empty=not list(pathlib.Path.home().iterdir()),"
+        "isolated=sys.flags.isolated,site=sys.flags.no_site,environment=sorted(os.environ))))\n"
+    )
+    out = observe(tree, tmp_path / "lib", tmp_path)
+    assert out["empty"] and out["isolated"] and out["site"]
+    assert set(out["environment"]) <= {
+        "PATH",
+        "TMPDIR",
+        "HOME",
+        "LC_CTYPE",
+        "PYTHONNOUSERSITE",
+    }
