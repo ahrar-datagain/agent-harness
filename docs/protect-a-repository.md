@@ -91,32 +91,47 @@ line zero means the object itself. For readable strings in a binary,
 the column is a byte offset starting at one. Sensitive parts of paths
 are hidden. The matched value is never printed by the scanner.
 
+Repeated findings for one file, rule and value show the first location
+and a count. The check shows up to 20 groups, putting keys and private names
+first. Add `--all` to the scan to see every group, for example
+`harness leak scan --staged --all`. A blocked push shows the revision
+to check. For several pushed branches, check each tip. Only displayed
+refusals get approval IDs. If a hook cannot safely show the path to the
+command, follow the PATH setup at the top of this page before trying
+its suggestions.
+
 - Remove a real key, rotate it and use a secret store. Replace a private
   name with a public example. Stage the correction and retry.
 - At push time, fix the commit identified in the report. Adding a clean
   commit on top still sends the earlier one. Coordinate before rewriting
   history that someone else uses.
-- For a false alarm, a person can run the exact `harness leak approve ID`
-  command printed by the check in an interactive terminal. Inspect the
-  file and rule, then type `yes` to allow that rule for that value at that
-  path in this repository. A different value or path needs another
-  decision. A pipe or a terminal with a known agent marker is refused.
-  Open a normal terminal yourself. This prevents accidental approvals
-  but cannot verify who is typing. Binary approvals cover the complete file. Run
-  `harness leak status` to list approvals and `harness leak revoke ID` to
-  withdraw one. Keep the local Git state private.
+- For false alarms, review the IDs and run the printed approval command
+  in a normal terminal. Keep just the IDs you mean to allow. For example,
+  replace `ID1 ID2` in `harness leak approve ID1 ID2` with two IDs.
+  Check the file and rule for each one, then type `yes` once for the
+  whole batch. A pipe or a terminal with a known agent marker is refused.
+  This prevents accidents but cannot verify who is typing. Each approval
+  applies to one rule, path and value in this repository. A binary
+  approval covers the complete file.
+- Run `harness leak status` to list approvals. Remove one or more with
+  `harness leak revoke ID1 ID2`. Revocation needs no confirmation.
+  Both commands leave everything unchanged if any ID is unknown and
+  report that error with exit code 2.
 - A change to your Git identity removes the exemption for your own name
   and email on the private list. Verify the new settings before repeating
   `harness leak protect`. Message text and built-in checks always apply.
 
-The default `product` profile checks keys, credentials, home paths,
-private names and sensitive file locations. A colleague's email and an
-ordinary private IPv4 or IPv6 default can pass. The profile checks your
-own login and home directory, names on your list, and individual tailnet
-IPv4 addresses. Local connection defaults and placeholders can pass.
-Pictures, icons, fonts, sound
-and video need a recognized signature and matching extension. The
-scanner checks readable strings including metadata. **A screenshot
+The default `product` profile stops keys, credentials, private names on
+your list, local stores, dumps and unrecognized binaries. It gives notes
+for your home and runtime paths, tailnet addresses and host names, and
+T3 references.
+
+The commit check mentions each kind once. A push omits these notes.
+Manual scans show them under **Notes** and return 0 for notes alone.
+To block a login or host name, add it to your private list. A colleague's
+email, ordinary private IP defaults and local connection examples can pass.
+Pictures, icons, fonts, sound and video need a recognized signature and
+matching extension. The scanner checks readable strings including metadata. **A screenshot
 showing private data can pass.** PDFs, archives, spreadsheets, databases,
 compiled files and other binaries stop for inspection. An unreadable
 archive member is covered by the decision on the entire file. A key
@@ -173,8 +188,18 @@ especially after another tool rewrites it. If Git no longer loads the
 include, neither hook can warn you. Run `harness leak protect` to repair it.
 
 To disconnect the checks, run `harness leak unprotect` in the project.
-The local records, including approvals, remain for reuse. If the harness
-is unavailable, the equivalent Git command in the project is
+This keeps approvals and configuration for reuse under `harness-leak/`
+in the Git common directory and a shared cache of clean files under
+`${XDG_STATE_HOME:-$HOME/.local/state}/agent-harness/leak/`.
+To erase them after removal, close any active checks, find the common
+directory with `git rev-parse --git-common-dir`, delete only its
+`harness-leak/` folder and delete `seen.sqlite` and any `seen.sqlite-wal`
+and `seen.sqlite-shm` files from that cache directory.
+This forgets the project's approvals across worktrees and makes the
+next scan rebuild the cache.
+
+If the harness is unavailable, the equivalent Git command to disconnect
+the hooks in the project is
 
 ```sh
 git config --local --fixed-value --unset-all include.path harness-leak/hooks.config

@@ -216,8 +216,8 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
                 "checkout",
                 "checkout.protect",
                 "you",
-                "To check commits and pushes,",
-                "run harness leak protect in your project.",
+                "To check commits and pushes in a project,",
+                "follow docs/protect-a-repository.md.",
                 True,
             )
         )

@@ -881,4 +881,7 @@ def test_protection_note(
     for command, code in (("doctor", 3), ("onboard", 0)):
         data = report(capsys, command, code)
         note = check(data, "checkout.protect")
-        assert note["note"] and json.dumps(data).count("harness leak protect") == 1
+        assert (
+            note["note"] and json.dumps(data).count("docs/protect-a-repository.md") == 1
+        )
+        assert "harness leak protect" not in json.dumps(note)

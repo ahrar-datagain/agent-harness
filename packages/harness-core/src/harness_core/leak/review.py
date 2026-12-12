@@ -79,7 +79,7 @@ class Review:
             m
             for m in matches
             if self.terms.get(m.hit.pattern_id) not in terms
-            and self.signature(m) not in approvals
+            and (not approvals or self.signature(m) not in approvals)
         ]
 
     def inspect(self, selection: Selection) -> list[Match]:

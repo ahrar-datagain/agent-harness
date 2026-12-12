@@ -425,7 +425,14 @@ def _terminal(repo: Repo, identifier: str, answer: bytes) -> tuple[int, str]:
     master, slave = os.openpty()
     try:
         with subprocess.Popen(
-            [sys.executable, "-m", "harness_cli", "leak", "approve", identifier],
+            [
+                sys.executable,
+                "-m",
+                "harness_cli",
+                "leak",
+                "approve",
+                *identifier.split(),
+            ],
             cwd=repo.root,
             env=repo.env,
             stdin=slave,
@@ -985,3 +992,264 @@ def test_product_commit_examples_and_new_findings(repo: Repo) -> None:
         )
     assert secret not in report and TERM not in report and login not in report
     repo.cli("scan", "--range", "HEAD~1")
+
+
+def _approval_ids(report: str) -> list[str]:
+    command = "harness leak approve "
+    assert report.count(command) == 1
+    return report.strip().splitlines()[-1].split(command)[1].split()
+
+
+def _pending(repo: Repo) -> int:
+    import json
+
+    state = repo.root / ".git/harness-leak/state.json"
+    return len(json.loads(state.read_bytes())["approvals"])
+
+
+def test_log_flood_is_one_note_at_commit_and_silent_at_push(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.env["USER"] = "example-login"
+    repo.names()
+    repo.cli("protect")
+    names = [f"log{i:02}.txt" for i in range(40)]
+    for name in names:
+        (repo.root / name).write_text(
+            "\n\n" + ("xx xx /" + "home/example-login/project\n") * 150
+        )
+    repo.git("add", "--", *names)
+    code, report = repo.call(["git", "commit", "-qm", "example"], ok=None)
+    assert (code, len(report.splitlines())) == (0, 1)
+    assert "40 files" in report and "log00.txt:3:7" in report
+    assert "example-login" not in report and _pending(repo) == 0
+    remote = repo.root.parent / "receiver"
+    repo.git("init", "--bare", "-q", str(remote))
+    assert "path.home" not in repo.git("push", "--dry-run", str(remote), "main")
+    assert _pending(repo) == 0
+    short = repo.cli("scan", "--range", "HEAD")
+    assert "Notes" in short and "20 more in 20 files" in short
+    full = repo.cli("scan", "--range", "HEAD", "--all")
+    assert full.count("path.home") == 40 and full.count("150 places") == 40
+    assert "log00.txt:3:7" in full and "approve" not in full
+
+
+def _note_values() -> dict[str, str]:
+    return {
+        "path.home": "/" + "home/example-login/work",
+        "path.uid_runtime": "/run/user/" + str(1234) + "/bus",
+        "addr.ipv4_tailnet": "100." + "72.123.45",
+        "addr.tailnet_host": "example." + "tail123abc.ts.net",
+        "ref.t3": "t3-" + "thread://v2/" + "12ab34cd",
+    }
+
+
+def test_product_notes_do_not_hide_private_names_or_change_strict(repo: Repo) -> None:
+    repo.env["USER"] = "example-login"
+    rules = _note_values()
+    text = "\n".join(rules.values()) + "\n"
+    repo.add("one", text * 2)
+    product = repo.cli("scan", "--staged")
+    assert "Notes" in product and all(r in product for r in rules)
+    repo.names("example-login")
+    assert "denylist:L1" in repo.cli("scan", "--tree", ok=3)
+    repo.names("# empty")
+    for marker in (
+        "packages/harness-cli/pyproject.toml",
+        "packages/harness-core/pyproject.toml",
+        "skills/manifest.json",
+    ):
+        (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
+        repo.add(marker, "example")
+    strict = repo.cli("scan", "--staged", ok=3)
+    assert "Notes" not in strict and all(r in strict for r in rules)
+    assert "example-login" not in product + strict
+
+
+@pytest.mark.parametrize("count", (20, 21, 1000))
+def test_grouped_report_cap_by_value(repo: Repo, count: int) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    repo.add("changes", "\n\n" + "".join((key(i) + "\n") * 2 for i in range(count)))
+    short = repo.cli("scan", "--staged", ok=3)
+    assert short.count("token.github") == 20
+    assert "changes:3:1" in short and short.count("2 places") == 20
+    assert len(_approval_ids(short)) == _pending(repo) == 20
+    assert ("harness leak scan --staged --all" in short) == (count > 20)
+    if count > 20:
+        assert f"{count - 20} more in 1 file" in short
+    assert key(1) not in short
+
+
+def test_batch_approval_and_removal_are_atomic(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    files = [f"{i:02}.pdf" for i in range(30)]
+    for name in files:
+        (repo.root / name).write_text("%PDF-1.6\n%%EOF\n")
+    repo.git("add", "--", *files)
+    brief = repo.git("commit", "-qm", "examples", ok=1)
+    assert "10 more in 10 files" in brief
+    assert len(_approval_ids(brief)) == _pending(repo) == 20
+    full = repo.cli("scan", "--staged", "--all", ok=3)
+    ids = _approval_ids(full)
+    assert len(set(ids)) == _pending(repo) == 30
+    unknown = "f" * 16
+    batch = " ".join(ids)
+    code, error = _terminal(repo, batch + " " + unknown, b"yes")
+    assert code == 2 and unknown in error
+    assert _terminal(repo, batch, b"no")[0] == 3
+    assert "Approved " not in repo.cli("status")
+    code, prompt = _terminal(repo, batch, b"yes")
+    assert code == 0 and prompt.count("Type yes") == 1
+    assert prompt.count("binary.not_allowed") == 30 and all(
+        name in prompt for name in files
+    )
+    repo.cli("scan", "--staged")
+    assert unknown in repo.cli("revoke", *ids, unknown, ok=2)
+    assert repo.cli("status").count("Approved ") == 30
+    repo.cli("revoke", *ids)
+    assert _pending(repo) == 0
+    assert "10 more" in repo.cli("scan", "--staged", ok=3)
+
+
+def test_priority_and_push_range_cover_outgoing_tip(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names()
+    repo.add("base", "safe")
+    repo.commit()
+    base = repo.git("rev-parse", "HEAD")
+    repo.git("remote", "add", "example", "local")
+    repo.cli("protect")
+    files = [f"{i:02}.pdf" for i in range(24)]
+    for name in files:
+        (repo.root / name).write_text("%PDF-1.6\n%%EOF\n")
+    repo.git("add", "--", *files)
+    repo.add("z", TERM + "\n" + key())
+    repo.git("commit", "--no-verify", "-qm", "example")
+    tip = repo.git("rev-parse", "HEAD")
+    repo.git("switch", "--detach", base)
+    raw = f"refs/heads/main {tip} refs/heads/main {base}\n".encode()
+    report = repo.cli("_hook", "pre-push", "example", "local", data=raw, ok=3)
+    assert "denylist:L1" in report and "token.github" in report
+    assert report.index("token.github") < report.index("binary.not_allowed")
+    assert "6 more in 6 files" in report
+    assert f"harness leak scan --range {base}..{tip} --all" in report
+    assert _pending(repo) == 20
+    full = repo.cli("scan", "--range", f"{base}..{tip}", "--all", ok=3)
+    assert len(_approval_ids(full)) == 26 and " more in " not in full
+    assert key() not in full and TERM not in full
+
+
+def test_unknown_batch_id_rejects_all_without_a_terminal(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    repo.add("one", key())
+    out = repo.cli("scan", "--staged", ok=3)
+    known = out.split("harness leak approve ", 1)[1].split()[0]
+    unknown = "a" * 16 if known != "a" * 16 else "b" * 16
+    assert unknown in repo.cli("approve", known, unknown, ok=2)
+    assert _terminal(repo, known, b"yes")[0] == 0
+    assert unknown in repo.cli("revoke", known, unknown, ok=2)
+    assert known in repo.cli("status")
+
+
+def test_message_report_supports_all(repo: Repo) -> None:
+    path = repo.root / "example.txt"
+    path.write_text("".join(key(i) + "\n" for i in range(25)))
+    short = repo.cli("scan", "--message", "example.txt", ok=3)
+    assert "5 more in 1 file" in short and "--all" in short
+    full = repo.cli("scan", "--message", "example.txt", "--all", ok=3)
+    assert full.count("token.github") == 25
+    assert key(1) not in full
+
+
+def test_product_commit_all_note_kinds_and_mixed_refusal(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.env["USER"] = "example-login"
+    repo.cli("protect")
+    for path in ("a", "b"):
+        repo.add(path, "\n".join(_note_values().values()) + "\n")
+    repo.add("important", key())
+    first = repo.git("commit", "-qm", "example", ok=1)
+    assert "token.github" in first
+    assert len(_approval_ids(first)) == _pending(repo) == 1
+    repo.add("important", "safe")
+    report = repo.git("commit", "-qm", "example")
+    assert len(report.splitlines()) == 5
+    for rule in _note_values():
+        assert report.count(rule) == 1
+
+
+def test_clean_path_hook_commands_work_in_the_project(repo: Repo) -> None:
+    import shlex
+    import shutil
+
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    git = shutil.which("git")
+    assert git
+    repo.env["PATH"] = os.pathsep.join((str(Path(git).parent), os.defpath))
+    assert not shutil.which("harness", path=repo.env["PATH"])
+    repo.add("log", "".join(key(i) + "\n" for i in range(23)))
+    out = repo.git("commit", "-qm", "example", ok=1)
+    commands = [
+        line.rsplit("run ", 1)[1]
+        for line in out.splitlines()
+        if "run " in line and " leak " in line
+    ]
+    assert len(commands) == 2
+    # CI can put the executable under another user's private home path.
+    # In that case the printed guide must supply the PATH setup instead.
+    setup = "For PATH setup see docs/protect-a-repository.md" in out
+    if setup:
+        directory = Path(sys.executable).parent
+        assert str(directory) not in out
+        repo.env["PATH"] = str(directory) + os.pathsep + repo.env["PATH"]
+    for cmd in commands:
+        argv = shlex.split(cmd)
+        assert setup or Path(argv[0]).is_absolute()
+        assert "command not found" not in repo.call(["/bin/sh", "-c", cmd], ok=3)[1]
+    assert _pending(repo) == 23
+    repo.cli("unprotect")
+    assert _pending(repo) == 23
+
+
+def test_message_overflow_does_not_send_people_to_the_index(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    repo.add("note", "safe")
+    report = repo.git("commit", "-qm", "\n".join(key(i) for i in range(23)), ok=1)
+    assert "--message" in report and "--all" in report
+    assert "--staged" not in report
+    command = next(
+        line.rsplit("run ", 1)[1] for line in report.splitlines() if "--all" in line
+    )
+    assert repo.call(["/bin/sh", "-c", command], ok=3)[1].count("token.github") == 23
+
+
+def test_mixed_commit_limits_the_whole_report(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.env["USER"] = "example-login"
+    repo.cli("protect")
+    repo.add("one", "\n".join([*(key(i) for i in range(22)), *_note_values().values()]))
+    out = repo.git("commit", "-qm", "example", ok=1)
+    assert out.count("token.github") == 20
+    assert len(out.splitlines()) == 22 and "7 more in 1 file" in out

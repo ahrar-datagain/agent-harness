@@ -212,7 +212,9 @@ class Repository:
         *,
         tracking: Sequence[str] = (),
     ) -> Selection:
-        selection = Selection(refs=refs)
+        selection = Selection(
+            refs=refs, range_hint=positive[0] if len(positive) == 1 else ""
+        )
         if not positive:
             return selection
         # Validate all positive tips and peel tags in one call. Missing
@@ -282,6 +284,10 @@ class Repository:
             for row in past
             if row.endswith((" commit", " tag"))
         ]
+        # A command hint must use the outgoing tip, which need not be HEAD.
+        # With multiple exclusions a walk from the tip is a safe superset.
+        if selection.range_hint and len(exclude) == 1:
+            selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
         selection.commits = (
             self.run("rev-list", "--stdin", data=lines(roots + exclude))
             .decode()
@@ -326,6 +332,7 @@ class Change:
 
 @dataclass
 class Selection:
+    range_hint: str = ""
     changes: dict[str, Change] = field(default_factory=dict[str, Change])
     commits: list[str] = field(default_factory=list[str])
     tags: list[str] = field(default_factory=list[str])
