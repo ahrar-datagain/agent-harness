@@ -2165,12 +2165,15 @@ def test_reviewer_watcher_reader_cannot_publish_release_deploy(
     [
         ("person-role-lead-self", "person", "lead", True, False),
         ("person-role-lead-other", "person", "lead", False, False),
+        ("person-role-admin-other", "person", "admin", False, False),
         ("person-role-person-self", "person", "person", True, False),
         ("person-role-person-other", "person", "person", False, True),
         ("policy-self-lead", "policy", "lead", True, False),
         ("policy-self-person", "policy", "person", True, False),
-        ("policy-other-lead", "policy", "lead", False, True),
+        ("policy-self-admin", "policy", "admin", True, False),
+        ("policy-other-lead", "policy", "lead", False, False),
         ("policy-other-person", "policy", "person", False, True),
+        ("policy-other-admin", "policy", "admin", False, True),
     ],
 )
 def test_lead_direct_grant_requires_independent_granter(
@@ -2184,19 +2187,28 @@ def test_lead_direct_grant_requires_independent_granter(
     from harness_core.checks import scope
 
     granter = LEAD if self_actor else digest("other-granter-" + case_name)
-    with _direct_lead_fixture(
-        action,
-        source=source,
-        granter_role=granter_role,
-        granter_actor=granter,
-        targets=(X,),
-    ) as trial:
-        dest = (scope.Destination(action, X, "remote"),)
-        if allowed:
+    if allowed:
+        with _direct_lead_fixture(
+            action,
+            source=source,
+            granter_role=granter_role,
+            granter_actor=granter,
+            targets=(X,),
+        ) as trial:
+            dest = (scope.Destination(action, X, "remote"),)
             out = Sink()
             res = effect(trial, dest, receiver=out)
             assert res.verdict == "allow"
             out.expect((X,))
-        else:
-            blocked = denied(trial, dest)
-            assert blocked.reason == "direct-grant"
+    else:
+        with (
+            pytest.raises(HarnessError, match="decision_authority"),
+            _direct_lead_fixture(
+                action,
+                source=source,
+                granter_role=granter_role,
+                granter_actor=granter,
+                targets=(X,),
+            ),
+        ):
+            pass

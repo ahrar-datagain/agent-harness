@@ -11,13 +11,16 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast, get_args, get_type_hints
 
 import pytest
 
 from harness_core import clock, files, journal, leak, paths
 from harness_core import decisions as d
+from harness_core.decisions import model as dm
+from harness_core.decisions import storage
 from harness_core.errors import HarnessError
 
 
@@ -31,7 +34,10 @@ SOURCE = digest("policy")
 RELEASE = digest("release")
 DAY = 86400 * 10**9
 ACTOR = digest("actor")
-ORIGIN = d.Provenance("policy", SOURCE, digest("source"), ACTOR, "lead", digest("run"))
+OWNER = digest("owner")
+ORIGIN = d.Provenance(
+    "policy", SOURCE, digest("source"), OWNER, "person", digest("run")
+)
 SCOPE = d.Scope(
     policy_version=1,
     workflow=digest("workflow"),
@@ -1944,3 +1950,428 @@ def test_watch_observation_is_coverage_only(tmp_path: Path, aborted: bool) -> No
     assert s.append(done, expected_revision=1) == dataclasses.replace(
         finish, replayed=True
     )
+
+
+def _hand_write_scope_line(
+    s: d.DecisionStore,
+    *,
+    name: str,
+    action: d.Action,
+    allowed: tuple[d.Action, ...],
+    origin_source: str,
+    origin_role: str,
+    origin_actor: str,
+    holder_role: str,
+    holder_actor: str,
+    lead: str,
+    parent: d.VersionRef | None = None,
+) -> d.RecordRef:
+    """Append a valid chain-linked journal line by hand, bypassing Event.validate."""
+    key = d.DecisionKey(TENANT, ACME, digest("unit"), action, 1, digest(f"raw-{name}"))
+    ref = d.RecordRef(key, "scope", digest(name))
+    event_id = digest(f"ev-{name}")[:32]
+    event_dict: dict[str, Any] = {
+        "ref": ref.to_dict(),
+        "event_id": event_id,
+        "sequence": 1,
+        "provenance": {
+            "source": origin_source,
+            "source_id": SOURCE,
+            "source_digest": digest("source"),
+            "actor": origin_actor,
+            "role": origin_role,
+            "run": digest("run"),
+        },
+        "body": {
+            "policy_version": 1,
+            "workflow": digest("workflow"),
+            "actor": holder_actor,
+            "role": holder_role,
+            "lead": lead,
+            "allowed": list(allowed),
+            "targets": [digest("target")],
+            "conditions": [],
+            "exclusions": [],
+            "expires": clock.utc_stamp(128 * DAY),
+            "parent": parent.to_dict() if parent is not None else None,
+        },
+    }
+    marker_path = s.root / "commit.json"
+    old_marker = json.loads(marker_path.read_bytes())
+    line_dict: dict[str, Any] = {
+        "schema": dm.SCHEMA,
+        "position": old_marker["position"] + 1,
+        "previous": old_marker["chain"],
+        "expected_revision": 0,
+        "preconditions": [],
+        "event": event_dict,
+    }
+    raw = journal.encode_line(
+        at=clock.utc_stamp(0),
+        kind="system",
+        provider="harness",
+        source="decision",
+        session=s.root.name,
+        text=dm.canonical(line_dict),
+    )
+    path = day_file(s)
+    with path.open("ab") as fh:
+        fh.write(raw)
+    new_marker = {
+        **old_marker,
+        "position": line_dict["position"],
+        "chain": storage.digest(line_dict),
+        "event_id": event_id,
+        "end": old_marker["end"] + len(raw),
+    }
+    files.atomic_write(marker_path, dm.canonical(new_marker).encode())
+    return ref
+
+
+def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
+    sources: tuple[str, ...] = get_args(get_type_hints(d.Provenance)["source"])
+    roles: tuple[str, ...] = get_args(d.Role)
+    # Closed-set guards: any new source or role added to model.py must be classified here.
+    assert set(sources) == {"file", "person", "policy", "delegation", "recorder"}
+    assert set(roles) == {
+        "lead",
+        "deputy",
+        "writer",
+        "reviewer",
+        "watcher",
+        "recorder",
+        "person",
+        "agent",
+        "system",
+        "reader",
+        "admin",
+    }
+
+    holder_actor = digest("holder")
+    other_actor = digest("other-issuer")
+    lead_actor = digest("lead-actor")
+    parent_key = d.DecisionKey(TENANT, ACME, digest("unit"), "edit", 1, digest("par"))
+    parent_ref = d.VersionRef(
+        d.RecordRef(parent_key, "scope", digest("parent-scope")),
+        1,
+        digest("parent-ev")[:32],
+        1,
+    )
+    child_key = d.DecisionKey(TENANT, ACME, digest("unit"), "edit", 1, digest("ch"))
+    child_ref = d.RecordRef(child_key, "scope", digest("child-scope"))
+    priv_key = d.DecisionKey(
+        TENANT, ACME, digest("unit"), "production", 1, digest("priv")
+    )
+    priv_ref = d.RecordRef(priv_key, "scope", digest("priv-scope"))
+
+    mismatches: list[tuple[str, str, bool, str, bool, str]] = []
+    for src, issuer_role, same_actor, holder_role in product(
+        sources, roles, (False, True), roles
+    ):
+        issuer_actor = holder_actor if same_actor else other_actor
+        origin = d.Provenance(
+            cast(Any, src),
+            SOURCE,
+            digest("source"),
+            issuer_actor,
+            cast(Any, issuer_role),
+            digest("run"),
+        )
+        parent = parent_ref if src == "delegation" else None
+        body = dataclasses.replace(
+            SCOPE,
+            actor=holder_actor,
+            role=cast(Any, holder_role),
+            lead=lead_actor,
+            parent=parent,
+        )
+        if src == "person":
+            expected = issuer_role == "person" and (
+                not same_actor or holder_role == "person"
+            )
+        elif src == "policy":
+            expected = issuer_role in ("person", "admin") and (
+                not same_actor or holder_role == "person"
+            )
+        elif src == "delegation":
+            expected = True
+        else:
+            expected = holder_role != "lead"
+
+        try:
+            ev = d.Event(child_ref, digest("ev")[:32], 1, origin, body)
+        except HarnessError as exc:
+            if expected or exc.code != "decision_authority":
+                mismatches.append(
+                    (src, issuer_role, same_actor, holder_role, expected, exc.code)
+                )
+        else:
+            if not expected:
+                mismatches.append(
+                    (src, issuer_role, same_actor, holder_role, expected, "allowed")
+                )
+            else:
+                assert dm.decode(dm.encode(ev)) == ev
+
+        # Also check privileged action ("production") for advisory sources.
+        if src in ("file", "recorder"):
+            priv_body = dataclasses.replace(body, allowed=("production",))
+            with pytest.raises(HarnessError, match="decision_authority"):
+                d.Event(priv_ref, digest("pev")[:32], 1, origin, priv_body)
+
+    assert not mismatches, (
+        f"{len(mismatches)} authority matrix mismatches, first 5: {mismatches[:5]}"
+    )
+
+    # End-to-end real-store check: valid person/policy roots + lead narrowing delegation work,
+    # while wider delegation is still refused.
+    s = store(tmp_path)
+    for src_name, issuer_role in (("person", "person"), ("policy", "admin")):
+        root_origin = d.Provenance(
+            cast(Any, src_name),
+            SOURCE,
+            digest(f"src-{src_name}"),
+            digest(f"approver-{src_name}"),
+            cast(Any, issuer_role),
+            digest("run"),
+        )
+        lead_body = dataclasses.replace(
+            SCOPE,
+            actor=lead_actor,
+            role="lead",
+            lead=lead_actor,
+            allowed=("edit", "read"),
+        )
+        root = s.append(
+            event(f"root-{src_name}", body=lead_body, origin=root_origin),
+            expected_revision=0,
+        ).version
+        delegated_origin = d.Provenance(
+            "delegation",
+            SOURCE,
+            digest("deleg"),
+            lead_actor,
+            "lead",
+            digest("run"),
+        )
+        narrow_writer = dataclasses.replace(
+            lead_body,
+            actor=holder_actor,
+            role="writer",
+            allowed=("edit",),
+            parent=root,
+        )
+        child = s.append(
+            event(f"child-{src_name}", body=narrow_writer, origin=delegated_origin),
+            expected_revision=0,
+        ).version
+        assert s.check_current(child).status == "current"
+        wider = dataclasses.replace(narrow_writer, targets=(digest("other"),))
+        with pytest.raises(HarnessError):
+            s.append(
+                event(f"wider-{src_name}", body=wider, origin=delegated_origin),
+                expected_revision=0,
+            )
+    assert not s.rebuild().gaps
+
+
+_FORBIDDEN_GRANT_CASES = [
+    # B-29: lead and writer issuing their own production grants.
+    (
+        "b29-lead-policy-prod",
+        "production",
+        ("production", "read"),
+        "policy",
+        "lead",
+        True,
+        "lead",
+    ),
+    (
+        "b29-lead-person-prod",
+        "production",
+        ("production", "read"),
+        "person",
+        "person",
+        True,
+        "lead",
+    ),
+    (
+        "b29-writer-policy-prod",
+        "production",
+        ("production", "read"),
+        "policy",
+        "writer",
+        True,
+        "writer",
+    ),
+    (
+        "b29-writer-person-prod",
+        "production",
+        ("production", "read"),
+        "person",
+        "person",
+        True,
+        "writer",
+    ),
+    # B-30a and all lead actions: lead issuing its own grant.
+    ("b30-lead-self-read", "read", ("read",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-plan", "plan", ("plan",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-send", "send", ("send",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-review", "review", ("review",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-approve", "approve", ("approve",), "policy", "lead", True, "lead"),
+    (
+        "b30-lead-self-approve-unit",
+        "approve_unit",
+        ("approve_unit",),
+        "policy",
+        "lead",
+        True,
+        "lead",
+    ),
+    ("b30-lead-self-publish", "publish", ("publish",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-release", "release", ("release",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-deploy", "deploy", ("deploy",), "policy", "lead", True, "lead"),
+    ("b30-lead-self-assign", "assign", ("assign",), "policy", "lead", True, "lead"),
+    # Lead giving a writer an unparented policy grant.
+    (
+        "lead-to-writer-policy-edit",
+        "edit",
+        ("edit",),
+        "policy",
+        "lead",
+        False,
+        "writer",
+    ),
+    (
+        "lead-to-writer-policy-prod",
+        "production",
+        ("production", "read"),
+        "policy",
+        "lead",
+        False,
+        "writer",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "action",
+        "allowed",
+        "origin_source",
+        "origin_role",
+        "self_actor",
+        "holder_role",
+    ),
+    _FORBIDDEN_GRANT_CASES,
+    ids=[row[0] for row in _FORBIDDEN_GRANT_CASES],
+)
+def test_forbidden_grants_cannot_be_recorded(
+    tmp_path: Path,
+    case_name: str,
+    action: d.Action,
+    allowed: tuple[d.Action, ...],
+    origin_source: Literal["person", "policy"],
+    origin_role: d.Role,
+    self_actor: bool,
+    holder_role: d.Role,
+) -> None:
+    lead = digest("lead-actor")
+    holder = lead if holder_role == "lead" else digest("writer-actor")
+    issuer = holder if self_actor else lead
+
+    s = store(tmp_path)
+    good_origin = d.Provenance(
+        "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
+    )
+    base = s.append(event("base", origin=good_origin), expected_revision=0).version
+    assert s.check_current(base).status == "current"
+
+    key = d.DecisionKey(TENANT, ACME, digest("unit"), action, 1, digest(case_name))
+    ref = d.RecordRef(key, "scope", digest(case_name))
+    bad_body = dataclasses.replace(
+        SCOPE, actor=holder, role=holder_role, lead=lead, allowed=allowed
+    )
+    bad_origin = d.Provenance(
+        origin_source, SOURCE, digest("source"), issuer, origin_role, digest("run")
+    )
+    with pytest.raises(HarnessError, match="decision_authority"):
+        ev = d.Event(ref, digest(f"id-{case_name}")[:32], 1, bad_origin, bad_body)
+        s.append(ev, expected_revision=0)
+    assert s.read(ref).status == "missing"
+
+
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "action",
+        "allowed",
+        "origin_source",
+        "origin_role",
+        "self_actor",
+        "holder_role",
+    ),
+    _FORBIDDEN_GRANT_CASES,
+    ids=[row[0] for row in _FORBIDDEN_GRANT_CASES],
+)
+def test_forbidden_grants_do_not_survive_rebuild(
+    tmp_path: Path,
+    case_name: str,
+    action: d.Action,
+    allowed: tuple[d.Action, ...],
+    origin_source: Literal["person", "policy"],
+    origin_role: d.Role,
+    self_actor: bool,
+    holder_role: d.Role,
+) -> None:
+    lead = digest("lead-actor")
+    holder = lead if holder_role == "lead" else digest("writer-actor")
+    issuer = holder if self_actor else lead
+
+    s = store(tmp_path)
+    good_origin = d.Provenance(
+        "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
+    )
+    s.append(event("base", origin=good_origin), expected_revision=0)
+
+    tampered_ref = _hand_write_scope_line(
+        s,
+        name=case_name,
+        action=action,
+        allowed=allowed,
+        origin_source=origin_source,
+        origin_role=origin_role,
+        origin_actor=issuer,
+        holder_role=holder_role,
+        holder_actor=holder,
+        lead=lead,
+    )
+    report = s.rebuild()
+    assert "incomplete_history" in report.gaps
+    assert report.through == 1
+    assert s.read(tampered_ref).status != "current"
+
+
+def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
+    """Calibrates _hand_write_scope_line so rebuild failures above prove Event.validate."""
+    s = store(tmp_path)
+    good_origin = d.Provenance(
+        "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
+    )
+    s.append(event("base", origin=good_origin), expected_revision=0)
+    valid_ref = _hand_write_scope_line(
+        s,
+        name="valid-policy",
+        action="read",
+        allowed=("read",),
+        origin_source="policy",
+        origin_role="admin",
+        origin_actor=digest("admin-approver"),
+        holder_role="lead",
+        holder_actor=digest("lead-actor"),
+        lead=digest("lead-actor"),
+    )
+    report = s.rebuild()
+    assert not report.gaps and report.through == 2
+    assert s.read(valid_ref).status == "current"

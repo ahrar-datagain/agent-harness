@@ -352,6 +352,14 @@ class GrantVerifier(Protocol):
 
 @dataclass(frozen=True)
 class Provenance(Fact):
+    """Identify who the authority comes from, not who typed the event.
+
+    A person or policy Scope grant names the person or admin who approved it,
+    never a non-person holder who will use it, also when a lead applies the
+    policy or hands a project over. Everybody else delegates by narrowing a
+    parent Scope they already hold.
+    """
+
     source: Literal["file", "person", "policy", "delegation", "recorder"]
     source_id: Digest
     source_digest: Digest
@@ -696,10 +704,9 @@ class Event(Fact):
         require(self.ref.kind == body.kind)
         if isinstance(body, Scope):
             require(self.ref.key.action in body.allowed)
-            require(
-                (body.parent is not None) == (self.provenance.source == "delegation")
-            )
-            if self.provenance.source in ("file", "recorder"):
+            origin = self.provenance
+            require((body.parent is not None) == (origin.source == "delegation"))
+            if origin.source in ("file", "recorder"):
                 require(
                     not {
                         "production",
@@ -708,6 +715,13 @@ class Event(Fact):
                         "deploy",
                     }.intersection(body.allowed)
                     and body.role != "lead",
+                    "decision_authority",
+                )
+            elif origin.source in ("person", "policy"):
+                require(
+                    origin.role in ("person", "admin")
+                    and (origin.source != "person" or origin.role == "person")
+                    and (origin.actor != body.actor or body.role == "person"),
                     "decision_authority",
                 )
         if isinstance(body, Observation):

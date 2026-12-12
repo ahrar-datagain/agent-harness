@@ -37,8 +37,9 @@ UNIT, GROUP, RUN = map(digest, ("unit", "group", "run"))
 VENUE, RELEASE, POLICY = map(digest, ("venue", "release", "policy"))
 LEAD, DEPUTY, OTHER = map(digest, ("lead", "deputy", "other"))
 DEST = digest("candidate")
+OWNER = digest("owner")
 STAMP = clock.utc_stamp(0)
-ORIGIN = d.Provenance("policy", POLICY, digest("source"), LEAD, "lead", RUN)
+ORIGIN = d.Provenance("policy", POLICY, digest("source"), OWNER, "person", RUN)
 IDS = {
     "16.r.other",
     "16.r.venue",
@@ -82,7 +83,7 @@ def leadership(actor: str = LEAD, generation: int = 1, project: str = ACME) -> d
         d.RecordRef(key, "scope", digest("lead")),
         key.input_digest[:32],
         generation,
-        replace(ORIGIN, actor=actor),
+        ORIGIN,
         scope,
     )
 
