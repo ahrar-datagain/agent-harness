@@ -840,8 +840,22 @@ def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
             print(f"{group} n={n} {action} {json.dumps(sample, sort_keys=True)}")
             costs.append(sample)
         assert s.check_current(selected).status == "invalidated"
-    for i in range(3):
-        assert _flat(costs[i], costs[i + 3])
+        if group == "same":
+            pending = event(generation=2, sequence=3)
+            _interrupt_after_line(s, pending, 2)
+
+            def retry() -> None:
+                receipt = s.append(pending, expected_revision=2)
+                assert receipt.replayed and receipt.version.revision == 3
+
+            sample = _cost(retry)
+            print(
+                f"{group} n={n} retry {json.dumps(sample, sort_keys=True)}", flush=True
+            )
+            costs.append(sample)
+    width = len(costs) // 2
+    for i in range(width):
+        assert _flat(costs[i], costs[i + width])
 
 
 def test_durable_exclusive_hold_and_read_budget(
@@ -1258,7 +1272,9 @@ def test_probe_races_a_commit(
     dirty = dataclasses.replace(
         mark,
         phase="preparing",
-        pending=Pending(2, "e" * 32, SOURCE, "1970-01-01", mark.end),
+        pending=Pending(
+            2, "e" * 32, SOURCE, "1970-01-01", mark.end, clock.utc_stamp(0)
+        ),
     )
     moving = dataclasses.replace(mark, generation="f" * 32)
     sequence = iter((dirty, mark, mark, moving if again else mark))
@@ -1395,7 +1411,9 @@ def test_damaged_page_keeps_verified_prefix(
     assert held.status == "gap" and held.record == a.body
 
 
-@pytest.mark.parametrize("damage", ["lost", "changed", "truncated", "spill", "mode"])
+@pytest.mark.parametrize(
+    "damage", ["lost", "changed", "truncated", "spill", "mode", "boundary"]
+)
 def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> None:
     now = clock.ManualClock(0)
     s = store(tmp_path, now=now)
@@ -1428,6 +1446,8 @@ def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> 
         next((s.root / "spill").iterdir()).unlink()
     elif damage == "mode":
         old.chmod(0o644)
+    elif damage == "boundary":
+        old.write_bytes(old.read_bytes().replace(b"\n", b"!", 1))
     else:
         raw = old.read_bytes()
         old.write_bytes(raw[:-2] + (b"!\n" if damage == "changed" else b""))
@@ -1455,3 +1475,140 @@ def test_unlocated_legacy_projection_needs_rebuild(tmp_path: Path) -> None:
     assert s.check_current(version).gaps == ("missing_validity_entry",)
     assert not s.rebuild().gaps
     assert s.check_current(version).status == "current"
+
+
+def _interrupt_after_line(s: d.DecisionStore, pending: d.Event, revision: int) -> None:
+    from unittest.mock import patch
+
+    write = journal.JournalWriter.append
+
+    def interrupt(writer: journal.JournalWriter, **kwargs: Any) -> None:
+        write(writer, **kwargs)
+        raise OSError
+
+    with (
+        patch.object(journal.JournalWriter, "append", interrupt),
+        pytest.raises(HarnessError),
+    ):
+        s.append(pending, expected_revision=revision)
+    assert s.read(pending.ref).gaps == ("dirty_preparing",)
+
+
+def test_one_pending_line_never_replays_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    s.append(event(), expected_revision=0)
+    pending = event("retry")
+    _interrupt_after_line(s, pending, 0)
+
+    def forbid(*args: object, **kwargs: object) -> None:
+        pytest.fail("foreground journal scan")
+
+    monkeypatch.setattr(journal, "read_since", forbid)
+    assert s.append(pending, expected_revision=0).replayed
+    assert s.read(pending.ref).status == "current"
+
+
+def test_rebuild_is_visibly_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    v = s.append(event(), expected_revision=0).version
+    original = journal.read_since
+
+    def inspect(*args: Any, **kwargs: Any) -> journal.Batch:
+        during = s.check_current(v)
+        assert during.status == "gap" and during.record is None
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "read_since", inspect)
+    assert not s.rebuild().gaps
+    assert s.check_current(v).status == "current"
+
+
+@pytest.mark.parametrize(
+    "cut", ["families", "heads", "revisions", "validity", "receipts", "events", "days"]
+)
+def test_finish_partial_projections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    from harness_core.decisions.storage import Index
+
+    clock_source = clock.ManualClock(0)
+    s = store(tmp_path, now=clock_source)
+    s.append(event(), expected_revision=0)
+    clock_source.set(DAY)
+    original = Index.put
+
+    def interrupt(index: Index, group: str, key: str, item: Any) -> None:
+        original(index, group, key, item)
+        if group == cut:
+            raise OSError
+
+    big = event(
+        "pending",
+        body=dataclasses.replace(
+            SCOPE, targets=tuple(digest(str(i)) for i in range(600))
+        ),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(Index, "put", interrupt)
+        with pytest.raises(HarnessError):
+            s.append(big, expected_revision=0)
+    assert s.read(big.ref).gaps == ("dirty_preparing",)
+    clock_source.set(2 * DAY)
+    receipt = s.append(dataclasses.replace(big, event_id="d" * 32), expected_revision=0)
+    assert receipt.replayed and receipt.version.event_id == big.event_id
+    assert s.check_current(receipt.version).record == big.body
+    assert len(list(s.root.glob("*.jsonl"))) == 2
+    assert s.rebuild().through == 2
+
+
+@pytest.mark.parametrize("damage", ["extra", "missing", "fragment", "intent", "stamp"])
+def test_unproved_intent_stays_held(tmp_path: Path, damage: str) -> None:
+    s = store(tmp_path)
+    s.append(event(), expected_revision=0)
+    pending = event("retry")
+    _interrupt_after_line(s, pending, 0)
+    path = day_file(s)
+    marker = s.root / "commit.json"
+    mark = json.loads(marker.read_bytes())
+    if damage == "intent":
+        mark["pending"]["event_digest"] = digest("different")
+        files.atomic_write(marker, json.dumps(mark).encode())
+    elif damage == "stamp":
+        mark["pending"]["at"] = clock.utc_stamp(DAY)
+        files.atomic_write(marker, json.dumps(mark).encode())
+    elif damage == "extra":
+        with path.open("ab") as tail:
+            tail.write(b"{}\n")
+    else:
+        end = mark["pending"]["expected_prior_offset"]
+        path.write_bytes(path.read_bytes()[: end + int(damage == "fragment")])
+    before = marker.read_bytes(), path.read_bytes()
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(pending, expected_revision=0)
+    assert before == (marker.read_bytes(), path.read_bytes())
+    assert s.read(pending.ref).gaps == ("dirty_preparing",)
+
+
+def test_killed_rebuild_requires_explicit_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    a = event()
+    v = s.append(a, expected_revision=0).version
+
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(journal, "read_since", interrupt)
+        with pytest.raises(SystemExit):
+            s.rebuild()
+    assert s.check_current(v).gaps == ("incomplete_history",)
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(a, expected_revision=0)
+    assert not s.rebuild().gaps
+    assert s.check_current(v).status == "current"

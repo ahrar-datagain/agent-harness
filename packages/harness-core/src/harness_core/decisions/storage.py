@@ -48,6 +48,7 @@ class Pending(Fact):
     event_digest: Digest
     target_day: str
     expected_prior_offset: Count
+    at: Stamp
 
     def validate(self) -> None:
         day_name(self.target_day)
@@ -57,7 +58,7 @@ class Pending(Fact):
 class Marker(Fact):
     stream: Digest
     generation: EventID
-    phase: Literal["preparing", "complete", "gap"] = "complete"
+    phase: Literal["preparing", "complete", "gap", "rebuilding"] = "complete"
     position: Count = 0
     chain: Digest = ZERO
     event_id: EventID | None = None
@@ -77,7 +78,8 @@ class Marker(Fact):
             == (self.event_id is not None)
             == (self.end > 0)
         )
-        require((self.phase == "preparing") == (self.pending is not None))
+        if self.phase != "rebuilding":
+            require((self.phase == "preparing") == (self.pending is not None))
         if self.pending:
             require(self.pending.position == self.position + 1)
 
@@ -100,6 +102,11 @@ class Line(Fact):
     preconditions: tuple[Compare, ...]
     event: Event
 
+    def intent(self, day: str, offset: int, at: str) -> Pending:
+        return Pending(
+            self.position, self.event.event_id, digest(self.to_dict()), day, offset, at
+        )
+
     @property
     def version(self) -> VersionRef:
         return VersionRef(
@@ -116,57 +123,40 @@ class Head(Fact):
     prior: VersionRef | None
 
 
-def read_extent(root: Path, day: str, offset: int, end: int) -> bytes:
-    """One exact S7 extent. Neither a tail scan nor a search across days."""
-    day_name(day)
-    require(0 <= offset < end and end - offset <= journal.LINE_MAX)
-    require(safe_dir(root))
-    fd, size = journal._open_read(root / f"{day}.jsonl", private=True)  # pyright: ignore[reportPrivateUsage]
-    try:
-        require(size >= end)
-        raw = journal._read_window(fd, offset, end - offset)  # pyright: ignore[reportPrivateUsage]
-        require(
-            len(raw) == end - offset and raw.endswith(b"\n") and raw.count(b"\n") == 1
-        )
-        return raw
-    finally:
-        os.close(fd)
+def decision_text(entry: journal.Entry, stream: str) -> str:
+    """Only harness-authored decision lines in this stream can back a projection."""
+    if (
+        entry.text is None
+        or entry.session != stream
+        or entry.source != "decision"
+        or entry.provider != "harness"
+        or entry.kind != "system"
+        or entry.attachments != ()
+    ):
+        raise HarnessError("decision_gap")
+    return entry.text
 
 
 @dataclass(frozen=True)
 class Location(Fact):
     day: str
     offset: Count
+    end: Positive
     at: Stamp
 
     def validate(self) -> None:
         day_name(self.day)
+        require(self.offset < self.end)
 
     def verify(self, root: Path, line: Line) -> None:
-        # The immutable revision supplies the expected bytes, never the day file.
         try:
-            raw = journal.encode_line(
-                at=self.at,
-                kind="system",
-                provider="harness",
-                session=root.name,
-                source="decision",
-                text=canonical(line.to_dict()),
+            entry = journal.read_extent(
+                root.parent, root.name, self.day, self.offset, self.end
             )
-            spilled = len(raw) > journal.LINE_MAX
-            block = journal.stub_for(raw) if spilled else raw
             require(
-                read_extent(root, self.day, self.offset, self.offset + len(block))
-                == block
+                entry.at == self.at
+                and decision_text(entry, root.name) == canonical(line.to_dict())
             )
-            if spilled:
-                require(safe_dir(root / "spill"))
-                sha = hashlib.sha256(raw).hexdigest()
-                require(
-                    journal._stored_spill_matches(  # pyright: ignore[reportPrivateUsage]
-                        root / "spill" / f"{sha}.json", len(raw), sha
-                    )
-                )
         except HarnessError, OSError, ValueError, OverflowError:
             raise HarnessError(
                 "decision_gap", detail={"reason": "incomplete_history"}
@@ -233,6 +223,7 @@ class Index:
     root: Path
     marker: Marker
     codec: PublicationCodec | None
+    recovering: VersionRef | None = None
     changed: set[Path] = field(default_factory=set[Path])
     directories: set[Path] = field(default_factory=set[Path])
     cache: dict[VersionRef, tuple[Validity, Line]] = field(
@@ -262,6 +253,10 @@ class Index:
         )
         self.changed.add(path)
         self.directories.add(path.parent)
+        if self.recovering:
+            # A prior process may have created the shard but died before flushing
+            # its parent. Only the touched paths need to be made durable again.
+            self.directories.update(path.parents[1:4])
 
     def flush(self) -> None:
         # A marker cannot point at a new generation before its data and names are durable.
@@ -305,14 +300,24 @@ class Index:
         key = digest(family.to_dict())
         item = self.get(Head, "heads", key)
         if item is None:
-            require(self.data("families", key) is None, "decision_gap")
+            witness = self.get(Binding, "families", key)
+            if witness is not None:
+                # The first projection of a new family writes its witness first.
+                # Only this exact previously checked intent may finish that step.
+                require(
+                    self.recovering is not None
+                    and self.recovering.ref.family == family
+                    and self.recovering.revision == 1
+                    and witness.key == key,
+                    "decision_gap",
+                )
             return None
         require(item.version.ref.family == family, "decision_gap")
-        return (
-            item.version
-            if item.version.position <= self.marker.position
-            else item.prior
-        )
+        if item.version.position <= self.marker.position:
+            return item.version
+        if self.recovering:
+            require(item.version == self.recovering, "decision_gap")
+        return item.prior
 
     def _checked(self, v: VersionRef) -> tuple[Validity, Line]:
         # Verify each requested version and each distinct pinned ancestor once

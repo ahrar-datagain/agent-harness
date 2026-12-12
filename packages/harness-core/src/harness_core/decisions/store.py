@@ -48,8 +48,8 @@ from .storage import (
     Line,
     Location,
     Marker,
-    Pending,
     Validity,
+    decision_text,
     digest,
     extent,
     safe_dir,
@@ -355,6 +355,8 @@ class DecisionStore:
                 marker = self._marker()
                 if marker is None:
                     return (_gap("missing_marker"),) * count
+                if marker.phase == "rebuilding":
+                    return (_gap("incomplete_history"),) * count
                 if marker.phase == "preparing":
                     if attempt:
                         return (_gap("busy"),) * count
@@ -475,9 +477,8 @@ class DecisionStore:
                     mark = Marker(self.root.name, uuid4().hex)
                     mark.publish(self.root)
                 if mark.phase == "preparing":
-                    self._rebuild(mark)
-                    mark = self._marker()
-                if mark is None or mark.phase != "complete":
+                    mark = self._reconcile(mark)
+                if mark.phase != "complete":
                     raise HarnessError("decision_gap")
                 if mark.day is not None:
                     require(extent(self.root, mark.day) == mark.end, "decision_gap")
@@ -496,13 +497,12 @@ class DecisionStore:
                         existing, True, size, size * 5 >= self.limits.premise_bytes * 4
                     )
                 now = clocks.read_ns(clock=self.clock)
-                prior = self._check(index, line, clocks.utc_stamp(now))
+                at = clocks.utc_stamp(now)
+                prior = self._check(index, line, at)
                 day = clocks.local_date(now, self.tz).isoformat()
                 offset = index.offset(day)
                 require(extent(self.root, day) == offset, "decision_gap")
-                intent = Pending(
-                    line.position, event.event_id, digest(line.to_dict()), day, offset
-                )
+                intent = line.intent(day, offset, at)
                 replace(mark, phase="preparing", pending=intent).publish(self.root)
                 writer = journal.JournalWriter(
                     self.root.parent,
@@ -522,22 +522,81 @@ class DecisionStore:
                     and outcome.end_offset == offset + outcome.line_bytes,
                     "decision_gap",
                 )
-                sync(self.root / f"{day}.jsonl", expected=outcome.end_offset)
-                if not offset or outcome.spilled:
-                    sync(self.root, directory=True)
-                self._project(
+                self._finish(
                     index,
                     line,
                     prior,
-                    Location(day, offset, clocks.utc_stamp(now)),
-                    outcome.end_offset,
+                    Location(day, offset, outcome.end_offset, at),
+                    outcome.spilled,
                 )
-                index.flush()
-                index.marker.publish(self.root)
                 return Receipt(
                     line.version, False, size, size * 5 >= self.limits.premise_bytes * 4
                 )
         except OSError, ValueError, TypeError, OverflowError, RecursionError:
+            raise HarnessError("decision_gap") from None
+
+    def _finish(
+        self,
+        index: Index,
+        line: Line,
+        prior: VersionRef | None,
+        source: Location,
+        spilled: bool,
+    ) -> None:
+        sync(self.root / f"{source.day}.jsonl", expected=source.end)
+        if not source.offset or spilled:
+            sync(self.root, directory=True)
+        self._project(index, line, prior, source)
+        index.flush()
+        index.marker.publish(self.root)
+
+    def _reconcile(self, mark: Marker) -> Marker:
+        """Finish one proved intent under the existing lock. Never start a replay."""
+        intent = mark.pending
+        if intent is None:
+            raise HarnessError("decision_gap")
+        day, start = intent.target_day, intent.expected_prior_offset
+        try:
+            end = extent(self.root, day)
+            if mark.day is not None and mark.day != day:
+                require(extent(self.root, mark.day) == mark.end)
+            entry = journal.read_extent(
+                self.root.parent, self.root.name, day, start, end
+            )
+            line = self._line(entry)
+            require(
+                line.previous == mark.chain
+                and line.intent(day, start, entry.at) == intent
+            )
+            index = Index(self.root, mark, self.codec, recovering=line.version)
+            require(index.offset(day) == start)
+            # Zero, some or all projections can already exist. Never accept a
+            # receipt before restoring the complete publication boundary.
+            key = _receipt_key(line)
+            receipt = index.get(Delivery, "receipts", key)
+            binding = index.get(Binding, "events", digest(intent.event_id))
+            require(
+                receipt is None or receipt == Delivery(line.version, _fingerprint(line))
+            )
+            require(binding is None or binding.key == key)
+            prior = self._check(index, line, entry.at)
+            self._finish(
+                index,
+                line,
+                prior,
+                Location(day, start, end, entry.at),
+                entry.spill is not None,
+            )
+            return index.marker
+        except (
+            HarnessError,
+            OSError,
+            TypeError,
+            ValueError,
+            RecursionError,
+            OverflowError,
+        ):
+            # Leave preparing intact, so no reader can use a partial projection.
             raise HarnessError("decision_gap") from None
 
     def _delivery(self, index: Index, line: Line) -> VersionRef | None:
@@ -598,7 +657,6 @@ class DecisionStore:
         line: Line,
         prior: VersionRef | None,
         source: Location,
-        end: int,
     ) -> None:
         event = line.event
         v = line.version
@@ -623,7 +681,7 @@ class DecisionStore:
         )
         index.put("receipts", key, Delivery(v, _fingerprint(line)))
         index.put("events", digest(event.event_id), Binding(key))
-        index.advance(line, source.day, end)
+        index.advance(line, source.day, source.end)
 
     def rebuild(self) -> ReplayReport:
         """Publish a new projection of the verified prefix. No gap can grant a decision."""
@@ -635,6 +693,9 @@ class DecisionStore:
                     mark = self._marker()
                 except ValueError, HarnessError, RecursionError:
                     mark = None
+                if mark and mark.phase in ("complete", "preparing"):
+                    # Keep high water and pending identity recoverable if replay dies.
+                    replace(mark, phase="rebuilding").publish(self.root)
                 return self._rebuild(mark)
         except (
             HarnessError,
@@ -646,6 +707,14 @@ class DecisionStore:
         ) as exc:
             return ReplayReport(0, journal.Cursor(), (_reason(exc),), 0, 0)
 
+    def _line(self, entry: journal.Entry) -> Line:
+        text = decision_text(entry, self.root.name)
+        data: dict[str, object] = json.loads(text)
+        require(canonical(data) == text)
+        line = Line.from_dict(data, stamp_codec=self.codec)
+        self._validate(line.event)
+        return line
+
     def _stage(self, entry: journal.Entry, temp: Path) -> int:
         require(
             entry.session == self.root.name
@@ -656,26 +725,15 @@ class DecisionStore:
         if entry.spill:
             require(safe_dir(self.root / "spill"))
         full = journal.load_spill(self.root.parent, entry)
-        if (
-            full.text is None
-            or full.session != self.root.name
-            or full.source != "decision"
-            or full.provider != "harness"
-            or full.kind != "system"
-            or full.attachments != ()
-        ):
-            raise HarnessError("decision_gap")
-        data: dict[str, object] = json.loads(full.text)
-        require(canonical(data) == full.text)
-        line = Line.from_dict(data, stamp_codec=self.codec)
-        self._validate(line.event)
+        line = self._line(full)
+        data = line.to_dict()
         raw = journal.encode_line(
             at=entry.at,
             kind="system",
             provider="harness",
             source="decision",
             session=self.root.name,
-            text=full.text,
+            text=canonical(data),
         )
         size = len(journal.stub_for(raw)) if entry.spill else len(raw)
         with (temp / str(line.position)).open("xb") as file:
@@ -750,21 +808,11 @@ class DecisionStore:
                             and old.end == offset + size
                         )
                     if old and position > old.position:
-                        intent = old.pending
-                        require(
-                            intent
-                            == Pending(
-                                position,
-                                line.event.event_id,
-                                digest(line.to_dict()),
-                                day,
-                                offset,
-                            )
-                        )
+                        require(old.pending == line.intent(day, offset, at))
                     require(self._delivery(index, line) is None)
                     prior = self._check(index, line, at)
                     self._project(
-                        index, line, prior, Location(day, offset, at), offset + size
+                        index, line, prior, Location(day, offset, offset + size, at)
                     )
                     good[day] = offset + size
                     if len(index.changed) >= 1024:
