@@ -3,7 +3,10 @@ name = "harness-cli"
 version = "0.0.0"
 description = "The harness command-line tool."
 requires-python = ">=3.15,<3.16"
-dependencies = []
+dependencies = ["harness-core"]
+
+[project.scripts]
+harness = "harness_cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]

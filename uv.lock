@@ -71,6 +71,12 @@ source = { editable = "packages/harness-agentd" }
 name = "harness-cli"
 version = "0.0.0"
 source = { editable = "packages/harness-cli" }
+dependencies = [
+    { name = "harness-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 
 [[package]]
 name = "harness-core"
