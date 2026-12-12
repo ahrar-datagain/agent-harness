@@ -67,3 +67,41 @@ def test_dense_unclosed_markup() -> None:
     text = "[a](" * 10000 + "`one`"
     assert mask_code(text).endswith("     ")
     assert len(spans(text)) == 1
+
+
+def test_reference_use_and_definition_labels() -> None:
+    text = r"[file][missing-ref] [other][] ![img][a\]b]" + "\n[other]: ./ok\n"
+    assert [(s.kind, text[s.start : s.end]) for s in spans(text)] == [
+        ("reference", "missing-ref"),
+        ("reference", "other"),
+        ("reference", r"a\]b"),
+        ("definition", "other"),
+        ("link", "./ok"),
+    ]
+
+
+def test_comment_boundaries_and_mask() -> None:
+    text = "<!-- [x](bad)\r\n` code --> [live](ok)\n`<!-- x -->`"
+    items = spans(text)
+    assert [(s.kind, text[s.start : s.end]) for s in items] == [
+        ("comment", "<!-- [x](bad)\r\n` code -->"),
+        ("link", "ok"),
+        ("inline_code", "`<!-- x -->`"),
+    ]
+    assert "bad" not in mask_code(text) and "[live](ok)" in mask_code(text)
+    assert mask_code(text).count("\r\n") == 1
+    assert [s.kind for s in spans("~~~\n<!--\n~~~\n[x](ok)")] == ["fence", "link"]
+    assert [s.kind for s in spans("<!--\n~~~\n-->\n[x](ok)")] == ["comment", "link"]
+
+
+def test_escaped_openers_and_raw_destinations() -> None:
+    from harness_core import markdown
+
+    text = r"\[plain][no] \`[x](a\(b\))\` `[bad](gone)` \\[yes](ok) [x]\[no]"
+    assert [text[s.start : s.end] for s in spans(text) if s.kind == "link"] == [
+        r"a\(b\)",
+        "ok",
+    ]
+    assert not [s for s in spans(text) if s.kind == "reference"]
+    assert markdown.unescape(r"a\(b\)\q\\c\]") == "a(b)\\q\\c]"
+    assert markdown.unescape(r"\\(") == r"\("

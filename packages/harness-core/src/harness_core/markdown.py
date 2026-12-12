@@ -2,14 +2,27 @@
 
 Code regions do not overlap one another. Quote spans cover marked lines and may
 contain code and links. Links cover destinations only, so a caller can still
-inspect prose in the label. This module does not render Markdown.
+inspect prose in the label. Reference and definition spans cover the label
+without brackets. For a collapsed reference, use the visible label. Backslash
+escapes are handled during recognition, without modifying the source. Unescape
+an extracted label or destination once, before URL decoding.
 """
 
 import re
+import string
 from collections.abc import Iterator, Sequence, Set
 from typing import Literal, NamedTuple
 
-type Kind = Literal["fence", "indented_code", "inline_code", "blockquote", "link"]
+type Kind = Literal[
+    "fence",
+    "indented_code",
+    "inline_code",
+    "blockquote",
+    "link",
+    "reference",
+    "definition",
+    "comment",
+]
 
 
 class Span(NamedTuple):
@@ -23,10 +36,12 @@ _QUOTE = re.compile(r"(?: {0,3}>[ \t]?)+")
 _LIST = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _RUN = re.compile(r"\\.|`+")
-_ESCAPED = re.compile(r"\\.")
+_ESCAPED = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
+_COMMENT = re.compile("<!--")
+_REF = re.compile(r"\[([^\[\]\r\n]+)\]\[([^\[\]\r\n]*)\]")
 _AUTO = re.compile(r"<[a-zA-Z][a-zA-Z0-9+.-]*:[^\s<>]*>")
 _TITLE = re.compile(r"""\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\([^()]*\))\s*""")
-_DEF = re.compile(r"(?m)^[ \t>]*\[(?:\\.|[^\[\]\\\r\n])+\]:[ \t]*(?:\r?\n[ \t]*)?")
+_DEF = re.compile(r"(?m)^[ \t>]*\[((?:\\.|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]*)?")
 
 
 def _inline(text: str, start: int, end: int) -> Iterator[Span]:
@@ -122,8 +137,48 @@ def mask(text: str, regions: Sequence[Span], kinds: Set[Kind]) -> str:
     return "".join(parts) + text[cursor:]
 
 
+_HIDDEN: frozenset[Kind] = CODE | frozenset[Kind]({"comment"})
+
+
+def unescape(value: str) -> str:
+    """Decode ASCII punctuation escapes exactly once, after slicing the source."""
+    return _ESCAPED.sub(r"\1", value)
+
+
+def _regions(text: str) -> list[Span]:
+    initial = sorted(_structure(text), key=lambda item: item.start)
+    if "<!--" not in text:
+        return initial
+
+    # Code containing an opener takes precedence. An earlier comment can itself
+    # contain apparent fence markers, so parse code again with comments hidden.
+    def outside_code(code: list[Span]) -> list[Span]:
+        comments: list[Span] = []
+        end = 0
+        for match in _COMMENT.finditer(_ESCAPED.sub("xx", mask(text, code, CODE))):
+            if match.start() < end:
+                continue
+            close = text.find("-->", match.end())
+            end = len(text) if close < 0 else close + 3
+            comments.append(Span("comment", match.start(), end))
+        return comments
+
+    comments = outside_code(initial)
+    if not comments:
+        return initial
+    # Non-space placeholders cannot create an indented block after a comment.
+    chars = list(text)
+    for region in comments:
+        chars[region.start : region.end] = re.sub(
+            r"[^\r\n]", "x", text[region.start : region.end]
+        )
+    code = sorted(_structure("".join(chars)), key=lambda item: item.start)
+    return sorted([*outside_code(code), *code], key=lambda item: item.start)
+
+
 def mask_code(text: str) -> str:
-    return mask(text, sorted(_structure(text), key=lambda item: item.start), CODE)
+    """Mask code and HTML comments, retaining original offsets and newlines."""
+    return mask(text, _regions(text), _HIDDEN)
 
 
 def _destination(text: str, start: int, end: int) -> Span | None:
@@ -153,10 +208,14 @@ def _links(text: str) -> Iterator[Span]:
     # Match brackets with a stack, including parentheses inside destinations.
     # Mask escaped delimiters without changing their source width.
     plain = _ESCAPED.sub("xx", text)
+    for m in _REF.finditer(plain):
+        label = 2 if m[2] else 1
+        yield Span("reference", m.start(label), m.end(label))
     for m in _DEF.finditer(plain):
         end = text.find("\n", m.end())
         found = _destination(text, m.end(), len(text) if end < 0 else end)
         if found:
+            yield Span("definition", m.start(1), m.end(1))
             yield found
     brackets = 0
     parens: list[int] = []
@@ -196,6 +255,6 @@ def _links(text: str) -> Iterator[Span]:
 
 def spans(text: str) -> tuple[Span, ...]:
     """Typed half-open source intervals, sorted in source order."""
-    regions = sorted(_structure(text), key=lambda item: item.start)
-    regions.extend(_links(mask(text, regions, CODE)))
+    regions = _regions(text)
+    regions.extend(_links(mask(text, regions, _HIDDEN)))
     return tuple(sorted(dict.fromkeys(regions), key=lambda item: item.start))
