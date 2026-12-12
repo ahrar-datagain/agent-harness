@@ -1,0 +1,235 @@
+# Add a skill
+
+We'll teach an agent to turn a list of changes into release notes. The
+example works in any repository. If a skill only makes sense for one
+project, keep it in that project's repository. Check [existing skills](../skills/)
+before adding a new one.
+
+Start in an empty folder and follow [Set up](../CONTRIBUTING.md#set-up).
+Come back here once validation passes. Run the commands below from the
+folder that contains `skills/`. You'll also need one of the agents listed
+under [Try it in your agent](#try-it-in-your-agent).
+
+## Create a branch
+
+Start on an up-to-date `main`. Use a branch to keep your work separate
+until someone reviews it.
+
+```sh
+git status --short
+git switch -c add-release-notes
+```
+
+Expect no output from the first command. If it lists files, check whose work
+they are before editing. The second should say it switched to the new branch.
+
+## Create the skill
+
+```sh
+uv run harness skills new release-notes --description "Use when asked to turn a list of changes into release notes."
+```
+
+Expect `Added release-notes` and a new `skills/release-notes/SKILL.md`.
+The command also updates `skills/manifest.json`.
+This **manifest** lists the files in each skill and a fingerprint of each
+file's contents. Let the command generate it.
+
+Choose a unique name of 1 to 64 lowercase letters or digits, with single
+hyphens between words. The count includes hyphens. Avoid `synced`, which
+Claude Code reserves. For your own skill, replace `release-notes` throughout
+this example and describe the request that should trigger it.
+
+## Write the instructions
+
+Open `skills/release-notes/SKILL.md` in your editor. Replace the whole
+template with the text below and save it.
+
+```markdown
+---
+name: release-notes
+description: "Use when asked to turn a list of changes into release notes."
+---
+
+# Release notes
+
+Use this skill when someone wants release notes from a list of changes.
+
+1. If no changes were supplied, ask for the list and stop.
+2. Keep only changes a user would notice. If none remain, say so and stop.
+3. Start with the heading "What changed". Write one bullet per change.
+   Describe the effect on the user in plain words.
+
+Check each bullet against the list. Leave out dates, versions and claims
+that the list does not support.
+```
+
+The first four lines are **front matter**. They tell the agent the name
+and when to use the skill. Keep just `name` and `description`, each on one
+line between the two `---` markers. The name must match the folder. Other
+fields vary across agents.
+
+In the body, give concrete steps and a way to check the result. Describe
+the action in ordinary words so different agents can follow it. Put longer
+examples in a text file inside the skill and link to it with a relative
+path, as [centaur](../skills/centaur/SKILL.md) does.
+
+## Check for private names
+
+Never include names of people, teams, clients, projects, servers or
+accounts. Never include keys or tokens. This includes file names, examples,
+comments, commit messages and the pull request. Use `acme` or `example`.
+
+Validation checks skill files for common secret patterns. To check for
+private names too, make a **denylist**, a local text file of terms to flag.
+Create its folder outside this repository.
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness"
+```
+
+This normally prints nothing. In your editor, create or open
+`~/.config/agent-harness/leak-denylist.txt`. Here `~` means your home folder.
+If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config`.
+Keep any existing entries. Add one private word or phrase per line and
+save as UTF-8 plain text. Here is a sample file.
+
+```text
+acme
+example account
+```
+
+Matching ignores case. Use at least three letters or digits per term. Blank
+lines and lines starting with `#` are ignored. Keep this file local. CI
+cannot see it. Without it, validation prints a note that private names
+were skipped. Always read your changes yourself too.
+
+## Update and validate
+
+```sh
+uv run harness skills update
+uv run harness skills validate
+```
+
+The first command should print `Changed release-notes`, rewrite the
+manifest and check the skills. A second update with no edits leaves the
+manifest alone. The second command checks the files without rewriting
+them. Both should end with `ok: 2 skills` if you started with only
+`centaur`. A higher count is fine if more skills have shipped.
+
+If you created a private list, confirm the checker can find it.
+
+```sh
+uv run harness skills validate --require-denylist
+```
+
+Expect the same count. This form fails if the list is missing. For any
+failure, read the file, line (when available), suggested fix and code in
+brackets. Fix the [reported problems](#common-problems) and run the update
+again after every edit.
+
+## Try it in your agent
+
+Use the machine where the agent runs. Open the agent once to set it up.
+Preview the installation first.
+
+```sh
+uv run harness skills install --dry-run
+```
+
+Look for your agent and `release-notes`. The preview makes no links.
+The installer looks for existing agent setups and links **all** the
+skills in this checkout. Here are the usual destinations.
+
+| Agent | Skills folder |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills` or `$CLAUDE_CONFIG_DIR/skills` if [configured](https://code.claude.com/docs/en/env-vars) |
+| [Codex](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills` |
+| [Antigravity](https://antigravity.google/docs/ide-skills) | `~/.gemini/config/skills` |
+| [Antigravity in T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-antigravity.md) | Each existing profile's `config/skills` under `~/.t3/userdata/providers/antigravity/` |
+
+Choose **one** of the next two commands. To install everywhere shown in
+the preview, run the default command.
+
+```sh
+uv run harness skills install
+```
+
+To target only one folder instead, use this form for Codex. The path
+after `=` is the skills folder itself. Repeat `--home` to choose several.
+
+```sh
+uv run harness skills install --home "codex=$HOME/.agents/skills"
+```
+
+Expect an installed or already installed result for each skill. If a
+different folder owns the same name, the installer leaves it alone.
+Keep the checkout in place. A link points to your local files, so your
+edits are visible before you commit. A successful install proves the
+link is there. Check that the agent actually reads the instructions too.
+
+Start a new conversation outside this repository. In Claude Code or
+Antigravity, select `/release-notes`. In Codex, select `$release-notes`.
+In T3 Code, pick the skill from the skills menu. Send this request with it.
+
+> Draft release notes from these changes. Users can now export a table as
+> CSV. We renamed an internal test helper.
+
+Expect a **What changed** heading and one bullet about CSV export. There
+should be no test helper, date or version. In a second fresh conversation,
+select the skill again and send just “Draft release notes.” It should ask
+for the changes. If either trial fails, edit the instructions, update the
+manifest and retry in a fresh conversation.
+
+## Submit the change
+
+```sh
+git status --short
+git add -- skills/release-notes/SKILL.md skills/manifest.json
+git diff --cached
+```
+
+Expect a new skill and an updated manifest. Read the diff, the exact
+changes about to go into the commit. If Git opens a viewer, press `q`
+to leave it. Stop if anything private or unrelated appears.
+
+```sh
+git commit -m "Add a skill for drafting release notes"
+git push -u origin add-release-notes
+```
+
+Git prints a commit ID and publishes the branch. [Open a pull request](../CONTRIBUTING.md#open-a-pull-request)
+from `add-release-notes` into `main`. Include both trial results and anything
+you couldn't test. If a reviewer requests changes, edit the same branch,
+run the update and trials again, then repeat the staging, commit and push
+steps with a new message. A maintainer can merge after CI passes and one
+maintainer approves.
+
+Once GitHub shows **Merged**, check that `git status --short` is empty.
+Return to the shared version and refresh the links.
+
+```sh
+git switch main
+git pull --ff-only
+uv run harness skills install
+```
+
+Git should update `main` or report it's current. Pulling updates existing
+links' contents. Installing again picks up any new skills.
+
+## Common problems
+
+| What you see | What to do |
+| --- | --- |
+| No checkout found | Return to the folder containing `README.md` and `pyproject.toml`. |
+| Invalid name or skill already exists | Choose a new lowercase name with single internal hyphens, or edit the existing skill. |
+| `skill_frontmatter` | Remove extra fields such as `license` and `allowed-tools`. Copy the four-line header above and keep the description on one line. |
+| `skill_name_mismatch` | Match `name` to the folder exactly. |
+| `skill_tool_reference` | Replace “Use the Bash tool” with the actual action, such as “Run the tests.” |
+| `skill_link_invalid` | Check spelling and case. A local link must lead to a file inside this skill. |
+| `skill_over_budget` | Shorten the entry. Move details to linked files or split a large skill into smaller tasks. |
+| `skill_manifest_mismatch` | Run the update step after editing. Include the generated manifest in the same commit. |
+| `skill_leak` | Check the reported file, line and rule. Remove private details, then update and check again. |
+| `leak_denylist_missing` | Check the local list's location. The strict check needs the file. |
+| No agent found | Set up your agent on this machine or specify its skills folder with `--home`. |
+| A skill was left alone | Preserve the existing folder. Choose a unique name for your new skill or try a different agent. |
+| Installed but missing in chat | Start a new session. Check the agent, profile and skills folder in the environment where the agent runs. |

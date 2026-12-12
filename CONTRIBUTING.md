@@ -1,0 +1,115 @@
+# Contributing
+
+A skill belongs here if someone in another repository could use it.
+Keep project-specific instructions in that project's own repository.
+Read the [existing skills](skills/) first. If one already covers the job,
+improve it there.
+
+Keep private information out of files, examples, comments, branch names,
+commit messages and pull requests. Never include names of people, teams,
+clients, projects, servers or accounts. Use `acme` or `example`. Never include
+keys or tokens. [Check for private names](docs/adding-a-skill.md#check-for-private-names)
+locally and review the changes yourself before sharing them.
+
+## Set up
+
+Use macOS or Linux. On Windows, use Windows Subsystem for Linux (WSL).
+Run the commands and your agent inside the same Linux environment.
+You'll need access to this repository on GitHub, [Git](https://git-scm.com/downloads)
+with `git switch` support and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+0.13.7 or later. uv manages Python and the packages this repository uses.
+
+If you already have a local copy, open its top folder and skip the clone.
+Otherwise, open the repository on GitHub. Under **Code**, copy the HTTPS
+or SSH address you normally use with Git. In an empty folder, replace
+`PASTE_URL_HERE` with that address.
+
+```sh
+git clone PASTE_URL_HERE agent-harness
+cd agent-harness
+```
+
+Git creates a folder and the second command takes you into it. You should see
+`README.md`, `packages/` and `skills/`. Run the remaining commands there.
+
+```sh
+uv python install
+uv sync --frozen
+uv run harness skills validate
+```
+
+uv installs or finds Python 3.15 and prepares `.venv` using the exact package
+versions in `uv.lock`. Look for `ok: N skills`. A note about missing private
+names is expected on a new machine. Resolve any errors before editing.
+
+## Add a skill
+
+Follow [Add a skill](docs/adding-a-skill.md#create-a-branch) from the branch
+step. It shows how to create a template, edit it, refresh the list of files,
+try it in an agent and submit both the skill and the updated list.
+
+## Change code
+
+Start from an up-to-date `main` with no local edits. Create a branch (your
+own line of changes). Replace `example-change` with a short description.
+
+```sh
+git switch -c example-change
+```
+
+Git should say it switched to the new branch. Edit the relevant package
+under `packages/` and include tests for success and failure. From the top
+folder, run the five checks used by continuous integration (CI), plus the
+skill check. CI runs automatically on each pull request.
+
+```sh
+uv lock --check
+uv sync --frozen
+uv run --no-sync harness skills validate
+uv run --no-sync ruff check
+uv run --no-sync ruff format --check
+uv run --no-sync pyright
+uv run --no-sync pytest
+```
+
+The lock check verifies the dependency versions. The sync step installs
+them. The remaining commands check skills, code quality, formatting and
+types, then run the tests. Expect no errors, no files needing formatting
+and no failed tests. Stop at the first failure, fix it and rerun the checks.
+The [workflow](.github/workflows/ci.yml) runs on Linux.
+
+## Open a pull request
+
+**Never push directly to `main`.** Every change goes through a pull request.
+A pull request asks a maintainer to review and merge your branch into
+`main`. It needs a green CI check and approval from one maintainer.
+
+For a code change, replace the example paths, message and branch
+below with your own. For a skill, use the [worked commands](docs/adding-a-skill.md#submit-the-change).
+
+```sh
+git status --short
+git add -- path/to/change path/to/test
+git diff --cached
+```
+
+Check the file list before staging. Read the staged changes before committing.
+Only your intended files should appear. Then commit and publish the branch.
+
+```sh
+git commit -m "Cover the example change and its failure case"
+git push -u origin example-change
+```
+
+Git prints the commit ID, then reports that your branch tracks the one on GitHub.
+
+On GitHub choose **Pull requests → New pull request**. Set the base to
+`main` and compare it with your branch. Check **Files changed**, fill in the
+template and choose **Create pull request**. Request a maintainer's review.
+[CODEOWNERS](CODEOWNERS) currently assigns no reviewers automatically.
+
+Reviewers check whether the change is reusable, keeps private details out,
+and works as described. Give them a small example they can repeat.
+Address feedback on the same branch. Repeat the checks, commit
+your fixes and push again. The pull request updates automatically. After
+the checks pass and review is complete, a maintainer can merge it.

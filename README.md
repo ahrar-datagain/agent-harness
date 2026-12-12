@@ -1,9 +1,56 @@
 # agent-harness
 
-The agent harness is a shared, configurable layer around AI coding agents (Claude Code, Codex and others, in a
-terminal or under an orchestrator such as T3 Code). It turns a team's written rules into an approved policy and
-enforces it at the points each agent offers, keeps an agent's working context across compaction, connects agents to
-the team's tickets, and stops private values from leaving a developer's machine. One install works for any developer
-and any project: everything personal stays in local overlays that are never committed.
+Share instructions that work across coding agents. Each **skill** is a folder
+with a `SKILL.md` file. It tells an agent when to use the skill, what to do
+and how to check the result. For example, [centaur](skills/centaur/SKILL.md)
+asks the agent to check its assumptions against evidence before acting.
 
-Setup: see docs/ (coming soon).
+**Skills work today.** You can write, check and install them. The automatic
+checks under [packages](packages/) are still being built. Nothing switches
+them on in your agent. Installing skills adds no hook (a command that runs
+automatically) and changes no settings.
+
+## Quick start
+
+[Get the repository and tools](CONTRIBUTING.md#set-up) if you need them.
+Open a terminal in the folder containing this README. Use the same machine
+and user account that run your agent.
+
+```sh
+uv sync --frozen
+uv run harness skills validate
+uv run harness skills install --dry-run
+```
+
+The first command prepares a local Python environment in `.venv`. The
+second checks the skills and ends with `ok: N skills`, where N is the
+count. Without a [private list](docs/adding-a-skill.md#check-for-private-names),
+it checks for common secrets and tells you it skipped private names.
+
+The last command previews the links for Claude Code, Codex, Antigravity and
+existing T3 Code Antigravity profiles. It installs nothing. If no agent is
+found, set one up first and repeat the preview. If the destinations look
+right, run this once to link **all** the skills in this checkout.
+
+```sh
+uv run harness skills install
+```
+
+Look for an installation result for each skill and agent. Existing unrelated
+folders stay in place. Start a fresh conversation and ask the agent to use
+`centaur` to check a claim. It should identify evidence it would need.
+
+Keep this folder where it is. The links point here, so even uncommitted edits
+can affect your agent. Pulling changes updates linked files. Run the install
+command again for newly added skills.
+
+## Contribute
+
+- [Add a skill](docs/adding-a-skill.md) walks through a working example,
+  a trial in your own agent and a pull request.
+- [Contribute code](CONTRIBUTING.md#change-code) explains the automated checks
+  and review process.
+- [Shared rules](team/rules.md) describe how to choose roles and effort.
+
+Never include real names of people, teams, clients, projects, servers or
+accounts, or any keys or tokens. Use `acme` and `example` in examples.
