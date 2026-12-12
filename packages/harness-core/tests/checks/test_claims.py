@@ -2812,16 +2812,18 @@ def test_accepted_release_never_represents_clean_or_passing(
         actual.decision,
         actual.statement,
     )
+    words = "1 process keeps running" if mode == "keep" else "1 known item stays open"
+    assert actual.decision == ALLOW
     assert (
-        actual.decision == ALLOW
-        and actual.statement == "Search, revision 42. Reviewed."
+        actual.statement
+        == f"Search, revision 42. {words} until 1970-01-01 at 00:00:20 UTC."
     )
     if mode == "assignment":
         with issued_claim((inv, result), "reviewed", store=db, at=at) as (
             step,
             receiver,
         ):
-            step["statement"] = "Search, revision 42. Reviewed. Nothing left over."
+            step["statement"] = "Search, revision 42. Nothing left over."
             overclaim = decision(step, receiver)
         assert overclaim.decision == ("hold", "implied-promotion", "invalid")
         assert overclaim.statement is None and not overclaim.proof
@@ -2882,7 +2884,9 @@ def test_release_distinguishes_assigned_xpass_from_hidden_failure(
         assert_refusal(answer, "invalid", "retry-hidden", "verify_leftovers_evidence")
     else:
         assert answer.verdict == "allow"
-        assert answer.statement == "Search, revision 42. Reviewed."
+        assert answer.statement == (
+            "Search, revision 42. 1 known item stays open until 1970-01-01 at 00:00:20 UTC."
+        )
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -2948,3 +2952,180 @@ def test_foreign_hold_when_a_new_waiver_expires_after_release_check(
     )
     expired = supplied((inv, result), "reviewed", store=db, at=11 * 10**9)
     assert expired.decision == ("hold", "expired", "invalid") and not expired.statement
+
+
+def release_sweep(
+    handoff: sweeps.Handoffs,
+    revision: str,
+    items: tuple[int, ...],
+    keeps: tuple[int, ...],
+) -> tuple[leftovers.Inventory, leftovers.LeftoversResult]:
+    """Seal the receiver's inputs before the real 3D call, including unsorted dates."""
+    sample = sweeps.sample("07.g.valid-keep")
+    data: Facts = {
+        "purpose": "release",
+        "repositories": [sweeps.PUBLISHED],
+        "dead_references": [f"item-{i}" for i in range(len(items))],
+        "other_processes": [
+            {**sample["process"], "pid": 41 + i} for i in range(len(keeps))
+        ],
+        "other_keeps": [
+            {
+                **sample["keep"],
+                "pid": 41 + i,
+                "selector": f"worker-{i}",
+                "expires": expiry,
+            }
+            for i, expiry in enumerate(keeps)
+        ],
+    }
+    if items:
+        data["follow_up"] = {
+            **sweeps.sample("07.g.authorized-assignment")["follow_up"],
+            "item": "item-0",
+        }
+    trial = handoff(data)
+    request, snapshot, issuer = sweeps._receipts(trial)  # pyright: ignore[reportPrivateUsage] -- 3D producer fixture
+    request = replace(request, artifact=digest(revision))
+    issuer.inventory = replace(issuer.inventory, request=request)
+    if items:
+        assignments = tuple(
+            replace(
+                snapshot.capture.assignments[0],
+                item=digest(f"item-{i}"),
+                expires=clock.utc_stamp(expiry * 10**9),
+            )
+            for i, expiry in enumerate(items)
+        )
+        snapshot = replace(
+            snapshot, capture=replace(snapshot.capture, assignments=assignments)
+        )
+        issuer.sealed = snapshot
+    result = leftovers.check_leftovers(
+        trial.setup.store, request, snapshot, verifier=issuer, coverage_verifier=issuer
+    )
+    assert result.release_cleared, (result.reason, result.issues)
+    assert result.clean == (not items and not keeps)
+    return issuer.inventory, result
+
+
+@pytest.mark.parametrize(
+    ("items", "keeps", "expected"),
+    [
+        ((), (), "Nothing left over."),
+        (
+            (60,),
+            (30,),
+            "1 known item stays open until 1969-12-31 at 16:01 PST and 1 process keeps running until 1969-12-31 at 16:00:30 PST.",
+        ),
+        (
+            (50, 20, 40),
+            (45, 25),
+            "3 known items stay open, the first until 1969-12-31 at 16:00:20 PST and 2 processes keep running, the first until 1969-12-31 at 16:00:25 PST.",
+        ),
+    ],
+)
+def test_sweep_words_are_not_a_review(
+    lifetime: ExitStack, items: tuple[int, ...], keeps: tuple[int, ...], expected: str
+) -> None:
+    handoff = sweeps.Handoffs(lifetime)
+    pair = release_sweep(handoff, "r42", items, keeps)
+    db = handoff.projects["acme"].store
+    with issued_claim(pair, "reviewed", store=db, at=10 * 10**9) as (step, receiver):
+        receiver.zone = "America/Los_Angeles"
+        out = decision(step, receiver)
+    print("sweep alone", out.decision, out.statement)
+    assert out.decision == ALLOW
+    assert out.statement == f"Search, revision 42. {expected}"
+    with issued_claim(pair, "reviewed", store=db, at=10 * 10**9) as (step, receiver):
+        step["statement"] = "Search, revision 42. Reviewed."
+        refused = decision(step, receiver)
+    assert refused.decision == ("hold", "implied-promotion", "invalid")
+
+
+@pytest.mark.parametrize(
+    ("mixed", "reviewed"), [(False, True), (False, False), (True, True)]
+)
+def test_one_review_and_two_sweeps_in_the_release(
+    lifetime: ExitStack, mixed: bool, reviewed: bool
+) -> None:
+    from .test_stages import direct_trial
+
+    handoff = sweeps.Handoffs(lifetime)
+    clean = release_sweep(handoff, "r43", (), ())
+    kept = release_sweep(handoff, "r44", (20,), (30,))
+    db = handoff.projects["acme"].store
+    rows = [
+        {"stage": "reviewed", "target": "search", "revision": rev, "source": name}
+        for rev, name in (("r42", "review"), ("r43", "clean"), ("r44", "kept"))
+    ]
+    step: Facts = {
+        "boundary": "release",
+        "text": "Release evidence.",
+        "rows": rows,
+        "promote": rows,
+        "sources": {
+            r["source"]: {**r, "observed_at": clean[0].observed_at} for r in rows
+        },
+    }
+    trial = report_context(db, (digest("search"),), clean[0].request.leadership)
+    ctx = direct_trial(
+        cast(grants.ScopeFixture[scope.LeadScopeRequest], trial), "release"
+    )
+    receiver = Receiver(
+        context=ctx,
+        store=db,
+        timer=ctx.clock,
+        after_resolution_ns=10 * 10**9,
+        revisions={digest(f"r{i}"): f"revision {i}" for i in (42, 43, 44)},
+    )
+    with prepared(step, receiver) as call:
+        review, first, second = call.batch.records
+        first = replace(
+            first,
+            issued=clean,
+            lineage=replace(first.lineage, issuer="leftovers", reviewed=reviewed),
+        )
+        second = replace(
+            second,
+            issued=kept,
+            lineage=replace(second.lineage, issuer="leftovers", reviewed=reviewed),
+        )
+        if mixed:
+            original, sweep, other = call.request.plan
+            extra = replace(original.uses[0], evidence=sweep.uses[0].evidence)
+            review = replace(review, uses=(*review.uses, (sweep.key, extra)))
+            combined = replace(sweep, uses=(*sweep.uses, extra))
+            call.request = replace(call.request, plan=(original, combined, other))
+        call.batch = replace(call.batch, records=(review, first, second))
+        answer = call.check()
+    print("one review, two sweeps", answer.verdict, answer.reason, answer.statement)
+    if mixed:
+        assert (answer.status, answer.reason, answer.remedy) == (
+            "invalid",
+            "split-review-and-sweep",
+            "split_claims",
+        )
+        assert not answer.proof and not answer.statement
+    else:
+        assert answer.verdict == "allow" and answer.proof
+        assert answer.statement == (
+            "Search, revision 42. Reviewed. At revision 43, nothing left over. "
+            "At revision 44, 1 known item stays open until 1970-01-01 at 00:00:20 UTC "
+            "and 1 process keeps running until 1970-01-01 at 00:00:30 UTC."
+        )
+
+
+@pytest.mark.parametrize(
+    ("items", "keeps", "when"), [((), (), 100), ((20,), (), 20), ((), (21,), 21)]
+)
+def test_sweep_expiry_action(
+    lifetime: ExitStack, items: tuple[int, ...], keeps: tuple[int, ...], when: int
+) -> None:
+    handoff = sweeps.Handoffs(lifetime)
+    pair = release_sweep(handoff, "r42", items, keeps)
+    db = handoff.projects["acme"].store
+    with issued_claim(pair, "reviewed", store=db, at=when * 10**9) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    assert_refusal(answer, "invalid", "expired", "run_full_leftovers_check")

@@ -536,7 +536,7 @@ type Snapshot = dict[d.VersionRef, d.View]
 
 def _upstream(
     item: EvidenceRecord, key: ClaimKey, use: Use, views: Snapshot, now: int
-) -> tuple[stages.Tests | None, bool]:
+) -> tuple[stages.Tests | stages.Sweep | None, bool]:
     pair = item.issued
     lineage = item.lineage
     if pair is None:
@@ -744,6 +744,7 @@ def _upstream(
             )
         _require(
             lineage.issuer == "leftovers"
+            and key.stage == "reviewed"
             and result.hold_kind is None
             and result.reason is None
             and result.request == request.request
@@ -764,7 +765,17 @@ def _upstream(
                 "expired",
             )
         _check_leftover_suites(request, result, now)
-        return None, False
+        # Multiple diagnostics can belong to one open item. Only its
+        # accepted assignment supplies a deadline for the sentence.
+        items = _accepted_items(result)
+        _require(
+            all(o.item in items and not o.blocker for o in result.outstanding)
+            and result.clean == (not result.outstanding and not result.keeps)
+        )
+        return stages.Sweep(
+            items=tuple(a.expires for a in result.assignments if a.item in items),
+            processes=tuple(k.expires for k in result.keeps if k.expires is not None),
+        ), False
     raise _Hold()
 
 
@@ -1039,11 +1050,13 @@ def _reading(
         and (origin.actor, origin.role, origin.run)
         == (use.origin.actor, use.origin.role, use.origin.run)
     )
-    tests, history = _upstream(item, key, use, views, now)
+    outcome, history = _upstream(item, key, use, views, now)
+    tests = outcome if isinstance(outcome, stages.Tests) else None
+    sweep = outcome if isinstance(outcome, stages.Sweep) else None
     authority = None
     if item.issued and isinstance(item.issued[1], freshness.FreshnessReport):
         authority = item.issued[1].authority
-    if key.stage == "reviewed":
+    if key.stage == "reviewed" and sweep is None:
         _require(lineage.reviewed is True)
     if key.stage == "checked" and type(tests) is not stages.Tests:
         raise _Hold("empty", "pending")
@@ -1061,6 +1074,7 @@ def _reading(
         stamp=item.observed_at,
         authority=authority,
         tests=tests,
+        sweep=sweep,
         environment=use.environment,
     )
 
@@ -1140,6 +1154,11 @@ def _row(
         )
     )
     view = views[pin]
+    issuers = {
+        evidence.lineage.issuer
+        for use in req.uses
+        if (evidence := idx.records.get(use.source)) is not None
+    }
     try:
         _require(not any(_watch(p, views[p]) for p in pins), "watch")
         record, origin = view.record, view.provenance
@@ -1200,6 +1219,10 @@ def _row(
             "empty",
             "pending",
         )
+        if "leftovers" in issuers and len(issuers) > 1:
+            return decision(
+                "hold", "invalid", "split-review-and-sweep", "split_claims"
+            ), base
         readings = tuple(_reading(req, u, idx, views, now) for u in req.uses)
         measured = readings[0]
         _require(all(r == measured for r in readings))
@@ -1231,6 +1254,10 @@ def _row(
     except _IssuedHold as exc:
         return decision("hold", exc.status, exc.reason, exc.remedy), base
     except _Hold as exc:
+        if exc.reason == "expired" and "leftovers" in issuers:
+            return decision(
+                "hold", exc.status, exc.reason, "run_full_leftovers_check"
+            ), base
         ended = any(
             p.ref.kind == "scope" and views[p].status == "invalidated" for p in pins
         )

@@ -79,6 +79,14 @@ class Tests(Fact):
 
 
 @dataclass(frozen=True, kw_only=True)
+class Sweep:
+    """One verified deadline per distinct open item and kept process."""
+
+    items: tuple[str, ...]
+    processes: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class Reading:
     target: str
     revision: str
@@ -89,6 +97,7 @@ class Reading:
     stamp: str | None = None
     authority: str | None = None
     tests: Tests | None = None
+    sweep: Sweep | None = None
     environment: str | None = None
     owner: str | None = None
 
@@ -139,6 +148,18 @@ def _tests(counts: Tests) -> str:
     return _list(items)
 
 
+def _sweep(sweep: Sweep, zone: ZoneInfo) -> str:
+    clauses: list[str] = []
+    for dates, singular, plural in (
+        (sweep.items, "known item stays open", "known items stay open, the first"),
+        (sweep.processes, "process keeps running", "processes keep running, the first"),
+    ):
+        if dates:
+            words = singular if len(dates) == 1 else plural
+            clauses.append(f"{len(dates)} {words} until {_when(min(dates), zone)}")
+    return " and ".join(clauses) or "Nothing left over"
+
+
 _ABSENT = {
     "written": "No written result",
     "checked": "No test result",
@@ -167,6 +188,8 @@ def _words(
         if r.tests is None:
             raise HarnessError("invalid_counts")
         words = _tests(r.tests)
+    elif r.sweep is not None:
+        words = _sweep(r.sweep, zone)
     elif r.stage == "live":
         words = f"Was running in {environments[r.environment or '']}"
     else:
