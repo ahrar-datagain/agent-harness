@@ -124,6 +124,8 @@ def test_name_and_quoted_colon(release: Path) -> None:
         "mcp__t3_code__other",
         "watch_pull_request",
         "exec_command",
+        "functions.exec",
+        "send_to_user",
         "device_open",
     ],
 )

@@ -263,3 +263,52 @@ def test_link_upgrade_without_exchange(
     assert "Preserve the existing link" in err
     assert link.lstat().st_ino == inode
     assert link.resolve() == ROOT / "skills/centaur"
+
+
+@pytest.mark.parametrize(
+    ("text", "accepted"),
+    [
+        ("Use send_to_user to send the result.", False),
+        ("Call functions.exec to read it.", False),
+        ("Use functions.wait for completion.", False),
+        ("Call tools.send_to_user()", False),
+        ("Use `functions.exec()`.", False),
+        ("Read the instructions. Write about exec and wait for feedback.", True),
+        ("See functions.execute and send_to_user_guide.", True),
+    ],
+)
+def test_cli_tool_inventory(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    accepted: bool,
+) -> None:
+    from harness_core import skills
+
+    skill = tmp_path / "skills/example"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: example\ndescription: Check\n---\n" + text
+    )
+    (skill.parent / "manifest.json").write_bytes(
+        skills.build_manifest(tmp_path, harness_version="1.0.0")
+    )
+    denylist = tmp_path / "denylist"
+    denylist.write_text("exampleplaceholderforvalidation")
+    result = harness_cli.main(
+        [
+            "skills",
+            "validate",
+            "--release-root",
+            str(tmp_path),
+            "--harness-version",
+            "1.0.0",
+            "--denylist",
+            str(denylist),
+        ]
+    )
+    out, err = capsys.readouterr()
+    assert result == (0 if accepted else 1)
+    if not accepted:
+        assert "skill_tool_reference" in err and not out
+        assert text not in err and str(tmp_path) not in err

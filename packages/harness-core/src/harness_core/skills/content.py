@@ -66,6 +66,7 @@ _IDENTIFIERS = frozenset(
     run_shell_command run_command exec_command write_stdin view_image invoke_subagent
     spawn_agent send_message wait_agent close_agent delegate_task task_status task_cancel
     request_secret request_user_input request_user_input_async send_message_to_user_async
+    send_to_user functions.exec functions.wait
     list_mcp_resources read_mcp_resource update_plan list_agents orchestrator_capabilities
     watch_pull_request unwatch_pull_request link_pull_request link_pull_requests
     comment_on_issue create_issue link_issue create_threads schedule_task ci_logs ci_rerun
@@ -94,10 +95,17 @@ _CODE = re.compile(rf"\b{_VERB}\b")
 def portable(
     text: str, extra: Collection[str], regions: tuple[markdown.Span, ...]
 ) -> None:
+    previous = None
     for match in _TOKEN.finditer(text):
         token = match[0]
         if token in _IDENTIFIERS or token in extra or token.startswith(_FAMILIES):
             raise HarnessError("skill_tool_reference")
+        # Match qualified identifiers without reserving verbs like "wait" in prose.
+        if previous and text[previous.end() : match.start()] == ".":
+            qualified = text[previous.start() : match.end()]
+            if qualified in _IDENTIFIERS or qualified in extra:
+                raise HarnessError("skill_tool_reference")
+        previous = match
     if _CONTEXT.search(text) or any(
         _CODE.search(text, span.start, span.end)
         for span in regions
