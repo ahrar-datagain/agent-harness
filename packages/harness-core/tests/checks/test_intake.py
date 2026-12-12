@@ -4,7 +4,8 @@ import datetime as dt
 import hashlib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, get_args, get_type_hints
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Literal, cast, get_args, get_type_hints
 from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
@@ -1171,6 +1172,51 @@ def test_binding_types_use_store_contract(sample: History) -> None:
         with pytest.raises(HarnessError):
             intake.IntakeRequest.from_dict({**wire, name: "invalid"})
         assert hints[name] == binding
+
+
+@pytest.mark.parametrize("entry", ["read", "evaluate"])
+@pytest.mark.parametrize("shape", ["none", "incomplete", "lookalike"])
+def test_malformed_request_holds(sample: History, entry: str, shape: str) -> None:
+    from harness_core.checks import intake
+
+    malformed: object = None
+    if shape == "incomplete":
+        malformed = object.__new__(intake.IntakeRequest)
+    elif shape == "lookalike":
+        malformed = SimpleNamespace(boundary="progress", scope=sample.scope)
+    request = cast(intake.IntakeRequest, malformed)
+    with patch.object(sample.db, "check_many") as batch:
+        if entry == "read":
+            result = intake.read_intake(sample.db, request, presence())
+        else:
+            result = intake.evaluate_intake(request, (), presence())
+        batch.assert_not_called()
+    assert result.verdict == "hold" and result.action == "read"
+    assert result.unmet == ("unavailable",) and result.corrective_step
+    assert (
+        not result.sources and result.scope is result.change is result.candidate is None
+    )
+
+
+@pytest.mark.parametrize("entry", ["read", "evaluate"])
+def test_scope_lookup_error_is_never_retried(sample: History, entry: str) -> None:
+    from harness_core.checks import intake
+
+    request = sample.request()
+    with patch.object(
+        intake.IntakeRequest,
+        "scope",
+        create=True,
+        new_callable=PropertyMock,
+        side_effect=HarnessError("decision_conflict"),
+    ) as scope:
+        if entry == "read":
+            result = intake.read_intake(sample.db, request, presence())
+        else:
+            result = intake.evaluate_intake(request, (), presence())
+        scope.assert_called_once()
+    assert result.verdict == "hold" and result.action == "read"
+    assert result.unmet == ("decision_conflict",)
 
 
 @pytest.mark.parametrize("where", ["store", "projection", "verifier"])

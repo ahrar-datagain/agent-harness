@@ -226,11 +226,18 @@ def _same_scope(request: IntakeRequest, refs: Sequence[d.VersionRef]) -> bool:
     return True
 
 
+def _request_key(request: IntakeRequest) -> d.DecisionKey:
+    # Only a typed request can select the progress shortcut or name an action.
+    if type(request) is not IntakeRequest:
+        raise HarnessError("unavailable")
+    return request.scope.ref.key
+
+
 def _failure(
-    request: IntakeRequest, reason: str, remedy: str = "refresh_evidence"
+    action: d.Action, reason: str, remedy: str = "refresh_evidence"
 ) -> IntakeResult:
     return IntakeResult(
-        request.scope.ref.key.action,
+        action,
         "hold",
         (reason,),
         (),
@@ -455,10 +462,12 @@ def evaluate_intake(
     change: Change = Change(),
 ) -> IntakeResult:
     """Pure projection of the ordered batch and the caller's independent grant check."""
+    action: d.Action = "read"
     try:
-        return _evaluate(request, views, presence, verified, change)
+        action = _request_key(request).action
+        return _evaluate(request, views, presence, verified, change, action)
     except Exception as exc:
-        return _failure(request, _reason(exc))
+        return _failure(action, _reason(exc))
 
 
 def _evaluate(
@@ -467,14 +476,14 @@ def _evaluate(
     presence: skills.Report,
     verified: bool,
     change: Change,
+    action: d.Action,
 ) -> IntakeResult:
-    action = request.scope.ref.key.action
     findings = _Findings()
     if request.boundary == "progress":
         return IntakeResult(action, "allow", (), (), None, findings.readiness)
     refs = request.versions()
     if not _same_scope(request, refs):
-        return _failure(request, "wrong-scope", "select_scope")
+        return _failure(action, "wrong-scope", "select_scope")
     records = _checked_records(request, refs, views, findings)
     scope = records.get(request.scope)
     lead = None
@@ -492,7 +501,7 @@ def _evaluate(
         lead = scope.lead
 
     if request.boundary == "changed" and change.verdict == "hold":
-        return _failure(request, change.reason or "unavailable", "verify_original")
+        return _failure(action, change.reason or "unavailable", "verify_original")
     if request.boundary != "changed" or not lead or change.change != request.scope:
         change = Change()
         if request.boundary == "changed" and request.protected:
@@ -556,23 +565,25 @@ def read_intake(
     invariant: str | None = None,
 ) -> IntakeResult:
     """One verifier call at most, outside any lock, then one nonempty snapshot."""
+    action: d.Action = "read"
     try:
+        key = _request_key(request)
+        action = key.action
         if request.boundary == "progress":
-            return evaluate_intake(request, (), presence)
-        key = request.scope.ref.key
+            return _evaluate(request, (), presence, False, Change(), action)
         refs = request.versions()
         if (store.tenant, store.project) != (
             key.tenant,
             key.project,
         ) or not _same_scope(request, refs):
-            return _failure(request, "wrong-scope", "select_scope")
+            return _failure(action, "wrong-scope", "select_scope")
         verified = False
         if request.protected and verifier is not None:
             verified = verifier.verify(
                 request.scope,
                 actor=request.actor,
                 role=request.role,
-                action=key.action,
+                action=action,
                 target=intake_target(request),
                 run=request.run,
             )
@@ -589,8 +600,6 @@ def read_intake(
                 resolve_original=resolve_original,
                 invariant=invariant,
             )
-        return evaluate_intake(
-            request, views, presence, verified=verified, change=change
-        )
+        return _evaluate(request, views, presence, verified, change, action)
     except Exception as exc:
-        return _failure(request, _reason(exc))
+        return _failure(action, _reason(exc))
