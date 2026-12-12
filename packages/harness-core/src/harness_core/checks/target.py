@@ -18,10 +18,11 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 from harness_core import clock
 from harness_core import decisions as d
+from harness_core.checks import assignment as a
 from harness_core.checks import scope
 from harness_core.decisions.model import Digest, Fact, Positive, Stamp
 from harness_core.errors import HarnessError
@@ -184,14 +185,48 @@ class Discussion:
     """A distinct event from the trusted route. It carries no contact."""
 
 
+type ActorScope = scope.ScopeRequest | scope.LeadScopeRequest
+type AuthorityBinding = dict[str, object] | tuple[str, str]
+# The frozen request only exposes its scope for reading. Assigned-only callers
+# can retain the narrower type while the shared checker accepts either scope.
+_Scope = TypeVar("_Scope", bound=ActorScope, covariant=True, default=ActorScope)
+
+
 @dataclass(frozen=True)
-class TargetRequest:
-    scope: scope.ScopeRequest
+class TargetRequest(Generic[_Scope]):
+    """The designated lead may use an independently authorized read without a slot."""
+
+    scope: _Scope
     action: Action
     purpose: str
     inherited_context: str | None
     contacts: tuple[Contact, ...]
     grant: ProductionGrant | Literal["quotation"] | None = None
+
+    @property
+    def context(self) -> a.Request | scope.LeadScopeRequest:
+        return (
+            self.scope.assignment
+            if isinstance(self.scope, scope.ScopeRequest)
+            else self.scope
+        )
+
+    def authority_binding(self) -> AuthorityBinding:
+        """Keep assigned addresses stable. A lead binds the verified route and claims."""
+        request = self.scope
+        if type(request) is scope.ScopeRequest:
+            return request.assignment_version.to_dict()
+        if type(request) is not scope.LeadScopeRequest:
+            raise HarnessError("target_invalid_request")
+        target = a.leadership_target(
+            request.routes,
+            request.claims,
+            environment=request.environment,
+            release_id=request.release_id,
+        )
+        if isinstance(target, a.Result):
+            raise HarnessError("target_invalid_leadership")
+        return "lead", target
 
 
 @dataclass(frozen=True)
@@ -218,8 +253,8 @@ class ResolvedContacts:
 
 
 def _inventory_error(req: TargetRequest, inv: TargetInventory) -> str | None:
-    assignment = req.scope.assignment
-    claims = assignment.claims
+    context = req.context
+    claims = context.claims
     key = inv.pin.ref.key
     if (key.tenant, key.project, key.unit) != (
         claims.tenant,
@@ -233,9 +268,11 @@ def _inventory_error(req: TargetRequest, inv: TargetInventory) -> str | None:
         or req.scope.policy_version != inv.spec.policy_version
     ):
         return "request"
-    route = assignment.routes.lookup(
-        claims.tenant, assignment.environment, claims.project
-    )
+    route = context.routes.lookup(claims.tenant, context.environment, claims.project)
+    if isinstance(req.scope, scope.LeadScopeRequest) and (
+        route is None or route.lead != req.scope.actor
+    ):
+        return "leadership"
     if (
         route is None
         or key.scope_revision != route.leadership.ref.key.scope_revision
@@ -255,18 +292,31 @@ def resolve_contacts(
     if (
         type(req) is not TargetRequest
         or type(inv) is not TargetInventory
-        or type(req.scope) is not scope.ScopeRequest
+        or type(req.scope) not in (scope.ScopeRequest, scope.LeadScopeRequest)
         or type(req.scope.approved) is not d.Scope
         or not _opaque(req.scope.run)
-        or not _opaque(req.scope.assignment.release_id)
-        or req.scope.approved.actor != req.scope.assignment.destination
-        or req.scope.approved.role != req.scope.assignment.role
+        or not _opaque(req.context.release_id)
         or type(req.action) is not str
         or req.action not in ("read", "write")
         or type(req.contacts) is not tuple
         or not req.contacts
     ):
         return "request"
+    actor = req.scope
+    if isinstance(actor, scope.ScopeRequest):
+        if (actor.approved.actor, actor.approved.role) != (
+            actor.assignment.destination,
+            actor.assignment.role,
+        ):
+            return "request"
+    elif req.action != "read":
+        return "action"
+    elif (
+        actor.approved.role != "lead"
+        or actor.approved.actor != actor.actor
+        or actor.approved.lead != actor.actor
+    ):
+        return "leadership"
     problem = _inventory_error(req, inv)
     if problem:
         return problem
@@ -319,7 +369,7 @@ def _intent(
         terms.lead,
         terms.actor,
         terms.role,
-        req.scope.assignment.release_id,
+        req.context.release_id,
         req.action,
         req.purpose,
         duration.to_dict(),
@@ -367,13 +417,11 @@ def _verify(
 
 def inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) -> bool:
     """Validate a policy view from the same authorized scope snapshot."""
-    assignment = req.scope.assignment
-    claims = assignment.claims
+    context = req.context
+    claims = context.claims
     # 2B verified this route. 2C included its leadership in the same final
     # snapshot as the inventory. No second read or writer-selected parent.
-    route = assignment.routes.lookup(
-        claims.tenant, assignment.environment, claims.project
-    )
+    route = context.routes.lookup(claims.tenant, context.environment, claims.project)
     record, origin = view.record, view.provenance
     return (
         _inventory_error(req, inv) is None
@@ -388,14 +436,14 @@ def inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) ->
         and origin == inv.publisher
         and origin.source in ("person", "policy", "recorder")
         and origin.role != "writer"
-        and origin.actor != assignment.destination
+        and origin.actor != req.scope.approved.actor
         and record.role == origin.role
         and record.venue == inv.venue
         and record.mode == inv.mode
         and record.outcome == d.ObservationStatus.OK
         and not record.gaps
-        and record.release_id == assignment.release_id
-        and record.runtime == assignment.environment
+        and record.release_id == context.release_id
+        and record.runtime == context.environment
         and record.coverage.inventory == inv.pin.ref.key.input_digest
     )
 
@@ -524,7 +572,7 @@ def _check(
             (
                 "contact/1",
                 request.run,
-                request.assignment_version.to_dict(),
+                req.authority_binding(),
                 [v.to_dict() for v in request.intake.sources],
                 [v.to_dict() for v in dependencies],
                 req.purpose,

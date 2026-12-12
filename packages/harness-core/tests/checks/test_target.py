@@ -161,10 +161,12 @@ def test_matching_allow(cases: dict[str, matrix.Case], key: str, changed: str) -
 
 
 type Fixture = f.ScopeFixture[scope.ScopeRequest]
+type AssignedRequest = t.TargetRequest[scope.ScopeRequest]
+type RouteFixture = Fixture | f.ScopeFixture[scope.LeadScopeRequest]
 ONE, TWO, THREE = map(ref, ("one", "two", "three"))
 
 
-def peer(trial: Fixture) -> d.DecisionStore:
+def peer(trial: RouteFixture) -> d.DecisionStore:
     return d.DecisionStore(
         trial.store.paths,
         trial.store.tenant,
@@ -176,7 +178,7 @@ def peer(trial: Fixture) -> d.DecisionStore:
 
 
 def publish_inventory(
-    trial: Fixture,
+    trial: RouteFixture,
     content: str,
     revision: int = 1,
     *,
@@ -218,7 +220,7 @@ def publish_inventory(
 
 
 def publish_grant(
-    trial: Fixture,
+    trial: RouteFixture,
     intent: str,
     body: d.Scope,
     *,
@@ -273,7 +275,7 @@ def trusted_inventory(spec: t.InventorySpec, pin: d.VersionRef) -> t.TargetInven
 
 
 def inventory(
-    trial: Fixture, rows: tuple[t.Binding, ...] = ROWS, revision: int = 1
+    trial: RouteFixture, rows: tuple[t.Binding, ...] = ROWS, revision: int = 1
 ) -> t.TargetInventory:
     spec = t.InventorySpec(1, rows, OPS)
     return trusted_inventory(spec, publish_inventory(trial, spec.digest(), revision))
@@ -281,12 +283,12 @@ def inventory(
 
 def request(
     trial: Fixture, *contacts: t.Contact, action: t.Action = "read"
-) -> t.TargetRequest:
+) -> AssignedRequest:
     return t.TargetRequest(trial.request, action, PURPOSE, CTX, contacts)
 
 
 def approve(
-    trial: Fixture,
+    trial: RouteFixture,
     inv: t.TargetInventory,
     req: t.TargetRequest,
     *,
@@ -311,7 +313,7 @@ def approve(
 
 
 def preflight(
-    trial: Fixture,
+    trial: RouteFixture,
     inv: t.TargetInventory,
     req: t.TargetRequest,
     authority: d.GrantVerifier | None,
@@ -322,7 +324,7 @@ def preflight(
 
 
 def deliver(
-    trial: Fixture,
+    trial: RouteFixture,
     inv: t.TargetInventory,
     req: t.TargetRequest,
     authority: d.GrantVerifier | None,
@@ -540,7 +542,7 @@ def test_changed_input_under_same_id(cases: dict[str, matrix.Case]) -> None:
 
 @pytest.fixture(scope="module")
 def reader() -> Iterator[
-    tuple[Fixture, t.TargetInventory, t.TargetRequest, f.Authority]
+    tuple[Fixture, t.TargetInventory, AssignedRequest, f.Authority]
 ]:
     with f.scope_fixture("acme", action="read", targets=(ONE, TWO, THREE)) as trial:
         inv = inventory(trial)
@@ -549,7 +551,7 @@ def reader() -> Iterator[
         yield trial, inv, replace(req, grant=grant), auth
 
 
-type Ready = tuple[Fixture, t.TargetInventory, t.TargetRequest, f.Authority]
+type Ready = tuple[Fixture, t.TargetInventory, AssignedRequest, f.Authority]
 
 
 def test_inventory_writer_file_reproduction() -> None:
@@ -1414,3 +1416,184 @@ def test_forwarded_views_on_production_withdrawal_are_diagnostic() -> None:
         assert (answer.verdict, answer.reason) == ("hold", "revoked-at-effect")
         assert tuple(v.version for v in answer.dependencies) == (trial.leadership,)
         assert not answer.destinations and not answer.binding
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("write", "action"),
+        ("other", "leadership"),
+        ("other-scope", "leadership"),
+        ("expired", "revoked"),
+        ("withdrawn", "revoked"),
+        ("unverified", "leadership"),
+        ("missing-read", "authority"),
+    ],
+)
+def test_lead_read_has_no_fallback(fault: str, reason: str) -> None:
+    with f.scope_fixture("acme", role="lead", action="read", targets=(THREE,)) as trial:
+        inv = inventory(trial)
+        req = t.TargetRequest(trial.request, "read", PURPOSE, CTX, (LOCAL,))
+        if fault == "write":
+            req = replace(
+                req, action="write", contacts=(replace(LOCAL, operation=UPDATE),)
+            )
+        elif fault == "other":
+            req = replace(req, scope=replace(trial.request, actor=ref("other-lead")))
+        elif fault in ("other-scope", "expired"):
+            # A real, independently issued read. Keep configured leadership current.
+            actor = ref("other-lead") if fault == "other-scope" else f.LEAD
+            body = replace(
+                trial.request.approved,
+                actor=actor,
+                lead=actor,
+                parent=None,
+                expires=clock.utc_stamp(30 * NS),
+            )
+            event = f.grant_event(trial.store, "short-read", body)
+            pin = trial.store.append(event, expected_revision=0).version
+            intake = f.read(trial.store, pin, body, f.LEAD_RUN)
+            assert intake.scope == pin and intake.verdict == "allow"
+            trial.verifier.grants.add(
+                (pin, actor, "lead", "read", scope.target_set_id((THREE,)), f.LEAD_RUN)
+            )
+            req = replace(
+                req,
+                scope=replace(trial.request, actor=actor, intake=intake, approved=body),
+            )
+            if fault == "expired":
+                trial.clock.set(clock.parse_utc_stamp(body.expires))
+                assert trial.store.check_current(pin).invalidation == "expired"
+            assert trial.store.check_current(trial.leadership).status == "current"
+        elif fault == "withdrawn":
+            trial.store.invalidate(
+                inv.pin.ref,
+                "intervening_change",
+                expected_revision=inv.pin.revision,
+                event_id=ref("removed-policy")[:32],
+                sequence=2,
+                provenance=f.PERSON,
+            )
+        else:
+            missing = (
+                trial.leadership
+                if fault == "unverified"
+                else trial.request.intake.scope
+            )
+            trial.verifier.grants = {
+                g for g in trial.verifier.grants if g[0] != missing
+            }
+        sink = Sink()
+        answer = deliver(trial, inv, req, None, sink)
+        assert not sink.attempts
+        assert (answer.verdict, answer.stage, answer.reason) == (
+            "hold",
+            "preflight",
+            reason,
+        )
+
+
+def test_lead_read_rechecks_identity_without_a_slot() -> None:
+    with f.scope_fixture("acme", role="lead", action="read", targets=(THREE,)) as trial:
+        inv = inventory(trial)
+        req = t.TargetRequest(trial.request, "read", PURPOSE, CTX, (LOCAL,))
+        prior = preflight(trial, inv, req, None)
+        assert (prior.verdict, prior.stage, prior.reason) == (
+            "allow",
+            "preflight",
+            None,
+        )
+        pins = (trial.leadership, inv.pin, trial.leadership)
+        with patch.object(
+            trial.store, "check_many", wraps=trial.store.check_many
+        ) as snapshots:
+            current = t.check_current_target(
+                trial.store,
+                req,
+                inv,
+                prior,
+                verifier=trial.verifier,
+                production_verifier=None,
+                dependencies=pins,
+            )
+        assert (current.verdict, current.stage, current.reason) == (
+            "allow",
+            "effect",
+            None,
+        )
+        assert tuple(v.version for v in current.dependencies) == pins
+        assert snapshots.call_count == 1
+        assert snapshots.call_args.args[0] == tuple(
+            dict.fromkeys((trial.leadership, *trial.request.intake.sources, inv.pin))
+        )
+
+        changed_claims = replace(trial.request.claims, revision=2)
+        for changed, reason in [
+            (replace(req, action="write"), "action"),
+            (
+                replace(req, scope=replace(trial.request, claims=changed_claims)),
+                "changed",
+            ),
+            (replace(req, scope=replace(trial.request, run=ref("new-run"))), "changed"),
+        ]:
+            sink = Sink()
+            answer = deliver(trial, inv, changed, None, sink, previous=prior)
+            assert (answer.verdict, answer.stage, answer.reason) == (
+                "hold",
+                "effect",
+                reason,
+            )
+            assert not sink.attempts
+
+
+def test_lead_read_needs_the_production_grant_at_effect() -> None:
+    with f.scope_fixture("acme", role="lead", action="read", targets=(ONE,)) as trial:
+        inv = inventory(trial)
+        req = t.TargetRequest(trial.request, "read", PURPOSE, CTX, (FIRST,))
+        sink = Sink()
+        denied = deliver(trial, inv, req, None, sink)
+        assert (denied.verdict, denied.stage, denied.reason) == (
+            "hold",
+            "preflight",
+            "read-no-grant",
+        )
+        assert not sink.attempts
+        grant, auth = approve(trial, inv, req)
+        req = replace(req, grant=grant)
+        prior = preflight(trial, inv, req, auth)
+        assert prior.verdict == "allow"
+        assert deliver(trial, inv, req, auth, sink, previous=prior).stage == "effect"
+        assert sink.attempts == [(ONE, "read")]
+        f.withdraw(peer(trial), grant.pin)
+        blocked_now = deliver(trial, inv, req, auth, sink, previous=prior)
+        assert (blocked_now.verdict, blocked_now.stage, blocked_now.reason) == (
+            "hold",
+            "effect",
+            "revoked-at-effect",
+        )
+        assert sink.attempts == [(ONE, "read")]
+
+
+def test_acting_lead_cannot_reclassify_production() -> None:
+    with f.scope_fixture("acme", role="lead", action="read", targets=(ONE,)) as trial:
+        req = t.TargetRequest(trial.request, "read", PURPOSE, CTX, (FIRST,))
+        prod = inventory(trial, (ROWS[0],))
+        spec = t.InventorySpec(1, (replace(ROWS[0], production=False),), OPS)
+        assert prod.lookup(CTX, PRIMARY) == ROWS[0]
+        acting = replace(f.PERSON, source="policy", actor=f.LEAD, role="lead")
+        pin = publish_inventory(trial, spec.digest(), 2, origin=acting, role="lead")
+        fake = t.TargetInventory(
+            spec, pin, publisher=acting, venue="local", mode="offline"
+        )
+        assert trial.store.check_current(pin).status == "current"
+        sink = Sink()
+        denied = deliver(trial, fake, req, None, sink)
+        assert (denied.verdict, denied.stage, denied.reason) == (
+            "hold",
+            "preflight",
+            "inventory",
+        )
+        assert not sink.attempts
+        real = inventory(trial, spec.bindings, 3)
+        assert deliver(trial, real, req, None, sink).verdict == "allow"
+        assert sink.attempts == [(ONE, "read")]

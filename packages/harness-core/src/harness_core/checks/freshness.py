@@ -226,6 +226,12 @@ def observation_ref(request: FreshnessRequest, reading: Reading) -> d.RecordRef:
     Keep the family stable across rereads. Bind the actual original request,
     turn and full measurement (including empty and control) on each version.
     """
+    return _observation_ref(request, reading, None)
+
+
+def _observation_ref(
+    request: FreshnessRequest, reading: Reading, binding: t.AuthorityBinding | None
+) -> d.RecordRef:
     try:
         if type(request) is not FreshnessRequest or type(reading) is not Reading:
             raise HarnessError("freshness_invalid")
@@ -252,9 +258,9 @@ def observation_ref(request: FreshnessRequest, reading: Reading) -> d.RecordRef:
             (
                 "observation/1",
                 parent.to_dict(),
-                assigned.assignment_version.to_dict(),
+                binding if binding is not None else target.authority_binding(),
                 assigned.run,
-                assigned.assignment.release_id,
+                target.context.release_id,
                 request.inventory.pin.to_dict(),
                 target.purpose,
                 target.action,
@@ -284,7 +290,7 @@ def _validate(
         type(target) is t.TargetRequest
         and type(target.action) is str
         and target.action == "read"
-        and type(target.scope) is scope.ScopeRequest
+        and type(target.scope) in (scope.ScopeRequest, scope.LeadScopeRequest)
         and type(target.scope.approved) is d.Scope
         and target.scope.approved.role != "watcher"
         and type(target.purpose) is str
@@ -390,7 +396,6 @@ def _source_check(
         and view.status == "current"
         and not view.gaps
         and view.version == receipt.pin
-        and receipt.pin.ref == observation_ref(request, reading)
         and type(view.sequence) is int
         and view.sequence > 0
         and view.invalidation is None,
@@ -412,7 +417,7 @@ def _source_check(
         "unrelated",
     )
     _check(body.outcome is d.ObservationStatus.OK and not body.gaps, "failed")
-    _check(body.release_id == target.assignment.release_id, "clock-only")
+    _check(body.release_id == request.target.context.release_id, "clock-only")
     measured = clock.parse_utc_stamp(body.observed_at)
     _check(measured <= now, "stale")
     if not history:
@@ -516,11 +521,16 @@ def _join(
     )
     required = {s.key: s for s in request.expected}
     entries: list[DatedRead] = []
+    # Hash the complete claims roster once for the join, never per receipt.
+    binding = request.target.authority_binding()
     for item, view in zip(items, views, strict=True):
         seen = item.reading.spec
         expected = required.pop(seen.key, None)
         if expected is None:
             raise _Refusal("unrelated")
+        _check(
+            item.pin.ref == _observation_ref(request, item.reading, binding), "unbound"
+        )
         entries.append(_source_check(request, expected, item, view, now, history))
     _check(history or not required, "missing-replica")
     return tuple(entries), tuple(required.values())

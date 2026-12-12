@@ -18,7 +18,9 @@ import pytest
 
 from harness_core import clock, matrix
 from harness_core import decisions as d
+from harness_core.checks import assignment as a
 from harness_core.checks import freshness as fr
+from harness_core.checks import scope
 from harness_core.checks import target as t
 from harness_core.errors import HarnessError
 
@@ -98,7 +100,7 @@ class Source:
 
     trial: targets.Fixture
     inventory: t.TargetInventory
-    request: t.TargetRequest
+    request: targets.AssignedRequest
     authority: f.Authority | None
     plan: Facts
     sample: Facts
@@ -232,7 +234,7 @@ def record(
     collection: str | None = None,
 ) -> d.VersionRef:
     """Publish the recorder's own measurement, including unsuccessful reads."""
-    parent = trial.request.intake.scope
+    parent = request.scope.intake.scope
     assert parent
     success = sample.get("success", True)
     members = sample["members"]
@@ -258,7 +260,9 @@ def record(
         () if success else ("failed",),
     )
     ref = fr.observation_ref(req, reading)
-    event = d.Event(ref, digest(f"read-{sequence}")[:32], sequence, producer, body)
+    event = d.Event(
+        ref, digest(f"read-{ref.record_id}-{sequence}")[:32], sequence, producer, body
+    )
     return trial.store.append(event, expected_revision=sequence - 1).version
 
 
@@ -1176,6 +1180,7 @@ def test_effect_snapshot_includes_caller_pins(cases: Cases) -> None:
     with source("example", steps(cases)) as src:
         req, items, auth = issued(src)
         store = src.trial.store
+        assert isinstance(req.target.scope, scope.ScopeRequest)
         extra = (
             src.trial.leadership,
             req.target.scope.assignment_version,
@@ -1902,3 +1907,216 @@ def test_dated_probe_cannot_hide_unexpected_error(cases: Cases, subject: str) ->
     rows[0]["expected_error"] = "denied"
     with source("example", rows) as src:
         assert decide(src) == dated(None)
+
+
+def lead_read(src: Source) -> scope.LeadScopeRequest:
+    """Use the person's original read and the writer's actual leadership in one store."""
+    trial = src.trial
+    pin = trial.original.scope
+    assert pin
+    owner = trial.store.check_current(pin).record
+    assert isinstance(owner, d.Scope) and owner.actor == f.LEAD
+    assigned = trial.request.assignment
+    request = scope.LeadScopeRequest(
+        trial.original,
+        assigned.routes,
+        assigned.claims,
+        f.ENVIRONMENT,
+        f.LEAD,
+        f.LEAD_RUN,
+        f.WORKFLOW,
+        1,
+        f.RELEASE,
+        approved=owner,
+    )
+    trial.verifier.grants.add(
+        (
+            pin,
+            f.LEAD,
+            "lead",
+            "read",
+            scope.target_set_id(tuple(owner.effective)),
+            f.LEAD_RUN,
+        )
+    )
+    permit_leadership(trial, request)
+    return request
+
+
+def permit_leadership(trial: targets.Fixture, request: scope.LeadScopeRequest) -> None:
+    target = a.leadership_target(
+        request.routes,
+        request.claims,
+        environment=f.ENVIRONMENT,
+        release_id=f.RELEASE,
+    )
+    assert isinstance(target, str)
+    trial.verifier.grants.add(
+        (trial.leadership, f.LEAD, "lead", "verify", target, f.LEAD_RUN)
+    )
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_lead_read_no_grant(cases: Cases, history: bool) -> None:
+    with source("example", steps(cases, "04.n.no-grant")) as src:
+        trial = src.trial
+        route = t.TargetRequest(
+            lead_read(src), "read", targets.PURPOSE, targets.CTX, (targets.FIRST,)
+        )
+        req, _ = facts(route, src.inventory, src.plan, src.sample)
+        auth = VerifiedSource(src, req, ())
+        if history:
+            assert fr.report_freshness(
+                trial.store,
+                req,
+                lambda _: (),
+                verifier=trial.verifier,
+                freshness_verifier=auth,
+            ) == fr.FreshnessReport(
+                "report",
+                "historical",
+                absent=req.expected,
+                authority="read-no-grant",
+            )
+            assert src.checks == 1
+        else:
+            assert fr.check_freshness(
+                trial.store,
+                req,
+                lambda _: (),
+                verifier=trial.verifier,
+                freshness_verifier=auth,
+            ) == fr.FreshnessResult("hold", "invalid", "read-no-grant", "verify_grant")
+            assert src.checks == 0
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_lead_read_and_writer_receipts_are_distinct(
+    cases: Cases, history: bool
+) -> None:
+    with source("example", steps(cases)) as src:
+        trial = src.trial
+        writer, writer_items, _ = issued(src)
+        owner = lead_read(src)
+        route = t.TargetRequest(
+            owner, "read", targets.PURPOSE, targets.CTX, (targets.FIRST,)
+        )
+        sample = {**src.sample, "role": "lead"}
+        lead, reading = facts(route, src.inventory, src.plan, sample)
+        assert writer.target.contacts == lead.target.contacts
+        assert writer.inventory == lead.inventory
+        pins = (trial.leadership, src.inventory.pin, trial.leadership)
+
+        def verify(
+            request: fr.FreshnessRequest, items: tuple[fr.ReadReceipt, ...]
+        ) -> fr.FreshnessReport | fr.FreshnessResult:
+            # Even a verifier that accepts the substitution cannot change the recorded address.
+            auth = VerifiedSource(src, request, items)
+            if history:
+                return fr.report_freshness(
+                    trial.store,
+                    request,
+                    lambda _: items,
+                    verifier=trial.verifier,
+                    freshness_verifier=auth,
+                )
+            return fr.check_freshness(
+                trial.store,
+                request,
+                lambda _: items,
+                verifier=trial.verifier,
+                freshness_verifier=auth,
+                dependencies=pins,
+            )
+
+        unbound = (
+            fr.FreshnessReport("hold", "invalid", "unbound")
+            if history
+            else fr.FreshnessResult("hold", "invalid", "unbound")
+        )
+        assert verify(lead, writer_items) == unbound
+        pin = record(route, src.inventory, trial, src.plan, sample, 1)
+        lead_items = (fr.ReadReceipt(pin, reading),)
+        assert verify(writer, lead_items) == unbound
+        for request, items in [(writer, writer_items), (lead, lead_items)]:
+            with patch.object(
+                trial.store, "check_many", wraps=trial.store.check_many
+            ) as snapshots:
+                good = verify(request, items)
+            if request is lead:
+                assert snapshots.call_count == 2
+            if history:
+                evidence = items[0].reading
+                assert good == fr.FreshnessReport(
+                    "report",
+                    "historical",
+                    entries=(
+                        fr.DatedRead(
+                            evidence.spec,
+                            stamp(7),
+                            request.request_id,
+                            request.turn,
+                            request.target.scope.approved.role,
+                            (),
+                            evidence.result,
+                            False,
+                        ),
+                    ),
+                )
+            else:
+                assert good == fr.FreshnessResult(
+                    "allow",
+                    "complete",
+                    receipts=items,
+                    dependencies=trial.store.check_many(pins),
+                )
+        # The same actor and scope now have independent authority for a newer claim.
+        changed = replace(owner, claims=replace(owner.claims, revision=2))
+        permit_leadership(trial, changed)
+        newer = replace(lead, target=replace(route, scope=changed))
+        assert verify(newer, lead_items) == unbound
+        f.withdraw(targets.peer(trial), trial.leadership)
+        revoked = verify(lead, lead_items)
+        assert (revoked.verdict, revoked.status, revoked.reason) == (
+            "hold",
+            "invalid",
+            "revoked",
+        )
+
+
+def test_lead_read_claim_checks_do_not_grow_with_receipts(cases: Cases) -> None:
+    rows = steps(cases)
+    rows[0].update(production=True, grant=False)
+    with source("example", rows) as src:
+        trial = src.trial
+        route = t.TargetRequest(
+            lead_read(src), "read", targets.PURPOSE, targets.CTX, (targets.FIRST,)
+        )
+        grant, authority = targets.approve(trial, src.inventory, route, origin=f.PERSON)
+        route = replace(route, grant=grant)
+        specs: list[fr.ReadSpec] = []
+        receipts: list[fr.ReadReceipt] = []
+        calls: list[int] = []
+        for source_id in ("service", "replica"):
+            plan = {**src.plan, "source": source_id}
+            sample = {**src.sample, "role": "lead", "source": source_id}
+            req, reading = facts(route, src.inventory, plan, sample)
+            specs.extend(req.expected)
+            pin = record(route, src.inventory, trial, plan, sample, 1)
+            receipts.append(fr.ReadReceipt(pin, reading))
+            batch = replace(req, expected=tuple(specs))
+            items = tuple(receipts)
+            with patch.object(
+                a, "leadership_target", wraps=a.leadership_target
+            ) as digest_claims:
+                answer = fr.check_freshness(
+                    trial.store,
+                    batch,
+                    lambda _: items,
+                    verifier=trial.verifier,
+                    production_verifier=authority,
+                    freshness_verifier=VerifiedSource(src, batch, items),
+                )
+            assert answer == fr.FreshnessResult("allow", "complete", receipts=items)
+            calls.append(digest_claims.call_count)
+        assert calls[0] > 0 and calls[0] == calls[1]
