@@ -44,6 +44,7 @@ def test_cycle(
     claude = home / ".claude/settings.json"
     claude.write_bytes(b'{"my":"private sentence"}\r\n')
     path = home / ".codex/hooks.json"
+    source = path
     calls: list[Path] = []
     state = "untrusted"
 
@@ -58,7 +59,7 @@ def test_cycle(
                     row,
                     enabled=state != "disabled",
                     trustStatus=state,
-                    sourcePath=str(path),
+                    sourcePath=str(source),
                     source="user",
                     matcher="^Bash$",
                     handlerType="command",
@@ -103,6 +104,12 @@ def test_cycle(
         and "Could not check repository exceptions" in report
     )
     assert "1. " not in report and "1. " not in call(capsys, "add")
+    source = home / "other.json"
+    source.write_bytes(path.read_bytes())
+    assert "duplicate" in call(capsys, "status", 3)
+    source = home / "same-file.json"
+    source.symlink_to(path)
+    assert "enabled and trusted" in call(capsys, "status")
     assert guard.note().state == "ok"
     assert path.stat().st_ino == before
     assert call(capsys, "remove --dry-run").count("# agent-harness-guard-v1\n") == 1
@@ -199,6 +206,13 @@ def test_terminal(
     assert not hook.exceptions(state, home / "two/.git")
     call(capsys, "revoke stash")
     assert not hook.exceptions(state, home / "one/.git")
+    for add, remove in (("switch", "checkout"), ("checkout", "switch")):
+        report = call(capsys, "allow " + add)
+        assert "checkout" in report and "switch" in report
+        assert hook.exceptions(state, home / "one/.git") == ["checkout"]
+        assert "repository  checkout" in call(capsys, "status", 3)
+        call(capsys, "revoke " + remove)
+        assert not hook.exceptions(state, home / "one/.git")
 
 
 @pytest.mark.parametrize("stop", ["eof", "term", "kill"])

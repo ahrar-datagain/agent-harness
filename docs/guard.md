@@ -26,7 +26,9 @@ checkout and its Python interpreter, so keep both in place.
 | [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/settings.json` | Sessions must load user settings and have hooks enabled. |
 | [Codex](https://learn.chatgpt.com/docs/hooks) | `~/.codex/hooks.json` | Codex must report the entry enabled and trusted. |
 
-If the preview looks right, run
+An agent helping with setup must show the preview and wait for the
+person’s explicit yes before running `guard add`. If the preview looks
+right, run
 
 ```sh
 uv run harness guard add
@@ -118,7 +120,10 @@ harness guard status
 
 An exception applies to your agent shells in that repository, including
 its linked worktrees. It persists until revoked, even across a reinstall.
-Use one rule name from the table. To reverse this example, confirm again.
+Use one rule name from the table. Both `guard allow` and `guard revoke`
+accept `switch` as a second name for `checkout`. Either name changes
+the rule for both commands, and status lists it as `checkout`.
+To reverse the stash example, confirm again.
 
 ```sh
 harness guard revoke stash

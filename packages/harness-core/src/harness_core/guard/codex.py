@@ -114,8 +114,8 @@ def trust(change: Change, *, timeout: float = 15) -> str:
         if (
             len(matches) != 1
             or row["source"] != "user"
-            or row["sourcePath"] != str(change.path)
             or change.status == "missing"
+            or not change.path.samefile(row["sourcePath"])
         ):
             return "duplicate"
         if row["enabled"] is not True:

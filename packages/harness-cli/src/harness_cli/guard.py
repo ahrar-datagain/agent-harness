@@ -13,7 +13,7 @@ from pathlib import Path
 from harness_core import files, paths, terminal
 from harness_core.errors import HarnessError
 from harness_core.guard import codex, hook, launcher, settings
-from harness_core.guard.decision import RULES, repository
+from harness_core.guard.decision import VERBS, repository
 from harness_core.rules.publish import staging
 
 from .discovery import InvalidAgentHome, agent_home
@@ -293,7 +293,10 @@ def _allow(action: str, rule: str) -> int:
         return 3
     config = paths.resolve()
     state = config.state / "guard"
-    print(f"{action} {rule} in {repo[0]} for agent shells in this repository.")
+    if rule == "switch":
+        rule = "checkout"
+    label = "checkout (including switch)" if rule == "checkout" else rule
+    print(f"{action} {label} in {repo[0]} for agent shells in this repository.")
     if input("Type yes to confirm. ") != "yes":
         print("No changes.")
         return 3
@@ -320,7 +323,7 @@ def run(argv: Sequence[str]) -> int:
         if action in ("add", "remove"):
             sub.add_argument("--dry-run", action="store_true")
         if action in ("allow", "revoke"):
-            sub.add_argument("rule", choices=RULES)
+            sub.add_argument("rule", choices=VERBS)
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

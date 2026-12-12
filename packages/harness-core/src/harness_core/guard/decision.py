@@ -11,6 +11,7 @@ from typing import NamedTuple
 from .shell import Unreadable, calls, directory
 
 RULES = ("add", "commit", "reset", "checkout", "restore", "clean", "stash", "push")
+VERBS = (*RULES, "switch")
 
 
 class Refusal(NamedTuple):
@@ -303,7 +304,7 @@ def decide(
                 if target and not (target / ".git").exists():
                     fresh.add(target.resolve())
                 continue
-            if verb not in RULES and verb != "switch":
+            if verb not in VERBS:
                 continue
             flags, words, paths = _parse(verb, argv[1:])
             rule = _rule(verb, flags, words, paths, cwd)

@@ -4,7 +4,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from .decision import RULES
+from .decision import VERBS
 
 MARKER = "agent-harness-guard-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from guard.hook import run; run()"
@@ -23,7 +23,7 @@ def command(state: Path) -> str:
         str(state),
     ]
     # Read in bulk. A POSIX read loop reads large heredocs one byte at a time.
-    verbs = "|".join(f"*{word}*" for word in (*RULES, "switch"))
+    verbs = "|".join(f"*{word}*" for word in VERBS)
     fault = shlex.quote(str(state / "fault"))
     return f"""# {MARKER}
 raw=$(/bin/cat 2>/dev/null) || exit 0
