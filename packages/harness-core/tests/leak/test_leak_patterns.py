@@ -480,3 +480,54 @@ def test_local_file_authority(classes: frozenset[str], case: int) -> None:
     ):
         assert not found(rs, prefix + path)
     assert not found(rs, "file://localhost" + H + "/example/x")
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_basic_readable_text(classes: frozenset[str]) -> None:
+    rs = Ruleset.local(classes=classes)
+    assert not found(rs, "pypdf - Basic Operations")
+    for raw in (b":\xff\x00", b"example:\x00", b"ordinary text"):
+        assert not found(rs, "Basic " + base64.b64encode(raw).decode())
+    for name in ("", word(), "Δ"):
+        data = base64.b64encode(f"{name}:{mixed(16)}".encode()).decode()
+        assert found(rs, "Basic " + data) == {(1, 1, "token.generic")}
+
+
+@pytest.mark.parametrize(
+    "prefix,size,letter",
+    [
+        ("gh" + "p_", 36, "x"),
+        ("github" + "_pat_", 52, "Z"),
+        ("s" + "k-proj-", 39, "1"),
+        ("s" + "k-", 50, "y"),
+        ("s" + "k-ant-", 44, "a"),
+        ("s" + "k-ant-api03-", 55, "0"),
+        ("AK" + "IA", 16, "A"),
+        ("xo" + "xb-", 20, "x"),
+        ("s" + "k_live_", 32, "c"),
+        ("r" + "k_live_", 24, "Z"),
+        ("AI" + "za", 35, "b"),
+        ("acme" + "_test_", 30, "0"),
+    ],
+)
+def test_uniform_token_samples(prefix: str, size: int, letter: str) -> None:
+    rs = Ruleset.local()
+    sample = prefix + letter * size
+    assert not found(rs, sample)
+    assert found(rs, sample[:-1] + ("B" if letter != "B" else "C"))
+
+
+@pytest.mark.parametrize(
+    "name", ["you", "yourname", "your-name", "user", "username", "me", "name", "ubuntu"]
+)
+def test_documentation_homes(name: str) -> None:
+    rs = Ruleset.local()
+    for prefix, sep in (
+        (H, "/"),
+        (U, "/"),
+        ("C:" + "\\Users", "\\"),
+        ("C:" + "\\\\Users", "\\\\"),
+    ):
+        assert not found(rs, sep.join([prefix, name, "file"]))
+        for other in (name + "1", name.upper(), word()):
+            assert found(rs, sep.join([prefix, other, "file"])) == {(1, 1, "path.home")}

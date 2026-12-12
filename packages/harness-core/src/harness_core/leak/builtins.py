@@ -209,13 +209,13 @@ _ANTHROPIC: Final = re.compile(r"s[k]-ant-[A-Za-z0-9_-]{20,255}")
 _OPENAI: Final = re.compile(
     r"s[k]-(?:proj-[A-Za-z0-9_-]{20,255}|[A-Za-z0-9_-]{40,255})"
 )
-_GITHUB_CLASSIC: Final = re.compile(r"gh[pousr]_[A-Za-z0-9]{30,255}")
-_GITHUB_FINE: Final = re.compile(r"github_pat_[A-Za-z0-9_]{40,255}")
-_AWS: Final = re.compile(r"A[KS]IA[0-9A-Z]{16}(?![0-9A-Za-z])")
-_SLACK: Final = re.compile(r"xox[baposr]-[A-Za-z0-9-]{10,255}")
-_STRIPE_SECRET: Final = re.compile(r"s[k]_live_[A-Za-z0-9]{16,255}")
-_STRIPE_RESTRICTED: Final = re.compile(r"r[k]_live_[A-Za-z0-9]{16,255}")
-_GOOGLE: Final = re.compile(r"AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
+_GITHUB_CLASSIC: Final = re.compile(r"gh[pousr]_([A-Za-z0-9]{30,255})")
+_GITHUB_FINE: Final = re.compile(r"github_pat_([A-Za-z0-9_]{40,255})")
+_AWS: Final = re.compile(r"A[KS]IA([0-9A-Z]{16})(?![0-9A-Za-z])")
+_SLACK: Final = re.compile(r"xox[baposr]-([A-Za-z0-9-]{10,255})")
+_STRIPE_SECRET: Final = re.compile(r"s[k]_live_([A-Za-z0-9]{16,255})")
+_STRIPE_RESTRICTED: Final = re.compile(r"r[k]_live_([A-Za-z0-9]{16,255})")
+_GOOGLE: Final = re.compile(r"AIza([A-Za-z0-9_-]{35})(?![A-Za-z0-9_-])")
 _BRAVE: Final = re.compile(r"BSA[A-Za-z0-9_-]{20,40}(?![A-Za-z0-9_-])")
 _PEM: Final = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _GENERIC: Final = re.compile(
@@ -251,8 +251,28 @@ _ATTRIBUTE_PATH: Final = re.compile(
 )
 
 
+def _varied(tail: str) -> bool:
+    """A single repeated character in the entire payload is a documentation sample."""
+    return len(set(tail)) > 1
+
+
+def _token_ok(_text: str, m: re.Match[str]) -> bool:
+    return _varied(m.group(1))
+
+
+def _api_key_ok(_text: str, m: re.Match[str]) -> bool:
+    # The generic key pattern also matches the longer service prefixes.
+    payload = m.group()[3:]
+    for marker in ("ant-api03-", "ant-", "proj-"):
+        if payload.startswith(marker):
+            return _varied(payload[len(marker) :])
+    return _varied(payload)
+
+
 def _aws_ok(_text: str, m: re.Match[str]) -> bool:
-    return not m.group().endswith("EXAMPLE")  # AWS's documentation keys end so
+    return _token_ok(_text, m) and not m.group().endswith(
+        "EXAMPLE"
+    )  # AWS's documentation keys end so
 
 
 def _brave_ok(_text: str, m: re.Match[str]) -> bool:
@@ -297,7 +317,8 @@ def _find_auth(text: str) -> Iterator[Span]:
         if basic:
             # Basic encodes user:password, unlike ordinary base64 text.
             try:
-                if b":" not in _decode64(value):
+                decoded = _decode64(value).decode("utf-8")
+                if ":" not in decoded or not decoded.isprintable():
                     continue
             except ValueError:
                 continue
@@ -346,7 +367,7 @@ def _find_prefixed(text: str) -> Iterator[Span]:
         if start > 0 and _word_char(text[start - 1]):
             continue
         tail = m.group("tail")
-        if tail.count("_") * 8 > len(tail):
+        if not _varied(tail) or tail.count("_") * 8 > len(tail):
             continue
         if _HEX_KEY.fullmatch(tail.replace("_", "").replace("-", "")):
             yield (start, m.end(), "token.prefixed")
@@ -549,12 +570,23 @@ _HOME_LINUX: Final = re.compile(r"/hom[e]/" + _NAME)
 _HOME_MAC: Final = re.compile(r"/(?i:User[s])/" + _NAME)
 _WINDOWS_HOME: Final = re.compile(r"Users\\{1,2}(?P<name>[^\\/\s\"'<>$%:;,|*?]{1,255})")
 _DRIVE_BEFORE: Final = re.compile(r"\\{1,2}:[A-Za-z](?![A-Za-z0-9_])")
-_HOME_ALLOWED: Final = frozenset(("example", "runner"))
+_HOME_ALLOWED: Final = frozenset(
+    (
+        "example",
+        "runner",
+        "you",
+        "yourname",
+        "your-name",
+        "user",
+        "username",
+        "me",
+        "name",
+        "ubuntu",
+    )
+)
 _HOME_ALLOWED_LINUX: Final = frozenset(("linuxbrew",))
 _HOME_ALLOWED_MAC: Final = frozenset(("Shared",))
-_WINDOWS_ALLOWED: Final = frozenset(
-    ("example", "runner", "Public", "Default", "All Users")
-)
+_WINDOWS_ALLOWED: Final = frozenset((*_HOME_ALLOWED, "Public", "Default", "All Users"))
 _UID_RUNTIME: Final = re.compile(r"/run/user/\d{1,10}(?!\w)")
 
 
@@ -678,15 +710,15 @@ def _rule(
 
 
 VALUE_RULES: Final = (
-    _rule("token.anthropic", _ANTHROPIC),
-    _rule("token.openai", _OPENAI),
-    _rule("token.github", _GITHUB_CLASSIC),
-    _rule("token.github", _GITHUB_FINE),
+    _rule("token.anthropic", _ANTHROPIC, _api_key_ok),
+    _rule("token.openai", _OPENAI, _api_key_ok),
+    _rule("token.github", _GITHUB_CLASSIC, _token_ok),
+    _rule("token.github", _GITHUB_FINE, _token_ok),
     _rule("token.aws", _AWS, _aws_ok),
-    _rule("token.slack", _SLACK),
-    _rule("token.stripe", _STRIPE_SECRET),
-    _rule("token.stripe", _STRIPE_RESTRICTED),
-    _rule("token.google", _GOOGLE),
+    _rule("token.slack", _SLACK, _token_ok),
+    _rule("token.stripe", _STRIPE_SECRET, _token_ok),
+    _rule("token.stripe", _STRIPE_RESTRICTED, _token_ok),
+    _rule("token.google", _GOOGLE, _token_ok),
     _rule("token.brave", _BRAVE, _brave_ok),
     _rule("token.pem", _PEM, word_start=False),
     ValueRule(
