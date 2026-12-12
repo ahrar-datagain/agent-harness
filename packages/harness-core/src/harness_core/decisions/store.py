@@ -46,6 +46,7 @@ from .storage import (
     Head,
     Index,
     Line,
+    Location,
     Marker,
     Pending,
     Validity,
@@ -169,6 +170,12 @@ def _gap(reason: GapReason) -> View:
 
 
 def _reason(exc: Exception) -> GapReason:
+    if (
+        isinstance(exc, HarnessError)
+        and exc.code == "decision_gap"
+        and exc.detail.get("reason") == "incomplete_history"
+    ):
+        return "incomplete_history"
     if isinstance(exc, HarnessError) and exc.code in (
         "missing_validity_entry",
         "state_lock_busy",
@@ -518,7 +525,13 @@ class DecisionStore:
                 sync(self.root / f"{day}.jsonl", expected=outcome.end_offset)
                 if not offset or outcome.spilled:
                     sync(self.root, directory=True)
-                self._project(index, line, prior, day, outcome.end_offset)
+                self._project(
+                    index,
+                    line,
+                    prior,
+                    Location(day, offset, clocks.utc_stamp(now)),
+                    outcome.end_offset,
+                )
                 index.flush()
                 index.marker.publish(self.root)
                 return Receipt(
@@ -580,7 +593,12 @@ class DecisionStore:
         return prior
 
     def _project(
-        self, index: Index, line: Line, prior: VersionRef | None, day: str, end: int
+        self,
+        index: Index,
+        line: Line,
+        prior: VersionRef | None,
+        source: Location,
+        end: int,
     ) -> None:
         event = line.event
         v = line.version
@@ -601,11 +619,11 @@ class DecisionStore:
         index.put(
             "validity",
             digest(v.to_dict()),
-            Validity(v, event.parents, expires, retired),
+            Validity(v, event.parents, expires, source, retired),
         )
         index.put("receipts", key, Delivery(v, _fingerprint(line)))
         index.put("events", digest(event.event_id), Binding(key))
-        index.advance(line, day, end)
+        index.advance(line, source.day, end)
 
     def rebuild(self) -> ReplayReport:
         """Publish a new projection of the verified prefix. No gap can grant a decision."""
@@ -745,7 +763,9 @@ class DecisionStore:
                         )
                     require(self._delivery(index, line) is None)
                     prior = self._check(index, line, at)
-                    self._project(index, line, prior, day, offset + size)
+                    self._project(
+                        index, line, prior, Location(day, offset, at), offset + size
+                    )
                     good[day] = offset + size
                     if len(index.changed) >= 1024:
                         index.flush()

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from itertools import groupby
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from harness_core import files, journal
 from harness_core.errors import HarnessError
@@ -23,6 +23,7 @@ from .model import (
     Family,
     Positive,
     PublicationCodec,
+    Scope,
     Stamp,
     VersionRef,
     canonical,
@@ -115,11 +116,69 @@ class Head(Fact):
     prior: VersionRef | None
 
 
+def read_extent(root: Path, day: str, offset: int, end: int) -> bytes:
+    """One exact S7 extent. Neither a tail scan nor a search across days."""
+    day_name(day)
+    require(0 <= offset < end and end - offset <= journal.LINE_MAX)
+    require(safe_dir(root))
+    fd, size = journal._open_read(root / f"{day}.jsonl", private=True)  # pyright: ignore[reportPrivateUsage]
+    try:
+        require(size >= end)
+        raw = journal._read_window(fd, offset, end - offset)  # pyright: ignore[reportPrivateUsage]
+        require(
+            len(raw) == end - offset and raw.endswith(b"\n") and raw.count(b"\n") == 1
+        )
+        return raw
+    finally:
+        os.close(fd)
+
+
+@dataclass(frozen=True)
+class Location(Fact):
+    day: str
+    offset: Count
+    at: Stamp
+
+    def validate(self) -> None:
+        day_name(self.day)
+
+    def verify(self, root: Path, line: Line) -> None:
+        # The immutable revision supplies the expected bytes, never the day file.
+        try:
+            raw = journal.encode_line(
+                at=self.at,
+                kind="system",
+                provider="harness",
+                session=root.name,
+                source="decision",
+                text=canonical(line.to_dict()),
+            )
+            spilled = len(raw) > journal.LINE_MAX
+            block = journal.stub_for(raw) if spilled else raw
+            require(
+                read_extent(root, self.day, self.offset, self.offset + len(block))
+                == block
+            )
+            if spilled:
+                require(safe_dir(root / "spill"))
+                sha = hashlib.sha256(raw).hexdigest()
+                require(
+                    journal._stored_spill_matches(  # pyright: ignore[reportPrivateUsage]
+                        root / "spill" / f"{sha}.json", len(raw), sha
+                    )
+                )
+        except HarnessError, OSError, ValueError, OverflowError:
+            raise HarnessError(
+                "decision_gap", detail={"reason": "incomplete_history"}
+            ) from None
+
+
 @dataclass(frozen=True)
 class Validity(Fact):
     version: VersionRef
     parents: tuple[VersionRef, ...]
     expires: Stamp | None
+    source: Location
     retired: Count = 0
 
 
@@ -176,8 +235,8 @@ class Index:
     codec: PublicationCodec | None
     changed: set[Path] = field(default_factory=set[Path])
     directories: set[Path] = field(default_factory=set[Path])
-    cache: dict[VersionRef, Validity] = field(
-        default_factory=dict[VersionRef, Validity]
+    cache: dict[VersionRef, tuple[Validity, Line]] = field(
+        default_factory=dict[VersionRef, tuple[Validity, Line]]
     )
 
     def path(self, group: str, key: str) -> Path:
@@ -255,19 +314,35 @@ class Index:
             else item.prior
         )
 
+    def _checked(self, v: VersionRef) -> tuple[Validity, Line]:
+        # Verify each requested version and each distinct pinned ancestor once
+        # per snapshot. Legacy projections with no locator need explicit replay.
+        if v not in self.cache:
+            key = digest(v.to_dict())
+            data = self.data("validity", key)
+            if not isinstance(data, dict) or "source" not in data:
+                raise HarnessError("missing_validity_entry")
+            found = Validity.from_dict(cast(dict[str, object], data))
+            item = self.get(Line, "revisions", key)
+            if item is None or item.version != v or v.position > self.marker.position:
+                raise HarnessError("decision_gap")
+            body = item.event.body
+            require(
+                found.version == v
+                and found.parents == item.event.parents
+                and found.expires
+                == (body.expires if isinstance(body, Scope) else None),
+                "decision_gap",
+            )
+            found.source.verify(self.root, item)
+            self.cache[v] = found, item
+        return self.cache[v]
+
     def revision(self, v: VersionRef) -> Line:
-        item = self.get(Line, "revisions", digest(v.to_dict()))
-        if item is None or item.version != v or v.position > self.marker.position:
-            raise HarnessError("decision_gap")
-        return item
+        return self._checked(v)[1]
 
     def validity(self, v: VersionRef) -> Validity:
-        if v not in self.cache:
-            found = self.get(Validity, "validity", digest(v.to_dict()))
-            if found is None or found.version != v:
-                raise HarnessError("missing_validity_entry")
-            self.cache[v] = found
-        return self.cache[v]
+        return self._checked(v)[0]
 
     def invalid(self, roots: tuple[VersionRef, ...], now: str) -> str | None:
         stack = list(roots)

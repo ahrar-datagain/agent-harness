@@ -1393,3 +1393,65 @@ def test_damaged_page_keeps_verified_prefix(
     assert "incomplete_history" in report.gaps
     held = s.read(a.ref)
     assert held.status == "gap" and held.record == a.body
+
+
+@pytest.mark.parametrize("damage", ["lost", "changed", "truncated", "spill", "mode"])
+def test_verify_requested_history_and_ancestors(tmp_path: Path, damage: str) -> None:
+    now = clock.ManualClock(0)
+    s = store(tmp_path, now=now)
+    # A nonzero source offset and a live, unrelated newer day.
+    s.append(event("before"), expected_revision=0)
+    a = event()
+    if damage == "spill":
+        a = dataclasses.replace(
+            a,
+            body=dataclasses.replace(
+                SCOPE, targets=tuple(digest(str(i)) for i in range(600))
+            ),
+        )
+    parent = s.append(a, expected_revision=0).version
+    old = day_file(s)
+    now.set(DAY)
+    child = s.append(
+        event("child", body=checkpoint(parent)), expected_revision=0
+    ).version
+    grandchild = s.append(event("leaf", body=claim(child)), expected_revision=0).version
+    unrelated = s.append(event("other"), expected_revision=0).version
+    assert not s.rebuild().gaps
+    assert all(
+        v.status == "current"
+        for v in s.check_many((parent, child, grandchild, unrelated))
+    )
+    if damage == "lost":
+        old.unlink()
+    elif damage == "spill":
+        next((s.root / "spill").iterdir()).unlink()
+    elif damage == "mode":
+        old.chmod(0o644)
+    else:
+        raw = old.read_bytes()
+        old.write_bytes(raw[:-2] + (b"!\n" if damage == "changed" else b""))
+    assert s.check_current(unrelated).status == "current"
+    for v in (parent, child, grandchild):
+        result = s.check_current(v)
+        assert result.status == "gap" and result.gaps == ("incomplete_history",)
+        assert result.record is None
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(event("next", body=checkpoint(parent)), expected_revision=0)
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(a, expected_revision=0)
+
+
+def test_unlocated_legacy_projection_needs_rebuild(tmp_path: Path) -> None:
+    from harness_core.decisions.storage import digest as checksum
+
+    s = store(tmp_path)
+    version = s.append(event(), expected_revision=0).version
+    path = next(s.root.glob("*/validity/*/*.json"))
+    original = json.loads(path.read_bytes())
+    del original["data"]["source"]
+    original["digest"] = checksum(["validity", path.stem, original["data"]])
+    files.atomic_write(path, json.dumps(original).encode())
+    assert s.check_current(version).gaps == ("missing_validity_entry",)
+    assert not s.rebuild().gaps
+    assert s.check_current(version).status == "current"
