@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never
 
-from harness_core import files, leak
+from harness_core import files, leak, terminal
 from harness_core.errors import HarnessError
 from harness_core.leak import registration as hooks
 from harness_core.leak.model import Match
@@ -189,8 +189,8 @@ def _status(repo: Repository) -> int:
 
 
 def _decision(repo: Repository, identifier: str, *, approve: bool) -> int:
-    if approve and not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("A person must approve in a terminal. No approval was recorded.")
+    if approve and (reason := terminal.refusal()):
+        print(reason, "No approval was recorded.")
         return 3
     state = hooks.load(repo)
     item = state.approvals.get(identifier) if state else None

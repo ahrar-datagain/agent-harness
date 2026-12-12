@@ -95,7 +95,9 @@ are hidden. The matched value is never printed by the scanner.
   command printed by the check in an interactive terminal. Inspect the
   file and rule, then type `yes` to allow that rule for that value at that
   path in this repository. A different value or path needs another
-  decision. Binary approvals cover the complete file. Run
+  decision. A pipe or a terminal with a known agent marker is refused.
+  Open a normal terminal yourself. This prevents accidental approvals
+  but cannot verify who is typing. Binary approvals cover the complete file. Run
   `harness leak status` to list approvals and `harness leak revoke ID` to
   withdraw one. Keep the local Git state private.
 - A change to your Git identity removes the exemption for your own name

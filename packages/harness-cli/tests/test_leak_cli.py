@@ -700,3 +700,22 @@ def test_path_and_value_are_never_shown_in_client_report(repo: Repo) -> None:
     (folder / "git").symlink_to(real)
     repo.env["PATH"] += os.pathsep + str(folder)
     assert TERM not in repo.cli("status", ok=3)
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SHELL"],
+)
+def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.cli("protect")
+    repo.add("one", key())
+    out = repo.cli("scan", "--staged", ok=3)
+    identifier = out.split("harness leak approve ", 1)[1].split()[0]
+    repo.env[variable] = TERM
+    code, message = _terminal(repo, identifier, b"yes")
+    assert code == 3 and variable in message and "normal terminal" in message
+    assert TERM not in message and key() not in message
+    repo.cli("scan", "--staged", ok=3)
