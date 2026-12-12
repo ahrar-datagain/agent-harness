@@ -124,9 +124,15 @@ OFFSET_HISTORY = (
     "El envío finalizó a las 18:20 +05:30 según el registro.",
     "Le traitement a pris fin à 18:20+05:30 d’après le journal.",
     "At 15:10 UTC + 05:30, the run ended.",
+    "The job finished at 10:00-11:30 UTC.",
 )
 OFFSET_CURRENT = (
     "Current time: 16&colon;40 UTC.",
+    # The second endpoint looks like a negative offset. A clock claim still
+    # applies to the combined token, and a fresh cue starts another claim.
+    "Run 17 started at 10:00-11:30 by the hook clock.",
+    "The board says 10:00-11:30 UTC (hook clock).",
+    "The log records 10:00-11:30, now 11:30.",
     "At 14:36 UTC+05:30, status green.",
     "14:36:20-03:30 — report",
     "The board says 14:36 UTC+05:30 by the hook clock.",
