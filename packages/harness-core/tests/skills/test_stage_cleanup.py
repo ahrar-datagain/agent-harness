@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -11,6 +12,11 @@ import pytest
 from harness_core import skills
 from harness_core.skills import install, ownership, swap
 
+needs_copy = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="Managed copies require Linux directory identity handles, unavailable on macOS.",
+)
+
 
 def release_pin(root: Path) -> str:
     data = skills.build_manifest(root, harness_version="1.0.0")
@@ -18,7 +24,7 @@ def release_pin(root: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@pytest.mark.parametrize("mode", ["link", "copy"])
+@pytest.mark.parametrize("mode", ["link", pytest.param("copy", marks=needs_copy)])
 @pytest.mark.parametrize("phase", ["abort", "resume", "rollback", "published"])
 def test_late_stage_replacement(
     release: Path,
@@ -188,6 +194,7 @@ def test_quarantine_recovery(
         assert stage.read_text() == "second" and quarantine.read_text() == "replacement"
 
 
+@needs_copy
 def test_copy_failure_preserves_changed_stage(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

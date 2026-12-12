@@ -14,6 +14,11 @@ import pytest
 
 from harness_core import skills
 
+needs_copy = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="Managed copies require Linux directory identity handles, unavailable on macOS.",
+)
+
 
 @contextmanager
 def workers(count: int, args: list[str]) -> Generator[list[subprocess.Popen[str]]]:
@@ -57,7 +62,7 @@ def args_for(root: Path, copy: bool) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("copy", [False, pytest.param(True, marks=needs_copy)])
 def test_ten_repair_processes(release: Path, fs_type: str, copy: bool) -> None:
     with workers(10, ["-m", "harness_cli", *args_for(release, copy)]) as children:
         actions: list[str] = []
@@ -92,7 +97,7 @@ sys.exit(main())
 
 
 @pytest.mark.parametrize("when", ["before", "after"])
-@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("copy", [False, pytest.param(True, marks=needs_copy)])
 def test_killed_after_stage_or_after_publish(
     release: Path, fs_type: str, when: str, copy: bool
 ) -> None:

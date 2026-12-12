@@ -139,8 +139,15 @@ def _process(
         with lock:
             record = dest.read(evidence)
             old = identify(dest.path)
-            if old and old.mode == "copy" and old.copy_id is None:
-                # The read-only path never writes a probe to the volume.
+            # A directory without a copy receipt is foreign even on a volume
+            # without handles. Keep unresolved installs on hold until verified.
+            if (
+                old
+                and old.mode == "copy"
+                and old.copy_id is None
+                and record
+                and (record.identity.mode == "copy" or record.pending)
+            ):
                 raise HarnessError(ownership.identity_unavailable())
             if (
                 writable

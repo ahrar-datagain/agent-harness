@@ -361,8 +361,18 @@ def test_copy_required_cli(
     assert (row["state"], row["reason"]) == ("layout_mismatch", "skill_copy_required")
     assert row["observations"]["files_present"]["outcome"] == "failed"
     assert (directory / "centaur").is_symlink()
-    assert harness_cli.main(["skills", "check", "--repair", *args]) == 0
+    status = harness_cli.main(["skills", "check", "--repair", *args])
     row = json.loads(capsys.readouterr().out)["rows"][0]
+    if sys.platform == "darwin":
+        assert status == 3
+        assert (row["state"], row["reason"]) == (
+            "unverifiable",
+            "skill_darwin_copy_unsupported",
+        )
+        assert (directory / "centaur").is_symlink()
+        assert (directory / "centaur").resolve() == shipped / "skills/centaur"
+        return
+    assert status == 0
     assert (row["before"], row["state"]) == ("layout_mismatch", "ok")
     assert not (directory / "centaur").is_symlink()
     assert harness_cli.main(["skills", "check", *args]) == 0

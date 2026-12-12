@@ -5,6 +5,7 @@ import itertools
 import os
 import shutil
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,11 @@ from harness_core import skills
 from harness_core.clock import SYSTEM, ManualClock
 from harness_core.errors import HarnessError
 from harness_core.skills import snapshot, tree
+
+needs_copy = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="Managed copies require Linux directory identity handles, unavailable on macOS.",
+)
 
 
 def publish(root: Path) -> str:
@@ -74,7 +80,16 @@ def test_link_upgrade_and_stale_writer(release: Path, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "kind", ["file", "directory", "link", "direct", "dangling", "replaced", "fifo"]
+    "kind",
+    [
+        "file",
+        "directory",
+        "link",
+        "direct",
+        "dangling",
+        pytest.param("replaced", marks=needs_copy),
+        "fifo",
+    ],
 )
 def test_foreign_is_preserved(release: Path, tmp_path: Path, kind: str) -> None:
     pin = publish(release)
@@ -111,6 +126,7 @@ def test_foreign_is_preserved(release: Path, tmp_path: Path, kind: str) -> None:
 @pytest.mark.parametrize(
     "damage", ["partial", "entry", "extra", "missing", "symlink", "reference"]
 )
+@needs_copy
 def test_copy_repair_and_backup(
     release: Path, tmp_path: Path, damage: str, fs_type: str
 ) -> None:
@@ -213,6 +229,7 @@ def snapshot_reader(
     return read
 
 
+@needs_copy
 def test_cache_change_and_added_name(
     release: Path, tmp_path: Path, calibrate: Callable[[skills.Snapshot], None]
 ) -> None:
@@ -246,6 +263,7 @@ def test_bad_locations_and_empty_homes(release: Path, tmp_path: Path) -> None:
             skills.repair(release, homes, state_dir=tmp_path / "state", pin=pin)
 
 
+@needs_copy
 def test_unsupported_exchange_keeps_old_copy(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -361,6 +379,7 @@ def test_old_receipt_does_not_authorize_another_link(
     assert dest.readlink() == tmp_path / "absent"
 
 
+@needs_copy
 def test_repeated_backup_name_never_overwrites(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -386,6 +405,7 @@ def test_repeated_backup_name_never_overwrites(
 
 
 @pytest.mark.parametrize("failure", [13, 28, 5, 30])
+@needs_copy
 def test_io_failure_before_switch_keeps_tree(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: int
 ) -> None:
@@ -408,7 +428,10 @@ def test_io_failure_before_switch_keeps_tree(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
 
 
-@pytest.mark.parametrize("prior", ["missing", "stale_link", "broken_link", "drifted"])
+@pytest.mark.parametrize(
+    "prior",
+    ["missing", "stale_link", "broken_link", pytest.param("drifted", marks=needs_copy)],
+)
 @pytest.mark.parametrize("second", [False, True])
 def test_bad_source_cannot_repair(
     release: Path, tmp_path: Path, prior: str, second: bool
@@ -482,6 +505,7 @@ def test_cold_installer_link(
         assert result.ok and dest.readlink() == current / "skills/example"
 
 
+@needs_copy
 def test_modes_and_external_evidence(release: Path, tmp_path: Path) -> None:
     import json
 
@@ -550,6 +574,7 @@ def test_listing_scope_and_duplicate_homes(release: Path, tmp_path: Path) -> Non
         )
 
 
+@needs_copy
 def test_staging_and_probe_outside_discovery(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -583,6 +608,7 @@ def test_staging_and_probe_outside_discovery(
 
 
 @pytest.mark.parametrize("concurrent", [False, True])
+@needs_copy
 def test_separate_backup_volume_branch(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent: bool
 ) -> None:
@@ -617,6 +643,7 @@ def test_separate_backup_volume_branch(
         assert any(p.read_text() == "after" for p in tmp_path.rglob("SKILL.md"))
 
 
+@needs_copy
 def test_foreign_recreation_at_same_path(
     release: Path, tmp_path: Path, fs_type: str
 ) -> None:
@@ -654,6 +681,7 @@ def test_foreign_state_redirect_does_not_change_permissions(
     assert not list(other.iterdir())
 
 
+@needs_copy
 def test_existing_managed_link_can_be_converted_to_copy(
     release: Path, tmp_path: Path
 ) -> None:
@@ -684,6 +712,7 @@ def test_existing_managed_link_can_be_converted_to_copy(
 
 
 @pytest.mark.parametrize("published", [False, True])
+@needs_copy
 def test_copy_required_during_link_recovery(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
 ) -> None:
@@ -709,6 +738,7 @@ def test_copy_required_during_link_recovery(
     assert skills.check(release, [copy], state_dir=state, pin=pin).ok
 
 
+@needs_copy
 def test_single_file_manifest(release: Path, tmp_path: Path) -> None:
     folder = release / "skills/example"
     shutil.rmtree(folder / "references")
@@ -737,7 +767,12 @@ def test_copy_identity_unavailable(
 
     monkeypatch.setattr(ownership, "copy_generation", unsupported)
     result = skills.repair(release, [home], state_dir=state, pin=pin)
-    assert not result.ok and result.rows[0].reason == "skill_identity_unsupported"
+    expected = (
+        "skill_darwin_copy_unsupported"
+        if sys.platform == "darwin"
+        else "skill_identity_unsupported"
+    )
+    assert not result.ok and result.rows[0].reason == expected
     assert not list(home.skills_dir.iterdir())
     assert not list(state.rglob("SKILL.md"))
 
@@ -756,6 +791,7 @@ def test_broken_current_target_is_held(release: Path, tmp_path: Path) -> None:
     assert preservation(dest) == old
 
 
+@needs_copy
 def test_repair_keeps_prior_diagnosis(release: Path, tmp_path: Path) -> None:
     home = skills.Home("example", tmp_path / "home", "copy")
     state = tmp_path / "state"
@@ -796,7 +832,9 @@ def test_displaced_after_staging(
     assert dest.resolve() == release / "skills/example"
 
 
-@pytest.mark.parametrize("prior", ["link", "copy", "removed"])
+@pytest.mark.parametrize(
+    "prior", ["link", pytest.param("copy", marks=needs_copy), "removed"]
+)
 @pytest.mark.parametrize("interruption", ["none", "prepared", "cleanup"])
 def test_refused_upgrade_retries_after_operator_removal(
     release: Path,
@@ -865,6 +903,7 @@ def test_refused_upgrade_retries_after_operator_removal(
         assert first.rows[0].reason == "skill_io_error"
 
 
+@needs_copy
 def test_failed_sync_after_exchange(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -908,6 +947,7 @@ def test_lock_busy(
     assert not home.skills_dir.exists()
 
 
+@needs_copy
 def test_foreign_replacement_during_exchange(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -952,6 +992,7 @@ def test_foreign_replacement_during_exchange(
     ).read_bytes()
 
 
+@needs_copy
 def test_read_only_unavailable_identity(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -994,6 +1035,7 @@ def test_darwin_copy_refusal(
     ).ok
 
 
+@needs_copy
 def test_fresh_inodes_are_inconclusive(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1117,3 +1159,32 @@ def test_abort_keeps_replaced_stage(
     assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
     assert (home.skills_dir / "example").read_text() == "foreign"
     assert [p.read_text() for p in state.glob("*/staging/*")] == ["unexpected"]
+
+
+@pytest.mark.parametrize("prior_link", [False, True])
+def test_unowned_folder_without_copy_identity(
+    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_link: bool
+) -> None:
+    from harness_core.skills import ownership
+
+    monkeypatch.setattr(ownership, "sys", SimpleNamespace(platform="darwin"))
+    state = tmp_path / "state"
+    home = skills.Home("example", tmp_path / "home")
+    pin = publish(release)
+    dest = home.skills_dir / "example"
+    if prior_link:
+        assert skills.repair(release, [home], state_dir=state, pin=pin).ok
+        dest.unlink()
+    dest.mkdir(parents=True)
+    file = dest / "SKILL.md"
+    file.write_bytes(b"untouched")
+    before = preservation(dest)
+    for repair in (False, True):
+        report = skills.check(release, [home], state_dir=state, pin=pin, repair=repair)
+        row = report.rows[0]
+        assert not report.ok and (row.state, row.reason) == (
+            "foreign",
+            "skill_path_occupied",
+        )
+        assert preservation(dest) == before and file.read_bytes() == b"untouched"
+        assert not list(state.rglob("backups"))
