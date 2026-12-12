@@ -75,6 +75,7 @@ class Graph:
     trees: dict[str, str]
     states: dict[str, dict[str, str]]
     parents: dict[str, set[str]]
+    direct_parents: dict[str, tuple[str, ...]]
 
     def form(self, name: str, path: str) -> Form:
         state = self.states[name]
@@ -97,8 +98,15 @@ class Graph:
         return tuple(
             Comparison(
                 digest(self.trees[n]),
-                frozenset(digest(self.trees[p]) for p in self.parents[n]),
-                tuple((self.form(n, form[1]), form) for form in self.changes(n, ship)),
+                tuple(
+                    (
+                        digest(self.trees[p]),
+                        tuple(
+                            (self.form(p, form[1]), form) for form in self.changes(p, n)
+                        ),
+                    )
+                    for p in self.direct_parents[n]
+                ),
             )
             for n in sorted(live)
         )
@@ -210,12 +218,14 @@ def history() -> Generator[Graph]:
         add("extra", {**a, "unowned": "third"}, "a")
         add("large", {**base, **{f"part-{i}": "fixed" for i in range(1000)}}, "base")
         names = {h: n for n, h in heads.items()}
+        direct: dict[str, tuple[str, ...]] = {}
         for line in git(
             "rev-list", "--parents", "--reverse", "--topo-order", *heads.values()
         ).splitlines():
             h, *prev = line.split()
+            direct[names[h]] = tuple(names[p] for p in prev)
             parents[names[h]] = {names[h]}.union(*(parents[names[p]] for p in prev))
-        yield Graph(heads, trees, states, parents)
+        yield Graph(heads, trees, states, parents, direct)
 
 
 @pytest.fixture(scope="module")
@@ -753,7 +763,10 @@ def release_of(t: Day, *groups: Group) -> Release:
         dict.fromkeys(f for group in groups for f in group.flows if f != "maintenance")
     )
     findings = tuple(
-        f for group in groups if group.reviews for f in group.reviews[-1].findings
+        f
+        for group in groups
+        if group.units and group.reviews
+        for f in group.reviews[-1].findings
     )
     assert not flows or t.walk
     return Release(

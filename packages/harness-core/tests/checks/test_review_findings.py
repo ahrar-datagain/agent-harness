@@ -643,6 +643,7 @@ def test_decision4_old_record_shape_refused_and_hash_fields_pinned(
         "findings",
         "counts",
         "verdict",
+        "context",
     ]
     with tr.day(graph) as t:
         rec = tr.reviewed(tr.visit(t, writers=1))

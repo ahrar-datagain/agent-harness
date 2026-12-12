@@ -18,6 +18,7 @@ from harness_core.checks import (
     brief,
     claims,
     coverage,
+    journey,
     leftovers,
     premise,
     review_findings,
@@ -27,36 +28,16 @@ from harness_core.checks import (
 from harness_core.checks.review_findings import Finding as Finding
 from harness_core.checks.review_findings import Hold as _Hold
 from harness_core.checks.review_findings import need as _need
-from harness_core.checks.review_forms import (
-    Comparison as Comparison,
-)
-from harness_core.checks.review_forms import (
-    Fix as Fix,
-)
-from harness_core.checks.review_forms import (
-    Form as Form,
-)
-from harness_core.checks.review_forms import (
-    Group as Group,
-)
-from harness_core.checks.review_forms import (
-    Release as Release,
-)
-from harness_core.checks.review_forms import (
-    Review as Review,
-)
-from harness_core.checks.review_forms import (
-    Waiver as Waiver,
-)
-from harness_core.checks.review_forms import (
-    Walk as Walk,
-)
-from harness_core.checks.review_forms import (
-    gate_binding as _gate,
-)
-from harness_core.checks.review_forms import (
-    revision as revision,
-)
+from harness_core.checks.review_forms import Comparison as Comparison
+from harness_core.checks.review_forms import Fix as Fix
+from harness_core.checks.review_forms import Form as Form
+from harness_core.checks.review_forms import Group as Group
+from harness_core.checks.review_forms import Release as Release
+from harness_core.checks.review_forms import Review as Review
+from harness_core.checks.review_forms import Waiver as Waiver
+from harness_core.checks.review_forms import Walk as Walk
+from harness_core.checks.review_forms import gate_binding as _gate
+from harness_core.checks.review_forms import revision as revision
 from harness_core.decisions.model import canonical
 from harness_core.errors import HarnessError
 
@@ -77,6 +58,7 @@ class Panel:
     counts: tuple[tuple[str, int], ...] = ()
     owners: tuple[tuple[str, str], ...] = ()
     impact_maps: tuple[tuple[str, str], ...] = ()
+    departed_findings: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,7 +142,12 @@ def _eligible(p: Panel, req: assignment.Request) -> str:
     target = [p.group, p.round, req.environment, [e.to_dict() for e in p.exports]]
     roster = [w.to_dict() for w in p.writers]
     facts = [target, p.units, roster, c.to_dict(), p.watcher.to_dict(), gate.to_dict()]
-    history = [p.counts, p.impact_maps, [asdict(f) for f in p.prior]]
+    history = [
+        p.counts,
+        p.impact_maps,
+        [asdict(f) for f in p.prior],
+        [asdict(f) for f in p.departed_findings],
+    ]
     return _digest(canonical([*facts, p.risk.to_dict(), asdict(risk), history]))
 
 
@@ -297,7 +284,7 @@ def accept(
     _need(m.writers == p.writers, "writers")
     _need(not checked.unattributed, "unattributed")
     who = follow.destination
-    found = review_findings.reconcile_round(
+    found, shown_context = review_findings.reconcile_round(
         p.prior,
         m.findings,
         p.units,
@@ -307,6 +294,7 @@ def accept(
         who,
         checked.answer_digest,
         t.group,
+        departed_findings=p.departed_findings,
     )
     counts, remove = review_findings.advance_counts(
         p.counts,
@@ -337,6 +325,7 @@ def accept(
         found,
         tuple(counts.items()),
         verdict,
+        shown_context,
     )
     if remove:
         return Decision(
@@ -372,13 +361,11 @@ def _verify_sweeps(
 
 
 def _compare(r: Release, lead: str) -> None:
-    for group in r.groups:
-        for record in group.reviews:
-            review_forms.check_review_shape(record)
     forms = review_forms.collect_forms(r)
     finding_state = review_findings.collect_findings(
         r.groups, r.findings, forms.shipping
     )
+    knowledge = review_findings.departure_knowledge(r.groups)
     fixed = review_findings.validate_fixes(
         finding_state.findings, r.fixes, forms.tests, forms.shipping, lead
     )
@@ -388,13 +375,27 @@ def _compare(r: Release, lead: str) -> None:
     review_findings.verify_findings(
         finding_state, fixed, forms.reviewed, forms.waived_units
     )
-    review_forms.verify_coverage_and_walks(r, forms, steps)
+    review_forms.verify_coverage_and_walks(r, forms, steps, knowledge)
     _verify_sweeps(r, forms.shipping, forms.waived_units, forms.reviewed)
 
 
 type Verify = Callable[
     [Release, claims.ClaimRequest, claims.Submission, claims.EvidenceBatch], bool
 ]
+
+
+def _checked_key(item: object) -> tuple[str, ...]:
+    match item:
+        case (coverage.CoverageBinding() as b, object()):
+            return ("gate", b.run, b.suite, b.revision, b.gate_digest)
+        case (
+            journey.JourneyRequest() as req,
+            object(),
+            journey.JourneyResult() as out,
+        ):
+            return ("walk", req.assertion, req.plan.suite.revision, *out.cases)
+        case _:
+            return ()
 
 
 @dataclass(frozen=True)
@@ -414,7 +415,17 @@ class _Authority:
         if self.authenticate(r, request, submission, batch) is not True:
             return False
         keys = set(request.required) & set(request.promote)
-        issued: list[object] = [(r.gate.binding, r.gate), *(w for _, w in r.walks)]
+        issued: dict[tuple[str, ...], list[tuple[object, int]]] = {}
+        pending = 0
+        for item in ((r.gate.binding, r.gate), *(w for _, w in r.walks)):
+            bucket = issued.setdefault(_checked_key(item), [])
+            pending += 1
+            for i, (existing, count) in enumerate(bucket):
+                if existing == item:
+                    bucket[i] = (existing, count + 1)
+                    break
+            else:
+                bucket.append((item, 1))
         unused = set(self.reviews)
         sweeps = {inv.request.slot: (inv, out) for _, inv, out in r.sweeps}
         if len(sweeps) != len(r.sweeps):
@@ -432,9 +443,15 @@ class _Authority:
                         return False
                     else:
                         unused.discard(row.source.record)
-                elif key in keys and key.stage == "checked" and row.issued in issued:
-                    issued.remove(row.issued)
-        return not issued and not unused and not sweeps
+                elif key in keys and key.stage == "checked":
+                    bucket = issued.get(_checked_key(row.issued))
+                    if bucket:
+                        for i, (existing, count) in enumerate(bucket):
+                            if count and existing == row.issued:
+                                bucket[i] = (existing, count - 1)
+                                pending -= 1
+                                break
+        return pending == 0 and not unused and not sweeps
 
 
 @_guard
@@ -494,11 +511,15 @@ def release(
     if r.waivers:
         now = clock.read_ns(clock=db.clock)
         _need(all(clock.parse_utc_stamp(w.expires) > now for w in r.waivers), "waiver")
+    waived_groups = {w.group for w in r.waivers if w.group}
+    shipping_reviewers = sum(
+        1 for g in r.groups if g.units and g.reviews and g.group not in waived_groups
+    )
     owners = {(u, a.item): a for u, _, s in r.sweeps for a in s.assignments}
     opened = ((u, i, owners[u, i.item]) for u, _, s in r.sweeps for i in s.outstanding)
     return Decision(
         "allow",
-        reviewers=len(reviews),
+        reviewers=shipping_reviewers,
         outstanding=tuple(opened),
         keeps=tuple((u, k) for u, _, s in r.sweeps for k in s.keeps),
         exceptions=frozenset((u, e) for u, _, s in r.sweeps for e in s.exceptions),

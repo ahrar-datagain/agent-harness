@@ -167,7 +167,7 @@ class Item(Fact):
     reference: Reference | None = None
     origin: Origin | None = None
     state: str | None = None
-    role: Literal["author_context", "hypothesis"] | None = None
+    role: Literal["author_context", "hypothesis", "departed_context"] | None = None
     author: Digest | None = None
 
 
@@ -314,7 +314,9 @@ class BriefVerifier(Protocol):
         revisions, subject bindings, accessibility, U50 proofs and quote
         exceptions, selected/executed identity, and exact delivery in one batch.
         Confirm that each historical finding belongs to a unit of the present
-        group, even when its authenticated origin names an earlier group.
+        group, even when its authenticated origin names an earlier group; items
+        marked ``departed_context`` carry open findings of departed units as
+        read-only context.
         New findings belong to the current review target. Bind a recheck's
         quote exception to that exact origin at the current round and tree.
         Check all pins against this request, including the original dispatch.
@@ -655,6 +657,7 @@ def _compare(
                     category == "findings"
                     and (
                         not row.origin
+                        or row.role not in (None, "departed_context")
                         or not row.origin.repo.strip()
                         or not _FINDING_ID.fullmatch(row.origin.key)
                         or row.origin.key != row.key
@@ -841,7 +844,7 @@ def _review(inv: Inventory, answer: Answer, report: _Report) -> None:
         report.add("inventory", "rechecks")
     for i, history in enumerate(inv.manifest.findings):
         origin = history.origin
-        if not origin:
+        if not origin or history.role == "departed_context":
             continue
         check = checks.pop(origin, None)
         destination = exports.get(origin.repo)

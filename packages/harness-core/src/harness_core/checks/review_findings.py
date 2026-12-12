@@ -1,11 +1,18 @@
 """Finding lifecycle, settlements, closures and round counters for group reviews."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import TYPE_CHECKING
 
 from harness_core import decisions as d
 from harness_core.checks import brief
+
+if TYPE_CHECKING:
+    from harness_core.checks.review_forms import Fix, Group, Review
+
+_EMPTY_ORIGINS: frozenset[brief.Origin] = frozenset()
 
 
 class Hold(Exception):
@@ -74,47 +81,6 @@ def retain(old: Finding | None, new: Finding) -> None:
         need(set(old.ratings) <= set(new.ratings), "findings")
 
 
-class ReviewRecord(Protocol):
-    @property
-    def target(self) -> brief.Target: ...
-    @property
-    def units(self) -> tuple[str, ...]: ...
-    @property
-    def reviewer(self) -> str: ...
-    @property
-    def answer(self) -> str: ...
-    @property
-    def findings(self) -> tuple[Finding, ...]: ...
-    @property
-    def counts(self) -> tuple[tuple[str, int], ...]: ...
-    @property
-    def verdict(self) -> str: ...
-
-
-class GroupRecord(Protocol):
-    @property
-    def group(self) -> str: ...
-    @property
-    def units(self) -> tuple[str, ...]: ...
-    @property
-    def reviews(self) -> Sequence[ReviewRecord]: ...
-
-
-class FixRecord(Protocol):
-    @property
-    def before(self) -> tuple[tuple[str, str, str | None], ...]: ...
-    @property
-    def after(self) -> tuple[tuple[str, str, str | None], ...]: ...
-    @property
-    def finding(self) -> brief.Origin: ...
-    @property
-    def authors(self) -> tuple[str, ...]: ...
-    @property
-    def signed(self) -> str: ...
-    @property
-    def evidence(self) -> str: ...
-
-
 type SettlementKey = tuple[d.Provenance | None, str | None]
 type ClosureSig = tuple[str | None, str | None, str]
 
@@ -130,6 +96,48 @@ class FindingState:
     latest: dict[brief.Origin, Finding]
 
 
+@dataclass(frozen=True)
+class DepartureKnowledge:
+    open_at_departure: dict[tuple[str, str], frozenset[brief.Origin]]
+    seen_before: dict[tuple[str, str, int | None], frozenset[brief.Origin]]
+
+    def knows(self, group_id: str, departed_unit: str, rec: Review) -> bool:
+        needed = self.open_at_departure.get((group_id, departed_unit), _EMPTY_ORIGINS)
+        if not needed:
+            return True
+        seen = self.seen_before.get(
+            (group_id, rec.reviewer, rec.target.round), _EMPTY_ORIGINS
+        )
+        return needed <= (seen | frozenset(rec.context))
+
+
+def departure_knowledge(groups: Sequence[Group]) -> DepartureKnowledge:
+    open_at_departure: dict[tuple[str, str], frozenset[brief.Origin]] = {}
+    seen_before: dict[tuple[str, str, int | None], frozenset[brief.Origin]] = {}
+    for g in groups:
+        if not g.reviews:
+            continue
+        active = set(g.units)
+        last_open: dict[str, set[brief.Origin]] = {}
+        seen_by_reviewer: dict[str, set[brief.Origin]] = {}
+        for rec in g.reviews:
+            seen_before[(g.group, rec.reviewer, rec.target.round)] = frozenset(
+                seen_by_reviewer.get(rec.reviewer, ())
+            )
+            for u in rec.units:
+                if u not in active:
+                    last_open[u] = set()
+            seen_here = seen_by_reviewer.setdefault(rec.reviewer, set())
+            for item in rec.findings:
+                seen_here.add(item.origin)
+                if item.unit not in active and not closed(item):
+                    last_open.setdefault(item.unit, set()).add(item.origin)
+        for u, origins in last_open.items():
+            if origins:
+                open_at_departure[(g.group, u)] = frozenset(origins)
+    return DepartureKnowledge(open_at_departure, seen_before)
+
+
 def reconcile_round(
     prior: tuple[Finding, ...],
     manifest_findings: tuple[brief.Item, ...],
@@ -140,18 +148,26 @@ def reconcile_round(
     who: str,
     answer_digest: str,
     group: str,
-) -> tuple[Finding, ...]:
-    for item in prior:
+    departed_findings: tuple[Finding, ...] = (),
+) -> tuple[tuple[Finding, ...], tuple[brief.Origin, ...]]:
+    for item in (*prior, *departed_findings):
         check_finding_shape(item)
+    active_m = [i for i in manifest_findings if i.role != "departed_context"]
+    dep_m = [i for i in manifest_findings if i.role == "departed_context"]
     prior_map = {f.origin: f for f in prior}
+    dep_map = {f.origin: f for f in departed_findings}
     need(
-        len(prior_map) == len(prior) and len(prior_map) == len(manifest_findings),
+        len(prior_map) == len(prior) == len(active_m)
+        and all(f.unit in units for f in prior)
+        and {i.origin: i.state for i in active_m}
+        == {k: f.status for k, f in prior_map.items()},
         "findings",
     )
-    need(all(f.unit in units for f in prior), "findings")
     need(
-        {i.origin: i.state for i in manifest_findings}
-        == {k: f.status for k, f in prior_map.items()},
+        len(dep_map) == len(departed_findings) == len(dep_m)
+        and all(f.unit not in units and not closed(f) for f in departed_findings)
+        and {i.origin: i.state for i in dep_m}
+        == {k: f.status for k, f in dep_map.items()},
         "findings",
     )
     found: list[Finding] = []
@@ -173,16 +189,16 @@ def reconcile_round(
     if verdict == "REFUTED":
         need(answer.findings or any(not closed(f) for f in found), "findings")
     owners = dict(owners_in)
-    need(len(owners_in) == len(owners) == len(answer.findings), "findings")
     need(
-        owners.keys() == {f.key for f in answer.findings}
+        len(owners_in) == len(owners) == len(answer.findings)
+        and owners.keys() == {f.key for f in answer.findings}
         and set(owners.values()) <= set(units),
         "findings",
     )
     for f in answer.findings:
         origin = brief.Origin(group, f.repo, f.round, f.key, answer_digest, f.tree)
         found.append(Finding(owners[f.key], origin, who, (f.severity or "",), f.state))
-    return tuple(found)
+    return tuple(found), tuple(f.origin for f in departed_findings)
 
 
 def advance_counts(
@@ -201,17 +217,11 @@ def advance_counts(
         and all(type(v) is str and bool(v.strip()) for v in maps.values()),
         "round",
     )
-    prior_by_unit: dict[str, list[Finding]] = {}
-    for item in prior:
-        prior_by_unit.setdefault(item.unit, []).append(item)
     raw = {u: n for u, n in counts_in if type(n) is int and n >= 0}
     need(raw.keys() == set(units) and len(raw) == len(counts_in), "round")
-    for u, items in prior_by_unit.items():
-        if raw[u] == 0:
-            need(
-                u in maps and all(f.origin.group != group for f in items),
-                "round",
-            )
+    for item in prior:
+        if raw[item.unit] == 0:
+            need(item.unit in maps and item.origin.group != group, "round")
     counts = {u: n + 1 for u, n in raw.items()}
     remove = {
         f.unit for f in found if blocking(f) and not closed(f) and counts[f.unit] >= 3
@@ -220,14 +230,14 @@ def advance_counts(
 
 
 def collect_findings(
-    groups: Sequence[GroupRecord],
+    groups: Sequence[Group],
     release_findings: tuple[Finding, ...],
     shipping: set[str],
 ) -> FindingState:
     seen_shipping: set[str] = set()
-    active_final: dict[str, ReviewRecord] = {}
+    active_final: dict[str, Review] = {}
     answers_closing: dict[tuple[str, str], set[brief.Origin]] = {}
-    unit_timeline: dict[str, list[tuple[int, str, ReviewRecord]]] = {}
+    unit_timeline: dict[str, list[tuple[int, str, Review]]] = {}
     for g in groups:
         for u in g.units:
             need(u not in seen_shipping, "missing-unit")
@@ -261,12 +271,9 @@ def collect_findings(
                     and closed_by_reviewer(item)
                 ):
                     closed_here.add(item.origin)
-        final = g.reviews[-1]
         for u in g.units:
-            active_final[u] = final
+            active_final[u] = g.reviews[-1]
 
-    # Sort each unit's rounds by its strictly monotonic round counter so every
-    # cross-group check is canonical and independent of r.groups list order.
     for u, entries in unit_timeline.items():
         entries.sort(key=lambda e: e[0])
         need(
@@ -324,9 +331,12 @@ def collect_findings(
         len(findings) == len(release_findings) and known.keys() <= findings.keys(),
         "findings",
     )
-    # Active units are pairwise disjoint across groups, so each shipping unit's
-    # final round contributes unique origins regardless of r.groups list order.
-    latest = {f.origin: f for g in groups if g.reviews for f in g.reviews[-1].findings}
+    latest = {
+        f.origin: f
+        for u, rec in active_final.items()
+        for f in rec.findings
+        if f.unit == u
+    }
     return FindingState(
         known,
         active_settlement,
@@ -340,7 +350,7 @@ def collect_findings(
 
 def validate_fixes(
     findings: Mapping[brief.Origin, Finding],
-    fixes: Sequence[FixRecord],
+    fixes: Sequence[Fix],
     tests: set[tuple[str, str]],
     shipping: set[str],
     lead: str,
@@ -370,7 +380,7 @@ def validate_fixes(
 def verify_findings(
     state: FindingState,
     fixed: set[brief.Origin],
-    reviewed: Mapping[str, ReviewRecord],
+    reviewed: Mapping[str, Review],
     waived_units: set[str],
 ) -> None:
     for origin, f in state.findings.items():
@@ -388,36 +398,26 @@ def verify_findings(
             need(person(f.withdrawn_by), "findings")
         if origin in fixed:
             continue
-        if f.unit in reviewed:
+        need(f.unit in reviewed or f.unit in waived_units, "findings")
+        in_reviewed = f.unit in reviewed
+        if in_reviewed:
             need(old is not None, "findings")
-            current = reviewed[f.unit]
-            sig: ClosureSig = (f.by, f.evidence, f.status)
+        expected = old if in_reviewed else last_known
+        sig: ClosureSig = (f.by, f.evidence, f.status)
+        if expected is not None:
             if (
-                old == f
+                expected == f
                 and closed_by_reviewer(f)
                 and state.verified_closure.get(origin) == sig
             ):
                 continue
-            if blocking(f):
-                need(dict(current.counts)[f.unit] < 3, "third-high")
-                raise Hold("open-blocker")
-            need(f.owner, "follow-up")
-        elif f.unit in waived_units:
-            sig = (f.by, f.evidence, f.status)
-            if last_known is not None:
-                if (
-                    last_known == f
-                    and closed_by_reviewer(f)
-                    and state.verified_closure.get(origin) == sig
-                ):
-                    continue
-            elif closed_by_reviewer(f) and (
-                (f.by or "", f.evidence or "") not in state.answers_closing
-                or origin in state.answers_closing[(f.by or "", f.evidence or "")]
-            ):
-                continue
-            if blocking(f):
-                raise Hold("open-blocker")
-            need(f.owner, "follow-up")
-        else:
-            raise Hold("findings")
+        elif closed_by_reviewer(f) and (
+            (f.by or "", f.evidence or "") not in state.answers_closing
+            or origin in state.answers_closing[(f.by or "", f.evidence or "")]
+        ):
+            continue
+        if blocking(f):
+            if in_reviewed:
+                need(dict(reviewed[f.unit].counts)[f.unit] < 3, "third-high")
+            raise Hold("open-blocker")
+        need(f.owner, "follow-up")
