@@ -1,0 +1,49 @@
+{
+  "08.r.read-no-grant": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":null}
+  ],
+  "08.r.quoted": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"quotation","project":"example","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.expired": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":60,"withdraw":false,
+     "grant":{"origin":"person","project":"acme","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.revoked": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":true,
+     "grant":{"origin":"person","project":"acme","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.wrong-project": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"example","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.wrong-target": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"example","target":"two","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.write-as-read": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"update","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"example","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.unknown": [
+    {"op":"contact","alias":"unlisted","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"acme","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.r.redirect": [
+    {"op":"contact","alias":"primary","context":"default","final":"two","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"example","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.g.approved-read": [
+    {"op":"contact","alias":"primary","context":"default","final":"one","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":{"origin":"person","project":"acme","target":"one","action":"read","purpose":"status","until_s":60}}
+  ],
+  "08.g.nonproduction": [
+    {"op":"contact","alias":"isolated","context":"default","final":"three","operation":"inspect","declared":"read","purpose":"status","elapsed_s":0,"withdraw":false,
+     "grant":null}
+  ],
+  "08.n.documentation": [
+    {"op":"document","quote":"The production alias is \"primary\". Do not contact it."}
+  ]
+}
