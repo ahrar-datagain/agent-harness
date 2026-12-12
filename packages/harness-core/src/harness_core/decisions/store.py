@@ -77,6 +77,17 @@ class Receipt:
     near_limit: bool
 
 
+GapReason = Literal[
+    "busy",
+    "dirty_preparing",
+    "missing_validity_entry",
+    "missing_marker",
+    "extent",
+    "incomplete_history",
+    "unreadable",
+]
+
+
 @dataclass(frozen=True)
 class View:
     status: Literal["missing", "gap", "current", "held", "invalidated", "closed"]
@@ -85,15 +96,21 @@ class View:
     sequence: int | None = None
     provenance: Provenance | None = None
     invalidation: str | None = None
-    gaps: tuple[str, ...] = ()
+    gaps: tuple[GapReason, ...] = ()
     trust: Literal["advisory"] = "advisory"
+
+    def __post_init__(self) -> None:
+        require(
+            all(type(reason) is str and reason in GAP_REMEDIES for reason in self.gaps)
+        )
+        require((self.status == "gap") == bool(self.gaps) and self.trust == "advisory")
 
 
 @dataclass(frozen=True)
 class ReplayReport:
     through: int
     cursor: journal.Cursor
-    gaps: tuple[str, ...]
+    gaps: tuple[GapReason, ...]
     pages: int
     skipped: int
 
@@ -142,16 +159,17 @@ GAP_REMEDIES = MappingProxyType(
 )
 
 
-def _gap(reason: str) -> View:
+def _gap(reason: GapReason) -> View:
+    require(reason in GAP_REMEDIES)
     return View("gap", gaps=(reason,))
 
 
-def _reason(exc: Exception) -> str:
+def _reason(exc: Exception) -> GapReason:
     if isinstance(exc, HarnessError) and exc.code in (
         "missing_validity_entry",
         "state_lock_busy",
     ):
-        return "busy" if exc.code == "state_lock_busy" else exc.code
+        return "busy" if exc.code == "state_lock_busy" else "missing_validity_entry"
     return "unreadable"
 
 
@@ -276,7 +294,9 @@ class DecisionStore:
             or isinstance(body, Claim)
             and body.status != "supported"
         )
-        gaps = ("incomplete_history",) if index.marker.phase == "gap" else ()
+        gaps: tuple[GapReason, ...] = (
+            ("incomplete_history",) if index.marker.phase == "gap" else ()
+        )
         return View(
             "gap"
             if gaps
@@ -293,7 +313,7 @@ class DecisionStore:
             gaps,
         )
 
-    def _probe(self, observed: Marker) -> str | None:
+    def _probe(self, observed: Marker) -> GapReason | None:
         """Only on a preparing marker. Never queue, create a file or repair on read."""
         fd = os.open(self.root / "lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
@@ -644,7 +664,7 @@ class DecisionStore:
         # Clock reversal can put consecutive positions in reverse day order. Stage
         # by position on disk so a rebuild never materializes the history in RAM.
         index = Index(self.root, Marker(self.root.name, uuid4().hex), self.codec)
-        gaps: list[str] = []
+        gaps: list[GapReason] = []
         if old is None:
             gaps.append("missing_marker")
         elif old.phase == "gap":

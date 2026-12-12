@@ -808,7 +808,18 @@ def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
         def skip_fixture_flush(fd: int) -> None:
             pass
 
-        with patch.object(files, "_sync", skip_fixture_flush):
+        from harness_core.decisions.storage import Index
+
+        def omit_fixture_barriers(index: Index) -> None:
+            # All names and bytes were already published by atomic_write.
+            # Do not start a parallel fsync pool for each fixture record.
+            index.changed.clear()
+            index.directories.clear()
+
+        with (
+            patch.object(files, "_sync", skip_fixture_flush),
+            patch.object(Index, "flush", omit_fixture_barriers),
+        ):
             for i in range(n):
                 target.append(event(str(i), body=body, **options), expected_revision=0)
         # Keep directory state identical. A cold shard creation otherwise adds
@@ -833,7 +844,7 @@ def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
         assert _flat(costs[i], costs[i + 3])
 
 
-def test_exclusive_hold_and_read_budget(
+def test_durable_exclusive_hold_and_read_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fs_type: str
 ) -> None:
     import fcntl
@@ -1257,3 +1268,17 @@ def test_probe_races_a_commit(
         assert view.gaps == ("busy",)
     else:
         assert view.version == v
+
+
+def test_gap_vocabulary_is_closed() -> None:
+    from typing import cast, get_args
+
+    from harness_core.decisions import store as backend
+
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        backend._gap(cast(Any, "unknown"))  # pyright: ignore[reportPrivateUsage]
+    assert set(d.GAP_REMEDIES) == set(get_args(d.GapReason))
+    for key in get_args(d.GapReason):
+        assert backend._gap(key).gaps == (key,)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        d.View("gap", gaps=(cast(Any, "unknown"),))

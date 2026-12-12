@@ -30,7 +30,15 @@ from .model import (
     encode,
     publication,
 )
-from .store import GAP_REMEDIES, DecisionStore, Limits, Receipt, ReplayReport, View
+from .store import (
+    GAP_REMEDIES,
+    DecisionStore,
+    GapReason,
+    Limits,
+    Receipt,
+    ReplayReport,
+    View,
+)
 
 __all__ = [
     "Action",
@@ -45,6 +53,7 @@ __all__ = [
     "Finding",
     "GAP_REMEDIES",
     "Gap",
+    "GapReason",
     "Gate",
     "GrantVerifier",
     "Kind",
