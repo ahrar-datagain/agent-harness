@@ -204,6 +204,15 @@ class HarnessPaths:
     def decisions_dir(self) -> Path:
         return self.state / "decisions"
 
+    def evidence_dir(self, stream: str) -> Path:
+        return self.state / "evidence" / safe_name(stream, what="stream")
+
+    def evidence_key(self, stream: str) -> Path:
+        return self.keys_dir / "evidence" / safe_name(stream, what="stream")
+
+    def check_config_dir(self, stream: str) -> Path:
+        return self.project_config_dir(stream) / "checks"
+
     @property
     def skills_dir(self) -> Path:
         return self.state / "skills"

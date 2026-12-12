@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import math
 import os
+import re
 import secrets
 import selectors
 import shutil
@@ -44,7 +45,9 @@ def resolve(argv: tuple[str, ...]) -> tuple[str, ...]:
         raise HarnessError("check_command")
     executable = shutil.which(argv[0])
     if not executable:
-        raise HarnessError("check_executable")
+        raise HarnessError(
+            "check_pinned_missing" if os.path.isabs(argv[0]) else "check_executable"
+        )
     # Keep a venv's interpreter symlink. Resolving it would select a different site.
     return (os.path.abspath(executable), *argv[1:])
 
@@ -61,7 +64,6 @@ def runtime(argv: tuple[str, ...]) -> str:
         h = hashlib.file_digest(fp, "sha256")
     h.update(os.fsencode(argv[0]))
     h.update(sys.platform.encode())
-    h.update(os.fsencode(os.environ.get("PATH", "")))
     return h.hexdigest()
 
 
@@ -70,6 +72,38 @@ def adapter_version() -> str:
     for path in (Path(__file__), Path(events.__file__)):
         h.update(path.read_bytes())
     return h.hexdigest()
+
+
+def variables(names: tuple[str, ...]) -> dict[str, str]:
+    fixed = {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        "SHELL",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "PIP_NO_INDEX",
+        "UV_OFFLINE",
+        "UV_PYTHON_DOWNLOADS",
+        "npm_config_offline",
+    }
+    values: dict[str, str] = {}
+    for name in names:
+        if (
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+            or name in values
+            or name in fixed
+            or name.startswith(
+                ("HARNESS_", "PYTHON", "PYTEST_", "LD_", "DYLD_", "XDG_")
+            )
+        ):
+            raise HarnessError("check_env_name")
+        if name not in os.environ:
+            raise HarnessError("check_env_missing")
+        values[name] = os.environ[name]
+    return values
 
 
 def _env(home: Path) -> dict[str, str]:
@@ -226,6 +260,7 @@ def run_suite(
     collect: bool = False,
     before: Boundary = contextlib.nullcontext,
     checkout: Path | None = None,
+    passthrough: tuple[str, ...] = (),
     roots: tuple[str, ...] = (),
     diagnostics: bool = False,
 ) -> Execution:
@@ -244,6 +279,8 @@ def run_suite(
     ):
         home = Path(raw).resolve()
         env = _env(home)
+        env.update(variables(passthrough))
+        env["PATH"] = os.path.dirname(argv[0]) + os.pathsep + env["PATH"]
         read_fd, write_fd = os.pipe()
         cleanup.callback(os.close, read_fd)
         with os.fdopen(write_fd, "wb"):
@@ -269,7 +306,10 @@ def run_suite(
             prior = cleanup.enter_context(_ownership())
             output = (
                 None
-                if diagnostics and sys.stdout.isatty() and sys.stderr.isatty()
+                if diagnostics
+                and not passthrough
+                and sys.stdout.isatty()
+                and sys.stderr.isatty()
                 else subprocess.DEVNULL
             )
             child: subprocess.Popen[bytes] | None = None
