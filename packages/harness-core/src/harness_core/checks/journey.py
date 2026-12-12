@@ -289,12 +289,23 @@ def receipt_digest(walk: Walk, members: tuple[Digest, ...]) -> Digest:
     return _digest("journey-walk/1", data)
 
 
+def _assigned(request: JourneyRequest) -> scope.ScopeRequest:
+    route = request.freshness.target
+    _require(type(route) is target.TargetRequest)
+    if type(route.scope) is scope.ScopeRequest:
+        return route.scope
+    # A lead may read directly, but a journey needs an assigned reader.
+    raise _Hold(
+        "authority" if type(route.scope) is scope.LeadScopeRequest else "invalid"
+    )
+
+
 def judgment_target(
     request: JourneyRequest, proof: Proof, leadership: Digest
 ) -> Digest:
     """Exact grant terms for issuance and verification on the leadership scope."""
     read = request.freshness
-    assigned = read.target.scope
+    assigned = _assigned(request)
     plan = request.plan
     return _digest(
         "journey-judgment/1",
@@ -426,26 +437,26 @@ def _exercise(rule: Requirement, row: JourneyReceipt, used: set[Digest]) -> None
     _require((rule.flow, rule.variant) == (row.flow, row.variant), "coverage")
     phases = tuple(s.phase for s in row.steps)
     _require(phases[:2] == ("before", "action"), "static-only")
-    _require(
-        phases[2:] == ("visible", "reload", "persisted")
-        and row.steps[3].value == rule.flow,
-        "no-reload",
-    )
+    _require(phases[2:] == ("visible", "reload", "persisted"), "no-reload")
     before, action, visible, reload, persisted = row.steps
+    _require(reload.value == rule.flow, "no-reload")
     _require(action.value == rule.action, "wrong-action")
     _require(
         (before.value, visible.value, persisted.value)
         == (rule.before, rule.visible, rule.persisted),
         "wrong-state",
     )
-    scopes: set[Digest] = set()
+    pre_reload: set[Digest] = set()
+    post_reload: set[Digest] = set()
     for step in row.steps:
         application = _known(step.application, "application")
-        scopes.add(_known(application.evidence, "application"))
+        observations = (
+            post_reload if step.phase in ("reload", "persisted") else pre_reload
+        )
+        observations.add(_known(application.evidence, "application"))
         _require(application.access == rule.access, "wrong-role")
-    initial = _known(before.application, "application")
-    after = _known(reload.application, "application")
-    _require(initial.evidence != after.evidence, "wrong-role")
+    _require(pre_reload.isdisjoint(post_reload), "wrong-role")
+    scopes = pre_reload | post_reload
     evidence = {row.exercise, _known(row.evidence, "evidence")}
     evidence.update(step.evidence for step in row.steps)
     _require(len(evidence) == 2 + len(row.steps), "coverage")
@@ -488,6 +499,7 @@ def _amount(
     actors: set[Digest],
     runs: set[Digest],
     used: set[Digest],
+    sheets: dict[Digest, tuple[Digest, Digest]],
 ) -> None:
     if rule.value is None:
         _require(
@@ -506,6 +518,9 @@ def _amount(
         and calc.evidence not in used,
         "calculation",
     )
+    # One sheet may substantiate multiple amounts, but has one origin.
+    origin = (calc.producer, calc.run)
+    _require(sheets.setdefault(calc.evidence, origin) == origin, "calculation")
     _require(
         calc.spec == rule.value and calc.expected == row.displayed == row.stored,
         "wrong-value",
@@ -522,10 +537,7 @@ def _selection(
     plan, read = request.plan, request.freshness
     qa, suite = plan.private_qa, plan.suite
     route = read.target
-    _require(
-        type(route) is target.TargetRequest and type(route.scope) is scope.ScopeRequest
-    )
-    assigned = route.scope
+    assigned = _assigned(request)
     _require(
         type(assigned.approved) is d.Scope
         and type(assigned.assignment) is assignment.Request
@@ -575,7 +587,7 @@ def _selection(
 
 
 def _leadership(request: JourneyRequest) -> d.VersionRef:
-    assigned = request.freshness.target.scope.assignment
+    assigned = _assigned(request).assignment
     claims = assigned.claims
     _require(
         type(assigned.routes) is assignment.RouteConfig
@@ -593,7 +605,7 @@ def _authorize(
     leadership: d.VersionRef,
     verifier: d.GrantVerifier | None,
 ) -> None:
-    assigned = request.freshness.target.scope.assignment
+    assigned = _assigned(request).assignment
     judge = proof.judgment
     target_id = assignment.leadership_target(
         assigned.routes,
@@ -635,6 +647,7 @@ def _views(
     proof: Proof,
     pins: tuple[d.VersionRef, ...],
     result: freshness.FreshnessResult,
+    suite: coverage.CoverageOutcome,
 ) -> None:
     _require(type(result) is freshness.FreshnessResult)
     if result.verdict != "allow":
@@ -677,7 +690,7 @@ def _views(
             "authority",
         )
     leadership, operator, assessment = result.dependencies
-    assigned = read.target.scope.assignment
+    assigned = _assigned(request).assignment
     _require(
         type(leadership.record) is d.Scope and type(operator.record) is d.Observation
     )
@@ -737,12 +750,18 @@ def _views(
         raise _Hold(lead.reason or "authority", remedy=lead.remedy)
     now = clock.read_ns(clock=store.clock)
     _require(
-        clock.parse_utc_stamp(read.window.start)
+        suite.started_at is not None
+        and clock.parse_utc_stamp(read.window.start)
+        <= clock.parse_utc_stamp(suite.started_at)
         <= clock.parse_utc_stamp(proof.observed_at)
         <= clock.parse_utc_stamp(record.observed_at)
         <= now
         < clock.parse_utc_stamp(read.window.end),
         "stale",
+    )
+    _require(
+        all(clock.parse_utc_stamp(w.expires) > now for w in suite.waivers),
+        "expired-waiver",
     )
 
 
@@ -794,20 +813,20 @@ def check_journey(
         spec = _selection(request, walk, inventory, proof, members)
         result = _suite(store, plan, walk, batch.outcome, coverage_verifier)
         by_id = _join(inventory.requirements, walk.receipts, result)
-        assigned = read.target.scope
+        assigned = _assigned(request)
         actors = {judge.actor, plan.operator, assigned.approved.actor}
         runs = {judge.run, walk.operator_run, assigned.run}
+        producer_runs = {
+            walk.producer_run,
+            spec.producer.run,
+            plan.suite.run,
+            read.inventory.publisher.run,
+        }
         _require(
-            len(actors) == len(runs) == 3
-            and judge.run
-            not in (
-                walk.producer_run,
-                spec.producer.run,
-                plan.suite.run,
-                read.inventory.publisher.run,
-            ),
+            len(actors) == len(runs) == 3 and judge.run not in producer_runs,
             "authority",
         )
+        runs.update(producer_runs)
         used: set[Digest] = set()
         for rule in inventory.requirements:
             try:
@@ -815,9 +834,10 @@ def check_journey(
             except _Hold as refusal:
                 return replace(refusal.result, cases=(rule.case_id,))
         # Check calculator lineage against evidence from the whole exercise batch.
+        sheets: dict[Digest, tuple[Digest, Digest]] = {}
         for rule in inventory.requirements:
             try:
-                _amount(rule, by_id[rule.case_id], actors, runs, used)
+                _amount(rule, by_id[rule.case_id], actors, runs, used, sheets)
             except _Hold as refusal:
                 return replace(refusal.result, cases=(rule.case_id,))
         auth = _known(journey_verifier, "unverified")
@@ -833,7 +853,7 @@ def check_journey(
             freshness_verifier=freshness_verifier,
             dependencies=pins,
         )
-        _views(store, request, proof, pins, current)
+        _views(store, request, proof, pins, current, result)
         return JourneyResult("allow", "complete", cases=members, proof=proof)
     except _Hold as hold:
         return hold.result

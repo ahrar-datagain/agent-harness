@@ -154,46 +154,6 @@ def test_private_copy_fixture_has_a_mediated_read() -> None:
         )
 
 
-def passing_suite(
-    binding: coverage.CoverageBinding,
-    required: frozenset[str],
-    report: Facts,
-    *,
-    started_at: str,
-) -> coverage.CoverageOutcome:
-    """Construct a clean outcome with the observed suite start."""
-
-    shard = gate(report)
-    attempts = tuple(
-        coverage.Attempt(
-            shard=shard.lane,
-            case_id=digest(row["case"]),
-            number=row["number"],
-            outcome=row["outcome"],
-            evidence=digest(row["evidence"]),
-        )
-        for row in report["attempts"]
-    )
-    executed = frozenset(a.case_id for a in attempts)
-    assert executed == required and all(a.outcome == "passed" for a in attempts)
-    assert shard.verdict == "ok"
-    return coverage.CoverageOutcome(
-        binding=binding,
-        started_at=started_at,
-        status="complete",
-        verdict="allow",
-        reason=None,
-        issues=(),
-        expected=required,
-        required=required,
-        discovered=executed,
-        selected=executed,
-        executed=executed,
-        attempts=attempts,
-        gates=(shard,),
-    )
-
-
 def with_freshness(
     trial: targets.Fixture,
     revision: str,
@@ -204,6 +164,7 @@ def with_freshness(
     result_digest: str,
     resolve: Callable[[], str | None],
     check: Callable[..., Decision],
+    window_start_s: int,
 ) -> Decision:
     """Publish one local walkthrough and resolve only the authenticated reading."""
 
@@ -236,7 +197,7 @@ def with_freshness(
         inventory=targets.inventory(trial),
         request_id=digest("request"),
         turn=digest("turn"),
-        window=targets.MINUTE,
+        window=replace(targets.MINUTE, start=clock.utc_stamp(window_start_s * 10**9)),
         expected=(spec,),
     )
     reading = freshness.Reading(
@@ -309,15 +270,19 @@ class BatchVerifier:
     request: object
     batch: object
     trace: Trace
-    reply: object = True
+    answer: object = True
+
+    @property
+    def calls(self) -> int:
+        return self.trace.verifier_calls
 
     def verify(self, request: object, batch: object, /) -> bool:
         self.trace.verifier_calls += 1
-        if isinstance(self.reply, Exception):
-            raise self.reply
+        if isinstance(self.answer, Exception):
+            raise self.answer
         if request != self.request or batch != self.batch:
             return False
-        return cast(bool, self.reply)
+        return cast(bool, self.answer)
 
 
 def weak(
@@ -451,7 +416,7 @@ def requirement(data: Facts) -> j.Requirement:
         access(other),
         digest(other["denial"]),
         value_spec(data) if "field" in data else None,
-        digest("calculator") if "field" in data else None,
+        actor(data.get("calculator", "calculator")) if "field" in data else None,
     )
 
 
@@ -474,6 +439,7 @@ def receipt(row: Facts, source: Facts | None) -> j.JourneyReceipt:
         observed = row.get(
             "reload_application" if phase in ("reload", "persisted") else "application"
         )
+        observed = row.get("applications", {}).get(phase, observed)
         if phase == switch.get("at"):
             observed = switch["application"]
         item = j.Step(
@@ -530,7 +496,10 @@ def walk(step: Facts) -> j.Walk | None:
         actor(data["operator_run"]),
         actor(data["producer_run"]),
         clock.utc_stamp(data.get("observed_s", suites.USE_S) * 10**9),
-        tuple(receipt(row, step.get("source")) for row in step["receipts"]),
+        tuple(
+            receipt(row, row.get("source", step.get("source")))
+            for row in step["receipts"]
+        ),
     )
     object.__setattr__(batch, "generation", data["generation"])
     return batch
@@ -550,66 +519,65 @@ def attempts(report: Facts) -> tuple[coverage.Attempt, ...]:
 
 
 def suite(
-    trial: targets.Fixture,
+    parent: d.VersionRef,
     step: Facts,
-) -> tuple[coverage.CoverageBinding, coverage.CoverageOutcome, suites.Authority]:
+) -> tuple[coverage.CoverageBinding, coverage.CoverageOutcome, BatchVerifier]:
+    """Issue real coverage, then authenticate that exact outcome at use."""
     report, run = step["report"], step["suite"]
-    rows = attempts(report)
-    shard = gate(report)
-    declarations = [run["predeclared_xfail"]] if "predeclared_xfail" in run else []
-    inventory = suites.inventory(
-        {
-            "plan": {report["shard"]: [a["case"] for a in report["attempts"]]},
-            "expected_failures": declarations,
+    pool = step.get("pool")
+    if pool is None:
+        rows = report["attempts"]
+        names = [a["case"] for a in rows]
+        pool = {
+            "project": step["project"],
+            "retry": suites.NO_RETRY,
+            "plan": {report["shard"]: names},
+            "expected_failures": [run["predeclared_xfail"]]
+            if "predeclared_xfail" in run
+            else [],
+            "reports": [
+                dict(
+                    report,
+                    discovered=names,
+                    selected=names,
+                    ran=gate(report).tests_ran,
+                    attempts=[(a["case"], a["number"], a["outcome"]) for a in rows],
+                )
+            ],
         }
-    )
-    parent = trial.request.intake.scope
-    assert parent
-    binding = coverage.CoverageBinding(
+    pin, adapter, issuer = suites.prepare(pool)
+    batch = adapter.batch
+    assert batch and batch.reports and batch.provenance
+    binding = replace(
+        pin,
         scope=parent,
         run=actor(run["run"]),
-        suite=inventory.suite,
-        invocation=digest("invocation"),
-        runner=digest("runner"),
-        runner_version=digest("version"),
-        adapter=digest("adapter"),
         revision=digest(step["policy"]["revision"]),
         environment=f.ENVIRONMENT,
-        venue="private",
         mode="local",
         release_id=f.RELEASE,
-        inventory=coverage.inventory_digest(inventory),
-        gate_digest=digest("gate"),
     )
-    if pool := step.get("pool"):
-        _, _, authority = suites.prepare(pool)
-        binding = replace(
-            binding, inventory=coverage.inventory_digest(authority.inventory)
-        )
-        return (
-            binding,
-            replace(suites.candidate(pool), binding=binding),
-            replace(authority, binding=binding),
-        )
     actual = replace(binding, revision=digest(run["revision"]))
-    started = clock.utc_stamp(suites.START_S * 10**9)
-    members = frozenset(a.case_id for a in rows)
-    result = coverage.CoverageOutcome(
+    reports = tuple(replace(r, binding=actual) for r in batch.reports)
+    if "pool" not in step:
+        # Keep the recorder's exact evidence pointers in the static lane.
+        (lane,) = reports
+        issuer.attempts = attempts(report)
+        reports = (replace(lane, attempts=issuer.attempts),)
+    issuer.binding = actual
+    adapter.batch = replace(
+        batch,
         binding=actual,
-        status="complete",
-        verdict="allow",
-        reason=None,
-        started_at=started,
-        expected=members,
-        required=members,
-        discovered=members,
-        selected=members,
-        executed=members,
-        attempts=rows,
-        gates=(shard,),
-        xfailed=frozenset(a.case_id for a in rows if a.outcome == "xfail"),
+        provenance=replace(batch.provenance, run=actual.run),
+        reports=reports,
     )
-    return binding, result, suites.Authority(binding, inventory, (shard,), rows, True)
+    # A later suite is valid on its own clock even when it postdates the walk.
+    issued = clock.ManualClock(max(suites.START_S, suites.USE_S) * 10**9)
+    outcome = coverage.check_coverage(
+        actual, adapter=adapter, verifier=issuer, clock=issued
+    )
+    assert outcome.verdict == "allow" and issuer.calls == adapter.reads == 1
+    return binding, outcome, BatchVerifier(deepcopy(actual), deepcopy(outcome), Trace())
 
 
 def publish_slot(trial: targets.Fixture, step: Facts) -> d.VersionRef:
@@ -772,7 +740,7 @@ class Session:
     request: j.JourneyRequest
     batch: j.JourneyBatch
     receipts: freshness.Resolver
-    source: suites.Authority
+    source: BatchVerifier
     observations: freshness.FreshnessVerifier | None
     authority: BatchVerifier | None
 
@@ -840,6 +808,8 @@ def run_session(
         sampled = list(original(versions, **kwargs))
         if judge and judge.pin in versions:
             trace.snapshots.append(tuple(pins[p] for p in versions if p in pins))
+            if delay := step.get("snapshot_delay_s"):
+                trial.clock.advance(delay)
             for i, pin in enumerate(versions):
                 data = current.get(pins.get(pin))
                 if not data:
@@ -916,7 +886,9 @@ def decision(
         names = tuple(r["case"] for r in step["requirements"])
         members = tuple(r.case_id for r in required)
         slot = publish_slot(trial, step)
-        binding, result, source = suite(trial, step)
+        parent = trial.request.intake.scope
+        assert parent
+        binding, result, source = suite(parent, step)
         generation = digest("map-source")
         inventory = (
             None
@@ -995,6 +967,7 @@ def decision(
             observed,
             resolve,
             check,
+            step.get("window_start_s", 0),
         )
 
 
@@ -2091,44 +2064,13 @@ def test_executed_xfail_is_never_a_journey_pass(cases: Cases) -> None:
 
 def test_landed_suite_checks_the_start_and_the_requested_revision(cases: Cases) -> None:
     step = sample(cases)
-    inventory = suites.inventory({"plan": {"one": ["a"]}})
-    pin = coverage.CoverageBinding(
-        scope=suites.scope("acme"),
-        run=digest("suite-run"),
-        suite=inventory.suite,
-        invocation=digest("invocation"),
-        runner=digest("runner"),
-        runner_version=digest("version"),
-        adapter=digest("adapter"),
-        revision=digest("r2"),
-        environment=f.ENVIRONMENT,
-        venue="private",
-        mode="local",
-        release_id=f.RELEASE,
-        inventory=coverage.inventory_digest(inventory),
-        gate_digest=digest("gate"),
-    )
-    approved = coverage.Attempt(
-        shard=digest("one"),
-        case_id=digest("a"),
-        number=1,
-        outcome="passed",
-        evidence=digest("check-a"),
-    )
-    source = suites.Authority(
-        pin,
-        inventory,
-        (suites.gate({"shard": "one", "ran": 1}),),
-        (approved,),
-        True,
-    )
-    timer = clock.ManualClock(suites.START_S * 10**9)
-    outcome = passing_suite(
-        pin,
-        frozenset(digest(r["case"]) for r in step["requirements"]),
-        step["report"],
-        started_at=clock.utc_stamp(timer.now_ns()),
-    )
+    pin, outcome, source = suite(suites.scope(step["project"]), step)
+    required = frozenset(digest(r["case"]) for r in step["requirements"])
+    executed, attempts = outcome.executed, outcome.attempts
+    (shard,) = outcome.gates
+    assert executed == required and all(a.outcome == "passed" for a in attempts)
+    assert shard.verdict == "ok"
+    timer = clock.ManualClock(suites.USE_S * 10**9)
     timer.advance(1)
 
     def verify(candidate: coverage.CoverageOutcome) -> Decision:
@@ -2144,6 +2086,10 @@ def test_landed_suite_checks_the_start_and_the_requested_revision(cases: Cases) 
     stale = replace(outcome, binding=replace(pin, revision=digest("r1")))
     assert verify(stale) == ("hold", "binding-mismatch", "invalid")
     assert source.calls == 1
+    # Another valid start is still not the start recorded by the issuer.
+    changed = replace(outcome, started_at=clock.utc_stamp((suites.START_S + 1) * 10**9))
+    assert verify(changed) == ("hold", "unverified", "invalid")
+    assert source.calls == 2
 
 
 # Supplemental receiver checks
@@ -2307,8 +2253,7 @@ def test_grant_read_and_gate_faults(cases: Cases) -> None:
     assert decision(sample(cases), invoke=probe) == ALLOW
 
 
-@pytest.mark.parametrize("owner", [0, 1])
-def test_dynamic_pool_idle_skip_and_exact_shard(cases: Cases, owner: int) -> None:
+def with_idle_skip(cases: Cases, owner: int) -> Facts:
     step = sample(cases)
     pool = suites.scheduled(3, (owner, 0, 1, 2), True)
     pool["waivers"][0]["environment"] = "environment"
@@ -2323,8 +2268,14 @@ def test_dynamic_pool_idle_skip_and_exact_shard(cases: Cases, owner: int) -> Non
     assert a.shard == digest(row["shard"])
     row["evidence"] = f"{a.shard}-case-0-1"
     assert digest(row["evidence"]) == a.evidence
+    return step
+
+
+@pytest.mark.parametrize("owner", [0, 1])
+def test_dynamic_pool_idle_skip_and_exact_shard(cases: Cases, owner: int) -> None:
+    step = with_idle_skip(cases, owner)
     assert decision(step) == ALLOW
-    row["shard"] = pool["reports"][2]["shard"]
+    step["receipts"][0]["shard"] = step["pool"]["reports"][2]["shard"]
     require_hold(step, "coverage")
 
 
@@ -2492,3 +2443,110 @@ def test_one_snapshot_cost_and_planted_second_read(cases: Cases) -> None:
     for selected, unrelated in ((1, 1), (1, 1000), (1000, 1)):
         assert decision(sized(sample(cases), selected), invoke=measure) == ALLOW
     assert counts[0] == counts[1] == counts[2]
+
+
+@pytest.mark.parametrize(("inside", "outside"), [(15, 0), (20, 21), (20, 31)])
+def test_suite_start_within_walk_window(
+    cases: Cases, inside: int, outside: int
+) -> None:
+    step = sample(cases)
+    step["window_start_s"] = 15
+
+    def later(session: Session) -> j.JourneyResult:
+        session.trial.clock.advance(10)
+        return session.check()
+
+    # The synthetic issuer and its independent verifier agree on the start.
+    # Walk at 20, judgment at 21, receiver at 31.
+    with patch.object(suites, "START_S", inside):
+        assert decision(step, invoke=later) == ALLOW
+    with patch.object(suites, "START_S", outside):
+        assert weak(step) == ALLOW
+        assert decision(step, invoke=later) == ("hold", "stale", "invalid")
+
+
+@pytest.mark.parametrize("delay", [1, 10])
+def test_waiver_still_valid_at_final_snapshot(cases: Cases, delay: int) -> None:
+    step = with_idle_skip(cases, 0)
+    step["pool"]["waivers"][0]["expires_s"] = 22
+    assert decision(step) == ALLOW
+    step["snapshot_delay_s"] = delay
+    trace = Trace()
+    assert weak(step) == ALLOW
+    actual = decision(step, trace=trace)
+    assert trace.coverage_calls == trace.verifier_calls == len(trace.snapshots) == 1
+    assert actual == ("hold", "expired-waiver", "invalid")
+
+
+@pytest.mark.parametrize("producer", ["walk", "suite", "inventory"])
+def test_calculator_cannot_borrow_producer_run(cases: Cases, producer: str) -> None:
+    step = sample(cases, AMOUNT)
+    assert decision(step) == ALLOW
+    step["source"]["run"] = {
+        "walk": step["observed"]["producer_run"],
+        "suite": step["suite"]["run"],
+        "inventory": "lead-run",
+    }[producer]
+    require_hold(step, "calculation", "display")
+
+
+@pytest.mark.parametrize("changed", ["producer", "run"])
+def test_shared_sheet_requires_same_lineage(cases: Cases, changed: str) -> None:
+    step = sized(sample(cases, AMOUNT), 2)
+    rule = step["requirements"][1]
+    row = step["receipts"][1]
+    rule["field"] = "subtotal"
+    sheet = row["source"] = dict(step["source"], field="subtotal", discount=0)
+    row["displayed"] = row["stored"] = source_total(sheet)
+    assert row["displayed"] != step["receipts"][0]["displayed"]
+    assert decision(step) == ALLOW
+
+    # A separately authorized calculator or a new run may issue a new sheet.
+    sheet[changed] = "another"
+    if changed == "producer":
+        rule["calculator"] = sheet["producer"]
+    sheet["evidence"] = "new-sheet"
+    assert decision(step) == ALLOW
+    sheet["evidence"] = step["source"]["evidence"]
+    require_hold(step, "calculation", "display")
+
+
+def test_calculation_cannot_reuse_later_exercise(cases: Cases) -> None:
+    step = sized(sample(cases, AMOUNT), 2)
+    assert decision(step) == ALLOW
+    step["receipts"][0]["source"] = dict(
+        step["source"], evidence=step["receipts"][1]["exercise"]
+    )
+    require_hold(step, "calculation", "display")
+
+
+@pytest.mark.parametrize("earlier", ["before", "action", "visible"])
+@pytest.mark.parametrize("later", ["reload", "persisted"])
+def test_post_reload_scope_is_fresh(cases: Cases, earlier: str, later: str) -> None:
+    step = sample(cases)
+    row = step["receipts"][0]
+    observations = row["applications"] = {
+        phase: dict(row["application"], evidence=f"scope-{phase}")
+        for phase, _ in row["events"]
+    }
+    assert decision(step) == ALLOW
+    observations[later] = observations[earlier]
+    require_hold(step, "wrong-role", "label")
+
+
+def test_lead_scope_cannot_replace_assignment(cases: Cases) -> None:
+    step = sample(cases)
+    assert decision(step) == ALLOW
+    with f.scope_fixture(
+        step["project"], action="read", role="lead", targets=(targets.THREE,)
+    ) as lead:
+
+        def as_lead(session: Session) -> j.JourneyResult:
+            read = session.request.freshness
+            read = replace(read, target=replace(read.target, scope=lead.request))
+            return replace(
+                session, request=replace(session.request, freshness=read)
+            ).check()
+
+        assert weak(step) == ALLOW
+        assert decision(step, invoke=as_lead) == ("hold", "authority", "invalid")
