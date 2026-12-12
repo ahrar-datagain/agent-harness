@@ -1,0 +1,16 @@
+# Exclusive limits. Refuse truncation and warn at 80% of each limit.
+# Largest measured shipped tree 31,129 bytes x 2, rounded up to 4 KiB.
+total_bytes = 65536
+# https://antigravity.google/docs/skills/ lists 24,000 body bytes preloaded,
+# then 46,080 bytes or 800 lines per read. Count the whole entry including headers.
+# Historical entry 14,240 bytes x 1.5 rounded up to 1 KiB and 181 lines x 2
+# rounded up to 100 lines. The line guard also stays below Claude's 500 lines.
+entry_bytes = 21504
+entry_lines = 400
+# https://code.claude.com/docs/en/skills caps reattachment after compaction
+# at 5,000 tokens per entry and 25,000 total. Token conversion UNPROVEN.
+# Dense technical Markdown measured 2.2048 bytes per proxy piece.
+# 5,000 x 2.2048 x 0.90 = 9,921.6 bytes, rounded down to 512-byte multiples.
+# Recheck by counting real tokens and testing the final sentinel after resume.
+# Codex local skill read limit UNPROVEN. Discovery budgets concern metadata.
+resume_bytes = 9728

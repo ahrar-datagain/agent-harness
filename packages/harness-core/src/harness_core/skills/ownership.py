@@ -1,0 +1,328 @@
+"""Ownership evidence is kept outside discovery. Never inspect a foreign target."""
+
+import ctypes
+import errno
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from threading import Lock
+from typing import Any, cast
+
+from harness_core import files
+from harness_core.errors import HarnessError
+from harness_core.paths import safe_name
+
+from . import tree
+from .manifest import DIGEST
+
+SCHEMA = "agent-harness/skill-ownership/1"
+
+
+@dataclass(frozen=True)
+class Identity:
+    mode: str
+    owner_uid: int
+    dev: int
+    ino: int
+    target: str | None
+    copy_id: str | int | None
+
+
+# struct file_handle from fcntl.h, with MAX_HANDLE_SZ bytes for f_handle.
+class Handle(ctypes.Structure):
+    _fields_ = [
+        ("size", ctypes.c_uint),
+        ("kind", ctypes.c_int),
+        ("body", ctypes.c_ubyte * 128),
+    ]
+
+
+def copy_generation(path: Path, info: os.stat_result) -> str | int | None:
+    """A directory inode may be recycled immediately after removal.
+
+    Linux file_handle is an opaque filesystem identity, distinct across
+    generations on the probed filesystem. Only its digest enters the receipt.
+    """
+    if sys.platform == "darwin":
+        born = getattr(info, "st_birthtime_ns", None)
+        if type(born) is int and born > 0:
+            return born
+    if sys.platform != "linux":
+        return None
+    name_to_handle = getattr(
+        ctypes.CDLL(None, use_errno=True), "name_to_handle_at", None
+    )
+    if name_to_handle is None:
+        return None
+
+    name_to_handle.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.POINTER(Handle),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+    ]
+    name_to_handle.restype = ctypes.c_int
+    handle = Handle(128)
+    mount = ctypes.c_int()
+    with tree.directory(path.parent) as parent:
+        ctypes.set_errno(0)
+        if name_to_handle(
+            parent, os.fsencode(path.name), ctypes.byref(handle), ctypes.byref(mount), 0
+        ):
+            code = ctypes.get_errno()
+            if code in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EOVERFLOW):
+                return None
+            raise OSError(code, "file identity")
+    if not 0 < handle.size <= 128:
+        return None
+    # The kernel mount id can change across boots. Exclude it and any padding.
+    kind = handle.kind.to_bytes(4, "big", signed=True)
+    return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
+
+
+_PROVEN: dict[int, bool] = {}
+_LOCK = Lock()
+
+
+def _probe_generation(scratch: Path) -> bool:
+    with tempfile.TemporaryDirectory(dir=scratch) as area:
+        first, second = Path(area) / "first", Path(area) / "second"
+        first.mkdir()
+        original = copy_generation(first, first.lstat())
+        if original is None:
+            return False
+        first.rename(second)
+        if copy_generation(second, second.lstat()) != original:
+            return False
+        (second / "probe").touch()
+        if copy_generation(second, second.lstat()) != original:
+            return False
+        (second / "probe").unlink()
+        second.rmdir()
+        second.mkdir()
+        fresh = copy_generation(second, second.lstat())
+        return fresh is not None and fresh != original
+
+
+def stable_identity(scratch: Path) -> bool:
+    """Prove copy identity on this volume before trusting it in a mutation."""
+    volume = scratch.stat().st_dev
+    with _LOCK:
+        if volume not in _PROVEN:
+            try:
+                _PROVEN[volume] = _probe_generation(scratch)
+            except OSError:
+                raise HarnessError("skill_identity_probe_failed") from None
+        return _PROVEN[volume]
+
+
+def identify(path: Path) -> Identity | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    target = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+    mode = (
+        "link"
+        if target is not None
+        else "copy"
+        if stat.S_ISDIR(info.st_mode)
+        else "other"
+    )
+    generation = copy_generation(path, info) if mode == "copy" else None
+    return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
+
+
+@dataclass(frozen=True)
+class Pending:
+    old: Identity | None
+    stage: str
+    cross: bool
+
+
+@dataclass(frozen=True)
+class Receipt:
+    destination_key: str
+    skill: str
+    identity: Identity
+    release_id: str
+    generation: int
+    pending: Pending | None
+
+    def document(self) -> dict[str, files.JSON]:
+        return {
+            "schema": SCHEMA,
+            "destination_key": self.destination_key,
+            "skill": self.skill,
+            **asdict(self.identity),
+            "release_id": self.release_id,
+            "generation": self.generation,
+            "pending": asdict(self.pending) if self.pending else None,
+        }
+
+
+def _identity(data: dict[str, Any]) -> Identity:
+    fields = Identity(
+        *(data[k] for k in ("mode", "owner_uid", "dev", "ino", "target", "copy_id"))
+    )
+    if (
+        fields.mode not in ("copy", "link")
+        or any(
+            type(n) is not int or n < 0
+            for n in (fields.owner_uid, fields.dev, fields.ino)
+        )
+        or fields.owner_uid not in (os.geteuid(), 0)
+        or (
+            fields.mode == "link"
+            and (not isinstance(fields.target, str) or not fields.target)
+        )
+        or (fields.mode == "link" and fields.copy_id is not None)
+        or (
+            fields.mode == "copy"
+            and (
+                fields.target is not None
+                or not fields.copy_id
+                or not (
+                    (
+                        isinstance(fields.copy_id, str)
+                        and DIGEST.fullmatch(fields.copy_id)
+                    )
+                    or (type(fields.copy_id) is int and fields.copy_id > 0)
+                )
+            )
+        )
+    ):
+        raise ValueError
+    return fields
+
+
+def _parse(value: object) -> Receipt:
+    data = cast(dict[str, Any], value)
+    try:
+        pending = None
+        if data["pending"] is not None:
+            op = data["pending"]
+            stage = safe_name(op["stage"], what="stage")
+            if type(op["cross"]) is not bool:
+                raise ValueError
+            pending = Pending(
+                _identity(op["old"]) if op["old"] else None, stage, op["cross"]
+            )
+        record = Receipt(
+            data["destination_key"],
+            safe_name(data["skill"], what="skill"),
+            _identity(data),
+            data["release_id"],
+            data["generation"],
+            pending,
+        )
+        if (
+            type(record.generation) is not int
+            or record.generation < 1
+            or not DIGEST.fullmatch(record.destination_key)
+            or not DIGEST.fullmatch(record.release_id)
+            or record.document() != data
+        ):
+            raise ValueError
+        return record
+    except ValueError, KeyError, TypeError, HarnessError:
+        raise HarnessError("skill_ownership_invalid") from None
+
+
+def external(path: Path | None) -> dict[str, Receipt]:
+    if path is None:
+        return {}
+    try:
+        with tree.directory(path.absolute().parent, owned=True) as parent:
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+                raise ValueError
+            data = json.loads(tree.read(path, info))
+        if not isinstance(data, list):
+            raise ValueError
+        result: dict[str, Receipt] = {}
+        for item in cast(list[object], data):
+            record = _parse(item)
+            if record.pending or record.destination_key in result:
+                raise ValueError
+            result[record.destination_key] = record
+        return result
+    except OSError, ValueError, RecursionError:
+        raise HarnessError("skill_ownership_invalid") from None
+
+
+@dataclass(frozen=True)
+class Destination:
+    path: Path
+    state: Path
+    source: Path
+    releases_root: Path | None
+    mode: str
+
+    @property
+    def key(self) -> str:
+        return hashlib.sha256(os.fsencode(self.path)).hexdigest()
+
+    @property
+    def private(self) -> Path:
+        return self.state / self.key
+
+    @property
+    def receipt(self) -> Path:
+        return self.private / "receipt.json"
+
+    def read(self, evidence: dict[str, Receipt]) -> Receipt | None:
+        try:
+            with tree.directory(self.private, owned=True) as fd:
+                if os.fstat(fd).st_mode & 0o077:
+                    raise HarnessError("skill_ownership_invalid")
+                doc = files.read_state(self.receipt, default=False)
+        except FileNotFoundError:
+            doc = False
+        record = _parse(doc) if doc is not False else evidence.get(self.key)
+        if record and (
+            record.destination_key != self.key or record.skill != self.path.name
+        ):
+            raise HarnessError("skill_ownership_invalid")
+        return record
+
+    def save(self, record: Receipt) -> None:
+        files.update_state(self.receipt, lambda _: record.document())
+
+    def approved_link(self, target: str) -> bool:
+        """Only direct version children of an explicitly approved root can be cold."""
+        root = self.releases_root
+        if root is None:
+            return False
+        path = Path(target)
+        if (
+            path.name != self.path.name
+            or path.parent.name != "skills"
+            or path.parent.parent.parent != root
+        ):
+            return False
+        try:
+            version = safe_name(path.parent.parent.name, what="version")
+            if target != str(root / version / "skills" / self.path.name):
+                return False
+            with tree.directory(root, owned=True):
+                try:
+                    with tree.directory(path, owned=True):
+                        return True
+                except FileNotFoundError:
+                    return True  # Exact target whose release has disappeared.
+        except OSError, HarnessError:
+            return False
+
+    def managed(self, identity: Identity, record: Receipt | None) -> bool:
+        if identity.owner_uid not in (0, os.geteuid()):
+            return False
+        if record and record.identity == identity:
+            return True
+        return identity.target is not None and self.approved_link(identity.target)

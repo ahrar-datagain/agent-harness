@@ -1,0 +1,33 @@
+{
+  "harness_version": "0.0.0",
+  "schema": "agent-harness/skills/1",
+  "skills": {
+    "centaur": [
+      {
+        "bytes": 5963,
+        "path": "SKILL.md",
+        "sha256": "9b2dca4486f769942e4d422a2c27f96f4be46fe9c0bc3337f2965d125f06e6cd"
+      },
+      {
+        "bytes": 4805,
+        "path": "references/evidence-ladder.md",
+        "sha256": "ef6c0c86846ec645d7dcd7b65ba317c3ac274f222f723de7fdb840aa0309e03a"
+      },
+      {
+        "bytes": 4982,
+        "path": "references/examples.md",
+        "sha256": "65cb20b169bce11f5fec4ce3b296c22cd5af262bd2741ff98e517ec7e3472d40"
+      },
+      {
+        "bytes": 7678,
+        "path": "references/hands-free.md",
+        "sha256": "8656c4829b33029c9bdbafc963821f097e92c8954617bc5dc145b552f0f6afa0"
+      },
+      {
+        "bytes": 7509,
+        "path": "references/lead-playbook.md",
+        "sha256": "3c6fee5bf903ab05b68a01898d4ca7735460319640ed32a06f816aec502e4529"
+      }
+    ]
+  }
+}

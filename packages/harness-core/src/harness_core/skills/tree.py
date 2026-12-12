@@ -1,0 +1,104 @@
+"""Shared file walk for release generation, validation and installed skill comparisons."""
+
+import hashlib
+import os
+import stat
+import unicodedata
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+
+from harness_core.errors import HarnessError
+
+DIR = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+
+
+@contextmanager
+def directory(path: Path, *, owned: bool = False) -> Generator[int]:
+    """Open each component relative to the preceding handle. Never follow a parent link."""
+    fd = os.open("/", DIR)
+    try:
+        for component in path.absolute().parts[1:]:
+            if component == "..":
+                raise HarnessError("skill_tree_path")
+            child = os.open(component, DIR, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if owned and os.fstat(fd).st_uid not in (0, os.geteuid()):
+                raise HarnessError("skill_tree_owner")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def key(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino
+
+
+def valid_path(rel: str) -> bool:
+    return (
+        all(part not in ("", ".", "..") for part in rel.split("/"))
+        and "\\" not in rel
+        and ":" not in rel
+        and rel.isprintable()
+        and unicodedata.normalize("NFC", rel) == rel
+    )
+
+
+def inventory(folder: Path) -> dict[str, os.stat_result]:
+    """Include dotfiles, refuse links/special files and ambiguous portable names."""
+    result: dict[str, os.stat_result] = {}
+
+    def walk(fd: int, prefix: str) -> None:
+        before = os.fstat(fd)
+        names: set[str] = set()
+        for name in os.listdir(fd):
+            if name.casefold() in names or not valid_path(name):
+                raise HarnessError("skill_tree_path")
+            names.add(name.casefold())
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(name, DIR, dir_fd=fd)
+                try:
+                    walk(child, prefix + name + "/")
+                finally:
+                    os.close(child)
+            elif stat.S_ISREG(info.st_mode):
+                result[prefix + name] = info
+            else:
+                raise HarnessError("skill_tree_type")
+        if key(os.fstat(fd)) != key(before):
+            raise HarnessError("skill_tree_changed")
+
+    with directory(folder) as root:
+        walk(root, "")
+    return dict(sorted(result.items()))
+
+
+def read(
+    path: Path, expected: os.stat_result | None = None, *, digest: bool = False
+) -> bytes:
+    """Hash in a stream on the presence path, without opening a pipe or chasing a link."""
+    with directory(path.parent) as parent:
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent
+        )
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise HarnessError("skill_tree_type")
+            before = key(expected if expected is not None else info)
+            if key(info) != before:
+                raise HarnessError("skill_tree_changed")
+            data = (
+                hashlib.file_digest(source, "sha256").digest()
+                if digest
+                else source.read()
+            )
+            if (
+                key(os.fstat(fd)) != before
+                or key(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
+                != before
+            ):
+                raise HarnessError("skill_tree_changed")
+            return data

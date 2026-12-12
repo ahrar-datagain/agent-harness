@@ -1,0 +1,333 @@
+"""Classify once per physical destination and expose evidence per requested scope."""
+
+from collections.abc import Sequence
+from contextlib import nullcontext
+from dataclasses import replace
+from pathlib import Path
+from types import MappingProxyType
+from typing import NamedTuple
+
+from harness_core import files
+from harness_core.clock import SYSTEM, Clock
+from harness_core.errors import HarnessError
+
+from . import install, manifest, tree
+from .ownership import Destination, Identity, Receipt, external, identify
+from .report import Discovery, Home, Observation, Outcome, Report, Row, State
+from .snapshot import Snapshot, Visit
+
+
+class Status(NamedTuple):
+    state: State
+    reason: str | None = None
+
+
+class Change(NamedTuple):
+    before: Status
+    final: Status
+    action: str = "none"
+    backup: Path | None = None
+
+
+def _locations(
+    root: Path, homes: Sequence[Home], state: Path, releases: Path | None
+) -> dict[Path, str]:
+    if not homes or (releases is not None and root.parent != releases):
+        raise HarnessError("skill_locations_invalid")
+    if releases is not None:
+        try:
+            with tree.directory(releases, owned=True):
+                pass
+        except FileNotFoundError:
+            pass  # The manifest loader will report an unavailable installation.
+        except OSError, HarnessError:
+            raise HarnessError("skill_locations_invalid") from None
+    protected = (releases or root, state)
+    modes: dict[Path, str] = {}
+    for home in homes:
+        folder = home.skills_dir.resolve()
+        if (
+            home.mode not in ("copy", "link")
+            or not home.provider
+            or modes.setdefault(folder, home.mode) != home.mode
+        ):
+            raise HarnessError("skill_locations_invalid")
+    locations = {*protected, *modes}
+    if len(locations) != len(modes) + 2 or any(
+        parent in locations for path in locations for parent in path.parents
+    ):
+        raise HarnessError("skill_locations_invalid")
+    return modes
+
+
+def _sources(
+    root: Path, spec: manifest.Manifest, visit: Visit
+) -> dict[str, str | None]:
+    issues = {
+        name: visit.compare(root / "skills" / name, spec.release_id, rows)
+        for name, rows in spec.skills.items()
+    }
+    try:
+        if (
+            manifest.folders(root) != tuple(spec.skills)
+            or manifest.load(root, spec.release_id) != spec
+        ):
+            raise HarnessError("skill_source_changed")
+    except OSError, HarnessError:
+        return dict.fromkeys(spec.skills, "skill_source_changed")
+    return issues
+
+
+def _classify(
+    dest: Destination,
+    obj: Identity | None,
+    record: Receipt | None,
+    spec: manifest.Manifest,
+    issue: str | None,
+    visit: Visit,
+) -> Status:
+    if obj is None:
+        return Status("missing", "skill_missing")
+    if not dest.managed(obj, record):
+        return Status("foreign", "skill_path_occupied")
+    if obj.target is not None:
+        if obj.target != str(dest.source):
+            try:
+                with tree.directory(Path(obj.target), owned=True):
+                    return Status("stale_link", "skill_prior_release")
+            except FileNotFoundError:
+                return Status("broken_link", "skill_target_missing")
+        if issue:
+            try:
+                dest.source.lstat()
+            except FileNotFoundError:
+                return Status("broken_link", "skill_target_missing")
+            return Status("incomplete", issue)
+        return Status("ok")
+    mismatch = visit.compare(dest.path, spec.release_id, spec.skills[dest.path.name])
+    return Status("drifted", mismatch) if mismatch else Status("ok")
+
+
+def _process(
+    dest: Destination,
+    spec: manifest.Manifest,
+    issues: dict[str, str | None],
+    visit: Visit,
+    evidence: dict[str, Receipt],
+    previous_pin: str | None,
+    clock: Clock,
+    discovery: set[Path],
+    repair: bool,
+) -> Change:
+    before = Status("unverifiable")
+    try:
+        writable = repair and not any(issues.values())
+        if writable:
+            files.ensure_private_dir(dest.private, base=dest.state)
+        lock = (
+            files.exclusive_lock(dest.private / "install.lock")
+            if writable
+            else nullcontext()
+        )
+        with lock:
+            record = dest.read(evidence)
+            old = identify(dest.path)
+            pending = record is not None and record.pending is not None
+            before = _classify(dest, old, record, spec, issues[dest.path.name], visit)
+            if (
+                record
+                and record.pending
+                and old not in (record.identity, record.pending.old)
+            ):
+                return Change(before, Status("foreign", "skill_path_occupied"))
+            if not writable:
+                if (
+                    pending
+                    or identify(dest.path) != old
+                    or dest.read(evidence) != record
+                ):
+                    raise HarnessError(
+                        "skill_pending" if pending else "skill_identity_changed"
+                    )
+                return Change(before, before)
+            if not pending and before.state == "foreign":
+                return Change(before, before)
+            if (
+                record
+                and record.release_id != spec.release_id
+                and (pending or previous_pin != record.release_id)
+            ):
+                raise HarnessError("skill_generation_conflict")
+
+            def verify_source() -> None:
+                if any(_sources(dest.source.parents[1], spec, visit).values()):
+                    raise HarnessError("skill_source_changed")
+
+            convert = old is not None and old.mode == "link" and dest.mode == "copy"
+            if before.state == "ok" and not pending and not convert:
+                if (
+                    record
+                    and old == record.identity
+                    and record.release_id != spec.release_id
+                ):
+                    verify_source()
+                    dest.save(
+                        replace(
+                            record,
+                            release_id=spec.release_id,
+                            generation=record.generation + 1,
+                        )
+                    )
+                return Change(before, before)
+            verify_source()
+            backup = install.install(
+                dest, old, record, spec, visit, clock, verify_source, discovery
+            )
+            action = (
+                "recovered"
+                if pending
+                else "backed_up_and_restored"
+                if backup
+                else "restored"
+            )
+            return Change(before, Status("ok"), action, backup)
+    except (OSError, HarnessError) as failure:
+        code = failure.code if isinstance(failure, HarnessError) else "skill_io_error"
+        state: State = "foreign" if code == "skill_path_occupied" else "unverifiable"
+        return Change(before, Status(state, code), "failed")
+
+
+def _observations(
+    pin: str, final: Status, listing: Outcome
+) -> MappingProxyType[str, Observation]:
+    present: Outcome = (
+        "ok"
+        if final.state == "ok"
+        else "degraded"
+        if final.state == "unverifiable"
+        else "failed"
+    )
+    return MappingProxyType(
+        {
+            "files_present": Observation(pin, present),
+            "skill_discovered": Observation(pin, listing),
+            "entry_read": Observation(pin, "unmeasured"),
+            "behavior_exercised": Observation(pin, "unmeasured"),
+            "transport_enforced": Observation(pin, "unmeasured"),
+        }
+    )
+
+
+def check(
+    release_root: Path,
+    homes: Sequence[Home],
+    *,
+    pin: str,
+    state_dir: Path,
+    releases_root: Path | None = None,
+    ownership: Path | None = None,
+    previous_pin: str | None = None,
+    discoveries: Sequence[Discovery] = (),
+    snapshot: Snapshot | None = None,
+    repair: bool = False,
+    clock: Clock = SYSTEM,
+) -> Report:
+    """Check all shipped names, using only the supplied release and caller's pin.
+
+    Homes are actual discovery directories. Discovery inputs belong to this
+    caller's current run. An omitted or uncalibrated snapshot costs a cold read.
+    Repair always verifies the entire source with fresh hashes.
+    """
+    root = release_root.absolute()
+    state = state_dir.absolute()
+    if state != state_dir.resolve():
+        raise HarnessError("skill_locations_invalid")
+    releases = releases_root.absolute() if releases_root is not None else None
+    modes = _locations(root, homes, state, releases)
+    try:
+        spec = manifest.load(root, pin)
+    except HarnessError:
+        return Report(None, (), 0, "unverifiable")
+    evidence = external(ownership)
+    visit = Visit(None if repair else snapshot, clock)
+    issues = _sources(root, spec, visit)
+    listing: dict[tuple[Home, str], Outcome] = {}
+    for probe in discoveries:
+        if probe.release_id == pin:
+            key = probe.home, probe.skill
+            outcome: Outcome = (
+                "ok"
+                if probe.listed is True
+                else "failed"
+                if probe.listed is False
+                else "degraded"
+            )
+            listing[key] = (
+                outcome if listing.get(key, outcome) == outcome else "degraded"
+            )
+    rows: list[Row] = []
+    changes: dict[Path, Change] = {}
+    discovery = set(modes)
+    for i, home in enumerate(homes):
+        folder = home.skills_dir.resolve()
+        for j, name in enumerate(spec.skills):
+            dest = Destination(
+                folder / name, state, root / "skills" / name, releases, modes[folder]
+            )
+            if dest.path not in changes:
+                changes[dest.path] = _process(
+                    dest,
+                    spec,
+                    issues,
+                    visit,
+                    evidence,
+                    previous_pin,
+                    clock,
+                    discovery,
+                    repair,
+                )
+            change = changes[dest.path]
+            observations = _observations(
+                pin, change.final, listing.get((home, name), "unmeasured")
+            )
+            rows.append(
+                Row(
+                    i,
+                    j,
+                    change.before.state,
+                    change.before.reason,
+                    change.final.state,
+                    change.action,
+                    change.final.reason,
+                    observations,
+                    change.backup,
+                )
+            )
+    issue = "skill_source_invalid" if any(issues.values()) else None
+    return Report(pin, tuple(rows), visit.hashed_files, issue)
+
+
+def repair(
+    release_root: Path,
+    homes: Sequence[Home],
+    *,
+    pin: str,
+    state_dir: Path,
+    releases_root: Path | None = None,
+    ownership: Path | None = None,
+    previous_pin: str | None = None,
+    discoveries: Sequence[Discovery] = (),
+    clock: Clock = SYSTEM,
+) -> Report:
+    return check(
+        release_root,
+        homes,
+        pin=pin,
+        state_dir=state_dir,
+        releases_root=releases_root,
+        ownership=ownership,
+        previous_pin=previous_pin,
+        discoveries=discoveries,
+        repair=True,
+        clock=clock,
+    )

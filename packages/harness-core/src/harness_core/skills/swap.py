@@ -1,0 +1,115 @@
+"""Atomic publication of prepared trees. No two-rename fallback for directories."""
+
+import ctypes
+import errno
+import os
+import sys
+import tempfile
+from pathlib import Path
+from threading import Lock
+
+from harness_core.errors import HarnessError
+
+from . import tree
+
+_CAPABILITIES: dict[tuple[int, str, str | None], bool] = {}
+_LOCK = Lock()
+
+
+def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> None:
+    # Linux renameat2: RENAME_EXCHANGE=2, RENAME_NOREPLACE=1.
+    # Darwin renameatx_np: RENAME_SWAP=2, RENAME_EXCL=4.
+    if sys.platform == "linux":
+        symbol, exclusive = "renameat2", 1
+    elif sys.platform == "darwin":
+        symbol, exclusive = "renameatx_np", 4
+    else:
+        raise OSError(errno.ENOSYS, "rename")
+    function = getattr(ctypes.CDLL(None, use_errno=True), symbol, None)
+    if function is None:
+        raise OSError(errno.ENOSYS, "rename")
+    function.argtypes = [
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    ]
+    function.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    if function(src, name, dst, target, 2 if exchange else exclusive) != 0:
+        raise OSError(ctypes.get_errno(), "rename")
+
+
+def publish(stage: Path, destination: Path, new: str, old: str | None) -> None:
+    with tree.directory(stage.parent) as src, tree.directory(destination.parent) as dst:
+        if old == new == "link":
+            os.replace(stage.name, destination.name, src_dir_fd=src, dst_dir_fd=dst)
+        else:
+            _rename(
+                src,
+                os.fsencode(stage.name),
+                dst,
+                os.fsencode(destination.name),
+                old is not None,
+            )
+        os.fsync(dst)
+        os.fsync(src)
+
+
+def exchange_back(stage: Path, dest: Path) -> None:
+    """Undo an exchange with an unexpected occupant. Always preserve both names."""
+    with tree.directory(stage.parent) as src, tree.directory(dest.parent) as dst:
+        _rename(src, os.fsencode(stage.name), dst, os.fsencode(dest.name), True)
+        os.fsync(dst)
+        os.fsync(src)
+
+
+def _sample(path: Path, kind: str) -> int:
+    if kind == "link":
+        path.symlink_to("probe")
+    else:
+        path.mkdir()
+        (path / "probe").touch()
+    return path.lstat().st_ino
+
+
+def _probe(scratch: Path, new: str, old: str | None) -> bool:
+    with tempfile.TemporaryDirectory(dir=scratch) as area:
+        first, second = Path(area) / "first", Path(area) / "second"
+        incoming = _sample(first, new)
+        previous = _sample(second, old) if old else None
+        try:
+            publish(first, second, new, old)
+            if second.lstat().st_ino != incoming:
+                return False
+            if old:
+                return first.lstat().st_ino == previous
+            _sample(first, new)
+            try:
+                publish(first, second, new, None)
+            except FileExistsError:
+                return second.lstat().st_ino == incoming
+            return False
+        except OSError as exc:
+            if exc.errno in (
+                errno.ENOSYS,
+                errno.EINVAL,
+                errno.EOPNOTSUPP,
+                errno.ENOTSUP,
+            ):
+                return False
+            raise
+
+
+def supported(scratch: Path, new: str, old: str | None) -> bool:
+    if old == new == "link":
+        return True
+    key = scratch.stat().st_dev, new, old
+    with _LOCK:
+        if key not in _CAPABILITIES:
+            try:
+                _CAPABILITIES[key] = _probe(scratch, new, old)
+            except OSError:
+                raise HarnessError("skill_swap_probe_failed") from None
+        return _CAPABILITIES[key]

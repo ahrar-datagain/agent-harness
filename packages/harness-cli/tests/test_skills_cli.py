@@ -1,0 +1,198 @@
+"""Console entry, safe parsing, release validation, reporting, and dispatch."""
+
+import hashlib
+import json
+import secrets
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+
+import pytest
+
+import harness_cli
+from harness_core import leak
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_member_metadata() -> None:
+    import tomllib
+
+    member = tomllib.loads((ROOT / "packages/harness-cli/pyproject.toml").read_text())[
+        "project"
+    ]
+    assert "harness-core" in member["dependencies"]
+    assert member["scripts"]["harness"] == "harness_cli:main"
+
+
+def test_installed_entry() -> None:
+    assert any(
+        e.name == "harness" and e.value == "harness_cli:main"
+        for e in distribution("harness-cli").entry_points
+    )
+
+
+def test_cli_modes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    value = "acme" + secrets.token_hex(8)
+    path = tmp_path / value
+    args = [
+        "skills",
+        "validate",
+        "--release-root",
+        str(ROOT),
+        "--harness-version",
+        "0.0.0",
+    ]
+    assert harness_cli.main([*args, "--denylist", str(path)]) == 1
+    assert harness_cli.main([*args, "--sealed-list", str(path)]) == 2
+    assert harness_cli.main(["skills", value]) == 2
+    assert harness_cli.main([value]) == 2
+    out, err = capsys.readouterr()
+    assert "leak_denylist_missing" in err
+    assert value not in out + err and str(tmp_path) not in out + err
+    path.write_text(value)
+    assert harness_cli.main([*args, "--denylist", str(path)]) == 0
+    key = secrets.token_hex(32)
+    salt = tmp_path / "example"
+    salt.write_text(key)
+    path.write_text(leak.Denylist.parse(value).seal(leak.Salt.from_hex(key)))
+    with salt.open() as handle:
+        assert (
+            harness_cli.main(
+                [*args, "--sealed-list", str(path), "--salt-fd", str(handle.fileno())]
+            )
+            == 0
+        )
+    salt.write_text(secrets.token_hex(32))
+    with salt.open() as handle:
+        assert (
+            harness_cli.main(
+                [*args, "--sealed-list", str(path), "--salt-fd", str(handle.fileno())]
+            )
+            == 1
+        )
+    out, err = capsys.readouterr()
+    assert "leak_sealed_salt_mismatch" in err
+    assert key not in out + err and value not in out + err
+
+
+def test_repair_alias_and_read_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    args = [
+        "--release-root",
+        str(ROOT),
+        "--pin",
+        pin,
+        "--home",
+        "example=" + str(tmp_path / "home"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--json",
+    ]
+    for verb, status, before, state in (
+        ("check", 3, "missing", "missing"),
+        ("repair", 0, "missing", "ok"),
+        ("check", 0, "ok", "ok"),
+    ):
+        assert harness_cli.main(["skills", verb, *args]) == status
+        out, err = capsys.readouterr()
+        assert str(tmp_path) not in out + err
+        row = json.loads(out)["rows"][0]
+        assert row["before"] == before and row["state"] == state
+
+
+def test_board_unavailable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "harness_core.publication", None)
+    assert harness_cli.main(["board", "append", "example"]) == 1
+    assert "board_unavailable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("verb", [["repair"], ["check", "--repair"]])
+def test_installed_repair_commands(tmp_path: Path, verb: list[str]) -> None:
+    import os
+    import signal
+    import subprocess
+    import sysconfig
+
+    binary = Path(sysconfig.get_path("scripts")) / "harness"
+    pin = hashlib.sha256((ROOT / "skills/manifest.json").read_bytes()).hexdigest()
+    target = tmp_path / "home"
+    process = subprocess.Popen(
+        [
+            str(binary),
+            "skills",
+            *verb,
+            "--release-root",
+            str(ROOT),
+            "--pin",
+            pin,
+            "--home",
+            "example=" + str(target),
+            "--state-dir",
+            str(tmp_path / "state"),
+            "--json",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+        },
+    )
+    try:
+        out, err = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=10)
+    assert process.returncode == 0, err
+    assert json.loads(out)["rows"][0]["before"] == "missing"
+    assert (target / "centaur").resolve() == ROOT / "skills/centaur"
+
+
+def test_board_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    body = "Example Δ\r\n".encode()
+    board = tmp_path / "board.md"
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO(body), encoding="utf-8")
+    )
+    assert harness_cli.main(["board", "append", str(board), "--zone", "UTC"]) == 0
+    assert body in board.read_bytes()
+    assert harness_cli.main(["board", "append"]) == 2
+
+
+def test_check_exit_contract(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [
+        "skills",
+        "check",
+        "--release-root",
+        str(tmp_path / "absent"),
+        "--state-dir",
+        str(tmp_path / "state"),
+        "--home",
+        "example=" + str(tmp_path / "home"),
+        "--pin",
+        "0" * 64,
+        "--json",
+    ]
+    for action in ([], ["--repair"]):
+        assert harness_cli.main([*args, *action]) == 3
+        assert json.loads(capsys.readouterr().out)["issue"] == "unverifiable"
+    assert harness_cli.main(["skills", "check", "--help"]) == 0
+    assert "3" in capsys.readouterr().out
+    assert harness_cli.main(["skills", "check"]) == 2

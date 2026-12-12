@@ -55,6 +55,7 @@ class Ruleset:
         "_automaton",
         "_ci_lengths",
         "_ci_macs",
+        "_has_denylist",
         "_local_ids",
         "_local_lengths",
         "_q",
@@ -86,6 +87,9 @@ class Ruleset:
         ) and DENYLIST_CLASS not in classes:
             raise LeakError("leak_denylist_class_off", rule="G.1")
         self.mode: Mode = mode
+        self._has_denylist = denylist is not None or (
+            sealed is not None and salt is not None
+        )
         self.classes = classes
         self._allow = allow_binary if allow_binary is not None else AllowBinary.empty()
         self._rules: tuple[tuple[int, ValueRule], ...] = tuple(
@@ -176,6 +180,11 @@ class Ruleset:
     ) -> Self:
         """The CI ruleset: built-ins of ``classes`` plus the sealed deny-list. Refuses a list sealed with another salt."""
         return cls("ci", classes, allow_binary, None, sealed, salt)
+
+    @property
+    def has_denylist(self) -> bool:
+        """Whether the caller configured a list, including an explicitly empty one."""
+        return self._has_denylist
 
     # --- what the scanners ask ---------------------------------------------------------------------------------------
 
