@@ -3185,6 +3185,12 @@ def test_sweep_expiry_action(
     assert_refusal(answer, "invalid", "expired", "run_full_leftovers_check")
 
 
+def test_scope_ended_is_the_shared_pinned_function() -> None:
+    from harness_core.checks import pinned
+
+    assert c.scope_ended is pinned.scope_ended
+
+
 def test_scope_ended_distinguishes_renewal_from_withdrawal(tmp_path: Path) -> None:
     db = primary.store(tmp_path)
     timer = cast(clock.ManualClock, db.clock)

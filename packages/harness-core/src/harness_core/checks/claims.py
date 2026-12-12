@@ -28,6 +28,8 @@ from harness_core.checks import (
 from harness_core.checks import (
     scope as scopes,
 )
+from harness_core.checks.pinned import bound_fate
+from harness_core.checks.pinned import scope_ended as scope_ended
 from harness_core.decisions import contract
 from harness_core.decisions.model import Count, Digest, Fact, Positive, Stamp
 from harness_core.errors import HarnessError
@@ -876,37 +878,6 @@ def _current(pin: d.VersionRef, view: d.View, now: int) -> None:
         _require(clock.parse_utc_stamp(view.record.expires) > now, "revoked")
 
 
-def _bound_fate(pin: d.VersionRef, view: d.View | d.PinFate) -> d.PinFate | None:
-    if isinstance(view, d.View):
-        if view.gaps or view.status == "missing":
-            return None
-        fate = view.fate
-    else:
-        fate = view
-    if fate is None or fate.pin != pin:
-        return None
-    original = fate.original
-    if (
-        original.ref != pin.ref
-        or original.event_id != pin.event_id
-        or original.parents != tuple(parent.pin for parent in fate.parents)
-    ):
-        return None
-    return fate
-
-
-def scope_ended(pin: d.VersionRef, view: d.View | d.PinFate) -> bool:
-    """Accept an exact view or a parent proof from a gap-free, bound snapshot."""
-    fate = _bound_fate(pin, view)
-    return (
-        fate is not None
-        and pin.ref.kind == "scope"
-        and fate.original.provenance.source in ("person", "policy", "delegation")
-        and fate.interruption is None
-        and fate.scope_ended
-    )
-
-
 type _Interruptions = dict[d.VersionRef, d.PinChange | None]
 
 
@@ -956,7 +927,7 @@ def _history(
     """Check the original and the store's complete interval, including parents."""
     if view.gaps:
         raise _Hold(view.gaps[0], "pending", d.GAP_REMEDIES[view.gaps[0]])
-    fate = _bound_fate(pin, view)
+    fate = bound_fate(pin, view)
     if fate is None:
         raise _Hold()
     change = fate.interruption
