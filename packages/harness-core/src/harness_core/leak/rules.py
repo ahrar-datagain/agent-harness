@@ -226,7 +226,11 @@ class Ruleset:
 
     def path_hits(self, path: str) -> list[str]:
         """The active path classes ``path`` falls in."""
-        return [c for c in path_classes(path) if c in self.classes]
+        return [
+            c
+            for c in path_classes(path, product=self.classes == PRODUCT)
+            if c in self.classes
+        ]
 
     def binary_allowed(self, path: str) -> bool:
         return self._allow.allows(path)

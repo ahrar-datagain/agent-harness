@@ -753,7 +753,13 @@ def test_path_and_value_are_never_shown_in_client_report(repo: Repo) -> None:
 
 @pytest.mark.parametrize(
     "variable",
-    ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SHELL"],
+    [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CODEX_THREAD_ID",
+        "CODEX_SHELL",
+        "AI_AGENT",
+    ],
 )
 def test_agent_terminal_cannot_approve(repo: Repo, variable: str) -> None:
     if not repo.native():
@@ -1253,3 +1259,16 @@ def test_mixed_commit_limits_the_whole_report(repo: Repo) -> None:
     out = repo.git("commit", "-qm", "example", ok=1)
     assert out.count("token.github") == 20
     assert len(out.splitlines()) == 22 and "7 more in 1 file" in out
+
+
+@pytest.mark.parametrize("suffix", ["template", "defaults", "dist"])
+def test_product_template_checks_contents(repo: Repo, suffix: str) -> None:
+    from harness_core.leak import Ruleset
+
+    path = ".env." + suffix
+    assert Ruleset.local().path_hits(path) == ["file.env"]
+    repo.add(path, "PORT=8080")
+    repo.cli("scan", "--staged")
+    repo.add(path, "TOKEN=" + key())
+    result = repo.cli("scan", "--staged", ok=3)
+    assert "token.github" in result and "file.env" not in result and key() not in result

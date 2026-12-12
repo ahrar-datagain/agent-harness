@@ -709,3 +709,55 @@ def test_candidate_after_long_empty_prefix_across_read_boundary() -> None:
     assert found(Ruleset.local(classes=PRODUCT), sample) == {
         (1, len(prefix) + 1, "token.generic")
     }
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_product_escaped_bearer_parameter(quote: str) -> None:
+    head = "WWW-Authenticate: Bearer " + "resource_metadata="
+    sample = head + "\\" + quote + "https://example.com" + "\\" + quote
+    assert found(Ruleset.local(), sample)
+    product = Ruleset.local(classes=PRODUCT)
+    assert not found(product, sample)
+    assert found(product, head + "\\other")
+
+
+@pytest.mark.parametrize(
+    "pair", ["user:pass", "guest:guest", "alice:alice", "app:pw", "app:{pwd}"]
+)
+def test_product_basic_examples(pair: str) -> None:
+    sample = "Authorization: Basic " + base64.b64encode(pair.encode()).decode()
+    assert found(Ruleset.local(), sample)
+    assert not found(Ruleset.local(classes=PRODUCT), sample)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "test_token_value_1",
+        "v2_alpha_beta_gamma_delta",
+        "unit-test-version-12",
+        "version.10.alpha.beta",
+    ],
+)
+def test_product_version_labels(name: str) -> None:
+    sample = 'auth_token = "' + name + '"'
+    assert found(Ruleset.local(), sample)
+    assert not found(Ruleset.local(classes=PRODUCT), sample)
+
+
+def test_product_examples_still_stop_keys() -> None:
+    product = Ruleset.local(classes=PRODUCT)
+    for cls, value in red_values():
+        if not cls.startswith("token.") or cls in ("token.dsn", "token.generic"):
+            continue
+        assert cls in {kind for _, _, kind in found(product, "token = " + value)}
+        for raw in ("app:" + value, ":" + value, value + ":"):
+            sample = "Authorization: Basic " + base64.b64encode(raw.encode()).decode()
+            assert found(product, sample)
+    for value in (
+        mixed(32),
+        "unit-test-version-123",
+        "v123_alpha_beta_gamma",
+        "test_token_12_34",
+    ):
+        assert found(product, 'token = "' + value + '"')

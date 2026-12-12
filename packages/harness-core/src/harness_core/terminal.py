@@ -4,6 +4,7 @@ import os
 import sys
 
 _AGENT_MARKERS = (
+    "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CODEX_THREAD_ID",

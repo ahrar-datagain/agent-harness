@@ -302,6 +302,23 @@ def _decode64(value: str, *, url: bool = False) -> bytes:
     return base64.b64decode(padded, altchars=b"-_" if url else None, validate=True)
 
 
+def _basic_pair(value: str, header: bool) -> tuple[str, str] | None:
+    try:
+        raw = _decode64(value).rstrip(b" \t\r\n")
+    except ValueError:
+        return None
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if not header:
+            return None
+        decoded = raw.decode("latin-1")
+    user, sep, password = decoded.partition(":")
+    if not sep or not decoded.strip(":") or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded):
+        return None
+    return user, password
+
+
 def _find_auth(text: str) -> Iterator[Span]:
     # Only advance past the scheme. An invalid value may itself start a new credential.
     for m in _AUTH_SCHEME.finditer(text):
@@ -325,21 +342,7 @@ def _find_auth(text: str) -> Iterator[Span]:
             continue
         if basic:
             # Basic encodes user:password, unlike ordinary base64 text.
-            try:
-                raw = _decode64(value).rstrip(b" \t\r\n")
-            except ValueError:
-                continue
-            try:
-                decoded = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                if not header:
-                    continue
-                decoded = raw.decode("latin-1")
-            if (
-                ":" not in decoded
-                or not decoded.strip(":")
-                or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded)
-            ):
+            if _basic_pair(value, bool(header)) is None:
                 continue
         elif _placeholder(value) or _entropy(value) < 3.0:
             continue
@@ -711,6 +714,7 @@ _DSN_HOST: Final = re.compile(
     r"\[([^\]\s]{1,63})\]|([A-Za-z0-9._-]{1,254})(?![A-Za-z0-9._-])"
 )
 _PARAMETER: Final = re.compile(r"[a-z][a-z0-9_]*=")
+_VERSION: Final = re.compile(r"[0-9]{1,2}(?=[._-]|$)")
 _WORDS: Final = re.compile(r"[A-Za-z]++(?:[._-][A-Za-z]++)++[.]?")
 # Slashes alone occur in base64. Look for a word component or route syntax.
 _ROUTE_PART: Final = re.compile(r"/[a-z]{3,}(?:/|$)|[][()*?{}]")
@@ -745,6 +749,16 @@ def _local_host(text: str, end: int) -> bool:
         return False
 
 
+def _example_pair(user: str, password: str) -> bool:
+    return (
+        password == user
+        or password.casefold() in _DEFAULT_PASSWORDS
+        or _placeholder(password)
+        or password == "…"
+        or (password.startswith("{") and password.endswith("}"))
+    )
+
+
 def product_example(
     text: str, start: int, end: int, cls: str, logins: frozenset[str]
 ) -> bool:
@@ -761,21 +775,19 @@ def product_example(
         )
     if cls == "token.dsn":
         user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
-        return (
-            password == user
-            or password.casefold() in _DEFAULT_PASSWORDS
-            or password == "…"
-            or (password.startswith("{") and password.endswith("}"))
-            or _local_host(text, end)
-        )
+        return _example_pair(user, password) or _local_host(text, end)
     if cls != "token.generic":
         return False
     auth = _AUTH_SCHEME.match(text, start, end)
     if auth is not None:
-        if auth["scheme"].lower() == "basic":
-            return False
         value = text[auth.end() : end]
-        if _PARAMETER.fullmatch(value) and text[end : end + 1] in ('"', "'"):
+        if auth["scheme"].lower() == "basic":
+            pair = _basic_pair(value, bool(auth["header"]))
+            # A token can occupy either field with the other left empty.
+            return bool(pair and all(pair) and _example_pair(*pair))
+        if _PARAMETER.fullmatch(value) and text.startswith(
+            ('"', "'", '\\"', "\\'"), end
+        ):
             return True
     else:
         generic = _GENERIC.fullmatch(text, start, end)
@@ -786,13 +798,13 @@ def product_example(
         return True
     if value.startswith("/") and _ROUTE_PART.search(value):
         return True
-    return bool(
-        _CAMEL_TEXT.fullmatch(value)
-        or (
-            _WORDS.fullmatch(value)
-            and (value.islower() or value.isupper() or value.istitle())
-        )
-    )
+    if _CAMEL_TEXT.fullmatch(value):
+        return True
+    if not (value.islower() or value.isupper() or value.istitle()):
+        return False
+    # Admit one short version suffix or numeric word in a label.
+    words, versions = _VERSION.subn("a", value)
+    return versions <= 1 and _WORDS.fullmatch(words) is not None
 
 
 # --- the value rules, in priority order ------------------------------------------------
@@ -899,6 +911,11 @@ VALUE_RULES: Final = (
 # --- path rules ------------------------------------------------------------------------------------------------------
 
 _ENV_EXAMPLES: Final = frozenset((".env.example", ".env.sample"))
+_PRODUCT_EXAMPLES: Final = _ENV_EXAMPLES | {
+    ".env.template",
+    ".env.dist",
+    ".env.defaults",
+}
 _CREDENTIAL_DIRS: Final = frozenset((".ssh", ".aws", ".kube"))
 _CREDENTIAL_SEQUENCES: Final = (
     (".t3", "userdata", "secrets"),
@@ -937,7 +954,7 @@ def _has_sequence(dirs: tuple[str, ...], seq: tuple[str, ...]) -> bool:
     return any(dirs[i : i + n] == seq for i in range(len(dirs) - n + 1))
 
 
-def path_classes(path: str) -> list[str]:
+def path_classes(path: str, *, product: bool = False) -> list[str]:
     """The path classes a repository-relative or archive-member path falls in (case-insensitive names)."""
     parts = tuple(
         p for p in path.replace("\\", "/").lower().split("/") if p not in ("", ".")
@@ -947,7 +964,8 @@ def path_classes(path: str) -> list[str]:
     name = parts[-1]
     dirs = parts[:-1]
     found: list[str] = []
-    if (name.startswith(".env") and name not in _ENV_EXAMPLES) or name == "service.env":
+    examples = _PRODUCT_EXAMPLES if product else _ENV_EXAMPLES
+    if (name.startswith(".env") and name not in examples) or name == "service.env":
         found.append("file.env")
     if (
         any(d in _CREDENTIAL_DIRS for d in dirs)
@@ -1002,6 +1020,8 @@ def _digest() -> str:
             h.update(b"\0" + rx.pattern.encode() + b"\0" + str(rx.flags).encode())
     for part in (
         _ENV_EXAMPLES,
+        _PRODUCT_EXAMPLES,
+        _VERSION.pattern,
         _CREDENTIAL_DIRS,
         _CREDENTIAL_SEQUENCES,
         _CREDENTIAL_FILES,
