@@ -1136,8 +1136,13 @@ def test_dependency_holds_and_remedies(reader: Ready) -> None:
                     views[index], status="gap", gaps=(cast(d.GapReason, reason),)
                 )
             elif reason == "invalidated":
+                fate = views[index].fate
+                assert fate
                 views[index] = replace(
-                    views[index], status="invalidated", invalidation="expired"
+                    views[index],
+                    status="invalidated",
+                    invalidation="expired",
+                    fate=replace(fate, expired=True),
                 )
             elif reason == "missing":
                 views[index] = d.View("missing")
@@ -1399,7 +1404,96 @@ def test_rejected_dependencies_do_not_disappear(reader: Ready) -> None:
     assert (answer.verdict, answer.reason) == ("hold", "dependencies")
 
 
-def test_forwarded_views_on_production_withdrawal_are_diagnostic() -> None:
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        ("expired", "expired"),
+        ("renewed", "revoked"),
+        ("withdrawn", "revoked-at-effect"),
+        ("reissued", "revoked-at-effect"),
+        ("expired-reissue", "revoked-at-effect"),
+    ],
+)
+def test_production_diagnostic_uses_original_grant(history: str, expected: str) -> None:
+    with f.scope_fixture("acme", action="read", targets=(ONE,)) as trial:
+        inv = inventory(trial)
+        raw = request(trial, FIRST)
+        grant, auth = approve(
+            trial, inv, raw, expires=MINUTE.end if history == "expired" else f.EXPIRES
+        )
+        req, pin = replace(raw, grant=grant), grant.pin
+        prior = preflight(trial, inv, req, auth)
+        assert prior.verdict == "allow"
+        if history == "expired":
+            trial.clock.advance(61)
+        elif history == "renewed":
+            approve(trial, inv, req, revision=2)
+            approve(trial, inv, req, revision=3, expires=MINUTE.end)
+            trial.clock.advance(61)
+        else:
+            peer(trial).invalidate(
+                pin.ref,
+                "expired",
+                expected_revision=1,
+                event_id=ref("retire")[:32],
+                sequence=2,
+                provenance=f.PERSON,
+            )
+            if history != "withdrawn":
+                fresh, new_auth = approve(
+                    trial, inv, req, revision=3, expires=MINUTE.end
+                )
+                allowed(trial, inv, replace(req, grant=fresh), new_auth)
+                if history == "expired-reissue":
+                    trial.clock.advance(61)
+        assert blocked(trial, inv, req, auth, prior).reason == expected
+        assert blocked(trial, inv, req, auth).reason == (
+            "expired" if history == "expired" else "revoked"
+        )
+
+
+@pytest.mark.parametrize("damage", ["unbound", "wrong-event", "gap"])
+def test_production_diagnostic_requires_bound_history(
+    reader: Ready, damage: str
+) -> None:
+    trial, inv, req, auth = reader
+    assert isinstance(req.grant, t.ProductionGrant)
+    pin = req.grant.pin
+    prior = preflight(trial, inv, req, auth)
+    assert prior.verdict == "allow"
+    read = trial.store.check_many
+
+    def broken(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        views = list(read(pins))
+        if pin not in pins:
+            return tuple(views)
+        i = pins.index(pin)
+        v = views[i]
+        assert v.fate
+        if damage == "gap":
+            views[i] = d.View("gap", gaps=("busy",), invalidation="revoked")
+        else:
+            other = replace(v.fate.original, event_id=ref("other-event")[:32])
+            views[i] = replace(
+                v,
+                status="invalidated",
+                invalidation="revoked",
+                record=None,
+                fate=None
+                if damage == "unbound"
+                else replace(
+                    v.fate, original=other, interruption=d.PinChange(pin, "withdrawn")
+                ),
+            )
+        return tuple(views)
+
+    with patch.object(trial.store, "check_many", side_effect=broken):
+        answer = blocked(trial, inv, req, auth, prior)
+    assert answer.reason == ("busy" if damage == "gap" else "revoked")
+
+
+@pytest.mark.parametrize("reissue", [False, True])
+def test_forwarded_views_on_production_withdrawal_are_diagnostic(reissue: bool) -> None:
     with f.scope_fixture("acme", action="read", targets=(ONE,)) as trial:
         inv = inventory(trial)
         raw = request(trial, FIRST)
@@ -1408,6 +1502,8 @@ def test_forwarded_views_on_production_withdrawal_are_diagnostic() -> None:
         prior = preflight(trial, inv, req, auth)
         assert isinstance(req.grant, t.ProductionGrant)
         f.withdraw(peer(trial), req.grant.pin)
+        if reissue:
+            approve(trial, inv, req, revision=3)
         answer = t.check_current_target(
             trial.store,
             req,

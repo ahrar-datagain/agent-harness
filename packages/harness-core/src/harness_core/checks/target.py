@@ -23,7 +23,7 @@ from typing import Generic, Literal, TypeVar
 from harness_core import clock
 from harness_core import decisions as d
 from harness_core.checks import assignment as a
-from harness_core.checks import scope
+from harness_core.checks import pinned, scope
 from harness_core.decisions.model import Digest, Fact, Positive, Stamp
 from harness_core.errors import HarnessError
 
@@ -618,14 +618,23 @@ def _check(
         if result.verdict != "allow":
             if (
                 intent
+                and isinstance(grant, ProductionGrant)
                 and len(views) >= 2
                 and result.reason == "revoked"
                 and views[1].status == "invalidated"
             ):
-                if views[1].invalidation == "expired":
-                    return hold("expired")
-                if views[1].invalidation == "revoked" and effect:
-                    return hold("revoked-at-effect")
+                # The head's clock can belong to a different grant. An explicit
+                # withdrawal can also have the recorded reason "expired".
+                fate = pinned.bound_fate(grant.pin, views[1])
+                if fate is not None:
+                    if (
+                        effect
+                        and fate.interruption
+                        and fate.interruption.cause == "withdrawn"
+                    ):
+                        return hold("revoked-at-effect")
+                    if fate.first is None and pinned.scope_ended(grant.pin, fate):
+                        return hold("expired")
             return hold(result.reason or "scope", result.remedy or "refresh_scope")
         if (
             result.scope != request.intake.scope

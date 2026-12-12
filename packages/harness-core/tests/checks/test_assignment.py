@@ -1550,6 +1550,159 @@ def test_handover_keeps_occupied_slot(tmp_path: Path, phase: str) -> None:
     assert view.record.assignment == d.Assignment("writer", "confirmed", DEST)
 
 
+@pytest.mark.parametrize(
+    ("phase", "outcome"),
+    [
+        ("confirmed", "confirmed"),
+        ("confirmed", "terminated"),
+        ("reserved", "confirmed"),
+        ("unresolved", "confirmed"),
+        ("released", "absent"),
+    ],
+)
+@pytest.mark.parametrize("withdrawn", [True, False])
+def test_reconcile_after_two_grant_changes(
+    tmp_path: Path, phase: str, outcome: a.Resolution, withdrawn: bool
+) -> None:
+    s, parent = setup_store(tmp_path)
+    old = s.append(observation(parent, phase=phase), expected_revision=0).version
+    if withdrawn:
+        s.invalidate(
+            parent.ref,
+            "superseded",
+            expected_revision=1,
+            event_id=digest("withdraw")[:32],
+            sequence=2,
+            provenance=ORIGIN,
+        )
+    else:
+        s.append(leadership(OTHER, 2), expected_revision=1)
+    new = s.append(leadership(OTHER, 3), expected_revision=2).version
+    req = next_event(request(new, actor=OTHER, owner=OTHER), old, "rebind")
+    proof = evidence(old, outcome)
+    with (
+        patch.object(s, "read_family", wraps=s.read_family) as read,
+        patch.object(s, "check_many", wraps=s.check_many) as batch,
+    ):
+        result = a.reconcile_assignment(s, req, proof, verifier=Verifier())
+    assert result.receipt and not result.receipt.replayed and not result.launch
+    assert result.verdict == ("hold" if withdrawn else "allow")
+    if withdrawn:
+        assert result.reason == "old-lead"
+    read.assert_not_called()
+    batch.assert_called_once()
+    assert old in batch.call_args.args[0] and new in batch.call_args.args[0]
+    current = slot(s)
+    assert current.version == result.receipt.version
+    assert isinstance(current.record, d.Observation) and current.record.parent == new
+    retry = a.reconcile_assignment(s, req, proof, verifier=Verifier())
+    assert retry.receipt == replace(result.receipt, replayed=True)
+    assert retry.verdict == result.verdict and not retry.launch
+    assert slot(s).version == current.version
+
+
+@pytest.mark.parametrize("damage", ["missing", "parent", "wrong", "gap"])
+def test_handover_needs_bound_attempt_before_append(
+    tmp_path: Path, damage: str
+) -> None:
+    s, parent = setup_store(tmp_path)
+    old = s.append(observation(parent, phase="confirmed"), expected_revision=0).version
+    new = s.append(leadership(OTHER, 2), expected_revision=1).version
+    req = next_event(request(new, actor=OTHER, owner=OTHER), old, "rebind")
+    check = s.check_many
+
+    def disrupt(pins: tuple[d.VersionRef | d.Family, ...]) -> tuple[d.View, ...]:
+        views = list(check(pins))
+        index = pins.index(old)
+        v = views[index]
+        assert v.fate
+        if damage == "gap":
+            views[index] = d.View("gap", gaps=("busy",), invalidation="withdrawn")
+        elif damage == "parent":
+            views[index] = replace(v, fate=replace(v.fate, parents=()))
+        elif damage == "wrong":
+            views[index] = replace(v, fate=replace(v.fate, pin=new))
+        else:
+            views[index] = replace(v, fate=None)
+        return tuple(views)
+
+    with (
+        patch.object(s, "check_many", side_effect=disrupt),
+        patch.object(s, "append", wraps=s.append) as write,
+    ):
+        result = a.reconcile_assignment(
+            s, req, evidence(old, "confirmed"), verifier=Verifier()
+        )
+    held(result)
+    assert result.reason == ("busy" if damage == "gap" else "evidence")
+    write.assert_not_called()
+    assert slot(s).version == old
+
+
+@pytest.mark.parametrize("damage", ["role", "excluded", "other-lead"])
+def test_handover_requires_an_original_project_lead(
+    tmp_path: Path, damage: str
+) -> None:
+    s = store(tmp_path)
+    event = leadership()
+    body = event.body
+    assert isinstance(body, d.Scope)
+    if damage == "role":
+        body = replace(body, role="writer")
+    elif damage == "excluded":
+        body = replace(body, exclusions=(ACME,))
+    else:
+        body = replace(body, lead=OTHER)
+    parent = s.append(replace(event, body=body), expected_revision=0).version
+    old = s.append(observation(parent, phase="confirmed"), expected_revision=0).version
+    new = s.append(leadership(OTHER, 2), expected_revision=1).version
+    req = next_event(request(new, actor=OTHER, owner=OTHER), old, "rebind")
+    with patch.object(s, "append", wraps=s.append) as write:
+        result = a.reconcile_assignment(
+            s, req, evidence(old, "confirmed"), verifier=Verifier()
+        )
+    held(result)
+    write.assert_not_called()
+    assert slot(s).version == old
+
+
+def test_replay_authenticates_the_whole_original_attempt(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    old = s.append(observation(parent), expected_revision=0).version
+    req = next_event(request(parent), old, "confirmed")
+    result = a.reconcile_assignment(
+        s, req, evidence(old, "confirmed"), verifier=Verifier()
+    )
+    assert result.receipt
+    wrong = replace(old, event_id=digest("wrong-event")[:32])
+    with patch.object(s, "append", wraps=s.append) as write:
+        retry = a.reconcile_assignment(
+            s, req, evidence(wrong, "confirmed"), verifier=Verifier()
+        )
+    held(retry)
+    assert retry.reason == "incomplete_history"
+    write.assert_not_called()
+
+
+def test_replay_does_not_restore_confirmation_across_a_failure(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    old = s.append(observation(parent), expected_revision=0).version
+    req = next_event(request(parent), old, "confirmed")
+    proof = evidence(old, "confirmed")
+    first = a.reconcile_assignment(s, req, proof, verifier=Verifier())
+    assert first.receipt and first.verdict == "allow"
+    for seq, phase in ((3, "unresolved"), (4, "confirmed")):
+        s.append(
+            observation(parent, phase=phase, sequence=seq), expected_revision=seq - 1
+        )
+    view = s.check_current(old)
+    assert view.fate and view.fate.worst and view.fate.worst.cause == "failed"
+    retry = a.reconcile_assignment(s, req, proof, verifier=Verifier())
+    assert retry.receipt == replace(first.receipt, replayed=True)
+    held(retry)
+    assert slot(s).version == view.version
+
+
 def test_transfer_during_dispatch(tmp_path: Path) -> None:
     from harness_core.checks import assignment
 
@@ -1733,7 +1886,7 @@ def test_store_fault(tmp_path: Path, method: str, code: str) -> None:
     error = RuntimeError("private") if code == "unavailable" else HarnessError(code)
     s, parent = setup_store(tmp_path)
     req, proof = request(parent), Verifier()
-    called = "read_family" if method == "reconcile" else method
+    called = "check_many" if method == "reconcile" else method
     with patch.object(s, called, side_effect=error) as failing:
         if method == "check_many":
             answer = a.check_current_assignment(

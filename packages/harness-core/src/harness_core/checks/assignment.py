@@ -19,6 +19,7 @@ from typing import Literal, cast
 
 from harness_core import clock
 from harness_core import decisions as d
+from harness_core.checks import pinned
 from harness_core.errors import HarnessError
 
 type Resolution = Literal["confirmed", "timeout", "absent", "terminated"]
@@ -778,27 +779,50 @@ def reconcile_assignment(
     auth = _authorize(req, verifier, evidence=evidence)
     if isinstance(auth, Result):
         return auth
-    family = req.family
-    view = store.read_family(family.unit, family.action, family.kind, family.record_id)
-    if view.gaps:
-        return _hold(view.gaps[0], d.GAP_REMEDIES[view.gaps[0]])
-    slot = _slot(view, family, req.role, auth.binding.leadership)
+    family, attempt, pin = req.family, evidence.attempt, auth.binding.leadership
+    if attempt.ref.family != family:
+        return _hold("evidence")
+    prior, view, leadership = store.check_many((attempt, family, pin))
+    for item in (prior, view, leadership):
+        if item.gaps:
+            return _hold(item.gaps[0], d.GAP_REMEDIES[item.gaps[0]])
+    if problem := _scope(leadership, auth.binding, auth.action):
+        return problem
+    slot = _slot(view, family, req.role, pin)
     if not slot or not view.version or not isinstance(view.record, d.Observation):
         return _hold("missing")
-    pin = auth.binding.leadership
-    # Invalidated facts are never a grant. Only an authenticated successor can
-    # reconcile the retained attempt under a different, current parent.
-    handover = (
-        view.status == "invalidated"
-        and view.invalidation == "stale_dependency"
-        and view.record.parent.ref.family == pin.ref.family
-        and view.record.parent.ref.key.scope_revision < req.generation
-    )
-    if not handover and (view.status != "current" or view.record.parent != pin):
-        return _hold("old-lead")
-    historical = req.expected_revision < view.version.revision
+    fate = pinned.bound_fate(attempt, prior)
+    if (
+        fate is None
+        or prior.version != view.version
+        or not isinstance(fate.original.body, d.Observation)
+        or len(fate.parents) != 1
+        or (fate.first is None) != (attempt == view.version)
+    ):
+        return _hold("evidence")
+    old = fate.original.body.parent
+    parent = pinned.bound_fate(old, fate.parents[0])
+    if parent is None:
+        return _hold("evidence")
+    historical = fate.first is not None
+    handover = old != pin
+    if handover:
+        grant = parent.original.body
+        if (
+            old.ref.family != pin.ref.family
+            or not isinstance(grant, d.Scope)
+            or grant.role != "lead"
+            or grant.actor != grant.lead
+            or store.project not in grant.effective
+            or parent.original.provenance.source not in ("person", "policy")
+            or parent.first is None
+            or not (pinned.scope_ended(old, parent) or parent.interruption)
+        ):
+            return _hold("old-lead")
     if not historical and (
-        view.version != evidence.attempt
+        view.record != fate.original.body
+        or view.provenance != fate.original.provenance
+        or view.status != ("invalidated" if handover else "current")
         or slot.destination != evidence.destination
         or not view.provenance
         or view.provenance.run != evidence.source.run
@@ -820,7 +844,14 @@ def reconcile_assignment(
         if evidence.outcome == "confirmed"
         else "released"
     )
-    return _persist(store, req, auth, phase, evidence.source, historical=historical)
+    result = _persist(store, req, auth, phase, evidence.source, historical=historical)
+    # A verified outcome still belongs in the ledger after revocation. A
+    # reservation or timeout itself is precisely what this call can resolve.
+    if result.receipt and parent.interruption:
+        return _hold("old-lead", "reconcile_assignment", result.receipt)
+    if phase == "confirmed" and fate.worst and fate.worst.cause != "replaced":
+        return _hold("stale", "reconcile_assignment", result.receipt)
+    return result
 
 
 @_guard

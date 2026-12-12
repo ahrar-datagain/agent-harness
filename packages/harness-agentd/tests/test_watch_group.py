@@ -2479,12 +2479,15 @@ def test_intervening_revision_cannot_hide_conflicting_history() -> None:
 
 
 def renew_scope(
-    r: Room, req: scope.ScopeRequest, *, run: str | None = None
+    r: Room, req: scope.ScopeRequest, *, run: str | None = None, revoke: bool = False
 ) -> scope.ScopeRequest:
     old = req.intake.scope
     assert old
     origin = r.store.check_current(old).provenance
     assert origin
+    if revoke:
+        revoke_scope(r, old)
+    prior = old.revision + int(revoke)
     newer = replace(
         old.ref, key=replace(old.ref.key, scope_revision=old.ref.key.scope_revision + 1)
     )
@@ -2492,11 +2495,11 @@ def renew_scope(
         d.Event(
             newer,
             ref("renewal" + old.event_id)[:32],
-            old.revision + 1,
+            prior + 1,
             replace(origin, run=run or origin.run),
             req.approved,
         ),
-        expected_revision=old.revision,
+        expected_revision=prior,
     ).version
     r.allowed.add(
         (
@@ -2759,6 +2762,78 @@ def test_failed_same_input_only_one_reestablished_hold(tmp_path: Path) -> None:
     assert r.consume().verdict == "allow"
 
 
+@pytest.mark.parametrize("turn", ["replacement", "same-slot", "outstanding"])
+def test_watch_after_withdrawal_and_reissue(tmp_path: Path, turn: str) -> None:
+    r = Room(tmp_path)
+    if turn == "outstanding":
+        r.transport.answers = ()
+    first = r.consume()
+    assert first.head and first.verdict == (
+        "hold" if turn == "outstanding" else "allow"
+    )
+    old = r.watcher.intake.scope
+    assert old
+    r.watcher = renew_scope(r, r.watcher, revoke=True)
+    r.batch = replace(r.batch, request=r.watcher)
+    before = r.store.check_current(old)
+    assert (
+        before.invalidation == "withdrawn" and before.version == r.watcher.intake.scope
+    )
+    assert before.fate and before.fate.interruption
+    assert before.fate.interruption.cause == "withdrawn"
+    if turn != "outstanding":
+        advance_subject(r)
+    if turn != "same-slot":
+        replace_watcher(r, terminate_watcher(r))
+    result = r.consume()
+    if turn == "replacement":
+        assert result.verdict == "allow", result.reason
+        assert result.head and result.head != first.head
+        assert result.cost.sent == 1 and len(r.transport.attempts) == 2
+        assert (
+            g.rebuild_watch_state(r.store, GROUP).slot == r.watcher.assignment_version
+        )
+    else:
+        assert result.verdict == "hold"
+        assert result.reason == ("reconcile" if turn == "outstanding" else "rebind")
+        assert result.head == first.head
+        assert not result.cost.sent and len(r.transport.attempts) == 1
+
+
+@pytest.mark.parametrize("damage", ["missing", "wrong", "gap"])
+def test_retired_parent_needs_exact_history(tmp_path: Path, damage: str) -> None:
+    r = Room(tmp_path)
+    assert r.consume().verdict == "allow"
+    old = r.watcher.intake.scope
+    assert old
+    renew_scope(r, r.watcher)
+    advance_subject(r)
+    replace_watcher(r, terminate_watcher(r))
+    read = r.store.check_many
+
+    def corrupt(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        views = list(read(pins))
+        if old in pins:
+            i = pins.index(old)
+            if damage == "gap":
+                views[i] = d.View("gap", gaps=("busy",), invalidation="withdrawn")
+            else:
+                fate = views[i].fate
+                assert fate
+                views[i] = replace(
+                    views[i],
+                    fate=None
+                    if damage == "missing"
+                    else replace(fate, pin=r.leadership),
+                )
+        return tuple(views)
+
+    with patch.object(r.store, "check_many", side_effect=corrupt):
+        result = r.consume()
+    assert result.verdict == "hold" and len(r.transport.attempts) == 1
+    assert result.reason == ("busy" if damage == "gap" else "state")
+
+
 @pytest.mark.parametrize("retirement", ["renew", "revoke", "ancestor", "expire"])
 def test_retired_completed_head_requires_new_slot(
     tmp_path: Path, retirement: str
@@ -2829,7 +2904,10 @@ def test_advisory_survives_renewal_and_unrelated_turn(tmp_path: Path) -> None:
     assert r.consume().verdict == "hold" and len(r.transport.attempts) == 2
 
 
-def test_cursor_survives_renewal_then_drops_at_revocation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("loss", ["withdraw", "reissue", "alias", "ancestor"])
+def test_cursor_survives_renewal_then_drops_at_revocation(
+    tmp_path: Path, loss: str
+) -> None:
     r = Room(tmp_path, routine=True)
     w, source = feed(1)
     page = source.pages[w.after]
@@ -2839,8 +2917,12 @@ def test_cursor_survives_renewal_then_drops_at_revocation(tmp_path: Path) -> Non
     )
     r.batch = replace(r.batch, windows=(w,))
     assert r.consume(source=source).verdict == "report"
-    req = renew_scope(r, r.writer)
-    assert unrelated_turn(r).verdict == "allow"
+    req = renew_scope(r, renew_scope(r, r.writer))
+    original = r.writer.intake.scope
+    successor = req.intake.scope
+    assert original and successor
+    with patch.object(r.store, "check_many", wraps=r.store.check_many) as snapshots:
+        assert unrelated_turn(r).verdict == "allow"
     state = g.rebuild_watch_state(r.store, GROUP)
     (cursor,) = state.cursors
     assert (
@@ -2848,10 +2930,26 @@ def test_cursor_survives_renewal_then_drops_at_revocation(tmp_path: Path) -> Non
         and cursor.unresolved == (w.through,)
         and cursor.scope == req.intake.scope
     )
-    revoke_scope(r, req.intake.scope)
+    if loss == "reissue":
+        renew_scope(r, req, revoke=True)
+    elif loss == "alias":
+        r.store.invalidate(
+            successor.ref,
+            "superseded",
+            expected_revision=successor.revision,
+            event_id=ref("withdraw-owner")[:32],
+            sequence=successor.revision + 1,
+            provenance=ROOT,
+        )
+    else:
+        revoke_scope(r, req.approved.parent if loss == "ancestor" else successor)
     assert unrelated_turn(r, name="third").verdict == "report"
     state = g.rebuild_watch_state(r.store, GROUP)
     assert not state.cursors and "rebaseline" in state.gaps
+    assert any(
+        original in call.args[0] and successor in call.args[0]
+        for call in snapshots.call_args_list
+    )
 
 
 def test_abort_preserves_pre_turn_and_recheck_budget(tmp_path: Path) -> None:
@@ -2908,6 +3006,26 @@ def assert_stable_replan(r: Room, home: Path, reason: str) -> None:
     assert other.verdict == "allow" and other.head
     assert len(r.transport.attempts) == 1
     check(1, other.head)
+
+
+@pytest.mark.parametrize("history", ["renewed", "reissued", "ancestor"])
+def test_action_replan_uses_the_original_grant(tmp_path: Path, history: str) -> None:
+    r = Room(tmp_path)
+    if history == "ancestor":
+        revoke_scope(r, r.writer.approved.parent)
+        assert r.subject.checkpoint
+        view = r.store.check_current(r.subject.checkpoint)
+        assert view.fate and view.fate.interruption
+        assert view.fate.interruption.cause == "withdrawn"
+    else:
+        short = replace(r.writer.approved, expires=clock.utc_stamp(10**9))
+        renew_scope(r, replace(r.writer, approved=short), revoke=history == "reissued")
+        r.timer.advance(2)
+    assert_stable_replan(
+        r,
+        tmp_path,
+        "action-scope-renewed" if history == "renewed" else "action-scope-retired",
+    )
 
 
 @pytest.mark.parametrize("event", ["renewed", "revoked", "expired"])
@@ -3866,7 +3984,9 @@ def test_r3_advisory_requires_own_action_group(tmp_path: Path) -> None:
     assert r.consume().verdict == "allow"
 
 
-@pytest.mark.parametrize("bad", ["version", "source", "missing", "gap", "record"])
+@pytest.mark.parametrize(
+    "bad", ["version", "source", "missing", "gap", "record", "race"]
+)
 def test_r3_cursor_successor_must_be_verified(tmp_path: Path, bad: str) -> None:
     r = Room(tmp_path)
     w, source = feed(1)
@@ -3878,20 +3998,26 @@ def test_r3_cursor_successor_must_be_verified(tmp_path: Path, bad: str) -> None:
     check = r.store.check_many
 
     def changed(pins: tuple[d.VersionRef, ...], **kwargs: Any) -> tuple[d.View, ...]:
-        views = check(pins, **kwargs)
-        if pins != (replacement,):
-            return views
-        (v,) = views
+        if replacement not in pins:
+            return check(pins, **kwargs)
+        if bad == "race":
+            revoke_scope(r, replacement)
+            return check(pins, **kwargs)
+        views = list(check(pins, **kwargs))
+        i = pins.index(replacement)
+        v = views[i]
         assert v.provenance
         if bad == "version":
-            return (replace(v, version=r.writer.intake.scope),)
-        if bad == "source":
-            return (replace(v, provenance=replace(v.provenance, source="file")),)
-        if bad == "record":
-            return (replace(v, record=None),)
-        if bad == "gap":
-            return (replace(v, gaps=("busy",)),)
-        return (d.View("missing"),)
+            views[i] = replace(v, version=r.writer.intake.scope)
+        elif bad == "source":
+            views[i] = replace(v, provenance=replace(v.provenance, source="file"))
+        elif bad == "record":
+            views[i] = replace(v, record=None)
+        elif bad == "gap":
+            views[i] = d.View("gap", gaps=("busy",))
+        else:
+            views[i] = d.View("missing")
+        return tuple(views)
 
     with patch.object(r.store, "check_many", side_effect=changed):
         result = r.consume(source=source)

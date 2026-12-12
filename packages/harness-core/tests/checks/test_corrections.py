@@ -1768,6 +1768,87 @@ def test_plain_person_correction_preserves_the_original_message_without_a_new_sc
         assert (result.changed, result.source, result.counts) == (False, message, (1,))
 
 
+@pytest.mark.parametrize(
+    ("history", "report", "denial"),
+    [
+        ("withdrawn", "withdrawn", "withdrawn"),
+        ("reissued", "withdrawn", "withdrawn"),
+        ("renewed", "already-replaced", "superseded-grant"),
+        ("expired", "expired", "expired"),
+    ],
+)
+def test_relay_uses_instruction_history(history: str, report: str, denial: str) -> None:
+    with recording("acme") as ctx:
+        store = ctx.store
+        old = ctx.original.change
+        assert old
+        body = store.check_current(old).record
+        assert isinstance(body, d.Scope)
+        short = replace(body, expires=clock.utc_stamp(10**9))
+        if history in ("withdrawn", "reissued"):
+            store.invalidate(
+                old.ref,
+                "superseded",
+                expected_revision=1,
+                event_id=digest("withdraw-instruction")[:32],
+                sequence=2,
+                provenance=PERSON,
+            )
+        else:
+            second = store.append(
+                grant_event(store, "instruction", short, generation=2, sequence=2),
+                expected_revision=1,
+            ).version
+            if history == "expired":
+                old = second
+        if history in ("reissued", "renewed"):
+            store.append(
+                grant_event(store, "instruction", short, generation=3, sequence=3),
+                expected_revision=2,
+            )
+        ctx.clock.advance(2)
+        before = snapshot(store)
+        for use in (False, True):
+            answer = c.review_change(
+                store,
+                c.ChangeRequest("relay", source=old, use=use, run=LEAD_RUN),
+                resolve_original=lambda _pin, _origin: old,
+                verifier=ctx.verifier,
+            )
+            assert answer.verdict == ("hold" if use else "report")
+            assert answer.reason == (denial if use else report)
+            assert not answer.instruction_changed and not answer.plan
+        assert snapshot(store) == before
+
+
+@pytest.mark.parametrize("damage", ["missing", "wrong", "gap"])
+def test_relay_requires_bound_history(damage: str) -> None:
+    with recording("acme") as ctx:
+        old = ctx.original.change
+        assert old
+        replace_instruction(ctx, dict(target="board", condition="review"))
+        view = ctx.store.check_current(old)
+        assert view.fate
+        if damage == "gap":
+            broken = d.View("gap", gaps=("busy",), invalidation="superseded")
+        else:
+            broken = replace(
+                view,
+                fate=None
+                if damage == "missing"
+                else replace(view.fate, pin=ctx.leadership),
+            )
+        with patch.object(ctx.store, "check_current", return_value=broken):
+            outcome = c.review_change(
+                ctx.store,
+                c.ChangeRequest("relay", source=old),
+                resolve_original=None,
+                verifier=None,
+            )
+        assert outcome.verdict == "hold"
+        assert outcome.reason == ("busy" if damage == "gap" else "correction_source")
+
+
 @pytest.mark.parametrize("withdrawn", [False, True])
 def test_superseded_relay_or_direct_withdrawal_cannot_grant_scope(
     withdrawn: bool,
@@ -2269,8 +2350,13 @@ def historical_miss(ctx: Fixture, state: str, number: int = 1) -> c.Recorded:
             grant_event(ctx.store, "recording", body, generation=2, sequence=2),
             expected_revision=1,
         )
-    elif state == "revoked":
+    elif state in ("revoked", "reissued"):
         withdraw(ctx.store, grant)
+        if state == "reissued":
+            ctx.store.append(
+                grant_event(ctx.store, "recording", body, generation=2, sequence=3),
+                expected_revision=2,
+            )
     else:
         assert state == "current"
         return record
@@ -2284,7 +2370,9 @@ def historical_miss(ctx: Fixture, state: str, number: int = 1) -> c.Recorded:
     return record
 
 
-@pytest.mark.parametrize("state", ["expired", "renewed", "revoked", "current"])
+@pytest.mark.parametrize(
+    "state", ["expired", "renewed", "revoked", "reissued", "current"]
+)
 @pytest.mark.parametrize("mode", ["preview", "settle", "adjudicate"])
 def test_recording_grant_does_not_decide_closure(state: str, mode: str) -> None:
     with recording("acme") as ctx:
@@ -2314,6 +2402,34 @@ def test_recording_grant_does_not_decide_closure(state: str, mode: str) -> None:
         if settle:
             assert dispositions.version
             assert ctx.store.check_current(dispositions.version).status == "current"
+
+
+def test_record_after_two_renewals_preserves_the_prior_count() -> None:
+    with recording("acme") as ctx:
+        first = admit(ctx, filing_for(ctx))
+        old = first.filing.authority.scope
+        grant = ctx.store.check_current(old).record
+        assert isinstance(grant, d.Scope)
+        current = old
+        for generation in (2, 3):
+            current = ctx.store.append(
+                grant_event(
+                    ctx.store,
+                    "instruction",
+                    grant,
+                    generation=generation,
+                    sequence=generation,
+                ),
+                expected_revision=current.revision,
+            ).version
+        filing = filing_for(ctx, 2)
+        second = admit(
+            ctx, replace(filing, authority=replace(filing.authority, scope=current))
+        )
+        previous = ctx.store.check_current(first.version)
+        assert previous.fate and previous.fate.interruption is None
+        assert previous.version == second.version
+        assert c.read_history(ctx.store, filing.incident.key).count == 2
 
 
 def test_withdrawn_miss_itself_cannot_be_settled() -> None:

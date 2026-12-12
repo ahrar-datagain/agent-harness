@@ -30,9 +30,8 @@ from typing import Literal, Protocol
 
 from harness_core import clock, files, leak
 from harness_core import decisions as d
-from harness_core.checks import assignment, premise, scope, watch
+from harness_core.checks import assignment, pinned, premise, scope, watch
 from harness_core.decisions.model import (
-    INVALIDATIONS,
     Count,
     Digest,
     Fact,
@@ -735,19 +734,20 @@ def _snapshot_views(
     )
     parent = head.record.parent
     old = views[parent]
+    fate = pinned.bound_fate(parent, old)
+    # The receipt still accounts for this turn even if a new grant followed
+    # a withdrawal. The next send needs its own live scope and replacement slot.
     _require(
         old.status == "invalidated"
         and old.version is not None
+        and old.version.ref.family == parent.ref.family
+        and fate is not None
+        and isinstance(fate.original.body, d.Scope)
+        and (old.version == parent) == (fate.first is None)
         and (
-            (
-                old.version == parent
-                and old.invalidation in ("expired", "stale_dependency")
-            )
-            or (
-                old.version.ref.family == parent.ref.family
-                and old.version.revision > parent.revision
-                and old.invalidation in INVALIDATIONS["scope"] | {"stale_dependency"}
-            )
+            pinned.scope_ended(parent, fate)
+            or fate.interruption is not None
+            or fate.dependency is not None
         ),
         "state",
     )
@@ -1082,8 +1082,10 @@ def _pins(
         if subject.checkpoint:
             action_scope = views[subject.binding.scope]
             if action_scope.status == "invalidated":
-                renewed = action_scope.invalidation == "superseded" and isinstance(
-                    action_scope.record, d.Scope
+                renewed = (
+                    pinned.scope_ended(subject.binding.scope, action_scope)
+                    and action_scope.fate is not None
+                    and action_scope.fate.first is not None
                 )
                 raise _Hold(
                     "action-scope-renewed" if renewed else "action-scope-retired"
@@ -1480,19 +1482,34 @@ def _cursors(
 ) -> tuple[Cursor, ...]:
     if not prior:
         return ()
-    # check_many(old) reports superseded even when the successor is current.
-    # Resolve all such versions once, never once per pending activity.
-    successors = tuple(
-        dict.fromkeys(
-            v.version
-            for c in prior.cursors
-            if c.scope
-            and (v := views[c.scope]).version
-            and v.version != c.scope
-            and v.invalidation == "superseded"
-        )
-    )
-    current = _snapshot_views(store, successors, None) if successors else {}
+    # A moved pin projects the head without proving that the head is usable.
+    # Recheck both ends together for every candidate in one batch.
+    renewals: dict[d.VersionRef, d.VersionRef] = {}
+    for cursor in prior.cursors:
+        pin = cursor.scope
+        if pin is None:
+            continue
+        view = views[pin]
+        fate = pinned.bound_fate(pin, view)
+        if (
+            view.version is None
+            or view.version.ref.family != pin.ref.family
+            or fate is None
+            or not isinstance(fate.original.body, d.Scope)
+            or (fate.original.body.actor, fate.original.provenance.run)
+            != (cursor.writer, cursor.run)
+            or (view.version == pin) != (fate.first is None)
+        ):
+            raise _Hold("cursor")
+        # Skip a second read if the projected head is itself expired or stale.
+        if (
+            fate.first is not None
+            and pinned.scope_ended(pin, fate)
+            and view.invalidation == "superseded"
+        ):
+            renewals[pin] = view.version
+    refs = tuple(dict.fromkeys((*renewals, *renewals.values())))
+    current = _snapshot_views(store, refs, None) if refs else {}
     retained: list[Cursor] = []
     for cursor in prior.cursors:
         if not cursor.scope:
@@ -1500,19 +1517,21 @@ def _cursors(
             continue
         pin = cursor.scope
         owner = views[pin]
-        if owner.invalidation == "superseded":
-            successor = owner.version
-            if (
-                owner.status != "invalidated"
-                or successor is None
-                or successor.ref.family != pin.ref.family
-                or successor.revision <= pin.revision
-            ):
-                raise _Hold("stale")
+        if pin in renewals:
+            successor = renewals[pin]
+            old = current[pin]
+            _require(
+                old.status == "invalidated"
+                and old.version == successor
+                and old.fate is not None
+                and old.fate.first is not None
+                and pinned.scope_ended(pin, old),
+                "stale",
+            )
             pin = successor
             owner = current[pin]
             _require(owner.version == pin, "stale")
-        if owner.status == "invalidated" and owner.invalidation != "superseded":
+        elif owner.status == "invalidated":
             gaps.add("rebaseline")
             continue
         if (

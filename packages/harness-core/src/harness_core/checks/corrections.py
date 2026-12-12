@@ -14,7 +14,7 @@ from typing import Literal
 
 from harness_core import clock, leak
 from harness_core import decisions as d
-from harness_core.checks import calibration, intake, premise, scope
+from harness_core.checks import calibration, intake, pinned, premise, scope
 from harness_core.decisions.model import (
     Digest,
     EventID,
@@ -596,14 +596,21 @@ def review_change(
         if view.gaps:
             return _unknown(History(None, reason=view.gaps[0]))
         if view.status == "invalidated":
+            fate = pinned.bound_fate(pin, view)
+            if fate is None:
+                raise HarnessError("correction_source")
+            if fate.interruption:
+                reason = fate.interruption.cause
+            elif pinned.scope_ended(pin, fate):
+                if fate.first is None:
+                    reason = "expired"
+                else:
+                    reason = "superseded-grant" if request.use else "already-replaced"
+            else:
+                reason = "stale"
             if request.use:
-                return Result("hold", "superseded-grant", "refresh_scope")
-            return Result(
-                "report",
-                "already-replaced"
-                if view.invalidation == "superseded"
-                else "withdrawn",
-            )
+                return Result("hold", reason, "refresh_scope")
+            return Result("report", reason)
         change = intake.identify_change(
             view,
             origin=request.origin,
