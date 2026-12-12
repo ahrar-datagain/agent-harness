@@ -98,7 +98,26 @@ def test_unknown_key_does_not_invent_zone(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(clock, "system_zone", system_zone)
     stamp = pub.publication_stamp(zone=None, clock=Counted(0))
     assert stamp.published_at and stamp.published_at.tz == "unknown"
-    assert "zone unknown" in stamp.header()
+    assert " +00:00 " in stamp.header() and "(zone unknown)" in stamp.header()
+    wire = stamp.to_dict()
+    offset = pub.PublicationStamp.from_dict(
+        {
+            **wire,
+            "published_at": {
+                "tz": "unknown",
+                "utc": clock.utc_stamp(0),
+                "local": "1970-01-01T05:45:00.000+05:45",
+            },
+        }
+    )
+    assert " +05:45 " in offset.header()
+    assert (
+        pub.check_author_time(
+            "> " + offset.header(), lookup=lambda ids: {offset.event_id: offset}
+        ).action
+        == "allow"
+    )
+    assert pub.check_author_time("> " + offset.header()).reason == "unverified_history"
     assert pub.PublicationStamp.from_dict(stamp.to_dict()).header() == stamp.header()
 
 
@@ -122,6 +141,19 @@ def test_clock_fails_visibly(error: Exception) -> None:
     assert pub.PublicationStamp.from_dict(
         stamp.to_dict()
     ) == stamp and stamp.scheduled_at == clock.utc_stamp(0)
+
+
+def test_zone_lookup_failure_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failed(env: object = None) -> zoneinfo.ZoneInfo:
+        raise HarnessError("clock_system_zone_unknown")
+
+    monkeypatch.setattr(clock, "system_zone", failed)
+    source = Counted(0)
+    with pytest.raises(HarnessError, match="clock_system_zone_unknown"):
+        pub.publication_stamp(zone=None, clock=source)
+    assert source.reads == 0
 
 
 def test_conformance_and_strict_inputs() -> None:

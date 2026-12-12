@@ -9,6 +9,8 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal, NamedTuple, Self, cast
 
 if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
     from harness_core.clock import Clock
 
 
@@ -149,13 +151,27 @@ class PublicationStamp(NamedTuple):
             if instant.tz == "unknown":
                 offset = dt.datetime.fromisoformat(instant.local).utcoffset()
                 assert offset is not None
-                zone = dt.timezone(offset, "zone unknown")
+                # The wire format always uses milliseconds, then the signed offset.
+                zone = dt.timezone(
+                    offset, instant.local[len("0000-00-00T00:00:00.000") :]
+                )
             else:
                 zone = clock.zone(instant.tz)
             line = clock.format_line(
                 clock.parse_utc_stamp(instant.utc) // 1_000_000_000, zone
             )
+            if instant.tz == "unknown":
+                line += " (zone unknown)"
         return f"{line} [event {self.event_id}]"
+
+
+def _projection(utc: str, tz: ZoneInfo) -> PublishedAt:
+    import datetime as dt
+
+    local = (
+        dt.datetime.fromisoformat(utc).astimezone(tz).isoformat(timespec="milliseconds")
+    )
+    return PublishedAt(utc, local, tz.key or "unknown")
 
 
 def publication_stamp(
@@ -168,7 +184,6 @@ def publication_stamp(
     historical_at: HistoricalAt | None = None,
 ) -> PublicationStamp:
     """Read once, immediately before publication. Bad configuration remains an error."""
-    import datetime as dt
     import uuid
 
     from harness_core import clock as clocks
@@ -180,13 +195,7 @@ def publication_stamp(
         raise HarnessError("publication_invalid")
     try:
         ns = clocks.read_ns(clock=clocks.SYSTEM if clock is None else clock)
-        utc = clocks.utc_stamp(ns)
-        local = (
-            dt.datetime.fromisoformat(utc)
-            .astimezone(tz)
-            .isoformat(timespec="milliseconds")
-        )
-        published = PublishedAt(utc, local, tz.key or "unknown")
+        published = _projection(clocks.utc_stamp(ns), tz)
     except HarnessError, OSError, OverflowError, ValueError:
         published = None
     stamp = PublicationStamp(
@@ -266,31 +275,34 @@ _TIME = re.compile(
 )
 _CURRENT = re.compile(
     r"\b(?:right now|now|as of|at present|currently|current time|local time|"
-    r"status|time check|hook clock|by the clock|it['’]s|it is)\b"
+    r"time check|hook clock|by the clock|it['’]s|it is)\b"
     r"(?:\s+(?:here|is|at|was|utc|local|in|the|clock))*[\W_]*$",
     re.I,
 )
 _BY_CLOCK = re.compile(
-    r"^[\W_]*(?:[A-Za-z]{2,6}\s+[\W_]*)?(?:by (?:the )?(?:hook )?clock|hook clock)\b",
+    r"^[\W_]*(?:[A-Za-z]{2,6}[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
     re.I,
 )
 _NONCURRENT = re.compile(
     r"\b(?:elapsed|took|duration|runtime|line|column|sample|examples?|e\.g|"
     r"scheduled?|deadline|tomorrow|due|next check|will start|will run|"
     r"yesterday|past|prior|previous|earlier|last night|history|according to|"
-    r"board (?:says|said|shows|records|reads)|ticket|audit entry|timeline|log|receipt|ledger|trace|recorded|"
+    r"board(?:['’]s| (?:says|said|shows|records|reads))|ticket|audit entry|timeline|log|receipt|ledger|trace|recorded|"
     r"started|finished|ended|completed|passed|failed|cancelled|canceled|ran|stopped|"
     r"merged|resumed|occurred|pushed|opened|closed|was sent|posted|amended|"
-    r"reported|approved|restarted|had been idle)\b",
+    r"reported|approved|restarted|had been idle|ruled|steered|steer at|go was|decided|"
+    r"forwarded|handed back|landed|restored|last update|shows the send|wait(?:ed)?|wrote|"
+    r"(?:reviewer|writer|owner|lead|we|they|run \d+|job \d+)\s+[a-z]+ed)\b",
     re.I,
 )
 _AFTER = re.compile(
-    r"^[^,.;!?]*\b(?:yesterday|tomorrow|ago|elapsed|scheduled|duration|per the board)\b",
+    r"^[^,.;!?]*\b(?:yesterday|tomorrow|ago|elapsed|scheduled|duration|per the board|previous)\b"
+    r"|^(?:\s+[a-z]{2,6})?\s+(?:was|were|showed|marked)\b",
     re.I,
 )
 _RECORD = re.compile(
-    r"^(?:\s+[a-z]{2,6})?\s*,?\s*(?:the )?(?:\w+ )?(?:board|run|log|build|job|receipt)"
-    r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished)\b",
+    r"^(?:\s+[a-z]{2,6})?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
+    r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished|ran)\b",
     re.I,
 )
 # Anchor to the beginning of a token. Retrying an unbounded prefix at every
@@ -304,7 +316,7 @@ _CONTINUATION = re.compile(
     r"^[\W_]*(?:(?:and|or|not|to|until|through|then|utc|[ap]m)\b[\W_]*)*$", re.I
 )
 _GENERATED = re.compile(
-    r"\bnow \d\d:\d\d:\d\d (?:\S*|zone unknown) \d{4}-\d\d-\d\d \((?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\dZ\)",
+    r"\bnow \d\d:\d\d:\d\d (?:\S*|zone unknown) \d{4}-\d\d-\d\d \((?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\dZ\)(?: \(zone unknown\))?",
     re.I,
 )
 _EVENT = re.compile(r" \[event ([0-9a-f]{32})\]")
@@ -326,17 +338,30 @@ def _typed(clause: str, *, quoted: bool) -> bool:
             and not re.search(r"\b(?:example|sample)\b", before, re.I)
         ):
             return True
-        if quoted:
-            # Unmarked times inside quoted logs need no attribution, but an
-            # explicit assertion or hook attribution still counts above.
+        if (
+            quoted
+            and re.fullmatch(r"[ >\t\[]+", before)
+            and (
+                re.match(r"[] ]*\b(?:log|info|debug|warn|error|trace)\b", after, re.I)
+                or (
+                    token[0].count(":") == 2 and re.match(r"\]?\s+\w+\s+\w+ed\b", after)
+                )
+            )
+        ):
             continue
         if (
             _NONCURRENT.search(before)
             or _AFTER.match(after)
             or (re.search(r"\bat\s*$", before, re.I) and _RECORD.match(after))
             or (
-                re.search(r"['’]s\s*$", before)
-                and re.match(r"\s+(?:words|approval|message|reply)\b", after, re.I)
+                re.search(
+                    r"(?:['’]s|\b(?:my|your|our|their|his|her))\s*$", before, re.I
+                )
+                and re.match(
+                    r"\s+(?:words|approval|message|reply|decision|ruling|steer)\b",
+                    after,
+                    re.I,
+                )
             )
         ):
             contextual = True
