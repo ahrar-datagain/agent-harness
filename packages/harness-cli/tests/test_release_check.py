@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from harness_cli import main
-from harness_core import leak, matrix
+from harness_core import leak, matrix, skills
 
 from .test_leak_cli import Repo
 
@@ -398,7 +398,7 @@ def release_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
     base = local.git("rev-parse", "HEAD")
     local.git("update-ref", "refs/remotes/origin/main", base)
     monkeypatch.setattr(release, "checker_version", Mock(return_value=base))
-    monkeypatch.setattr(release.skills, "validate", Mock(release_id="example"))
+    monkeypatch.setattr(skills, "validate", Mock())
     monkeypatch.setattr(release, "binding", Mock(return_value={}))
 
     def installed(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
@@ -567,3 +567,37 @@ def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
         assert report.digest
         results.add(report.digest)
     assert len(results) == 2
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_history_walk_for_all_pairs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+) -> None:
+    from unittest.mock import patch
+
+    from harness_cli.release_check import new_identities
+    from harness_core.leak import repository
+
+    local = Repo(tmp_path)
+    local.call(
+        ["git", "fast-import", "--quiet"],
+        data=(
+            b"commit refs/heads/main\ncommitter Example <example@users.noreply.github.com> 1000000000 +0000\ndata 7\nexample\n\n"
+            * size
+            + b"done\n"
+        ),
+    )
+    assert int(local.git("rev-list", "--count", "HEAD")) == size
+    local.git("config", "user.email", "acme@users.noreply.github.com")
+    local.add("guide", "one")
+    local.commit()
+    tip = local.git("rev-parse", "HEAD")
+    monkeypatch.chdir(local.root)
+    repo = repository.Repository.current()
+    with patch.object(repository, "git", wraps=repository.git) as call:
+        (pair,) = new_identities(repo, tip, [tip])
+    assert pair.commit == tip and call.call_count == 1
+    with pytest.raises(ValueError):
+        new_identities(repo, tip, [tip, "0" * 40])

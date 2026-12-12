@@ -424,3 +424,12 @@ def test_skill_presence_is_a_capability(required: bool) -> None:
     assert result(Fact("s", {"present": required})).status == "proved"
     assert result(Fact("s", {})).status == "unknown"
     assert result(Fact("s", {"present": int(required)})).status == "unknown"
+
+
+def test_changed_skill_text_does_not_hide_a_contradicted_capability() -> None:
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    need = Need("s", ("edit",), {"digest": "new", "present": True}, kind="skill")
+    fact = Fact("s", {"digest": "old", "present": False})
+    (result,) = check_compatibility((need,), (fact,))
+    assert result.status == "incompatible" and result.reason == "present contradicted"
