@@ -1,0 +1,1214 @@
+"""Consume only synthetic references. Recheck a generation even after a successful retry."""
+
+import dataclasses
+import datetime as dt
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import clock, files, journal, leak, paths
+from harness_core import decisions as d
+from harness_core.errors import HarnessError
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+TENANT = digest("tenant")
+ACME = digest("acme")
+SOURCE = digest("policy")
+RELEASE = digest("release")
+DAY = 86400 * 10**9
+ACTOR = digest("actor")
+ORIGIN = d.Provenance("policy", SOURCE, digest("source"), ACTOR, "lead", digest("run"))
+SCOPE = d.Scope(
+    policy_version=1,
+    workflow=digest("workflow"),
+    actor=ACTOR,
+    role="writer",
+    lead=digest("lead"),
+    allowed=("edit",),
+    targets=(digest("target"),),
+    conditions=(digest("test"),),
+    exclusions=(digest("excluded"),),
+    expires=clock.utc_stamp(128 * DAY),
+)
+
+
+def store(
+    root: Path,
+    *,
+    tenant: str = TENANT,
+    project: str = ACME,
+    deny: str = "",
+    now: clock.Clock | None = None,
+    codec: d.PublicationCodec | None = None,
+) -> d.DecisionStore:
+    return d.DecisionStore(
+        paths.resolve({"HOME": str(root)}),
+        tenant,
+        project,
+        clock=now or clock.ManualClock(0),
+        tz=dt.UTC,
+        denylist=leak.Denylist.parse(deny),
+        stamp_codec=codec,
+    )
+
+
+def event(
+    name: str = "main",
+    *,
+    body: d.Record = SCOPE,
+    sequence: int = 1,
+    key: str | None = None,
+    project: str = ACME,
+    tenant: str = TENANT,
+    generation: int = 1,
+    origin: d.Provenance = ORIGIN,
+) -> d.Event:
+    data = digest(key or f"{name}-{sequence}")
+    ref = d.RecordRef(
+        d.DecisionKey(tenant, project, digest("unit"), "edit", generation, data),
+        body.kind,
+        digest(name),
+    )
+    event_id = (
+        body.publication.event_id
+        if isinstance(body, d.Observation) and body.publication
+        else data[:32]
+    )
+    return d.Event(ref, event_id, sequence, origin, body)
+
+
+def revoke(s: d.DecisionStore, v: d.VersionRef) -> d.Receipt:
+    return s.invalidate(
+        v.ref,
+        "revoked",
+        expected_revision=v.revision,
+        event_id=digest("withdraw")[:32],
+        sequence=2,
+        provenance=ORIGIN,
+    )
+
+
+def checkpoint(
+    v: d.VersionRef, text: str = "The caller holds the lock from read through write."
+) -> d.PremiseCheckpoint:
+    return d.PremiseCheckpoint(
+        v,
+        "approval",
+        "edit",
+        text,
+        digest("contrary"),
+        digest("expected"),
+        SOURCE,
+        digest("bytes"),
+        digest("actual"),
+        "CONFIRMED",
+        "proceed",
+        RELEASE,
+    )
+
+
+def observation(v: d.VersionRef) -> d.Observation:
+    return d.Observation(
+        v,
+        "files_present",
+        RELEASE,
+        digest("runtime"),
+        "local",
+        "private",
+        "writer",
+        clock.utc_stamp(0),
+        d.ObservationStatus.OK,
+        d.Coverage(1, 1),
+        (),
+    )
+
+
+def claim(*parents: d.VersionRef) -> d.Claim:
+    return d.Claim(
+        digest("assertion"),
+        "behavior",
+        "supported",
+        "checked",
+        ("read",),
+        (d.Evidence(digest("evidence"), "outcome"),),
+        parents,
+        "accepted",
+        None,
+    )
+
+
+def test_replay_does_not_authorize_or_reopen(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    a = event()
+    assert s.read(a.ref).status == "missing"
+    assert not s.root.exists()
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(a, expected_revision=1)
+    first = s.append(a, expected_revision=0)
+    assert first.version.revision == first.version.position == 1
+    assert s.read(a.ref).trust == "advisory"
+    assert s.read(event("missing").ref).status == "missing"
+    retry = dataclasses.replace(a, event_id="f" * 32)
+    assert not first.replayed
+    assert dataclasses.replace(first, replayed=True) == s.append(
+        retry, expected_revision=0
+    )
+    other = dataclasses.replace(event("other"), event_id=a.event_id)
+    with pytest.raises(HarnessError, match="decision_event_reused"):
+        s.append(other, expected_revision=0)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(retry, expected_revision=1)
+    gone = revoke(s, first.version)
+    assert gone.version.revision == gone.version.position == 2
+    assert s.check_current(first.version).status == "invalidated"
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(event(key="late"), expected_revision=2)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(event(sequence=3), expected_revision=2)
+    assert s.rebuild().through == 2
+    assert s.append(a, expected_revision=0) == dataclasses.replace(first, replayed=True)
+    assert s.append(retry, expected_revision=0) == dataclasses.replace(
+        first, replayed=True
+    )
+    assert revoke(s, first.version) == dataclasses.replace(gone, replayed=True)
+    assert s.read(a.ref).invalidation == "revoked"
+    fresh = s.append(event(sequence=3, generation=2), expected_revision=2)
+    assert s.check_current(fresh.version).status == "current"
+    assert s.check_current(first.version).status != "current"
+
+
+def test_diamond_and_pinned_ancestors(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    scope = s.append(event(), expected_revision=0).version
+    left = s.append(event("left", body=checkpoint(scope)), expected_revision=0).version
+    right = s.append(
+        event("right", body=observation(scope)), expected_revision=0
+    ).version
+    both = s.append(
+        event("claim", body=claim(left, right)), expected_revision=0
+    ).version
+    for v in (scope, left, right, both):
+        assert s.check_current(v).status == "current"
+    with pytest.raises(HarnessError):
+        s.append(
+            event("bad", body=claim(dataclasses.replace(left, position=1))),
+            expected_revision=0,
+        )
+    revoke(s, scope)
+    assert not s.rebuild().gaps
+    assert s.check_current(both).status == "invalidated"
+    s.append(event(sequence=3, generation=2), expected_revision=2)
+    assert s.check_current(both).status == "invalidated"
+    with pytest.raises(HarnessError):
+        s.append(event("later", body=claim(left)), expected_revision=0)
+
+
+def test_scope_and_expiry(tmp_path: Path) -> None:
+    now = clock.ManualClock(0)
+    s = store(tmp_path, now=now)
+    v = s.append(event(), expected_revision=0).version
+    narrow = dataclasses.replace(SCOPE, parent=v)
+    grant = dataclasses.replace(ORIGIN, source="delegation")
+    s.append(event("child", body=narrow, origin=grant), expected_revision=0)
+    for wider in (
+        dataclasses.replace(narrow, conditions=()),
+        dataclasses.replace(narrow, exclusions=()),
+        dataclasses.replace(narrow, targets=(digest("other"),)),
+        dataclasses.replace(narrow, role="lead"),
+        dataclasses.replace(narrow, expires=clock.utc_stamp(129 * DAY)),
+    ):
+        with pytest.raises(HarnessError):
+            s.append(event("bad", body=wider, origin=grant), expected_revision=0)
+    now.set(128 * DAY)
+    assert s.check_current(v).invalidation == "expired"
+    assert not s.rebuild().gaps
+    assert s.check_current(v).invalidation == "expired"
+
+
+@pytest.mark.parametrize(
+    "protected", ["production", "elevate_reviewer", "approve_unit"]
+)
+def test_assertion_cannot_grant(tmp_path: Path, protected: Any) -> None:
+    s = store(tmp_path)
+    with pytest.raises(HarnessError):
+        s.append(
+            event(
+                origin=dataclasses.replace(ORIGIN, source="file", role="writer"),
+                body=dataclasses.replace(SCOPE, allowed=("edit", protected)),
+            ),
+            expected_revision=0,
+        )
+    reported = event(
+        origin=dataclasses.replace(ORIGIN, source="person"),
+        body=dataclasses.replace(SCOPE, allowed=("edit", protected)),
+    )
+    s.append(reported, expected_revision=0)
+    assert not s.rebuild().gaps
+    assert s.read(reported.ref).trust == "advisory"
+
+
+@pytest.mark.parametrize("different", ["tenant", "project"])
+def test_isolation(tmp_path: Path, different: str) -> None:
+    options: dict[str, Any] = {different: digest("example")}
+    s = store(tmp_path)
+    t = store(tmp_path, **options)
+    a = event()
+    b = event(**options)
+    one = s.append(a, expected_revision=0)
+    two = t.append(b, expected_revision=0)
+    assert one.version.event_id == two.version.event_id
+    with pytest.raises(HarnessError):
+        t.read(a.ref)
+    with pytest.raises(HarnessError):
+        t.append(
+            event("foreign", body=checkpoint(one.version), **options),
+            expected_revision=0,
+        )
+    with files.exclusive_lock(s.root / "lock"):
+        assert t.read(b.ref, timeout_s=0).status == "current"
+    assert not journal.read_since(s.root.parent.parent / "journal", s.root.name).entries
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "git status",
+        "read the file ./private",
+        "open https" + "://example.invalid",
+        "password" + "=abc",
+        "run $(echo unsafe)",
+        "user: hello\nassistant: yes",
+        "Bearer " + "a" * 25,
+        "double && command",
+        "copy C:\\example\\file",
+    ],
+)
+def test_refuse_shapes(tmp_path: Path, unsafe: str) -> None:
+    s = store(tmp_path)
+    parent = s.append(event(), expected_revision=0).version
+    with pytest.raises(HarnessError) as err:
+        s.append(
+            event("decision", body=checkpoint(parent, unsafe)), expected_revision=0
+        )
+    assert unsafe not in str(err.value)
+    assert s.rebuild().through == 1
+
+
+def test_free_text_and_pointers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    word = "synthetic" + "orchard"
+    s = store(tmp_path, deny=word)
+    parent = s.append(event(), expected_revision=0).version
+    bad = event(
+        "decision", body=checkpoint(parent, f"An unrelated {word} entry disappeared.")
+    )
+    assert word not in repr(bad)
+    with pytest.raises(HarnessError, match="decision_private") as err:
+        s.append(bad, expected_revision=0)
+    assert (
+        word
+        not in repr(err.value.args) + repr(err.value) + str(err.value) + caplog.text
+    )
+    assert not any(
+        word.encode() in p.read_bytes() for p in s.root.rglob("*") if p.is_file()
+    )
+    good = event(
+        "decision", body=checkpoint(parent, "Larger examples still need only one read.")
+    )
+    s.append(good, expected_revision=0)
+    rules = leak.Ruleset.local(leak.Denylist.parse(word), classes=leak.STRICT)
+    pointer = "t3" + "-thread" + "://v2/" + ("b" * 32) + "/" + ("c" * 32)
+    assert not leak.scan_fields(rules, {"source": pointer}).ok
+    assert leak.scan_fields(rules, {"source": SOURCE}).ok
+    with pytest.raises(HarnessError):
+        dataclasses.replace(checkpoint(parent), source=pointer)
+    assert store(tmp_path, deny="Larger examples").rebuild().gaps
+
+
+def test_wire_rejects_bad_nested_data_and_duplicate_keys(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    base = event()
+    parent = s.append(base, expected_revision=0).version
+    for body in (SCOPE, checkpoint(parent), observation(parent), claim(parent)):
+        a = event("test", body=body)
+        raw = d.encode(a)
+        assert d.decode(raw) == a
+        for invalid in (
+            raw + " ",
+            raw.replace('"sequence":1', '"sequence":true'),
+            raw.replace('"sequence":1', '"sequence":1,"sequence":1'),
+            raw.replace('"body":{', '"body":{"prompt":"unsafe",'),
+            raw.replace('"actor":', '"other":'),
+            raw.replace("agent-harness/decision/1", "agent-harness/decision/2"),
+            raw.replace('"sequence":1', '"sequence":NaN'),
+        ):
+            assert invalid != raw
+            with pytest.raises(HarnessError):
+                d.decode(invalid)
+    with pytest.raises(HarnessError):
+        dataclasses.replace(observation(parent), coverage=d.Coverage(1, 0))
+    with pytest.raises(HarnessError):
+        dataclasses.replace(checkpoint(parent), verdict="REFUTED")
+    assert set(d.ObservationStatus) == {"ok", "failed", "unmeasured", "degraded"}
+    for kind in (
+        "files_present",
+        "skill_discovered",
+        "entry_read",
+        "behavior_exercised",
+        "transport_enforced",
+    ):
+        missing = dataclasses.replace(
+            observation(parent),
+            subject=kind,
+            coverage=d.Coverage(1, 0),
+            outcome=d.ObservationStatus.UNMEASURED,
+            gaps=("unmeasured",),
+        )
+        assert d.decode(d.encode(event(body=missing))).body == missing
+
+
+def test_publication_conformance(tmp_path: Path) -> None:
+    from harness_core.publication import CONFORMANCE_CASES, PublicationStamp
+
+    for case, wire, valid in CONFORMANCE_CASES:
+        s = store(tmp_path / case, codec=PublicationStamp)
+        v = s.append(event(), expected_revision=0).version
+        if not valid:
+            with pytest.raises(HarnessError):
+                d.publication(wire, PublicationStamp)
+            continue
+        stamp = d.publication(wire, PublicationStamp)
+        assert stamp.to_dict() == wire
+        attached = dataclasses.replace(
+            observation(v), publication=stamp, subject="publication"
+        )
+        a = dataclasses.replace(event("pub", body=attached), event_id=stamp.event_id)
+        assert d.decode(d.encode(a), stamp_codec=PublicationStamp) == a
+        with pytest.raises(HarnessError):
+            d.decode(d.encode(a))
+        s.append(a, expected_revision=0)
+        assert not s.rebuild().gaps
+        assert s.read(a.ref).record == attached
+        assert store(tmp_path / case).read(a.ref).gaps
+
+
+def day_file(s: d.DecisionStore) -> Path:
+    return next(s.root.glob("*.jsonl"))
+
+
+def test_partial_is_a_crash_under_shared_lock(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    a = event()
+    v = s.append(a, expected_revision=0)
+    with day_file(s).open("ab") as stream:
+        stream.write(b'{"v":')
+    result = journal.read_since(s.root.parent, s.root.name)
+    assert len(result.entries) == 1 and result.skipped.total == 0
+    assert s.read(a.ref).gaps
+    assert s.check_current(v.version).status == "gap"
+    for _ in range(2):
+        report = s.rebuild()
+        assert report.through == 1 and report.gaps
+        old = s.read(a.ref)
+        assert old.gaps and old.record == a.body and old.status == "gap"
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(event("other"), expected_revision=0)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "marker",
+        "day",
+        "middle",
+        "last",
+        "reorder",
+        "symlink",
+        "torn",
+        "foreign",
+        "unknown",
+        "digest",
+        "unreadable",
+    ],
+)
+def test_failed_replay_is_never_an_empty_success(
+    tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    for index in range(3):
+        s.append(event(str(index)), expected_revision=0)
+    target = event("0").ref
+    path = day_file(s)
+    a, b, c = path.read_bytes().splitlines(keepends=True)
+    if damage == "marker":
+        (s.root / "commit.json").unlink()
+        assert s.read(target).gaps == ("missing_marker",)
+    elif damage == "day":
+        path.unlink()
+    elif damage == "symlink":
+        path.rename(path.with_suffix(".old"))
+        path.symlink_to(path.with_suffix(".old"))
+    elif damage == "unreadable":
+
+        def unavailable(*args: object, **kwargs: object) -> None:
+            raise OSError
+
+        monkeypatch.setattr(journal, "read_since", unavailable)
+    elif damage == "foreign":
+        journal.JournalWriter(
+            s.root.parent, clock=clock.ManualClock(0), tz=dt.UTC
+        ).append(
+            session=s.root.name,
+            kind="system",
+            provider="harness",
+            source="decision",
+            text="{}",
+        )
+    else:
+        raw = {
+            "middle": a + c,
+            "last": a + b,
+            "reorder": b + a + c,
+            "torn": a + b[:12] + b"\n" + c,
+            "unknown": a + b.replace(b"decision/1", b"decision/9") + c,
+            "digest": a + b.replace(ACTOR.encode(), digest("forgery").encode()) + c,
+        }[damage]
+        assert raw != a + b + c
+        path.write_bytes(raw)
+    assert s.rebuild().gaps
+    assert s.read(target).status == "gap"
+    assert s.rebuild().gaps
+
+
+def test_days_pages_spill_and_deleted_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = clock.ManualClock(0)
+    s = store(tmp_path, now=now)
+    real = journal.read_since
+    pages: list[bool] = []
+
+    def read(*args: Any, **kwargs: Any) -> journal.Batch:
+        kwargs["max_bytes"] = journal.LINE_MAX
+        batch = real(*args, **kwargs)
+        pages.append(batch.more)
+        return batch
+
+    monkeypatch.setattr(journal, "read_since", read)
+    for index in range(30):
+        now.set((index % 2) * DAY)
+        s.append(event(str(index)), expected_revision=0)
+    large = event(
+        "large",
+        body=dataclasses.replace(
+            SCOPE, targets=tuple(digest(str(i)) for i in range(600))
+        ),
+    )
+    s.append(large, expected_revision=0)
+    assert len(list(s.root.glob("*.jsonl"))) == 2
+    assert any((s.root / "spill").iterdir())
+    for path in s.root.glob("*/heads/*/*.json"):
+        path.unlink()
+    assert s.read(large.ref).status != "current"
+    report = s.rebuild()
+    assert report.through == 31 and not report.gaps and any(pages)
+    assert s.read(large.ref).record == large.body
+    next((s.root / "spill").iterdir()).unlink()
+    assert s.rebuild().gaps
+
+
+def test_lock_boundary_and_busy_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = store(tmp_path)
+    a = event()
+    appended, release = threading.Event(), threading.Event()
+    real = journal.JournalWriter.append
+
+    def pause(writer: journal.JournalWriter, **kwargs: Any) -> journal.Appended:
+        result = real(writer, **kwargs)
+        appended.set()
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(journal.JournalWriter, "append", pause)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            writing = pool.submit(s.append, a, expected_revision=0)
+            assert appended.wait(3)
+            assert (
+                json.loads((s.root / "commit.json").read_bytes())["phase"]
+                == "preparing"
+            )
+            assert s.read(a.ref, timeout_s=0).gaps == ("dirty_preparing",)
+            reading = pool.submit(s.read, a.ref, timeout_s=3)
+            assert reading.result(1).gaps == ("dirty_preparing",)
+        finally:
+            release.set()
+        receipt = writing.result(5)
+        assert s.read(a.ref).version == receipt.version
+
+
+def _worker() -> None:
+    from unittest.mock import patch
+
+    mode, root, num = sys.argv[1:]
+    s = store(Path(root))
+    if mode in {"race", "mutant"}:
+        scope = s.read(event().ref).version
+        assert scope is not None
+        a = event("observed", body=observation(scope), sequence=int(num) + 1)
+        if mode == "mutant":
+
+            def skip_compare(*args: object) -> None:
+                pass
+
+            patch("harness_core.decisions.store.compare_revision", skip_compare).start()
+        print("ready", flush=True)
+        assert sys.stdin.buffer.read(1) == b"x"
+        try:
+            s.append(a, expected_revision=0)
+        except HarnessError as exc:
+            print(str(exc), flush=True)
+        else:
+            print("won", flush=True)
+        return
+    write = os.write
+
+    def fault(fd: int, data: bytes) -> int:
+        data = bytes(data)
+        if b'"source":"decision"' in data:
+            if mode == "partial":
+                write(fd, data[:18])
+                os._exit(51)
+            if mode == "full":
+                write(fd, data)
+                os._exit(51)
+        if (
+            mode == "commit"
+            and b'"phase":"complete"' in data
+            or mode == "index"
+            and b'"revision":1' in data
+            and b'"phase"' not in data
+            and b'"source":"decision"' not in data
+        ):
+            os._exit(51)
+        return write(fd, data)
+
+    with patch.object(os, "write", fault):
+        s.append(event("pending"), expected_revision=0)
+
+
+def _start(root: Path, mode: str, index: int = 0) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, __file__, mode, str(root), str(index)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+
+
+def _reap(child: subprocess.Popen[bytes]) -> None:
+    if child.poll() is None:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    child.wait(timeout=5)
+    for stream in (child.stdin, child.stdout):
+        if stream:
+            stream.close()
+
+
+@pytest.mark.parametrize("mode", ["partial", "full", "index", "commit"])
+def test_crash(tmp_path: Path, mode: str) -> None:
+    s = store(tmp_path)
+    s.append(event(), expected_revision=0)
+    child = _start(tmp_path, mode)
+    try:
+        assert child.wait(10) == 51
+    finally:
+        _reap(child)
+    dirty = s.read(event().ref)
+    assert dirty.gaps == ("dirty_preparing",) and dirty.record is None
+    if mode == "full":
+        retry = dataclasses.replace(event("pending"), event_id="b" * 32)
+        result = s.append(retry, expected_revision=0)
+        assert result.replayed and result.version.event_id == event("pending").event_id
+    replay = s.rebuild()
+    if mode == "partial":
+        assert replay.gaps and replay.through == 1
+    else:
+        assert not replay.gaps and replay.through == 2
+        assert s.append(event("pending"), expected_revision=0).version.position == 2
+        assert s.rebuild().through == 2
+
+
+@pytest.mark.parametrize("mode", ["mutant", "race"])
+def test_ten_processes_one_revision(tmp_path: Path, mode: str, fs_type: str) -> None:
+    import select
+
+    s = store(tmp_path)
+    s.append(event(), expected_revision=0)
+    children: list[subprocess.Popen[bytes]] = []
+    try:
+        for i in range(10):
+            children.append(_start(tmp_path, mode, i))
+        for child in children:
+            assert child.stdout and select.select([child.stdout], [], [], 12)[0]
+            assert child.stdout.readline() == b"ready\n"
+        for child in children:
+            assert child.stdin
+            child.stdin.write(b"x")
+            child.stdin.flush()
+            if mode == "mutant" and child is children[0]:
+                # Admit the lowest sequence first so producer ordering cannot mask a skipped compare.
+                child.wait(timeout=10)
+        out = [child.communicate(timeout=10)[0].decode().strip() for child in children]
+        assert all(child.returncode == 0 for child in children)
+    finally:
+        for child in children:
+            _reap(child)
+    wins = out.count("won")
+    print(
+        f"{mode} winners={wins} conflicts={out.count('error code=decision_conflict')}"
+    )
+    if mode == "mutant":
+        assert wins > 1
+    else:
+        assert wins == 1 and out.count("error code=decision_conflict") == 9
+        report = s.rebuild()
+        assert report.through == 2 and not report.gaps
+
+
+if __name__ == "__main__":
+    _worker()
+
+
+def _cost(fn: Any) -> dict[str, int]:
+    import fcntl
+    import socket
+    import tracemalloc
+    from collections import Counter
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    counts: Counter[str] = Counter()
+
+    def spy(target: Any, name: str) -> Any:
+        real = getattr(target, name)
+
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            counts[name] += 1
+            if name in {"open", "read_state", "atomic_write"}:
+                for key in (
+                    "heads",
+                    "validity",
+                    "receipts",
+                    "events",
+                    "days",
+                    "commit.json",
+                ):
+                    if key in Path(args[0]).parts:
+                        counts[key] += 1
+            out = real(*args, **kwargs)
+            if name in {"read", "pread"}:
+                counts["bytes_read"] += len(out)
+            if name == "write":
+                counts["bytes_written"] += out
+            return out
+
+        return counted
+
+    with ExitStack() as stack:
+        for module, names in (
+            (os, "open read write pread listdir scandir fsync"),
+            (fcntl, "flock"),
+            (journal, "read_since"),
+            (files, "read_state atomic_write"),
+            (subprocess, "Popen"),
+            (socket, "socket"),
+        ):
+            for name in names.split():
+                stack.enter_context(patch.object(module, name, spy(module, name)))
+        tracemalloc.start()
+        start = time.perf_counter_ns()
+        cpu = time.process_time_ns()
+        try:
+            fn()
+        finally:
+            counts["cpu_us"] = (time.process_time_ns() - cpu) // 1000
+            counts["wall_us"] = (time.perf_counter_ns() - start) // 1000
+            counts["peak_bytes"] = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+    return dict(counts)
+
+
+def _flat(one: dict[str, int], many: dict[str, int]) -> bool:
+    for key in one.keys() | many.keys():
+        if key in ("peak_bytes", "cpu_us", "wall_us"):
+            continue
+        if key in ("read_since", "listdir", "scandir", "Popen", "socket"):
+            if one.get(key) or many.get(key):
+                return False
+        elif key.startswith("bytes"):
+            if many[key] > one[key] + 256:
+                return False
+        elif one.get(key, 0) != many.get(key, 0):
+            return False
+    return True
+
+
+def test_cost_controls(tmp_path: Path) -> None:
+    def write(n: int) -> None:
+        files.atomic_write(tmp_path / "map", json.dumps(list(range(n))).encode())
+
+    assert not _flat(_cost(lambda: write(1)), _cost(lambda: write(1000)))
+    assert not _flat(_cost(lambda: None), _cost(lambda: list(tmp_path.iterdir())))
+
+
+@pytest.mark.parametrize("group", ["same", "other", "children"])
+def test_bounded_invalidation(tmp_path: Path, group: str, fs_type: str) -> None:
+    costs: list[dict[str, int]] = []
+    for n in (1, 1000):
+        root = tmp_path / str(n)
+        s = store(root)
+        parent = s.append(event(), expected_revision=0).version
+        selected = s.append(
+            event("selected", body=checkpoint(parent)), expected_revision=0
+        ).version
+        options: dict[str, Any] = (
+            {"project": digest("example"), "tenant": digest("other")}
+            if group == "other"
+            else {}
+        )
+        target = store(root, **options)
+        body = observation(parent) if group == "children" else SCOPE
+        # Only bulk fixture setup omits flushes. Measured operations below use real fsync.
+        from unittest.mock import patch
+
+        def skip_fixture_flush(fd: int) -> None:
+            pass
+
+        with patch.object(files, "_sync", skip_fixture_flush):
+            for i in range(n):
+                target.append(event(str(i), body=body, **options), expected_revision=0)
+        # Keep directory state identical. A cold shard creation otherwise adds
+        # directory opens and parent syncs in the smaller fixture only.
+        generation = json.loads((s.root / "commit.json").read_bytes())["generation"]
+        for group_name in ("events", "receipts", "revisions", "validity"):
+            for prefix in range(256):
+                (s.root / generation / group_name / f"{prefix:02x}").mkdir(
+                    mode=0o700, exist_ok=True
+                )
+        fresh = store(root)
+        for action, fn in (
+            ("current", lambda: fresh.check_current(selected)),
+            ("revoke", lambda: revoke(fresh, parent)),
+            ("invalid", lambda: s.check_current(selected)),
+        ):
+            sample = _cost(fn)
+            print(f"{group} n={n} {action} {json.dumps(sample, sort_keys=True)}")
+            costs.append(sample)
+        assert s.check_current(selected).status == "invalidated"
+    for i in range(3):
+        assert _flat(costs[i], costs[i + 3])
+
+
+def test_exclusive_hold_and_read_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fs_type: str
+) -> None:
+    import fcntl
+    import statistics
+
+    s = store(tmp_path)
+    scope = s.append(event(), expected_revision=0).version
+    inode = (s.root / "lock").stat().st_ino
+    durations: list[int] = []
+    real = fcntl.flock
+    started = 0
+
+    def measure(fd: int, op: int) -> None:
+        nonlocal started
+        real(fd, op)
+        if (
+            threading.current_thread() is threading.main_thread()
+            and os.fstat(fd).st_ino == inode
+        ):
+            if op & fcntl.LOCK_EX:
+                started = time.monotonic_ns()
+            if op & fcntl.LOCK_UN:
+                durations.append(time.monotonic_ns() - started)
+
+    monkeypatch.setattr(fcntl, "flock", measure)
+
+    def read_continuously() -> tuple[int, int, int]:
+        dirty = busy = 0
+        total = 0
+        while not stop.is_set():
+            view = s.check_current(scope)
+            assert view.status == "current" or view.gaps in (
+                ("busy",),
+                ("dirty_preparing",),
+            )
+            busy += int(view.gaps == ("busy",))
+            dirty += int(view.gaps == ("dirty_preparing",))
+            total += 1
+        return busy, dirty, total
+
+    stop = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        reader = pool.submit(read_continuously)
+        try:
+            for i in range(200):
+                s.append(event(str(i), body=observation(scope)), expected_revision=0)
+        finally:
+            stop.set()
+        busy, dirty, total = reader.result(10)
+    p99 = statistics.quantiles(durations, n=100, method="inclusive")[98]
+    print(
+        f"holds={len(durations)} p99_ns={p99:.0f} twice_s={p99 * 2 / 1e9:.6f} busy={busy} dirty={dirty} reads={total}"
+    )
+    assert total > 0 and len(durations) == 200
+
+
+def test_missing_head_cannot_reset_revision(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    first = s.append(event(), expected_revision=0)
+    (head,) = s.root.glob("*/heads/*/*.json")
+    head.unlink()
+    assert s.check_current(first.version).gaps
+    with pytest.raises(HarnessError):
+        s.append(event(key="other"), expected_revision=0)
+    assert not s.rebuild().gaps
+    assert s.check_current(first.version).status == "current"
+
+
+def test_invalidated_reason_vocabulary(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    parent = s.append(event(), expected_revision=0).version
+    rows = (
+        (
+            SCOPE,
+            (
+                "revoked",
+                "superseded",
+                "wrong_owner",
+                "missing_identity",
+                "failed_condition",
+                "wider_scope",
+                "expired",
+            ),
+        ),
+        (
+            checkpoint(parent),
+            (
+                "changed_input",
+                "contrary_observation",
+                "new_constraint",
+                "reader_rejection",
+            ),
+        ),
+        (
+            observation(parent),
+            (
+                "wrong_scope",
+                "missing_artifact",
+                "unknown_capability",
+                "failed_producer",
+                "intervening_change",
+                "stale_observation",
+            ),
+        ),
+        (
+            claim(parent),
+            (
+                "stale_dependency",
+                "wrong_revision",
+                "open_blocker",
+                "skipped_case",
+                "invalid_proof",
+            ),
+        ),
+    )
+    for record, reasons in rows:
+        for reason in reasons:
+            v = s.append(event(reason, body=record), expected_revision=0).version
+            data = digest(reason)
+            s.invalidate(
+                v.ref,
+                reason,
+                expected_revision=1,
+                event_id=data[:32],
+                sequence=2,
+                provenance=ORIGIN,
+            )
+            assert s.check_current(v).invalidation == reason
+    assert not s.rebuild().gaps
+    with pytest.raises(HarnessError):
+        s.invalidate(
+            parent.ref,
+            "wrong_revision",
+            expected_revision=1,
+            event_id=digest("wrong")[:32],
+            sequence=2,
+            provenance=ORIGIN,
+        )
+
+
+def test_matching_stage_does_not_replace_gate_evidence(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    parent = s.append(event(), expected_revision=0).version
+    gate = d.Gate(SOURCE, 0, 0, "junit", False, "ZERO-RUN")
+    with pytest.raises(HarnessError):
+        dataclasses.replace(gate, verdict="ok")
+    for item in (
+        gate,
+        d.Gate(SOURCE, 0, 0, "none", False, "UNCOUNTED"),
+        d.Gate(SOURCE, 1, 1, "summary", False, "red"),
+    ):
+        failed = dataclasses.replace(
+            observation(parent),
+            subject="gate",
+            gate=item,
+            outcome=d.ObservationStatus.FAILED,
+            gaps=("failed",),
+        )
+        assert d.decode(d.encode(event(body=failed))).body == failed
+    finding = d.Finding(
+        "F-1",
+        "HIGH",
+        "open",
+        1,
+        "absence",
+        SOURCE,
+        0,
+        "checks",
+        (ACTOR,),
+        "anchored",
+        "c" * 40,
+    )
+    with pytest.raises(HarnessError):
+        dataclasses.replace(finding, line=1)
+    for stage in ("written", "checked", "reviewed", "live"):
+        item = dataclasses.replace(
+            claim(parent),
+            stage=stage,
+            finding=finding,
+            status="gap",
+            next_owner=ACTOR,
+            disposition="open",
+        )
+        assert d.decode(d.encode(event(body=item))).body == item
+
+
+@pytest.mark.parametrize("fault", ["short", "sync"])
+def test_failed_journal_write_never_publishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    s = store(tmp_path)
+    v = s.append(event(), expected_revision=0).version
+    inode = day_file(s).stat().st_ino
+    write = os.write
+    sync = os.fsync
+
+    def short(fd: int, data: bytes) -> int:
+        return write(fd, data[:18] if os.fstat(fd).st_ino == inode else data)
+
+    def failed(fd: int) -> None:
+        if os.fstat(fd).st_ino == inode:
+            raise OSError
+        sync(fd)
+
+    with monkeypatch.context() as patch:
+        if fault == "short":
+            patch.setattr(os, "write", short)
+        else:
+            patch.setattr(os, "fsync", failed)
+        with pytest.raises(HarnessError):
+            revoke(s, v)
+    assert s.check_current(v).status == "gap"
+    report = s.rebuild()
+    if fault == "short":
+        assert report.gaps
+    else:
+        assert not report.gaps and s.check_current(v).status == "invalidated"
+
+
+def test_premise_limits_and_alarm(tmp_path: Path) -> None:
+    assert d.Limits().premise_bytes == 320
+    for limit in (320, 160):
+        s = d.DecisionStore(
+            paths.resolve({"HOME": str(tmp_path / str(limit))}),
+            TENANT,
+            ACME,
+            denylist=leak.Denylist.empty(),
+            clock=clock.ManualClock(0),
+            tz=dt.UTC,
+            limits=d.Limits(premise_bytes=limit),
+        )
+        p = s.append(event(), expected_revision=0).version
+        for size in (limit * 4 // 5 - 1, limit * 4 // 5, limit, limit + 1):
+            t = "É" + "a" * (size - 2)
+            a = event(str(size), body=checkpoint(p, t))
+            if size > limit:
+                with pytest.raises(
+                    HarnessError, match="decision_premise_too_long"
+                ) as err:
+                    s.append(a, expected_revision=0)
+                assert t not in str(err.value)
+            else:
+                r = s.append(a, expected_revision=0)
+                assert r.premise_bytes == size and r.near_limit == (
+                    5 * size >= 4 * limit
+                )
+                assert s.read(a.ref).record == a.body
+
+
+def test_rollover_and_fragment_only_day(tmp_path: Path) -> None:
+    class Midnight:
+        reads = 0
+
+        def now_ns(self) -> int:
+            self.reads += 1
+            return DAY - 1 if self.reads == 1 else DAY
+
+        def monotonic_ns(self) -> int:
+            return 0
+
+    now = Midnight()
+    s = store(tmp_path, now=now)
+    s.append(event(), expected_revision=0)
+    assert now.reads == 1
+    assert day_file(s).stem == clock.local_date(DAY - 1, dt.UTC).isoformat()
+    (s.root / f"{clock.local_date(DAY, dt.UTC)}.jsonl").write_bytes(b"{")
+    assert s.rebuild().gaps
+
+
+def test_same_input_across_records_and_missing_validity(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    a = event(key="input")
+    parent = s.append(a, expected_revision=0).version
+    other = dataclasses.replace(
+        event("other", key="input", body=checkpoint(parent)), event_id="a" * 32
+    )
+    assert s.append(other, expected_revision=0).version.position == 2
+    for p in s.root.glob("*/validity/*/*.json"):
+        p.unlink()
+    assert s.read(other.ref).gaps == ("missing_validity_entry",)
+    assert not s.rebuild().gaps
+
+
+def test_lease_change_between_read_and_assignment(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    leader = s.append(event(), expected_revision=0).version
+    original = event("assignment", body=observation(leader))
+    family = leader.ref.family
+    assert (
+        s.read_family(family.unit, family.action, family.kind, family.record_id).version
+        == leader
+    )
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(revoke, s, leader).result(timeout=10)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(original, expected_revision=0, preconditions=[(family, 1)])
+    assert s.read(original.ref).status == "missing"
+    assert s.check_many([leader])[0].status == "invalidated"
+    assert d.VersionRef.from_dict(leader.to_dict()) == leader
+
+
+def test_publication_sync_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import storage
+
+    s = store(tmp_path)
+    actual = storage.sync
+    calls: list[tuple[Path, bool]] = []
+
+    def record(
+        path: Path, *, directory: bool = False, expected: int | None = None
+    ) -> None:
+        actual(path, directory=directory, expected=expected)
+        calls.append((path, directory))
+
+    monkeypatch.setattr(storage, "sync", record)
+    s.append(event(), expected_revision=0)
+    assert [flag for _, flag in calls] == sorted(flag for _, flag in calls)
+    directories = [p for p, flag in calls if flag]
+    assert directories and len(set(directories)) == len(directories)
+    assert all(p.parent in directories for p, flag in calls if not flag)
+
+    def failed(
+        path: Path, *, directory: bool = False, expected: int | None = None
+    ) -> None:
+        if "receipts" in path.parts:
+            raise OSError
+        actual(path, directory=directory, expected=expected)
+
+    monkeypatch.setattr(storage, "sync", failed)
+    with pytest.raises(HarnessError):
+        s.append(event("other"), expected_revision=0)
+    assert s.read(event().ref).gaps == ("dirty_preparing",)
+
+
+def test_confirmed_assignment_stays_historical_after_transfer(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    leader = dataclasses.replace(SCOPE, allowed=("edit", "assign"), role="lead")
+    first = s.append(event(body=leader), expected_revision=0).version
+    assignment = d.Assignment("writer", "confirmed", digest("candidate"))
+    body = dataclasses.replace(
+        observation(first), subject="assignment", assignment=assignment
+    )
+    ref = d.RecordRef(
+        d.DecisionKey(TENANT, ACME, digest("unit"), "assign", 1, digest("reserve")),
+        "observation",
+        digest("writer"),
+    )
+    version = s.append(
+        d.Event(ref, "c" * 32, 1, ORIGIN, body),
+        expected_revision=0,
+        preconditions=[(first.ref.family, 1)],
+    ).version
+    revoke(s, first)
+    older = s.read_family(ref.key.unit, "assign", "observation", ref.record_id)
+    assert (
+        older.status == "invalidated"
+        and older.record == body
+        and older.version == version
+        and older.sequence == 1
+    )
+    current = s.append(
+        event(body=leader, generation=2, sequence=3), expected_revision=2
+    ).version
+    ref = dataclasses.replace(
+        ref,
+        key=dataclasses.replace(
+            ref.key, scope_revision=2, input_digest=digest("transfer")
+        ),
+    )
+    successor = d.Event(
+        ref, "e" * 32, 2, ORIGIN, dataclasses.replace(body, parent=current)
+    )
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(successor, expected_revision=1, preconditions=[(first.ref.family, 1)])
+    transferred = s.append(
+        successor, expected_revision=1, preconditions=[(current.ref.family, 3)]
+    )
+    assert s.check_current(transferred.version).status == "current"
+    assert not s.rebuild().gaps
