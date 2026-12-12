@@ -253,17 +253,22 @@ def _revised(
         and old.next_action == body.next_action
         and old.phase == body.phase
         and old.release_id == body.release_id
+        and old.actual != body.actual
         and (
             (
                 old.verdict == "REFUTED"
-                and old.action_taken in ("withdraw", "revise")
+                and old.action_taken in ("withdraw", "hold", "revise")
                 and (old.premise, old.source, old.source_digest)
                 != (body.premise, body.source, body.source_digest)
             )
             or (
                 old.verdict == "UNPROVEN"
-                and old.action_taken == "hold"
-                and old.counterexample == body.counterexample
+                and old.action_taken in ("hold", "withdraw")
+                and (
+                    old.counterexample == body.counterexample
+                    or (old.premise, old.source, old.source_digest)
+                    != (body.premise, body.source, body.source_digest)
+                )
             )
         )
     )

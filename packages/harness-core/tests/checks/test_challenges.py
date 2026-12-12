@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -2434,3 +2434,405 @@ def test_carried_answers_must_keep_original_decision_order(
     else:
         assert orig_answers != sorted(orig_answers)
         assert decide(item) == Decision("hold", "decision_order", "inspect_effects")
+
+
+type _Verdict = Literal["CONFIRMED", "REFUTED", "UNPROVEN"]
+type _ActionTaken = Literal["proceed", "withdraw", "hold", "investigate", "revise"]
+
+
+def _revised_disposition_exchange(
+    root: Path,
+    *,
+    verdict: _Verdict,
+    action_taken: _ActionTaken,
+    change: str,
+    carry: str = "",
+) -> Exchange:
+    """Build a three-question exchange whose first answer has the given earlier disposition."""
+    tenant_project = digest("acme")
+    db = primary.store(root, tenant_project)
+    generation = 1
+    run = digest("prior-run") if carry == "run" else primary.RUN
+    expiry = 10**9
+
+    def put_rec(
+        name: str,
+        record: d.Record,
+        previous_pin: d.VersionRef | None = None,
+        seq: int | None = None,
+    ) -> d.VersionRef:
+        ev = primary.event(name, record, project=tenant_project, generation=generation)
+        if previous_pin is not None:
+            ev = replace(
+                ev,
+                ref=replace(ev.ref, record_id=previous_pin.ref.record_id),
+                sequence=previous_pin.revision + 1 if seq is None else seq,
+            )
+        return db.append(
+            replace(ev, provenance=replace(ev.provenance, run=run)),
+            expected_revision=previous_pin.revision if previous_pin else 0,
+        ).version
+
+    parent = put_rec(
+        "scope",
+        replace(primary.SCOPE, expires=clock.utc_stamp(expiry))
+        if carry == "run"
+        else primary.SCOPE,
+    )
+    sentences = (
+        "The caller holds the lock through the write.",
+        "The destination belongs to the selected scope.",
+        "The reader verifies the whole artifact.",
+    )
+    decisions: list[d.VersionRef] = []
+    observed: list[Evidence] = []
+    previous: d.VersionRef | None = None
+    original: d.PremiseCheckpoint | None = None
+
+    for i in range(3):
+        question = digest(f"counterexample-{i}")
+        body = d.PremiseCheckpoint(
+            parent,
+            "approval",
+            "edit",
+            sentences[i],
+            question,
+            digest(f"expected-{i}"),
+            digest(f"source-{i}"),
+            digest(f"bytes-{i}"),
+            digest(f"observed-{i}"),
+            "CONFIRMED",
+            "proceed",
+            primary.PIN,
+        )
+        if i == 0:
+            prior_premise = (
+                "A separate helper protects the write."
+                if change == "changed-premise"
+                else body.premise
+            )
+            prior_digest = (
+                digest("prior-bytes")
+                if change == "changed-source-digest"
+                else body.source_digest
+            )
+            prior_counterexample = (
+                digest("other-counterexample")
+                if change in ("swapped-counterexample", "changed-premise")
+                else body.counterexample
+            )
+            prior_actual = (
+                body.actual if change == "same-actual" else digest("unprotected")
+            )
+            original = replace(
+                body,
+                premise=prior_premise,
+                source_digest=prior_digest,
+                counterexample=prior_counterexample,
+                actual=prior_actual,
+                verdict=verdict,
+                action_taken=action_taken,
+            )
+            previous = put_rec("decision-0", original)
+            head = previous
+            if change == "intervening-withdrawal":
+                head = db.invalidate(
+                    previous.ref,
+                    "changed_input",
+                    expected_revision=1,
+                    event_id=digest("wd-d13")[:32],
+                    sequence=2,
+                    provenance=primary.RECORDER,
+                ).version
+                generation += 1
+                parent = put_rec("scope", primary.SCOPE, previous_pin=parent)
+                body = replace(body, parent=parent)
+            probe = put_rec(
+                "evidence-0",
+                replace(
+                    primary.observation(parent, "evidence"),
+                    coverage=d.Coverage(1, 1, body.expected, body.actual),
+                ),
+            )
+            decision = put_rec("revised", body, previous_pin=head)
+        else:
+            probe = put_rec(
+                f"evidence-{i}",
+                replace(
+                    primary.observation(parent, "evidence"),
+                    coverage=d.Coverage(1, 1, body.expected, body.actual),
+                ),
+            )
+            decision = put_rec(f"decision-{i}", body)
+        decisions.append(decision)
+        observed.append(
+            Evidence(
+                decision,
+                probe,
+                body.source,
+                body.source_digest,
+                body.actual,
+                digest("r42"),
+                question,
+                premise.checkpoint_digest(body),
+            )
+        )
+
+    effect = put_rec("effect", primary.observation(parent, "artifact"))
+    carried: list[Link] = []
+    if carry:
+        prior_run = run
+        run = primary.RUN
+        if carry == "scope":
+            generation += 1
+            parent = put_rec("scope", primary.SCOPE, previous_pin=parent)
+        else:
+            assert isinstance(db.clock, clock.ManualClock)
+            db.clock.set(expiry)
+            parent = put_rec("renewed", primary.SCOPE)
+        same_family = carry == "scope"
+
+        def copy_rec(name: str, pin: d.VersionRef) -> d.VersionRef:
+            old_rec = db.check_current(pin).record
+            assert isinstance(old_rec, d.PremiseCheckpoint | d.Observation)
+            new_pin = put_rec(
+                name,
+                replace(old_rec, parent=parent),
+                previous_pin=pin if same_family else None,
+            )
+            carried.append(Link(new_pin, pin, old_rec, prior_run))
+            return new_pin
+
+        for index, row in enumerate(observed):
+            new_probe = copy_rec(f"carried-probe-{index}", row.probe)
+            decisions[index] = copy_rec(f"carried-answer-{index}", row.decision)
+            old_b = carried[-1].body
+            assert isinstance(old_b, d.PremiseCheckpoint)
+            observed[index] = replace(
+                row,
+                probe=new_probe,
+                decision=decisions[index],
+                checkpoint=premise.checkpoint_digest(replace(old_b, parent=parent)),
+            )
+        effect = copy_rec("carried-effect", effect)
+
+    measurements = tuple(
+        put_rec(subject, primary.observation(parent, subject))
+        for subject in primary.SUBJECTS[2:]
+    )
+    sweep = put_rec("sweep", primary.observation(parent, "ownership"))
+    selected = tuple(decisions)
+    claim = put_rec(
+        "claim",
+        d.Claim(
+            digest("proposed"),
+            "status",
+            "supported",
+            "checked",
+            ("read",),
+            (d.Evidence(digest("artifact"), "outcome"),),
+            (parent, *selected, effect, sweep),
+            "pending",
+            None,
+        ),
+    )
+    trail = primary.History(
+        db, parent, selected, effect, sweep, measurements, claim, ()
+    )
+    step, owner = claims_fixture.checked_handoff(trail)
+    step["boundary"] = "acceptance"
+    with claims_fixture.prepared(step, owner) as call:
+        req = call.request
+        assert req.intake and req.scope and previous and original
+        tested = observed[1]
+        expected = db.check_current(tested.decision).record
+        assert isinstance(expected, d.PremiseCheckpoint)
+        test = replace(
+            primary.observation(req.scope, "evidence"),
+            role=req.role,
+            runtime=req.intake.runtime,
+            outcome=d.ObservationStatus.OK,
+            gaps=(),
+            coverage=d.Coverage(1, 1, expected.expected, tested.actual),
+        )
+        reopen = primary.event("reopened", test, project=tenant_project)
+        retest_pin = db.append(
+            replace(
+                reopen,
+                ref=replace(reopen.ref, key=req.scope.ref.key),
+                provenance=replace(reopen.provenance, run=req.run, source="recorder"),
+            ),
+            expected_revision=0,
+        ).version
+        return Exchange(
+            call,
+            trail,
+            req.intake,
+            selected,
+            tuple(observed),
+            selected[1],
+            Reread(tested, req.actor, req.run, retest_pin),
+            previous,
+            original,
+            tuple(carried),
+        )
+
+
+@pytest.mark.parametrize(
+    ("verdict", "action_taken", "change"),
+    [
+        ("REFUTED", "withdraw", "changed-premise"),
+        ("REFUTED", "hold", "changed-premise"),
+        ("REFUTED", "hold", "changed-source-digest"),
+        ("UNPROVEN", "hold", "same-question"),
+        ("UNPROVEN", "hold", "changed-premise"),
+        ("UNPROVEN", "withdraw", "same-question"),
+        ("UNPROVEN", "withdraw", "changed-premise"),
+    ],
+)
+def test_revised_answer_accepts_every_2e_published_and_approved_disposition(
+    tmp_path: Path,
+    verdict: _Verdict,
+    action_taken: _ActionTaken,
+    change: str,
+) -> None:
+    with scope_fixture("acme", action="edit", targets=(prior.X,)) as trial:
+        case = prior.dispute(trial)
+        assert isinstance(case.objection.body, d.PremiseCheckpoint)
+        dispute_body = replace(
+            case.objection.body,
+            premise="A separate helper protects the write."
+            if change == "changed-premise"
+            else case.objection.body.premise,
+            source_digest=digest("prior-bytes")
+            if change == "changed-source-digest"
+            else case.objection.body.source_digest,
+            verdict=verdict,
+            action_taken=action_taken,
+        )
+        case = replace(case, objection=replace(case.objection, body=dispute_body))
+        plan = prior.prepared(case)
+        receipt = plan.release()
+        assert (
+            plan.approval.held.position
+            < plan.approval.proof.position
+            < receipt.version.position
+        )
+        assert plan.check(receipt).verdict == "allow"
+
+    for carry in ("", "scope", "run"):
+        item = _revised_disposition_exchange(
+            tmp_path / (carry or "current"),
+            verdict=verdict,
+            action_taken=action_taken,
+            change=change,
+            carry=carry,
+        )
+        assert item.previous and item.original
+        view = item.trail.db.check_current(item.previous)
+        assert view.fate and view.fate.original.body == item.original
+        assert (item.original.verdict, item.original.action_taken) == (
+            verdict,
+            action_taken,
+        )
+        assert item.call.check().verdict == "allow"
+        assert decide(item) == Decision("allow"), (verdict, action_taken, change, carry)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "action_taken", "change", "expected"),
+    [
+        ("REFUTED", "revise", "changed-premise", Decision("allow")),
+        (
+            "REFUTED",
+            "hold",
+            "unchanged-premise-and-source",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "REFUTED",
+            "withdraw",
+            "unchanged-premise-and-source",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "UNPROVEN",
+            "hold",
+            "swapped-counterexample",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "UNPROVEN",
+            "withdraw",
+            "swapped-counterexample",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "UNPROVEN",
+            "hold",
+            "same-actual",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "UNPROVEN",
+            "withdraw",
+            "same-actual",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "CONFIRMED",
+            "hold",
+            "changed-premise",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "CONFIRMED",
+            "withdraw",
+            "changed-premise",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "REFUTED",
+            "investigate",
+            "changed-premise",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "UNPROVEN",
+            "investigate",
+            "same-question",
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            "REFUTED",
+            "hold",
+            "intervening-withdrawal",
+            Decision("hold", "revoked", "inspect_effects"),
+        ),
+    ],
+)
+def test_revised_answer_keeps_change_and_disposition_guards(
+    tmp_path: Path,
+    verdict: _Verdict,
+    action_taken: _ActionTaken,
+    change: str,
+    expected: Decision,
+) -> None:
+    if verdict == "CONFIRMED" or action_taken == "investigate":
+        with scope_fixture("acme", action="edit", targets=(prior.X,)) as trial:
+            case = prior.dispute(trial)
+            assert isinstance(case.objection.body, d.PremiseCheckpoint)
+            bad_body = replace(
+                case.objection.body, verdict=verdict, action_taken=action_taken
+            )
+            with pytest.raises(HarnessError, match="premise_invalid"):
+                replace(case, objection=replace(case.objection, body=bad_body)).hold()
+
+    item = _revised_disposition_exchange(
+        tmp_path,
+        verdict=verdict,
+        action_taken=action_taken,
+        change=change,
+    )
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == expected
