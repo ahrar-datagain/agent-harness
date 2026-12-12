@@ -1156,6 +1156,15 @@ def test_lead_can_only_be_released_by_a_designated_alternate() -> None:
             }
         )
         case = replace(dispute(trial), request=replace(req, routes=routes))
+        # Changing the designated deputy needs a fresh grant for this route.
+        with pytest.raises(HarnessError):
+            case.hold()
+        assert trial.store.read(case.objection.ref).status == "missing"
+        target = assignment.leadership_target(
+            routes, req.claims, environment=req.environment, release_id=req.release_id
+        )
+        assert isinstance(target, str)
+        case.authority.grants.add((pin, LEAD, "lead", "verify", target, req.run))
         plan = prepared(case, deputy=True)
         changed = replace(
             plan.approval, actor=LEAD, role="lead", run=digest("fresh-run")
