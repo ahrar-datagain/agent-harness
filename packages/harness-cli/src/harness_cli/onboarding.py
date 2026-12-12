@@ -46,7 +46,7 @@ class Links:
         )
         if report.issue:
             raise HarnessError(report.issue)
-        names = tuple(self.release.skills)
+        names = report.skill_names or tuple(self.release.skills)
         for row in report.rows:
             home = self.homes[row.home]
             name = names[row.skill]
@@ -138,6 +138,9 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
 
 
 def link_check(label: str, row: skills.Row) -> Check:
+    action = authoring.link_action(row.action)
+    if action and row.action.startswith("would_"):
+        return Check("skills", "skills.link", "fix", f"{label}  {action}.", RETRY)
     if row.state == "ok":
         return Check("skills", "skills.link", "ok", f"{label} is linked.")
     if (
@@ -304,7 +307,8 @@ def onboard(result: Inspection, changes: list[str]) -> Inspection:
             if row.action == "failed":
                 failures[path] = link_check(label, row)
             elif row.action != "none" and row.state == "ok":
-                changes.append(f"Linked {label}.")
+                action = authoring.link_action(row.action)
+                changes.append(f"{label}  {action}." if action else f"Linked {label}.")
     except OSError, HarnessError:
         result = inspect()
         result.failed = True

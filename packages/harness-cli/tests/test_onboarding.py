@@ -682,3 +682,107 @@ def test_tilde_override(
     assert (home / ".agents/skills/example").is_symlink()
     assert (home / "example/tmp/arg0").is_dir()
     assert not Path("~").exists()
+
+
+def preview_action(home: Path, capsys: pytest.CaptureFixture[str], phrase: str) -> None:
+    before = snapshot(home.parent)
+    data = report(capsys, "doctor", 3)
+    fixes = [item for item in data["checks"] if item["state"] == "fix"]
+    assert len(fixes) == 1 and phrase in fixes[0]["message"]
+    assert "uv run harness onboard" in fixes[0]["next"]
+    assert harness_cli.main(["skills", "install", "--dry-run"]) == 0
+    assert fixes[0]["message"].rstrip(".") in capsys.readouterr().out
+    assert snapshot(home.parent) == before
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_checkout_switch(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    changed: bool,
+) -> None:
+    agent(home, "claude")
+    report(capsys, "onboard", 0)
+    link = home / ".claude/skills/example"
+    root = Path.cwd()
+    monkeypatch.chdir(home)
+    moved = root.rename(home.parent / "moved")
+    monkeypatch.chdir(moved)
+    if changed:
+        link.unlink()
+        (moved / "skills/example/note.md").write_text("New file.")
+        assert harness_cli.main(["skills", "update"]) == 0
+        capsys.readouterr()
+    preview_action(home, capsys, "would link to this checkout")
+    done = report(capsys, "onboard", 0)
+    assert len(done["changes"]) == 1
+    assert (
+        "now links to this checkout (it pointed to another one)" in done["changes"][0]
+    )
+    assert link.readlink() == moved / "skills/example"
+    assert not report(capsys, "onboard", 0)["changes"]
+
+
+@pytest.mark.parametrize("kind", ["linked", "foreign", "private"])
+def test_retired_link(
+    home: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    agent(home, "codex")
+    assert harness_cli.main(["skills", "new", "acme", "--description", "Check."]) == 0
+    capsys.readouterr()
+    report(capsys, "onboard", 0)
+    link = home / ".agents/skills/acme"
+    shutil.rmtree("skills/acme")
+    assert harness_cli.main(["skills", "update"]) == 0
+    capsys.readouterr()
+    if kind == "foreign":
+        link.unlink()
+        link.write_text("unchanged")
+        data = report(capsys, "onboard", 3)
+        assert not data["changes"] and link.read_text() == "unchanged"
+        assert any(
+            "acme" in c["message"] and c["state"] == "you" for c in data["checks"]
+        )
+        return
+    if kind == "private":
+        denylist = paths.resolve().leak_denylist
+        denylist.parent.mkdir(parents=True)
+        denylist.write_text("acme\n")
+    preview_action(home, capsys, "would remove the old link and its record")
+    done = report(capsys, "onboard", 0)
+    assert (
+        len(done["changes"]) == 1
+        and "removed the old link and its record" in done["changes"][0]
+    )
+    assert ("acme" in json.dumps(done)) == (kind != "private")
+    assert not link.is_symlink() and (home / ".agents/skills/example").is_symlink()
+    assert not report(capsys, "onboard", 0)["changes"]
+
+
+def test_interrupted_link(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.skills import ownership
+
+    agent(home, "claude")
+    save = ownership.Destination.save
+
+    def stop_after_publish(
+        dest: ownership.Destination, record: ownership.Receipt | None
+    ) -> None:
+        if record and not record.pending:
+            raise OSError
+        save(dest, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ownership.Destination, "save", stop_after_publish)
+        report(capsys, "onboard", 3)
+    assert (home / ".claude/skills/example").is_symlink()
+    preview_action(home, capsys, "would finish an interrupted installation")
+    done = report(capsys, "onboard", 0)
+    assert (
+        len(done["changes"]) == 1
+        and "finished an interrupted installation" in done["changes"][0]
+    )
+    assert not report(capsys, "onboard", 0)["changes"]
