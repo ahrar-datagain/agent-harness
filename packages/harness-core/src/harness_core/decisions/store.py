@@ -662,6 +662,8 @@ class DecisionStore:
                     require(
                         parent.provenance.source in ("person", "policy", "delegation")
                         and isinstance(parent.body, Scope)
+                        and (event.provenance.actor, event.provenance.role)
+                        == (parent.body.actor, parent.body.role)
                         and body.narrows(parent.body),
                         "decision_authority",
                     )

@@ -227,7 +227,9 @@ def _delegation(name: str, parent: d.VersionRef) -> d.Event:
     return event(
         name,
         body=dataclasses.replace(SCOPE, parent=parent),
-        origin=dataclasses.replace(ORIGIN, source="delegation"),
+        origin=dataclasses.replace(
+            ORIGIN, source="delegation", actor=SCOPE.actor, role=SCOPE.role
+        ),
     )
 
 
@@ -309,7 +311,9 @@ def test_scope_and_expiry(tmp_path: Path) -> None:
     s = store(tmp_path, now=now)
     v = s.append(event(), expected_revision=0).version
     narrow = dataclasses.replace(SCOPE, parent=v)
-    grant = dataclasses.replace(ORIGIN, source="delegation")
+    grant = dataclasses.replace(
+        ORIGIN, source="delegation", actor=SCOPE.actor, role=SCOPE.role
+    )
     s.append(event("child", body=narrow, origin=grant), expected_revision=0)
     for wider in (
         dataclasses.replace(narrow, conditions=()),
@@ -1964,9 +1968,12 @@ def _hand_write_scope_line(
     holder_role: str,
     holder_actor: str,
     lead: str,
+    targets: tuple[str, ...] = (digest("target"),),
+    conditions: tuple[str, ...] = (),
+    exclusions: tuple[str, ...] = (),
     parent: d.VersionRef | None = None,
-) -> d.RecordRef:
-    """Append a valid chain-linked journal line by hand, bypassing Event.validate."""
+) -> d.VersionRef:
+    """Append a valid chain-linked journal line by hand, bypassing Event.validate and _check."""
     key = d.DecisionKey(TENANT, ACME, digest("unit"), action, 1, digest(f"raw-{name}"))
     ref = d.RecordRef(key, "scope", digest(name))
     event_id = digest(f"ev-{name}")[:32]
@@ -1989,9 +1996,9 @@ def _hand_write_scope_line(
             "role": holder_role,
             "lead": lead,
             "allowed": list(allowed),
-            "targets": [digest("target")],
-            "conditions": [],
-            "exclusions": [],
+            "targets": list(targets),
+            "conditions": list(conditions),
+            "exclusions": list(exclusions),
             "expires": clock.utc_stamp(128 * DAY),
             "parent": parent.to_dict() if parent is not None else None,
         },
@@ -2025,7 +2032,7 @@ def _hand_write_scope_line(
         "end": old_marker["end"] + len(raw),
     }
     files.atomic_write(marker_path, dm.canonical(new_marker).encode())
-    return ref
+    return d.VersionRef(ref, 1, event_id, line_dict["position"])
 
 
 def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
@@ -2094,6 +2101,8 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
                 not same_actor or holder_role == "person"
             )
         elif src == "delegation":
+            # Holder authority is checked in DecisionStore._check, where the
+            # parent record is read; Event.validate alone cannot know the holder.
             expected = True
         else:
             expected = holder_role != "lead"
@@ -2335,7 +2344,7 @@ def test_forbidden_grants_do_not_survive_rebuild(
     )
     s.append(event("base", origin=good_origin), expected_revision=0)
 
-    tampered_ref = _hand_write_scope_line(
+    tampered_ver = _hand_write_scope_line(
         s,
         name=case_name,
         action=action,
@@ -2350,7 +2359,7 @@ def test_forbidden_grants_do_not_survive_rebuild(
     report = s.rebuild()
     assert "incomplete_history" in report.gaps
     assert report.through == 1
-    assert s.read(tampered_ref).status != "current"
+    assert s.read(tampered_ver.ref).status != "current"
 
 
 def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
@@ -2360,7 +2369,7 @@ def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
         "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
     )
     s.append(event("base", origin=good_origin), expected_revision=0)
-    valid_ref = _hand_write_scope_line(
+    valid_ver = _hand_write_scope_line(
         s,
         name="valid-policy",
         action="read",
@@ -2374,4 +2383,415 @@ def test_hand_written_valid_grant_rebuilds_cleanly(tmp_path: Path) -> None:
     )
     report = s.rebuild()
     assert not report.gaps and report.through == 2
-    assert s.read(valid_ref).status == "current"
+    assert s.read(valid_ver.ref).status == "current"
+
+
+def test_delegation_requires_parent_holder(tmp_path: Path) -> None:
+    """Only the parent Scope's (actor, role) holder may pass a grant on."""
+    roles: tuple[d.Role, ...] = get_args(d.Role)
+    assert set(roles) == {
+        "lead",
+        "deputy",
+        "writer",
+        "reviewer",
+        "watcher",
+        "recorder",
+        "person",
+        "agent",
+        "system",
+        "reader",
+        "admin",
+    }
+
+    owner = digest("owner")
+    lead_actor = digest("lead-actor")
+    writer_actor = digest("writer-actor")
+    other_passer = digest("other-passer")
+    target_a = digest("target-a")
+    target_b = digest("target-b")
+
+    s = store(tmp_path)
+    root_origin = d.Provenance(
+        "person", SOURCE, digest("person-root"), owner, "person", digest("run")
+    )
+    lead_body = dataclasses.replace(
+        SCOPE,
+        actor=lead_actor,
+        role="lead",
+        lead=lead_actor,
+        allowed=("edit", "read"),
+        targets=(target_a, target_b),
+        conditions=(),
+        exclusions=(),
+    )
+    root = s.append(
+        event("lead-root", body=lead_body, origin=root_origin), expected_revision=0
+    ).version
+
+    # Hop 1: table over who passes on (holder, same actor in every other role,
+    # another actor in the same role, another actor in every other role) and to
+    # whom (itself as lead/writer, another actor as writer).
+    hop1_mismatches: list[tuple[bool, str, str, bool, str]] = []
+    for same_actor_as_parent, passer_role in product((True, False), roles):
+        passer_actor = lead_actor if same_actor_as_parent else other_passer
+        expected = same_actor_as_parent and passer_role == "lead"
+        recipients: tuple[tuple[str, str, d.Role], ...] = (
+            ("to-passer-lead", passer_actor, "lead"),
+            ("to-passer-writer", passer_actor, "writer"),
+            ("to-other-writer", writer_actor, "writer"),
+        )
+        for rec_label, rec_actor, rec_role in recipients:
+            name = f"h1-{same_actor_as_parent}-{passer_role}-{rec_label}"
+            child_body = dataclasses.replace(
+                lead_body,
+                actor=rec_actor,
+                role=rec_role,
+                allowed=("edit",),
+                targets=(target_a, target_b),
+                parent=root,
+            )
+            deleg_origin = d.Provenance(
+                "delegation",
+                SOURCE,
+                digest("deleg-" + name),
+                passer_actor,
+                passer_role,
+                digest("run"),
+            )
+            ev = event(name, body=child_body, origin=deleg_origin)
+            try:
+                receipt = s.append(ev, expected_revision=0)
+            except HarnessError as exc:
+                if expected or exc.code != "decision_authority":
+                    hop1_mismatches.append(
+                        (
+                            same_actor_as_parent,
+                            passer_role,
+                            rec_label,
+                            expected,
+                            exc.code,
+                        )
+                    )
+                assert s.read(ev.ref).status == "missing"
+            else:
+                if not expected:
+                    hop1_mismatches.append(
+                        (
+                            same_actor_as_parent,
+                            passer_role,
+                            rec_label,
+                            expected,
+                            "allowed",
+                        )
+                    )
+                else:
+                    assert s.check_current(receipt.version).status == "current"
+
+    assert not hop1_mismatches, (
+        f"{len(hop1_mismatches)} hop-1 delegation mismatches, first 5: "
+        f"{hop1_mismatches[:5]}"
+    )
+
+
+def test_delegation_chain_of_three_requires_each_holder(tmp_path: Path) -> None:
+    """Through lead -> writer -> third party, only the writer may pass on its grant."""
+    roles: tuple[d.Role, ...] = get_args(d.Role)
+    owner = digest("owner")
+    lead_actor = digest("lead-actor")
+    writer_actor = digest("writer-actor")
+    sub_writer = digest("sub-writer-actor")
+    other_passer = digest("other-passer")
+    target_a = digest("target-a")
+    target_b = digest("target-b")
+
+    s = store(tmp_path)
+    root_origin = d.Provenance(
+        "person", SOURCE, digest("person-root"), owner, "person", digest("run")
+    )
+    lead_body = dataclasses.replace(
+        SCOPE,
+        actor=lead_actor,
+        role="lead",
+        lead=lead_actor,
+        allowed=("edit", "read"),
+        targets=(target_a, target_b),
+        conditions=(),
+        exclusions=(),
+    )
+    root = s.append(
+        event("lead-root", body=lead_body, origin=root_origin), expected_revision=0
+    ).version
+
+    # Hop 2 -> Hop 3: chain of three (lead -> writer -> whoever writer passes to).
+    # Only (writer_actor, "writer") may delegate from writer_pin; neither the
+    # original lead nor another actor nor the writer under another role may.
+    writer_body = dataclasses.replace(
+        lead_body,
+        actor=writer_actor,
+        role="writer",
+        allowed=("edit",),
+        targets=(target_a, target_b),
+        parent=root,
+    )
+    writer_pin = s.append(
+        event(
+            "chain-hop2-writer",
+            body=writer_body,
+            origin=d.Provenance(
+                "delegation",
+                SOURCE,
+                digest("deleg-hop2"),
+                lead_actor,
+                "lead",
+                digest("run"),
+            ),
+        ),
+        expected_revision=0,
+    ).version
+
+    hop3_mismatches: list[tuple[str, str, str, bool, str]] = []
+    sub_writer_pin: d.VersionRef | None = None
+    passer_actors: tuple[tuple[str, str], ...] = (
+        ("holder", writer_actor),
+        ("lead", lead_actor),
+        ("other", other_passer),
+    )
+    for passer_label, passer_actor in passer_actors:
+        for passer_role in roles:
+            expected = passer_label == "holder" and passer_role == "writer"
+            for rec_label, rec_actor in (
+                ("to-passer", passer_actor),
+                ("to-sub-writer", sub_writer),
+            ):
+                name = f"h3-{passer_label}-{passer_role}-{rec_label}"
+                leaf_body = dataclasses.replace(
+                    writer_body,
+                    actor=rec_actor,
+                    role="writer",
+                    targets=(target_a,),
+                    parent=writer_pin,
+                )
+                deleg_origin = d.Provenance(
+                    "delegation",
+                    SOURCE,
+                    digest("deleg-" + name),
+                    passer_actor,
+                    passer_role,
+                    digest("run"),
+                )
+                ev = event(name, body=leaf_body, origin=deleg_origin)
+                try:
+                    receipt = s.append(ev, expected_revision=0)
+                except HarnessError as exc:
+                    if expected or exc.code != "decision_authority":
+                        hop3_mismatches.append(
+                            (passer_label, passer_role, rec_label, expected, exc.code)
+                        )
+                    assert s.read(ev.ref).status == "missing"
+                else:
+                    if not expected:
+                        hop3_mismatches.append(
+                            (passer_label, passer_role, rec_label, expected, "allowed")
+                        )
+                    else:
+                        assert s.check_current(receipt.version).status == "current"
+                        if rec_label == "to-sub-writer":
+                            sub_writer_pin = receipt.version
+
+    assert not hop3_mismatches, (
+        f"{len(hop3_mismatches)} hop-3 delegation mismatches, first 5: "
+        f"{hop3_mismatches[:5]}"
+    )
+    assert sub_writer_pin is not None
+    assert not s.rebuild().gaps
+    assert s.check_current(writer_pin).status == "current"
+    assert s.check_current(sub_writer_pin).status == "current"
+    revoke(s, root)
+    assert s.check_current(writer_pin).status == "invalidated"
+    assert s.check_current(sub_writer_pin).status == "invalidated"
+
+
+_FORGED_DELEGATION_CASES = [
+    ("writer-steals-lead-self", 1, "writer", "writer", "writer"),
+    ("reviewer-steals-lead-for-writer", 1, "reviewer", "reviewer", "writer"),
+    ("recorder-steals-lead-for-writer", 1, "recorder", "recorder", "writer"),
+    ("lead-wrong-role-for-writer", 1, "lead", "writer", "writer"),
+    ("other-lead-for-writer", 1, "other", "lead", "writer"),
+    ("lead-steals-writer-grant", 2, "lead", "lead", "sub-writer"),
+]
+
+
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "forged_parent_hop",
+        "passer_kind",
+        "passer_role",
+        "recipient_kind",
+    ),
+    _FORGED_DELEGATION_CASES,
+    ids=[row[0] for row in _FORGED_DELEGATION_CASES],
+)
+def test_forged_delegation_and_children_do_not_survive_rebuild(
+    tmp_path: Path,
+    case_name: str,
+    forged_parent_hop: int,
+    passer_kind: str,
+    passer_role: d.Role,
+    recipient_kind: str,
+) -> None:
+    lead = digest("lead-actor")
+    actors = {
+        "lead": lead,
+        "writer": digest("writer-actor"),
+        "reviewer": digest("reviewer-actor"),
+        "recorder": digest("recorder-actor"),
+        "other": digest("other-actor"),
+        "sub-writer": digest("sub-writer-actor"),
+    }
+    leaf_actor = digest("leaf-writer-actor")
+    target = digest("target")
+
+    s = store(tmp_path)
+    root_origin = d.Provenance(
+        "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
+    )
+    root_body = dataclasses.replace(
+        SCOPE,
+        actor=lead,
+        role="lead",
+        lead=lead,
+        allowed=("edit", "read"),
+        targets=(target,),
+        conditions=(),
+        exclusions=(),
+    )
+    root = s.append(
+        event("lead-root", body=root_body, origin=root_origin), expected_revision=0
+    ).version
+
+    if forged_parent_hop == 1:
+        parent_ver = root
+        expected_through = 1
+    else:
+        assert forged_parent_hop == 2
+        writer_body = dataclasses.replace(
+            root_body,
+            actor=actors["writer"],
+            role="writer",
+            allowed=("edit",),
+            parent=root,
+        )
+        parent_ver = s.append(
+            event(
+                "valid-writer",
+                body=writer_body,
+                origin=d.Provenance(
+                    "delegation",
+                    SOURCE,
+                    digest("valid-deleg"),
+                    lead,
+                    "lead",
+                    digest("run"),
+                ),
+            ),
+            expected_revision=0,
+        ).version
+        expected_through = 2
+
+    recipient = actors[recipient_kind]
+    forged = _hand_write_scope_line(
+        s,
+        name=f"forged-{case_name}",
+        action="edit",
+        allowed=("edit",),
+        origin_source="delegation",
+        origin_role=passer_role,
+        origin_actor=actors[passer_kind],
+        holder_role="writer",
+        holder_actor=recipient,
+        lead=lead,
+        targets=(target,),
+        parent=parent_ver,
+    )
+    # Child legitimately delegated by the forged grant's holder must also fail rebuild.
+    child = _hand_write_scope_line(
+        s,
+        name=f"child-{case_name}",
+        action="edit",
+        allowed=("edit",),
+        origin_source="delegation",
+        origin_role="writer",
+        origin_actor=recipient,
+        holder_role="writer",
+        holder_actor=leaf_actor,
+        lead=lead,
+        targets=(target,),
+        parent=forged,
+    )
+
+    report = s.rebuild()
+    assert "incomplete_history" in report.gaps
+    assert report.through == expected_through
+    assert s.read(forged.ref).status != "current"
+    assert s.read(child.ref).status != "current"
+    assert s.check_current(forged).status != "current"
+    assert s.check_current(child).status != "current"
+
+
+def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) -> None:
+    """Calibrates hand-written 2-hop delegation so forged-rebuild failures above prove _check."""
+    lead = digest("lead-actor")
+    writer = digest("writer-actor")
+    sub_writer = digest("sub-writer-actor")
+    target = digest("target")
+
+    s = store(tmp_path)
+    root_origin = d.Provenance(
+        "person", SOURCE, digest("good"), digest("owner"), "person", digest("run")
+    )
+    root_body = dataclasses.replace(
+        SCOPE,
+        actor=lead,
+        role="lead",
+        lead=lead,
+        allowed=("edit", "read"),
+        targets=(target,),
+        conditions=(),
+        exclusions=(),
+    )
+    root = s.append(
+        event("lead-root", body=root_body, origin=root_origin), expected_revision=0
+    ).version
+    mid = _hand_write_scope_line(
+        s,
+        name="valid-mid",
+        action="edit",
+        allowed=("edit",),
+        origin_source="delegation",
+        origin_role="lead",
+        origin_actor=lead,
+        holder_role="writer",
+        holder_actor=writer,
+        lead=lead,
+        targets=(target,),
+        parent=root,
+    )
+    leaf = _hand_write_scope_line(
+        s,
+        name="valid-leaf",
+        action="edit",
+        allowed=("edit",),
+        origin_source="delegation",
+        origin_role="writer",
+        origin_actor=writer,
+        holder_role="writer",
+        holder_actor=sub_writer,
+        lead=lead,
+        targets=(target,),
+        parent=mid,
+    )
+    report = s.rebuild()
+    assert not report.gaps and report.through == 3
+    assert s.check_current(mid).status == "current"
+    assert s.check_current(leaf).status == "current"

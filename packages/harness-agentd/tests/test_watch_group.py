@@ -2261,7 +2261,7 @@ def test_subject_target_subset_requires_exact_refs(tmp_path: Path) -> None:
         "wider",
         replace(r.writer.approved, targets=targets_granted, parent=parent),
         r.writer.assignment.unit,
-        replace(ROOT, source="delegation", run=r.writer.run),
+        replace(ROOT, source="delegation", actor=LEAD, role="lead", run=r.writer.run),
     )
     subject = replace(r.subject, binding=replace(r.subject.binding, scope=pin))
     for targets in (None, (), (ref("not in scope"),), (ref("other"),)):
@@ -3249,7 +3249,10 @@ def alternate_action(r: Room) -> scope.ScopeRequest:
     parent = r.grant("test original", direct, unit, ROOT)
     body = replace(req.approved, allowed=("test",), parent=parent)
     pin = r.grant(
-        "test actual", body, unit, replace(ROOT, source="delegation", run=req.run)
+        "test actual",
+        body,
+        unit,
+        replace(ROOT, source="delegation", actor=LEAD, role="lead", run=req.run),
     )
     r.allowed.add((pin, body.actor, body.role, "test", READ, req.run))
     return replace(
