@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness_core import skills
-from harness_core.clock import ManualClock
+from harness_core.clock import SYSTEM, ManualClock
 from harness_core.errors import HarnessError
 from harness_core.skills import snapshot, tree
 
@@ -193,6 +193,26 @@ def test_readiness_is_independent(
     assert all(o.release_id == pin for o in obs.values())
 
 
+def snapshot_reader(
+    release: Path,
+    homes: list[skills.Home],
+    state: Path,
+    pin: str,
+    cache: skills.Snapshot,
+) -> Callable[[], skills.Report]:
+    # Reuse depends on file age at the first hash. Start after setup, beyond
+    # even five 10 ms ticks, without relying on time spent in calibration.
+    clock = ManualClock(SYSTEM.now_ns())
+    clock.advance(1)
+
+    def read() -> skills.Report:
+        return skills.check(
+            release, homes, state_dir=state, pin=pin, snapshot=cache, clock=clock
+        )
+
+    return read
+
+
 def test_cache_change_and_added_name(
     release: Path, tmp_path: Path, calibrate: Callable[[skills.Snapshot], None]
 ) -> None:
@@ -202,9 +222,7 @@ def test_cache_change_and_added_name(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     cache = skills.Snapshot()
     calibrate(cache)
-
-    def read() -> skills.Report:
-        return skills.check(release, [home], state_dir=state, pin=pin, snapshot=cache)
+    read = snapshot_reader(release, [home], state, pin, cache)
 
     assert read().hashed_files == 4
     warm = read()
@@ -269,13 +287,14 @@ def test_one_snapshot_per_source(
     assert skills.repair(release, homes, state_dir=state, pin=pin).ok
     cache = skills.Snapshot()
     calibrate(cache)
-    cold = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
+    read = snapshot_reader(release, homes, state, pin, cache)
+    cold = read()
     assert cold.ok and cold.hashed_files == count and len(cold.rows) == 3
-    warm = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
+    warm = read()
     assert warm.ok and warm.hashed_files == 0
     file = folder / "SKILL.md"
     file.write_text(file.read_text().replace("Body", "body"))
-    changed = skills.check(release, homes, state_dir=state, pin=pin, snapshot=cache)
+    changed = read()
     assert changed.hashed_files == 1
     assert [row.state for row in changed.rows] == ["incomplete"] * 3
 
@@ -293,11 +312,8 @@ def test_refused_calibration_disables_warm_reuse(
     state = tmp_path / "state"
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     cache = skills.Snapshot()
-
-    def check() -> skills.Report:
-        return skills.check(release, [home], state_dir=state, pin=pin, snapshot=cache)
-
     calibrate(cache)
+    check = snapshot_reader(release, [home], state, pin, cache)
     count = 2  # The entry and its reference.
     assert check().hashed_files == count
     assert check().hashed_files == 0
