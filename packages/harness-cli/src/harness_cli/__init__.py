@@ -7,6 +7,8 @@ from importlib import import_module
 from harness_core.errors import HarnessError, value_free_main
 
 _COMMANDS = {
+    "doctor": ("harness_cli.onboarding", "doctor_main"),
+    "onboard": ("harness_cli.onboarding", "onboard_main"),
     "skills": ("harness_cli.skills", "run"),
     "board": ("harness_core.publication", "board_main"),
 }

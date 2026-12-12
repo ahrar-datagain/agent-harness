@@ -1,0 +1,376 @@
+"""One report for doctor and onboard, with no persistent setup state.
+
+JSON v1: {schema: 1, command, exit_code, checks: [Check], changes: [string]}.
+Each Check has section, code, state, message, next and note. New sections and
+codes may be added. A note is optional even when its state is unknown. Checks
+describe the last observation, changes only the work of this invocation.
+"""
+
+import argparse
+import json
+import sys
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from importlib.metadata import version
+from pathlib import Path
+
+from harness_core import paths, skills
+from harness_core.errors import HarnessError
+from harness_core.leak.scan import Scanner
+from harness_core.skills import manifest, tree, validation
+
+from . import skills as authoring
+from .discovery import discover
+from .probes import Check, agent_checks, git_checks, t3_check
+
+VALIDATE = "Run uv run harness skills validate for details."
+RETRY = "Run uv run harness onboard."
+
+
+@dataclass
+class Links:
+    root: Path
+    release: skills.Manifest
+    homes: list[skills.Home]
+    state: Path
+    scanner: Scanner
+
+    def rows(self, *, repair: bool) -> Iterator[tuple[Path, str, skills.Row]]:
+        report = skills.check(
+            self.root,
+            self.homes,
+            pin=self.release.release_id,
+            state_dir=self.state,
+            repair=repair,
+            checkout=True,
+        )
+        if report.issue:
+            raise HarnessError(report.issue)
+        names = tuple(self.release.skills)
+        for row in report.rows:
+            home = self.homes[row.home]
+            name = names[row.skill]
+            label = f"{home.provider} / {self.scanner.display(name)}"
+            yield home.skills_dir / name, label, row
+
+
+@dataclass
+class Inspection:
+    checks: list[Check] = field(default_factory=list[Check])
+    links: Links | None = None
+    failed: bool = False
+
+    def status(self) -> int:
+        if self.failed:
+            return 1
+        return 3 if any(c.state != "ok" and not c.note for c in self.checks) else 0
+
+
+def first_problem(
+    root: Path, problems: list[validation.Problem], scanner: Scanner
+) -> str:
+    # A content error tells the author more than the accompanying stale manifest.
+    problem = next(
+        (p for p in problems if p.code != "skill_manifest_mismatch"), problems[0]
+    )
+    if problem.code == "skill_manifest_mismatch":
+        try:
+            old = manifest.decode(tree.read(root / "skills/manifest.json")).skills
+            current = manifest.decode(
+                skills.build_manifest(root, harness_version=version("harness-core"))
+            ).skills
+            changed = next(
+                (
+                    name
+                    for name in sorted(old.keys() | current.keys())
+                    if old.get(name) != current.get(name)
+                ),
+                None,
+            )
+            if changed:
+                problem = replace(problem, path=changed)
+        except OSError, HarnessError:
+            # The validation finding still holds if the old inventory can't be decoded.
+            pass
+    return authoring.message(problem, scanner)
+
+
+def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] | None:
+    rules, notice = authoring.rules(argparse.Namespace(action="install"), quiet=True)
+    if notice:
+        result.checks.append(
+            Check(
+                "checkout",
+                "checkout.private_names",
+                "unknown",
+                "Private names were not checked.",
+                notice,
+                True,
+            )
+        )
+    scanner = Scanner(rules)
+    review = validation.review(
+        root, harness_version=version("harness-core"), ruleset=rules
+    )
+    if review.problems:
+        result.checks.append(
+            Check(
+                "checkout",
+                "checkout.validation",
+                "you",
+                first_problem(root, review.problems, scanner),
+                VALIDATE,
+            )
+        )
+        return None
+    if review.release is None:
+        raise HarnessError("skill_source_invalid")
+    count = len(review.release.skills)
+    result.checks.append(
+        Check(
+            "checkout",
+            "checkout.validation",
+            "ok",
+            f"Validated {count} skill{'s' if count != 1 else ''}.",
+        )
+    )
+    return review.release, scanner
+
+
+def link_check(label: str, row: skills.Row) -> Check:
+    if row.state == "ok":
+        return Check("skills", "skills.link", "ok", f"{label} is linked.")
+    if (
+        row.state in ("missing", "stale_link", "broken_link")
+        or row.reason == "skill_pending"
+    ):
+        reason = "missing" if row.state == "missing" else "in need of repair"
+        return Check(
+            "skills", "skills.link", "fix", f"The link for {label} is {reason}.", RETRY
+        )
+    if row.state == "foreign" or row.reason in (
+        "skill_darwin_copy_unsupported",
+        "skill_identity_unsupported",
+        "skill_existing_copy",
+    ):
+        return Check(
+            "skills",
+            "skills.link",
+            "you",
+            f"{label} was left alone. Something else has that name.",
+            "Preserve the existing item and choose a different skill name or agent.",
+        )
+    if row.reason == "skill_generation_conflict":
+        return Check(
+            "skills",
+            "skills.link",
+            "you",
+            f"{label} belongs to another release.",
+            "Check the existing link before using this checkout.",
+        )
+    return Check(
+        "skills",
+        "skills.link",
+        "unknown",
+        f"Could not verify {label} ({row.reason or row.state}).",
+        "Check permissions on the agent's skills folder, then run uv run harness doctor.",
+    )
+
+
+def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
+    result = Inspection()
+    verified = None
+    root = None
+    try:
+        root = authoring.checkout(None)
+        result.checks.append(
+            Check("checkout", "checkout.found", "ok", "Found the harness checkout.")
+        )
+        result.checks.extend(git_checks(root))
+        verified = validate(result, root)
+    except (OSError, HarnessError) as error:
+        if isinstance(error, HarnessError) and error.code == "skill_checkout_missing":
+            result.checks.append(
+                Check(
+                    "checkout",
+                    "checkout.missing",
+                    "you",
+                    "No harness checkout found.",
+                    "Open the agent-harness folder and try again.",
+                )
+            )
+        else:
+            result.failed = True
+            result.checks.append(
+                Check(
+                    "checkout",
+                    "checkout.validation",
+                    "unknown",
+                    "Could not finish validating the skills.",
+                    VALIDATE,
+                )
+            )
+    try:
+        config = paths.resolve()
+        homes = discover(config.home)
+    except OSError, HarnessError:
+        result.failed = True
+        step = "Check your home directory and the permissions on agent folders, then run uv run harness doctor."
+        result.checks.extend(
+            [
+                Check(
+                    "agents",
+                    "agents.discovery",
+                    "unknown",
+                    "Could not read the agent folders.",
+                    step,
+                ),
+                Check(
+                    "skills",
+                    "skills.discovery",
+                    "unknown",
+                    "Cannot check links without agent folders.",
+                    step,
+                ),
+                t3_check(),
+            ]
+        )
+        return result
+    result.checks.extend(agent_checks(homes))
+    if verified is None or root is None:
+        result.checks.append(
+            Check(
+                "skills",
+                "skills.skipped",
+                "unknown",
+                "Cannot check links without a validated checkout.",
+                "Resolve the checkout problem first. " + RETRY,
+            )
+        )
+    elif not homes:
+        result.checks.append(
+            Check(
+                "skills",
+                "skills.no_home",
+                "you",
+                "No agent skills folder was found.",
+                "Open an agent once. " + RETRY,
+            )
+        )
+    else:
+        release, scanner = verified
+        result.links = Links(root, release, homes, config.skills_dir, scanner)
+        try:
+            for path, label, row in result.links.rows(repair=False):
+                item = link_check(label, row)
+                # A failed write can look like a missing link again. Show the
+                # installer diagnosis only while the same link still needs work.
+                if failures and item.state == "fix":
+                    item = failures.get(path, item)
+                result.checks.append(item)
+        except OSError, HarnessError:
+            result.failed = True
+            result.checks.append(
+                Check(
+                    "skills",
+                    "skills.failed",
+                    "unknown",
+                    "The installer could not verify the skill locations.",
+                    "Run uv run harness skills install --dry-run to check the folders.",
+                )
+            )
+    result.checks.append(t3_check())
+    return result
+
+
+def onboard(result: Inspection, changes: list[str]) -> Inspection:
+    links = result.links
+    if result.failed or not links or not any(c.state == "fix" for c in result.checks):
+        return result
+    failures: dict[Path, Check] = {}
+    try:
+        for path, label, row in links.rows(repair=True):
+            if row.action == "failed":
+                failures[path] = link_check(label, row)
+            elif row.action != "none" and row.state == "ok":
+                changes.append(f"Linked {label}.")
+    except OSError, HarnessError:
+        result = inspect()
+        result.failed = True
+        result.checks.append(
+            Check(
+                "skills",
+                "skills.failed",
+                "unknown",
+                "The installer could not finish.",
+                "Run uv run harness skills install --dry-run.",
+            )
+        )
+        return result
+    return inspect(failures)
+
+
+def line(item: Check) -> str:
+    note = " (optional)" if item.note else ""
+    return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
+
+
+def run(command: str, argv: Sequence[str]) -> int:
+    args = list(argv)
+    if args in (["--help"], ["-h"]):
+        print(f"Usage: uv run harness {command} [--json]")
+        print(
+            "Check this checkout, agents, skill links and T3 Code."
+            if command == "doctor"
+            else "Link validated skills to existing agents, then check the result."
+        )
+        return 0
+    if args and args != ["--json"]:
+        print(f"Usage: uv run harness {command} [--json]", file=sys.stderr)
+        return 2
+    changes: list[str] = []
+    result = inspect()
+    if command == "onboard":
+        result = onboard(result, changes)
+    status = result.status()
+    if argv:
+        print(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "command": command,
+                    "exit_code": status,
+                    "checks": [asdict(c) for c in result.checks],
+                    "changes": changes,
+                }
+            )
+        )
+    elif command == "doctor":
+        section = ""
+        for item in result.checks:
+            if section != item.section:
+                section = item.section
+                print(section)
+            print("  " + line(item))
+    else:
+        print("What changed")
+        for change in changes or ["No changes."]:
+            print("  " + change)
+        print("What's left")
+        if not status:
+            print("  No required steps.")
+        for item in result.checks:
+            if item.state != "ok" and not item.note:
+                print("  " + line(item))
+        for item in result.checks:
+            if item.note:
+                print("  " + line(item))
+    return status
+
+
+def doctor_main(argv: Sequence[str]) -> int:
+    return run("doctor", argv)
+
+
+def onboard_main(argv: Sequence[str]) -> int:
+    return run("onboard", argv)

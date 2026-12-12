@@ -1,0 +1,546 @@
+"""Public commands, isolated from the user's executables, home and agent state."""
+
+import json
+import os
+import shutil
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import paths, skills
+
+ROOT = Path(__file__).resolve().parents[3]
+GIT = shutil.which("git")
+EMAIL = "acme" + "@" + "example.com"
+
+
+def test_setup_prompt() -> None:
+    prompt = (ROOT / "docs/setup-prompt.txt").read_text()
+    assert len(prompt) < 1500
+    commands = [
+        "git clone PASTE_URL_HERE",
+        "command -v uv",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        "uv sync --frozen",
+        "uv run harness onboard",
+        "uv run harness doctor",
+    ]
+    positions = [prompt.index(command) for command in commands]
+    assert positions == sorted(positions)
+    for word in ("password", "key", "code", "credential", "ask", "wait"):
+        assert word in prompt.lower()
+
+
+def program(bin_dir: Path, name: str, script: str) -> None:
+    binary = bin_dir / name
+    binary.write_text("#!/bin/sh\n" + script + "\n")
+    binary.chmod(0o700)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    base = tmp_path / "home"
+    bin_dir = base / "bin"
+    bin_dir.mkdir(parents=True)
+    for key in os.environ.copy():
+        if key.startswith(("XDG_", "GIT_")) or key in (
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+        ):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(base))
+    monkeypatch.setenv("PATH", str(bin_dir))
+    program(
+        bin_dir,
+        "git",
+        'test "$GIT_OPTIONAL_LOCKS" = 0 && test "$GIT_NO_LAZY_FETCH" = 1 || exit 2',
+    )
+    root = tmp_path / "checkout"
+    (root / "packages/harness-cli").mkdir(parents=True)
+    (root / "packages/harness-core").mkdir()
+    (root / "pyproject.toml").touch()
+    (root / "skills/example").mkdir(parents=True)
+    (root / "skills/example/SKILL.md").write_text(
+        "---\nname: example\ndescription: Check an example.\n---\n# Example\n"
+    )
+    (root / "skills/manifest.json").write_bytes(
+        skills.build_manifest(root, harness_version=version("harness-core"))
+    )
+    monkeypatch.chdir(root)
+    return base
+
+
+def agent(home: Path, binary: str, status: int = 0) -> None:
+    folder, output, command = {
+        "claude": (".claude", "2.1.346 (Claude Code)", "auth status"),
+        "codex": (".codex", "codex-cli 0.177.3", "login status"),
+        "agy": (".gemini", "1.5.22", "never"),
+        "antigravity": (".gemini", "1.5.22", "never"),
+        "t3": (".t3", "0.1.16", "never"),
+    }[binary]
+    (home / folder).mkdir(exist_ok=True)
+    program(
+        home / "bin",
+        binary,
+        f"""case "$*" in
+        --version) echo '{output}' ;;
+        *'{command}') echo '{EMAIL}'; echo '{EMAIL}' >&2; exit {status} ;;
+        *) echo "$*" > "$HOME/unexpected"; exit 2 ;;
+        esac""",
+    )
+
+
+def report(
+    capsys: pytest.CaptureFixture[str], command: str, expected: int
+) -> dict[str, Any]:
+    code = harness_cli.main([command, "--json"])
+    out, err = capsys.readouterr()
+    assert code == expected, (out, err)
+    assert not err and EMAIL not in out and str(Path.home()) not in out
+    assert not (Path.home() / "unexpected").exists()
+    data = json.loads(out)
+    assert set(data) == {"schema", "command", "checks", "changes", "exit_code"}
+    assert (data["schema"], data["command"], data["exit_code"]) == (
+        1,
+        command,
+        expected,
+    )
+    assert {row["section"] for row in data["checks"]} == {
+        "checkout",
+        "agents",
+        "skills",
+        "t3",
+    }
+    for row in data["checks"]:
+        assert set(row) == {"section", "code", "state", "message", "next", "note"}
+        assert row["message"] and row["code"] and isinstance(row["note"], bool)
+        assert row["state"] in ("ok", "fix", "you", "unknown")
+        assert bool(row["next"]) == (row["state"] != "ok")
+    return data
+
+
+def check(data: dict[str, Any], code: str) -> dict[str, Any]:
+    return next(row for row in data["checks"] if row["code"] == code)
+
+
+def snapshot(base: Path) -> dict[Path, tuple[int, int]]:
+    return {p: (p.lstat().st_ino, p.lstat().st_mtime_ns) for p in base.rglob("*")}
+
+
+def test_empty_home(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    before = snapshot(home.parent)
+    for command in ("doctor", "onboard"):
+        data = report(capsys, command, 3)
+        assert not data["changes"]
+        assert check(data, "agents.none")["state"] == "you"
+        assert check(data, "t3.missing")["note"]
+        assert check(data, "checkout.private_names")["note"]
+        assert snapshot(home.parent) == before
+
+
+@pytest.mark.parametrize(
+    ("binary", "folder"),
+    [
+        ("claude", ".claude/skills"),
+        ("codex", ".agents/skills"),
+        ("agy", ".gemini/config/skills"),
+        ("antigravity", ".gemini/config/skills"),
+    ],
+)
+def test_one_agent(
+    home: Path, capsys: pytest.CaptureFixture[str], binary: str, folder: str
+) -> None:
+    agent(home, binary)
+    before = snapshot(home.parent)
+    first = report(capsys, "doctor", 3)
+    assert snapshot(home.parent) == before
+    assert check(first, "skills.link")["state"] == "fix"
+    assert "uv run harness onboard" in check(first, "skills.link")["next"]
+    done = report(capsys, "onboard", 0)
+    assert len(done["changes"]) == 1
+    assert check(done, "skills.link")["state"] == "ok"
+    target = home / folder / "example"
+    assert target.is_symlink() and target.resolve() == Path.cwd() / "skills/example"
+    before = snapshot(home.parent)
+    assert not report(capsys, "onboard", 0)["changes"]
+    assert snapshot(home.parent) == before
+    identifier = "antigravity" if binary == "agy" else binary
+    login = check(report(capsys, "doctor", 0), identifier + ".sign_in")
+    if identifier == "antigravity":
+        assert login["state"] == "unknown" and login["note"]
+        assert "Settings → Providers" in login["next"]
+    else:
+        assert login["state"] == "ok"
+    assert harness_cli.main(["onboard"]) == 0
+    out, err = capsys.readouterr()
+    assert "No changes" in out and EMAIL not in out + err
+
+
+@pytest.mark.parametrize("binary", ["claude", "codex"])
+@pytest.mark.parametrize(("status", "state"), [(1, "you"), (2, "unknown")])
+def test_sign_in(
+    home: Path, capsys: pytest.CaptureFixture[str], binary: str, status: int, state: str
+) -> None:
+    agent(home, binary, status)
+    data = report(capsys, "onboard", 3)
+    assert data["changes"]
+    row = check(data, binary + ".sign_in")
+    assert row["state"] == state and not row["note"]
+    assert "sign in" in row["next"].lower()
+    assert harness_cli.main(["doctor"]) == 3
+    out, err = capsys.readouterr()
+    assert EMAIL not in out + err and not err
+    if binary == "codex":
+        assert "signed out" not in out.lower()
+
+
+def test_profiles_and_conflict(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for binary in ("claude", "codex", "agy", "t3"):
+        agent(home, binary)
+    profiles = home / ".t3/userdata/providers/antigravity"
+    for profile in ("example-profile", "acme-profile"):
+        (profiles / profile).mkdir(parents=True)
+    foreign = home / ".claude/skills/example"
+    foreign.mkdir(parents=True)
+    marker = foreign / "keep"
+    marker.write_text("unchanged")
+    data = report(capsys, "onboard", 3)
+    assert "profile" not in json.dumps(data)
+    assert len(data["changes"]) == 4
+    for folder in profiles.iterdir():
+        assert (folder / "config/skills/example").is_symlink()
+    assert marker.read_text() == "unchanged" and not foreign.is_symlink()
+    assert check(data, "skills.link")["state"] == "you"
+    assert "left alone" in check(data, "skills.link")["message"].lower()
+    assert "0.1.16" in check(data, "t3.version")["message"]
+    assert not report(capsys, "onboard", 3)["changes"]
+
+
+def test_bad_skill_blocks_writes(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "claude")
+    Path("skills/example/SKILL.md").write_text("no header")
+    before = snapshot(home.parent)
+    data = report(capsys, "onboard", 3)
+    failure = check(data, "checkout.validation")
+    assert "example" in failure["message"] and "header" in failure["message"].lower()
+    assert "uv run harness skills validate" in failure["next"]
+    assert not data["changes"] and snapshot(home.parent) == before
+
+
+def test_denylist(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    agent(home, "codex")
+    private = paths.resolve().leak_denylist
+    private.parent.mkdir(parents=True)
+    private.write_text("example\n")
+    data = report(capsys, "onboard", 3)
+    assert not data["changes"] and "example" not in json.dumps(data)
+    assert "checkout.private_names" not in json.dumps(data)
+
+
+def test_usage(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for command in ("doctor", "onboard"):
+        assert harness_cli.main([command, "--help"]) == 0
+        assert "--json" in capsys.readouterr().out
+        for arg in ("--js", EMAIL):
+            assert harness_cli.main([command, arg]) == 2
+            assert EMAIL not in capsys.readouterr().err
+
+
+def test_unopened_agent_and_bad_version(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "claude")
+    (home / ".claude").rmdir()
+    data = report(capsys, "onboard", 3)
+    assert check(data, "claude.setup")["state"] == "you"
+    assert not (home / ".claude").exists()
+    (home / ".claude").mkdir()
+    program(home / "bin", "claude", f"echo '{EMAIL}'")
+    data = report(capsys, "onboard", 3)
+    assert check(data, "claude.version")["state"] == "unknown"
+
+
+def test_failed_check(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    agent(home, "claude")
+    private = paths.resolve().leak_denylist
+    private.parent.mkdir(parents=True)
+    private.write_text("re:[")
+    data = report(capsys, "onboard", 1)
+    assert (
+        not data["changes"] and check(data, "checkout.validation")["state"] == "unknown"
+    )
+
+
+def test_timeout_kills_descendant(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    monkeypatch.setattr("harness_cli.probes.TIMEOUT", 0.3)
+    agent(home, "codex")
+    program(
+        home / "bin",
+        "codex",
+        """
+    if [ "$1" = --version ]; then echo 0.177.3; exit 0; fi
+    (/bin/sleep 1; echo alive > "$HOME/escaped") &
+    echo started > "$HOME/started"
+    wait
+    """,
+    )
+    data = report(capsys, "doctor", 3)
+    login = check(data, "codex.sign_in")
+    assert login["state"] == "unknown" and "timed out" in login["message"]
+    assert (home / "started").exists()
+    time.sleep(1.1)
+    assert not (home / "escaped").exists()
+
+
+def test_dirty_and_behind(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    agent(home, "claude")
+    program(
+        home / "bin",
+        "git",
+        f"""
+    [ "$GIT_OPTIONAL_LOCKS" = 0 ] && [ "$GIT_NO_LAZY_FETCH" = 1 ] || exit 2
+    case "$*" in
+      *status*) echo '?? {EMAIL}' ;;
+      *merge-base*refs/remotes/origin/main*HEAD*) exit 1 ;;
+      *) echo "$*" > "$HOME/unexpected"; exit 2 ;;
+    esac
+    """,
+    )
+    data = report(capsys, "onboard", 0)
+    assert check(data, "checkout.dirty")["note"]
+    behind = check(data, "checkout.behind")
+    assert behind["note"] and "git pull" in behind["next"]
+
+
+def test_unreadable_profiles(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent(home, "claude")
+    profiles = home / ".t3/userdata/providers/antigravity"
+    profiles.mkdir(parents=True)
+    original = Path.iterdir
+
+    def folders(path: Path):
+        if path == profiles:
+            raise PermissionError(EMAIL)
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", folders)
+    data = report(capsys, "onboard", 1)
+    assert not data["changes"] and check(data, "skills.discovery")["state"] == "unknown"
+
+
+def test_failed_repair_and_retry(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent(home, "claude")
+    agent(home, "codex")
+    from harness_core.skills import install, ownership
+
+    original = install.install
+
+    def write(dest: ownership.Destination, *args: Any, **kwargs: Any) -> Path | None:
+        if ".claude" in dest.path.parts:
+            raise PermissionError(EMAIL)
+        return original(dest, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "install", write)
+        data = report(capsys, "onboard", 3)
+    assert len(data["changes"]) == 1 and "Codex" in data["changes"][0]
+    blocked = [
+        c for c in data["checks"] if c["section"] == "skills" and c["state"] != "ok"
+    ]
+    assert len(blocked) == 1 and "permissions" in blocked[0]["next"]
+    done = report(capsys, "onboard", 0)
+    assert len(done["changes"]) == 1 and "Claude Code" in done["changes"][0]
+
+
+def test_empty_checkout_and_missing_history(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent(home, "codex")
+    (home / "bin/git").unlink()
+    data = report(capsys, "onboard", 0)
+    assert check(data, "checkout.history")["state"] == "unknown"
+    monkeypatch.chdir(home)
+    data = report(capsys, "doctor", 3)
+    assert check(data, "checkout.missing")["state"] == "you"
+
+
+def test_changed_inventory_and_all_links(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "codex")
+    report(capsys, "onboard", 0)
+    Path("skills/acme").mkdir()
+    Path("skills/acme/SKILL.md").write_text(
+        "---\nname: acme\ndescription: Check.\n---\n# Check\n"
+    )
+    data = report(capsys, "onboard", 3)
+    assert "skills/acme" in check(data, "checkout.validation")["message"]
+    assert harness_cli.main(["skills", "update"]) == 0
+    capsys.readouterr()
+    done = report(capsys, "onboard", 0)
+    assert len(done["changes"]) == 1 and "acme" in done["changes"][0]
+    assert len([c for c in done["checks"] if c["code"] == "skills.link"]) == 2
+    (home / ".agents/skills/example").unlink()
+    assert len(report(capsys, "onboard", 0)["changes"]) == 1
+
+
+def test_status_discards_both_streams(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from unittest.mock import patch
+
+    agent(home, "codex")
+    agent(home, "claude")
+    with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch:
+        report(capsys, "doctor", 3)
+    seen: set[str] = set()
+    for call in launch.call_args_list:
+        args = call.args[0]
+        if args[-1] == "status":
+            seen.add(args[0])
+            assert call.kwargs["stdout"] == call.kwargs["stderr"] == subprocess.DEVNULL
+            assert call.kwargs["start_new_session"]
+    assert seen == {"codex", "claude"}
+
+
+@pytest.mark.parametrize("error", [PermissionError, ProcessLookupError])
+def test_finished_group(
+    home: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    from harness_cli import probes
+
+    def finished(group: int, sig: int) -> None:
+        raise error
+
+    monkeypatch.setattr(os, "killpg", finished)
+    assert probes.run("git", "status").status == 0
+
+
+def test_local_git(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_cli import probes
+
+    assert GIT
+    (home / "bin/git").unlink()
+    (home / "bin/git").symlink_to(GIT)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    agent(home, "claude")
+
+    def git(*args: str) -> None:
+        assert (
+            probes.run(
+                "git", "-c", "user.name=example", "-c", f"user.email={EMAIL}", *args
+            ).status
+            == 0
+        )
+
+    git("init", "--quiet")
+    git(
+        "add", "--", "pyproject.toml", "skills/example/SKILL.md", "skills/manifest.json"
+    )
+    git("commit", "-qm", "example")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    before = snapshot(home.parent)
+    clean = report(capsys, "doctor", 3)
+    assert check(clean, "checkout.current")["state"] == "ok"
+    assert check(clean, "checkout.status")["state"] == "ok"
+    assert snapshot(home.parent) == before
+
+    git("commit", "--allow-empty", "-qm", "acme")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("update-ref", "HEAD", "HEAD^")
+    Path("pyproject.toml").write_text("# local changes\n")
+    before = snapshot(home.parent)
+    dirty = report(capsys, "doctor", 3)
+    assert (
+        check(dirty, "checkout.dirty")["note"]
+        and check(dirty, "checkout.behind")["note"]
+    )
+    assert snapshot(home.parent) == before
+
+
+def test_only_old_agent_folders(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (home / ".t3/userdata/providers/antigravity/example").mkdir(parents=True)
+    data = report(capsys, "onboard", 3)
+    assert data["changes"] and check(data, "agents.none")["state"] == "you"
+    assert check(data, "antigravity.sign_in")["state"] == "unknown"
+
+
+@pytest.mark.parametrize("count", [1, 1000])
+def test_one_probe_per_command_not_profile(
+    home: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    from harness_cli import probes
+
+    for binary in ("claude", "codex", "agy", "t3"):
+        agent(home, binary)
+    calls: list[tuple[str, ...]] = []
+
+    def record(*args: str, **kwargs: Any) -> probes.Result:
+        calls.append(args)
+        return probes.Result(0, b"1.0.0")
+
+    monkeypatch.setattr(probes, "run", record)
+    homes = [skills.Home(f"T3 Antigravity {n}", home / str(n)) for n in range(count)]
+    list(probes.git_checks(Path.cwd()))
+    list(probes.agent_checks(homes))
+    probes.t3_check()
+    assert len(calls) == len(set(calls)) == 8
+
+
+def test_recheck_wins_over_the_installer_result(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subsequent change is visible, even if a link was successfully made."""
+    agent(home, "claude")
+    original = skills.check
+    calls: list[bool] = []
+
+    def competing_edit(*args: Any, **kwargs: Any) -> skills.Report:
+        report = original(*args, **kwargs)
+        calls.append(kwargs["repair"])
+        if kwargs["repair"]:
+            link = home / ".claude/skills/example"
+            link.unlink()
+            link.mkdir()
+        return report
+
+    monkeypatch.setattr(skills, "check", competing_edit)
+    data = report(capsys, "onboard", 3)
+    assert calls == [False, True, False]
+    assert len(data["changes"]) == 1
+    assert check(data, "skills.link")["state"] == "you"
+    assert (home / ".claude/skills/example").is_dir()
+
+
+def test_source_changed_during_install(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent(home, "claude")
+    original = skills.check
+
+    def stale(*args: Any, **kwargs: Any) -> skills.Report:
+        if kwargs["repair"]:
+            Path("skills/example/SKILL.md").write_text("unfinished")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(skills, "check", stale)
+    data = report(capsys, "onboard", 1)
+    assert not data["changes"] and not (home / ".claude/skills/example").exists()
+    assert "example" in check(data, "checkout.validation")["message"]
+    assert check(data, "skills.failed")["state"] == "unknown"
