@@ -399,7 +399,7 @@ def test_invalid_record_does_not_claim_protection(repo: Repo) -> None:
     repo.cli("unprotect")
 
 
-def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
+def _strict_checkout(repo: Repo) -> None:
     for marker in (
         "packages/harness-cli/pyproject.toml",
         "packages/harness-core/pyproject.toml",
@@ -407,6 +407,10 @@ def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
     ):
         (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
         repo.add(marker, "example")
+
+
+def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
+    _strict_checkout(repo)
     repo.commit()
     repo.add("leak-allow-binary", "example.bin fixture\n")
     repo.add("example.bin", "\0example")
@@ -1066,13 +1070,7 @@ def test_product_notes_do_not_hide_private_names_or_change_strict(repo: Repo) ->
     repo.names("example-login")
     assert "denylist:L1" in repo.cli("scan", "--tree", ok=3)
     repo.names("# empty")
-    for marker in (
-        "packages/harness-cli/pyproject.toml",
-        "packages/harness-core/pyproject.toml",
-        "skills/manifest.json",
-    ):
-        (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
-        repo.add(marker, "example")
+    _strict_checkout(repo)
     strict = repo.cli("scan", "--staged", ok=3)
     assert "Notes" not in strict and all(r in strict for r in rules)
     assert "example-login" not in product + strict
@@ -1282,13 +1280,7 @@ def test_product_template_checks_contents(repo: Repo, suffix: str) -> None:
 def test_unreadable_old_archive_preserves_current_refusal(repo: Repo) -> None:
     from zipfile import ZipFile
 
-    for marker in (
-        "packages/harness-cli/pyproject.toml",
-        "packages/harness-core/pyproject.toml",
-        "skills/manifest.json",
-    ):
-        (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
-        repo.add(marker, "example")
+    _strict_checkout(repo)
     repo.add("leak-allow-binary", "old.zip sample\n")
     path = repo.root / "old.zip"
     with ZipFile(path, "w") as archive:
@@ -1467,5 +1459,26 @@ def test_both_hooks_explain_state_recovery(repo: Repo, damage: str) -> None:
         out = repo.git(*args, ok=1)
         assert "restore" in out.lower() and "harness-leak/state.json" in out
     backup.replace(state)
+    repo.commit()
+    repo.git(*push)
+
+
+def test_bad_committed_binary_policy_points_to_working_recovery(repo: Repo) -> None:
+    _strict_checkout(repo)
+    repo.commit()
+    repo.cli("protect")
+    repo.add("leak-allow-binary", "# example\nbad\n")
+    repo.commit()
+    remote = repo.home / "remote.git"
+    repo.git("init", "--bare", "-q", str(remote))
+    repo.add("one", "safe")
+    push = ("push", "--dry-run", str(remote), "HEAD:refs/heads/example")
+    for args in (("commit", "-qm", "safe"), push):
+        out = repo.git(*args, ok=1)
+        assert (
+            "committed leak-allow-binary" in out and "line 2" in out and "branch" in out
+        )
+    repo.git("switch", "-qc", "repaired", "HEAD^")
+    repo.add("leak-allow-binary", "# example\nimage.png example\n")
     repo.commit()
     repo.git(*push)

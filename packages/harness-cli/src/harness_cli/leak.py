@@ -37,7 +37,6 @@ _MESSAGES = {
     "leak_state_invalid": _STATE_REPAIR,
     "state_file_invalid": _STATE_REPAIR,
     "leak_hook_conflict": "Another setting overrides the hooks. Check git hook list commit-msg and git hook list pre-push.",
-    "leak_allow_binary_bad_line": "Give a binary path glob followed by its reason in leak-allow-binary.",
     "leak_index_invalid": "Resolve the unmerged index entries and try again.",
     "leak_push_input": "Git supplied an incomplete ref update. Check your refspec and retry.",
 }
@@ -581,9 +580,15 @@ def run(argv: Sequence[str]) -> int:
     except (HarnessError, OSError, UnicodeError) as error:
         if (
             isinstance(error, leak.LeakError)
-            and "line" in error.detail
-            and not error.code.startswith("leak_allow_binary")
+            and error.code == "leak_allow_binary_bad_line"
         ):
+            print(
+                f"Invalid committed leak-allow-binary at line {error.detail['line']}. "
+                "Staging a fix alone cannot change that version. Start a branch from a "
+                "known-good revision and reapply your changes with a path glob and "
+                "a reason per entry. [leak_allow_binary_bad_line]"
+            )
+        elif isinstance(error, leak.LeakError) and "line" in error.detail:
             from harness_core.skills.validation import Problem
 
             from .skills import message
