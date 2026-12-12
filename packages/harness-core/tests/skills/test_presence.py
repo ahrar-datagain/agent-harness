@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -10,12 +11,27 @@ import pytest
 from harness_core import skills
 from harness_core.clock import ManualClock
 from harness_core.errors import HarnessError
+from harness_core.skills import tree
 
 
 def publish(root: Path) -> str:
     data = skills.build_manifest(root, harness_version="1.0.0")
     (root / "skills/manifest.json").write_bytes(data)
     return hashlib.sha256(data).hexdigest()
+
+
+def age_link(path: Path) -> None:
+    # Make the next readlink cross a whole second on relatime filesystems.
+    if path.is_symlink():
+        os.utime(path, ns=(0, path.lstat().st_mtime_ns), follow_symlinks=False)
+
+
+def preservation(path: Path) -> tuple[tuple[int, ...], int, str | None]:
+    # readlink may update access time. Preserve the inode, change metadata,
+    # mode and exact target text, including for a dangling link.
+    info = path.lstat()
+    target = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+    return tree.key(info), info.st_mode, target
 
 
 def test_link_upgrade_and_stale_writer(release: Path, tmp_path: Path) -> None:
@@ -80,11 +96,12 @@ def test_foreign_is_preserved(release: Path, tmp_path: Path, kind: str) -> None:
                 "dangling": tmp_path / "missing",
             }[kind]
         )
-    original = dest.lstat()
+    age_link(dest)
+    original = preservation(dest)
     result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok and result.rows[0].state == "foreign"
     assert result.rows[0].reason == "skill_path_occupied"
-    assert dest.lstat() == original
+    assert preservation(dest) == original
     assert not list(state.rglob("backups"))
 
 
@@ -348,13 +365,14 @@ def test_bad_source_cannot_repair(
         shutil.rmtree(release)
     if prior == "drifted":
         (dest / "SKILL.md").write_text("mine")
-    before = dest.lstat() if prior != "missing" else None
+    age_link(dest)
+    before = preservation(dest) if prior != "missing" else None
     (
         new / "skills" / ("other" if second else "example") / "references/note.md"
     ).unlink()
     result = skills.repair(new, [home], state_dir=state, pin=pin, previous_pin=old)
     assert not result.ok
-    assert (dest.lstat() if os.path.lexists(dest) else None) == before
+    assert (preservation(dest) if os.path.lexists(dest) else None) == before
     assert not (home.skills_dir / "other").exists()
     assert not list(state.rglob("backups"))
     if prior == "drifted":
@@ -580,14 +598,15 @@ def test_existing_managed_link_can_be_converted_to_copy(
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     copy = skills.Home("example", home.skills_dir, "copy")
     link = home.skills_dir / "example"
-    original = link.lstat()
+    age_link(link)
+    original = preservation(link)
     before = skills.check(release, [copy], state_dir=state, pin=pin)
     row = before.rows[0]
     assert not before.ok and row.state == "layout_mismatch"
     assert row.reason == "skill_copy_required" and row.action == "none"
     assert row.observations["files_present"].outcome == "failed"
     assert row.observations["skill_discovered"].outcome == "unmeasured"
-    assert link.lstat() == original and link.is_symlink()
+    assert preservation(link) == original and link.is_symlink()
     repaired = skills.repair(release, [copy], state_dir=state, pin=pin)
     assert repaired.ok and repaired.rows[0].before == row.state
     assert repaired.rows[0].before_reason == row.reason
@@ -664,11 +683,12 @@ def test_broken_current_target_is_held(release: Path, tmp_path: Path) -> None:
     state = tmp_path / "state"
     assert skills.repair(release, [home], state_dir=state, pin=pin).ok
     dest = home.skills_dir / "example"
-    old = dest.lstat()
+    age_link(dest)
+    old = preservation(dest)
     shutil.rmtree(release / "skills/example")
     result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok and result.rows[0].state == "broken_link"
-    assert dest.lstat() == old
+    assert preservation(dest) == old
 
 
 def test_repair_keeps_prior_diagnosis(release: Path, tmp_path: Path) -> None:
