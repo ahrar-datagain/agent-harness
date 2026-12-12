@@ -314,6 +314,16 @@ def _find_auth(text: str) -> Iterator[Span]:
         if token is None:
             continue
         value = token.group()
+        # A word after a bare scheme can be ordinary prose. Basic stops
+        # before the padding, so check the following character too.
+        header = m.group("header")
+        if (
+            not header
+            and not (basic and text.startswith("=", token.end()))
+            and value.rstrip(".").isalpha()
+            and (value.islower() or value.isupper() or value.istitle())
+        ):
+            continue
         if basic:
             # Basic encodes user:password, unlike ordinary base64 text.
             try:
@@ -323,18 +333,17 @@ def _find_auth(text: str) -> Iterator[Span]:
             try:
                 decoded = raw.decode("utf-8")
             except UnicodeDecodeError:
+                if not header:
+                    continue
                 decoded = raw.decode("latin-1")
-            if ":" not in decoded or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded):
-                continue
-        else:
             if (
-                not m.group("header")
-                and value.rstrip(".").isalpha()
-                and (value.islower() or value.isupper() or value.istitle())
+                ":" not in decoded
+                or not decoded.strip(":")
+                or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded)
             ):
-                continue  # a prose word after a bare scheme
-            if _placeholder(value) or _entropy(value) < 3.0:
                 continue
+        elif _placeholder(value) or _entropy(value) < 3.0:
+            continue
         yield start, token.end(), "token.generic"
 
 

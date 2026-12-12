@@ -556,7 +556,8 @@ def test_grouped_placeholder(prefix: str, sep: str) -> None:
 @pytest.mark.parametrize("end", [b"\n", b"\r\n", b"\t ", b"\xe9", b"\xe9 \r\n"])
 def test_basic_decoded_text(end: bytes) -> None:
     text = (
-        "Basic "
+        ("Authorization: " if b"\xe9" in end else "")
+        + "Basic "
         + base64.b64encode(word().encode() + b":" + word().encode() + end).decode()
     )
     for classes in (STRICT, PRODUCT):
@@ -564,3 +565,39 @@ def test_basic_decoded_text(end: bytes) -> None:
         assert found(rs, text) == {(1, 1, "token.generic")}
         for value in (b"text:\x00 \r\n", b"text:\tmore", b"text:\x92"):
             assert not found(rs, "Basic " + base64.b64encode(value).decode())
+
+
+@pytest.mark.parametrize(
+    "heading", ["Overview", "Output", "Ordering", "Override", "Outcome", "On-Call"]
+)
+def test_basic_heading(heading: str) -> None:
+    for classes in (STRICT, PRODUCT):
+        rs = Ruleset.local(classes=classes)
+        for word_form in (heading, heading.lower(), heading.upper()):
+            assert not found(rs, "## Basic " + word_form)
+
+
+@pytest.mark.parametrize("header", [False, True])
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        ("admin:pässword".encode("latin-1"), "latin"),
+        ("admin:pässword".encode(), "utf"),
+        (b":token", "empty-user"),
+        (b":", "empty"),
+        (b"::: \r\n", "empty"),
+        (b":x", "padded"),
+        (b":x", "word"),
+    ],
+)
+def test_basic_context(header: bool, raw: bytes, kind: str) -> None:
+    token = base64.b64encode(raw).decode()
+    if kind in ("padded", "word"):
+        assert token.endswith("=") and token.rstrip("=").istitle()
+    if kind == "word":
+        token = token.rstrip("=")
+    sample = ("Authorization: " if header else "") + "Basic " + token
+    expected = kind != "empty" and (header or kind not in ("word", "latin"))
+    for classes in (STRICT, PRODUCT):
+        actual = found(Ruleset.local(classes=classes), sample)
+        assert actual == ({(1, 1, "token.generic")} if expected else set())
