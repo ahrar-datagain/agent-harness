@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from harness_cli import main
+from harness_cli.release_check import build
 from harness_core import leak, matrix, skills
 
 from .test_leak_cli import Repo
@@ -104,11 +105,14 @@ def test_scan_includes_wheel_and_reference(tmp_path: Path) -> None:
 
 
 def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
-    from harness_cli.release_check import build, resources_match
+    from harness_cli.release_check import resources_match
 
     wheels, lib = build(ROOT, tmp_path)
     assert len(wheels) == len(list((ROOT / "packages").glob("*/pyproject.toml")))
     assert (lib / "yaml/__init__.py").is_file()
+    assert (lib / "pytest/__init__.py").is_file()
+    assert lib.is_relative_to(tmp_path)
+    assert not list(lib.glob("*harness*.pth"))
     installed = lib / "harness_core"
     source = MATRIX.parent
     assert resources_match(source, installed)
@@ -195,10 +199,23 @@ def test_history_includes_superseded_files_identities_and_messages(
     assert history(repo, flagged, tip, policy) == ([], ())
 
 
+@pytest.mark.parametrize("extra", [False, True])
 def test_worker_environment_does_not_inherit_the_caller(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: bool
 ) -> None:
-    from harness_cli.release_check import DRIVER, observe
+    from collections.abc import Sequence
+
+    from harness_cli import release_check
+    from harness_cli.release_check import DRIVER, execute, observe
+
+    if extra:
+        # Model a platform that sets a variable even for a clean process.
+        def platform_launch(
+            command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float
+        ) -> bytes:
+            return execute(command, cwd, env | {"EXAMPLE_SYSTEM": "system"}, timeout)
+
+        monkeypatch.setattr(release_check, "execute", platform_launch)
 
     monkeypatch.setenv("EXAMPLE_PRIVATE", "hidden")
     monkeypatch.setenv("SSH_AUTH_SOCK", "unused")
@@ -630,3 +647,46 @@ def test_accepted_pair_cannot_publish_a_personal_email(
         "noreply" in hit and "rewrite the unpublished commits" in hit
         for hit in findings
     )
+
+
+def test_empty_cache_explains_how_to_prepare_the_locked_dependencies(
+    release_repo: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from harness_cli import release_check
+
+    def real_build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
+        return build(ROOT, work)
+
+    release_repo.add("guide", "example")
+    release_repo.commit()
+    monkeypatch.setattr(release_check, "build", real_build)
+    monkeypatch.setenv("UV_CACHE_DIR", str(release_repo.home / "empty"))
+    assert main(["release", "check", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["error"] == "release_cache_missing"
+    assert "uv sync --frozen" in report["retry"] and "network" in report["retry"]
+    assert report["verdict"] == "unchecked" and "matrix" not in report
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize("private", [False, True])
+def test_worker_failure_reports_screened_stderr(
+    release_repo: Repo, capsys: pytest.CaptureFixture[str], as_json: bool, private: bool
+) -> None:
+    from harness_cli.release_check import DRIVER
+
+    message = "example" + "-private-marker" if private else "missing example dependency"
+    release_repo.add(
+        str(DRIVER), f"import sys\nsys.exit({message[:6]!r} + {message[6:]!r})\n"
+    )
+    release_repo.commit()
+    assert main(["release", "check", *(["--json"] if as_json else [])]) == 1
+    out = capsys.readouterr().out
+    assert (message in out) is not private
+    assert "release_worker_failed" in out
+    if as_json:
+        result = json.loads(out)
+        assert result["verdict"] == "unchecked" and result["diagnostic"]
+        assert not result["findings"]
