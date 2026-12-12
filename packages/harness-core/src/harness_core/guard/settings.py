@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,6 +136,7 @@ class Change:
     receipt: dict[str, Any] = field(default_factory=dict[str, Any])
     planned_stage: PlannedStage | None = None
     refilling: bool = False
+    removing: bool = False
 
     @property
     def record(self) -> Path:
@@ -149,14 +151,23 @@ class Change:
 
     def save(self) -> None:
         receipt = self.receipt
-        if receipt and self.status == "missing":
-            # Only a new registration is provisional. An update already owns
-            # a live entry and its receipt must continue to protect that slot.
+        draft = None
+        if self.before != self.after:
+            # The live file can change again before we finish the receipt.
+            # Keep both the operation and its exact stage identity until then.
+            phase = "planned"
+            if self.removing:
+                phase = "removing"
+            elif self.status == "outdated":
+                phase = "updating"
             receipt = {
                 **receipt,
-                "phase": "planned",
+                "phase": phase,
                 "stage": stage_name(self.before, self.after),
             }
+            if self.after is not None:
+                draft = ".draft-" + secrets.token_hex(16)
+                receipt["draft"] = draft
             if self.refilling:
                 # Until the exchange, the previously proven empty slot still belongs to us.
                 receipt["vacant"] = digest(self.before)
@@ -192,6 +203,7 @@ class Change:
             recheck=check,
             on_success=finish if self.forget or self.receipt else None,
             planned=self.planned_stage,
+            draft=draft,
         )
 
 
@@ -227,7 +239,7 @@ def _validate(root: files.JSON) -> list[dict[str, files.JSON]]:
 
 def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
     info, raw = _snapshot(path)
-    change = Change(path, state, info, raw, raw)
+    change = Change(path, state, info, raw, raw, removing=remove)
     text = (raw or b"").decode("utf-8-sig")
     bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
     blank = not text.strip(" \t\r\n")
@@ -260,21 +272,24 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         raise Edited
     # Keep the existing ownership checks for receipts written before phases.
     phase = record.get("phase", "in_place")
-    if phase == "planned":
+    if phase in ("planned", "updating", "removing"):
         stage = record.pop("stage", None)
+        draft = record.pop("draft", None)
+        if draft is not None and not isinstance(draft, str):
+            raise Edited
         if isinstance(stage, str):
-            change.planned_stage = PlannedStage(stage)
+            change.planned_stage = PlannedStage(stage, draft=draft)
         record["phase"] = "in_place"
-        if not indexes and record.get("vacant") != digest(raw):
-            # A proposed position is not evidence that an unrelated hook was edited.
-            change.forget = remove
-            record = {}
-        elif indexes:
-            # The digest and slot checks below still apply. Only a modifying
-            # command may finish the receipt left by an interrupted add.
+        if indexes:
+            # Verify either side of an update below. A removal that never
+            # exchanged the file still owns the original entry.
             record.pop("vacant", None)
             if not remove:
                 change.receipt = record
+        elif record.get("vacant") != digest(raw):
+            # Neither a proposed nor a vacated position identifies a hook.
+            change.forget = remove
+            record = {}
         elif remove:
             change.receipt = record
     elif phase != "in_place":
@@ -335,6 +350,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             change.receipt = {**record, "slot": index, "vacant": digest(change.after)}
             return change
         change.forget = True
+        change.receipt = record
         # Collapse an owned parent only while it still contains just this entry.
         level = 3
         key: str | int = index
@@ -373,7 +389,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         raise Edited
     if remove:
         change.forget = change.forget or bool(record) and "vacant" not in record
-        if not change.planned_stage:
+        if not change.planned_stage or change.planned_stage.draft:
             return change
     if (
         codex
@@ -398,9 +414,9 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             pos, members = containers[-1]
             at = next(reversed(members.values())).end if members else pos + 1
             change.splice(text, at, at, ("," if members else "") + value)
-    if change.planned_stage:
-        # A retry can prove a partial write only by reconstructing the exact
-        # intended bytes, even when the next operation is removal.
+    if change.planned_stage and not change.planned_stage.draft:
+        # Older add receipts predate separate drafts. Verify a partial stage
+        # against the exact reconstructed candidate when available.
         change.planned_stage = PlannedStage(change.planned_stage.name, change.after)
         if remove:
             change.after = raw

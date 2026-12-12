@@ -14,7 +14,7 @@ import harness_cli
 from harness_cli import guard
 from harness_core import terminal
 from harness_core.errors import HarnessError
-from harness_core.guard import codex, decision, hook, settings
+from harness_core.guard import codex, decision, hook, launcher, settings
 from harness_core.rules.publish import publish_bytes, staging
 from harness_core.skills import swap
 
@@ -175,41 +175,88 @@ def test_added_neighbour(
     assert json.loads(path.read_bytes())["hooks"]["PreToolUse"] == [neighbour]
 
 
-_INTERRUPT_ADD = """
+_INTERRUPT = """
 import os, signal, sys
 from pathlib import Path
 from harness_core import files
 from harness_core.guard import settings
+from harness_core.rules.publish import staging, stage_name
 from harness_core.skills import swap
 
-path, state, at = sys.argv[1:]
-change = settings.plan(Path(path), Path(state))
+target, state, at, operation = sys.argv[1:]
+path = Path(target)
+change = settings.plan(path, Path(state), remove=operation == "remove")
+assert change.before != change.after
+folder = staging(path).name
+entry = stage_name(change.before, change.after)
+def stop(point):
+    if point == at:
+        os.kill(os.getpid(), signal.SIGKILL)
 write, move = files.atomic_write, swap.move_at
 write_all = files.write_all
+mkdir, unlink, rmdir = os.mkdir, os.unlink, os.rmdir
+def making(name, *args, **kwargs):
+    mkdir(name, *args, **kwargs)
+    if name == folder:
+        stop("mkdir")
+def deleting(name, *args, **kwargs):
+    unlink(name, *args, **kwargs)
+    if name == entry:
+        stop("unlink")
+def cleaning(name, *args, **kwargs):
+    rmdir(name, *args, **kwargs)
+    if name == folder:
+        stop("clean")
 def partial(fd, data):
-    if at == "partial" and b"agent-harness-guard-v1" in data:
+    if at == "partial" and data == change.after:
         write_all(fd, data[:len(data)//2])
-        os.kill(os.getpid(), signal.SIGKILL)
+        stop("partial")
     write_all(fd, data)
+    if data == change.after:
+        stop("staged")
 def writing(*args, **kwargs):
     write(*args, **kwargs)
-    if at == "record":
-        os.kill(os.getpid(), signal.SIGKILL)
-def moving(*args, **kwargs):
-    if at == "before":
-        os.kill(os.getpid(), signal.SIGKILL)
-    move(*args, **kwargs)
-    if at == "after":
-        os.kill(os.getpid(), signal.SIGKILL)
+    stop("record")
+def moving(src, name, dst, target, **kwargs):
+    live = path.name in (name, target)
+    if live:
+        stop("before")
+    move(src, name, dst, target, **kwargs)
+    if live:
+        stop("after")
+    else:
+        stop("ready")
+os.mkdir, os.unlink, os.rmdir = making, deleting, cleaning
 files.atomic_write, swap.move_at = writing, moving
 files.write_all = partial
+stop("start")
 change.save()
+stop("finish")
 """
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize(
-    "at", ["first", "second", "exchange", "record", "partial", "before", "after"]
+    ("operation", "at", "edit"),
+    [("add", at, True) for at in ("first", "second", "exchange")]
+    + [
+        (operation, at, edit)
+        for operation in ("add", "update", "remove")
+        for at in (
+            "start",
+            "record",
+            "mkdir",
+            "partial",
+            "staged",
+            "ready",
+            "before",
+            "after",
+            "unlink",
+            "clean",
+            "finish",
+        )
+        for edit in (True, False)
+    ],
 )
 @pytest.mark.parametrize("remove_first", [False, True])
 def test_recover_registration(
@@ -217,7 +264,9 @@ def test_recover_registration(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     agent: str,
+    operation: str,
     at: str,
+    edit: bool,
     remove_first: bool,
 ) -> None:
     (home / (".claude" if agent == "codex" else ".codex")).rmdir()
@@ -228,11 +277,25 @@ def test_recover_registration(
     state.mkdir(parents=True, mode=0o700)
     other = b'{"matcher":"Bash", "hooks":[{"type":"command","command":"echo example"}]}'
     original = b'{"hooks": {"PreToolUse":[\r\n ' + other + b" ]}}\r\n"
-    edited = original.replace(
-        other, other + b",\r\n  " + other.replace(b"example", b"second")
-    )
+    second = other.replace(b"example", b"second")
+
+    def append(data: bytes) -> bytes:
+        end = data.rindex(b" ]")
+        return data[:end] + b",\r\n  " + second + data[end:]
+
+    edited = append(original)
     path.write_bytes(original)
-    change = settings.plan(path, state)
+    if operation != "add":
+
+        def old_command(folder: Path) -> str:
+            return launcher.command(folder) + "\n# previous"
+
+        with monkeypatch.context() as old:
+            if operation == "update":
+                old.setattr(settings, "command", old_command)
+            settings.plan(path, state).save()
+    change = settings.plan(path, state, remove=operation == "remove")
+    exchanged = at in ("after", "unlink", "clean", "finish")
 
     if at in ("first", "second", "exchange"):
         move = swap.move_at
@@ -252,7 +315,11 @@ def test_recover_registration(
             publish_bytes(*args, **kwargs)
 
         def exchanging(*args: Any, **kwargs: Any) -> None:
-            if at == "exchange" and path.read_bytes() == original:
+            if (
+                at == "exchange"
+                and args[3] == path.name
+                and path.read_bytes() == original
+            ):
                 path.write_bytes(edited)
             move(*args, **kwargs)
 
@@ -264,7 +331,7 @@ def test_recover_registration(
         assert not staging(path).exists()
     else:
         with subprocess.Popen(
-            [sys.executable, "-B", "-c", _INTERRUPT_ADD, path, state, at],
+            [sys.executable, "-B", "-c", _INTERRUPT, path, state, at, operation],
             start_new_session=True,
         ) as child:
             try:
@@ -273,33 +340,48 @@ def test_recover_registration(
                 if child.poll() is None:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
-        assert change.record.exists()
-        assert path.read_bytes() == (change.after if at == "after" else original)
-        if at not in ("after", "partial"):
-            # Someone saves their own hook in the proposed slot before we retry.
-            path.write_bytes(edited)
+        assert path.read_bytes() == (change.after if exchanged else change.before)
+        if edit:
+            path.write_bytes(append(path.read_bytes()))
 
     def trust(plan: settings.Change, *, timeout: float = 15) -> str:
         return "trusted" if plan.existing else "missing"
 
     monkeypatch.setattr(codex, "trust", trust)
-    installed = at == "after"
-    expected = original if installed or at == "partial" else edited
+    # This matrix exercises publication. test_cycle runs the real launcher probe.
+    monkeypatch.setattr(guard, "_check_launcher", Path.is_dir)
+    installed = (operation != "remove") if exchanged else (operation != "add")
+    outdated = operation == "update" and not exchanged
+    vacant = agent == "codex" and installed and edit
+    expected = edited if edit else original
+    if vacant:
+        empty = settings.compact(settings.EMPTY).encode()
+        expected = edited.replace(other, other + b"," + empty)
     before = path.read_bytes()
     receipt = change.record.read_bytes() if change.record.exists() else None
-    assert before == (change.after if installed else expected)
-    report = call(capsys, "status", 0 if installed else 3)
-    assert ("registered" if installed else "No guard entry") in report
+    report = call(capsys, "status", 0 if installed and not outdated else 3)
+    message = (
+        "another checkout"
+        if outdated
+        else "registered"
+        if installed
+        else "No guard entry"
+    )
+    assert message in report
     call(capsys, "add --dry-run")
     call(capsys, "remove --dry-run")
     assert path.read_bytes() == before
     assert (change.record.read_bytes() if change.record.exists() else None) == receipt
-    assert staging(path).exists() == (at in ("partial", "before", "after"))
-    if at != "first":
-        assert receipt and json.loads(receipt)["phase"] == "planned"
+    assert staging(path).exists() == (
+        at in ("mkdir", "partial", "staged", "ready", "before", "after", "unlink")
+    )
+    if at not in ("first", "start", "finish"):
+        phases = {"add": "planned", "update": "updating", "remove": "removing"}
+        assert receipt and json.loads(receipt)["phase"] == phases[operation]
+        assert b"echo example" not in receipt and b"echo second" not in receipt
     if remove_first:
         call(capsys, "remove")
-        assert not change.record.exists() and not staging(path).exists()
+        assert change.record.exists() == vacant and not staging(path).exists()
         assert path.read_bytes() == expected
     call(capsys, "add")
     assert not staging(path).exists()
@@ -308,7 +390,7 @@ def test_recover_registration(
     assert "registered" in call(capsys, "status")
     call(capsys, "remove")
     assert path.read_bytes() == expected
-    assert not change.record.exists()
+    assert change.record.exists() == vacant
 
 
 def test_terminal(

@@ -155,9 +155,10 @@ These commands apply to both available agents.
   One agent can succeed while the other needs work. Read both lines.
 - If the checkout moved or an interpreter changed, preview and add again
   from the working installation. Check trust and restart existing sessions.
-- After an interrupted add, check `guard status`. If the guard is missing,
-  add it again. If it is registered, another add confirms the existing
-  entry. You can also remove it. These steps preserve other hooks.
+- After an interrupted add, update or removal, run `guard status`.
+  It reads the current settings without changing them. To keep the
+  guard, run `guard add` again. To leave it out, run `guard remove`.
+  Both commands preserve other hooks saved since the interruption.
 - For a linked, read-only or version-controlled file, use a writable
   personal agent home outside version control. Review broken JSON, edited
   entries or unrecognized staged files by hand. Keep any staging folder

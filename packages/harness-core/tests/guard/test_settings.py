@@ -10,7 +10,7 @@ import pytest
 from harness_core import files
 from harness_core.errors import HarnessError
 from harness_core.guard.settings import EMPTY, Edited, plan
-from harness_core.rules.publish import staging
+from harness_core.rules.publish import stage_name, staging
 from harness_core.skills import swap
 
 
@@ -161,7 +161,7 @@ def test_malformed(state: Path, other: str) -> None:
     assert path.read_text() == other
 
 
-@pytest.mark.parametrize("phase", ["planned", "in_place"])
+@pytest.mark.parametrize("phase", ["planned", "updating", "removing", "in_place"])
 def test_dont_take_over(state: Path, phase: str) -> None:
     path = state.parent / "settings.json"
     change = plan(path, state)
@@ -308,14 +308,20 @@ def test_unfinished_refill_retains_vacant_codex_slot(
 
 
 @pytest.mark.parametrize("editor_saved", [False, True])
+@pytest.mark.parametrize("exchanged", [False, True])
 def test_ambiguous_staged_bytes_survive_a_planned_add(
-    state: Path, monkeypatch: pytest.MonkeyPatch, editor_saved: bool
+    state: Path, monkeypatch: pytest.MonkeyPatch, editor_saved: bool, exchanged: bool
 ) -> None:
     path = state.parent / "settings.json"
     path.write_bytes(b"{}")
+    move = swap.move_at
 
     def interrupted(*args: Any, **kwargs: Any) -> None:
-        raise KeyboardInterrupt
+        if args[3] == path.name and not exchanged:
+            raise KeyboardInterrupt
+        move(*args, **kwargs)
+        if args[3] == path.name:
+            raise KeyboardInterrupt
 
     with monkeypatch.context() as race:
         race.setattr(swap, "move_at", interrupted)
@@ -333,3 +339,61 @@ def test_ambiguous_staged_bytes_survive_a_planned_add(
         assert (
             path.read_bytes() == before and candidate.read_bytes() == EXISTING.encode()
         )
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "hooks.json"])
+@pytest.mark.parametrize("exchanged", [False, True])
+def test_legacy_add_receipt_without_separate_draft(
+    state: Path, filename: str, exchanged: bool
+) -> None:
+    path = state.parent / filename
+    original = EXISTING.encode()
+    path.write_bytes(original)
+    addition = plan(path, state)
+    assert addition.after
+    name = stage_name(original, addition.after)
+    pending = dict(addition.receipt, phase="planned", stage=name)
+    files.atomic_write(addition.record, json.dumps(pending).encode())
+    staging(path).mkdir(mode=0o700)
+    if exchanged:
+        (staging(path) / name).write_bytes(original)
+        path.write_bytes(addition.after.replace(b'"other"', b'"new"'))
+    else:
+        (staging(path) / name).write_bytes(addition.after[:30])
+    plan(path, state, remove=True).save()
+    assert not staging(path).exists() and not addition.record.exists()
+    assert path.read_bytes() == (
+        original.replace(b'"other"', b'"new"') if exchanged else original
+    )
+
+
+def test_interrupted_refill_after_exchange_with_new_neighbour(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = state.parent / "hooks.json"
+    plan(path, state).save()
+    root = json.loads(path.read_bytes())
+    root["hooks"]["PreToolUse"].append(json.loads(OTHER))
+    path.write_text(json.dumps(root))
+    plan(path, state, remove=True).save()
+    move = swap.move_at
+
+    def interrupt(*args: Any, **kwargs: Any) -> None:
+        move(*args, **kwargs)
+        if args[3] == path.name:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as race:
+        race.setattr(swap, "move_at", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            plan(path, state).save()
+    root["hooks"]["PreToolUse"].append(json.loads(OTHER.replace("example", "last")))
+    path.write_text(json.dumps(root))
+    edited = path.read_bytes()
+    recovered = plan(path, state)
+    assert recovered.status == "current" and recovered.slot == 0
+    recovered.save()
+    assert not staging(path).exists() and path.read_bytes() == edited
+    plan(path, state, remove=True).save()
+    root["hooks"]["PreToolUse"][0] = EMPTY
+    assert json.loads(path.read_bytes()) == root

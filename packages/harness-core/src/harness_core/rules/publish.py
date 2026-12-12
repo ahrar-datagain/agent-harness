@@ -13,6 +13,8 @@ from harness_core.skills import swap, tree
 
 from . import Plan, Team, digest, inspect, source
 
+_DRAFT = re.compile(r"\.draft-[a-f0-9]{32}")
+
 
 def staging(path: Path) -> Path:
     return path.with_name(f".agent-harness-{path.name}.tmp")
@@ -24,10 +26,11 @@ def stage_name(before: bytes | None, after: bytes | None) -> str:
 
 @dataclass(frozen=True, repr=False)
 class PlannedStage:
-    """Only the digest pair is persisted. Reconstruct the candidate for a partial write."""
+    """Proof of a staged exchange and, for older receipts, a reconstructed candidate."""
 
     name: str
     candidate: bytes | None = None
+    draft: str | None = None
 
     def is_partial(self, data: bytes | None, after: str) -> bool:
         return (
@@ -75,7 +78,16 @@ def _clean(
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
             raise HarnessError("rules_stage")
         names = os.listdir(stage)
-        if names:
+        # A private draft is never an exchange destination. Only this
+        # transaction's exclusively created scratch file can be incomplete.
+        if planned and planned.draft and names == [planned.draft]:
+            if not _DRAFT.fullmatch(planned.draft):
+                raise HarnessError("rules_stage")
+            _contents(stage, planned.draft)
+            if not check_only:
+                os.unlink(planned.draft, dir_fd=stage)
+                os.fsync(stage)
+        elif names:
             name = names[0]
             if len(names) != 1 or not re.fullmatch(
                 r"(?:-|[a-f0-9]{64})\.(?:-|[a-f0-9]{64})", name
@@ -96,17 +108,16 @@ def _clean(
                     or saved != after
                 ):
                     return
+            elif planned is not None:
+                # The editor may have saved again after the exchange. A
+                # matching receipt proves both the candidate and the backup.
+                if name != planned.name or not (
+                    saved in (before, after) or planned.is_partial(data, after)
+                ):
+                    raise HarnessError("rules_stage")
             else:
                 live = digest(_contents(parent, path.name)[1])
-                exchanged = live == after and saved == before
-                if planned is not None:
-                    # The receipt proves the candidate even when an editor changed
-                    # the live settings after an interrupted add. Keep unknown saves.
-                    if name != planned.name or not (
-                        exchanged or saved == after or planned.is_partial(data, after)
-                    ):
-                        raise HarnessError("rules_stage")
-                elif live != before and not exchanged:
+                if not (live == before or live == after and saved == before):
                     raise HarnessError("rules_stage")
             if not check_only:
                 os.unlink(name, dir_fd=stage)
@@ -159,8 +170,11 @@ def publish_bytes(
     recheck: Callable[[], None],
     on_success: Callable[[], None] | None = None,
     planned: PlannedStage | None = None,
+    draft: str | None = None,
 ) -> None:
     """Revalidate ownership and content both before staging and just before publication."""
+    if draft is not None and not _DRAFT.fullmatch(draft):
+        raise HarnessError("rules_stage")
     config = paths.resolve()
     lock = config.ensure_state_dir(config.state / "rules") / "update.lock"
     folder = staging(path)
@@ -178,7 +192,10 @@ def publish_bytes(
             candidate = None
             if after is not None:
                 fd = os.open(
-                    name, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=stage
+                    draft or name,
+                    os.O_EXCL | os.O_CREAT | os.O_WRONLY,
+                    0o600,
+                    dir_fd=stage,
                 )
                 try:
                     files.write_all(fd, after)
@@ -189,7 +206,10 @@ def publish_bytes(
                     candidate = os.fstat(fd)
                 finally:
                     os.close(fd)
-                os.fsync(stage)
+                if draft:
+                    swap.move_at(stage, draft, stage, name)
+                else:
+                    os.fsync(stage)
             try:
                 recheck()
                 if after is None:
