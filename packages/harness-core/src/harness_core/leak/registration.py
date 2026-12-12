@@ -145,7 +145,13 @@ def command(event: str) -> str:
             "echo 'Warning: harness unavailable. Commit not checked.' >&2; exit 0"
         )
     else:
-        fallback = f"echo 'Push not checked. If your agent-harness folder is missing, restore it. In that folder run uv run harness onboard, then push again.' >&2; echo 'To remove protection here run {REMOVE}' >&2; exit 1"
+        fallback = f"""echo 'Push not checked. Restore agent-harness if missing. In its current folder run' >&2
+echo 'uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"' >&2
+echo 'Then return to your project in the same terminal and run' >&2
+echo 'harness leak protect' >&2
+echo 'Retry the push. To remove protection instead, run in the project' >&2
+echo '{REMOVE}' >&2
+exit 1"""
     shell = f"""d=$(git rev-parse --git-common-dir) && test -f "$d/harness-leak/run" && sh "$d/harness-leak/run" {event} "$@" >&2 2>/dev/null
 case $? in 42) exit 0;; 3|130) exit 1;; esac
 {fallback}"""

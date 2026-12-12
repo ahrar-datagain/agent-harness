@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
@@ -21,13 +22,20 @@ from harness_core.leak.scan import Scanner
 
 from . import private_list
 
+_STATE_REPAIR = (
+    "Check that the harness-leak folder in Git's common directory is private and yours. "
+    "Restore harness-leak/state.json from a trusted backup or follow the repair steps "
+    "in docs/protect-a-repository.md in agent-harness."
+)
+
 _MESSAGES = {
     "leak_not_repository": "Run this command inside a Git working tree.",
     "leak_range_invalid": "Give a revision such as HEAD or a range such as HEAD~1..HEAD.",
     "leak_missing_history": "Fetch the missing Git objects and try again.",
     "leak_tag_tree": "This ref points directly at a tree. Push a tag on a commit instead.",
     "leak_git_failed": "Git could not read the required objects or configuration. Check git status and fetch any missing history.",
-    "leak_state_invalid": "Check ownership and permissions on the harness-leak folder in Git's common directory.",
+    "leak_state_invalid": _STATE_REPAIR,
+    "state_file_invalid": _STATE_REPAIR,
     "leak_hook_conflict": "Another setting overrides the hooks. Check git hook list commit-msg and git hook list pre-push.",
     "leak_allow_binary_bad_line": "Give a binary path glob followed by its reason in leak-allow-binary.",
     "leak_index_invalid": "Resolve the unmerged index entries and try again.",
@@ -427,6 +435,17 @@ def _show(
                 hint += f"Change commit {m.commit} before you push."
                 if m.commit == head:
                     hint += " To edit the last commit, run git commit --amend."
+            elif m.source and hit.path.startswith(f"tag:{m.source[:12]}:"):
+                if hit.path.endswith(":message"):
+                    hint += "Remove it from the tag message and recreate the tag before you push."
+                else:
+                    hint += "Correct the tag name or tagger details and recreate the tag before you push."
+            elif not m.source and hit.path.startswith("ref:"):
+                hint += "Choose a branch or tag name without it before you push."
+            elif not m.source and hit.path in ("identity:name", "identity:email"):
+                hint += "Check your Git identity and correct the author or committer details."
+            elif hit.line == 0 and hit.col:
+                hint += "Remove it from the file name or folder name."
             elif (
                 (hook == "commit-msg" or target == "--message")
                 and not m.source
@@ -547,7 +566,14 @@ def run(argv: Sequence[str]) -> int:
             return _status(repo)
         if args.action == "unprotect":
             if hooks.included(repo):
-                with files.exclusive_lock(hooks.private(repo) / "lock"):
+                # A dangling include has no private state to lock. Do not
+                # recreate the missing folder or follow a replacement link.
+                folder = hooks.private(repo)
+                with (
+                    files.exclusive_lock(folder / "lock")
+                    if not folder.is_symlink() and folder.is_dir()
+                    else nullcontext()
+                ):
                     hooks.remove(repo)
             print("Git protection removed. Other hooks are unchanged.")
             return 0

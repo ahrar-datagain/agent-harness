@@ -362,9 +362,16 @@ def test_broken_and_disabled(repo: Repo) -> None:
     remote = repo.root.parent / "remote"
     repo.git("init", "--bare", "-q", str(remote))
     out = repo.git("push", "--dry-run", str(remote), "main", ok=1)
-    assert "uv run harness onboard" in out and "git config --local" in out
-    repo.cli("protect")
+    assert "uv run harness onboard" not in out
+    assert (
+        'uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"'
+        in out.splitlines()
+    )
+    assert "harness leak protect" in out.splitlines()
+    repo.env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + repo.env["PATH"]
+    repo.call(["/bin/sh", "-c", "harness leak protect"])
     repo.cli("status")
+    repo.git("push", "--dry-run", str(remote), "main")
     repo.cli("unprotect")
 
 
@@ -726,15 +733,13 @@ def test_failed_launcher_warns_on_commit_and_refuses_push(
     remote = repo.root.parent / "remote"
     repo.git("init", "--bare", "-q", str(remote))
     out = repo.git("push", "--dry-run", str(remote), "main", ok=1)
-    assert "uv run harness onboard" in out and "git config --local" in out
-    repo.git(
-        "config",
-        "--local",
-        "--fixed-value",
-        "--unset-all",
-        "include.path",
-        "harness-leak/hooks.config",
+    assert "harness leak protect" in out.splitlines()
+    command = next(line for line in out.splitlines() if line.startswith("git config "))
+    assert (
+        command
+        == "git config --local --fixed-value --unset-all include.path harness-leak/hooks.config"
     )
+    repo.call(["/bin/sh", "-c", command])
     repo.git("push", "--dry-run", str(remote), "main")
 
 
@@ -1391,3 +1396,76 @@ def test_existing_single_address_record_survives_upgrade(repo: Repo) -> None:
     repo.git("remote", "set-url", "--add", "--push", "origin", "new")
     repo.cli("protect")
     assert len(json.loads(path.read_text())["remotes"][name]) == 2
+
+
+@pytest.mark.parametrize("missing", ["folder", "hooks.config", "state.json", "run"])
+def test_unprotect_missing_parts_preserves_other_includes(
+    repo: Repo, missing: str
+) -> None:
+    repo.git("config", "--local", "--add", "include.path", "other.config")
+    repo.cli("protect")
+    folder = repo.root / ".git/harness-leak"
+    part = folder if missing == "folder" else folder / missing
+    part.rename(repo.home / "saved")
+    repo.cli("unprotect")
+    repo.cli("unprotect")
+    assert repo.git("config", "--local", "--get-all", "include.path") == "other.config"
+    assert not part.exists()
+
+
+def test_tag_message_and_ref_refusals_lead_to_clean_push(repo: Repo) -> None:
+    repo.names()
+    repo.add("one", "safe")
+    repo.commit()
+    repo.cli("protect")
+    remote = repo.home / "remote.git"
+    repo.git("init", "--bare", "-q", str(remote))
+    repo.git("tag", "-a", "sample", "-m", TERM)
+    tag = ("push", "--dry-run", str(remote), "refs/tags/sample")
+    out = repo.git(*tag, ok=1)
+    assert "tag message" in out and "out of the file" not in out and TERM not in out
+    repo.git("tag", "-d", "sample")
+    repo.git("tag", "-a", "sample", "-m", "clean")
+    repo.git(*tag)
+    out = repo.git(
+        "push", "--dry-run", str(remote), "main:refs/heads/acmeexample", ok=1
+    )
+    assert "branch or tag name" in out and "out of the file" not in out
+    repo.git("push", "--dry-run", str(remote), "main:refs/heads/example")
+
+
+def test_commit_refusals_name_the_affected_part(repo: Repo) -> None:
+    repo.names()
+    repo.cli("protect")
+    repo.add("acmeexample", "safe")
+    out = repo.git("commit", "-qm", "safe", ok=1)
+    assert "file name" in out
+    repo.git("mv", "acmeexample", "safe")
+    repo.git("config", "user.name", TERM)
+    out = repo.git("commit", "-qm", "safe", ok=1)
+    assert "Git identity" in out and "out of the file" not in out
+    repo.cli("protect")
+    out = repo.git("commit", "-qm", TERM, ok=1)
+    assert "commit message" in out and TERM not in out
+    repo.commit()
+
+
+@pytest.mark.parametrize("damage", ["truncated", "missing"])
+def test_both_hooks_explain_state_recovery(repo: Repo, damage: str) -> None:
+    repo.cli("protect")
+    repo.add("one", "safe")
+    repo.commit()
+    repo.add("two", "safe")
+    remote = repo.home / "remote.git"
+    repo.git("init", "--bare", "-q", str(remote))
+    state = repo.root / ".git/harness-leak/state.json"
+    backup = state.rename(repo.home / "saved")
+    if damage == "truncated":
+        state.write_text("{")
+    push = ("push", "--dry-run", str(remote), "main")
+    for args in (("commit", "-qm", "safe"), push):
+        out = repo.git(*args, ok=1)
+        assert "restore" in out.lower() and "harness-leak/state.json" in out
+    backup.replace(state)
+    repo.commit()
+    repo.git(*push)

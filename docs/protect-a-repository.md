@@ -27,8 +27,7 @@ Protection applies to this local repository and its linked worktrees.
 Other contributors must enable it in their own copies. Git reads an extra
 configuration file in its common directory. Existing hooks and
 `core.hooksPath` stay in place. Moving the project keeps its protection.
-After moving agent-harness, put its new command on your path and run
-`harness leak protect` in the project again.
+After moving agent-harness, [repair the check](#repair-or-remove-the-check).
 
 The first time you enable protection it trusts that existing tracking
 branches belong to the configured remote. If you just changed the
@@ -184,11 +183,34 @@ and agent tool hooks are outside this protection.
 ## Repair or remove the check
 
 If the launcher is unavailable, commits warn and pushes stop.
-In the original agent-harness folder run `uv run harness onboard`,
-then retry. If the folder is gone, restore it first. Run
-`harness leak status` in the project to check the configuration,
+If agent-harness is missing, restore it. In its **current folder**, even
+if you moved it, rebuild the command and put it on your path.
+
+```sh
+uv sync --frozen --reinstall && export PATH="$PWD/.venv/bin:$PATH"
+```
+
+Return to your **project** in the same terminal. Refresh the hook so it
+uses the current command. This also recalculates the private names already
+present at `HEAD`.
+
+```sh
+harness leak protect
+harness leak status
+```
+
+Check for `Protection active.` and retry the push.
+Use `harness leak status` to check the configuration,
 especially after another tool rewrites it. If Git no longer loads the
 include, neither hook can warn you. Run `harness leak protect` to repair it.
+
+If the local record is damaged, stop other checks and run `git rev-parse
+--git-common-dir` in the project. Its `harness-leak` folder should belong
+to you and have mode 0700. Restore `harness-leak/state.json` from a
+trusted backup for this repository. Without a backup, disconnect the
+checks as described below, move the damaged folder aside, and repeat the
+initial setup before committing or pushing. Starting over forgets approvals
+and remote history. Review the preview again.
 
 To disconnect the checks, run `harness leak unprotect` in the project.
 This keeps approvals and configuration for reuse under `harness-leak/`
