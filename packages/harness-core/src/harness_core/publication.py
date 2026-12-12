@@ -284,14 +284,15 @@ _TIME = re.compile(
     r"|\b(?:1[0-2]|0?[1-9])\s*[ap]\.?m\b",
     re.I,
 )
+_CURRENT_TAIL = r"(?:[\W_]++(?:here|it|is|at|was|utc|gmt|local|in|the|clock))*+[\W_]*+"
+_IT_IS = re.compile(r"\bit is\b" + _CURRENT_TAIL, re.I)
 _CURRENT = re.compile(
     # A new zoned status clause can follow a past event. Keep bare "status"
     # and "time" contextual for possessives, schedules and past-tense records.
     r"(?:^|(?<=[,:])|(?<=\band))\s*(?:the\s+)?(?:time|status)\s*"
     r"(?:\(UTC\)|\[UTC\]|\(GMT\)|\[GMT\])\s*(?:is\b|:)[\W_]*$|"
     r"\b(?:right now|now|as of|at present|currently|current time|local time|"
-    r"time check|hook clock|by the clock|it['’]s|it is)\b"
-    r"(?:[\W_]+(?:here|it|is|at|was|utc|gmt|local|in|the|clock))*[\W_]*$",
+    r"time check|hook clock|by the clock|it['’]s)\b" + _CURRENT_TAIL + "$",
     re.I,
 )
 # Decimal numbers and number words need explicit clock context.
@@ -322,7 +323,7 @@ _BY_CLOCK = re.compile(
     re.I,
 )
 _NONCURRENT = re.compile(
-    r"\b(?:elapsed|took|duration|runtime|(?:line|column)(?=\s*[:#]?\s*$)|e\.g|"
+    r"\b(?:elapsed|took|duration|runtime|(?:line|column)(?=\s*+(?:[:#]\s*+)?$)|e\.g|"
     r"scheduled?|deadline|tomorrow|due|next check|will start|will run|"
     r"yesterday|past|prior|previous|earlier|last night|history|according to|"
     r"board(?:['’]s| (?:says|said|shows|records|reads))|ticket|audit entry|timeline|log|receipt|ledger|trace|recorded|"
@@ -347,7 +348,7 @@ _PAST_EVENT = re.compile(
 )
 _ATTRIBUTION = re.compile(rf"^({_ZONE_SUFFIX})?\s+(?:según|d['’]après)\s+\S", re.I)
 _RECORD = re.compile(
-    rf"^{_ZONE_SUFFIX}?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
+    rf"^{_ZONE_SUFFIX}?\s*+(?:,\s*+)?(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
     r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished|ran)\b",
     re.I,
 )
@@ -368,6 +369,15 @@ _GENERATED = re.compile(
 _EVENT = re.compile(r" \[event ([0-9a-f]{32})\]")
 
 
+def _current(before: str) -> re.Match[str] | None:
+    # Only "it is" consists entirely of tail words. Any other successful
+    # cue starts earlier. Within a maximal run every "it is" reaches the
+    # same end, so retrying the suffix at each one would be quadratic.
+    if match := _CURRENT.search(before):
+        return match
+    return next((m for m in _IT_IS.finditer(before) if m.end() == len(before)), None)
+
+
 def _typed(clause: str, *, quoted: bool) -> bool:
     # Each gap is examined at most twice. A source qualifying an earlier event
     # never grants permission to an unrelated timestamp later in the paragraph.
@@ -383,7 +393,7 @@ def _typed(clause: str, *, quoted: bool) -> bool:
         end = tokens[i + 1].start() if i + 1 < len(tokens) else len(clause)
         after = clause[token.end() : end]
         last = token.end()
-        current = _CURRENT.search(before)
+        current = _current(before)
         if _BY_CLOCK.match(after):
             return True
         if _EXAMPLE.search(before[: current.start()] if current else before):
@@ -500,19 +510,26 @@ def _entry(stamp: PublicationStamp, zone: str, body: bytes) -> bytes:
 _FRAME = re.compile(rb"<!-- publication ([0-9a-f]{32}) \S+ \S+ ([0-9]+) -->\n")
 
 
-def _skip_entry(reader: BinaryIO, frame: re.Match[bytes], eof: int) -> int:
-    """A competing entry's body is opaque. Check its boundaries before skipping it."""
+def _skip_entry(reader: BinaryIO, frame: re.Match[bytes], eof: int) -> int | None:
+    """Return the verified end, or None for a lone example marker.
+
+    Once the display binds the entry, even a torn body is opaque to Markdown.
+    """
     import io
 
     from harness_core.errors import HarnessError
 
     header = reader.readline(io.DEFAULT_BUFFER_SIZE)
+    if not header.endswith(b" [event " + frame[1] + b"]\n"):
+        if b" [event " in header:
+            raise HarnessError("board_conflict")
+        return None
     try:
         size = int(frame[2])
     except ValueError:
         raise HarnessError("board_conflict") from None
     end = reader.tell() + size
-    if not header.endswith(b" [event " + frame[1] + b"]\n") or not size or end > eof:
+    if not size or end > eof:
         raise HarnessError("board_conflict")
     reader.seek(end - 1)
     if reader.read(1) != b"\n" and reader.read(1) != b"\n":
@@ -541,7 +558,7 @@ def _line_tail(reader: BinaryIO, eof: int) -> Iterator[str]:
 
 
 def _markers(reader: BinaryIO, eof: int) -> Iterator[tuple[int, bytes]]:
-    """Yield possible frame boundaries. The consumer seeks over verified bodies."""
+    """Yield verified frames outside closed examples, skipping all payloads here."""
     import io
 
     from harness_core import markdown
@@ -577,19 +594,20 @@ def _markers(reader: BinaryIO, eof: int) -> Iterator[tuple[int, bytes]]:
                 or b"<!-- publication ".startswith(part)
             ):
                 continue
+            if fence and pending is None:
+                pending = offset
+            frame = _FRAME.fullmatch(part)
+            end = _skip_entry(reader, frame, eof) if frame else None
+            if end is None:
+                if not fence:
+                    raise HarnessError("board_conflict")
+                # Only a lone opening in a closed example may be literal.
+                # Revisit the line after it, which may be the outer closer.
+                reader.seek(position)
+                continue
+            position = end
             if not fence:
                 yield offset, part
-                position = reader.tell()
-                continue
-            if pending is None:
-                pending = offset
-            if frame := _FRAME.fullmatch(part):
-                # Even in unfinished notes, a genuine entry may contain fence
-                # delimiters in its body. They cannot close the outer example.
-                try:
-                    position = _skip_entry(reader, frame, eof)
-                except HarnessError:
-                    reader.seek(position)
         if pending is None:
             return
         reader.seek(pending)
@@ -611,8 +629,6 @@ def _previous(
     with os.fdopen(fd, "rb", closefd=False) as reader:
         reader.seek(offset)
         for offset, part in _markers(reader, eof):
-            if not part.endswith(b"\n"):
-                raise HarnessError("board_conflict")
             if part.startswith(prefix):
                 if found is not None:
                     raise HarnessError("board_conflict")
@@ -631,9 +647,6 @@ def _previous(
                 if os.pread(fd, len(block), offset) != block:
                     raise HarnessError("board_conflict")
                 found = stamp
-                reader.seek(offset + len(block))
-            elif frame := _FRAME.fullmatch(part):
-                _skip_entry(reader, frame, eof)
     return found
 
 

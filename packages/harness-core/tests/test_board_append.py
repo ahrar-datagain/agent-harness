@@ -531,3 +531,127 @@ def test_retry_buffers_ordinary_note_lines(
         counts.append(len(positions))
     print("retry notes=1,1000 raw position calls", counts)
     assert counts[0] == counts[1]
+
+
+_UNFINISHED = b"Notes\n```python\nx = 1\n"
+_FENCED = "Fix:\n```python\npass\n```\nDone."
+
+
+@pytest.mark.parametrize(
+    ("note", "body", "second_offset", "cut", "total"),
+    [
+        (_UNFINISHED, _FENCED, None, 219, 265),
+        (
+            b"Review examples\n\n````text\n",
+            "Sample:\n~~~\n````\n~~~\nReviewed.",
+            None,
+            224,
+            270,
+        ),
+        (_UNFINISHED, _FENCED, 230, 449, 495),
+        (_UNFINISHED, _FENCED, 252, 449, 495),
+    ],
+    ids=["three", "four", "two-lower-bound", "two-at-eof"],
+)
+def test_retry_cannot_close_a_note_from_a_torn_body(
+    tmp_path: Path,
+    note: bytes,
+    body: str,
+    second_offset: int | None,
+    cut: int,
+    total: int,
+) -> None:
+    path = tmp_path / "example"
+    path.write_bytes(note)
+    first = Counted(0 if second_offset is None else 1_000_000_000)
+
+    def send() -> pub.PublicationStamp:
+        return pub.append_board(
+            path,
+            body if second_offset is None else "Shipped release.",
+            zone="UTC",
+            clock=first,
+            event_id=("d" if second_offset is None else "1") * 32,
+            expected_offset=0,
+        )
+
+    receipt = send()
+    if second_offset is not None:
+        assert path.stat().st_size == 252
+        pub.append_board(
+            path,
+            body,
+            zone="UTC",
+            clock=clock.ManualClock(2_000_000_000),
+            event_id="2" * 32,
+            expected_offset=second_offset,
+        )
+        first.advance(2_000_000_000)
+
+    complete = path.read_bytes()
+    assert len(complete) == total and complete[cut:].startswith(b"<!-- end ")
+    assert send() == receipt and path.read_bytes() == complete
+    torn = complete[:cut]
+    path.write_bytes(torn)
+    with pytest.raises(HarnessError, match="board_conflict"):
+        send()
+    assert path.read_bytes() == torn and first.reads == 1
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+@pytest.mark.parametrize("degraded", [False, True])
+def test_every_partial_frame_conflicts(
+    tmp_path: Path, sibling: bool, degraded: bool
+) -> None:
+    """Every positive proper prefix, including a one-byte opener or absent final LF."""
+    path = tmp_path / "example"
+    note = b"Earlier\n" + (_UNFINISHED if not degraded else b"Review\n~~~~\n")
+    path.write_bytes(note)
+    before = len(note)
+    offsets = {0, len(b"Earlier\n"), before}
+    if sibling:
+        pub.append_board(path, "First.", zone="UTC", event_id=ID, expected_offset=0)
+        before = path.stat().st_size
+
+    class Source(Counted):
+        @override
+        def now_ns(self) -> int:
+            ns = super().now_ns()
+            if degraded:
+                raise OSError
+            return ns
+
+    source = Source(0)
+    body = "😀\n" + (_FENCED if not degraded else "~~~~\n" + BODY)
+    second = "b" * 32
+    stamp = pub.append_board(
+        path, body, zone="UTC", event_id=second, expected_offset=before, clock=source
+    )
+    complete = path.read_bytes()
+    assert (stamp.clock_status == "unavailable") == degraded
+    assert complete.count(b"<!-- publication ") == 1 + sibling
+    attempts = [(second, body, offset) for offset in offsets | {before}]
+    attempts.extend((ID, "First.", offset) for offset in offsets)
+    for stop in range(before + 1, len(complete)):
+        torn = complete[:stop]
+        path.write_bytes(torn)
+        for key, text, bound in attempts:
+            with pytest.raises(HarnessError, match="board_conflict"):
+                pub.append_board(
+                    path,
+                    text,
+                    zone="UTC",
+                    clock=source,
+                    event_id=key,
+                    expected_offset=bound,
+                )
+            assert path.read_bytes() == torn and source.reads == 1, (
+                stop - before,
+                bound,
+            )
+    print(
+        "positive prefixes",
+        len(complete) - before - 1,
+        "attempts per cut",
+        len(attempts),
+    )
