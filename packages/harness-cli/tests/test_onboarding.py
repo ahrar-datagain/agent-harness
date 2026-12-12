@@ -786,3 +786,80 @@ def test_interrupted_link(
         and "finished an interrupted installation" in done["changes"][0]
     )
     assert not report(capsys, "onboard", 0)["changes"]
+
+
+def test_other_checkout_kept(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent(home, "claude")
+    root = Path.cwd()
+    other = shutil.copytree(root, home.parent / "other")
+    monkeypatch.chdir(other)
+    assert harness_cli.main(["skills", "new", "acme", "--description", "Check."]) == 0
+    capsys.readouterr()
+    report(capsys, "onboard", 0)
+    monkeypatch.chdir(root)
+    link = home / ".claude/skills/acme"
+    before = snapshot(home.parent)
+    preview = report(capsys, "doctor", 3)
+    kept = next(c for c in preview["checks"] if "acme" in c["message"])
+    assert kept["state"] == "ok" and "from another checkout" in kept["message"]
+    assert harness_cli.main(["skills", "install", "--dry-run"]) == 0
+    assert kept["message"] in capsys.readouterr().out
+    assert snapshot(home.parent) == before
+    done = report(capsys, "onboard", 0)
+    assert len(done["changes"]) == 1 and "example" in done["changes"][0]
+    assert kept in done["checks"] and link.readlink() == other / "skills/acme"
+    assert snapshot(home.parent)[link] == before[link]
+    before = snapshot(home.parent)
+    assert not report(capsys, "onboard", 0)["changes"]
+    for command in ("doctor", "onboard"):
+        assert harness_cli.main([command]) == 0
+        out = capsys.readouterr().out
+        assert out.count(kept["message"]) == 1 and f"[ok] {kept['message']}" in out
+    assert snapshot(home.parent) == before
+
+
+@pytest.mark.parametrize("layout", ["default", "custom", "unrelated"])
+def test_damaged_receipt(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+) -> None:
+    if layout == "custom":
+        monkeypatch.setenv("XDG_STATE_HOME", str(home.parent / "state"))
+    agent(home, "claude")
+    report(capsys, "onboard", 0)
+    (receipt,) = paths.resolve().skills_dir.glob("*/receipt.json")
+    receipt.write_text("{")
+    if layout == "unrelated":
+        shutil.rmtree(home / ".claude")
+        (home / "bin/claude").unlink()
+    agent(home, "codex")
+    before = snapshot(home.parent)
+    preview = report(capsys, "doctor", 3)
+    assert snapshot(home.parent) == before
+    expected = 0 if layout == "unrelated" else 3
+    done = report(capsys, "onboard", expected)
+    assert len(done["changes"]) == 1 and "Codex" in done["changes"][0]
+    assert (home / ".agents/skills/example").is_symlink()
+    assert not report(capsys, "onboard", expected)["changes"]
+    assert receipt.read_text() == "{"
+    if layout == "unrelated":
+        assert "receipt.json" not in json.dumps([preview, done])
+        return
+    failed = check(preview, "skills.link")
+    assert failed["state"] == "you" and not failed["note"]
+    assert failed in done["checks"] and "Claude Code" in failed["message"]
+    location = (
+        f"$XDG_STATE_HOME/{receipt.relative_to(home.parent / 'state')}"
+        if layout == "custom"
+        else f"~/{receipt.relative_to(home)}"
+    )
+    advice = f"{failed['message']} {failed['next']}"
+    assert location in advice and "delete" in advice.lower() and "install" in advice
+    assert harness_cli.main(["skills", "install", "--dry-run"]) == 3
+    assert advice in capsys.readouterr().out
+    assert harness_cli.main(["onboard"]) == 3
+    assert advice in capsys.readouterr().out

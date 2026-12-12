@@ -142,6 +142,8 @@ def link_check(label: str, row: skills.Row) -> Check:
     if action and row.action.startswith("would_"):
         return Check("skills", "skills.link", "fix", f"{label}  {action}.", RETRY)
     if row.state == "ok":
+        if row.action == "kept" and action:
+            return Check("skills", "skills.link", "ok", f"{label}  {action}", note=True)
         return Check("skills", "skills.link", "ok", f"{label} is linked.")
     if (
         row.state in ("missing", "stale_link", "broken_link")
@@ -151,12 +153,13 @@ def link_check(label: str, row: skills.Row) -> Check:
         return Check(
             "skills", "skills.link", "fix", f"The link for {label} is {reason}.", RETRY
         )
-    what, fix, code = authoring.link_refusal(row.reason)
+    what, fix, code = authoring.link_refusal(row.reason, row.receipt_key)
     needs_user = row.state == "foreign" or code in (
         "skill_darwin_copy_unsupported",
         "skill_identity_unsupported",
         "skill_existing_copy",
         "skill_generation_conflict",
+        "skill_receipt_invalid",
     )
     if not needs_user:
         what += f" [{code}]"
@@ -306,7 +309,7 @@ def onboard(result: Inspection, changes: list[str]) -> Inspection:
         for path, label, row in links.rows(repair=True):
             if row.action == "failed":
                 failures[path] = link_check(label, row)
-            elif row.action != "none" and row.state == "ok":
+            elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
                 changes.append(f"{label}  {action}." if action else f"Linked {label}.")
     except OSError, HarnessError:
@@ -326,7 +329,7 @@ def onboard(result: Inspection, changes: list[str]) -> Inspection:
 
 
 def line(item: Check) -> str:
-    note = " (optional)" if item.note else ""
+    note = " (optional)" if item.note and item.state != "ok" else ""
     return f"[{item.state}]{note} {item.message} {item.next}".rstrip()
 
 
