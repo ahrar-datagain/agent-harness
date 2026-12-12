@@ -148,7 +148,7 @@ def _tests(counts: Tests) -> str:
     return _list(items)
 
 
-def _sweep(sweep: Sweep, zone: ZoneInfo) -> str:
+def _sweep(sweep: Sweep, zone: ZoneInfo, artifact_has_open_work: bool) -> str:
     clauses: list[str] = []
     for dates, singular, plural in (
         (sweep.items, "known item stays open", "known items stay open, the first"),
@@ -157,7 +157,11 @@ def _sweep(sweep: Sweep, zone: ZoneInfo) -> str:
         if dates:
             words = singular if len(dates) == 1 else plural
             clauses.append(f"{len(dates)} {words} until {_when(min(dates), zone)}")
-    return " and ".join(clauses) or "Nothing left over"
+    if clauses:
+        return " and ".join(clauses)
+    if artifact_has_open_work:
+        return "One check found no open items or kept processes"
+    return "Nothing left over"
 
 
 _ABSENT = {
@@ -175,7 +179,11 @@ _UNKNOWN = {
 
 
 def _words(
-    r: Reading, environments: dict[str, str], owners: dict[str, str], zone: ZoneInfo
+    r: Reading,
+    environments: dict[str, str],
+    owners: dict[str, str],
+    zone: ZoneInfo,
+    artifact_has_open_work: bool,
 ) -> str:
     if r.state in ("gap", "absent"):
         words = _ABSENT[r.stage]
@@ -189,7 +197,7 @@ def _words(
             raise HarnessError("invalid_counts")
         words = _tests(r.tests)
     elif r.sweep is not None:
-        words = _sweep(r.sweep, zone)
+        words = _sweep(r.sweep, zone, artifact_has_open_work)
     elif r.stage == "live":
         words = f"Was running in {environments[r.environment or '']}"
     else:
@@ -259,8 +267,13 @@ def render(names: DisplayNames, readings: tuple[Reading, ...], zone: ZoneInfo) -
                 current: list[str] = []
                 unknown: list[str] = []
                 older: list[str] = []
+                # A clean check can speak for the artifact only if every
+                # check of that revision agrees, including dated ones.
+                has_open_work = any(
+                    r.sweep and (r.sweep.items or r.sweep.processes) for r in rows
+                )
                 for r in _artifact_rows(rows):
-                    part = _words(r, environments, owners, zone)
+                    part = _words(r, environments, owners, zone, has_open_work)
                     if r.state in ("absent", "gap", "unproven"):
                         unknown.append(part)
                     elif r.state in ("ended", "historical"):

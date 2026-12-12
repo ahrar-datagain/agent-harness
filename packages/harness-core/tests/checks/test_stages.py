@@ -9,7 +9,7 @@ import pytest
 
 from harness_core import clock, leak
 from harness_core import decisions as d
-from harness_core.checks import scope
+from harness_core.checks import scope, stages
 
 from . import scope_fixtures as grants
 from . import test_claims as claims
@@ -1004,3 +1004,42 @@ def test_product_example_label_is_allowed_only_by_product_rules() -> None:
     assert claims.decision(step, receiver) == claims.Output(
         ("hold", "disclosure", "invalid")
     )
+
+
+def test_an_open_sweep_prevents_a_clean_statement_for_the_same_artifact() -> None:
+    target, rev = digest("search"), digest("r42")
+    names = stages.DisplayNames(
+        targets=((target, "Search"),),
+        revisions=((rev, "revision 42"),),
+        environments=(),
+    )
+    clean = stages.Reading(
+        target=target,
+        revision=rev,
+        stage="reviewed",
+        state="current",
+        stamp=MEASURED,
+        sweep=stages.Sweep(items=(), processes=()),
+    )
+    due = clock.utc_stamp(10 * HOUR)
+    zone = clock.zone("UTC")
+    assert (
+        stages.render(names, (clean,), zone)
+        == "Search, revision 42. Nothing left over."
+    )
+    for sweep, words in (
+        (stages.Sweep(items=(due,), processes=()), "1 known item stays open"),
+        (stages.Sweep(items=(), processes=(due,)), "1 process keeps running"),
+    ):
+        for current, ended in ((None, sweep), (sweep, None)):
+            rows = (
+                replace(clean, sweep=current or clean.sweep),
+                replace(clean, state="ended", sweep=ended or clean.sweep),
+            )
+            for order in permutations(rows):
+                statement = stages.render(names, order, zone)
+                assert "nothing left over" not in statement.casefold()
+                assert statement.count(words) == 1
+                assert "until 1970-01-01 at 10:00 UTC" in statement
+                assert "One check found no open items or kept processes" in statement
+                assert WHEN in statement and "Not checked again since" in statement
