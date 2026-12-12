@@ -65,6 +65,7 @@ def test_round_trip(state: Path, filename: str, before: str | None) -> None:
         before.encode() if before is not None else None
     )
     assert not staging(path).exists()
+    assert not change.record.exists()
 
 
 def test_preserve_later_groups_and_other_keys(state: Path) -> None:
@@ -158,3 +159,27 @@ def test_settings_edit_after_install(state: Path) -> None:
     path.write_text(json.dumps(doc))
     plan(path, state, remove=True).save()
     assert json.loads(path.read_bytes()) == {"other": "example"}
+
+
+def test_bom_depends_on_provider(state: Path) -> None:
+    for name in ("settings.json", "hooks.json"):
+        path = state.parent / name
+        before = b"\xef\xbb\xbf{}"
+        path.write_bytes(before)
+        if name == "hooks.json":
+            with pytest.raises(PermissionError, match="BOM"):
+                plan(path, state)
+        else:
+            plan(path, state).save()
+            plan(path, state, remove=True).save()
+        assert path.read_bytes() == before
+
+
+def test_lost_marker_is_not_a_free_slot(state: Path) -> None:
+    path = state.parent / "hooks.json"
+    plan(path, state).save()
+    path.write_text('{"hooks":{"PreToolUse":[' + OTHER + "]}}")
+    with pytest.raises(ValueError):
+        plan(path, state)
+    with pytest.raises(ValueError):
+        plan(path, state, remove=True)

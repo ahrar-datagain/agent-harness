@@ -112,6 +112,6 @@ def run() -> None:
     def allowed(hit: Refusal) -> bool:
         return hit.rule in exceptions(state, hit.common)
 
-    hit = decide(command, cwd, allowed=allowed)
+    hit = decide(command, cwd, allowed=allowed, strict=True)
     if hit:
         print(deny(advice(hit)))

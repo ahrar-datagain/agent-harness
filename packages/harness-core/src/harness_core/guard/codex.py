@@ -13,9 +13,9 @@ from .launcher import MARKER, command
 from .settings import Change
 
 
-def listing(home: Path) -> dict[str, Any]:
+def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + timeout
     with (
         subprocess.Popen(
             ["codex", "app-server", "--listen", "stdio://"],
@@ -91,20 +91,22 @@ def listing(home: Path) -> dict[str, Any]:
             proc.wait()
 
 
-def trust(change: Change) -> str:
+def trust(change: Change, *, timeout: float = 15) -> str:
     try:
-        data = listing(change.path.parent)
+        data = listing(change.path.parent, timeout=timeout)
         if data.get("disabled"):
             return "disabled"
         if data.get("errors"):
             return "unknown"
         matches = [row for row in data["hooks"] if MARKER in (row.get("command") or "")]
         if not matches:
-            return (
-                "unknown"
-                if data.get("warnings") or change.status != "missing"
-                else "missing"
-            )
+            warnings = data.get("warnings", [])
+            # Codex reports EOF for an empty hooks.json. Only this known-empty
+            # destination can be initialized despite its own parse warning.
+            if change.before is not None and not change.before.strip(b" \t\r\n"):
+                prefix = f"failed to parse hooks config {change.path}: EOF while parsing a value at line "
+                warnings = [item for item in warnings if not item.startswith(prefix)]
+            return "unknown" if warnings or change.status != "missing" else "missing"
         row = matches[0]
         if (
             len(matches) != 1

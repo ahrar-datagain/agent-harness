@@ -18,6 +18,14 @@ EVENT = "PreToolUse"
 EMPTY: dict[str, Any] = {"matcher": "^Bash$", "hooks": []}
 
 
+class Unsafe(PermissionError):
+    """A fixed diagnosis that never includes personal settings."""
+
+
+class Edited(ValueError):
+    """We cannot prove that the registration is still ours."""
+
+
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(items)
     if len(result) != len(items):
@@ -75,30 +83,39 @@ def _members(text: str, start: int) -> dict[str | int, Span]:
 def _snapshot(path: Path) -> tuple[os.stat_result | None, bytes | None]:
     with tree.directory(path.parent, owned=True) as parent:
         info = os.fstat(parent)
-        if info.st_uid != os.geteuid() or not info.st_mode & stat.S_IWUSR:
-            raise PermissionError
+        if info.st_uid != os.geteuid():
+            raise Unsafe("Use a settings directory that you own.")
+        if not info.st_mode & stat.S_IWUSR:
+            raise Unsafe("The folder is read-only. Check its permissions.")
     if any(
         os.path.lexists(p / marker)
         for p in path.parents
         for marker in (".git", ".hg", ".svn")
     ):
-        raise PermissionError
+        raise Unsafe(
+            "The settings are under version control. Use an agent home outside a repository."
+        )
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None, None
+    if stat.S_ISLNK(info.st_mode) or info.st_nlink != 1:
+        raise Unsafe("This is a link. Use a regular settings file in the agent home.")
+    if not info.st_mode & stat.S_IWUSR:
+        raise Unsafe("The file is read-only. Check its permissions.")
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.geteuid()
-        or info.st_nlink != 1
         or info.st_mode & 0o7600 != 0o600
     ):
-        raise PermissionError
+        raise Unsafe("Use a regular settings file you own with read and write access.")
     if hasattr(os, "listxattr") and any(
         not name.startswith("security.")
         for name in os.listxattr(path, follow_symlinks=False)
     ):
-        raise PermissionError
+        raise Unsafe(
+            "The file has extra attributes. Review those before editing it by hand."
+        )
     return info, tree.read(path, info)
 
 
@@ -112,8 +129,8 @@ class Change:
     status: str = "missing"
     disabled: bool = False
     slot: int = -1
-    start: int = 0
-    removed: str = ""
+    existing: str = ""
+    forget: bool = False
     inserted: str = ""
     receipt: dict[str, Any] = field(default_factory=dict[str, Any])
 
@@ -124,9 +141,7 @@ class Change:
     def splice(
         self, text: str, start: int, end: int, value: str, *, delete: bool = False
     ) -> None:
-        self.start = len(text[:start].encode())
         self.inserted = value
-        self.removed = text[start:end]
         raw = (text[:start] + value + text[end:]).encode()
         self.after = None if delete and not raw else raw
 
@@ -144,6 +159,12 @@ class Change:
             if self.receipt and files.read_state(self.record) != self.receipt:
                 files.atomic_write(self.record, compact(self.receipt).encode())
 
+        def forget() -> None:
+            # Still under the publisher lock. A concurrent add must not lose its proof.
+            if _snapshot(self.path)[1] != self.after:
+                raise Edited
+            self.record.unlink(missing_ok=True)
+
         publish_bytes(
             self.path,
             self.before,
@@ -151,6 +172,7 @@ class Change:
             self.info,
             write=self.before != self.after,
             recheck=check,
+            on_success=forget if self.forget else None,
         )
 
 
@@ -196,8 +218,14 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
     )
     groups = _validate(root)
+    if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
+        raise ValueError
     text = bom + text
     codex = path.name == "hooks.json"
+    if codex and bom:
+        raise Unsafe(
+            "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
+        )
     change.disabled = not codex and root.get("disableAllHooks") is True
     desired = group(state, codex)
     value = compact(desired)
@@ -210,7 +238,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         if MARKER in compact(g) or "from guard.hook import run" in compact(g)
     ]
     if len(indexes) > 1:
-        raise ValueError
+        raise Edited
     top = _skip(text, len(bom)) if not blank else len(text)
     containers: list[tuple[int, dict[str | int, Span]]] = []
     if not blank:
@@ -231,10 +259,18 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             not in (record.get("digest"), record.get("previous"))
             or record.get("slot") != index
         ):
-            raise ValueError
+            raise Edited
         original = record.get("depth")
         if type(original) is not int or original not in range(4):
             raise ValueError
+        entries = groups[index]["hooks"]
+        if (
+            not isinstance(entries, list)
+            or len(entries) != 1
+            or not isinstance(entries[0], dict)
+        ):
+            raise Edited
+        change.existing = str(entries[0]["command"])
         change.status = "current" if value == existing else "outdated"
         current = containers[-1][1][index]
         if not remove:
@@ -250,6 +286,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             change.splice(text, current.start, current.end, compact(EMPTY))
             change.receipt = {**record, "vacant": digest(change.after)}
             return change
+        change.forget = True
         # Collapse an owned parent only while it still contains just this entry.
         level = 3
         key: str | int = index
@@ -278,9 +315,18 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             json.loads(change.after)
         return change
 
-    if remove:
-        return change
     slot = record.get("slot")
+    if (
+        record
+        and "vacant" not in record
+        and type(slot) is int
+        and 0 <= slot < len(groups)
+    ):
+        # The marker and import may both have been edited out of an installed command.
+        raise Edited
+    if remove:
+        change.forget = bool(record) and "vacant" not in record
+        return change
     if (
         codex
         and type(slot) is int

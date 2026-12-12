@@ -371,7 +371,12 @@ def run(command: str, argv: Sequence[str]) -> int:
         checks = rules.checks(result.root, result.agents, command, changes)
         result.checks.extend(checks)
         result.failed |= any(c.code == "rules.failed" for c in checks)
-    result.checks.append(guard.note())
+    # Report once, after any repeat inspection during setup.
+    last_agent = max(
+        (i for i, check in enumerate(result.checks) if check.section == "agents"),
+        default=-1,
+    )
+    result.checks.insert(last_agent + 1, guard.note())
     status = result.status()
     if argv:
         print(

@@ -11,6 +11,7 @@ START = "import sys; sys.path.append(sys.argv[1]); from guard.hook import run; r
 
 
 def command(state: Path) -> str:
+    # Codex trust covers this exact text. Changing it requires a fresh review by every user.
     argv = [
         sys.executable,
         "-I",

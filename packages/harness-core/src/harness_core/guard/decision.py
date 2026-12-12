@@ -256,6 +256,7 @@ def decide(
     folder: Path | str,
     *,
     allowed: Callable[[Refusal], bool] | None = None,
+    strict: bool = False,
 ) -> Refusal | None:
     """First definite refusal in a shared checkout, or None for unknown and safe calls."""
     fresh: set[Path] = set()
@@ -308,5 +309,6 @@ def decide(
                 if not allowed or not allowed(hit):
                     return hit
     except ValueError, IndexError, OSError, RecursionError, subprocess.TimeoutExpired:
-        return None
+        if strict:
+            raise  # The launcher records a value-free fault before letting the command pass.
     return None

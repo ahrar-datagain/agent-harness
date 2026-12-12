@@ -171,3 +171,29 @@ def test_stdlib_precedes_guard() -> None:
         if file.suffix == ".py" or (file / "__init__.py").is_file()
     }
     assert not modules.intersection(sys.stdlib_module_names)
+
+
+def test_registered_text_is_stable() -> None:
+    core = str(Path(launcher.__file__).resolve().parents[1])
+    raw = launcher.command(Path("/example/state"))
+    pinned = raw.replace(shlex.quote(sys.executable), "python").replace(
+        shlex.quote(core), "/example/core"
+    )
+    assert (
+        pinned
+        == r"""# agent-harness-guard-v1
+raw=$(/bin/cat 2>/dev/null) || exit 0
+case "$raw" in *git*) ;; *) exit 0 ;; esac
+case "$raw" in *add*|*commit*|*reset*|*checkout*|*restore*|*clean*|*stash*|*push*|*switch*) ;; *) exit 0 ;; esac
+if reply=$(printf '%s' "$raw" | python -I -S -B -c 'import sys; sys.path.append(sys.argv[1]); from guard.hook import run; run()' /example/core /example/state 2>/dev/null); then
+    [ -z "$reply" ] || printf '%s\n' "$reply"
+else
+    [ -d /example/state/fault ] || (umask 077; /bin/mkdir /example/state/fault) 2>/dev/null || :
+fi
+exit 0"""
+    )
+
+
+def test_parse_failure_is_visible_to_status(tmp_path: Path) -> None:
+    assert not shell(launcher.command(tmp_path), "git add '", tmp_path)
+    assert (tmp_path / "fault").is_dir()

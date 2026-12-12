@@ -1,6 +1,7 @@
 """Preview, register and inspect the two opt-in Git guards."""
 
 import argparse
+import errno
 import json
 import os
 import shutil
@@ -15,15 +16,14 @@ from harness_core.guard import codex, hook, launcher, settings
 from harness_core.guard.decision import RULES, repository
 from harness_core.rules.publish import staging
 
-from .discovery import agent_home
+from .discovery import InvalidAgentHome, agent_home
 from .probes import Check
 from .probes import run as probe
 
-TRUST = (
-    "In codex with this CODEX_HOME, open /hooks, select PreToolUse and press Enter. "
-    "Verify the agent-harness-guard command and path, then press t on that entry only. "
-    "Press Esc twice and run harness guard status. Restart existing agent sessions."
-)
+TRUST = """1. Open codex with the same CODEX_HOME and enter /hooks.
+2. Select PreToolUse and press Enter. Select the agent-harness-guard command and check its path.
+3. Press t on that entry only. Press Esc twice and restart existing agent sessions.
+4. In the harness folder, run uv run harness guard status."""
 AGENTS = (
     ("Claude Code", "CLAUDE_CONFIG_DIR", "settings.json", "claude"),
     ("Codex", "CODEX_HOME", "hooks.json", "codex"),
@@ -61,21 +61,21 @@ def _check_launcher(state: Path) -> bool:
     return result.status == 0 and result.output.strip() == hook.deny("example").encode()
 
 
-def _preview(change: settings.Change) -> None:
+def _description(change: settings.Change, remove: bool, preview: bool) -> str:
     if change.before == change.after:
-        print("  No settings change.")
-        return
-    print(
-        f"  At byte {change.start}, remove {len(change.removed.encode())} bytes and insert {len(change.inserted.encode())} bytes."
-    )
-    if change.removed:
-        print("  - " + change.removed)
-    if change.inserted:
-        print("  + " + change.inserted)
-    if change.after is None:
-        print("  Remove the empty file created by guard.")
-    if change.inserted == settings.compact(settings.EMPTY):
-        print("  Keep this empty group to preserve later Codex trust positions.")
+        return "Already absent." if remove else "Already registered."
+    if remove:
+        verb = "Would remove" if preview else "Removed"
+        if change.after is None:
+            return f"{verb} the entry and the otherwise empty file created for it."
+        if change.inserted == settings.compact(settings.EMPTY):
+            return f"{verb} the command and keep an empty group to preserve later Codex trust positions."
+        return f"{verb} one entry from hooks → PreToolUse. Nothing else changed."
+    if change.status == "outdated":
+        verb = "Would update" if preview else "Updated"
+    else:
+        verb = "Would add" if preview else "Added"
+    return f"{verb} one entry in hooks → PreToolUse. Nothing else changed."
 
 
 def _visit(
@@ -85,130 +85,198 @@ def _visit(
     binary: str,
     action: str,
     dry: bool,
+    scripts: set[str],
 ) -> tuple[str, bool]:
     remove = action == "remove"
+    preview = action == "show" or dry
     if not os.path.lexists(path.parent):
-        return "not set up", True
+        return "Not set up. Open this agent once to include it.", True
     change = settings.plan(path, state, remove=remove)
     pending = os.path.lexists(staging(path))
-    preview = action in ("show", "add", "remove")
-    if preview:
-        _preview(change)
-    if pending and (dry or action not in ("add", "remove")):
+    if pending and (preview or action not in ("add", "remove")):
         return (
-            f"interrupted write, check {staging(path).name} beside the settings file",
+            f"Interrupted write. Check {staging(path).name} beside this file and retry the original command.",
             False,
         )
+    description = _description(change, remove, preview)
     if remove:
-        if not dry and (change.before != change.after or pending):
+        if preview and change.existing:
+            scripts.add(change.existing)
+        if not preview and (change.before != change.after or pending or change.forget):
             change.save()
-        return (
-            "would remove" if dry else "removed"
-        ) if change.status != "missing" else "already absent", True
+        return description, True
     if change.status == "missing" and action in ("note", "status"):
-        return "missing", False
+        return "No guard entry. Run uv run harness guard show.", False
     if change.disabled:
-        return "disabled by disableAllHooks, review the Claude settings", False
+        return "Hooks are disabled. Review disableAllHooks in Claude Code.", False
     if not shutil.which(binary):
-        return "program missing, install or open the agent first", False
+        return f"Program missing. Install {binary} or check your PATH.", False
     is_codex = binary == "codex"
-    trust = codex.trust(change) if is_codex else ""
-    if trust in ("unknown", "disabled", "duplicate"):
-        return {
-            "unknown": "couldn't check Codex hooks, retry guard status",
-            "duplicate": "duplicate guard source, review /hooks before adding",
-            "disabled": "disabled, check Codex features and /hooks",
-        }[trust], False
+    trust = ""
+    if is_codex:
+        if action != "note":
+            print("Asking Codex …", flush=True)
+        trust = codex.trust(change, timeout=5 if action == "note" else 15)
+        if trust in ("unknown", "disabled", "duplicate"):
+            return {
+                "unknown": "Couldn't check Codex hooks. Try uv run harness guard status again.",
+                "duplicate": "Found a duplicate guard. Review the sources in /hooks before adding one.",
+                "disabled": "Hooks are disabled. Check Codex features and /hooks.",
+            }[trust], False
+    if preview:
+        scripts.add(launcher.command(state))
+        if change.status in ("missing", "outdated"):
+            reminder = (
+                " Codex requires trust and can remember an identical entry in the same position."
+                if is_codex
+                else ""
+            )
+            return description + reminder, True
+    if change.status == "outdated" and action != "add":
+        return (
+            "The entry points to another checkout or version. Review uv run harness guard add --dry-run.",
+            False,
+        )
     if action == "add" and not dry:
         if not _check_launcher(state):
-            return "hook check failed, check the checkout and interpreter", False
+            return (
+                "The hook check failed. Check this checkout and its Python interpreter.",
+                False,
+            )
         config.ensure_state_dir(state)
         if change.before != change.after or pending:
             change.save()
-            change = settings.plan(path, state)
             if is_codex:
-                trust = codex.trust(change)
+                trust = codex.trust(settings.plan(path, state))
         fault = state / "fault"
         if fault.is_dir():
             fault.rmdir()
-    if change.status == "missing":
-        return "would add", True
-    if change.status == "outdated":
-        return (
-            "different checkout or version, review harness guard add --dry-run",
-            preview,
-        )
     if is_codex:
+        if trust in ("untrusted", "modified"):
+            message = "Codex won't run it until you trust it."
+            if action == "note":
+                return (
+                    message + " Run uv run harness guard status for the steps.",
+                    False,
+                )
+            return description + " " + message + "\n" + TRUST, False
         if trust != "trusted":
-            return f"registered, {trust}", False
-        return "registered, enabled and trusted", True
-    return "registered for sessions that load user settings", True
+            return (
+                f"{description} Codex reported {trust}. Check uv run harness guard status.",
+                False,
+            )
+        if action in ("note", "status"):
+            return "Guard registered, enabled and trusted.", True
+    elif action in ("note", "status"):
+        return "Guard registered for sessions that load user settings.", True
+    return description, True
+
+
+def _problem(exc: Exception, variable: str) -> str:
+    if isinstance(exc, settings.Unsafe):
+        return str(exc)
+    if isinstance(exc, settings.Edited):
+        return "The guard was edited, moved or copied, or its registration record is missing. Review the entry by hand."
+    if isinstance(exc, InvalidAgentHome):
+        return exc.hint
+    if isinstance(exc, (ValueError, RecursionError, IndexError)):
+        return (
+            "Check the UTF-8 JSON, duplicate keys and the hooks → PreToolUse structure."
+        )
+    if (
+        isinstance(exc, NotADirectoryError)
+        or isinstance(exc, OSError)
+        and exc.errno == errno.ELOOP
+    ):
+        return f"Check {variable} for a link or a component that is not a directory."
+    if isinstance(exc, HarnessError) and exc.code in ("rules_changed", "rules_stage"):
+        return "The file changed during an update. Compare it with the staging folder beside it before retrying."
+    return f"Could not read or save the settings safely. Check ownership and access to {variable} and private state."
 
 
 def _report(action: str, dry: bool = False) -> tuple[list[str], bool]:
     config = paths.resolve()
     state = config.state / "guard"
     lines: list[str] = []
+    scripts: set[str] = set()
     good = True
     for name, variable, filename, binary in AGENTS:
+        location = variable
         try:
             path = agent_home(config.home, variable) / filename
-            if action != "note":
-                print(f"{name}  {path}")
-            result, ok = _visit(config, state, path, binary, action, dry)
-        except PROBLEMS:
-            result = f"couldn't check or save {filename}. Check {variable}, permissions, links, JSON and edited guard entries"
+            location = str(path)
+            if path.is_relative_to(config.home):
+                location = str(Path("~") / path.relative_to(config.home))
+            result, ok = _visit(config, state, path, binary, action, dry, scripts)
+        except PROBLEMS as exc:
+            result = (
+                "Check the agent folder above."
+                if action == "note" and isinstance(exc, InvalidAgentHome)
+                else _problem(exc, variable)
+            )
             ok = False
-        line = f"{name} {result}"
-        lines.append(line)
+        if not result.startswith("Not set up"):
+            lines.append(f"{name} — {result}")
         good &= ok
         if action != "note":
-            print("  " + result)
-            if binary == "codex" and action != "remove" and result != "not set up":
-                print("  " + TRUST)
-                if action in ("show", "add"):
-                    print(
-                        "  Codex can remember trust for an identical registration in the same slot."
-                    )
-            if binary == "codex" and action == "remove":
-                print("  Codex keeps its own trust record.")
-    if (state / "fault").exists():
+            print(f"{name}  {location}  {result}")
+    if scripts:
+        print(
+            "The ^Bash$ hook runs this command before a shell call, with a five-second timeout."
+        )
+        print("Claude Code also filters with Bash(*git*).")
+        for script in sorted(scripts):
+            print(script)
+    if (state / "fault").exists() and action != "remove":
         lines.append(
-            "a guard failed open, check the checkout and run harness guard add"
+            "The guard couldn't judge a command and let it pass. Check this checkout and run uv run harness guard add."
         )
         if action != "note":
             print(lines[-1])
         good = False
-    if action != "note":
+    if action == "status":
         print("Antigravity is not covered.")
-        if action == "status":
-            try:
-                repo = repository(Path.cwd())
-            except OSError, subprocess.SubprocessError:
-                print(
-                    "Could not check repository exceptions. Check Git and the current folder."
-                )
-                return lines, good
-            if repo:
-                rules = hook.exceptions(state, repo[2])
-                print("Allowed in this repository  " + (", ".join(rules) or "none"))
-            else:
-                print("No shared repository here.")
+        try:
+            repo = repository(Path.cwd())
+        except OSError, subprocess.SubprocessError:
+            print(
+                "Could not check repository exceptions. Check Git and the current folder."
+            )
+            return lines, good
+        if repo:
+            rules = hook.exceptions(state, repo[2])
+            print("Allowed in this repository  " + (", ".join(rules) or "none"))
+        else:
+            print("No shared repository here.")
     return lines, good
 
 
 def note() -> Check:
     try:
-        lines, _ = _report("note")
-        summary = ", ".join(lines)
+        lines, good = _report("note")
     except PROBLEMS:
-        summary = "couldn't check the agent settings"
+        lines, good = (
+            ["Could not check the guard. Run uv run harness guard status."],
+            False,
+        )
+    if not lines or all("No guard entry." in line for line in lines):
+        message = (
+            "To keep your agents from sweeping up or throwing away a colleague's work,"
+        )
+        step = "run uv run harness guard show."
+        good = False
+    elif good:
+        agents = " and ".join(line.split(" — ")[0] for line in lines)
+        message = f"Git guard registered for {agents}."
+        step = ""
+    else:
+        message = " ".join(line for line in lines if "Guard registered" not in line)
+        step = "Run uv run harness guard status."
+        message = message.removesuffix(" " + step).removesuffix(
+            " Run uv run harness guard status for the steps."
+        )
     return Check(
-        "agents",
-        "agents.guard",
-        "ok",
-        f"Optional Git guard — {summary}. Use harness guard show before harness guard add.",
-        note=True,
+        "agents", "agents.guard", "ok" if good else "you", message, step, note=True
     )
 
 

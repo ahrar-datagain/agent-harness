@@ -98,6 +98,7 @@ def publish_bytes(
     *,
     write: bool,
     recheck: Callable[[], None],
+    on_success: Callable[[], None] | None = None,
 ) -> None:
     """Revalidate ownership and content both before staging and just before publication."""
     config = paths.resolve()
@@ -108,6 +109,8 @@ def publish_bytes(
         if os.path.lexists(folder):
             _clean(parent, folder, path)
         if not write:
+            if on_success:
+                on_success()
             return
         recheck()
         os.mkdir(folder.name, 0o700, dir_fd=parent)
@@ -150,3 +153,5 @@ def publish_bytes(
             if _contents(parent, path.name)[1] != after:
                 raise HarnessError("rules_changed")
         _clean(parent, folder, path)
+        if on_success:
+            on_success()

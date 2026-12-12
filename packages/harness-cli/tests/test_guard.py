@@ -47,7 +47,8 @@ def test_cycle(
     calls: list[Path] = []
     state = "untrusted"
 
-    def listing(folder: Path) -> dict[str, Any]:
+    def listing(folder: Path, *, timeout: float) -> dict[str, Any]:
+        assert timeout in (5, 15)
         calls.append(folder)
         rows: list[dict[str, Any]] = []
         if path.exists():
@@ -70,35 +71,45 @@ def test_cycle(
         return {"hooks": rows}
 
     monkeypatch.setattr(codex, "listing", listing)
-    assert guard.note().note and not calls
-    assert "/hooks" in call(capsys, "show")
-    assert "would add" in call(capsys, "add --dry-run")
+    note = guard.note()
+    assert note.note and note.state == "you" and not calls
+    assert "uv run harness guard show" in note.next
+    for cmd in ("show", "add --dry-run"):
+        preview = call(capsys, cmd)
+        assert preview.count("# agent-harness-guard-v1\n") == 1
+        assert "Asking Codex" in preview and "trust" in preview
+        assert "1. " not in preview and "At byte" not in preview
+        assert preview.count("Would add") == 2 and "PreToolUse" in preview
     assert not path.exists()
-    assert "registered, untrusted" in call(capsys, "add", 3)
+    added = call(capsys, "add", 3)
+    assert "Codex won't run it until you trust it" in added and "1. " in added
+    assert "At byte" not in added and "raw=" not in added and "Added" in added
     assert path.is_file()
     before = path.stat().st_ino
-    assert "untrusted" in guard.note().message
+    assert "trust" in guard.note().message
     for state in ("disabled", "modified", "duplicate"):
-        assert state in call(capsys, "status", 3)
+        assert ("trust" if state == "modified" else state) in call(capsys, "status", 3)
     state = "trusted"
     report = call(capsys, "status")
     assert (
         "enabled and trusted" in report
         and "Could not check repository exceptions" in report
     )
-    call(capsys, "add")
+    assert "1. " not in report and "1. " not in call(capsys, "add")
+    assert guard.note().state == "ok"
     assert path.stat().st_ino == before
-    call(capsys, "remove --dry-run")
+    assert call(capsys, "remove --dry-run").count("# agent-harness-guard-v1\n") == 1
     assert path.stat().st_ino == before
+    assert "raw=" not in call(capsys, "remove")
     call(capsys, "remove")
-    call(capsys, "remove")
+    assert not list(home.rglob("registration-*.json"))
     assert not path.exists()
     assert claude.read_bytes() == b'{"my":"private sentence"}\r\n'
 
 
 def test_unavailable(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = home / ".codex/hooks.json"
-    assert "couldn't check" in call(capsys, "add", 3)
+    assert "couldn't check" in call(capsys, "add", 3).lower()
     assert not path.exists()
     claude = home / ".claude/settings.json"
     assert claude.exists()
@@ -164,3 +175,25 @@ for line in sys.stdin:
     assert codex.listing(home / ".codex")["disabled"]
     program.write_text("#!/bin/sh\nexit 1\n")
     assert not (home / ".codex/hooks.json").exists()
+
+
+def test_explain_why_no_edit(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    target = home / ".claude/settings.json"
+    target.write_text("{")
+    assert "JSON" in call(capsys, "add", 3)
+    target.write_text("{}")
+    target.chmod(0o444)
+    assert "read-only" in call(capsys, "add", 3)
+    target.chmod(0o600)
+    (home / ".git").mkdir()
+    assert "version control" in call(capsys, "add", 3)
+    (home / ".git").rmdir()
+    target.unlink()
+    target.symlink_to(home / "example")
+    assert "link" in call(capsys, "add", 3)
+    assert not (home / "example").exists()
+    target.unlink()
+    call(capsys, "add", 3)
+    target.write_text(target.read_text().replace('"timeout":5', '"timeout":50'))
+    assert "edited" in call(capsys, "remove", 3)
+    assert '"timeout":50' in target.read_text()
