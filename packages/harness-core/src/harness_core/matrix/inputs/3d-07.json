@@ -13,7 +13,7 @@
     "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
     "paths":[],
     "purpose": "clean",
-    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"sweep","live":true}
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","session":"worker-session","event":"sweep","live":true}
   }],
   "07.r.skip": [{
     "attested":["repositories","paths","generated","references","commits","processes","keeps","decisions","findings","checks"],
@@ -34,7 +34,7 @@
     "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
     "paths":[],
     "purpose": "disposition",
-    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"kept","live":true},
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","session":"worker-session","event":"kept","live":true},
     "keep": {"kind":"port","selector":"service","namespace":"worker-space","boot":3,"pid":41,"start_ticks":283,"owner":"writer","reason":"verification","durable":true,"expires":8,"approval":"policy"}
   }],
   "07.r.unknown-upstream": [{
@@ -49,7 +49,7 @@
     "paths":[],
     "purpose": "clean",
     "finding": {"severity":"LOW","status":"fixed"},
-    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"stop","live":false,"terminal":true},
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","session":"worker-session","event":"stop","live":false,"terminal":true},
     "suite": {"required":["first","second"],"attempts":[["first","passed"],["second","passed"]],"ran":2}
   }],
   "07.g.authorized-assignment": [{
@@ -65,7 +65,7 @@
     "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
     "paths":[],
     "purpose": "disposition",
-    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"kept","live":true},
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","session":"worker-session","event":"kept","live":true},
     "keep": {"kind":"port","selector":"service","namespace":"worker-space","boot":3,"pid":41,"start_ticks":283,"owner":"writer","reason":"verification","durable":true,"expires":12,"approval":"policy"}
   }],
   "07.n.parallel": [{
@@ -88,7 +88,7 @@
     "repositories":[{"repo":"primary","source":"assignment","head":"a2","tracking":"a2","contains":["a2"]}],
     "paths":[],
     "purpose": "clean",
-    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","event":"stop","live":false,"terminal":true},
+    "process": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":283,"owner":"writer","session":"worker-session","event":"stop","live":false,"terminal":true},
     "replacement": {"namespace":"worker-space","pid":41,"boot":3,"start_ticks":814,"owner":"parallel","live":true},
     "measure_cleanup": true
   }],

@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.resources import files
-from typing import Any
+from typing import Any, cast
 from unittest.mock import Mock, patch
 
 import pytest
@@ -25,9 +25,11 @@ from .scope_fixtures import (
     ENVIRONMENT,
     LEAD,
     LEAD_RUN,
+    PERSON,
     RELEASE,
     Setup,
     digest,
+    grant_event,
     prepare,
     withdraw,
 )
@@ -182,6 +184,8 @@ class Answer:
     exceptions: frozenset[str] = frozenset()
     # Invocation, shard, case, attempt number and outcome.
     attempts: frozenset[tuple[str, str, str, int, str]] = frozenset()
+    outstanding: tuple[l.OpenItem, ...] = ()
+    coverage_results: tuple[tuple[c.CoverageBinding, c.CoverageOutcome], ...] = ()
 
 
 def record_finding(s: Setup, spec: Data) -> d.VersionRef:
@@ -200,6 +204,7 @@ def record_finding(s: Setup, spec: Data) -> d.VersionRef:
         (digest("reviewer"),),
         spec.get("verified", "anchored"),
         digest(spec.get("verified_tree", "tree"))[:40],
+        _id(spec.get("waiver")),
     )
     claim = d.Claim(
         digest("assertion"),
@@ -343,6 +348,9 @@ def _stamp(seconds: int) -> str:
 
 
 def _owner(label: Any) -> l.Owner:
+    if type(label) is dict:
+        row = cast(Data, label)
+        return l.Owner(row["relation"], _id(row.get("actor")))
     return l.Owner(label or "unknown", _id(label))
 
 
@@ -370,8 +378,8 @@ def _process(row: Data) -> l.Process:
         digest(str(identity)),
         identity,
         _owner(row.get("owner")),
-        _id(row.get("session", "session")),
-        _id(row.get("call", "call")),
+        _id(row.get("session")),
+        _id(row.get("call")),
         row.get("scope") == "conflict",
         row["live"],
         row.get("event"),
@@ -481,6 +489,8 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         reports.append(data["suite"])
     runs = tuple(zip(trial.runs, reports, strict=True))
     pins = (trial.claim,) if trial.claim else ()
+    keeps: list[Data] = [data["keep"]] if "keep" in data else []
+    keeps.extend(data.get("other_keeps", ()))
     counts = {
         "repositories": len(data["repositories"]),
         "paths": len(data["paths"]),
@@ -488,7 +498,7 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         "references": len(data.get("dead_references", ())),
         "commits": sum(len(_commits(r)) for r in data["repositories"]),
         "processes": len(processes),
-        "keeps": int("keep" in data),
+        "keeps": len(keeps),
         "decisions": len(pins),
         "findings": int("finding" in data),
         "checks": len(reports) + len(data.get("checks", ())),
@@ -558,7 +568,6 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         tuple(digest(str(i)) for i in range(len(data.get("checks", ())))),
     )
     live: Data | None = data.get("process_capture")
-    keep: Data | None = data.get("keep")
     follow: Data | None = data.get("follow_up")
     capture = l.Capture(
         digest(data.get("inventory_generation", "current")),
@@ -595,7 +604,7 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         )
         if live
         else (),
-        (
+        tuple(
             l.Keep(
                 keep["kind"],
                 digest(keep["selector"]),
@@ -605,10 +614,9 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
                 digest("location") if keep["durable"] else None,
                 _stamp(keep["expires"]) if keep["expires"] is not None else None,
                 keep["approval"],
-            ),
-        )
-        if keep
-        else (),
+            )
+            for keep in keeps
+        ),
         data.get("keep_capture") != "malformed",
         pins,
         tuple(l.Review(pin, _id(data["finding"].get("declined_by"))) for pin in pins),
@@ -683,6 +691,8 @@ def decide(trial: Trial) -> Answer:
             for pin, checked in result.coverage_results
             for a in checked.attempts
         ),
+        result.outstanding,
+        result.coverage_results,
     )
 
 
@@ -992,7 +1002,7 @@ def test_stale_tracking_stays_visible_when_publication_is_settled(
         ({"owner": "mixed", "current": "different"}, "ownership-conflict"),
         ({"owner": "writer", "current": "deleted"}, "owned-change"),
         (
-            {"owner": "parallel", "current": "renamed", "other_side": None},
+            {"owner": "writer", "current": "renamed", "other_side": None},
             "unknown-paths",
         ),
         ({"owner": "writer", "current": "generated", "ignored": True}, "generated"),
@@ -1007,8 +1017,6 @@ def test_same_count_on_an_old_path_does_not_prove_same_change(
     trial = handoff(data, "example")
     restored = deepcopy(data)
     restored["paths"][0]["owner"] = "parallel"
-    if "other_side" in change:
-        restored["paths"][0]["other_side"] = "replacement"
     compare(trial, reason, handoff(restored, "example"))
 
 
@@ -1064,11 +1072,12 @@ def test_same_path_in_two_repositories_preserves_the_neighbour_only(
 def test_log_alone_cannot_discharge_a_process(
     handoff: Handoffs, change: Data, reason: str
 ) -> None:
-    original = sample("07.n.parallel" if change.get("live", True) else "07.g.resolved")
-    if "session" in change:
-        original["process"].update(call=None)
+    original = sample("07.g.resolved")
     if change.get("event") == "run-stop":
-        original["process"].update(event="run-stop", live=True)
+        original = sample("07.n.parallel")
+        original["process"].update(
+            event="run-stop", live=True, session="worker-session"
+        )
         change = {"owner": "writer"}
     data = deepcopy(original)
     data["process"].update(change)
@@ -1726,7 +1735,7 @@ def test_authority_fault_cannot_leak_or_lose_the_upstream_code(
 
 
 def test_process_number_must_be_an_integer_even_when_equal(handoff: Handoffs) -> None:
-    valid = sample("07.n.parallel")
+    valid = sample("07.g.resolved")
     valid["process"]["pid"] = 1
     bad = deepcopy(valid)
     bad["process"]["pid"] = True
@@ -1896,3 +1905,302 @@ def test_anonymous_prior_parent_cannot_clear_publication(handoff: Handoffs) -> N
     assert answer.preserved == {digest("primary:prior")}
     assert answer.escalated == {digest("primary:a2")}
     assert "unpublished-ancestor" in answer.issues
+
+
+def test_rvb_shared_host_preserves_only_other_work(handoff: Handoffs) -> None:
+    service = sample("07.n.parallel")["process"]
+    service["owner"] = {"relation": "prior", "actor": None}
+    server = sample("07.g.valid-keep")["process"]
+    server["owner"] = "parallel"
+    keep = sample("07.g.valid-keep")["keep"]
+    keep["owner"] = "parallel"
+    ended = {**server, "pid": 43, "event": "run-start"}
+    earlier = {**ended, "pid": 44, "owner": {"relation": "prior", "actor": "writer"}}
+    path = sample("07.n.preexisting")["paths"][0]
+    path.update(current="different", owner="parallel")
+    data: Data = {
+        "purpose": "clean",
+        "other_processes": [service, server, ended, earlier],
+        "process_capture": {
+            "namespace": "worker-space",
+            "boot": 3,
+            "complete": True,
+            "live": [service, server, earlier],
+        },
+        "other_keeps": [keep, {**keep, "pid": 45, "selector": "old", "expires": 2}],
+        "paths": [path],
+    }
+    clean = allowed(handoff(data))
+    assert clean.preserved == {
+        digest("primary:module"),
+        *(digest(str(_instance(p))) for p in data["other_processes"]),
+    }
+    assert not (clean.issues or clean.exceptions or clean.outstanding)
+    for rows, index, reason in (
+        ("other_processes", 0, "unknown-owner"),
+        ("other_processes", 1, "invalid-keep"),
+        ("other_keeps", 1, "invalid-keep"),
+        ("other_processes", 2, "unknown-process"),
+        ("other_processes", 3, "owned-process"),
+        ("paths", 0, "owned-change"),
+    ):
+        changed = deepcopy(data)
+        changed[rows][index]["owner"] = "writer"
+        require_hold(handoff(changed), reason)
+
+
+@pytest.mark.parametrize("relation", ["prior", "parallel"])
+@pytest.mark.parametrize(
+    ("defect", "reason"),
+    [
+        ({"session": None}, "unknown-owner"),
+        ({"scope": "conflict"}, "ownership-conflict"),
+        ({"pid": None}, "unknown-process"),
+        ({"start_ticks": None}, "unknown-process"),
+        ({"pid": True}, "invalid-process"),
+    ],
+)
+def test_rvb_only_owned_processes_need_worker_evidence(
+    handoff: Handoffs, relation: str, defect: Data, reason: str
+) -> None:
+    data = sample("07.r.owned-process")
+    data["process"].update(defect)
+    other = deepcopy(data)
+    other["process"]["owner"] = relation
+    compare(handoff(data), reason, handoff(other))
+    assert allowed(handoff(other)).preserved == {_process(other["process"]).item}
+
+
+@pytest.mark.parametrize("relation", ["parallel", "prior"])
+@pytest.mark.parametrize(
+    "defect", [{}, {"expires": 1}, {"reason": None, "approval": None}]
+)
+def test_rvb_matching_keep_leaves_with_its_process(
+    handoff: Handoffs, relation: str, defect: Data
+) -> None:
+    data = sample("07.g.valid-keep")
+    data.update(purpose="clean")
+    data["process"]["owner"] = relation
+    data["keep"].update(owner=relation, **defect)
+    result = allowed(handoff(data))
+    assert result.preserved == {_process(data["process"]).item}
+    assert not result.exceptions
+    data["process"]["owner"] = "writer"
+    require_hold(handoff(data), "invalid-keep")
+
+
+@pytest.mark.parametrize("owner", ["writer", None])
+def test_rvb_orphan_keep_needs_an_independent_owner(
+    handoff: Handoffs, owner: str | None
+) -> None:
+    keep = sample("07.r.expired-keep")["keep"]
+    compare(
+        handoff({"purpose": "clean", "keep": {**keep, "owner": owner}}),
+        "invalid-keep",
+        handoff({"purpose": "clean", "keep": {**keep, "owner": "parallel"}}),
+    )
+
+
+@pytest.mark.parametrize("kind", ["path", "commit", "process"])
+def test_rvb_prior_work_of_same_actor_is_preserved(
+    handoff: Handoffs, kind: str
+) -> None:
+    data: Data
+    if kind == "path":
+        data = sample("07.n.preexisting")
+        record, key = data["paths"][0], "owner"
+        item = digest("primary:module")
+    elif kind == "commit":
+        data = {"purpose": "clean", "repositories": [{**PRIMARY_STATUS, "owners": {}}]}
+        record, key = data["repositories"][0]["owners"], "a2"
+        item = digest("primary:a2")
+    else:
+        data = sample("07.r.owned-process")
+        record, key = data["process"], "owner"
+        item = _process(record).item
+    record[key] = {"relation": "prior", "actor": "writer"}
+    assert allowed(handoff(data)).preserved == {item}
+    record[key]["relation"] = "parallel"
+    require_hold(handoff(data), "ownership-conflict")
+
+
+@pytest.mark.parametrize("blocker", ["finding", "commit"])
+@pytest.mark.parametrize("reason", ["unknown-owner", "expired-keep", "invalid-keep"])
+def test_rvb_escalation_cannot_hide_a_disposition_hold(
+    handoff: Handoffs, blocker: str, reason: str
+) -> None:
+    data = sample("07.r.expired-keep")
+    if reason == "unknown-owner":
+        data.pop("keep")
+        data["process"]["owner"] = "unknown"
+    elif reason == "invalid-keep":
+        data["keep"]["approval"] = None
+    require_hold(handoff(data), reason)
+    if blocker == "finding":
+        data["finding"] = {"status": "open", "severity": "HIGH"}
+        item = "finding"
+    else:
+        data["repositories"][0]["contains"] = []
+        item = "primary:a2"
+    data["follow_up"] = {"item": item, **sample("07.n.partial")["follow_up"]}
+    result = require_hold(handoff(data), reason)
+    assert result.escalated == {digest(item)}
+    data.pop("process")
+    data.pop("keep", None)
+    expect(receive(handoff(data))[0], "report", None)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"status": "open"}, "open-low"),
+        ({"disposition": "pending"}, "pending-finding"),
+        ({"verified_tree": "old"}, "stale-finding"),
+    ],
+)
+def test_rvb_waiver_excuses_only_the_anchor(
+    handoff: Handoffs, change: Data, reason: str
+) -> None:
+    data = sample("07.r.open-low")
+    data["finding"].update(status="fixed", verified="waived", waiver="waiver")
+    assert allowed(handoff(data)).exceptions == {digest("waiver")}
+    data["finding"].update(change)
+    assert require_hold(handoff(data), reason).exceptions == {digest("waiver")}
+
+
+def test_rvb_store_checks_the_chain_above_a_delegated_parent() -> None:
+    with ExitStack() as stack:
+        trial = Handoffs(stack)({"purpose": "clean"})
+        s = trial.setup
+        root = s.approved.parent
+        assert root
+        origin = replace(
+            PERSON, source="delegation", actor=LEAD, role="lead", run=s.run
+        )
+        middle = replace(s.approved, actor=LEAD, role="lead")
+        parent = s.store.append(
+            grant_event(s.store, "middle", middle, origin=origin), expected_revision=0
+        ).version
+        approved = replace(s.approved, parent=parent)
+        worker = s.store.append(
+            grant_event(s.store, "worker", approved, origin=origin), expected_revision=0
+        ).version
+        nested = replace(
+            trial,
+            setup=replace(s, approved=approved, result=replace(s.result, scope=worker)),
+        )
+        allowed(trial)
+        allowed(nested)
+        withdraw(s.store, root)
+        assert s.store.check_current(worker).status == "invalidated"
+        expect(receive(nested)[0], "hold", "revoked")
+
+
+@pytest.mark.parametrize("purpose", ["clean", "partial", "disposition", "release"])
+def test_rvb_publication_policy_matters_for_own_work_or_release(
+    handoff: Handoffs, purpose: str
+) -> None:
+    repo = {**PRIMARY_STATUS, "publication": None}
+    data: Data = {"purpose": purpose, "repositories": [repo]}
+    require_hold(handoff(data), "unknown-upstream")
+    repo.update(head="primary:base", tracking="primary:base", commits=[])
+    if purpose == "release":
+        require_hold(handoff(data), "unknown-upstream")
+        repo.update(publication="local-only")
+        allowed(handoff(data), release=True)
+    elif purpose == "partial":
+        expect(receive(handoff(data))[0], "report", None, clean=True)
+    else:
+        allowed(handoff(data))
+
+
+@pytest.mark.parametrize("prior", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [{"remote_current": False}, {"verified_ref": "elsewhere"}, {"contains": None}],
+)
+def test_rvb_required_release_always_needs_a_current_ref(
+    handoff: Handoffs, prior: bool, change: Data
+) -> None:
+    repo: Data = {**PRIMARY_STATUS, "owners": {"a2": "prior"}}
+    if not prior:
+        repo.update(head="primary:base", tracking="primary:base", commits=[])
+    bad = {"purpose": "release", "repositories": [{**repo, **change}]}
+    good = {"purpose": "release", "repositories": [repo]}
+    compare(handoff(bad), "unknown-upstream", handoff(good), release=True)
+    allowed(handoff({**bad, "purpose": "clean"}))
+
+
+def test_rvb_release_covers_prior_history_but_excludes_new_neighbour_tip(
+    handoff: Handoffs,
+) -> None:
+    repo = {
+        **PRIMARY_STATUS,
+        "commits": ["base", "own", "a2"],
+        "owners": {"base": "prior", "own": "writer", "a2": "parallel"},
+        "parents": {"own": ["base"], "a2": ["own"]},
+        "contains": ["base", "own"],
+    }
+    data: Data = {"purpose": "release", "repositories": [repo]}
+    assert allowed(handoff(data), release=True).preserved == {
+        digest("primary:base"),
+        digest("primary:a2"),
+    }
+    repo.update(commits=["base", "a2"], parents={"a2": ["base"]}, contains=[])
+    bad = require_hold(handoff(data), "unpushed")
+    assert bad.escalated == {digest("primary:base")}
+    assert bad.preserved == {digest("primary:base"), digest("primary:a2")}
+    repo.update(contains=["base"])
+    allowed(handoff(data), release=True)
+
+
+def test_rvb_generated_output_has_one_assignable_identity(handoff: Handoffs) -> None:
+    data: Data = {"purpose": "disposition", "generated": ["output"]}
+    require_hold(handoff(data), "generated")
+    data["follow_up"] = {"item": "output", **sample("07.n.partial")["follow_up"]}
+    result = allowed(handoff(data), clean=False)
+    assert result.follow_up == (digest("reviewer"), digest("verify"))
+    assert result.outstanding == (l.OpenItem(digest("output"), "generated"),)
+    data["follow_up"]["item"] = "primary:a2"
+    require_hold(handoff(data), "generated")
+    data["generated"] = ["primary:a2"]
+    require_hold(handoff(data), "invalid-assignment")
+
+
+def test_rvb_skip_and_refusal_are_both_outstanding(handoff: Handoffs) -> None:
+    data = sample("07.r.skip")
+    trial = handoff(data)
+    (run,) = trial.runs
+    result = require_hold(trial, "skip")
+    assert result.outstanding == (
+        l.OpenItem(digest("second"), "skip", True),
+        l.OpenItem(run.binding.invocation, "mixed-skip", True),
+    )
+    data["suite"]["attempts"][1][1] = "passed"
+    assert not allowed(handoff(data)).outstanding
+
+
+@pytest.mark.parametrize(
+    ("verified", "reason"), [(None, "unproven"), (False, "unverified")]
+)
+def test_rvb_refused_optional_skip_has_no_exception_proof(
+    handoff: Handoffs, verified: bool | None, reason: str
+) -> None:
+    data = sample("07.r.skip")
+    suite = data["suite"]
+    suite.update(required=["first"], optional=["second"], alternate="first", expires=11)
+    assert allowed(handoff(data)).exceptions == {digest("second")}
+    suite.update(producer_verified=verified)
+    trial = handoff(data)
+    (run,) = trial.runs
+    checked = c.verify_coverage(
+        run.binding, run.outcome, verifier=run.authority, clock=trial.setup.clock
+    )
+    answer = require_hold(trial, "skip")
+    assert answer.outstanding == (
+        l.OpenItem(digest("second"), "skip", True),
+        l.OpenItem(run.binding.invocation, reason, True),
+    )
+    assert not (checked.waived or checked.waivers or checked.empty_partitions)
+    assert answer.coverage_results == ((run.binding, checked),)
+    assert not answer.exceptions
