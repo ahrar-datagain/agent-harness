@@ -28,10 +28,30 @@ jobs:
           enable-cache: "false"
 
       - name: Set up and validate the checkout
-        id: setup
         run: |
           uv sync --frozen
           uv run harness skills validate
+
+      - name: Check for Git 2.54 or newer with configured hooks
+        id: setup
+        run: |
+          supports_hooks() {
+            git --version | awk -F '[ .]' '$3 > 2 || ($3 == 2 && $4 >= 54) { ok=1 } END { exit !ok }' &&
+              .venv/bin/python -c 'from harness_core.leak.registration import clients; raise SystemExit(not clients()[0][1])'
+          }
+          if ! supports_hooks; then
+            if ! brew install git || ! prefix=$(brew --prefix git); then
+              echo "Git 2.54 or newer is required for hook tests. Homebrew could not provide it." >&2
+              exit 1
+            fi
+            export PATH="$prefix/bin:$PATH"
+            if ! supports_hooks; then
+              echo "Hook tests need Git 2.54 or newer with configured hooks enabled." >&2
+              exit 1
+            fi
+            echo "$prefix/bin" >> "$GITHUB_PATH"
+          fi
+          git --version
 
       - name: Run all skill and CLI tests
         run: |
