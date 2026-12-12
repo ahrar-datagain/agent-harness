@@ -3104,3 +3104,33 @@ def test_sweep_expiry_action(
         with prepared(step, receiver) as call:
             answer = call.check()
     assert_refusal(answer, "invalid", "expired", "run_full_leftovers_check")
+
+
+def test_scope_ended_distinguishes_renewal_from_withdrawal(tmp_path: Path) -> None:
+    db = primary.store(tmp_path)
+    timer = cast(clock.ManualClock, db.clock)
+    short = replace(primary.SCOPE, expires=clock.utc_stamp(10**9))
+    pin = db.append(primary.event("grant", short), expected_revision=0).version
+    other = db.append(primary.event("other", short), expected_revision=0).version
+    live = db.check_current(pin)
+    timer.set(10**9)
+    expired = db.check_current(pin)
+    newer = db.append(primary.event("grant", generation=2), expected_revision=1).version
+    renewed, current = db.check_many((pin, newer))
+    grants.withdraw(db, newer)
+    withdrawn = db.check_many((pin, newer))
+    print(
+        "renewal and withdrawal",
+        [v.invalidation for v in (live, expired, renewed, current, *withdrawn)],
+    )
+    assert not c.scope_ended(pin, live)
+    assert c.scope_ended(pin, expired)
+    assert c.scope_ended(pin, renewed)
+    assert not c.scope_ended(other, renewed)
+    assert not c.scope_ended(
+        pin, replace(renewed, status="gap", gaps=("incomplete_history",))
+    )
+    assert not c.scope_ended(newer, current)
+    assert not c.scope_ended(pin, withdrawn[0])
+    assert not c.scope_ended(newer, withdrawn[1])
+    assert not c.scope_ended(pin, d.View("missing"))

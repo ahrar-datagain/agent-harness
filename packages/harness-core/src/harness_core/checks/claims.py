@@ -795,6 +795,32 @@ def _current(pin: d.VersionRef, view: d.View, now: int) -> None:
         _require(clock.parse_utc_stamp(view.record.expires) > now, "revoked")
 
 
+def scope_ended(pin: d.VersionRef, view: d.View) -> bool:
+    """An expiry or a renewal in this family, as of the receiver's snapshot."""
+    head = view.version
+    if (
+        pin.ref.kind != "scope"
+        or view.status != "invalidated"
+        or view.gaps
+        or type(view.record) is not d.Scope
+        or view.provenance is None
+        or view.provenance.source not in ("person", "policy", "delegation")
+        or head is None
+    ):
+        return False
+    if head == pin:
+        return view.invalidation == "expired"
+    before, after = pin.ref.key, head.ref.key
+    return (
+        view.invalidation in ("superseded", "expired")
+        and head.ref.family == pin.ref.family
+        and (before.tenant, before.project) == (after.tenant, after.project)
+        and after.scope_revision > before.scope_revision
+        and head.revision > pin.revision
+        and head.position > pin.position
+    )
+
+
 def _ended(
     pins: Pins,
     views: Snapshot,
@@ -825,11 +851,7 @@ def _ended(
             raise _Hold(view.gaps[0], "pending", d.GAP_REMEDIES[view.gaps[0]])
         if view.status == "missing":
             raise _Hold("missing", "pending")
-        if (
-            pin.ref.kind == "scope"
-            and view.status == "invalidated"
-            and (view.version != pin or body is None)
-        ):
+        if view.version != pin and scope_ended(pin, view):
             ended.add(pin)
             continue
         if (
