@@ -39,13 +39,13 @@ from .model import (
 )
 from .storage import (
     Binding,
-    Compare,
     Delivery,
     Head,
     Index,
     Line,
     Location,
     Marker,
+    Unchanged,
     Validity,
     decision_text,
     digest,
@@ -208,12 +208,12 @@ class DecisionStore(Store):
         event: Event,
         *,
         expected_revision: int,
-        preconditions: Sequence[tuple[Family, int]] = (),
+        preconditions: Sequence[contract.Precondition] = (),
     ) -> Receipt:
         require(type(expected_revision) is int and expected_revision >= 0)
         event = decode(encode(event), stamp_codec=self.codec)
         size = self._validate(event)
-        checks = tuple(Compare(family, revision) for family, revision in preconditions)
+        checks = contract.comparisons(preconditions)
         try:
             self._init()
             with files.exclusive_lock(self.root / "lock"):
@@ -378,7 +378,10 @@ class DecisionStore(Store):
             head = index.head(condition.family)
             contract.compare_revision(condition.revision, head.revision if head else 0)
             require(
-                head is None or index.invalid((head,), now) is None, "decision_conflict"
+                head is None
+                or isinstance(condition, Unchanged)
+                or index.invalid((head,), now) is None,
+                "decision_conflict",
             )
 
         older = index.revision(prior).event if prior else None

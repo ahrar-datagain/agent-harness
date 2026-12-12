@@ -8,7 +8,7 @@ import pytest
 
 from harness_core import clock, leak, paths
 from harness_core import decisions as d
-from harness_core.decisions.contract import Store
+from harness_core.decisions.contract import Precondition, Store
 from harness_core.decisions.sqlite_store import SQLiteStore
 from harness_core.errors import HarnessError
 
@@ -127,3 +127,53 @@ def test_one_transition_rule(stream: Store, monkeypatch: pytest.MonkeyPatch) -> 
             event("next"), expected_revision=0, preconditions=((v.ref.family, 0),)
         )
     assert (0, 0) in seen and (0, 1) in seen
+
+
+def test_unchanged_counter_survives_renewal(stream: Store) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    root = stream.append(event(), expected_revision=0).version
+    count = stream.append(
+        event("counter", body=claim(root)), expected_revision=0
+    ).version
+    current = stream.append(
+        event(sequence=2, generation=2), expected_revision=1
+    ).version
+    assert stream.check_current(count).invalidation == "stale_dependency"
+    family = count.ref.family
+    strict = ((family, 1),)
+    same: tuple[Precondition, ...] = ((family, 1, "unchanged"),)
+    settled = event("settle", body=claim(current))
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(settled, expected_revision=0, preconditions=strict)
+    first = stream.append(settled, expected_revision=0, preconditions=same)
+    assert (
+        not first.replayed and stream.check_current(first.version).status == "current"
+    )
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(settled, expected_revision=0, preconditions=strict)
+    ready = Barrier(2, timeout=10)
+
+    def advance(sequence: int) -> str:
+        change = event("counter", body=claim(current), sequence=sequence)
+        ready.wait()
+        try:
+            stream.append(change, expected_revision=1, preconditions=same)
+            return "published"
+        except HarnessError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(advance, (2, 3))) == ["decision_conflict", "published"]
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(event("late"), expected_revision=0, preconditions=same)
+    assert stream.append(settled, expected_revision=0, preconditions=same).replayed
+    assert (
+        stream.append(
+            event("next"), expected_revision=0, preconditions=((family, 2),)
+        ).version.position
+        == 6
+    )
+    if isinstance(stream, d.DecisionStore):
+        assert stream.rebuild().through == 6

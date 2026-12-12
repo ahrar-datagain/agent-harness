@@ -32,6 +32,7 @@ from .model import (
 )
 from .storage import (
     Compare,
+    Unchanged,
     digest,
     safe_dir,
     sync,
@@ -90,6 +91,16 @@ class View:
             all(type(reason) is str and reason in GAP_REMEDIES for reason in self.gaps)
         )
         require((self.status == "gap") == bool(self.gaps) and self.trust == "advisory")
+
+
+type Precondition = tuple[Family, int] | tuple[Family, int, Literal["unchanged"]]
+
+
+def comparisons(conditions: Sequence[Precondition]) -> tuple[Compare | Unchanged, ...]:
+    """Two fields require a usable head. A third field can request revision only."""
+    return tuple(
+        Compare(*item) if len(item) == 2 else Unchanged(*item) for item in conditions
+    )
 
 
 def compare_revision(expected: int, current: int) -> None:
@@ -330,7 +341,7 @@ class Store(ABC):
         event: Event,
         *,
         expected_revision: int,
-        preconditions: Sequence[tuple[Family, int]] = (),
+        preconditions: Sequence[Precondition] = (),
     ) -> Receipt: ...
 
     def read(self, ref: RecordRef, *, timeout_s: float = READ_BUDGET) -> View:

@@ -21,7 +21,7 @@ from .model import (
     encode,
     require,
 )
-from .storage import Compare, sync
+from .storage import Unchanged, sync
 
 _FAILURES = (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError)
 
@@ -62,14 +62,14 @@ class SQLiteStore(contract.Store):
         event: Event,
         *,
         expected_revision: int,
-        preconditions: Sequence[tuple[Family, int]] = (),
+        preconditions: Sequence[contract.Precondition] = (),
     ) -> Receipt:
         database.supported()
         require(type(expected_revision) is int and expected_revision >= 0)
         raw = encode(event)
         event = decode(raw, stamp_codec=self.codec)
         size = self._validate(event)
-        checks = tuple(Compare(f, r) for f, r in preconditions)
+        checks = contract.comparisons(preconditions)
         proposal = Proposal.make(event, expected_revision, checks, raw.encode())
         try:
             if not self._exists() or not (self.root / "initialized").exists():
@@ -142,7 +142,10 @@ class SQLiteStore(contract.Store):
             head = snapshot.head(check.family)
             contract.compare_revision(check.revision, head.row.rev if head else 0)
             require(
-                not head or not (head.issue or head.invalid(now)), "decision_conflict"
+                not head
+                or isinstance(check, Unchanged)
+                or not (head.issue or head.invalid(now)),
+                "decision_conflict",
             )
         # A terminal operation needs the sealed envelope only. It also permits
         # a later generation even when this reader cannot decode the reason.

@@ -94,12 +94,19 @@ class Compare(Fact):
 
 
 @dataclass(frozen=True)
+class Unchanged(Compare):
+    """Compare only the head revision. Keep existing two-field encodings intact."""
+
+    mode: Literal["unchanged"] = "unchanged"
+
+
+@dataclass(frozen=True)
 class Line(Fact):
     schema: Literal["agent-harness/decision/1"]
     position: Positive
     previous: Digest
     expected_revision: Count
-    preconditions: tuple[Compare, ...]
+    preconditions: tuple[Compare | Unchanged, ...]
     event: Event
 
     def intent(self, day: str, offset: int, at: str) -> Pending:
