@@ -112,6 +112,11 @@ def _visit(
     if not shutil.which(binary):
         return f"Program missing. Install {binary} or check your PATH.", False
     is_codex = binary == "codex"
+    if preview:
+        scripts.add(launcher.command(state))
+        if is_codex:
+            description += " Preview skips the Codex trust check. Run uv run harness guard status after adding."
+        return description, True
     trust = ""
     if is_codex:
         if action != "note":
@@ -123,21 +128,12 @@ def _visit(
                 "duplicate": "Found a duplicate guard. Review the sources in /hooks before adding one.",
                 "disabled": "Hooks are disabled. Check Codex features and /hooks.",
             }[trust], False
-    if preview:
-        scripts.add(launcher.command(state))
-        if change.status in ("missing", "outdated"):
-            reminder = (
-                " Codex requires trust and can remember an identical entry in the same position."
-                if is_codex
-                else ""
-            )
-            return description + reminder, True
     if change.status == "outdated" and action != "add":
         return (
             "The entry points to another checkout or version. Review uv run harness guard add --dry-run.",
             False,
         )
-    if action == "add" and not dry:
+    if action == "add":
         if not _check_launcher(state):
             return (
                 "The hook check failed. Check this checkout and its Python interpreter.",

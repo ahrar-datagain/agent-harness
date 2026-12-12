@@ -18,7 +18,8 @@ uv run harness guard add --dry-run
 
 Check both the destinations and the script. Each eligible agent gets one
 `PreToolUse` entry for its shell tool. The preview prints the shared script
-once. It uses this checkout and its Python interpreter, so keep both in place.
+once. Neither preview starts Codex or checks trust. The hook uses this
+checkout and its Python interpreter, so keep both in place.
 
 | Agent | Default file | What to check |
 | --- | --- | --- |
@@ -32,6 +33,7 @@ uv run harness guard add
 ```
 
 This applies to both available agents. It appends after existing entries.
+When checking trust, `add` and `status` start Codex, which may create its normal startup files.
 Running it again keeps an identical entry in place. Setup, `doctor` and
 `onboard` never add it for you.
 

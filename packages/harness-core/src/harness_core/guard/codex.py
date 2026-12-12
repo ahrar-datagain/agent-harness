@@ -80,14 +80,17 @@ def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
                     data["disabled"] = True
             return data
         finally:
-            try:
-                proc.stdin.close()
-            except BrokenPipeError:
-                pass
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            # communicate closes stdin and drains any remaining notifications.
+            # Give Codex time to finish its own cleanup before escalating.
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    proc.communicate(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, sig)
+                    except ProcessLookupError:
+                        break
             proc.wait()
 
 

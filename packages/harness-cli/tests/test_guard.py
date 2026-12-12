@@ -77,7 +77,8 @@ def test_cycle(
     for cmd in ("show", "add --dry-run"):
         preview = call(capsys, cmd)
         assert preview.count("# agent-harness-guard-v1\n") == 1
-        assert "Asking Codex" in preview and "trust" in preview
+        assert "Asking Codex" not in preview and "trust" in preview
+        assert not calls
         assert "1. " not in preview and "At byte" not in preview
         assert preview.count("Would add") == 2 and "PreToolUse" in preview
     assert not path.exists()
@@ -86,7 +87,13 @@ def test_cycle(
     assert "At byte" not in added and "raw=" not in added and "Added" in added
     assert path.is_file()
     before = path.stat().st_ino
+    assert calls == [path.parent, path.parent]
+    for cmd in ("show", "add --dry-run"):
+        preview = call(capsys, cmd)
+        assert "Already registered" in preview and "trust" in preview
+    assert len(calls) == 2
     assert "trust" in guard.note().message
+    assert len(calls) == 3
     for state in ("disabled", "modified", "duplicate"):
         assert ("trust" if state == "modified" else state) in call(capsys, "status", 3)
     state = "trusted"
@@ -157,22 +164,46 @@ def test_terminal(
     assert not hook.exceptions(state, home / "one/.git")
 
 
-def test_rpc(home: Path) -> None:
+@pytest.mark.parametrize("stop", ["eof", "term", "kill"])
+def test_rpc(home: Path, stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
     import sys
 
+    signals: list[int] = []
+    killpg = os.killpg
+
+    def record(pid: int, sig: int) -> None:
+        signals.append(sig)
+        killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", record)
+    monkeypatch.setenv("STOP", stop)
     program = home / "codex"
     program.write_text(
         f"#!{sys.executable}\n"
         + """
-import sys,json
+import sys,json,signal,os
+stop = os.environ["STOP"]
+if stop == "kill":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 for line in sys.stdin:
     call=json.loads(line)
     if "id" not in call:continue
     reply={"initialize":{},"hooks/list":{"data":[{"hooks":[]}]},"experimentalFeature/list":{"data":[{"name":"hooks","enabled":False}]}}[call["method"]]
     print(json.dumps({"id":call["id"],"result":reply}),flush=True)
+with open("finished", "w") as f:
+    f.write("eof")
+if stop != "eof":
+    signal.pause()
 """
     )
     assert codex.listing(home / ".codex")["disabled"]
+    assert (home / "finished").read_text() == "eof"
+    assert signals == {
+        "eof": [],
+        "term": [signal.SIGTERM],
+        "kill": [signal.SIGTERM, signal.SIGKILL],
+    }[stop]
     program.write_text("#!/bin/sh\nexit 1\n")
     assert not (home / ".codex/hooks.json").exists()
 
