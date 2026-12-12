@@ -34,20 +34,24 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Look for `ok: 1 skill` or a higher count. Without a [private list](docs/adding-a-skill.md#check-for-private-names),
-the check skips private names. The preview shows where Claude Code, Codex,
-Antigravity and its T3 profiles would get links. If no agent is found, set
-one up and repeat the preview. To install all skills, run
+Expect `ok: 1 skill` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+The preview lists links for detected agents. If none appear, set up an agent
+and preview again. To install all skills, run
 
 ```sh
 uv run harness skills install
 ```
 
-Expect `installed` or `already installed`. For `left alone`, [check the reason](docs/adding-a-skill.md#common-problems).
-Start a new chat and ask your agent to use `centaur` to check a claim.
+Expect `installed` or `already installed`. Start a new chat and ask your
+agent to use `centaur` to check a claim.
 
-Keep this folder in place. Links reflect local edits and pulled changes.
-Run the install command again to pick up new skills.
+Links reflect edits immediately. After pulling changes, rerun install
+to link new skills and remove links to retired ones.
+
+**Moving or copying the repository?** Run `uv run harness onboard` in the
+new folder to redirect the links. A skill found only in the old copy keeps
+its link. If you delete that copy, run the same command in the remaining
+one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-problems).
 
 ## Contribute
 

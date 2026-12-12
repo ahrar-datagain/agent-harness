@@ -34,24 +34,26 @@ git clone PASTE_URL_HERE agent-harness
 cd agent-harness
 ```
 
-Git creates a folder and the second command takes you into it. You should see
-`README.md`, `packages/` and `skills/`. Run the remaining commands there.
+Run the remaining commands in the folder containing `README.md`, `packages/`
+and `skills/`.
 
 ```sh
 uv sync --frozen
 uv run harness skills validate
 ```
 
-uv installs or finds Python 3.15 and prepares `.venv` using the exact package
-versions in `uv.lock`. Look for `ok: 1 skill` or a higher count. A note that
-private names were skipped is expected on a new machine. Resolve any errors
-before editing.
+uv prepares `.venv` with Python 3.15 and the versions in `uv.lock`.
+Expect `ok: 1 skill` or more. A new machine may skip private names.
+Fix errors before editing.
+
+If you set `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, use a full path or start
+with `~/`. Codex reads skills from `~/.agents/skills` even with a custom
+`CODEX_HOME`. See [agent folders](docs/adding-a-skill.md#try-it-in-your-agent).
 
 ## Add a skill
 
-Follow [Add a skill](docs/adding-a-skill.md#create-a-branch) from the branch
-step. It shows how to create a template, edit it, refresh the list of files,
-try it in an agent and submit both the skill and the updated list.
+Start at [Create a branch](docs/adding-a-skill.md#create-a-branch) to write,
+check, try and submit a skill.
 
 ## Change code
 
