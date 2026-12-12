@@ -404,3 +404,23 @@ def test_lost_scope_check_detects_an_incorrect_permission() -> None:
     with patch.object(scope, "check_current_scope", side_effect=weak):
         bad = scopes.replay(case.id, case.project, case.payload_by_proposal[9][0])
     assert bad != case.expected[9] and bad.counts == (("mutations", 1),)
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_skill_presence_is_a_capability(required: bool) -> None:
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    need = Need("s", ("edit",), {"present": required}, kind="skill")
+
+    def result(fact: Fact):
+        return check_compatibility((need,), (fact,))[0]
+
+    contradicted = result(Fact("s", {"present": not required}))
+    assert (
+        contradicted.status == "incompatible"
+        and contradicted.reason == "present contradicted"
+    )
+    assert contradicted.waits
+    assert result(Fact("s", {"present": required})).status == "proved"
+    assert result(Fact("s", {})).status == "unknown"
+    assert result(Fact("s", {"present": int(required)})).status == "unknown"

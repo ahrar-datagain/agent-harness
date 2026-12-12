@@ -10,6 +10,8 @@ import pytest
 from harness_cli import main
 from harness_core import leak, matrix
 
+from .test_leak_cli import Repo
+
 ROOT = Path(__file__).resolve().parents[3]
 MATRIX = ROOT / "packages/harness-core/src/harness_core/matrix"
 
@@ -164,8 +166,6 @@ def test_history_includes_superseded_files_identities_and_messages(
     from harness_cli.release_check import export, history
     from harness_core.leak.repository import Repository
 
-    from .test_leak_cli import Repo
-
     local = Repo(tmp_path)
     local.git("config", "user.email", "example@users.noreply.github.com")
     local.add("guide", "example")
@@ -186,11 +186,13 @@ def test_history_includes_superseded_files_identities_and_messages(
     export(repo, tip, tmp_path / "tree")
     assert (tmp_path / "tree/guide").read_text() == "example"
     policy = leak.Ruleset.local(leak.Denylist.parse(term))
-    issues = history(repo, base, tip, policy)
-    assert len(issues) >= 4 and term not in str(issues)
-    assert "message" in str(issues) and "author" in str(issues)
+    issues, identities = history(repo, base, tip, policy)
+    (identity,) = identities
+    assert identity.commit == flagged and identity.role == "author"
+    assert len(issues) >= 2 and term not in str((issues, identities))
+    assert "message" in str(issues)
     assert "guide" in str(issues) and flagged[:12] in str(issues)
-    assert not history(repo, flagged, tip, policy)
+    assert history(repo, flagged, tip, policy) == ([], ())
 
 
 def test_worker_environment_does_not_inherit_the_caller(
@@ -252,8 +254,6 @@ def test_unpushable_or_empty_range_stops_before_exports(
     from unittest.mock import Mock
 
     from harness_cli import release_check
-
-    from .test_leak_cli import Repo
 
     local = Repo(tmp_path)
     local.add("guide", "one")
@@ -349,3 +349,221 @@ def test_reader_bound_includes_new_decision_modules(
         ]
         == "a" * 40
     )
+
+
+@pytest.fixture
+def release_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    """One real case, two real Git exports and a worker with one recorded observation."""
+    from dataclasses import asdict
+    from unittest.mock import Mock
+
+    from harness_cli import release_check as release
+
+    local = Repo(tmp_path)
+    local.git("config", "user.email", "example@users.noreply.github.com")
+    local.names("example" + "-private-marker")
+    monkeypatch.chdir(local.root)
+    monkeypatch.setenv("HOME", str(local.home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(local.home / ".config"))
+    folder = release.CORE / "matrix"
+    for path in (
+        folder / "inputs",
+        release.PIN.parent,
+        release.DRIVER.parent,
+        release.CORE / "skills",
+    ):
+        path.mkdir(parents=True)
+    key = "09.g.resume"
+    cases = json.loads((MATRIX / "cases.json").read_bytes())
+    cases["cases"] = [c for c in cases["cases"] if c["id"] == key]
+    inventory = json.loads((MATRIX / "inventory.json").read_bytes())
+    inventory["cases"] = {key: inventory["cases"][key]}
+    raw = json.dumps(inventory)
+    inputs = "inputs/2c-09.json"
+    local.add(str(folder / "cases.json"), json.dumps(cases))
+    local.add(
+        str(folder / inputs),
+        json.dumps({key: json.loads((MATRIX / inputs).read_bytes())[key]}),
+    )
+    local.add(str(folder / "inventory.json"), raw)
+    local.add(str(release.PIN), f'PIN = "{release.digest(raw.encode())}"\n')
+    local.add(str(release.CORE / "skills/budgets.toml"), "")
+    local.add("pyproject.toml", '[project]\nversion = "0.0.0"\n')
+    (case,) = matrix.corpus(resource_root=folder)
+    response = dict(
+        observations={"9": [asdict(case.expected[9])]}, issues=[], errors=[]
+    )
+    local.add(str(release.DRIVER), f"print({json.dumps(response)!r})\n")
+    local.commit()
+    base = local.git("rev-parse", "HEAD")
+    local.git("update-ref", "refs/remotes/origin/main", base)
+    monkeypatch.setattr(release, "checker_version", Mock(return_value=base))
+    monkeypatch.setattr(release.skills, "validate", Mock(release_id="example"))
+    monkeypatch.setattr(release, "binding", Mock(return_value={}))
+
+    def installed(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
+        return (), tree / release.CORE.parent
+
+    monkeypatch.setattr(release, "build", installed)
+    return local
+
+
+def test_new_private_pair_needs_one_acceptance_independent_of_config(
+    release_repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local = release_repo
+    term = "example" + "-private-marker"
+    local.git("config", "user.name", term)
+    local.add("guide", "one")
+    local.commit()
+    first = local.git("rev-parse", "HEAD")
+    local.add("guide", "two")
+    local.commit()
+    args = ["release", "check", "--json"]
+    assert main(args) == 3
+    out = capsys.readouterr().out
+    report = json.loads(out)
+    assert term not in out and "noreply" not in out
+    (notice,) = report["changes"]
+    assert "author" in notice and "git show" in notice and first in notice
+    assert not report["findings"] and report["digest"]
+    local.git("config", "user.name", "Example")
+    assert main([*args, "--accept", report["digest"]]) == 0
+    accepted = json.loads(capsys.readouterr().out)
+    assert accepted["accepted"] and accepted["changes"] == [notice]
+    assert accepted["matrix"]["executed"] == 1
+    local.add("commit:author-name", term)
+    local.commit(term)
+    assert main(args) == 3
+    leaked = json.loads(capsys.readouterr().out)
+    assert main([*args, "--accept", leaked["digest"]]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["accepted"] and term not in str(result)
+    assert "message" in str(result["findings"]) and "commit:author-name" in str(
+        result["findings"]
+    )
+
+
+def test_inventory_must_match_pin_even_after_acceptance(
+    release_repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_cli.release_check import PIN
+
+    release_repo.add(str(PIN), 'PIN = "' + "0" * 64 + '"\n')
+    release_repo.commit()
+    args = ["release", "check", "--json"]
+    assert main(args) == 3
+    digest = json.loads(capsys.readouterr().out)["digest"]
+    assert main([*args, "--accept", digest]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["accepted"] and report["matrix"]["executed"] == 1
+    (hold,) = report["holds"]
+    assert "inventory" in hold and "pin" in hold
+
+
+@pytest.mark.parametrize("target", ["candidate", "base", "neither"])
+def test_worker_must_leave_both_catalogs_intact(
+    release_repo: Repo, capsys: pytest.CaptureFixture[str], target: str
+) -> None:
+    from harness_cli.release_check import CORE, DRIVER
+
+    worker = DRIVER.read_text()
+    if target != "neither":
+        path = Path(target) / CORE / "matrix/inputs/2c-09.json"
+        worker += (
+            "from pathlib import Path\nimport sys\n"
+            f"p = Path(sys.argv[1]).parent / {str(path)!r}\n"
+            "p.write_bytes(p.read_bytes() + b'\\n')\n"
+        )
+    release_repo.add(str(DRIVER), worker + "\n")
+    release_repo.commit()
+    status = main(["release", "check", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert "installed_matrix" in report["seconds"] and not report["holds"]
+    if target == "neither":
+        assert status == 0 and report["matrix"]["executed"] == 1
+    else:
+        assert status == 1 and report["verdict"] == "unchecked"
+        assert "matrix" not in report
+
+
+def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_cli.release_check import changes, history
+    from harness_core.leak.repository import Repository
+
+    local = Repo(tmp_path)
+    local.git("config", "user.email", "example@users.noreply.github.com")
+    term = "example" + "-private-marker"
+    local.env["GIT_AUTHOR_NAME"] = term
+    local.add("guide", "one")
+    local.commit()
+    del local.env["GIT_AUTHOR_NAME"]
+    local.add("guide", "two")
+    local.commit()
+    base = local.git("rev-parse", "HEAD")
+    local.env["GIT_COMMITTER_NAME"] = term
+    local.add("guide", "three")
+    local.commit()
+    public = local.git("rev-parse", "HEAD")
+    monkeypatch.chdir(local.root)
+    repo = Repository.current()
+    policy = leak.Ruleset.local(leak.Denylist.parse(term))
+    assert history(repo, base, public, policy) == ([], ())
+    local.env["GIT_COMMITTER_EMAIL"] = "Example@users.noreply.github.com"
+    local.env["GIT_AUTHOR_NAME"] = term.upper()
+    local.add("guide", "four")
+    local.commit()
+    first = local.git("rev-parse", "HEAD")
+    local.add("guide", "five")
+    local.commit()
+    tip = local.git("rev-parse", "HEAD")
+    issues, pairs = history(repo, base, tip, policy)
+    assert not issues and len(pairs) == 2
+    assert {p.role for p in pairs} == {"author", "committer"}
+    assert all(p.commit == first for p in pairs)
+    report = changes(base, tip, {}, {}, identities=pairs)
+    assert len(report.details) == 2 and term not in str(report).lower()
+    assert (
+        report.digest
+        and report.digest != changes(base, tip, {}, {}, identities=pairs[:1]).digest
+    )
+
+
+def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_cli.release_check import changes, history
+    from harness_core.leak.repository import Repository
+
+    local = Repo(tmp_path)
+    local.add("guide", "example")
+    local.commit()
+    base = local.git("rev-parse", "HEAD")
+    raw = local.git("cat-file", "commit", base)
+    monkeypatch.chdir(local.root)
+    repo = Repository.current()
+    policy = leak.Ruleset.local(leak.Denylist.empty())
+    results: set[str] = set()
+    for spaces in ("  ", "   "):
+        commit = raw.replace(
+            "author Example <", f"parent {base}\nauthor Example{spaces}<"
+        )
+        _, output = local.call(
+            ["git", "hash-object", "-t", "commit", "-w", "--stdin"],
+            data=commit.encode(),
+        )
+        tip = output.strip()
+        assert local.git("show", "-s", "--format=%an", tip) == "Example"
+        _, pairs = history(repo, base, tip, policy)
+        (pair,) = pairs
+        # Hold both IDs and the role constant to isolate the pair in the digest.
+        from dataclasses import replace
+
+        report = changes(base, base, {}, {}, identities=(replace(pair, commit=base),))
+        assert report.digest
+        results.add(report.digest)
+    assert len(results) == 2
