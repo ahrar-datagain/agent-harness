@@ -150,14 +150,17 @@ _PLACEHOLDER_WORDS: Final = frozenset(
 )
 
 
+_VARIABLE: Final = r"[A-Za-z_][A-Za-z0-9_]*"
+_TEMPLATE: Final = r"\{\{[ \t]*" + _VARIABLE + r"[ \t]*\}\}"
+_REFERENCE: Final = re.compile(
+    rf"\$(?:{_VARIABLE}|[0-9]+)|[$#]\{{{_VARIABLE}\}}"
+    rf"|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s|{_TEMPLATE}"
+)
+
+
 def _placeholder(value: str) -> bool:
     v = value.strip()
-    if (
-        not v
-        or v == "%s"
-        or (v.startswith("${") and v.endswith("}"))
-        or (v.startswith("<") and v.endswith(">"))
-    ):
+    if not v or _REFERENCE.fullmatch(v) or (v.startswith("<") and v.endswith(">")):
         return True
     low = v.lower()
     return low in _PLACEHOLDER_WORDS or set(low) <= set("x*.-_")
@@ -245,7 +248,12 @@ _SCHEME_REVERSED: Final = re.compile(
     r"|spqma|pqma|lqssm|revreslqs|sptth|ptth)",
     re.IGNORECASE,
 )
-_USERINFO: Final = re.compile(r"[^/\s:@]{0,256}:(?P<p>[^/\s@]{1,1024})@")
+# A template field can contain blanks. Include any literal suffix in the
+# bounded candidate so a reference followed by text is not exempt.
+_USERINFO: Final = re.compile(
+    r"(?:\{\{[^{}:/@\r\n]{1,252}\}\})?[^/\s:@]{0,256}:"
+    r"(?:\{\{[^{}/@\r\n]{1,1020}\}\}[^/\s@]{0,1024}|[^/\s@]{1,1024})@"
+)
 _ATTRIBUTE_PATH: Final = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
 )
@@ -700,6 +708,12 @@ def _find_email(text: str) -> Iterator[Span]:
         dm = _DOMAIN.match(text, i + 1)
         if not lm or not dm:
             continue
+        # A connection's variable and its host can resemble an address.
+        # Only exempt a complete reference inside the userinfo field.
+        sep = text.rfind("://", max(0, i - MAX_BUILTIN_WIDTH), i)
+        if sep >= 0 and _USERINFO.fullmatch(text, sep + 3, i + 1):
+            if _REFERENCE.fullmatch(text, text.index(":", sep + 3, i) + 1, i):
+                continue
         local = lm.group()[::-1]
         domain = dm.group()
         if _email_allowed(local, domain, text[dm.end() : dm.end() + 1]):
@@ -754,6 +768,22 @@ def _local_host(text: str, end: int) -> bool:
         return False
 
 
+def _password_label(value: str) -> bool:
+    if not re.fullmatch(r"[a-z]+(?:[-_][a-z]+)*", value, re.IGNORECASE | re.ASCII):
+        return False
+    words = re.split("[-_]", value.lower())
+    return (
+        "".join(words) == "changeme"
+        or not _PLACEHOLDER_WORDS.isdisjoint(words)
+        or words[-1].endswith(("password", "passwd"))
+    )
+
+
+def _dsn_field(value: str) -> str:
+    # A variable starting with two hex digits is not percent-encoded.
+    return value if _REFERENCE.fullmatch(value) else unquote(value)
+
+
 def _example_pair(
     user: str, password: str, *, local: bool = False, strict: bool = False
 ) -> bool:
@@ -774,11 +804,12 @@ def _example_pair(
     if strict:
         return _placeholder(password)
     return (
-        password == user
+        _password_label(password)
+        or password == user
         or password.casefold() in _DEFAULT_PASSWORDS
         or _placeholder(password)
         or password == "…"
-        or (password.startswith("{") and password.endswith("}"))
+        or re.fullmatch(r"\{" + _VARIABLE + r"\}", password) is not None
     )
 
 
@@ -789,11 +820,20 @@ def is_example(
     if cls == "token.dsn":
         user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
         return _example_pair(
-            unquote(user),
-            unquote(password),
+            _dsn_field(user),
+            _dsn_field(password),
             local=logins is not None and _local_host(text, end),
             strict=logins is None,
         )
+    auth = _AUTH_SCHEME.match(text, start, end) if cls == "token.generic" else None
+    if auth is not None and auth["scheme"].lower() == "basic":
+        pair = _basic_pair(text[auth.end() : end], bool(auth["header"]))
+        # An empty field may mean the other alone is a service key.
+        if not pair or not all(pair):
+            return False
+        if logins is None and not _REFERENCE.fullmatch(pair[1]):
+            return False
+        return _example_pair(*pair)
     if logins is None:
         return False
     if cls == "path.home":
@@ -808,13 +848,8 @@ def is_example(
         )
     if cls != "token.generic":
         return False
-    auth = _AUTH_SCHEME.match(text, start, end)
     if auth is not None:
         value = text[auth.end() : end]
-        if auth["scheme"].lower() == "basic":
-            pair = _basic_pair(value, bool(auth["header"]))
-            # A token can occupy either field with the other left empty.
-            return bool(pair and all(pair) and _example_pair(*pair))
         if _PARAMETER.fullmatch(value) and text.startswith(
             ('"', "'", '\\"', "\\'"), end
         ):
@@ -1074,6 +1109,7 @@ def _digest() -> str:
         _RESERVED_TLDS,
         _IMAGE_TLDS,
         _PLACEHOLDER_WORDS,
+        _REFERENCE.pattern,
         _DEFAULT_PASSWORDS,
         _DSN_HOST.pattern,
         _PARAMETER.pattern,

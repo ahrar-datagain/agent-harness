@@ -338,7 +338,7 @@ def additional_forms() -> list[tuple[str, str, int]]:
         ("token.dsn", "https://app:" + value + host, 1),
         ("token.dsn", "redis://:" + value + host, 1),
         ("token.dsn", "postgres://app:%21" + value + host, 1),
-        ("token.dsn", "postgres://app:$" + value + host, 1),
+        ("token.dsn", "postgres://app:$" + "NAME-" + value + host, 1),
         ("token.generic", "Authorization: " + "Bearer " + value, 1),
         ("token.generic", f'PASSWORD="{punctuated}"', 1),
         ("token.generic", f"password='{punctuated}'", 1),
@@ -821,3 +821,68 @@ def test_ordinary_pairs_still_pass(user: str, password: str) -> None:
     assert not found(product, "Authorization: Basic " + base64.b64encode(pair).decode())
     for host in ("db", "localhost", "db.example.net"):
         assert not found(product, "https://" + f"{quote(user)}:{password}@{host}/")
+
+
+def _pair_samples(user: str, password: str) -> tuple[str, str]:
+    pair = f"{user}:{password}".encode()
+    return (
+        "Authorization: Basic " + base64.b64encode(pair).decode(),
+        "postgres://" + f"{user}:{password}@db/app",
+    )
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_only_complete_variable_fields_are_references(classes: frozenset[str]) -> None:
+    rules = Ruleset.local(classes=classes)
+    for address in (
+        "postgres://" + "$DB_USER:$DB_PASSWORD@$DB_HOST/app",
+        "https://" + "oauth2:$GITLAB_TOKEN" + "@gitlab.com/acme/app.git",
+    ):
+        assert not found(rules, address)
+    for reference in (
+        "$DB_PASSWORD",
+        "$1",
+        "%NAME%",
+        "%DB_PASSWORD%",
+        "%(name)s",
+        "#{name}",
+        "{{ name }}",
+        "$" + "{name}",
+        "$SERVICE_BACKEND_V42",
+        "%(SERVICE_BACKEND_V42)s",
+    ):
+        for sample in _pair_samples("app", reference):
+            assert not found(rules, sample)
+        assert not found(rules, 'token="' + reference + '"')
+        address = "https://" + f"app:{reference}@gitlab.com/group"
+        assert not found(rules, address)
+
+        for sample in _pair_samples(reference, "test123"):
+            assert found(rules, sample)
+        for sample in _pair_samples(mixed(24), reference):
+            assert found(rules, sample)
+    if classes == STRICT:
+        assert found(rules, "contact: $" + "developer" + "@gitlab.com")
+    for composite in (
+        "$NAME-tail",
+        "$1tail",
+        "$" + "{name}-tail",
+        "%NAME%tail",
+        "{{ name }}tail",
+    ):
+        for sample in _pair_samples("app", composite):
+            assert found(rules, sample)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["change-me", "your_password", "db-password", "mypassword", "insert_token_here"],
+)
+def test_product_password_labels(label: str) -> None:
+    product = Ruleset.local(classes=PRODUCT)
+    for sample in _pair_samples("app", label):
+        assert not found(product, sample)
+        assert found(Ruleset.local(), sample)
+    for value in ("test123", "password123", "hunter2"):
+        for sample in _pair_samples("app", value):
+            assert found(product, sample)
