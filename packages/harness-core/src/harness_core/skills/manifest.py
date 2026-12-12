@@ -104,26 +104,29 @@ def load(root: Path, pin: str) -> Manifest:
         raise HarnessError("skill_manifest_missing") from None
 
 
-def folders(root: Path) -> tuple[str, ...]:
+def names(root: Path) -> tuple[str, ...]:
     with tree.directory(root / "skills") as parent:
-        names = tuple(sorted(set(os.listdir(parent)) - {"manifest.json"}))
-        for name in names:
-            safe_name(name, what="skill")
-        return names
+        return tuple(sorted(set(os.listdir(parent)) - {"manifest.json"}))
+
+
+def folders(root: Path) -> tuple[str, ...]:
+    return tuple(safe_name(name, what="skill") for name in names(root))
+
+
+def entries(folder: Path) -> tuple[Entry, ...]:
+    return tuple(
+        Entry(rel, info.st_size, tree.read(folder / rel, info, digest=True).hex())
+        for rel, info in tree.inventory(folder).items()
+    )
 
 
 def build_manifest(release_root: Path, *, harness_version: str) -> bytes:
     """Return canonical bytes. This operation never updates an approved manifest."""
     try:
-        skills: dict[str, tuple[Entry, ...]] = {}
-        for name in folders(release_root):
-            folder = release_root / "skills" / name
-            skills[name] = tuple(
-                Entry(
-                    rel, info.st_size, tree.read(folder / rel, info, digest=True).hex()
-                )
-                for rel, info in tree.inventory(folder).items()
-            )
+        skills = {
+            name: entries(release_root / "skills" / name)
+            for name in folders(release_root)
+        }
         raw = encode(harness_version, skills)
         decode(raw)
         return raw

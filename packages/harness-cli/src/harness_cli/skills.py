@@ -3,32 +3,189 @@
 import argparse
 import json
 import os
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from pathlib import Path
 from typing import Never
 
-from harness_core import leak, paths, skills
+from harness_core import files, leak, paths, skills
 from harness_core.errors import HarnessError
+from harness_core.leak.scan import Scanner
+from harness_core.skills import manifest, tree, validation
+
+_NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
+_MESSAGES = {
+    "skill_checkout_missing": (
+        "No agent-harness checkout found.",
+        "Run inside the checkout or pass --release-root DIR.",
+    ),
+    "skill_name_invalid": ("Invalid skill name.", _NAMING),
+    "skill_exists": ("This skill already exists.", "Choose another name. " + _NAMING),
+    "skill_description_invalid": (
+        "Invalid description.",
+        "Give --description a nonempty single line of text.",
+    ),
+    "skill_frontmatter": (
+        "Invalid front matter.",
+        "Put only name and description on separate lines between --- markers. Quote both values.",
+    ),
+    "skill_extra_field": (
+        "The field {field} is not portable.",
+        "Remove it. Only name and description are portable.",
+    ),
+    "skill_name_mismatch": (
+        "The name differs from the folder.",
+        "Set name to the exact skill folder name.",
+    ),
+    "skill_link_invalid": (
+        "Broken or unsafe link.",
+        "Check the reference label and link to an existing file inside this skill.",
+    ),
+    "skill_tool_reference": (
+        "A tool name ties this skill to one agent.",
+        "Describe the action in plain words or move tool details to references/hosts/NAME.md.",
+    ),
+    "skill_leak": ("Private content matched rule {rule}.", "{hint}"),
+    "skill_manifest_missing": (
+        "The manifest is missing or unreadable.",
+        "Check permissions and run harness skills update.",
+    ),
+    "skill_manifest_mismatch": (
+        "The manifest is out of date.",
+        "Run harness skills update.",
+    ),
+    "skill_manifest_invalid": (
+        "The skill inventory is invalid.",
+        "Give each skill a unique folder and a nonempty SKILL.md, then run harness skills update.",
+    ),
+    "skill_tree_changed": (
+        "Files changed during this check.",
+        "Finish editing and run harness skills update again.",
+    ),
+    "skill_tree_unreadable": (
+        "Cannot read the skill files.",
+        "Check permissions and save the files as UTF-8.",
+    ),
+    "skill_tree_type": (
+        "The skill contains a link or special file.",
+        "Use only ordinary files and folders.",
+    ),
+    "skill_tree_path": (
+        "Ambiguous or invalid file name.",
+        "Use portable names that differ even in lowercase.",
+    ),
+    "paths_name_invalid": ("Invalid folder name.", _NAMING),
+    "skill_budget_invalid": (
+        "Cannot use this size configuration.",
+        "Check --budget-config or use the default limits.",
+    ),
+    "skill_over_budget": (
+        "Skill size reaches the limit{sizes}.",
+        "Shorten SKILL.md or split the skill.",
+    ),
+    "leak_denylist_missing": (
+        "The required private-terms list is missing.",
+        "Provide --denylist PATH or create {list_path}.",
+    ),
+    "leak_denylist_bad_regex": (
+        "Invalid private-terms pattern.",
+        "Correct the regular expression or use one plain term per line.",
+    ),
+    "leak_denylist_entry_too_short": (
+        "A private term is too short.",
+        "Use at least three characters per term.",
+    ),
+    "leak_list_unreadable": (
+        "Cannot read the private-terms list.",
+        "Check permissions and use UTF-8 text.",
+    ),
+    "leak_sealed_salt_mismatch": (
+        "The salt and sealed list do not match.",
+        "Supply the salt used to seal the list.",
+    ),
+    "skill_write_failed": (
+        "Cannot write the skill files.",
+        "Check checkout permissions and run harness skills update.",
+    ),
+}
+
+
+def _list_path() -> str:
+    base = "$XDG_CONFIG_HOME" if os.environ.get("XDG_CONFIG_HOME") else "~/.config"
+    return base + "/agent-harness/leak-denylist.txt"
+
+
+def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
+    key = "skill_extra_field" if problem.field else problem.code
+    what, fix = _MESSAGES.get(
+        key,
+        (
+            "The check could not finish.",
+            "Check your files and options with harness skills --help.",
+        ),
+    )
+    path = "skills"
+    if problem.path and scanner:
+        path += "/" + scanner.display(problem.path)
+    if problem.line:
+        path += f":{problem.line}"
+    facts = problem.detail or {}
+    sizes = "".join(
+        f" ({k.removesuffix('_limit')} {facts.get(k.removesuffix('_limit'))}, limit {v})"
+        for k, v in facts.items()
+        if k.endswith("_limit")
+    )
+    words = (what + "  " + fix).format(
+        field=scanner.display(problem.field) if scanner else "",
+        rule=problem.rule,
+        hint=leak.fix_hint(problem.rule),
+        list_path=_list_path(),
+        sizes=sizes,
+    )
+    return f"{path}  {words}  [{problem.code}]"
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Never:
+        if self.prog == "harness skills new":
+            self.exit(
+                2,
+                f'Use harness skills new NAME --description "TEXT". {_NAMING} [skill_usage]\n',
+            )
         self.exit(2, "error code=skill_usage see=harness-skills-help\n")
 
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = Parser(prog="harness skills", allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
-    validate = commands.add_parser("validate", allow_abbrev=False)
-    validate.add_argument("--release-root", type=Path, required=True)
-    validate.add_argument("--harness-version")
-    lists = validate.add_mutually_exclusive_group()
-    lists.add_argument("--denylist", type=Path)
-    lists.add_argument("--sealed-list", type=Path)
-    validate.add_argument("--salt-fd", type=int)
-    validate.add_argument("--budget-config", type=Path)
+    for verb, help_text in (
+        ("new", "Create a skill and update the manifest."),
+        ("update", "Rebuild the manifest and check all skills."),
+        ("validate", "Check the manifest and all skill files."),
+    ):
+        command = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument(
+            "--release-root",
+            type=Path,
+            help="checkout root (default: nearest checkout)",
+        )
+        if verb == "new":
+            command.add_argument("name", metavar="NAME", help=_NAMING)
+            command.add_argument("--description", required=True, metavar="TEXT")
+        if verb == "validate":
+            command.add_argument("--harness-version")
+            lists = command.add_mutually_exclusive_group()
+            lists.add_argument("--denylist", type=Path)
+            lists.add_argument("--sealed-list", type=Path)
+            command.add_argument(
+                "--require-denylist",
+                action="store_true",
+                help="refuse to check without a private-terms list",
+            )
+            command.add_argument("--salt-fd", type=int)
+            command.add_argument("--budget-config", type=Path)
     for action in ("check", "repair"):
         check = commands.add_parser(
             action,
@@ -61,41 +218,185 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     if args.action == "validate":
         if (args.sealed_list is None) != (args.salt_fd is None):
             parser.error("paired options")
-    elif any(not all(item.partition("=")) for item in args.home):
+    elif args.action in ("check", "repair") and any(
+        not all(item.partition("=")) for item in args.home
+    ):
         parser.error("home")
     return args
 
 
-def _validate(args: argparse.Namespace) -> int:
-    if args.sealed_list is None:
-        source = args.denylist or paths.resolve().leak_denylist
-        rules = leak.Ruleset.local(leak.Denylist.load(source))
-    else:
+def _checkout(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit.resolve()
+    here = Path.cwd()
+    for folder in (here, *here.parents):
+        if (folder / "pyproject.toml").is_file() and all(
+            (folder / item).is_dir()
+            for item in ("packages/harness-cli", "packages/harness-core", "skills")
+        ):
+            return folder
+    raise HarnessError("skill_checkout_missing")
+
+
+def _rules(args: argparse.Namespace) -> leak.Ruleset:
+    if args.action == "validate" and args.sealed_list is not None:
         sealed = leak.SealedDenylist.load(args.sealed_list)
         with os.fdopen(os.dup(args.salt_fd), "r", encoding="ascii") as stream:
             salt = leak.Salt.from_hex(stream.read().strip())
-        rules = leak.Ruleset.ci(sealed, salt)
-    result = skills.validate(
-        args.release_root,
-        harness_version=args.harness_version
-        if args.harness_version is not None
-        else version("harness-core"),
-        ruleset=rules,
-        budgets=skills.Budgets.load(args.budget_config),
-    )
-    for note in result.notes:
-        print(note, file=sys.stderr)
+        return leak.Ruleset.ci(sealed, salt)
+    explicit = args.denylist if args.action == "validate" else None
+    source = explicit or paths.resolve().leak_denylist
+    try:
+        private = leak.Denylist.load(source)
+    except leak.LeakError as exc:
+        if (
+            exc.code != "leak_denylist_missing"
+            or explicit is not None
+            or source.is_symlink()
+            or (args.action == "validate" and args.require_denylist)
+        ):
+            raise
+        print(
+            f"Note: private names were not checked. Add one term per line to {_list_path()}. Built-in secret checks still run.",
+            file=sys.stderr,
+        )
+        private = leak.Denylist.empty()
+    return leak.Ruleset.local(private)
+
+
+def _new(root: Path, name: str, description: str) -> None:
+    if (
+        not re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", name)
+        or len(name) > 64
+        or name == "synced"
+    ):
+        raise HarnessError("skill_name_invalid")
+    if not description.strip() or not description.isprintable():
+        raise HarnessError("skill_description_invalid")
+    entry = f"""---
+name: "{name}"
+description: {json.dumps(description, ensure_ascii=False)}
+---
+
+# {name}
+
+## When to use this skill
+
+Describe the request that should trigger this skill.
+
+## Steps
+
+1. List the inputs you need.
+2. Explain how to produce the result.
+
+## Check the result
+
+Describe what success looks like and how to verify it.
+"""
+    with tree.directory(root / "skills") as parent:
+        if name in {item.casefold() for item in os.listdir(parent)}:
+            raise HarnessError("skill_exists")
+        try:
+            os.mkdir(name, dir_fd=parent)
+        except FileExistsError:
+            raise HarnessError("skill_exists") from None
+    if not files.atomic_write(
+        root / "skills" / name / "SKILL.md", entry.encode(), mode=0o644, replace=False
+    ):
+        raise HarnessError("skill_exists")
+
+
+def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
+    target = root / "skills/manifest.json"
+    data = skills.build_manifest(root, harness_version=harness_version)
+    try:
+        old = tree.read(target)
+    except FileNotFoundError:
+        old = None
+    if old == data:
+        print("Manifest is up to date.")
+        return
+    try:
+        before: Mapping[str, tuple[manifest.Entry, ...]] = (
+            manifest.decode(old).skills if old is not None else {}
+        )
+    except HarnessError:
+        print("The old manifest was invalid. Rebuilding the inventory.")
+        before = {}
+    after = manifest.decode(data).skills
+    files.atomic_write(target, data, mode=0o644)
+    for name in sorted(before.keys() | after.keys()):
+        if before.get(name) != after.get(name):
+            change = (
+                "Added"
+                if name not in before
+                else "Removed"
+                if name not in after
+                else "Changed"
+            )
+            print(change, scanner.display(name))
+
+
+def _author(args: argparse.Namespace) -> int:
+    scanner = None
+    try:
+        root = _checkout(args.release_root)
+        rules = _rules(args)
+        scanner = Scanner(rules)
+        harness_version = (
+            args.harness_version
+            if args.action == "validate" and args.harness_version is not None
+            else version("harness-core")
+        )
+        if args.action == "new":
+            _new(root, args.name, args.description)
+        failure = None
+        if args.action in ("new", "update"):
+            try:
+                _update(root, harness_version, scanner)
+            except HarnessError as exc:
+                # A missing entry can prevent a rebuild. Still check every readable skill.
+                failure = exc
+        result = validation.review(
+            root,
+            harness_version=harness_version,
+            ruleset=rules,
+            budgets=skills.Budgets.load(
+                args.budget_config if args.action == "validate" else None
+            ),
+        )
+        for note in result.notes:
+            print(note, file=sys.stderr)
+        if failure and not any(p.code == failure.code for p in result.problems):
+            result.problems.append(validation.Problem("manifest.json", failure.code))
+        if result.release is not None and not result.problems:
+            print(f"ok: {len(result.release.skills)} skills")
+            return 0
+        problems = result.problems
+    except HarnessError as exc:
+        problems = [validation.Problem("", exc.code, detail=exc.detail)]
+    except OSError:
+        problems = [
+            validation.Problem(
+                "",
+                "skill_write_failed"
+                if args.action in ("new", "update")
+                else "skill_tree_unreadable",
+            )
+        ]
+    for problem in problems:
+        print(_message(problem, scanner), file=sys.stderr)
     print(
-        f"ok release_id={result.release_id} skills={len(result.skills)} files={sum(map(len, result.skills.values()))}"
+        f"{len(problems)} problem{'s' if len(problems) != 1 else ''}", file=sys.stderr
     )
-    return 0
+    return 1
 
 
 def run(argv: Sequence[str]) -> int:
     args = _parse(argv)
+    if args.action not in ("check", "repair"):
+        return _author(args)
     try:
-        if args.action == "validate":
-            return _validate(args)
         homes: list[skills.Home] = []
         for item in args.home:
             provider, _, directory = item.partition("=")

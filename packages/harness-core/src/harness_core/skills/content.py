@@ -3,9 +3,11 @@
 import html
 import json
 import re
-from collections.abc import Collection
+from bisect import bisect_right
+from collections.abc import Collection, Iterator
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from harness_core import markdown
@@ -38,22 +40,44 @@ def _scalar(value: str) -> str:
     return result
 
 
-def frontmatter(text: str, name: str) -> str:
-    lines = text.replace("\r\n", "\n").split("\n", 4)
-    if len(lines) < 4 or lines[0] != "---" or lines[3] != "---":
-        raise HarnessError("skill_frontmatter")
-    fields: dict[str, str] = {}
+class TextIssue(NamedTuple):
+    code: str
+    line: int
+    field: str = ""
+
+
+def frontmatter(text: str, name: str) -> tuple[str, int, list[TextIssue]]:
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines[0] != "---":
+        return "", 0, [TextIssue("skill_frontmatter", 1)]
     try:
-        for line in lines[1:3]:
-            label, sep, value = line.partition(": ")
-            if label not in ("name", "description") or label in fields or not sep:
-                raise ValueError
-            fields[label] = _scalar(value)
+        end = lines.index("---", 1)
     except ValueError:
-        raise HarnessError("skill_frontmatter") from None
-    if fields["name"] != name:
-        raise HarnessError("skill_name_mismatch")
-    return fields["description"]
+        return "", 0, [TextIssue("skill_frontmatter", 1)]
+    fields: dict[str, tuple[str, int]] = {}
+    issues: list[TextIssue] = []
+    for number, line in enumerate(lines[1:end], 2):
+        label, sep, value = line.partition(": ")
+        if label not in ("name", "description"):
+            key = line.partition(":")[0]
+            field = key if ":" in line and re.fullmatch(r"[A-Za-z][\w-]*", key) else ""
+            issues.append(TextIssue("skill_frontmatter", number, field))
+            continue
+        if label in fields or not sep:
+            issues.append(TextIssue("skill_frontmatter", number))
+            continue
+        try:
+            fields[label] = _scalar(value), number
+        except ValueError:
+            fields[label] = "", number
+            issues.append(TextIssue("skill_frontmatter", number))
+    if set(fields) != {"name", "description"}:
+        issues.append(TextIssue("skill_frontmatter", end + 1))
+    actual, line_number = fields.get("name", ("", 0))
+    if actual and actual != name:
+        issues.append(TextIssue("skill_name_mismatch", line_number))
+    description, number = fields.get("description", ("", 0))
+    return description, number, issues
 
 
 # Native identifiers and orchestrator families. The adapter catalog may add names.
@@ -92,37 +116,36 @@ _CONTEXT = re.compile(
 _CODE = re.compile(rf"\b{_VERB}\b")
 
 
-def portable(
+def tool_positions(
     text: str, extra: Collection[str], regions: tuple[markdown.Span, ...]
-) -> None:
+) -> Iterator[int]:
     previous = None
     for match in _TOKEN.finditer(text):
         token = match[0]
         if token in _IDENTIFIERS or token in extra or token.startswith(_FAMILIES):
-            raise HarnessError("skill_tool_reference")
-        # Match qualified identifiers without reserving verbs like "wait" in prose.
+            yield match.start()
         if previous and text[previous.end() : match.start()] == ".":
             qualified = text[previous.start() : match.end()]
             if qualified in _IDENTIFIERS or qualified in extra:
-                raise HarnessError("skill_tool_reference")
+                yield previous.start()
         previous = match
-    if _CONTEXT.search(text) or any(
-        _CODE.search(text, span.start, span.end)
-        for span in regions
-        if span.kind in markdown.CODE
-    ):
-        raise HarnessError("skill_tool_reference")
+    for match in _CONTEXT.finditer(text):
+        yield match.start()
+    for span in regions:
+        if span.kind in markdown.CODE:
+            for match in _CODE.finditer(text, span.start, span.end):
+                yield match.start()
 
 
 class _HTML(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self.destinations: list[str] = []
+        self.destinations: list[tuple[str, int]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         for name, value in attrs:
             if name in ("href", "src") and value is not None:
-                self.destinations.append(value)
+                self.destinations.append((value, self.getpos()[0]))
 
 
 def _check_destination(value: str, path: str, files: Collection[str]) -> None:
@@ -157,26 +180,44 @@ def _check_destination(value: str, path: str, files: Collection[str]) -> None:
 
 def check_text(
     path: str, text: str, files: Collection[str], extra: Collection[str]
-) -> None:
+) -> list[TextIssue]:
     regions = markdown.spans(text)
+    newlines = [m.start() for m in re.finditer("\n", text)]
+    issues: list[TextIssue] = []
+
+    def line(offset: int) -> int:
+        return bisect_right(newlines, offset) + 1
+
+    def link(value: str, number: int) -> None:
+        try:
+            _check_destination(value, path, files)
+        except HarnessError as failure:
+            issues.append(TextIssue(failure.code, number))
+
     if not re.fullmatch(r"references/hosts/[^/]+\.md", path):
-        portable(text, extra, regions)
-    refs: set[str] = set()
+        issues.extend(
+            TextIssue("skill_tool_reference", line(pos))
+            for pos in tool_positions(text, extra, regions)
+        )
+    refs: list[tuple[str, int]] = []
     definitions: set[str] = set()
     for span in regions:
         if span.kind not in ("link", "reference", "definition"):
             continue
         value = markdown.unescape(text[span.start : span.end])
         if span.kind == "link":
-            _check_destination(html.unescape(value), path, files)
+            link(html.unescape(value), line(span.start))
+        elif span.kind == "reference":
+            refs.append((" ".join(value.casefold().split()), line(span.start)))
         else:
-            labels = refs if span.kind == "reference" else definitions
-            labels.add(" ".join(value.casefold().split()))
-    if refs - definitions:
-        raise HarnessError("skill_link_invalid")
+            definitions.add(" ".join(value.casefold().split()))
+    for label, number in refs:
+        if label not in definitions:
+            issues.append(TextIssue("skill_link_invalid", number))
     if "<" in text:
         parser = _HTML()
         parser.feed(markdown.mask_code(text))
         parser.close()
-        for value in parser.destinations:
-            _check_destination(value, path, files)
+        for value, number in parser.destinations:
+            link(value, number)
+    return issues
