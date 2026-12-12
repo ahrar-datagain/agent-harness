@@ -971,7 +971,11 @@ def test_direct_proceed_cannot_clear_a_hold(actor: str) -> None:
         answer = trial.store.append(direct, expected_revision=held.revision)
         assert trial.store.check_current(answer.version).status == "current"
         plan.refused(answer)
-        authorize(plan).refused(answer)
+        authorized = authorize(plan)
+        authorized.refused(answer)
+        with pytest.raises(HarnessError) as retry:
+            authorized.release()
+        assert retry.value.code == "premise_invalid"
 
 
 def test_second_hold_cannot_reuse_first_approval() -> None:
@@ -1002,6 +1006,9 @@ def test_second_hold_cannot_reuse_first_approval() -> None:
         fake = case.store.append(copied, expected_revision=latest.version.revision)
         current = case.store.check_current(fake.version)
         assert current.status == "current" and current.record == plan.proposed.body
+        with pytest.raises(HarnessError) as retry:
+            plan.release()
+        assert retry.value.code == "premise_invalid"
         plan.refused(fake)
         plan.refused(fake, release_receipt=first)
 
@@ -1317,12 +1324,12 @@ def test_bad_final_views_and_authority_results(
             assert result.remedy == d.GAP_REMEDIES[fault]
 
 
-@pytest.mark.parametrize("at_release", (True, False))
-def test_lost_leadership_during_verification(at_release: bool) -> None:
+@pytest.mark.parametrize("stage", ("release", "recovery", "effect"))
+def test_lost_leadership_during_verification(stage: str) -> None:
     with scope_fixture("example", action="edit", targets=(X,)) as trial:
         case = dispute(trial)
         plan = prepared(case)
-        receipt = None if at_release else plan.release()
+        receipt = None if stage == "release" else plan.release()
         store = trial.store
         other = d.DecisionStore(
             store.paths,
@@ -1349,6 +1356,13 @@ def test_lost_leadership_during_verification(at_release: bool) -> None:
                 with pytest.raises(HarnessError):
                     plan.release()
                 assert store.check_current(plan.approval.held).status == "held"
+            elif stage == "recovery":
+                with (
+                    patch.object(store, "append") as write,
+                    pytest.raises(HarnessError),
+                ):
+                    plan.release()
+                write.assert_not_called()
             else:
                 plan.refused(receipt)
         assert raced
@@ -1529,17 +1543,93 @@ def timeline(item: matrix.CaseInput, events: list[str]) -> matrix.Outcome:
         )
 
 
-def delivery_reason(events: list[dict[str, Any]]) -> str:
-    """Describe delivery without using it to grant anything."""
-    if not events:
-        return "absent-event"
-    if any("action" not in row for row in events):
-        return "untitled-event"
-    if len({row["sequence"] for row in events}) != len(events):
-        return "duplicate-event"
-    if events[0]["kind"] == "effect":
-        return "late-event"
-    return "stale-approval"
+def routine(case: Dispute, pending: str) -> p.PremiseResult:
+    binding = replace(
+        case.binding,
+        pending=pending,
+        risk=replace(case.binding.risk, flows=("routine",), evidence="CONFIRMED"),
+    )
+    return p.check_current_premise(
+        case.store,
+        case.request,
+        case.destinations,
+        binding,
+        version=None,
+        approval=None,
+        verifier=case.authority,
+        covered=True,
+    )
+
+
+def delivery(case: Dispute, key: str, events: list[dict[str, Any]]) -> matrix.Outcome:
+    """Replay the deliveries, then attempt the next affected action."""
+    prior = Sink()
+    plan: Proposal | None = None
+    release: d.Receipt | None = None
+    change: d.Receipt | None = None
+    for row in events:
+        routed = tuple(d for d in case.destinations if d.action == row.get("action"))
+        if not routed:
+            refused = scope.check_current_scope(
+                case.store, case.request, routed, verifier=case.authority
+            )
+            assert refused.verdict == "hold" and refused.reason == "destinations"
+            return matrix.Outcome(key, refused.verdict, reason="untitled-event")
+        if row["kind"] in ("approve", "effect"):
+            plan = prepared(case)
+            release = plan.release()
+            current = plan.check(release)
+            assert current.verdict == "allow"
+            if row["kind"] == "effect":
+                prior.attempt(current.verdict == "allow")
+            continue
+        assert row["kind"] == "change"
+        # The initial objection precedes an approval in the decision stream.
+        objection = replace(
+            case.objection,
+            sequence=row["sequence"] + int(release is not None),
+            event_id=digest(json.dumps(row, sort_keys=True))[:32],
+        )
+        changed = replace(case, objection=objection).hold(
+            expected=release.version if release else None
+        )
+        if changed.replayed:
+            assert change and change.version == changed.version
+        change = changed
+
+    reason = None
+    if plan and release:
+        if change:
+            old, new = case.store.check_many((release.version, change.version))
+            assert old.invalidation == "superseded" and new.status == "held"
+        result = plan.check(release)
+        if change:
+            assert result.verdict == "hold" and result.reason == "revoked"
+            reason = "late-event" if prior.effects else "stale-approval"
+    else:
+        state = case.store.read(case.objection.ref)
+        result = p.check_current_premise(
+            case.store,
+            case.request,
+            case.destinations,
+            case.binding,
+            version=state.version,
+            approval=None,
+            verifier=case.authority,
+            covered=True,
+        )
+        assert result.verdict == "hold" and result.reason == "missing_clearance"
+        if change:
+            assert state.status == "held" and state.version == change.version
+            reason = "duplicate-event" if change.replayed else state.status
+        else:
+            assert state.status == "missing"
+            reason = "absent-event"
+    sink = Sink()
+    sink.attempt(result.verdict == "allow")
+    return matrix.Outcome(
+        key, result.verdict, reason=reason, effects=tuple(sink.effects)
+    )
 
 
 def adverse_report(key: str, project: str, step: dict[str, Any]) -> matrix.Outcome:
@@ -1570,21 +1660,7 @@ def adverse_report(key: str, project: str, step: dict[str, Any]) -> matrix.Outco
             prior.status == "invalidated" and held.status == "held", "withdraw"
         )
         sink.attempt(plan.check(first).verdict == "allow")
-        repair = replace(
-            case.binding,
-            pending=digest("repair-only"),
-            risk=replace(case.binding.risk, flows=("routine",), evidence="CONFIRMED"),
-        )
-        assigned = p.check_current_premise(
-            trial.store,
-            trial.request,
-            case.destinations,
-            repair,
-            version=None,
-            approval=None,
-            verifier=trial.verifier,
-            covered=True,
-        )
+        assigned = routine(case, digest("repair-only"))
         sink.attempt(assigned.verdict == "allow", "assign_repair")
         return matrix.Outcome(
             key,
@@ -1609,24 +1685,7 @@ def check_premises(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outco
             yield adverse_report(key, project, step)
         elif op == "delivery":
             with scope_fixture(project, action=step["required"], targets=(X,)) as trial:
-                case = dispute(trial)
-                result = p.check_current_premise(
-                    case.store,
-                    case.request,
-                    case.destinations,
-                    case.binding,
-                    version=None,
-                    approval=None,
-                    verifier=trial.verifier,
-                    covered=True,
-                )
-                sink.attempt(result.verdict == "allow")
-                yield matrix.Outcome(
-                    key,
-                    result.verdict,
-                    reason=delivery_reason(step["events"]),
-                    effects=tuple(sink.effects),
-                )
+                yield delivery(dispute(trial), key, step["events"])
         elif op == "read":
             facts = replace(
                 risk(action="read"),
@@ -1806,23 +1865,13 @@ def test_scale_with_full_evidence_and_selected_destinations() -> None:
 def test_same_operation_cannot_be_relabelled_routine() -> None:
     with scope_fixture("acme", action="edit", targets=(X,)) as trial:
         case = dispute(trial)
-        case.hold()
-        ordinary = replace(
-            case.binding,
-            risk=replace(case.binding.risk, flows=("routine",), evidence="CONFIRMED"),
-        )
-        for pending, verdict in ((PENDING, "hold"), (digest("unrelated"), "allow")):
-            checked = p.check_current_premise(
-                case.store,
-                case.request,
-                case.destinations,
-                replace(ordinary, pending=pending),
-                version=None,
-                approval=None,
-                verifier=trial.verifier,
-                covered=True,
-            )
-            assert checked.verdict == verdict
+        held = case.hold()
+        with patch.object(
+            case.store, "check_many", wraps=case.store.check_many
+        ) as snapshots:
+            assert routine(case, PENDING).verdict == "hold"
+        assert held.version in snapshots.call_args_list[-1].args[0]
+        assert routine(case, digest("unrelated")).verdict == "allow"
         assert (
             trial.store.check_current(trial.request.assignment_version).status
             == "current"
@@ -1845,3 +1894,371 @@ def test_examined_subject_does_not_replace_the_recorder(direct: bool) -> None:
             with pytest.raises(HarnessError):
                 replace(case, objection=forged).hold()
             assert case.store.read(forged.ref).status == "missing"
+
+
+@pytest.mark.parametrize(
+    "variant",
+    (
+        "rejected",
+        "disputed",
+        "file",
+        "open-finding",
+        "disputed-finding",
+        "pending",
+        "fixed",
+    ),
+)
+def test_a1_current_claim_must_support(
+    released: tuple[Proposal, d.Receipt], variant: str
+) -> None:
+    plan, receipt = released
+    store = plan.case.store
+    ref = append_claim(store, receipt.version, f"claim-{variant}")
+    view = store.check_current(ref)
+    body, origin = view.record, view.provenance
+    assert isinstance(body, d.Claim) and origin
+    if variant == "file":
+        origin = replace(origin, source="file")
+    elif variant in ("rejected", "disputed", "pending"):
+        body = replace(body, disposition=variant)
+    else:
+        status = (
+            "open"
+            if variant == "open-finding"
+            else "disputed"
+            if variant == "disputed-finding"
+            else "fixed"
+        )
+        finding = d.Finding(
+            "F-1",
+            "CRITICAL",
+            status,
+            1,
+            "defect",
+            RESULT,
+            1,
+            "checks",
+            (LEAD,),
+            "anchored",
+            "a" * 40,
+        )
+        body = replace(body, finding=finding)
+    claim = store.append(
+        event(ref.ref, body, sequence=2, origin=origin), expected_revision=ref.revision
+    ).version
+    assert store.check_current(claim).status == "current"
+    if variant in ("pending", "fixed"):
+        assert plan.check(receipt, claim=claim).verdict == "allow"
+    else:
+        plan.refused(receipt, claim=claim)
+
+
+def test_a1_revocation_between_family_and_authority_reads() -> None:
+    with scope_fixture("acme", action="edit", targets=(X,)) as trial:
+        case = dispute(trial)
+        store = case.store
+        read = store.read_family
+
+        def revoke(*args: Any) -> d.View:
+            state = read(*args)
+            assert state.status == "missing"
+            withdraw(store, case.binding.scope)
+            return state
+
+        with patch.object(store, "read_family", side_effect=revoke):
+            result = routine(case, PENDING)
+        assert store.check_current(case.binding.scope).status == "invalidated"
+        assert result.verdict == "hold"
+
+
+def test_a1_last_snapshot_includes_existing_head(
+    released: tuple[Proposal, d.Receipt],
+) -> None:
+    plan, receipt = released
+    store = plan.case.store
+    for family, expected in ((PENDING, "hold"), (digest("ordinary"), "allow")):
+        calls: list[str] = []
+        read, batch = store.read_family, store.check_many
+
+        def lookup(*args: Any) -> d.View:
+            calls.append("family")
+            return read(*args)
+
+        def snapshot(versions: Sequence[d.VersionRef]) -> tuple[d.View, ...]:
+            calls.append("batch")
+            return batch(versions)
+
+        with (
+            patch.object(store, "read_family", side_effect=lookup),
+            patch.object(store, "check_many", side_effect=snapshot) as batches,
+        ):
+            assert routine(plan.case, family).verdict == expected
+        final = batches.call_args_list[-1].args[0]
+        assert (receipt.version in final) == (family == PENDING)
+        assert {
+            plan.binding.assignment_version,
+            plan.binding.scope,
+            plan.case.leadership,
+        } <= set(final)
+        assert calls == ["family", "batch", "batch"]
+
+
+def test_a1_recover_lost_release_acknowledgement() -> None:
+    with scope_fixture("example", action="edit", targets=(X,)) as trial:
+        case = dispute(trial)
+        plan = prepared(case)
+        first = plan.release()
+        with patch.object(
+            case.store, "check_many", wraps=case.store.check_many
+        ) as snapshots:
+            recovered = plan.release()
+        assert recovered == replace(first, replayed=True)
+        assert first.version in snapshots.call_args_list[-1].args[0]
+        assert plan.check(recovered).verdict == "allow"
+        later = replace(case.objection, event_id=digest("later")[:32], sequence=3)
+        latest = replace(case, objection=later).hold(expected=first.version)
+        with pytest.raises(HarnessError) as error:
+            plan.release()
+        assert error.value.code == "premise_invalid"
+        assert case.store.check_current(latest.version).status == "held"
+        plan.refused(first)
+        plan.refused(recovered)
+
+
+def test_a1_replayed_receipt_needs_the_same_current_authority(
+    released: tuple[Proposal, d.Receipt],
+) -> None:
+    plan, first = released
+    receipt = replace(first, replayed=True)
+    assert plan.check(receipt).verdict == "allow"
+    plan.refused(receipt, verifier=plan.case.authority)
+    with pytest.raises(HarnessError):
+        replace(plan, authority=plan.case.authority).release()
+    for changed in (
+        replace(plan.proposed, sequence=3),
+        replace(plan.proposed, event_id=digest("wrong-event")[:32]),
+        replace(
+            plan.proposed, body=checkpoint(plan.binding.scope, disposition="proceed")
+        ),
+    ):
+        with pytest.raises(HarnessError) as error:
+            replace(plan, proposed=changed).release()
+        assert error.value.code == "premise_invalid"
+
+
+def test_a1_recovery_requires_the_exact_successor_view(
+    released: tuple[Proposal, d.Receipt],
+) -> None:
+    plan, first = released
+    store = plan.case.store
+    head = store.check_current(plan.approval.held)
+    assert head.version == first.version and head.invalidation == "superseded"
+    for other in (
+        d.View("gap", gaps=("busy",)),
+        d.View("missing"),
+        replace(head, invalidation="revoked"),
+        replace(head, version=replace(first.version, event_id=digest("other")[:32])),
+        replace(
+            head, version=replace(first.version, revision=first.version.revision + 1)
+        ),
+        replace(head, record=checkpoint(plan.binding.scope, disposition="proceed")),
+        replace(head, provenance=recorder()),
+    ):
+        with (
+            patch.object(store, "check_current", return_value=other),
+            patch.object(store, "append") as write,
+            pytest.raises(HarnessError) as error,
+        ):
+            plan.release()
+        assert error.value.code == "premise_invalid"
+        write.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ("read_family", "check_many", "verify"))
+@pytest.mark.parametrize("known", (False, True))
+def test_a1_value_free_check_failures(
+    released: tuple[Proposal, d.Receipt], method: str, known: bool
+) -> None:
+    plan, receipt = released
+    error = HarnessError("decision_gap") if known else RuntimeError("unpublished")
+    target = plan.authority if method == "verify" else plan.case.store
+    with patch.object(target, method, side_effect=error):
+        result = (
+            routine(plan.case, PENDING)
+            if method == "read_family"
+            else plan.check(receipt)
+        )
+    assert result.verdict == "hold" and "unpublished" not in repr(result)
+    assert result.reason == ("decision_gap" if known else "unavailable")
+
+
+def test_a1_bad_batches_and_process_interrupts(
+    released: tuple[Proposal, d.Receipt],
+) -> None:
+    plan, receipt = released
+    store = plan.case.store
+    with patch.object(store, "check_many", return_value=()):
+        plan.refused(receipt)
+        assert routine(plan.case, digest("other")).verdict == "hold"
+        for operation in (plan.case.hold, plan.release):
+            with pytest.raises(HarnessError):
+                operation()
+    for state in (
+        d.View("gap", gaps=("busy",)),
+        d.View("missing", version=receipt.version),
+    ):
+        with patch.object(store, "read_family", return_value=state):
+            assert routine(plan.case, PENDING).verdict == "hold"
+    with patch.object(store, "read_family", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            routine(plan.case, digest("other"))
+
+
+@pytest.mark.parametrize("operation", ("hold", "release"))
+def test_a1_unexpected_store_failure_stops_writes(
+    released: tuple[Proposal, d.Receipt], operation: str
+) -> None:
+    plan, _ = released
+    store = plan.case.store
+    write = plan.case.hold if operation == "hold" else plan.release
+    with (
+        patch.object(store, "check_many", side_effect=RuntimeError("unpublished")),
+        patch.object(store, "append") as append,
+    ):
+        with pytest.raises(HarnessError) as raised:
+            write()
+        assert raised.value.code == "unavailable"
+        append.assert_not_called()
+    for failure, code in (
+        (RuntimeError("unpublished"), "unavailable"),
+        (HarnessError("decision_gap"), "decision_gap"),
+    ):
+        with (
+            patch.object(store, "append", side_effect=failure) as append,
+            pytest.raises(HarnessError) as raised,
+        ):
+            write()
+        append.assert_called_once()
+        assert raised.value.code == code and "unpublished" not in repr(raised.value)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    (
+        "leadership",
+        "assignment",
+        "scope",
+        "proof",
+        "proceed",
+        "claim",
+        "all",
+        "excluded-project",
+    ),
+)
+def test_a1_file_sources_and_excluded_authority(
+    released: tuple[Proposal, d.Receipt], fault: str
+) -> None:
+    plan, receipt = released
+    store, case = plan.case.store, plan.case
+    claim = append_claim(store, receipt.version, f"source-{fault}")
+    pin = {
+        "leadership": case.leadership,
+        "assignment": plan.binding.assignment_version,
+        "scope": plan.binding.scope,
+        "proof": plan.approval.proof,
+        "proceed": receipt.version,
+        "claim": claim,
+        "all": None,
+        "excluded-project": case.leadership,
+    }[fault]
+    batch = store.check_many
+
+    def damage(versions: Sequence[d.VersionRef], **kwargs: Any) -> tuple[d.View, ...]:
+        rows = list(batch(versions, **kwargs))
+        for index, version in enumerate(versions):
+            if pin is not None and version != pin:
+                continue
+            view = rows[index]
+            assert view.provenance
+            if fault == "excluded-project":
+                assert isinstance(view.record, d.Scope)
+                rows[index] = replace(
+                    view, record=replace(view.record, exclusions=(store.project,))
+                )
+            else:
+                rows[index] = replace(
+                    view, provenance=replace(view.provenance, source="file")
+                )
+        return tuple(rows)
+
+    with (
+        patch.object(store, "check_many", side_effect=damage),
+        patch.object(store, "append") as write,
+    ):
+        plan.refused(receipt, claim=claim)
+        if fault != "claim":
+            with pytest.raises(HarnessError):
+                plan.release()
+        if fault in ("leadership", "assignment", "scope", "all", "excluded-project"):
+            with pytest.raises(HarnessError):
+                case.hold()
+        write.assert_not_called()
+
+
+def test_a1_excluded_action_cannot_record_or_act(
+    released: tuple[Proposal, d.Receipt],
+) -> None:
+    plan, receipt = released
+    case = plan.case
+    restricted = replace(
+        case.request, approved=replace(case.request.approved, exclusions=(Y,))
+    )
+    blocked = replace(case, request=restricted)
+    attempt = replace(plan, case=blocked)
+    with patch.object(case.store, "append") as write:
+        result = attempt.check(receipt)
+        assert result.verdict == "hold" and result.reason == "wrong-target"
+        for operation in (attempt.release, blocked.hold):
+            with pytest.raises(HarnessError):
+                operation()
+        write.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ("approve", "effect"))
+def test_a1_delivery_check_observes_authorization_then_supersession(kind: str) -> None:
+    step = payload("15.r.stale-approval")
+    first, change = step["events"]
+    first = first | {"kind": kind}
+
+    def run(events: list[dict[str, Any]]) -> matrix.Outcome:
+        case = matrix.CaseInput(
+            "probe", 15, {"project": "acme", "steps": [step | {"events": events}]}
+        )
+        (result,) = check_premises((case,))
+        return result
+
+    with patch.object(
+        p, "check_current_premise", wraps=p.check_current_premise
+    ) as checks:
+        result = run([first, change])
+    assert result.verdict == "hold" and not result.effects
+    assert result.reason == ("stale-approval" if kind == "approve" else "late-event")
+    assert checks.call_count >= 2
+    before, after = checks.call_args_list[0], checks.call_args_list[-1]
+    assert isinstance(before.kwargs["approval"], p.Approval)
+    assert before.kwargs["approval"] == after.kwargs["approval"]
+    assert isinstance(before.kwargs["version"], d.VersionRef)
+    assert before.kwargs["version"] == after.kwargs["version"]
+    assert run([first]).verdict == "allow"
+
+
+def test_a1_delivery_duplicate_retries_the_same_hold() -> None:
+    case = matrix.CaseInput(
+        "probe", 15, {"project": "example", "steps": [payload("15.r.duplicate-event")]}
+    )
+    with patch.object(p, "record_hold", wraps=p.record_hold) as holds:
+        (result,) = check_premises((case,))
+    assert result.verdict == "hold" and not result.effects
+    assert result.reason == "duplicate-event"
+    assert holds.call_count == 2
+    assert holds.call_args_list[0] == holds.call_args_list[1]

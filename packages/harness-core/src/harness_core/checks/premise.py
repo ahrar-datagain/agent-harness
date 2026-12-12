@@ -3,15 +3,19 @@
 A trusted receiver supplies the resolved card or manual map, stable pending
 operation, actual destinations, evidence requirements and independent grants.
 A watch or activity summary cannot supply any of them. These checks do no
-dispatch. An external receiver still needs to validate at commit.
+dispatch. A missing family has no version to pin. The receiver must serialize
+first creation with the effect, revalidate at commit and atomically consume
+the effect key. A release receipt alone cannot guarantee at-most-once use.
 """
 
 import hashlib
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from harness_core import decisions as d
-from harness_core.checks import assignment, scope
+from harness_core.checks import assignment, intake, scope
 from harness_core.decisions.model import Digest, EventID, Fact, Positive, canonical
 from harness_core.errors import HarnessError
 
@@ -270,6 +274,28 @@ def _recorded(subject: d.Provenance | None, actors: _Actors, run: str) -> bool:
     )
 
 
+@contextmanager
+def _write_errors() -> Generator[None]:
+    try:
+        yield
+    except HarnessError:
+        raise
+    except Exception:
+        raise HarnessError("unavailable") from None
+
+
+def _require_scope(
+    checked: scope.ScopeResult, parent: d.VersionRef, destinations: Destinations
+) -> None:
+    if checked.reason == "unavailable":
+        raise HarnessError("unavailable")
+    _require(
+        checked.verdict == "allow"
+        and checked.scope == parent
+        and checked.destinations == destinations
+    )
+
+
 def record_hold(
     store: d.DecisionStore,
     event: d.Event,
@@ -280,43 +306,43 @@ def record_hold(
     verifier: d.GrantVerifier | None,
 ) -> d.Receipt:
     """Require an assigned subject or the configured lead before persisting a dispute."""
-    _require(type(event) is d.Event)
-    actors = _actors(request)
-    body = event.body
-    if not isinstance(body, d.PremiseCheckpoint):
-        raise HarnessError("premise_invalid")
-    _require(
-        event.ref.kind == "premise"
-        and body.parent == request.intake.scope
-        and replace(event.ref.key, input_digest=body.parent.ref.key.input_digest)
-        == body.parent.ref.key
-        and body.next_action == event.ref.key.action
-        and body.release_id == request.intake.release_id
-        and body.action_taken in ("hold", "withdraw")
-        and body.verdict != "CONFIRMED"
-        and _recorded(event.provenance, actors, request.run)
-    )
-    if expected is not None:
+    with _write_errors():
+        _require(type(event) is d.Event)
+        actors = _actors(request)
+        body = event.body
+        if not isinstance(body, d.PremiseCheckpoint):
+            raise HarnessError("premise_invalid")
         _require(
-            type(expected) is d.VersionRef and expected.ref.family == event.ref.family
+            event.ref.kind == "premise"
+            and body.parent == request.intake.scope
+            and replace(event.ref.key, input_digest=body.parent.ref.key.input_digest)
+            == body.parent.ref.key
+            and body.next_action == event.ref.key.action
+            and body.release_id == request.intake.release_id
+            and body.action_taken in ("hold", "withdraw")
+            and body.verdict != "CONFIRMED"
+            and _recorded(event.provenance, actors, request.run)
         )
-        prior = store.check_current(expected)
-        _require(
-            not prior.gaps
-            and prior.status in ("current", "held")
-            and prior.version == expected
+        if expected is not None:
+            _require(
+                type(expected) is d.VersionRef
+                and expected.ref.family == event.ref.family
+            )
+            prior = store.check_current(expected)
+            _require(
+                not prior.gaps
+                and prior.status in ("current", "held")
+                and prior.version == expected
+            )
+        checked = scope.check_current_scope(
+            store, request, destinations, verifier=verifier
         )
-    checked = scope.check_current_scope(store, request, destinations, verifier=verifier)
-    _require(
-        checked.verdict == "allow"
-        and checked.scope == body.parent
-        and checked.destinations == destinations
-    )
-    return store.append(
-        event,
-        expected_revision=expected.revision if expected else 0,
-        preconditions=_conditions(actors, request),
-    )
+        _require_scope(checked, body.parent, destinations)
+        return store.append(
+            event,
+            expected_revision=expected.revision if expected else 0,
+            preconditions=_conditions(actors, request),
+        )
 
 
 def approval_target(
@@ -390,17 +416,14 @@ def _verified(
     ):
         return None
     target = approval_target(request, destinations, b, a)
-    try:
-        ok = verifier.verify(
-            actors.leadership,
-            actor=a.actor,
-            role=a.role,
-            action="approve_unit",
-            target=target,
-            run=a.run,
-        )
-    except Exception:
-        return None
+    ok = verifier.verify(
+        actors.leadership,
+        actor=a.actor,
+        role=a.role,
+        action="approve_unit",
+        target=target,
+        run=a.run,
+    )
     return target if ok is True else None
 
 
@@ -469,6 +492,15 @@ def _clearance(
     )
 
 
+def _successor(version: d.VersionRef, ref: d.RecordRef, approval: Approval) -> bool:
+    return (
+        version.ref == ref
+        and version.event_id == approval.event_id
+        and version.revision == approval.held.revision + 1
+        and version.position > approval.proof.position
+    )
+
+
 def release_hold(
     store: d.DecisionStore,
     request: Request,
@@ -480,57 +512,75 @@ def release_hold(
     verifier: d.GrantVerifier | None,
 ) -> d.Receipt:
     """Compare the held predecessor, then conditionally publish just one successor."""
-    _require(type(event) is d.Event and type(binding) is Binding)
-    actors = _actors(request)
-    _require(
-        type(approval) is Approval and _matches(request, destinations, binding, actors)
-    )
-    _require(
-        event.ref == checkpoint_ref(binding)
-        and event.event_id == approval.event_id
-        and isinstance(event.body, d.PremiseCheckpoint)
-        and checkpoint_digest(event.body) == approval.proceed_digest
-    )
-    held = store.check_current(approval.held)
-    prior = held.record
-    _require(
-        held.status == "held"
-        and not held.gaps
-        and held.version == approval.held
-        and isinstance(prior, d.PremiseCheckpoint)
-        and prior.action_taken in ("hold", "withdraw")
-        and prior.parent == binding.scope
-        and prior.next_action == binding.risk.action
-        and prior.phase == binding.risk.phase
-        and prior.release_id == binding.release_id
-        and prior.actual != binding.evidence
-        and _recorded(held.provenance, actors, binding.run)
-    )
-    target = _verified(request, destinations, binding, approval, actors, verifier)
-    if target is None:
-        raise HarnessError("premise_approval")
-    checked = scope.check_current_scope(
-        store,
-        request,
-        destinations,
-        verifier=verifier,
-        dependencies=(actors.leadership, approval.proof),
-    )
-    _require(
-        checked.verdict == "allow"
-        and checked.scope == binding.scope
-        and checked.destinations == destinations
-        and len(checked.dependencies) == 2
-        and _clearance(
-            request, actors, binding, approval, *checked.dependencies, event.body
+    with _write_errors():
+        _require(type(event) is d.Event and type(binding) is Binding)
+        actors = _actors(request)
+        _require(
+            type(approval) is Approval
+            and _matches(request, destinations, binding, actors)
         )
-    )
-    change = replace(event, provenance=_provenance(binding, approval, target))
-    return store.append(
-        change,
-        expected_revision=approval.held.revision,
-        preconditions=_conditions(actors, request, approval.proof),
-    )
+        _require(
+            event.ref == checkpoint_ref(binding)
+            and event.event_id == approval.event_id
+            and isinstance(event.body, d.PremiseCheckpoint)
+            and checkpoint_digest(event.body) == approval.proceed_digest
+        )
+        held = store.check_current(approval.held)
+        _require(not held.gaps)
+        prior = held.record
+        recovery: tuple[d.VersionRef, ...] = ()
+        if held.status == "held":
+            _require(
+                held.version == approval.held
+                and isinstance(prior, d.PremiseCheckpoint)
+                and prior.action_taken in ("hold", "withdraw")
+                and prior.parent == binding.scope
+                and prior.next_action == binding.risk.action
+                and prior.phase == binding.risk.phase
+                and prior.release_id == binding.release_id
+                and prior.actual != binding.evidence
+                and _recorded(held.provenance, actors, binding.run)
+            )
+        else:
+            # A check of the superseded pin returns the actual family head.
+            # Only the exact release can recover its lost acknowledgement.
+            if held.version is None:
+                raise HarnessError("premise_invalid")
+            _require(
+                held.status == "invalidated"
+                and held.invalidation == "superseded"
+                and _successor(held.version, event.ref, approval)
+                and held.sequence == event.sequence
+                and prior == event.body
+            )
+            recovery = (held.version,)
+        target = _verified(request, destinations, binding, approval, actors, verifier)
+        if target is None:
+            raise HarnessError("premise_approval")
+        change = replace(event, provenance=_provenance(binding, approval, target))
+        if recovery:
+            _require(held.provenance == change.provenance)
+        pins = (actors.leadership, approval.proof, *recovery)
+        checked = scope.check_current_scope(
+            store, request, destinations, verifier=verifier, dependencies=pins
+        )
+        _require_scope(checked, binding.scope, destinations)
+        _require(len(checked.dependencies) == len(pins))
+        lead, proof, *current = checked.dependencies
+        _require(
+            _clearance(request, actors, binding, approval, lead, proof, event.body)
+        )
+        if current:
+            _require(
+                current[0].provenance == change.provenance
+                and current[0].record == change.body
+                and current[0].sequence == change.sequence
+            )
+        return store.append(
+            change,
+            expected_revision=approval.held.revision,
+            preconditions=_conditions(actors, request, approval.proof),
+        )
 
 
 def _hold(reason: str, remedy: str = "review_premise") -> PremiseResult:
@@ -542,8 +592,8 @@ def _dependent(claim: d.View, version: d.VersionRef, binding: Binding) -> bool:
     # A supported report cannot make an extra dependency safe to rely on.
     record = claim.record
     return (
-        isinstance(record, d.Claim)
-        and record.status == "supported"
+        intake.claim_supports(claim)
+        and isinstance(record, d.Claim)
         and claim.provenance is not None
         and claim.provenance.run == binding.run
         and version in record.dependencies
@@ -583,19 +633,23 @@ def check_current_premise(
         ):
             # An unrelated operation may proceed. Relabelling an existing
             # dispute as routine must never make that same family disappear.
-            ordinary = scope.check_current_scope(
-                store, request, destinations, verifier=verifier
-            )
-            if ordinary.verdict != "allow":
-                return PremiseResult(ordinary.verdict, ordinary.reason, ordinary.remedy)
             state = store.read_family(
                 ref.key.unit, ref.key.action, ref.kind, ref.record_id
             )
             if state.gaps:
                 return _hold(state.gaps[0], d.GAP_REMEDIES[state.gaps[0]])
+            ordinary = scope.check_current_scope(
+                store,
+                request,
+                destinations,
+                verifier=verifier,
+                dependencies=(state.version,) if state.version is not None else (),
+            )
+            if ordinary.verdict != "allow":
+                return PremiseResult(ordinary.verdict, ordinary.reason, ordinary.remedy)
             return (
                 PremiseResult("allow")
-                if state.status == "missing"
+                if state == d.View("missing")
                 else _hold("existing_decision")
             )
         if (
@@ -603,11 +657,7 @@ def check_current_premise(
             or type(version) is not d.VersionRef
             or type(release_receipt) is not d.Receipt
             or release_receipt.version != version
-            or release_receipt.replayed
-            or version.ref != ref
-            or version.event_id != approval.event_id
-            or version.revision != approval.held.revision + 1
-            or version.position <= approval.proof.position
+            or not _successor(version, ref, approval)
             or claim is not None
             and (type(claim) is not d.VersionRef or claim.ref.kind != "claim")
         ):
@@ -640,5 +690,7 @@ def check_current_premise(
         ):
             return _hold("unbound_decision")
         return PremiseResult("allow")
-    except AttributeError, HarnessError, OSError, TypeError, ValueError:
+    except HarnessError as exc:
+        return _hold(exc.code)
+    except Exception:
         return _hold("unavailable")
