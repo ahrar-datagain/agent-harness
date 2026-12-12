@@ -48,7 +48,7 @@ jobs:
           work=$(mktemp -d "$temp/setup.XXXXXXXX")
           trap 'rm -rf "$work"' EXIT
           export HOME="$work/home" TMPDIR="$temp"
-          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
+          unset CLAUDE_CONFIG_DIR CODEX_HOME T3CODE_HOME XDG_CONFIG_HOME XDG_STATE_HOME
           mkdir "$HOME" "$work/bin"
           ln -s "$(command -v git)" "$work/bin/git"
 
@@ -156,7 +156,7 @@ jobs:
           home=$(mktemp -d "$temp/skills.XXXXXXXX")
           trap 'rm -rf "$home"' EXIT
           export HOME="$home" TMPDIR="$temp"
-          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
+          unset CLAUDE_CONFIG_DIR CODEX_HOME T3CODE_HOME XDG_CONFIG_HOME XDG_STATE_HOME
           mkdir "$HOME/.claude" "$HOME/.codex"
 
           name="release-notes-$GITHUB_RUN_ID"
@@ -223,3 +223,43 @@ jobs:
           current=$(folder_id "$foreign")
           [[ -d "$foreign" && ! -L "$foreign" && "$current" == "$original" ]]
           cmp "$foreign/SKILL.md" - <<< "Keep this skill"
+
+      - name: Check Git protection in an empty home
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          work=$(mktemp -d "$temp/protect.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          export HOME="$work/home" TMPDIR="$temp" PATH="$PWD/.venv/bin:$PATH"
+          unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
+          mkdir -p "$HOME/.config/agent-harness"
+          git --version
+          /usr/bin/git --version
+          python - <<'PY'
+          from harness_core.leak.registration import clients
+          for client, supported in clients():
+              print(client, "runs configured hooks" if supported else "ignores configured hooks")
+          PY
+          printf '%s\n' 'Acme & Example' > "$HOME/.config/agent-harness/leak-denylist.txt"
+          git init -q -b main "$work/example"
+          cd "$work/example"
+          git config user.name Example
+          git config user.email example@users.noreply.github.com
+          harness leak protect
+          harness leak status
+          printf 'Notes\nAcme & Example\n' > notes.txt
+          git add -- notes.txt
+          if git commit -qm example > "$work/report" 2>&1; then
+            echo "Expected the private name to block the commit."
+            exit 1
+          fi
+          grep -Fq 'notes.txt:2:' "$work/report"
+          grep -Fq 'denylist:L1' "$work/report"
+          if grep -Fq 'Acme & Example' "$work/report"; then exit 1; fi
+          printf 'Notes\nPublic example\n' > notes.txt
+          git add -- notes.txt
+          git commit -qm example
+          harness leak unprotect
+          if git config --local --get-all include.path | grep -Fxq 'harness-leak/hooks.config'; then exit 1; fi

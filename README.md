@@ -54,6 +54,8 @@ new folder to redirect the links. A skill found only in the old copy keeps
 its link. If you delete that copy, run the same command in the remaining
 one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-problems).
 
+To [check commits and pushes for private names and keys](docs/protect-a-repository.md), run `harness leak protect` in each project.
+
 ## Contribute
 
 - [Add a skill](docs/adding-a-skill.md) walks through a working example,
