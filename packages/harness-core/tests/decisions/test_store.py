@@ -1351,3 +1351,45 @@ def test_public_binding_types() -> None:
         assert name in d.__all__
         alias = getattr(d, name)
         assert get_args(alias) and alias == get_type_hints(record)[field]
+
+
+def test_damaged_page_keeps_verified_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tracemalloc
+
+    s = store(tmp_path)
+    a = event()
+    s.append(a, expected_revision=0)
+    path = day_file(s)
+    good = path.stat().st_size
+    budget = 2 * journal.LINE_MAX
+    damage = 128 * budget
+    with path.open("ab") as tail:
+        tail.write(b"x" * damage)
+
+    real = journal.read_since
+    peaks: list[int] = []
+    sizes: list[int] = []
+
+    def bounded(*args: Any, **kwargs: Any) -> journal.Batch:
+        tracemalloc.start()
+        try:
+            page = real(*args, **kwargs, max_bytes=budget)
+            peaks.append(tracemalloc.get_traced_memory()[1])
+            sizes.append(page.bytes_read)
+            return page
+        finally:
+            tracemalloc.stop()
+
+    monkeypatch.setattr(journal, "read_since", bounded)
+    report = s.rebuild()
+    print(
+        f"damage={damage} budget={budget} pages={len(sizes)} peak={max(peaks)} max_page={max(sizes)} through={report.through} gaps={report.gaps} skipped={report.skipped}"
+    )
+    assert max(sizes) <= budget and max(peaks) < damage
+    assert report.through == 1 and report.cursor.offset(path.stem) == good
+    assert report.pages == 129 and report.skipped == 1
+    assert "incomplete_history" in report.gaps
+    held = s.read(a.ref)
+    assert held.status == "gap" and held.record == a.body
