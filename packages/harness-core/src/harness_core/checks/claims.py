@@ -270,6 +270,10 @@ class _Hold(Exception):
         )
 
 
+class _IssuedHold(_Hold):
+    """An authenticated refusal, even if its reason also names a local gap."""
+
+
 def _require(ok: bool, reason: str = "wrong-proof", status: Status = "invalid") -> None:
     if not ok:
         raise _Hold(reason, status)
@@ -391,7 +395,11 @@ def _window(req: freshness.FreshnessRequest, now: int) -> None:
         )
 
 
-def _suite_time(outcome: coverage.CoverageOutcome, now: int) -> None:
+def _suite_time(
+    outcome: coverage.CoverageOutcome,
+    now: int,
+    assigned_skips: frozenset[str] = frozenset(),
+) -> None:
     _require(
         type(outcome) is coverage.CoverageOutcome
         and outcome.started_at is not None
@@ -401,7 +409,10 @@ def _suite_time(outcome: coverage.CoverageOutcome, now: int) -> None:
     for waiver in outcome.waivers:
         _require(
             type(waiver) is coverage.OptionalSkip
-            and now < clock.parse_utc_stamp(waiver.expires),
+            and (
+                now < clock.parse_utc_stamp(waiver.expires)
+                or waiver.case_id in assigned_skips
+            ),
             "expired",
         )
 
@@ -411,6 +422,8 @@ def _suite(
     binding: coverage.CoverageBinding,
     now: int,
     case: str | None,
+    *,
+    assigned_skips: frozenset[str] = frozenset(),
 ) -> stages.Tests:
     _require(
         type(binding) is coverage.CoverageBinding
@@ -418,14 +431,15 @@ def _suite(
         and outcome.binding == binding
     )
     if outcome.verdict != "allow":
-        raise _Hold(
+        raise _IssuedHold(
             outcome.reason or "coverage",
             "pending" if outcome.status == "pending" else "invalid",
+            "supply_coverage" if outcome.status == "pending" else "check_test_evidence",
         )
     _require(
         outcome.status == "complete" and outcome.reason is None and not outcome.issues
     )
-    _suite_time(outcome, now)
+    _suite_time(outcome, now, assigned_skips)
     _require(
         not (
             outcome.failed
@@ -463,6 +477,58 @@ def _suite(
     )
 
 
+def _accepted_items(result: leftovers.LeftoversResult) -> set[str]:
+    """Only accepted work on this release can remain open."""
+    if not result.release_cleared:
+        return set()
+    owners = {a.item: a.owner for a in result.assignments}
+    return {
+        o.item
+        for o in result.outstanding
+        if not o.blocker
+        and owners.get(o.item)
+        and (o.owner is None or o.owner == owners[o.item])
+    }
+
+
+def _check_leftover_suites(
+    inventory: leftovers.Inventory, result: leftovers.LeftoversResult, now: int
+) -> None:
+    # A release may carry an accepted optional failure. It proves neither
+    # a pass nor a clean inventory. A waiver still relied on must stay valid.
+    _require(len(inventory.suites) == len(result.coverage_results))
+    accepted = _accepted_items(result)
+    skips = (
+        frozenset(
+            o.item
+            for o in result.outstanding
+            if o.reason == "skip" and o.item in accepted
+        )
+        - result.exceptions
+    )
+    for suite, (binding, answer) in zip(
+        inventory.suites, result.coverage_results, strict=True
+    ):
+        _require(
+            type(answer) is coverage.CoverageOutcome
+            and binding == suite.binding == answer.binding
+        )
+        if suite.required_gate or not accepted:
+            _suite(answer, binding, now, None)
+        elif answer.verdict == "allow":
+            _suite(answer, binding, now, None, assigned_skips=skips)
+        else:
+            failures = answer.failed | answer.errors | answer.xpassed
+            _require(
+                answer.status == "complete"
+                and not answer.retried
+                and answer.reason in ("failed", "error", "xpass")
+                and bool(failures)
+                and failures <= accepted
+            )
+            _suite_time(answer, now, skips)
+
+
 type Snapshot = dict[d.VersionRef, d.View]
 
 
@@ -484,27 +550,15 @@ def _upstream(
             and key.stage == "checked"
         )
         if answer.verdict != "allow":
-            raise _Hold(answer.reason or "journey", answer.status, answer.remedy)
+            raise _IssuedHold(
+                answer.reason or "journey",
+                answer.status,
+                answer.remedy or "verify_journey",
+            )
         _require(answer.status == "complete" and answer.reason is None)
         proof, plan = answer.proof, req.plan
         if type(proof) is not journey.Proof or type(plan) is not journey.Plan:
             raise _Hold()
-        assigned = req.freshness.target.scope
-        _require(
-            type(assigned) is scopes.ScopeRequest
-            and assignment.check_slot(
-                views[plan.operator_slot],
-                plan.operator_slot,
-                leadership=_leadership(assigned),
-                unit=assigned.assignment.unit,
-                group=assigned.assignment.claims.group,
-                role=plan.operator_role,
-                destination=plan.operator,
-                environment=assigned.assignment.environment,
-                release_id=assigned.assignment.release_id,
-            ).verdict
-            == "allow"
-        )
         _require(
             proof.assertion == req.assertion == key.assertion
             and plan.suite == suite.binding == proof.binding
@@ -513,6 +567,28 @@ def _upstream(
             and plan.private_qa.environment == use.environment
             and proof.requirements == journey.requirements_digest(plan)
         )
+        assigned = req.freshness.target.scope
+        if type(assigned) is not scopes.ScopeRequest:
+            raise _Hold()
+        slot = assignment.check_slot(
+            views[plan.operator_slot],
+            plan.operator_slot,
+            leadership=_leadership(assigned),
+            unit=assigned.assignment.unit,
+            group=assigned.assignment.claims.group,
+            role=plan.operator_role,
+            destination=plan.operator,
+            environment=assigned.assignment.environment,
+            release_id=assigned.assignment.release_id,
+        )
+        if slot.verdict != "allow":
+            raise _IssuedHold(
+                slot.reason or "assignment",
+                "pending"
+                if slot.reason in d.GAP_REMEDIES or slot.reason == "missing"
+                else "invalid",
+                slot.remedy,
+            )
         _require(
             proof.judgment.accepted
             and proof.judgment.observation == item.source.pin
@@ -538,7 +614,11 @@ def _upstream(
         _require(lineage.issuer == "freshness")
         if type(result) is freshness.FreshnessReport:
             if result.verdict != "report":
-                raise _Hold(result.reason or "unproven", "pending", result.remedy)
+                raise _IssuedHold(
+                    result.reason or "unproven",
+                    "pending" if result.status == "pending" else "invalid",
+                    result.remedy or "verify_reading",
+                )
             _require(result.status == "historical" and result.reason is None)
             matched = [
                 entry
@@ -558,7 +638,11 @@ def _upstream(
         if type(result) is not freshness.FreshnessResult:
             raise _Hold()
         if result.verdict != "allow":
-            raise _Hold(result.reason or "unproven", result.status, result.remedy)
+            raise _IssuedHold(
+                result.reason or "unproven",
+                result.status,
+                result.remedy or "verify_reading",
+            )
         _require(
             result.status == "complete"
             and result.reason is None
@@ -613,9 +697,10 @@ def _upstream(
         and type(result) is calibration.CalibrationResult
     ):
         if result.verdict != "allow":
-            raise _Hold(
+            raise _IssuedHold(
                 result.reason or "calibration",
                 "pending" if result.pending else "invalid",
+                result.next_step,
             )
         _require(
             lineage.issuer == "calibration"
@@ -644,9 +729,21 @@ def _upstream(
         and type(result) is leftovers.LeftoversResult
     ):
         if result.verdict != "allow":
-            raise _Hold(result.reason or "leftovers", "pending", result.remedy)
+            # Partial accounts are useful, but cannot clear a transition.
+            # Only 3D can say whether a hold describes trusted open work.
+            if result.verdict == "report" and result.hold_kind is None:
+                status, action = "pending", "run_full_leftovers_check"
+            elif result.verdict == "hold" and result.hold_kind == "work":
+                status, action = "pending", "resolve_open_items"
+            else:
+                status, action = "invalid", "verify_leftovers_evidence"
+            raise _IssuedHold(
+                result.reason or "leftovers", status, result.remedy or action
+            )
         _require(
             lineage.issuer == "leftovers"
+            and result.hold_kind is None
+            and result.reason is None
             and result.request == request.request
             and result.generation == request.generation
             and request.request.artifact == key.revision
@@ -664,8 +761,7 @@ def _upstream(
                 and now < clock.parse_utc_stamp(bound.expires),
                 "expired",
             )
-        for binding, answer in result.coverage_results:
-            _suite(answer, binding, now, None)
+        _check_leftover_suites(request, result, now)
         return None, False
     raise _Hold()
 
@@ -706,7 +802,11 @@ def _current(pin: d.VersionRef, view: d.View, now: int) -> None:
 
 
 def _ended(
-    pins: Pins, views: Snapshot, now: int, gaps: frozenset[d.VersionRef]
+    pins: Pins,
+    views: Snapshot,
+    now: int,
+    gaps: frozenset[d.VersionRef],
+    open_work: frozenset[d.VersionRef] = frozenset(),
 ) -> bool:
     """Follow actual parents. A stale dependency alone proves no history."""
     ended: set[d.VersionRef] = set()
@@ -750,7 +850,16 @@ def _ended(
         if type(body) is d.Observation:
             _require(body.outcome is d.ObservationStatus.OK and not body.gaps, "failed")
             _require(clock.parse_utc_stamp(body.observed_at) <= now, "expired")
-        if type(body) is d.Claim:
+        if pin in open_work:
+            # The exact decision is evidence of an accepted open obligation,
+            # never affirmative support for another assertion.
+            _require(
+                type(body) is d.Claim
+                and view.status in ("current", "held")
+                and view.invalidation is None,
+                "stale",
+            )
+        elif type(body) is d.Claim:
             # Reuse 2A's positive predicate on the intact body. The separate
             # parent walk below determines whether it is usable or only dated.
             _require(intake_checks.claim_supports(replace(view, status="current")))
@@ -766,7 +875,7 @@ def _ended(
             type(body) is d.Scope and now >= clock.parse_utc_stamp(body.expires)
         ) or ended.intersection(parents):
             ended.add(pin)
-        if view.status != "current":
+        if view.status != "current" and pin not in open_work:
             _require(
                 pin in ended
                 and view.status == "invalidated"
@@ -954,6 +1063,31 @@ def _reading(
     )
 
 
+def _accepted_decisions(
+    req: Requirement, idx: _Resolved, row: Assertion
+) -> frozenset[d.VersionRef]:
+    """Only the release inventory can describe a finding as accepted work."""
+    accepted: set[d.VersionRef] = set()
+    for use in req.uses:
+        pair = idx.records[use.source].issued
+        if pair is None or len(pair) != 2:
+            continue
+        inventory, result = pair
+        if (
+            type(inventory) is leftovers.Inventory
+            and type(result) is leftovers.LeftoversResult
+            and inventory.request.purpose == "release"
+            and result.release_cleared
+        ):
+            items = _accepted_items(result)
+            accepted.update(
+                decision.pin
+                for decision in inventory.decisions
+                if decision.pin.ref.record_id in items
+            )
+    return frozenset(accepted.difference(row.dependencies))
+
+
 def _row(
     req: Requirement,
     row: Assertion,
@@ -1067,7 +1201,7 @@ def _row(
         readings = tuple(_reading(req, u, idx, views, now) for u in req.uses)
         measured = readings[0]
         _require(all(r == measured for r in readings))
-        if _ended(pins, views, now, gaps):
+        if _ended(pins, views, now, gaps, _accepted_decisions(req, idx, row)):
             return decision(
                 "report", "pending", "historical", "reread_source"
             ), replace(measured, state="ended")
@@ -1092,6 +1226,8 @@ def _row(
             ),
         )
         return decision("allow", "complete", proof=proof), measured
+    except _IssuedHold as exc:
+        return decision("hold", exc.status, exc.reason, exc.remedy), base
     except _Hold as exc:
         ended = any(
             p.ref.kind == "scope" and views[p].status == "invalidated" for p in pins
@@ -1475,8 +1611,14 @@ def _check(
 
     failures = [r for r in decisions if r.verdict == "hold"]
     if failures:
-        first = failures[0]
-        if all(r.reason == "empty" for r in failures):
+        # A wait for other work must never hide an integrity failure.
+        first = next((r for r in failures if r.status == "invalid"), failures[0])
+        if all(
+            r.reason == "empty"
+            and r.status == "pending"
+            and r.remedy in ("supply_claim", "verify_evidence")
+            for r in failures
+        ):
             if len(decisions) > 1:
                 if len({r.key.target for r in decisions}) > 1 and all(
                     r.key.stage == "live" for r in decisions

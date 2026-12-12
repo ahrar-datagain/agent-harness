@@ -1497,6 +1497,22 @@ def supplied(
     store: d.DecisionStore | None = None,
     receipt: d.VersionRef | None = None,
 ) -> Output:
+    with issued_claim(
+        pair, stage, at=at, expected=expected, store=store, receipt=receipt
+    ) as (step, receiver):
+        return compare(step, receiver)
+
+
+@contextmanager
+def issued_claim(
+    pair: Pair,
+    stage: str,
+    *,
+    at: int,
+    expected: Pair | None = None,
+    store: d.DecisionStore | None = None,
+    receipt: d.VersionRef | None = None,
+) -> Generator[tuple[Facts, Receiver]]:
     """Keep the upstream objects intact, including inventory indices and nested waivers."""
     step: Facts = {
         "boundary": "status",
@@ -1532,9 +1548,8 @@ def supplied(
             receiver.store = store
         if store:
             store.clock = receiver.timer
-        actual = compare(step, receiver)
+        yield step, receiver
     assert receiver.resolved_at == [at - 1] and receiver.timer.now_ns() == at
-    return actual
 
 
 def cases_for(proposal: int) -> dict[str, matrix.Case]:
@@ -2554,3 +2569,339 @@ def test_omitting_a_required_release_row_and_effect_never_shortens_the_plan() ->
         assert result.reason == "implied-promotion" and not result.proof
         assert result.missing == call.request.required[1:]
         assert result.decisions[0].proof
+
+
+def assert_refusal(
+    answer: c.ClaimResult,
+    status: str,
+    reason: str | None,
+    remedy: str | None,
+) -> None:
+    (row,) = answer.decisions
+    print(
+        "producer requires",
+        status,
+        reason,
+        remedy,
+        "received",
+        answer.verdict,
+        answer.status,
+        answer.reason,
+        answer.remedy,
+    )
+    assert (answer.verdict, answer.status, answer.reason) == ("hold", status, reason)
+    assert (row.verdict, row.status, row.reason) == ("hold", status, reason)
+    assert answer.remedy and answer.remedy == row.remedy
+    if remedy is not None:
+        assert answer.remedy == remedy
+    assert not row.proof and not answer.proof and answer.statement is None
+
+
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("auth", ["false", "unproven", "grant"])
+def test_foreign_hold_on_current_or_historical_read(dated: bool, auth: str) -> None:
+    steps = reads.steps(cases_for(4))
+    steps[0]["production"] = False
+    with reads.source("example", steps) as src:
+        req, items, verifier = reads.issued(src)
+        db = src.trial.store
+        good = freshness.check_freshness(
+            db,
+            req,
+            lambda _: items,
+            verifier=src.trial.verifier,
+            freshness_verifier=verifier,
+        )
+        assert good.verdict == "allow"
+        src.plan["authentication"] = auth
+        read = freshness.report_freshness if dated else freshness.check_freshness
+        issued = read(
+            db,
+            req,
+            lambda _: items,
+            verifier=None if auth == "grant" else src.trial.verifier,
+            freshness_verifier=verifier,
+        )
+        assert issued.verdict == "hold"
+        assert issued.status == ("pending" if auth == "unproven" else "invalid")
+        if auth == "grant":
+            assert issued.remedy
+        with issued_claim(
+            (req, issued),
+            "live",
+            at=src.trial.clock.now_ns(),
+            store=db,
+            expected=(req, good),
+        ) as (step, receiver):
+            with prepared(step, receiver) as call:
+                answer = call.check()
+        assert_refusal(
+            answer, issued.status, issued.reason, issued.remedy or "verify_reading"
+        )
+
+
+@pytest.mark.parametrize("auth", [False, None])
+def test_foreign_hold_preserves_calibration_action(auth: bool | None) -> None:
+    fixture = repairs.recipe(cases_for(5), repairs.PAIR)
+    case = repairs.prepare(fixture)
+    good = case.evaluate()
+    assert good.verdict == "allow"
+    fixture["verifier"] = auth
+    refused = repairs.prepare(fixture)
+    bad = refused.evaluate()
+    assert bad.verdict == "hold" and bad.next_step and refused.plan == case.plan
+    with issued_claim(
+        (refused.plan, bad),
+        "checked",
+        expected=(case.plan, good),
+        at=suites.USE_S * 10**9,
+    ) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    assert_refusal(
+        answer, "pending" if bad.pending else "invalid", bad.reason, bad.next_step
+    )
+
+
+def test_foreign_hold_preserves_unproven_coverage() -> None:
+    fixture = suites.sample()
+    fixture["verifier"] = None
+    outcome = suites.decide(fixture)
+    assert (
+        outcome.binding and outcome.status == "pending" and outcome.reason == "unproven"
+    )
+    with issued_claim(
+        (outcome.binding, outcome), "checked", at=suites.USE_S * 10**9
+    ) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    assert_refusal(answer, "pending", outcome.reason, "supply_coverage")
+
+
+def test_foreign_hold_after_operator_assignment_is_withdrawn(tmp_path: Path) -> None:
+    req, suite, journey_result = journey_pair(tmp_path)
+    assert journey_result.proof
+    db = primary.store(tmp_path, req.plan.suite.scope.ref.key.project)
+    judgment = db.check_current(journey_result.proof.judgment.pin).record
+    assert isinstance(judgment, d.Observation)
+    slot = req.plan.operator_slot
+    db.invalidate(
+        slot.ref,
+        "intervening_change",
+        expected_revision=slot.revision,
+        event_id=digest("operator-left")[:32],
+        sequence=slot.revision + 1,
+        provenance=grants.PERSON,
+    )
+    assert db.check_current(slot).status == "invalidated"
+    with issued_claim(
+        (req, suite, journey_result),
+        "checked",
+        store=db,
+        at=clock.parse_utc_stamp(judgment.observed_at),
+    ) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    assert_refusal(answer, "invalid", "old-lead", "verify_assignment")
+
+
+def leftovers_pair(
+    stack: ExitStack, data: Facts, *, tick: bool = False
+) -> tuple[d.DecisionStore, leftovers.Inventory, leftovers.LeftoversResult]:
+    trial = sweeps.Handoffs(stack)({"repositories": [sweeps.PUBLISHED], **data})
+    request, snapshot, issuer = sweeps._receipts(trial)  # pyright: ignore[reportPrivateUsage] -- reuse the real producer fixture
+    db = trial.setup.store
+    read = db.check_many
+
+    def snapshot_at_use(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        if tick:
+            trial.setup.clock.advance(1)
+        return read(pins)
+
+    with patch.object(db, "check_many", new=snapshot_at_use):
+        answer = leftovers.check_leftovers(
+            db, request, snapshot, verifier=issuer, coverage_verifier=issuer
+        )
+    return db, issuer.inventory, answer
+
+
+@pytest.mark.parametrize("mode", ["integrity", "work", "report", "whole"])
+def test_foreign_hold_classification_on_leftovers(
+    lifetime: ExitStack, mode: str
+) -> None:
+    data: Facts = {"purpose": "release", "dead_references": ["old"]}
+    if mode == "integrity":
+        data["keep_capture"] = "malformed"
+    elif mode == "whole":
+        data["snapshot_verifier"] = False
+    elif mode == "report":
+        data["purpose"] = "partial"
+    db, inv, result = leftovers_pair(lifetime, data)
+    assert result.verdict == ("report" if mode == "report" else "hold")
+    assert result.hold_kind == {"report": None, "whole": "integrity"}.get(mode, mode)
+    with issued_claim(
+        (inv, result), "reviewed", store=db, at=clock.parse_utc_stamp(inv.observed_at)
+    ) as (step, receiver):
+        with prepared(step, receiver) as call:
+            answer = call.check()
+    assert_refusal(
+        answer,
+        "invalid" if result.hold_kind == "integrity" else "pending",
+        result.reason or "leftovers",
+        result.remedy
+        or {"report": "run_full_leftovers_check", "work": "resolve_open_items"}.get(
+            mode, "verify_leftovers_evidence"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "mode", ["keep", "assignment", "open", "optional_failure", "assigned_skip"]
+)
+def test_accepted_release_never_represents_clean_or_passing(
+    lifetime: ExitStack, mode: str
+) -> None:
+    data: Facts
+    if mode == "keep":
+        data = sweeps.sample("07.g.valid-keep")
+        data["keep"]["expires"] = 20
+    else:
+        data = sweeps.sample("07.g.authorized-assignment")
+        data["follow_up"]["expires"] = 20
+        if mode == "open":
+            data["finding"]["claim_status"] = "supported"
+        if mode == "assigned_skip":
+            suite = sweeps.sample("07.r.skip")["suite"]
+            suite.update(
+                required_gate=False,
+                required=["first"],
+                optional=["second"],
+                alternate="first",
+                expires=11,
+            )
+            data = {
+                "suite": suite,
+                "follow_up": {**data["follow_up"], "item": "second"},
+            }
+        if mode == "optional_failure":
+            data = {
+                "suite": {
+                    "required_gate": False,
+                    "required": ["first"],
+                    "attempts": [["first", "failed"]],
+                    "exit": 1,
+                },
+                "follow_up": {**data["follow_up"], "item": "first"},
+            }
+    data.update(purpose="release", repositories=[sweeps.PUBLISHED])
+    db, inv, result = leftovers_pair(lifetime, data, tick=mode == "assigned_skip")
+    assert result.verdict == "allow" and result.release_cleared and not result.clean
+    assert result.keeps or (result.outstanding and result.assignments)
+    if mode == "optional_failure":
+        assert result.coverage_results[0][1].verdict == "hold"
+    if mode == "assigned_skip":
+        assert "expired-waiver" in result.issues and not result.exceptions
+    at = clock.read_ns(clock=db.clock)
+    actual = supplied((inv, result), "reviewed", store=db, at=at)
+    print(
+        "accepted",
+        mode,
+        "clean",
+        result.clean,
+        "received",
+        actual.decision,
+        actual.statement,
+    )
+    assert (
+        actual.decision == ALLOW
+        and actual.statement == "Search, revision 42. Reviewed."
+    )
+    if mode == "assignment":
+        with issued_claim((inv, result), "reviewed", store=db, at=at) as (
+            step,
+            receiver,
+        ):
+            step["statement"] = "Search, revision 42. Reviewed. Nothing left over."
+            overclaim = decision(step, receiver)
+        assert overclaim.decision == ("hold", "implied-promotion", "invalid")
+        assert overclaim.statement is None and not overclaim.proof
+    expired = supplied((inv, result), "reviewed", store=db, at=20 * 10**9)
+    assert expired.decision == ("hold", "expired", "invalid") and not expired.statement
+
+    if inv.decisions:
+        (finding,) = inv.decisions
+        db.invalidate(
+            finding.pin.ref,
+            "wrong_revision",
+            expected_revision=finding.pin.revision,
+            event_id=digest("changed-finding")[:32],
+            sequence=2,
+            provenance=primary.RECORDER,
+        )
+        stale = supplied((inv, result), "reviewed", store=db, at=at)
+        assert not stale.proof and not stale.statement and stale.decision[0] == "hold"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_foreign_hold_on_invalid_work_is_visible_in_both_orders(
+    lifetime: ExitStack, reverse: bool
+) -> None:
+    data: Facts = {
+        "purpose": "release",
+        "dead_references": ["old"],
+        "repositories": [sweeps.PUBLISHED],
+    }
+    trial = sweeps.Handoffs(lifetime)(data)
+    request, snapshot, issuer = sweeps._receipts(trial)  # pyright: ignore[reportPrivateUsage] -- reuse the real producer fixture
+    db, inv = trial.setup.store, issuer.inventory
+    work, integrity = (
+        leftovers.check_leftovers(
+            db, request, snapshot, verifier=authority, coverage_verifier=issuer
+        )
+        for authority in (issuer, None)
+    )
+    assert work.hold_kind == "work" and integrity.hold_kind == "integrity"
+    with issued_claim(
+        (inv, work), "reviewed", store=db, at=clock.parse_utc_stamp(inv.observed_at)
+    ) as (step, receiver):
+        step["rows"].append(
+            {"target": "billing", "stage": "reviewed", "source": "other"}
+        )
+        step["sources"]["other"] = {"target": "billing", "stage": "reviewed"}
+        with prepared(step, receiver) as call:
+            records = list(call.batch.records)
+            i = int(reverse)
+            records[i] = replace(records[i], issued=(inv, integrity))
+            call.batch = replace(call.batch, records=tuple(records))
+            answer = call.check()
+    assert (
+        answer.decisions[i].status == "invalid"
+        and answer.decisions[1 - i].status == "pending"
+    )
+    assert (answer.status, answer.reason, answer.remedy) == (
+        "invalid",
+        integrity.reason,
+        answer.decisions[i].remedy,
+    )
+    assert answer.verdict == "hold" and not answer.proof and not answer.statement
+
+
+def test_foreign_hold_when_a_new_waiver_expires_after_release_check(
+    lifetime: ExitStack,
+) -> None:
+    data = sweeps.sample("07.r.skip")
+    data["suite"].update(
+        required_gate=False,
+        required=["first"],
+        optional=["second"],
+        alternate="first",
+        expires=11,
+    )
+    data.update(purpose="release", repositories=[sweeps.PUBLISHED])
+    db, inv, result = leftovers_pair(lifetime, data)
+    assert result.verdict == "allow" and result.release_cleared and result.exceptions
+    assert (
+        supplied((inv, result), "reviewed", store=db, at=10 * 10**9).decision == ALLOW
+    )
+    expired = supplied((inv, result), "reviewed", store=db, at=11 * 10**9)
+    assert expired.decision == ("hold", "expired", "invalid") and not expired.statement
