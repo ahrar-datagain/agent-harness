@@ -198,6 +198,7 @@ class TargetResult:
     remedy: str | None = None
     destinations: tuple[scope.Destination, ...] = ()
     binding: str | None = None
+    dependencies: tuple[d.View, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,7 +326,8 @@ def _verify(
     )
 
 
-def _inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) -> bool:
+def inventory_current(view: d.View, req: TargetRequest, inv: TargetInventory) -> bool:
+    """Validate a policy view from the same authorized scope snapshot."""
     assignment = req.scope.assignment
     claims = assignment.claims
     # 2B verified this route. 2C included its leadership in the same final
@@ -415,15 +417,23 @@ def _check(
     prior: TargetResult | None,
     *,
     effect: bool,
+    extra: tuple[d.VersionRef, ...],
     verifier: d.GrantVerifier | None,
     production_verifier: d.GrantVerifier | None,
 ) -> TargetResult:
     stage: Literal["preflight", "effect"] = "effect" if effect else "preflight"
 
+    caller: tuple[d.View, ...] = ()
+
     def hold(reason: str, remedy: str = "refresh_target") -> TargetResult:
-        return TargetResult("hold", stage, reason, remedy)
+        return TargetResult("hold", stage, reason, remedy, dependencies=caller)
+
+    if type(extra) is not tuple or any(type(pin) is not d.VersionRef for pin in extra):
+        return hold("dependencies")
 
     if type(req) is Discussion and not effect:
+        if extra:
+            return hold("dependencies")
         return TargetResult("allow", "discussion")
     if (
         type(req) is not TargetRequest
@@ -481,7 +491,9 @@ def _check(
         )
         if effect and (
             type(prior) is not TargetResult
-            or prior
+            # Observation pins can first exist after collection. Only the
+            # contact authorization participates in the preflight binding.
+            or replace(prior, dependencies=())
             != TargetResult(
                 "allow",
                 "preflight",
@@ -500,13 +512,15 @@ def _check(
             request,
             destinations,
             verifier=verifier,
-            dependencies=dependencies,
+            dependencies=dependencies + extra,
         )
-        views = result.dependencies
+        own = len(dependencies)
+        views = result.dependencies[:own]
+        caller = result.dependencies[own:]
         if result.verdict != "allow":
             if (
                 intent
-                and len(views) == 2
+                and len(views) >= 2
                 and result.reason == "revoked"
                 and views[1].status == "invalidated"
             ):
@@ -518,8 +532,9 @@ def _check(
         if (
             result.scope != request.intake.scope
             or result.destinations != destinations
-            or len(views) != len(dependencies)
-            or not _inventory_current(views[0], req, inv)
+            or len(views) != own
+            or len(caller) != len(extra)
+            or not inventory_current(views[0], req, inv)
         ):
             return hold("inventory")
         if intent is not None:
@@ -528,7 +543,13 @@ def _check(
             reason = _production_error(store, req, grant, intent, verified, views[1])
             if reason:
                 return hold(reason, "verify_grant")
-        return TargetResult("allow", stage, destinations=destinations, binding=binding)
+        return TargetResult(
+            "allow",
+            stage,
+            destinations=destinations,
+            binding=binding,
+            dependencies=caller,
+        )
     except HarnessError as exc:
         return hold(exc.code)
     except Exception:
@@ -542,8 +563,9 @@ def check_target(
     *,
     verifier: d.GrantVerifier | None,
     production_verifier: d.GrantVerifier | None,
+    dependencies: tuple[d.VersionRef, ...] = (),
 ) -> TargetResult:
-    """Preflight a complete batch. Discussion never produces destinations."""
+    """Preflight a complete batch. Dependency views on a hold are diagnostic only."""
     return _check(
         store,
         request,
@@ -552,6 +574,7 @@ def check_target(
         effect=False,
         verifier=verifier,
         production_verifier=production_verifier,
+        extra=dependencies,
     )
 
 
@@ -563,9 +586,11 @@ def check_current_target(
     *,
     verifier: d.GrantVerifier | None,
     production_verifier: d.GrantVerifier | None,
+    dependencies: tuple[d.VersionRef, ...] = (),
 ) -> TargetResult:
     """Re-resolve fresh adapter facts immediately before a mediated effect.
 
+    Caller pins join the same snapshot in order, even when absent at preflight.
     Only an effect allow for this complete batch can advance. The connector
     remains responsible for authorization at external commit, redirects and
     idempotency. No store lock extends across an external operation.
@@ -578,4 +603,5 @@ def check_current_target(
         effect=True,
         verifier=verifier,
         production_verifier=production_verifier,
+        extra=dependencies,
     )

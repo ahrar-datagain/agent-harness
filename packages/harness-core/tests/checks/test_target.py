@@ -1312,3 +1312,105 @@ def test_selected_cost(selected: int, unrelated: int) -> None:
             assert snapshots.call_args_list[-1].args[0][-2:] == (pin, grant.pin)
             assert len(auth.calls) == 1
             previous = result
+
+
+@pytest.mark.parametrize("production", [False, True])
+def test_forwarded_snapshot_is_independent_of_contact_binding(
+    reader: Ready, production: bool
+) -> None:
+    trial, inv, req, auth = reader
+    if not production:
+        req = request(trial, LOCAL)
+    store = trial.store
+    extra = (trial.leadership, req.scope.assignment_version, trial.leadership)
+    before = preflight(trial, inv, req, auth)
+    assert before.verdict == "allow" and not before.dependencies
+    routed = t.check_target(
+        store,
+        req,
+        inv,
+        verifier=trial.verifier,
+        production_verifier=auth,
+        dependencies=extra,
+    )
+    assert tuple(v.version for v in routed.dependencies) == extra
+    assert replace(routed, dependencies=()) == before
+    for prior, pins in [(before, extra), (routed, extra[1:]), (routed, ())]:
+        with patch.object(store, "check_many", wraps=store.check_many) as snapshots:
+            actual = t.check_current_target(
+                store,
+                req,
+                inv,
+                prior,
+                verifier=trial.verifier,
+                production_verifier=auth,
+                dependencies=pins,
+            )
+        assert snapshots.call_count == 2
+        final = snapshots.call_args_list[-1].args[0]
+        assert all(final.count(pin) == 1 for pin in pins)
+        assert actual.verdict == "allow" and actual.binding == before.binding
+        assert tuple(v.version for v in actual.dependencies) == pins
+
+
+def test_rejected_dependencies_do_not_disappear(reader: Ready) -> None:
+    trial, inv, req, auth = reader
+    prior = preflight(trial, inv, req, auth)
+    for invalid in (None, [trial.leadership], (trial.leadership.ref,), (object(),)):
+        bad = cast(tuple[d.VersionRef, ...], invalid)
+        for answer in (
+            t.check_target(
+                trial.store,
+                req,
+                inv,
+                verifier=trial.verifier,
+                production_verifier=auth,
+                dependencies=bad,
+            ),
+            t.check_current_target(
+                trial.store,
+                req,
+                inv,
+                prior,
+                verifier=trial.verifier,
+                production_verifier=auth,
+                dependencies=bad,
+            ),
+        ):
+            assert (answer.verdict, answer.reason, answer.dependencies) == (
+                "hold",
+                "dependencies",
+                (),
+            )
+    answer = t.check_target(
+        None,
+        t.Discussion(),
+        None,
+        verifier=None,
+        production_verifier=None,
+        dependencies=(trial.leadership,),
+    )
+    assert (answer.verdict, answer.reason) == ("hold", "dependencies")
+
+
+def test_forwarded_views_on_production_withdrawal_are_diagnostic() -> None:
+    with f.scope_fixture("acme", action="read", targets=(ONE,)) as trial:
+        inv = inventory(trial)
+        raw = request(trial, FIRST)
+        grant, auth = approve(trial, inv, raw)
+        req = replace(raw, grant=grant)
+        prior = preflight(trial, inv, req, auth)
+        assert isinstance(req.grant, t.ProductionGrant)
+        f.withdraw(peer(trial), req.grant.pin)
+        answer = t.check_current_target(
+            trial.store,
+            req,
+            inv,
+            prior,
+            verifier=trial.verifier,
+            production_verifier=auth,
+            dependencies=(trial.leadership,),
+        )
+        assert (answer.verdict, answer.reason) == ("hold", "revoked-at-effect")
+        assert tuple(v.version for v in answer.dependencies) == (trial.leadership,)
+        assert not answer.destinations and not answer.binding
