@@ -177,7 +177,7 @@ def _checkout() -> tuple[Repository, str, str]:
                 "GIT_NAMESPACE",
             )
         ),
-        "project_conflict",
+        "project_git_environment",
     )
     cwd = Path.cwd()
     for folder in (cwd, *cwd.parents):

@@ -1,16 +1,16 @@
 """Inspect a private decision history and report only screened diagnostics."""
 
 import argparse
-import datetime as dt
 import json
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Never
 
-from harness_core import leak, paths, publication
-from harness_core.decisions import DecisionStore
+from harness_core import leak
 from harness_core.errors import HarnessError, value_free_main
+
+from .project import Administration, open_project
 
 
 class _Parser(argparse.ArgumentParser):
@@ -44,25 +44,25 @@ def _main(argv: Sequence[str]) -> int:
         ),
     )
     check.add_argument("--state-dir")
-    check.add_argument("--tenant", required=True)
-    check.add_argument("--project", required=True)
-    check.add_argument("--denylist", required=True, type=Path)
+    check.add_argument("--tenant", help="required outside an enrolled checkout")
+    check.add_argument("--project", help="required outside an enrolled checkout")
+    check.add_argument(
+        "--denylist", type=Path, help="required outside an enrolled checkout"
+    )
     selectors = [item.partition("=")[0] for item in argv if item.startswith("--")]
     if len(set(selectors)) != len(selectors):
         parser.error("duplicate selection")
     args = parser.parse_args(argv)
     try:
-        deny = leak.Denylist.load(args.denylist)
-    except OSError, HarnessError:
-        raise HarnessError("decision_policy_missing") from None
-    store = DecisionStore(
-        paths.resolve(state_dir=args.state_dir),
-        args.tenant,
-        args.project,
-        denylist=deny,
-        stamp_codec=publication.PublicationStamp,
-        tz=dt.UTC,
-    )
+        store = open_project(
+            admin=Administration(
+                "verify", args.tenant, args.project, args.denylist, args.state_dir
+            )
+        )
+    except HarnessError as exc:
+        if exc.code == "decision_usage":
+            parser.error("incomplete selection")
+        raise
     report = store.verify()
     data = {
         "examined": report.examined,

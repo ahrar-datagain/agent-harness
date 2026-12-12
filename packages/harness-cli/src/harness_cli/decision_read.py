@@ -14,10 +14,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Never, cast
 
-from harness_core import clock, leak, paths, publication, skills
+from harness_core import clock, leak, publication, skills
 from harness_core import decisions as d
 from harness_core.checks import intake
 from harness_core.errors import HarnessError, value_free_main
+
+from .project import Administration, open_project
 
 _FIELDS = {
     "schema",
@@ -136,19 +138,9 @@ def _request(args: argparse.Namespace) -> intake.IntakeRequest:
 
 
 def _read(
-    args: argparse.Namespace, denylist: leak.Denylist, tz: dt.tzinfo
+    args: argparse.Namespace, request: intake.IntakeRequest, store: d.DecisionStore
 ) -> intake.IntakeResult:
-    request = _request(args)
-    locations = paths.resolve(state_dir=args.state_dir)
-    key = request.scope.ref.key
-    store = d.DecisionStore(
-        locations,
-        key.tenant,
-        key.project,
-        denylist=denylist,
-        tz=tz,
-        stamp_codec=publication.PublicationStamp,
-    )
+    locations = store.paths
     if request.boundary == "progress":
         report = skills.Report(None, (), 0)
     else:
@@ -169,18 +161,6 @@ def _read(
 def _main(argv: Sequence[str]) -> int:
     args = _parse(argv)
     try:
-        denylist = (
-            leak.Denylist.load(args.denylist) if args.denylist is not None else None
-        )
-    except OSError, HarnessError:
-        denylist = None
-    rules = leak.Ruleset.local(denylist, classes=leak.STRICT)
-    if denylist is None or not rules.has_denylist:
-        print(
-            "error code=decision_policy_missing configure=--denylist", file=sys.stderr
-        )
-        return 1
-    try:
         try:
             tz = clock.zone(args.zone)
         except HarnessError:
@@ -188,7 +168,29 @@ def _main(argv: Sequence[str]) -> int:
                 raise
             tz = None
         # UTC permits a read on a misconfigured host. It cannot certify publication.
-        result = _read(args, denylist, tz or dt.UTC)
+        request = _request(args)
+        key = request.scope.ref.key
+        try:
+            store = open_project(
+                admin=Administration(
+                    "read",
+                    key.tenant,
+                    key.project,
+                    args.denylist,
+                    args.state_dir,
+                    tz or dt.UTC,
+                )
+            )
+        except HarnessError as exc:
+            if exc.code != "decision_policy_missing":
+                raise
+            print(
+                "error code=decision_policy_missing configure=--denylist",
+                file=sys.stderr,
+            )
+            return 1
+        rules = store.rules
+        result = _read(args, request, store)
         if tz is None:
             unavailable = publication.PublicationStamp(
                 args.event_id, "unavailable", None

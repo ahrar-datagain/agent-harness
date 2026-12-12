@@ -13,10 +13,9 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Never
+from typing import Literal, Never, overload
 
-from harness_core import files, leak, paths, publication, terminal
-from harness_core.decisions import DecisionStore
+from harness_core import decisions, files, leak, paths, publication, terminal
 from harness_core.errors import HarnessError
 from harness_core.leak import registration
 from harness_core.leak.repository import Repository
@@ -46,6 +45,7 @@ _MESSAGES = {
     "project_recipe_changed": "The command changed. Review it with harness check approve.",
     "project_declined": "No approval saved.",
     "project_private": "Private data detected. Nothing published.",
+    "project_git_environment": "Git variables that select another checkout are set here. Run the command from an ordinary shell.",
     "project_conflict": "Project settings conflict. Confirm the agreed project file and checkout before continuing.",
     "project_changed": "Project settings or local consent changed. Review them and try again.",
     "project_invalid": "Project settings are invalid or unsafe. Review the project file and local setup.",
@@ -90,16 +90,16 @@ class _Policy:
         )
 
 
-def _policy(project: Project) -> _Policy:
+def _policy(project: Project, explicit: Path | None = None) -> _Policy:
     state = registration.load(project.repo)
     strict = project.repo.strict() or bool(state and state.strict)
     required = bool(project.enrollment and not project.enrollment.builtin_only)
-    source = paths.resolve().leak_denylist
+    source = explicit or paths.resolve().leak_denylist
     try:
         require(stat.S_ISREG(source.stat().st_mode))
     except FileNotFoundError:
         pass
-    denylist, notice = private_list.read(required=required)
+    denylist, notice = private_list.read(explicit, required=required)
     return _Policy(
         denylist,
         leak.Ruleset.local(denylist, classes=leak.STRICT if strict else leak.PRODUCT),
@@ -132,7 +132,7 @@ def _save_entry(locations: paths.HarnessPaths, entry: Enrollment) -> None:
 
 @dataclass(repr=False)
 class OpenProject:
-    store: DecisionStore
+    store: decisions.DecisionStore
     paths: paths.HarnessPaths
     _project: Project
     _policy: _Policy
@@ -238,8 +238,8 @@ def _store(
     project: str,
     private: leak.Denylist,
     tz: dt.tzinfo = dt.UTC,
-) -> DecisionStore:
-    return DecisionStore(
+) -> decisions.DecisionStore:
+    return decisions.DecisionStore(
         locations,
         tenant,
         project,
@@ -249,10 +249,87 @@ def _store(
     )
 
 
-def open_project(*, approve: bool = False) -> OpenProject:
+@dataclass(frozen=True, repr=False)
+class Administration:
+    operation: Literal["verify", "read"]
+    tenant: str | None
+    project: str | None
+    denylist: Path | None
+    state_dir: str | None
+    tz: dt.tzinfo = dt.UTC
+
+
+def _administration(
+    locations: paths.HarnessPaths, args: Administration
+) -> decisions.DecisionStore:
+    """Verification can inspect a stopped history. Intake still needs consent."""
+    require(type(args) is Administration and args.operation in ("verify", "read"))
+    try:
+        current = resolve_project(locations, purpose="inspect")
+    except HarnessError as exc:
+        if exc.code != "project_no_repository":
+            raise
+        current = None
+    selected = paths.resolve(state_dir=args.state_dir)
+    local = current.enrollment if current else None
+    if local is None:
+        if args.operation == "read" and current and current.marker:
+            raise HarnessError("project_unapproved")
+        if args.tenant is None or args.project is None or args.denylist is None:
+            raise HarnessError(
+                "decision_usage"
+                if args.operation == "verify"
+                else "decision_policy_missing"
+            )
+        tenant, project = args.tenant, args.project
+        if current and current.marker:
+            policy = _policy(current, args.denylist)
+            desc = current.descriptor(policy.rules, "inspect")
+            require(
+                (desc.tenant, desc.project) == (tenant, project), "project_conflict"
+            )
+            private = policy.denylist
+        else:
+            private, _ = private_list.read(args.denylist, required=True)
+    else:
+        assert current is not None
+        tenant, project = local.tenant, local.project
+        require(
+            (args.tenant is None or args.tenant == tenant)
+            and (args.project is None or args.project == project)
+            and selected == locations
+            and (
+                args.denylist is None
+                or args.denylist.absolute() == locations.leak_denylist
+            ),
+            "project_conflict",
+        )
+        policy = _policy(current, args.denylist)
+        if args.operation == "read" or current.marker:
+            current.descriptor(
+                policy.rules, "use" if args.operation == "read" else "inspect"
+            )
+        private = policy.denylist
+    return _store(selected, tenant, project, private, args.tz)
+
+
+@overload
+def open_project(*, approve: bool = False) -> OpenProject: ...
+
+
+@overload
+def open_project(*, admin: Administration) -> decisions.DecisionStore: ...
+
+
+def open_project(
+    *, approve: bool = False, admin: Administration | None = None
+) -> OpenProject | decisions.DecisionStore:
     try:
         require(type(approve) is bool)
         locations = paths.resolve()
+        if admin is not None:
+            require(not approve)
+            return _administration(locations, admin)
         purpose: Purpose = "approve" if approve else "use"
         current = resolve_project(locations, purpose=purpose)
         policy = _policy(current)

@@ -32,3 +32,15 @@ A conflict between accepted IDs, or a staged or edited project file, stops recor
 Run `harness project off` to see which options will be removed. Use `harness project off checks` to name checks explicitly. Confirm with **y** to stop future recording in this checkout and its linked worktrees. A check already launched can finish running, but it can no longer publish under the old consent. Results already recorded keep their dates. Shared settings, Git protection and shared rules are unchanged. Run your ordinary test command at any time.
 
 Local approval helps prevent mistakes. It cannot prove who was at the terminal or grant permission to deploy.
+
+## Check the records
+
+Run `harness decision verify` in an enrolled checkout to inspect its local history. This also works after `harness project off`. Verification reports problems and leaves the records untouched. Exit 3 means at least one record needs attention. This operation never approves or runs tests.
+
+For offline administration or before first enrollment, supply the complete selection.
+
+```sh
+harness decision verify --tenant "$TENANT" --project "$PROJECT" --denylist "$LIST"
+```
+
+Use the reviewed IDs and the path to your private-name list. Outside an enrolled checkout, `--state-dir` can select an existing state folder. A configured checkout rejects conflicting selectors. Inspect a different history from outside that project.

@@ -400,3 +400,48 @@ def test_replacement_during_approval(checkout: Repo) -> None:
             new.replace(marker)
     with pytest.raises(HarnessError, match="project_unapproved"):
         open_project()
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+    ],
+)
+def test_git_environment_explains_the_refusal(
+    checkout: Repo,
+    variable: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure(checkout)
+    monkeypatch.setenv(variable, "private-selection")
+    assert main(["project", "propose"]) == 1
+    assert capsys.readouterr().err.strip() == (
+        "Git variables that select another checkout are set here. Run the command from an ordinary shell."
+    )
+    with pytest.raises(HarnessError, match="project_git_environment"):
+        open_project()
+
+
+def test_case_insensitive_checkout_spelling(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(checkout)
+    original = enroll()
+    alias = checkout.root.with_name(checkout.root.name.swapcase())
+    if not alias.exists():
+        pytest.skip("This filesystem distinguishes differently cased directory names.")
+    assert alias.samefile(checkout.root)
+    monkeypatch.chdir(alias)
+    current = open_project()
+    assert current.generation == original.generation
+    assert current.worktree_id == original.worktree_id
+    with current.writing():
+        pass
