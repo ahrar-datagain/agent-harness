@@ -16,6 +16,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
+from . import private_list
 from .discovery import InvalidAgentHome, discover
 
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
@@ -229,11 +230,6 @@ _MESSAGES = {
 }
 
 
-def _list_path() -> str:
-    base = "$XDG_CONFIG_HOME" if os.environ.get("XDG_CONFIG_HOME") else "~/.config"
-    return base + "/agent-harness/leak-denylist.txt"
-
-
 def _hint(rule: str) -> str:
     if rule.startswith("denylist:L"):
         return f"Remove the term on line {rule.removeprefix('denylist:L')} of the local list from the skill."
@@ -269,7 +265,7 @@ def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
         field=scanner.display(problem.field) if scanner else "",
         rule=problem.rule,
         hint=_hint(problem.rule),
-        list_path=_list_path(),
+        list_path=private_list.location(),
         sizes=sizes,
         max_bytes=facts.get("max_bytes"),
         more=f" ({problem.more} more in this skill)" if problem.more else "",
@@ -398,21 +394,11 @@ def rules(
             salt = leak.Salt.from_hex(stream.read().strip())
         return leak.Ruleset.ci(sealed, salt), None
     explicit = args.denylist if args.action == "validate" else None
-    source = explicit or paths.resolve().leak_denylist
-    try:
-        private = leak.Denylist.load(source)
-    except leak.LeakError as exc:
-        if (
-            exc.code != "leak_denylist_missing"
-            or explicit is not None
-            or source.is_symlink()
-            or (args.action == "validate" and args.require_denylist)
-        ):
-            raise
-        notice = f"Add one term per line to {_list_path()}. Built-in secret checks still run."
-        if not quiet:
-            print("note: private names were not checked.", notice, file=sys.stderr)
-        private = leak.Denylist.empty()
+    private, notice = private_list.read(
+        explicit, required=args.action == "validate" and args.require_denylist
+    )
+    if notice and not quiet:
+        print("note: private names were not checked.", notice, file=sys.stderr)
     return leak.Ruleset.local(private), notice
 
 

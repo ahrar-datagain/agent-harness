@@ -1,0 +1,347 @@
+"""Read the effective index and finished Git changes without parsing patch text."""
+
+import os
+import re
+import signal
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .model import BlobRef, LeakError
+
+OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+_RAW = (
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "-z",
+)
+
+
+def git(
+    cwd: Path,
+    *args: str,
+    data: bytes = b"",
+    missing: bool = False,
+    executable: str = "git",
+    env: dict[str, str] | None = None,
+) -> bytes:
+    """Never include diagnostics, URLs or user-supplied arguments in an error."""
+    try:
+        with subprocess.Popen(
+            [executable, *args],
+            cwd=cwd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=(dict(os.environ) if env is None else env)
+            | {
+                "GIT_NO_REPLACE_OBJECTS": "1",
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+            },
+        ) as proc:
+            try:
+                out, _ = proc.communicate(data, timeout=120)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+                raise
+            if proc.returncode == 0:
+                return out
+            if missing and proc.returncode == 1:
+                return b""
+    except OSError, ValueError, subprocess.TimeoutExpired:
+        pass
+    raise LeakError("leak_git_failed", rule="G.2") from None
+
+
+def oid(value: str) -> str:
+    if not OID.fullmatch(value):
+        raise LeakError("leak_bad_object_id", rule="G.2")
+    return value
+
+
+def lines(ids: Sequence[str]) -> bytes:
+    return "".join(i + "\n" for i in ids).encode("ascii")
+
+
+@dataclass(frozen=True)
+class Repository:
+    root: Path
+    gitdir: Path
+    common: Path
+
+    @classmethod
+    def current(cls) -> Repository:
+        try:
+            root, gitdir, common = (
+                git(
+                    Path.cwd(),
+                    "rev-parse",
+                    "--show-toplevel",
+                    "--absolute-git-dir",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                )
+                .removesuffix(b"\n")
+                .split(b"\n")
+            )
+        except ValueError, LeakError:
+            raise LeakError("leak_not_repository", rule="G.2") from None
+        return cls(*(Path(os.fsdecode(p)) for p in (root, gitdir, common)))
+
+    def run(self, *args: str, data: bytes = b"", missing: bool = False) -> bytes:
+        return git(self.root, *args, data=data, missing=missing)
+
+    def identity(self) -> tuple[str, str] | None:
+        pairs = self.run(
+            "config", "-z", "--get-regexp", r"^user\.(name|email)$", missing=True
+        )
+        values = {
+            k: os.fsdecode(v)
+            for row in pairs.split(b"\0")
+            if row
+            for k, _, v in [row.partition(b"\n")]
+        }
+        if values.get(b"user.name") and values.get(b"user.email"):
+            return values[b"user.name"], values[b"user.email"]
+        return None
+
+    def identities(self) -> list[tuple[str, str]]:
+        result: list[tuple[str, str]] = []
+        for role in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+            raw = os.fsdecode(self.run("var", role))
+            m = re.fullmatch(r"(.*) <([^<>]*)> -?\d+ [+-]\d{4}\n", raw)
+            if not m:
+                raise LeakError("leak_identity_invalid", rule="G.2")
+            result.append((m[1], m[2]))
+        return result
+
+    def strict(self) -> bool:
+        # Recognise a checkout even when it moved or is a shallow clone.
+        return all(
+            (self.root / p).exists()
+            for p in (
+                "packages/harness-cli/pyproject.toml",
+                "packages/harness-core/pyproject.toml",
+                "skills/manifest.json",
+            )
+        )
+
+    def tree_paths(self) -> list[str]:
+        tracked = self.run("ls-files", "--stage", "-z")
+        paths = {
+            os.fsdecode(row.partition(b"\t")[2])
+            for row in tracked.split(b"\0")
+            if row and not row.startswith(b"160000 ")
+        }
+        paths.update(
+            os.fsdecode(p)
+            for p in self.run("ls-files", "-o", "--exclude-standard", "-z").split(b"\0")
+            if p and not p.endswith(b"/")
+        )
+        # A tracked directory can have been replaced with a link. Inspect
+        # that link, never a previously tracked path below it.
+        present: set[str] = set()
+        for name in paths:
+            current = self.root
+            for part in Path(name).parts:
+                current /= part
+                if current.is_symlink():
+                    present.add(current.relative_to(self.root).as_posix())
+                    break
+            else:
+                if current.exists() and not current.is_dir():
+                    present.add(name)
+        return sorted(present)
+
+    def committed_policy(self) -> str:
+        if not self.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True):
+            return ""
+        row = self.run("ls-tree", "-z", "HEAD", "--", "leak-allow-binary")
+        if not row:
+            return ""
+        if not row.startswith(b"100"):
+            raise LeakError("leak_list_unreadable", rule="G.1")
+        return self.run("cat-file", "blob", "HEAD:leak-allow-binary").decode("utf-8")
+
+    def tracked(self) -> list[BlobRef]:
+        # Only committed content can establish an existing use. Never let
+        # an accidental change in the index grant itself an exemption.
+        if not self.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True):
+            return []
+        rows = self.run("ls-tree", "-rz", "HEAD").split(b"\0")
+        return [
+            BlobRef(os.fsdecode(name), oid(header.split()[2].decode()))
+            for row in rows
+            if row
+            for header, _, name in [row.partition(b"\t")]
+            if b" blob " in header
+        ]
+
+    def staged(self) -> Selection:
+        merge = self.gitdir / "MERGE_HEAD"
+        if merge.is_file():
+            parents = [
+                oid(value) for value in merge.read_text(encoding="ascii").splitlines()
+            ]
+            # diff-tree expects a finished commit for combined output. For
+            # an index the equivalent is diff -c <tree> HEAD <other tips>.
+            tree = oid(self.run("write-tree").decode().strip())
+            raw = self.run("diff", "-c", "-r", *_RAW, tree, "HEAD", *parents, "--")
+        else:
+            raw = self.run("diff", "--cached", *_RAW, "--")
+        selection = Selection()
+        selection.parse(raw)
+        return selection
+
+    def revisions(
+        self, positive: list[str], negative: list[str], refs: list[str]
+    ) -> Selection:
+        selection = Selection(refs=refs)
+        if not positive:
+            return selection
+        # Validate all positive tips and peel tags in one call. Missing
+        # exclusions can only expand the walk, never suppress a finding.
+        queries = [*positive, *(s + "^{}" for s in positive), *negative]
+        objects = (
+            self.run(
+                "cat-file",
+                "--batch-check=%(objectname) %(objecttype)",
+                data=lines(queries),
+            )
+            .decode()
+            .splitlines()
+        )
+        n = len(positive)
+        if len(objects) != len(queries) or any(
+            row.endswith(" missing") for row in objects[: 2 * n]
+        ):
+            raise LeakError("leak_missing_history", rule="G.2")
+        roots: list[str] = []
+        for row in objects[n : 2 * n]:
+            value, kind = row.split()
+            if kind == "commit":
+                roots.append(oid(value))
+            elif kind == "blob":
+                selection.direct.append(BlobRef("tagged-blob", oid(value)))
+            else:
+                raise LeakError("leak_tag_tree", rule="G.2")
+        if any(o.endswith(" tag") for o in objects[:n]):
+            # Only the tip objects and their annotated tag chains. Avoid
+            # walking old commits just to identify the tag messages.
+            candidates = (
+                self.run(
+                    "rev-list",
+                    "--objects",
+                    "--filter=object:type=tag",
+                    "--no-object-names",
+                    "--no-walk=unsorted",
+                    "--stdin",
+                    data=lines(positive),
+                )
+                .decode()
+                .splitlines()
+            )
+            kinds = (
+                self.run(
+                    "cat-file",
+                    "--batch-check=%(objectname) %(objecttype)",
+                    data=lines(candidates),
+                )
+                .decode()
+                .splitlines()
+            )
+            selection.tags = [
+                oid(row.split()[0]) for row in kinds if row.endswith(" tag")
+            ]
+        if not roots:
+            return selection
+        exclude = [
+            "^" + oid(row.split()[0])
+            for row in objects[2 * n :]
+            if row.endswith((" commit", " tag"))
+        ]
+        selection.commits = (
+            self.run("rev-list", "--stdin", data=lines(roots + exclude))
+            .decode()
+            .splitlines()
+        )
+        if selection.commits:
+            raw = self.run(
+                "diff-tree",
+                "--stdin",
+                "--root",
+                "-r",
+                "-c",
+                *_RAW,
+                data=lines(selection.commits),
+            )
+            selection.parse(raw)
+        return selection
+
+    def commit_range(self, expr: str) -> Selection:
+        parts = expr.split("..")
+        if len(parts) != 2 or not all(parts) or "..." in expr:
+            raise LeakError("leak_range_invalid", rule="G.2")
+        try:
+            left, right = [
+                oid(
+                    self.run("rev-parse", "--verify", "--end-of-options", p)
+                    .decode()
+                    .strip()
+                )
+                for p in parts
+            ]
+        except LeakError:
+            raise LeakError("leak_range_invalid", rule="G.2") from None
+        return self.revisions([right], [left], [])
+
+
+@dataclass
+class Change:
+    before: list[BlobRef] = field(default_factory=list[BlobRef])
+    after: list[BlobRef] = field(default_factory=list[BlobRef])
+
+
+@dataclass
+class Selection:
+    changes: dict[str, Change] = field(default_factory=dict[str, Change])
+    commits: list[str] = field(default_factory=list[str])
+    tags: list[str] = field(default_factory=list[str])
+    refs: list[str] = field(default_factory=list[str])
+    direct: list[BlobRef] = field(default_factory=list[BlobRef])
+    gitlinks: list[str] = field(default_factory=list[str])
+
+    def parse(self, raw: bytes) -> None:
+        """N parent modes, result mode, N old IDs, result ID, status and raw path."""
+        group = ""
+        rows = iter(raw.split(b"\0"))
+        for item in rows:
+            if not item:
+                continue
+            if not item.startswith(b":"):
+                group = oid(item.decode("ascii"))
+                continue
+            n = len(item) - len(item.lstrip(b":"))
+            fields = item[n:].decode("ascii").split()
+            path = os.fsdecode(next(rows, b""))
+            if len(fields) != 2 * n + 3 or not path or "U" in fields[-1]:
+                raise LeakError("leak_index_invalid", rule="G.2")
+            change = self.changes.setdefault(group, Change())
+            for mode, value in zip(fields[:n], fields[n + 1 : 2 * n + 1], strict=True):
+                if mode not in ("000000", "160000"):
+                    change.before.append(BlobRef(path, oid(value)))
+            if fields[n] == "160000":
+                self.gitlinks.append(path)
+            elif fields[n] != "000000":
+                change.after.append(BlobRef(path, oid(fields[-2])))

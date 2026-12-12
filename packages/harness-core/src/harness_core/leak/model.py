@@ -1,6 +1,7 @@
 """What a scan returns, and the leak engine's error type. Nothing here can carry a matched value."""
 
-from dataclasses import dataclass
+import hmac
+from dataclasses import dataclass, field
 
 from harness_core.errors import HarnessError
 
@@ -66,3 +67,29 @@ class BlobRef:
     path: str
     sha: str
     changed: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Match:
+    """One occurrence, before identical-looking redacted locations are merged."""
+
+    hit: Hit
+    source: str = field(repr=False)
+    path: str = field(repr=False)
+    value: str = field(repr=False)
+
+
+class Evidence:
+    """Private, per-scan comparison keys. Never serialize this alongside a report."""
+
+    def __init__(self, key: bytes):
+        self._key = key
+        self.matches: list[Match] = []
+
+    def token(self, *parts: str) -> str:
+        mac = hmac.new(self._key, digestmod="sha256")
+        for part in parts:
+            raw = part.encode("utf-8", "surrogatepass")
+            mac.update(len(raw).to_bytes(8))
+            mac.update(raw)
+        return mac.hexdigest()

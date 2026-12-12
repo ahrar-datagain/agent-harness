@@ -11,17 +11,20 @@ applies to it (in ``strict``, a real email is still refused; the vendor noreply 
 checked in full.
 """
 
+import os
 import re
 import subprocess
 import unicodedata
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from types import TracebackType
 from typing import Final, Self, final
 
+from . import media
 from .archive import ArchiveLimits, read_upto
 from .cache import ScanCache
-from .model import BlobRef, LeakError, ScanResult
+from .model import BlobRef, Evidence, LeakError, ScanResult
 from .rules import Ruleset
 from .scan import Scanner, Sink
 from .text import SEGMENT_BYTES, Reader, decode
@@ -49,11 +52,21 @@ class _CatFile:
     """One ``git cat-file --batch`` process. Requests go one at a time (write a name, read the whole answer), so the
     pipes can never deadlock. The process is killed if anything goes wrong mid-object."""
 
-    def __init__(self, repo: Path) -> None:
+    def __init__(self, repo: Path, *, originals: bool = False) -> None:
         try:
             self._proc = subprocess.Popen(
                 ["git", "cat-file", "--batch"],
                 cwd=repo,
+                env=(
+                    os.environ.copy()
+                    | {
+                        "GIT_NO_REPLACE_OBJECTS": "1",
+                        "GIT_NO_LAZY_FETCH": "1",
+                        "GIT_TERMINAL_PROMPT": "0",
+                    }
+                )
+                if originals
+                else None,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -142,6 +155,11 @@ class _CatFile:
         self.close(kill=exc is not None)
 
 
+def object_batch(repo: Path) -> _CatFile:
+    """Share one batch across the new sides and any required old sides."""
+    return _CatFile(repo, originals=True)
+
+
 def _same_name(a: str, b: str) -> bool:
     return unicodedata.normalize("NFC", a) == unicodedata.normalize("NFC", b)
 
@@ -175,9 +193,10 @@ def scan_identity(
     *,
     identity: Identity | None,
     path: str = "identity",
+    evidence: Evidence | None = None,
 ) -> ScanResult:
     """Check an author identity before a commit exists (from a commit hook), with the same identity rule as commit metadata."""
-    sc = Scanner(rs)
+    sc = Scanner(rs, evidence=evidence)
     sink = Sink()
     own_name = identity is not None and _same_name(name, identity[0])
     own_email = identity is not None and _same_email(email, identity[1])
@@ -223,24 +242,50 @@ def scan_git(
     cache: ScanCache | None = None,
     identity: Identity | None = None,
     limits: ArchiveLimits | None = None,
+    evidence: Evidence | None = None,
+    batch: _CatFile | None = None,
+    paths_only: Sequence[str] = (),
 ) -> ScanResult:
     """Scan git objects in ``repo`` through one ``git cat-file --batch`` process: blob paths and contents, commit and tag
     metadata, and ref names. With a cache: 1 lookup and 1 record statement for any number of blobs."""
     _check_ids([b.sha for b in blobs])
     _check_ids(commits)
     _check_ids(tags)
-    sc = Scanner(rs, limits)
+    sc = Scanner(rs, limits, evidence=evidence)
+    for path in paths_only:
+        sink = Sink()
+        sc.path_name(sink, "", path, substring=True)
+        sc.emit(path, sink)
     by_sha: dict[str, list[BlobRef]] = {}
     for ref in blobs:
         sink = Sink()
         sc.path_name(sink, "", ref.path, substring=True)
-        sc.emit(ref.path, sink)
+        sc.emit(ref.path, sink, source=ref.sha)
         by_sha.setdefault(ref.sha, []).append(ref)
     shas = list(by_sha)
-    todo = cache.unseen(shas, rs.hash) if cache is not None else shas
+    namespace = rs.hash if evidence is None else rs.hash + ".objects2"
+    todo = shas
+    if cache is not None:
+        try:
+            todo = cache.unseen(shas, namespace)
+        except LeakError as exc:
+            if evidence is None or exc.code != "leak_cache_unavailable":
+                raise
+            cache = None
     clean: list[str] = []
+    if evidence is not None and cache is not None:
+        # Cached text may have acquired a binary extension since its last read.
+        todo = list(
+            dict.fromkeys(
+                [*todo, *(ref.sha for ref in blobs if media.binary_path(ref.path))]
+            )
+        )
     if todo or commits or tags:
-        with _CatFile(repo) as cat:
+        with (
+            nullcontext(batch)
+            if batch is not None
+            else _CatFile(repo, originals=evidence is not None) as cat
+        ):
             for sha in todo:
                 refs_here = by_sha[sha]
                 full = rs.mode == "local" or any(r.changed for r in refs_here)
@@ -256,21 +301,23 @@ def scan_git(
                 else:
                     read, finish = cat.body(found[1])
                     first = read_upto(read, SEGMENT_BYTES)
-                    kind = sc.content(
-                        content, "", first, read, substring=full, run=None
-                    )
+                    kind = sc.object_content(content, first, read, substring=full)
                     finish(0)
                 for ref in refs_here:
                     sink = Sink()
                     for item in content.items:
                         sink.add(*item)
-                    if (
-                        kind in ("binary", "archive")
-                        and "binary.not_allowed" in rs.classes
-                    ):
-                        if not rs.binary_allowed(ref.path):
-                            sink.add("", 0, 0, "binary.not_allowed")
-                    sc.emit(ref.path, sink)
+                    sink.values = content.values
+                    sink.whole = content.whole
+                    refused = sc.binary_refusal(ref.path, kind, content)
+                    if refused:
+                        sink.add("", 0, 0, "binary.not_allowed")
+                    sc.emit(
+                        ref.path,
+                        sink,
+                        source=sha,
+                        binary=kind in ("binary", "archive") or refused,
+                    )
                 if full and kind == "text" and not content.items:
                     clean.append(sha)
             for oid, is_tag in [(c, False) for c in commits] + [
@@ -282,11 +329,17 @@ def scan_git(
                     sink.add("", 0, 0, "scan.object_missing")
                 else:
                     _metadata(sc, sink, cat.whole(found[1]), identity, tag=is_tag)
-                sc.emit(f"{'tag' if is_tag else 'commit'}:{oid[:12]}:", sink)
+                sc.emit(
+                    f"{'tag' if is_tag else 'commit'}:{oid[:12]}:", sink, source=oid
+                )
     for name in refs:
         sink = Sink()
         sc.field(sink, name, name, substring=True)
         sc.emit("ref:", sink)
     if cache is not None and clean:
-        cache.record(clean, rs.hash)
+        try:
+            cache.record(clean, namespace)
+        except LeakError as exc:
+            if evidence is None or exc.code != "leak_cache_unavailable":
+                raise
     return sc.result()

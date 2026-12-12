@@ -11,6 +11,7 @@ _COMMANDS = {
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
     "skills": ("harness_cli.skills", "run"),
+    "leak": ("harness_cli.leak", "run"),
     "board": ("harness_core.publication", "board_main"),
 }
 
