@@ -8,14 +8,26 @@ If main moved, merge or rebase first. To check a particular pair, use
 Read the checker version on the first line. If the candidate checked itself,
 repeat with the command from the approved version for an independent result.
 Review changed test adapters and each changed case, answer, pin and input.
-Only after accepting those changes, prefix the printed command with `uv run` and rerun it with
-`--accept`. Its digest applies only to that pair of commits and that set of
-changes. It cannot clear a leak or a failing case.
+
+The check compares each author's and committer's name and email together,
+exactly as Git stored them. A pair anywhere in the approved history already
+counts as public in either role. Local Git settings have no say. For each new
+pair the report gives one `git show` command for its first commit. Run that
+command locally to see the name and email. The report keeps both private.
+
+If you approve all the changes, including every new pair, prefix the printed
+command with `uv run` and rerun it with `--accept`. The digest covers both
+commits, the case changes and the exact new pairs. Approval cannot clear a
+failing case, a mismatched inventory pin or a leak. A private name in a commit
+message or file still holds the release even if you approved it as an author.
 
 The check scans outgoing history, the exported files and all built wheels.
 It verifies the skills and runs the matrix against a temporary installation.
-Use `uv run harness release check --json` for every finding, timing and version binding.
-A missing local list leaves private names unchecked. Built-in checks still run.
+If a worker changes either copy of the case catalog, the check stops without
+a verdict on the cases. Use `uv run harness release check --json` for every
+finding, timing and version binding. A missing local list leaves private names
+unchecked. Built-in checks still run.
+
 Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.

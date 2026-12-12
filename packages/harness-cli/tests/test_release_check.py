@@ -498,9 +498,11 @@ def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
     local.git("config", "user.email", "example@users.noreply.github.com")
     term = "example" + "-private-marker"
     local.env["GIT_AUTHOR_NAME"] = term
+    other = "Example@users.noreply.github.com"
+    local.env["GIT_COMMITTER_EMAIL"] = other
     local.add("guide", "one")
     local.commit()
-    del local.env["GIT_AUTHOR_NAME"]
+    del local.env["GIT_AUTHOR_NAME"], local.env["GIT_COMMITTER_EMAIL"]
     local.add("guide", "two")
     local.commit()
     base = local.git("rev-parse", "HEAD")
@@ -512,7 +514,8 @@ def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
     repo = Repository.current()
     policy = leak.Ruleset.local(leak.Denylist.parse(term))
     assert history(repo, base, public, policy) == ([], ())
-    local.env["GIT_COMMITTER_EMAIL"] = "Example@users.noreply.github.com"
+    # Both halves were published, but never together.
+    local.env["GIT_COMMITTER_EMAIL"] = other
     local.env["GIT_AUTHOR_NAME"] = term.upper()
     local.add("guide", "four")
     local.commit()
@@ -527,6 +530,10 @@ def test_both_roles_use_exact_stored_pairs_across_the_whole_base(
     report = changes(base, tip, {}, {}, identities=pairs)
     assert len(report.details) == 2 and term not in str(report).lower()
     assert (
+        changes(base, tip, {}, {"pin": b"new"}, identities=pairs).digest
+        != report.digest
+    )
+    assert (
         report.digest
         and report.digest != changes(base, tip, {}, {}, identities=pairs[:1]).digest
     )
@@ -536,6 +543,8 @@ def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from dataclasses import replace
+
     from harness_cli.release_check import changes, history
     from harness_core.leak.repository import Repository
 
@@ -561,8 +570,6 @@ def test_stored_spaces_affect_acceptance_even_when_display_ignores_them(
         _, pairs = history(repo, base, tip, policy)
         (pair,) = pairs
         # Hold both IDs and the role constant to isolate the pair in the digest.
-        from dataclasses import replace
-
         report = changes(base, base, {}, {}, identities=(replace(pair, commit=base),))
         assert report.digest
         results.add(report.digest)
