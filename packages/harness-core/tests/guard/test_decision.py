@@ -1,0 +1,284 @@
+"""Commands are parser input only. Git creates an empty fixture and local symbolic refs."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from harness_core.guard import decide, decision
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(key, raising=False)
+    root = tmp_path / "acme"
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", str(root)], check=True, timeout=5
+    )
+    (root / "src").mkdir()
+    return root
+
+
+@pytest.fixture
+def shared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    def keep(_: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(decision, "temporary", keep)
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("rule", "command"),
+    [
+        *[
+            ("add", "git add " + x)
+            for x in (
+                "-A",
+                "-u",
+                "--all",
+                "--update",
+                ".",
+                "./",
+                ":/",
+                "-- .",
+                "*",
+                "-vA",
+                "src .",
+                "-- '*'",
+            )
+        ],
+        *[
+            ("commit", "git commit " + x)
+            for x in (
+                "-a",
+                "--all",
+                "-am x",
+                "-va",
+                "-m msg -a",
+                "-m x -- .",
+                "-- :/",
+                "-- *",
+            )
+        ],
+        *[
+            ("checkout", "git checkout " + x)
+            for x in (
+                ".",
+                "-- .",
+                "-- *",
+                "HEAD -- :/",
+                "-f",
+                "-fq topic",
+                "--force topic",
+            )
+        ],
+        *[
+            ("checkout", "git switch " + x)
+            for x in ("-f topic", "--force topic", "--discard-changes topic")
+        ],
+        *[
+            ("restore", "git restore " + x)
+            for x in (
+                ".",
+                "-- .",
+                "-- *",
+                "-SW .",
+                "--source=HEAD :/",
+                "-s main -- .",
+                "--staged --worktree .",
+            )
+        ],
+        *[
+            ("clean", "git clean " + x)
+            for x in (
+                "-f",
+                "--force",
+                "-fdx",
+                "-df",
+                "-ff",
+                "-f .",
+                "-f -- *",
+                "-e example -f",
+            )
+        ],
+        *[
+            ("stash", "git stash " + x)
+            for x in (
+                "",
+                "push -- src/a.py",
+                "save",
+                "apply",
+                "pop",
+                "drop",
+                "clear",
+                "branch topic",
+                "store",
+                "export",
+                "import",
+                "-u",
+            )
+        ],
+        *[
+            ("push", "git push " + x)
+            for x in (
+                "-f",
+                "-f origin",
+                "--force origin HEAD",
+                "--force-with-lease origin main",
+                "--force-with-lease=main:abc origin HEAD:main",
+                "origin +HEAD:main",
+                "-f origin HEAD:refs/heads/main",
+                "--mirror",
+                "--force --all",
+                "--delete origin main",
+                "origin :master",
+                "origin :refs/heads/main",
+                "-d origin topic master",
+                "origin topic +main",
+            )
+        ],
+        ("reset", "git reset --hard"),
+        ("reset", "git reset HEAD --hard"),
+        *[
+            ("add", x)
+            for x in (
+                "cd src && git add -A",
+                "git -C src add .",
+                "git -C src -C .. add -u",
+                "A=1 git -c k=v add -u",
+                "env FOO=1 /usr/bin/git add .",
+                "command git add .",
+                "bash -c 'git add .'",
+                'sh -lc "git add ."',
+                "echo a; git add .",
+                "echo ok | git add .",
+                "(git add .)",
+                "ls\ngit\tadd .",
+                "echo $(git add .)",
+                'echo "$(git add .)"',
+                "git \\\nadd .",
+                "git init && git add .",
+                "cat <<EOF\nexample\nEOF\ngit add .",
+                "(cd /tmp); git add .",
+                "git add . > /dev/null",
+                "git add -- . && true",
+            )
+        ],
+    ],
+)
+def test_refuse(shared: Path, rule: str, command: str) -> None:
+    refusal = decide(command, shared)
+    assert refusal is not None and refusal.rule == rule
+    assert refusal.root == shared.resolve()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls",
+        "git status",
+        "git diff",
+        "git log",
+        "git show",
+        "git add src/a.py",
+        "git add -u -- a",
+        "git add -A -- a",
+        "git add --all src/",
+        "git add -- -A",
+        "git add -- 'git reset --hard'",
+        "git add --dry-run .",
+        "git add -nA",
+        "git commit -n -m 'git add -A'",
+        "git commit -m 'git reset --hard'",
+        "git commit -m-a -- a",
+        "git commit --message='-a'",
+        "git commit -m .",
+        "git commit --dry-run -a",
+        "git commit -- a",
+        "git reset --soft",
+        "git checkout -- src/a.py",
+        "git checkout -f src/",
+        "cd src && git init -q -b main && git add .",
+        "git checkout -f -- a",
+        "git checkout HEAD -- a",
+        "git restore --staged -- a",
+        "git restore src/",
+        "git clean -nfd",
+        "git clean -f -- build/x",
+        "git clean -f src/",
+        "git stash list",
+        "git stash show -p",
+        "git stash create",
+        "git push origin main",
+        "git push -f origin main:topic",
+        "git push origin +topic main",
+        "git push --force-if-includes origin main",
+        "git push -n -f origin main",
+        "git push -f origin refs/tags/main",
+        "git push --force origin main-fix",
+        "git push --force --tags",
+        "git push origin +HEAD:topic",
+        "git push --delete origin topic",
+        "echo 'git reset --hard'",
+        "printf '%s' 'a; git add .'",
+        "gh pr create --body 'git stash'",
+        "cat <<'EOF'\ngit reset --hard\nEOF",
+        "cat <<-EOF\n\tgit add -A\n\tEOF\nls",
+        "echo ok # git add .",
+        "git commit -m \"$(cat <<'EOF'\ngit reset --hard\nEOF\n)\"",
+        'd=$(mktemp -d) && cd "$d" && git init -q && git add -A && git commit -qm x',
+        "mkdir -p .scratch/x && cd .scratch/x && git init -q && git add .",
+        "git -C missing add .",
+        'git -C "$d" add .',
+        "cd src && git init -q && git add -A",
+        "git init src && git -C src add .",
+        "git clone example src && git -C src add .",
+        "git add '",
+        "git -h",
+        "git add --help",
+        "echo '$(git add -A)'",
+        'git --git-dir="$x" add .',
+    ],
+)
+def test_pass(shared: Path, command: str) -> None:
+    assert decide(command, str(shared)) is None
+
+
+def test_temporary(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TMPDIR", str(repo.parent))
+    link = repo.parent / "linked"
+    link.symlink_to(repo)
+    assert decide("git add .", link) is None
+    assert decision.temporary(link)
+    assert decision.temporary(Path("/tmp/example"))
+    assert not decision.temporary(Path("/example/acme"))
+
+
+def test_default_and_detached(shared: Path) -> None:
+    ref = shared / ".git/refs/remotes/acme/HEAD"
+    ref.parent.mkdir(parents=True)
+    ref.write_text("ref: refs/remotes/acme/stable\n")
+    assert decide("git push acme +HEAD:stable", shared)
+    assert decide("git push -f acme main", shared)
+    assert decide("git push -f acme master", shared)
+    assert not decide("git push -f other stable", shared)
+    (shared / ".git/HEAD").write_text("a" * 40 + "\n")
+    assert not decide("git push -f origin HEAD", shared)
+    assert decide("git push -f origin HEAD:main", shared)
+    assert not decide("git add .", shared.parent)
+
+
+def test_no_git_for_unrelated_or_scoped(
+    shared: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("unnecessary Git probe")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected)
+    assert decide("git commit -m x -- a", shared) is None
+    assert decide("git status && git diff", shared) is None
