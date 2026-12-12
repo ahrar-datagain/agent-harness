@@ -491,6 +491,7 @@ class Observation(Fact):
         "gate",
         "publication",
         "assignment",
+        "watch",
         "runtime",
         "evidence",
         "coverage",
@@ -533,6 +534,22 @@ class Observation(Fact):
             and (self.publication is not None) == (self.subject == "publication")
             and (self.assignment is not None) == (self.subject == "assignment")
         )
+        if self.subject == "watch":
+            # OK records full response coverage, never approval of the action.
+            require(
+                self.role == "watcher"
+                and self.parent.ref.kind == "scope"
+                and self.parent.ref.key.action == "watch"
+                and self.coverage.expected > 0
+                and self.coverage.inventory is not None
+            )
+            if self.outcome == ObservationStatus.UNMEASURED:
+                require(self.gaps == ("unmeasured",) and self.coverage.result is None)
+            else:
+                require(
+                    self.outcome == ObservationStatus.OK
+                    and self.coverage.result is not None
+                )
         if self.gate and self.gate.verdict != "ok":
             require(self.outcome != ObservationStatus.OK)
         if self.assignment and self.assignment.phase == "unresolved":
@@ -676,6 +693,12 @@ class Event(Fact):
                     "decision_authority",
                 )
         if isinstance(body, Observation):
+            if body.subject == "watch":
+                require(
+                    self.ref.key.action == "watch"
+                    and self.provenance.source == "recorder"
+                    and self.provenance.role == "recorder"
+                )
             if body.publication is not None:
                 require(body.publication.event_id == self.event_id)
             if body.assignment is not None:

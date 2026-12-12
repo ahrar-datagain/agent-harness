@@ -641,6 +641,18 @@ class DecisionStore:
             require(prior is not None and prior.ref == event.ref, "decision_conflict")
         else:
             require(index.invalid(event.parents, now) is None, "decision_conflict")
+            if isinstance(body, Claim) and event.ref.key.action in (
+                "approve",
+                "release",
+            ):
+                # The verified dependencies are already in this snapshot's cache.
+                for ref in body.dependencies:
+                    dependency = index.revision(ref).event.body
+                    require(
+                        not isinstance(dependency, Observation)
+                        or dependency.subject != "watch",
+                        "decision_authority",
+                    )
             if isinstance(body, Scope):
                 require(body.expires > now, "decision_conflict")
                 if body.parent:

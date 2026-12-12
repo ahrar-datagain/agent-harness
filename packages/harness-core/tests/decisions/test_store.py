@@ -1612,3 +1612,105 @@ def test_killed_rebuild_requires_explicit_restart(
         s.append(a, expected_revision=0)
     assert not s.rebuild().gaps
     assert s.check_current(v).status == "current"
+
+
+def test_watch_observation_is_coverage_only(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    scope = event(
+        "permission",
+        body=dataclasses.replace(SCOPE, allowed=("edit", "watch"), role="watcher"),
+    )
+    scope = dataclasses.replace(
+        scope,
+        ref=dataclasses.replace(
+            scope.ref, key=dataclasses.replace(scope.ref.key, action="watch")
+        ),
+    )
+    parent = s.append(scope, expected_revision=0).version
+    inventory = digest("premises")
+    result = digest("answers")
+    claimed = dataclasses.replace(
+        observation(parent),
+        subject="watch",
+        role="watcher",
+        outcome=d.ObservationStatus.UNMEASURED,
+        coverage=d.Coverage(2, 0, inventory),
+        gaps=("unmeasured",),
+    )
+    completed = dataclasses.replace(
+        claimed,
+        outcome=d.ObservationStatus.OK,
+        coverage=d.Coverage(2, 2, inventory, result),
+        gaps=(),
+    )
+    base = event("turn", body=observation(parent))
+    recorder = dataclasses.replace(ORIGIN, source="recorder", role="recorder")
+    turn = dataclasses.replace(
+        base,
+        ref=dataclasses.replace(
+            base.ref, key=dataclasses.replace(base.ref.key, action="watch")
+        ),
+        provenance=recorder,
+        body=claimed,
+    )
+    start = s.append(turn, expected_revision=0)
+    assert s.check_current(start.version).record == claimed
+    bad_scope = dataclasses.replace(
+        parent,
+        ref=dataclasses.replace(
+            parent.ref, key=dataclasses.replace(parent.ref.key, action="read")
+        ),
+    )
+    for change in (
+        {"role": "reviewer"},
+        {"parent": bad_scope},
+        {"parent": start.version},
+        {"outcome": d.ObservationStatus.FAILED},
+        {"outcome": d.ObservationStatus.DEGRADED},
+        {"coverage": d.Coverage(0, 0, inventory)},
+        {"coverage": d.Coverage(2, 0)},
+        {"coverage": d.Coverage(2, 0, inventory, result)},
+        {"coverage": d.Coverage(2, 1, inventory)},
+        {"gaps": ("unmeasured", "missing")},
+        {"gaps": ("missing",)},
+        {"assignment": d.Assignment("watcher", "confirmed", ACTOR)},
+        {"gate": d.Gate(SOURCE, 0, 1, "summary", False, "ok")},
+    ):
+        with pytest.raises(HarnessError):
+            dataclasses.replace(claimed, **change)
+    for partial in (
+        d.Coverage(2, 2, inventory),
+        d.Coverage(2, 2, None, result),
+        d.Coverage(2, 1, inventory, result),
+    ):
+        with pytest.raises(HarnessError):
+            dataclasses.replace(completed, coverage=partial)
+    for invalid in (
+        dataclasses.replace(recorder, role="watcher"),
+        dataclasses.replace(recorder, source="file"),
+    ):
+        with pytest.raises(HarnessError):
+            dataclasses.replace(turn, provenance=invalid)
+    with pytest.raises(HarnessError):
+        dataclasses.replace(turn, ref=base.ref)
+    assert s.check_current(start.version).record == claimed
+    done = dataclasses.replace(
+        turn, event_id=digest("finish")[:32], sequence=2, body=completed
+    )
+    finish = s.append(done, expected_revision=1)
+    assert s.check_current(finish.version).record == completed
+    assert s.check_current(start.version).status == "invalidated"
+    for action in ("release", "approve"):
+        proposed = event("clearance", body=claim(finish.version))
+        with pytest.raises(HarnessError, match="decision_authority"):
+            s.append(
+                dataclasses.replace(
+                    proposed,
+                    ref=dataclasses.replace(
+                        proposed.ref,
+                        key=dataclasses.replace(proposed.ref.key, action=action),
+                    ),
+                ),
+                expected_revision=0,
+            )
+    assert s.rebuild().through == 3
