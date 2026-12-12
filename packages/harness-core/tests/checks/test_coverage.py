@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from importlib.resources import files
 from itertools import product
 from threading import Barrier
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from unittest.mock import patch
 
 import pytest
@@ -25,6 +25,7 @@ import pytest
 from harness_core import clock, matrix
 from harness_core import decisions as d
 from harness_core.checks import coverage as c
+from harness_core.checks.coverage import _REASONS  # pyright: ignore[reportPrivateUsage]  # Exhaust the producer vocabulary.
 from harness_core.errors import HarnessError
 
 from .scope_fixtures import digest
@@ -1088,11 +1089,82 @@ def test_pending_and_invalid_never_erase_diagnostics_or_clear_work() -> None:
     assert pending.status == "pending" and pending.failed == pending.retried == {
         digest("one")
     }
-    for state in ("pending", "invalid"):
-        receipt = replace(pending, status=state, started_at=None)
+    _, other, issuer = prepare(sample("06.r.retry-hidden"))
+    issuer.answer = HarnessError("unproven")
+    invalid = run_source(pin, other, issuer)
+    assert invalid == replace(pending, status="invalid")
+    for issued in (pending, invalid):
+        receipt = replace(issued, started_at=None)
         checked = c.verify_coverage(pin, receipt, verifier=authority)
         assert checked == receipt and checked.verdict == "hold"
     assert authority.calls == 0
+
+
+# The allowed pairs are independent of the implementation. Cross them with
+# its actual vocabulary so a new status or issue needs an explicit decision.
+_INVALID_ONLY = frozenset(
+    """all-skipped attempt-sequence base-judgment binding-mismatch collection-error
+    count-mismatch deselected discovery-mismatch duplicate-shard empty empty-approval
+    exit-mismatch expired-waiver gate-edit incomplete inconsistent interrupted
+    invalid-start invalid-waiver inventory-mismatch missing-shard mixed-skip outcome
+    partition-mismatch provenance removed retry-contradiction selection-mismatch
+    shard-mismatch truncated unattributed-exit unavailable unexpected-case
+    unexpected-shard unverified xfail""".split()
+)
+_COMPLETE_OR_INVALID = {"failed", "error", "retry-hidden", "xpass"}
+_UPSTREAM = {"custom_probe", "totally_invented_code"}
+
+
+@pytest.mark.parametrize("status", get_args(c.Status))
+@pytest.mark.parametrize(
+    "reason", [None, *sorted(_REASONS | _UPSTREAM), "invented", "unknown-reason"]
+)
+def test_status_reason_table(status: c.Status, reason: str | None) -> None:
+    allowed = {
+        "complete": {None, *_COMPLETE_OR_INVALID},
+        "pending": {"unproven", "retry-history"},
+        "invalid": _INVALID_ONLY | _COMPLETE_OR_INVALID | _UPSTREAM | {"unproven"},
+    }
+    assert allowed.keys() == set(get_args(c.Status))
+    assert _REASONS == _INVALID_ONLY | _COMPLETE_OR_INVALID | {
+        "unproven",
+        "retry-history",
+        "nonzero-exit",
+    }
+    accepted = reason in allowed[status]
+    step = sample("06.r.retry-hidden" if reason == "retry-hidden" else "06.g.complete")
+    if reason in ("failed", "error", "xpass"):
+        (lane,) = step["reports"]
+        lane["attempts"][0][2] = reason
+        lane.update(exit=1, report_exit=1)
+    pin, adapter, authority = prepare(step)
+    if status == "complete" and accepted:
+        receipt = run_source(pin, adapter, authority)
+        assert (receipt.status, receipt.reason) == (status, reason)
+    else:
+        # Isolate the claimed pair, without any unrelated proof or approvals.
+        receipt = c.CoverageOutcome(
+            binding=None,
+            started_at=None,
+            status=status,
+            verdict="allow" if reason is None else "hold",
+            reason=reason,
+            issues=() if reason is None else (reason,),
+        )
+    assert weak_summary(step, receipt) is receipt
+    calls = authority.calls
+    result = c.verify_coverage(
+        pin, receipt, verifier=authority, clock=clock.ManualClock(USE_S * 10**9)
+    )
+    if accepted:
+        assert result == receipt
+    else:
+        assert (result.status, result.verdict, result.reason) == (
+            "invalid",
+            "hold",
+            "inconsistent",
+        )
+    assert authority.calls - calls == int(status == "complete" and accepted)
 
 
 def test_a_partial_second_lane_cannot_clear_a_failed_first_lane() -> None:

@@ -292,6 +292,17 @@ def _reason(token: str) -> bool:
     )
 
 
+def _primary(status: Status, reason: str | None) -> bool:
+    """Check a recognized reason in the role the reader can give it."""
+    if status == "complete":
+        return reason in (None, "failed", "error", "retry-hidden", "xpass")
+    if status == "pending":
+        return reason in ("unproven", "retry-history")
+    # A raised HarnessError can also produce invalid/unproven. Retry history
+    # is only pending, and a nonzero exit always follows another issue.
+    return reason not in (None, "retry-history", "nonzero-exit")
+
+
 class _Refusal(Exception):
     """Local validation result. Keep upstream HarnessError codes separate."""
 
@@ -880,6 +891,7 @@ def _receipt(
         and len(set(result.issues)) == len(result.issues)
         and (result.reason is None or type(result.reason) is str)
         and result.reason == (result.issues[0] if result.issues else None)
+        and _primary(result.status, result.reason)
     )
     for group in (
         result.expected,
@@ -933,7 +945,6 @@ def _receipt(
         dynamic=result.dynamic,
     )
     if result.status != "complete":
-        _require(result.reason is not None)
         # A partial report can stop before its expected cases or counts
         # reconcile. Rebuild only what the validated prefix establishes.
         refusal = _hold(_known(result.reason), result.status, candidate)
