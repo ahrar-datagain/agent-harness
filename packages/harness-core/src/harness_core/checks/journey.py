@@ -6,7 +6,9 @@ entropy values must be opaque even to a reader guessing possible values.
 """
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
+from functools import wraps
 from typing import Literal, Protocol, cast
 
 from harness_core import clock
@@ -14,6 +16,21 @@ from harness_core import decisions as d
 from harness_core.checks import assignment, coverage, freshness, scope, target
 from harness_core.decisions.model import Count, Digest, Fact, Positive, Stamp, canonical
 from harness_core.errors import HarnessError
+
+
+def _public_digest[**P](build: Callable[P, Digest]) -> Callable[P, Digest]:
+    """Issuers receive a value-free error. Only the receiver handles private holds."""
+
+    @wraps(build)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> Digest:
+        try:
+            return build(*args, **kwargs)
+        except HarnessError:
+            raise
+        except Exception:
+            raise HarnessError("journey_invalid_request") from None
+
+    return guarded
 
 
 @dataclass(frozen=True)
@@ -58,6 +75,7 @@ class Inventory(Fact):
     requirements: tuple[Requirement, ...]
 
     @property
+    @_public_digest
     def generation_id(self) -> Digest:
         return _digest("journey-generation/1", (self.reference, self.generation))
 
@@ -270,12 +288,16 @@ def _digest(tag: str, data: object) -> Digest:
     return hashlib.sha256(canonical((tag, data)).encode()).hexdigest()
 
 
+@_public_digest
 def requirements_digest(plan: Plan) -> Digest:
+    _require(type(plan) is Plan)
     return _digest("journey-plan/1", plan.to_dict())
 
 
+@_public_digest
 def receipt_digest(walk: Walk, members: tuple[Digest, ...]) -> Digest:
     """Use approved case order. The receiver separately requires a bijection."""
+    _require(type(walk) is Walk and type(members) is tuple)
     data = walk.to_dict()
     rows = dict(
         zip(
@@ -300,10 +322,18 @@ def _assigned(request: JourneyRequest) -> scope.ScopeRequest:
     )
 
 
+@_public_digest
 def judgment_target(
     request: JourneyRequest, proof: Proof, leadership: Digest
 ) -> Digest:
     """Exact grant terms for issuance and verification on the leadership scope."""
+    _require(
+        type(request) is JourneyRequest
+        and type(request.freshness) is freshness.FreshnessRequest
+        and type(request.plan) is Plan
+        and type(proof) is Proof
+        and type(leadership) is str
+    )
     read = request.freshness
     assigned = _assigned(request)
     plan = request.plan

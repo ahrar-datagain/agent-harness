@@ -5,6 +5,7 @@ assertions must survive the switch to the real receiver unchanged.
 """
 
 import gc
+import inspect
 import json
 import os
 import time
@@ -2550,3 +2551,146 @@ def test_lead_scope_cannot_replace_assignment(cases: Cases) -> None:
 
         assert weak(step) == ALLOW
         assert decision(step, invoke=as_lead) == ("hold", "authority", "invalid")
+
+
+def assert_invalid_digest(call: Callable[[], str]) -> None:
+    with pytest.raises(Exception) as caught:
+        call()
+    error = caught.value
+    assert type(error) is HarnessError
+    assert error.code == "journey_invalid_request"
+    assert error.__cause__ is None
+    assert error.__context__ is None or error.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "fault", ["lead", "target", "scope", "request", "proof", "leadership"]
+)
+def test_public_judgment_target_errors(
+    cases: Cases,
+    fault: Literal["lead", "target", "scope", "request", "proof", "leadership"],
+) -> None:
+    step = sample(cases)
+
+    def probe(session: Session) -> j.JourneyResult:
+        result = session.check()
+        proof = result.proof
+        assert proof
+        request = session.request
+        read = request.freshness
+        assigned = session.trial.request.assignment
+        leadership = assignment.leadership_target(
+            assigned.routes,
+            assigned.claims,
+            environment=f.ENVIRONMENT,
+            release_id=f.RELEASE,
+        )
+        assert isinstance(leadership, str)
+        target_id = j.judgment_target(request, proof, leadership)
+        assert (
+            session.trial.leadership,
+            proof.judgment.actor,
+            "lead",
+            "verify",
+            target_id,
+            proof.judgment.run,
+        ) in session.trial.verifier.grants
+
+        match fault:
+            case "lead":
+                with f.scope_fixture(
+                    step["project"],
+                    action="read",
+                    role="lead",
+                    targets=(targets.THREE,),
+                ) as lead:
+                    read = replace(
+                        read, target=replace(read.target, scope=lead.request)
+                    )
+            case "target":
+                read = replace(read, target=object())
+            case "scope":
+                read = replace(read, target=replace(read.target, scope=object()))
+            case "request":
+                request = j.JourneyRequest.__new__(j.JourneyRequest)
+            case "proof":
+                proof = j.Proof.__new__(j.Proof)
+            case "leadership":
+                leadership = cast(str, 1)
+        if fault in ("lead", "target", "scope"):
+            request = replace(request, freshness=read)
+            refusal = replace(session, request=request).check()
+            reason = "authority" if fault == "lead" else "invalid"
+            assert (refusal.verdict, refusal.reason, refusal.status) == (
+                "hold",
+                reason,
+                "invalid",
+            )
+        assert_invalid_digest(lambda: j.judgment_target(request, proof, leadership))
+        return result
+
+    assert decision(step, invoke=probe) == ALLOW
+
+
+@pytest.mark.parametrize("kind", ["requirements", "receipts", "generation"])
+def test_public_digest_uninitialized_inputs(
+    kind: Literal["requirements", "receipts", "generation"],
+) -> None:
+    match kind:
+        case "requirements":
+            assert_invalid_digest(lambda: j.requirements_digest(j.Plan.__new__(j.Plan)))
+        case "receipts":
+            assert_invalid_digest(lambda: j.receipt_digest(j.Walk.__new__(j.Walk), ()))
+        case "generation":
+            assert_invalid_digest(
+                lambda: j.Inventory.__new__(j.Inventory).generation_id
+            )
+
+
+def test_public_digest_error_table(cases: Cases) -> None:
+    public = {
+        name
+        for name, fn in inspect.getmembers(j, inspect.isfunction)
+        if fn.__module__ == j.__name__ and not name.startswith("_")
+    }
+    public.update(
+        f"{cls.__name__}.{name}"
+        for _, cls in inspect.getmembers(j, inspect.isclass)
+        if cls.__module__ == j.__name__
+        for name, field in vars(cls).items()
+        if not name.startswith("_") and isinstance(field, property)
+    )
+
+    def probe(session: Session) -> j.JourneyResult:
+        result = session.check()
+        proof, plan, walk = result.proof, session.request.plan, session.batch.walk
+        inventory = plan.inventory
+        assert proof and walk and inventory
+        calls: dict[str, Callable[[], str]] = {
+            "Inventory.generation_id": lambda: inventory.generation_id,
+            "requirements_digest": lambda: j.requirements_digest(plan),
+            "receipt_digest": lambda: j.receipt_digest(walk, result.cases),
+            "judgment_target": lambda: j.judgment_target(
+                session.request, proof, digest("route")
+            ),
+        }
+        # The receiver has its own hold contract in test_faults_at_the_receiver_boundary.
+        assert public == calls.keys() | {"check_journey"}
+        for name in sorted(public - {"check_journey"}):
+            build = calls[name]
+            assert len(build()) == 64
+            with patch.object(j, "canonical", side_effect=ValueError("private detail")):
+                assert_invalid_digest(build)
+            for error in (HarnessError("decision_not_ready"), KeyboardInterrupt()):
+                with patch.object(j, "canonical", side_effect=error):
+                    with pytest.raises(type(error)) as caught:
+                        build()
+                    assert caught.value is error
+
+        assert_invalid_digest(lambda: j.requirements_digest(cast(j.Plan, walk)))
+        assert_invalid_digest(
+            lambda: j.receipt_digest(walk, cast(tuple[str, ...], list(result.cases)))
+        )
+        return result
+
+    assert decision(sample(cases), invoke=probe) == ALLOW
