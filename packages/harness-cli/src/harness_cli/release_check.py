@@ -1,18 +1,30 @@
 """Offline preflight for a commit before it leaves the checkout."""
 
+import argparse
+import hashlib
+import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
+import tarfile
+import time
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from harness_core import leak
+from harness_core import leak, matrix, rules, skills
 from harness_core.errors import HarnessError
+from harness_core.leak.registration import State
+from harness_core.leak.repository import Repository, oid
+from harness_core.leak.review import Review
+
+from . import private_list
 
 DRIVER = Path("packages/harness-cli/tests/release_matrix.py")
 
@@ -164,3 +176,502 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
             170,
         )
         return json.loads(raw)
+
+
+CORE = Path("packages/harness-core/src/harness_core")
+PIN = Path("packages/harness-core/tests/decisions/test_matrix.py")
+SOURCE = Path("packages/harness-cli/src/harness_cli/release_check.py")
+
+
+@dataclass(frozen=True)
+class Changes:
+    digest: str | None
+    details: list[str]
+
+
+def digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def changes(
+    base: str, candidate: str, before: dict[str, bytes], after: dict[str, bytes]
+) -> Changes:
+    """Bind the unabridged byte differences, including deleted and new slices."""
+    rows: list[tuple[str, str | None, str | None]] = []
+    details: list[str] = []
+    for name in sorted(before.keys() | after.keys()):
+        if before.get(name) == after.get(name):
+            continue
+        rows.append(
+            (
+                name,
+                digest(before[name]) if name in before else None,
+                digest(after[name]) if name in after else None,
+            )
+        )
+        action = (
+            "added"
+            if name not in before
+            else "removed"
+            if name not in after
+            else "changed"
+        )
+        if name == "cases.json":
+
+            def cases(source: dict[str, bytes]) -> dict[str, Any]:
+                return {
+                    c["id"]: c
+                    for c in json.loads(source.get("cases.json", b'{"cases":[]}'))[
+                        "cases"
+                    ]
+                }
+
+            old, new = cases(before), cases(after)
+            for key in sorted(old.keys() | new.keys()):
+                if key not in old or key not in new:
+                    details.append(("Added " if key in new else "Removed ") + key)
+                elif old[key] != new[key]:
+                    left, right = old[key]["expected"], new[key]["expected"]
+                    for n in sorted(left.keys() | right.keys()):
+                        if left.get(n) != right.get(n):
+                            a, b = (
+                                left.get(n, {}).get("verdict", "absent"),
+                                right.get(n, {}).get("verdict", "absent"),
+                            )
+                            details.append(
+                                f"{key} §{n} {a} → {b}"
+                                if a != b
+                                else f"{key} §{n} expected details changed"
+                            )
+                    if {k: v for k, v in old[key].items() if k != "expected"} != {
+                        k: v for k, v in new[key].items() if k != "expected"
+                    }:
+                        details.append(f"{key} declaration changed")
+        if name.startswith("inputs/"):
+            left, right = (
+                json.loads(before.get(name, b"{}")),
+                json.loads(after.get(name, b"{}")),
+            )
+            touched = [
+                k
+                for k in sorted(left.keys() | right.keys())
+                if left.get(k) != right.get(k)
+            ]
+            details.append(f"{name} {action} " + ", ".join(touched))
+        else:
+            details.append(f"{name} {action}")
+    return Changes(
+        digest(json.dumps([base, candidate, rows]).encode()) if rows else None, details
+    )
+
+
+def catalog(root: Path) -> dict[str, bytes]:
+    directory = root / CORE / "matrix"
+    paths = [
+        directory / "cases.json",
+        directory / "inventory.json",
+        *(directory / "inputs").glob("*.json"),
+    ]
+    data = {
+        p.relative_to(directory).as_posix(): p.read_bytes()
+        for p in paths
+        if p.is_file()
+    }
+    if (root / PIN).is_file():
+        pin = re.search(
+            rb'^PIN\s*=\s*["\x27]([a-f0-9]{64})["\x27]\s*$',
+            (root / PIN).read_bytes(),
+            re.MULTILINE,
+        )
+        data["pin"] = pin[1] if pin else b""
+    return data
+
+
+def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
+    root.mkdir()
+    raw = repo.run("archive", "--format=tar", commit, "--", *map(str, paths))
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        if any(not (entry.isdir() or entry.isfile()) for entry in archive):
+            raise HarnessError("release_nonregular")
+        archive.extractall(root, filter="data")
+
+
+def history(
+    repo: Repository, base: str, candidate: str, rules: leak.Ruleset
+) -> list[str]:
+    """Strict range review without the daily hook's approvals, baseline or disk cache."""
+    selection = repo.commit_range(f"{base}..{candidate}")
+    review = Review(repo, rules, State(strict=True), {}, repo.identity())
+    proof = review.state.evidence()
+    by_blob: dict[leak.BlobRef, str] = {}
+    for commit, change in selection.changes.items():
+        by_blob.update(dict.fromkeys(change.after, commit))
+    leak.scan_git(
+        rules,
+        repo.root,
+        blobs=list(by_blob),
+        commits=selection.commits,
+        paths_only=selection.gitlinks,
+        identity=review.identity,
+        evidence=proof,
+    )
+    return [
+        f"{by_blob.get(leak.BlobRef(item.hit.path, item.source), item.source)[:12]} {item.hit.render()}"
+        for item in review.filter(proof.matches)
+    ]
+
+
+def compare(raw: dict[str, Any], root: Path, inventory: bytes) -> matrix.MatrixReport:
+    """Consume individual observations. No worker-supplied verdict or count can clear the gate."""
+    observed: dict[str, list[dict[str, Any]]] = raw["observations"]
+    if not observed.keys() <= set(map(str, range(1, 18))):
+        raise ValueError
+
+    def results(batch: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outcome]:
+        for row in observed[str(batch[0].proposal)]:
+            if set(row) != {"id", "verdict", "reason", "effects", "counts", "steps"}:
+                raise ValueError
+            yield matrix.Outcome(
+                row["id"],
+                row["verdict"],
+                reason=row["reason"],
+                effects=tuple(row["effects"]),
+                counts=tuple((name, n) for name, n in row["counts"]),
+                steps=tuple(row["steps"]),
+            )
+
+    return matrix.run_matrix(
+        dict.fromkeys(range(1, 18), results),
+        expected_inventory=inventory,
+        resource_root=root,
+    )
+
+
+def resolve(repo: Repository, ref: str) -> str:
+    return oid(
+        repo.run("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+        .decode()
+        .strip()
+    )
+
+
+def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
+    """Identify a checkout or frozen export by the actual command and comparison code."""
+    from harness_core import leak as scanner
+
+    paths = {
+        SOURCE: Path(__file__),
+        CORE / "matrix/__init__.py": Path(matrix.__file__),
+        CORE / "leak": Path(scanner.__file__).parent,
+    }
+    local = {p: q for p, q in paths.items() if q.is_file()}
+    local.update({CORE / "leak" / p.name: p for p in paths[CORE / "leak"].glob("*.py")})
+    for commit in dict.fromkeys((resolve(repo, "HEAD"), base, candidate)):
+        objects = repo.run("ls-tree", "-r", "-z", commit, "--", *map(str, paths)).split(
+            b"\0"
+        )
+        expected = {
+            Path(os.fsdecode(path)): meta.split()[-1].decode()
+            for row in objects
+            if row
+            for meta, path in [row.split(b"\t", 1)]
+        }
+
+        def matches(key: Path, path: Path) -> bool:
+            raw = path.read_bytes()
+            return hashlib.new(
+                "sha1" if len(commit) == 40 else "sha256",
+                f"blob {len(raw)}\0".encode() + raw,
+            ).hexdigest() == expected.get(key)
+
+        if all(matches(k, p) for k, p in local.items()):
+            return commit
+    return None
+
+
+def adapters(repo: Repository, base: str, candidate: str) -> list[str]:
+    names = repo.run(
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        base,
+        candidate,
+        "--",
+        "packages/*/tests/*.py",
+    )
+    return sorted(
+        os.fsdecode(n)
+        for n in names.split(b"\0")
+        if n
+        and (
+            b"/tests/checks/" in n
+            or b"/tests/decisions/" in n
+            or n.endswith(
+                (
+                    b"test_watch_group.py",
+                    b"test_publication_matrix.py",
+                    b"test_publication_corpus.py",
+                    bytes(DRIVER),
+                )
+            )
+        )
+    )
+
+
+def binding(
+    repo: Repository, commit: str, tree: Path, data: dict[str, Any], release: str | None
+) -> dict[str, Any]:
+    # The conservative reader floor starts at the last change of the record or marker reader.
+    decisions = CORE / "decisions"
+    floor = oid(
+        repo.run(
+            "log",
+            "-1",
+            "--format=%H",
+            commit,
+            "--",
+            str(decisions / "model.py"),
+            str(decisions / "storage.py"),
+            str(decisions / "store.py"),
+        )
+        .decode()
+        .strip()
+    )
+    team = rules.source(tree)
+    versions = {
+        p.stem: digest(p.read_bytes())
+        for p in sorted((tree / CORE / "checks").glob("*.py"))
+        if p.stem != "__init__"
+    }
+    return dict(
+        commit=commit,
+        tree=oid(repo.run("rev-parse", commit + "^{tree}").decode().strip()),
+        decision_format=data["generation"][0],
+        decision_meaning=data["generation"][1],
+        reads=[data["generation"]],
+        writes=data["generation"],
+        marker=data["marker"],
+        skills=release,
+        rules=versions,
+        team_rules=team.version if team else None,
+        cases=digest((tree / CORE / "matrix/cases.json").read_bytes()),
+        inventory=digest((tree / CORE / "matrix/inventory.json").read_bytes()),
+        oldest_reader=floor,
+    )
+
+
+def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
+    notes: list[str] = report["not_checked"]
+    holds: list[str] = report["holds"]
+    mark = time.monotonic()
+
+    def stage(part: str) -> None:
+        nonlocal mark
+        report["seconds"][part] = round(time.monotonic() - mark, 3)
+        mark = time.monotonic()
+
+    repo = Repository.current()
+    report["retry"] = (
+        "Fetch origin main or supply --base with a full local commit. Check --candidate."
+    )
+    base = resolve(repo, args.base or "refs/remotes/origin/main")
+    if args.base and base != args.base:
+        raise ValueError
+    candidate = resolve(repo, args.candidate)
+    checker = checker_version(repo, base, candidate)
+    report.update(
+        checker=checker,
+        base=base,
+        candidate=candidate,
+        base_source="explicit" if args.base else "origin/main",
+    )
+    fetch = repo.gitdir / "FETCH_HEAD"
+    report["fetch_age_seconds"] = (
+        int(max(0, time.time() - fetch.stat().st_mtime)) if fetch.is_file() else None
+    )
+    if not checker:
+        notes.append(
+            "Checking code does not match the base, candidate or current checkout. Run from a clean approved export."
+        )
+    if checker == candidate:
+        notes.append(
+            f"Candidate checked itself. For an independent check run from the approved base with uv run --offline --frozen harness release check --base {base} --candidate {candidate}."
+        )
+    notes.append(
+        "Approval is the selected base. Git cannot verify who approved its push."
+    )
+    report["retry"] = "Check the private list and the local Git history, then retry."
+    private, notice = private_list.read()
+    policy = leak.Ruleset.local(private)
+    if notice:
+        notes.append("Private names were not checked. " + notice)
+    report["changed_adapters"] = adapters(repo, base, candidate)
+    findings = history(repo, base, candidate, policy)
+    if findings:
+        holds.append(
+            "Review and remove flagged material in unpublished commits before pushing. "
+            + " | ".join(findings)
+        )
+    stage("history")
+
+    tree = work / "candidate"
+    approved = work / "base"
+    report["retry"] = (
+        "Check the base and candidate exports, matrix declarations and inventory pin."
+    )
+    export(repo, candidate, tree)
+    export(repo, base, approved, CORE / "matrix", PIN)
+    before, after = catalog(approved), catalog(tree)
+    delta = changes(base, candidate, before, after)
+    accepted = bool(delta.digest and args.accept == delta.digest)
+    report.update(changes=delta.details, digest=delta.digest, accepted=accepted)
+    if delta.digest and not accepted:
+        holds.append(
+            f"Review the listed changes, then rerun harness release check --base {base} --candidate {candidate} --accept {delta.digest}"
+        )
+    elif args.accept and not accepted:
+        holds.append("There are no case changes to accept. Remove --accept and rerun.")
+    if after.get("pin") != digest(after["inventory.json"]).encode():
+        holds.append("Regenerate and review the inventory and its test pin together.")
+    report["retry"] = (
+        "Validate the candidate with harness skills validate and check the package version."
+    )
+    release = None
+    try:
+        version = tomllib.loads((tree / "pyproject.toml").read_text())["project"][
+            "version"
+        ]
+        release = skills.validate(
+            tree, harness_version=version, ruleset=policy
+        ).release_id
+    except HarnessError as exc:
+        holds.append(
+            f"Run harness skills validate in the export and correct {exc.code}."
+        )
+    stage("cases_and_skills")
+
+    report["retry"] = (
+        "Populate the build cache with uv sync --frozen in a trusted checkout of this version, then retry."
+    )
+    wheels, lib = build(tree, work)
+    report["wheels"] = [wheel.name for wheel in wheels]
+    stage("build_install")
+    report["retry"] = (
+        "Check the exported files and built wheel archives with harness leak scan --tree."
+    )
+    output = scan_outputs(policy, tree, wheels)
+    if output:
+        holds.extend(
+            "Remove the flagged output and rebuild. " + hit.render() for hit in output
+        )
+    if not resources_match(tree / CORE, lib / "harness_core"):
+        holds.append(
+            "Include the matrix, input slices and skills budgets in the core wheel, then rebuild."
+        )
+    stage("outputs")
+
+    report["retry"] = (
+        "Check the installed modules, dependencies and tests/release_matrix.py in the candidate export."
+    )
+    data = observe(tree, lib, work)
+    stage("installed_matrix")
+    report["retry"] = (
+        "Verify the decision and marker versions, team rules and the matrix driver output."
+    )
+    report["binding"] = binding(repo, candidate, tree, data, release)
+    if catalog(tree) != after or catalog(approved) != before:
+        raise ValueError
+    root, inventory = (tree, after) if accepted else (approved, before)
+    result = compare(data, root / CORE / "matrix", inventory["inventory.json"])
+    report["matrix"] = dict(
+        expected=len(result.expected),
+        executed=len(result.executed),
+        issues=result.issues,
+        errors=data["errors"],
+        **{
+            k: sorted(getattr(result, k))
+            for k in ("missing", "duplicate", "unexpected", "failed", "pending")
+        },
+    )
+    if not result.ready or data["errors"] or data["issues"]:
+        if delta.digest and not accepted:
+            holds.append(
+                "The approved case list differs. Review its changes and rerun against the accepted inputs."
+            )
+        else:
+            holds.append(
+                "Correct the listed case inputs, checker failures and missing or repeated observations, then rerun."
+            )
+    stage("comparison")
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="harness release", allow_abbrev=False)
+    parser.add_argument("action", choices=["check"])
+    parser.add_argument(
+        "--base", help="approved full commit (default last fetched origin/main)"
+    )
+    parser.add_argument("--candidate", default="HEAD")
+    parser.add_argument("--accept", metavar="DIGEST")
+    parser.add_argument("--json", action="store_true")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(str(exc.code))
+    if args.base and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.base):
+        print("Use --base with a full commit ID.", file=sys.stderr)
+        return 2
+    report: dict[str, Any] = {
+        "checker": None,
+        "holds": [],
+        "not_checked": [],
+        "seconds": {},
+        "retry": "Run inside the Git repository.",
+    }
+    start = time.monotonic()
+    try:
+        with TemporaryDirectory() as work:
+            check(args, Path(work).resolve(), report)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        IndexError,
+        HarnessError,
+        subprocess.TimeoutExpired,
+        tarfile.TarError,
+        StopIteration,
+    ):
+        report["verdict"] = "unchecked"
+        status = 1
+    else:
+        report.pop("retry")
+        status = 3 if report["holds"] else 0
+        report["verdict"] = "hold" if status else "pass"
+    report["seconds"]["total"] = round(time.monotonic() - start, 3)
+    if args.json:
+        print(json.dumps(report))
+    else:
+        print("Checker", report["checker"] or "unverified")
+        if "base" in report:
+            print(
+                "Base",
+                report["base"],
+                report["base_source"],
+                "last fetch age in seconds",
+                report["fetch_age_seconds"],
+            )
+            print("Candidate", report["candidate"])
+        for label in ("changes", "changed_adapters", "holds", "not_checked"):
+            for message in report.get(label, ()):
+                print(label.replace("_", " ").capitalize(), message)
+        if report.get("accepted"):
+            print("Caller accepted", report["digest"])
+        if "matrix" in report:
+            print("Matrix", json.dumps(report["matrix"]))
+        print("Seconds", json.dumps(report["seconds"]))
+        print(report["verdict"].upper(), report.get("retry", ""))
+    return status
