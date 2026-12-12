@@ -19,6 +19,8 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _next_step(reason: str) -> str:
+    if reason == "missing_history_index":
+        return "The required decision history index is missing. Reconcile this store before use."
     if reason == "incomplete_history":
         return "Check private storage and the last confirmed position before retrying."
     if reason == "decision_generation":
@@ -35,7 +37,11 @@ def _main(argv: Sequence[str]) -> int:
     check = parser.add_subparsers(required=True).add_parser(
         "verify",
         allow_abbrev=False,
-        description="Check committed history without changing it. Exit 3 if any record needs attention.",
+        description=(
+            "Normal reads verify selected facts and rely on append-only history for the rest, "
+            "so use verify to detect damage elsewhere, including missing intermediate records. "
+            "Exit 3 if any record needs attention."
+        ),
     )
     check.add_argument("--state-dir")
     check.add_argument("--tenant", required=True)

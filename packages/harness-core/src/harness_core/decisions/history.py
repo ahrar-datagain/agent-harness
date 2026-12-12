@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from importlib.resources import files
 from typing import Any, NamedTuple
 
+from harness_core import clock
 from harness_core.errors import HarnessError
 
 from . import contract, model
-from .database import BOUNDARY, FORMAT
+from .database import BOUNDARY, FORMAT, SIGNAL
 from .model import (
     Event,
     Family,
@@ -22,7 +23,7 @@ from .model import (
     canonical,
     require,
 )
-from .storage import ZERO, Compare, digest
+from .storage import ZERO, Compare, Unchanged, digest
 
 # The package version is shared by development builds. Identify the actual decision
 # implementation loaded by this process, independently of the payload generation.
@@ -54,12 +55,44 @@ DETAILS = f"""{FIELDS},
  (SELECT json_group_array(json_array(ordinal,parent) ORDER BY ordinal) FROM edge WHERE child=x.p),
  (SELECT seal FROM ev WHERE p=x.p-1)"""
 HEAD = "SELECT p FROM ev WHERE f=w.value ORDER BY rev DESC LIMIT 1"
+
+
+def _last(cause: str) -> str:
+    # This equality and the index declaration use the same expression.
+    return f"""SELECT p FROM ev INDEXED BY pin_changes
+     WHERE f=b.f AND ({SIGNAL})='{cause}' AND rev>b.r ORDER BY rev DESC LIMIT 1"""
+
+
+# Only exact pins need interval evidence. Seek the first successor per pin
+# and the last of each adverse class per family. Any later such change is
+# in the pin's interval iff the last one is. Follow edges, never siblings.
 SNAPSHOT = f"""WITH RECURSIVE
  boundary(stream,fmt,hi,tip,last,seal) AS MATERIALIZED ({BOUNDARY}),
- roots(f,p) AS MATERIALIZED (SELECT w.value,({HEAD}) FROM json_each(:families) w),
- walk(p) AS (SELECT p FROM roots WHERE p IS NOT NULL
- UNION SELECT e.parent FROM walk w CROSS JOIN edge e WHERE e.child=w.p AND e.parent<w.p),
- need(asked,p) AS (SELECT f,p FROM roots UNION ALL SELECT NULL,p FROM walk)
+ roots(f,p,revs) AS MATERIALIZED (
+   SELECT w.key,(SELECT p FROM ev WHERE f=w.key ORDER BY rev DESC LIMIT 1),w.value
+   FROM json_each(:families) w),
+ pinned(p) AS MATERIALIZED (
+   SELECT x.p FROM roots w CROSS JOIN json_each(w.revs) r
+   CROSS JOIN ev x WHERE x.f=w.f AND x.rev=r.value
+   UNION SELECT e.parent FROM pinned w CROSS JOIN edge e WHERE e.child=w.p AND e.parent<w.p),
+ versions(f,r) AS MATERIALIZED (
+   SELECT x.f,x.rev FROM pinned w CROSS JOIN ev x WHERE x.p=w.p),
+ changed(f,r) AS MATERIALIZED (
+   SELECT v.f,min(v.r) FROM versions v GROUP BY v.f
+   HAVING min(v.r)<(SELECT rev FROM ev WHERE f=v.f ORDER BY rev DESC LIMIT 1)),
+ witnesses(p) AS MATERIALIZED (
+   SELECT p FROM roots WHERE p IS NOT NULL
+   UNION ALL SELECT p FROM pinned
+   UNION ALL SELECT x.p FROM versions v CROSS JOIN ev x WHERE x.f=v.f AND x.rev=v.r+1
+   UNION ALL SELECT (SELECT p FROM ev WHERE f=b.f ORDER BY rev DESC LIMIT 1) FROM changed b
+   UNION ALL SELECT ({_last("withdrawn")}) FROM changed b
+   UNION ALL SELECT ({_last("failed")}) FROM changed b
+   UNION ALL SELECT ({_last("unknown")}) FROM changed b),
+ walk(p) AS (
+   SELECT p FROM witnesses WHERE p IS NOT NULL
+   UNION SELECT e.parent FROM walk w CROSS JOIN edge e WHERE e.child=w.p AND e.parent<w.p),
+ need(asked,p) AS (SELECT f,p FROM roots UNION ALL SELECT '+',p FROM pinned
+                   UNION ALL SELECT NULL,p FROM walk)
  SELECT n.asked,n.p,b.hi,{DETAILS}
  FROM boundary b CROSS JOIN need n LEFT JOIN ev x ON n.asked IS NULL AND x.p=n.p
  WHERE b.stream=:stream AND b.fmt={FORMAT} AND b.hi=b.last AND b.tip=b.seal"""
@@ -129,6 +162,14 @@ class Row(NamedTuple):
             "decision_gap",
         )
         return VersionRef(ref, self.rev, self.eid, self.p)
+
+    def conditions(self) -> tuple[Compare, ...]:
+        if self.checks == b"[]":
+            return ()
+        return tuple(
+            (Unchanged if "mode" in v else Compare).from_dict(v)
+            for v in json.loads(self.checks)
+        )
 
     def intact(self) -> bool:
         return hashlib.sha256(self.body).hexdigest() == self.h
@@ -245,7 +286,10 @@ def earlier[T: (str, int)](a: T | None, b: T | None) -> T | None:
 
 
 def resolve(
-    store: contract.Store, data: tuple[Any, ...], known: dict[int, Fact]
+    store: contract.Store,
+    data: tuple[Any, ...],
+    known: dict[int, Fact],
+    checks: tuple[Compare, ...] | None = None,
 ) -> Fact:
     """Fold a position after its parents. Envelope failure cannot be attributed safely."""
     row = Row(*data[:-3])
@@ -280,6 +324,16 @@ def resolve(
         # A readable body can expose independent faults in a child even when
         # this parent fails its own checks. An issue always blocks use.
         fact.event = event
+        require(clock.utc_stamp(clock.parse_utc_stamp(row.at)) == row.at)
+        key = contract.receipt_key(event, row.rev - 1)
+        require(
+            row.idem == key
+            and row.fp
+            == contract.fingerprint(
+                event, key, checks if checks is not None else row.conditions()
+            ),
+            "decision_identity",
+        )
         pins = event.parents
         require(
             digest([v.to_dict() for v in pins]) == row.pins
@@ -319,38 +373,165 @@ def resolve(
     return fact
 
 
+def _change(fact: Fact) -> contract.PinChange:
+    assert fact.event is not None
+    body = fact.event.body
+    return contract.PinChange(
+        fact.version,
+        contract.signal(body),
+        body.reason if isinstance(body, Withdrawal) else None,
+    )
+
+
+def _proofs(
+    facts: dict[int, Fact], pinned: set[int], now: str
+) -> dict[int, contract.PinFate]:
+    """One fold of distinct original pins in parent-before-child order."""
+    latest: dict[str, Fact] = {}
+    unknown: dict[str, int] = {}
+    adverse: dict[tuple[str, str], contract.PinChange] = {}
+    for fact in facts.values():
+        f = fact.row.f
+        latest[f] = fact
+        if fact.issue or fact.event is None:
+            unknown[f] = fact.row.rev
+        elif (change := _change(fact)).cause != "replaced":
+            adverse[f, change.cause] = change
+
+    result: dict[int, contract.PinFate] = {}
+    for pos, fact in facts.items():
+        if pos not in pinned or fact.issue or fact.event is None:
+            continue
+        row = fact.row
+        event = fact.event
+        family = row.f
+        if unknown.get(family, 0) > row.rev or any(
+            pin.position not in result for pin in event.parents
+        ):
+            continue
+        parents = tuple(result[pin.position] for pin in event.parents)
+        dependency = contract.strongest(
+            change
+            for parent in parents
+            for change in (parent.interruption, parent.worst, parent.dependency)
+        )
+        first = worst = None
+        if latest[family].row.rev > row.rev:
+            successor = facts.get(fact.successor) if fact.successor else None
+            if (
+                successor is None
+                or successor.issue
+                or successor.event is None
+                or successor.row.f != family
+                or successor.row.rev != row.rev + 1
+                or successor.row.p <= pos
+            ):
+                continue
+            try:
+                contract.check_order(
+                    successor.event,
+                    fact.version,
+                    event.sequence,
+                    row.op == "invalidate",
+                )
+            except HarnessError:
+                continue
+            first = _change(successor)
+            worst = first
+            for cause in ("withdrawn", "failed"):
+                witness = adverse.get((family, cause))
+                if witness and witness.version.revision > row.rev:
+                    worst = witness
+                    break
+        interruption = contract.strongest(
+            c
+            for c in (_change(fact), worst, dependency)
+            if c is not None and c.cause != "replaced"
+        )
+        result[pos] = contract.PinFate(
+            fact.version,
+            event,
+            first,
+            worst,
+            isinstance(event.body, Scope) and event.body.expires <= now,
+            parents,
+            dependency,
+            interruption,
+        )
+    return result
+
+
 @dataclass
 class Snapshot:
     heads: dict[str, int | None]
     facts: dict[int, Fact]
+    pinned: set[int]
 
     @classmethod
     def read(
-        cls, db: sqlite3.Connection, store: contract.Store, families: Iterable[Family]
+        cls,
+        db: sqlite3.Connection,
+        store: contract.Store,
+        families: Iterable[Family],
+        pins: Iterable[VersionRef] = (),
     ) -> Snapshot:
-        roots = {family_key(f) for f in set(families)}
+        roots: dict[str, list[int]] = {family_key(f): [] for f in set(families)}
+        for pin in set(pins):
+            roots[family_key(pin.ref.family)].append(pin.revision)
+        pinned: set[int] = set()
         heads: dict[str, int | None] = {}
         data: dict[int, tuple[Any, ...]] = {}
         params = {
             "zero": ZERO,
             "stream": store.root.name,
-            "families": canonical(list(roots)),
+            "families": canonical(roots),
         }
         hi = 0
         for key, p, hi, *raw in db.execute(SNAPSHOT, params):
-            if key is not None:
+            if key == "+":
+                pinned.add(p)
+            elif key is not None:
                 heads[key] = p
             elif raw[0] is not None:
                 require(raw[0] == p and p <= hi, "decision_gap")
                 data[p] = tuple(raw)
-        require(heads.keys() == roots, "decision_gap")
+        require(heads.keys() == roots.keys(), "decision_gap")
         facts: dict[int, Fact] = {}
         for p in sorted(data):
             fact = resolve(store, data[p], facts)
             facts[p] = fact
             if fact.retired is None or fact.retired > hi:
                 heads.setdefault(fact.row.f, p)
-        return cls(heads, facts)
+        return cls(heads, facts, pinned)
+
+    def views(
+        self, requests: Iterable[tuple[Family, RecordRef | VersionRef | None]], now: str
+    ) -> tuple[contract.View, ...]:
+        proofs = _proofs(self.facts, self.pinned, now) if self.pinned else {}
+        views: list[contract.View] = []
+        for family, requested in requests:
+            head = self.head(family)
+            if head is None:
+                views.append(contract.View("missing"))
+                continue
+            view = head.view(requested, now)
+            if isinstance(requested, VersionRef):
+                fate = proofs.get(requested.position)
+                if fate is None or fate.pin != requested:
+                    # Even a damaged original cannot erase a published withdrawal.
+                    view = contract.View(
+                        "gap",
+                        version=head.version,
+                        sequence=int(head.row.seq),
+                        invalidation=view.invalidation
+                        if head.row.op == "invalidate"
+                        else None,
+                        gaps=("incomplete_history",),
+                    )
+                else:
+                    view = contract.with_fate(view, fate)
+            views.append(view)
+        return tuple(views)
 
     def head(self, family: Family) -> Fact | None:
         p = self.heads[family_key(family)]

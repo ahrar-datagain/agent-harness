@@ -11,11 +11,36 @@ from harness_core import files
 from harness_core.errors import HarnessError
 
 from .contract import READ_BUDGET
-from .model import require
+from .model import SCHEMA, require
 from .storage import ZERO, sync
 
 FORMAT = 1
-DDL = """
+
+# Every published file has this index. The same expression must be used for
+# seeks. Guard extraction so one malformed body stays a local failure.
+SIGNAL = f"""CASE
+ WHEN op='invalidate' THEN 'withdrawn'
+ WHEN codec!='{SCHEMA}' OR meaning<=0 OR NOT json_valid(CAST(body AS TEXT)) THEN 'unknown'
+ WHEN json_extract(CAST(body AS TEXT),'$.schema') IS NOT codec THEN 'unknown'
+ WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='scope' THEN 'replaced'
+ WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='observation' THEN CASE
+   WHEN json_extract(CAST(body AS TEXT),'$.body.assignment.phase')='released' THEN 'withdrawn'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.assignment.phase') IN ('reserved','unresolved') THEN 'failed'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.outcome')='ok' THEN 'replaced'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.outcome') IN ('failed','degraded','unmeasured') THEN 'failed'
+   ELSE 'unknown' END
+ WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='claim' THEN CASE
+   WHEN json_extract(CAST(body AS TEXT),'$.body.status')='withdrawn' THEN 'withdrawn'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.status')='supported' THEN 'replaced'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.status') IN ('refuted','unproven','gap') THEN 'failed'
+   ELSE 'unknown' END
+ WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='premise' THEN CASE
+   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken')='withdraw' THEN 'withdrawn'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken')='proceed' THEN 'replaced'
+   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken') IN ('hold','investigate','revise') THEN 'failed'
+   ELSE 'unknown' END
+ ELSE 'unknown' END"""
+DDL = f"""
 CREATE TABLE meta(
  id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT NOT NULL, fmt INTEGER NOT NULL,
  hi INTEGER NOT NULL, tip TEXT NOT NULL
@@ -34,6 +59,7 @@ CREATE TABLE edge(
  PRIMARY KEY(child,ordinal), CHECK(parent>0 AND parent<child)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX impact ON edge(parent,child);
+CREATE INDEX pin_changes ON ev(f,({SIGNAL}),rev DESC);
 """
 BOUNDARY = """SELECT stream,fmt,hi,tip,
  coalesce((SELECT p FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),0),
@@ -141,6 +167,11 @@ def connection(
         )
         if not initial:
             check_files(path.parent, bootstrap=write)
+            require(
+                db.execute("PRAGMA index_info(pin_changes)").fetchall()
+                == [(0, 1, "f"), (1, -2, None), (2, 2, "rev")],
+                "missing_history_index",
+            )
         require(
             os.path.samestat(identity, path.stat(follow_symlinks=False)), "decision_gap"
         )

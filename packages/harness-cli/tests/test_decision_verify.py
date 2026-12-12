@@ -50,3 +50,33 @@ def test_verify_requires_identity_and_policy(
 ) -> None:
     assert main(["decision", "verify"]) == 2
     assert "decision_usage" in capsys.readouterr().err
+
+
+def test_verify_explains_the_read_boundary_and_missing_index(
+    call: Invocation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["decision", "verify", "--help"]) == 0
+    assert "missing intermediate" in " ".join(capsys.readouterr().out.split())
+    (path,) = call.state.glob("decisions/*/history")
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.execute("DROP INDEX pin_changes")
+    assert (
+        main(
+            [
+                "decision",
+                "verify",
+                "--state-dir",
+                str(call.state),
+                "--tenant",
+                digest("tenant"),
+                "--project",
+                digest("acme"),
+                "--denylist",
+                str(call.denylist),
+            ]
+        )
+        == 3
+    )
+    (problem,) = json.loads(capsys.readouterr().out)["problems"]
+    assert problem["reason"] == "missing_history_index"
+    assert "index is missing" in problem["next_step"]

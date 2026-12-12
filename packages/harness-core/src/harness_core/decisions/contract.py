@@ -4,7 +4,7 @@ import datetime as dt
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Literal, cast, get_args
 
@@ -19,6 +19,7 @@ from .model import (
     Family,
     Kind,
     Observation,
+    ObservationStatus,
     PremiseCheckpoint,
     Provenance,
     PublicationCodec,
@@ -65,6 +66,7 @@ GapReason = Literal[
     "dirty_preparing",
     "missing_validity_entry",
     "missing_marker",
+    "missing_history_index",
     "extent",
     "incomplete_history",
     "unreadable",
@@ -72,6 +74,74 @@ GapReason = Literal[
 
 
 ViewStatus = Literal["missing", "gap", "current", "held", "invalidated"]
+
+
+PinCause = Literal["replaced", "failed", "withdrawn"]
+
+
+@dataclass(frozen=True, slots=True)
+class PinChange:
+    version: VersionRef
+    cause: PinCause
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        require(self.cause in get_args(PinCause))
+
+
+def signal(body: Record | Withdrawal) -> PinCause:
+    """A later event's effect on positive evidence, independent of the clock."""
+    if isinstance(body, Withdrawal):
+        return "withdrawn"
+    if isinstance(body, Observation):
+        if body.assignment:
+            if body.assignment.phase == "released":
+                return "withdrawn"
+            if body.assignment.phase != "confirmed":
+                return "failed"
+        if body.outcome != ObservationStatus.OK:
+            return "failed"
+    elif isinstance(body, Claim) and body.status != "supported":
+        return "withdrawn" if body.status == "withdrawn" else "failed"
+    elif isinstance(body, PremiseCheckpoint) and body.action_taken != "proceed":
+        return "withdrawn" if body.action_taken == "withdraw" else "failed"
+    return "replaced"
+
+
+def strongest(changes: Iterable[PinChange | None]) -> PinChange | None:
+    """Use the latest witness for equally severe events on different paths."""
+    return max(
+        (c for c in changes if c is not None),
+        key=lambda c: (c.cause == "withdrawn", c.cause == "failed", c.version.position),
+        default=None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PinFate:
+    """Proof for an exact historical pin, never authority for a new effect.
+
+    First and worst describe later revisions only. Parents follow the original
+    event in pin order and share subgraphs. Expiry is the original scope's own.
+    """
+
+    pin: VersionRef
+    original: Event = field(repr=False)
+    first: PinChange | None
+    worst: PinChange | None
+    expired: bool
+    parents: tuple[PinFate, ...] = field(repr=False, compare=False)
+    dependency: PinChange | None
+    interruption: PinChange | None
+
+    @property
+    def scope_ended(self) -> bool:
+        """Only an ordinary expiry or uninterrupted renewal of this scope."""
+        return (
+            isinstance(self.original.body, Scope)
+            and self.interruption is None
+            and (self.expired or self.first is not None)
+        )
 
 
 @dataclass(frozen=True)
@@ -84,6 +154,9 @@ class View:
     invalidation: str | None = None
     gaps: tuple[GapReason, ...] = ()
     trust: Literal["advisory"] = "advisory"
+    # Equality compares the head projection, as for a family-only request.
+    # Consumers of historical evidence must check the bound pin separately.
+    fate: PinFate | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         require(type(self.status) is str and self.status in get_args(ViewStatus))
@@ -94,6 +167,17 @@ class View:
 
 
 type Precondition = tuple[Family, int] | tuple[Family, int, Literal["unchanged"]]
+
+
+def with_fate(head: View, fate: PinFate) -> View:
+    """Preserve the head projection, but do not describe an adverse interval as renewal."""
+    reason = head.invalidation
+    if head.version != fate.pin and head.record is not None and not head.gaps:
+        if fate.worst and fate.worst.cause != "replaced":
+            reason = fate.worst.cause
+        elif fate.dependency and fate.dependency.cause != "replaced":
+            reason = "stale_dependency"
+    return replace(head, fate=fate, invalidation=reason)
 
 
 def comparisons(conditions: Sequence[Precondition]) -> tuple[Compare | Unchanged, ...]:
@@ -136,6 +220,7 @@ GAP_REMEDIES = MappingProxyType(
         "dirty_preparing": "rebuild",
         "missing_validity_entry": "rebuild",
         "missing_marker": "reconcile_history",
+        "missing_history_index": "reconcile_history",
         "extent": "reconcile_history",
         "incomplete_history": "reconcile_history",
         "unreadable": "investigate",

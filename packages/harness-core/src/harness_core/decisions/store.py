@@ -1,4 +1,8 @@
-"""Advisory decisions over a single transactional history per tenant and project."""
+"""Advisory decisions over a single transactional history per tenant and project.
+
+Reads verify selected facts and rely on append-only storage for the rest,
+so use verify() to detect outside damage such as missing intermediate rows.
+"""
 
 import os
 import sqlite3
@@ -49,18 +53,18 @@ class DecisionStore(contract.Store):
                 write=False,
                 timeout_s=max(0.0, deadline - time.monotonic()),
             ) as db:
-                snapshot = Snapshot.read(db, self, (f for f, _ in requests))
+                snapshot = Snapshot.read(
+                    db,
+                    self,
+                    (f for f, _ in requests),
+                    (pin for _, pin in requests if isinstance(pin, VersionRef)),
+                )
             try:
                 now = clock.utc_stamp(clock.read_ns(clock=self.clock))
             except HarnessError, OSError, OverflowError, ValueError:
                 # The snapshot is intact. Expiry cannot be evaluated.
                 return (_gap("unreadable"),) * len(requests)
-            return tuple(
-                fact.view(requested, now)
-                if (fact := snapshot.head(f))
-                else View("missing")
-                for f, requested in requests
-            )
+            return snapshot.views(requests, now)
         except sqlite3.Error as exc:
             code = getattr(exc, "sqlite_errorcode", 0) & 255
             gap = _gap(
@@ -68,7 +72,13 @@ class DecisionStore(contract.Store):
                 if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
                 else "unreadable"
             )
-        except (HarnessError, *_FAILURES):
+        except HarnessError as exc:
+            gap = _gap(
+                "missing_history_index"
+                if exc.code == "missing_history_index"
+                else "incomplete_history"
+            )
+        except _FAILURES:
             gap = _gap("incomplete_history")
         return (gap,) * len(requests)
 

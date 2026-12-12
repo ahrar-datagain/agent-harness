@@ -1,13 +1,12 @@
 """Read-only, position-ordered inspection. No writer admission or persistent verdicts."""
 
-import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from typing import Any
 
-from harness_core import clock, journal
+from harness_core import journal
 from harness_core.errors import HarnessError
 
 from . import contract, database, history
@@ -15,7 +14,8 @@ from .model import Family, canonical, require
 from .storage import ZERO, Compare, Unchanged, safe_dir
 
 PAGE = f"""SELECT {history.DETAILS},
- (SELECT max(child) FROM edge WHERE parent=x.p AND child<=:hi)
+ (SELECT max(child) FROM edge WHERE parent=x.p AND child<=:hi),
+ ({database.SIGNAL})
  FROM ev x WHERE x.p>:after AND x.p<=:hi ORDER BY x.p"""
 # Conditions matter at append time only. Fetch exactly the compared versions
 # (the first revision for an absence check) and their ancestors for this page.
@@ -61,7 +61,7 @@ def _pages(
         with closing(db.execute(PAGE, {"after": after, "hi": hi})) as rows:
             for data in rows:
                 page.append(data)
-                row = history.Row(*data[:-4])
+                row = history.Row(*data[:-5])
                 size += len(row.body) + len(row.checks) + len(row.ref)
                 # The existing journal budget is a scheduling threshold.
                 # A single large event always makes progress in full.
@@ -78,12 +78,9 @@ def _conditions(
     checks: dict[int, tuple[Compare, ...]] = {}
     needed: set[tuple[str, int]] = set()
     for data in page:
-        row = history.Row(*data[:-4])
+        row = history.Row(*data[:-5])
         if row.checks != b"[]":
-            items = tuple(
-                (Unchanged if "mode" in v else Compare).from_dict(v)
-                for v in json.loads(row.checks)
-            )
+            items = row.conditions()
             checks[row.p] = items
             needed.update(
                 (history.family_key(c.family), max(1, c.revision)) for c in items
@@ -107,13 +104,7 @@ def _check(
 ) -> None:
     row, event = fact.row, fact.event
     assert event is not None
-    require(clock.utc_stamp(clock.parse_utc_stamp(row.at)) == row.at)
     contract.compare_revision(row.rev - 1, prior.row.rev if prior else 0)
-    key = contract.receipt_key(event, row.rev - 1)
-    require(
-        row.idem == key and row.fp == contract.fingerprint(event, key, checks),
-        "decision_identity",
-    )
     for condition in checks:
         target = compared.get(
             (history.family_key(condition.family), max(1, condition.revision))
@@ -167,14 +158,21 @@ def verify(store: contract.Store, page_bytes: int = journal.PAGE_BYTES) -> Repor
                 checks, compared = _conditions(db, store, page)
                 start = len(problems)
                 for data in page:
-                    row = history.Row(*data[:-4])
+                    row = history.Row(*data[:-5])
                     pos = row.p
                     require(pos == examined + 1 and row.prev == prev, "decision_gap")
-                    fact = history.resolve(store, data[:-1], parents)
+                    fact = history.resolve(
+                        store, data[:-2], parents, checks.get(pos, ())
+                    )
                     prior = previous.pop(pos, None)
                     if fact.issue in (None, history.INHERITED):
                         try:
                             _check(fact, prior, checks.get(pos, ()), compared)
+                            require(
+                                fact.event is not None
+                                and contract.signal(fact.event.body) == data[-1],
+                                "decision_classification",
+                            )
                         except HarnessError as exc:
                             fact.issue = exc.code
                     if fact.issue and fact.issue != history.INHERITED:
@@ -191,7 +189,7 @@ def verify(store: contract.Store, page_bytes: int = journal.PAGE_BYTES) -> Repor
                     if not problems:
                         through = pos
                     prev, examined = row.seal, pos
-                    successor, last = data[-4], data[-1]
+                    successor, last = data[-5], data[-2]
                     if successor and successor <= hi:
                         previous[successor] = fact
                     if last:
@@ -210,10 +208,16 @@ def verify(store: contract.Store, page_bytes: int = journal.PAGE_BYTES) -> Repor
                 (examined, prev) == (hi, tip) and not previous and not parents,
                 "decision_gap",
             )
+    except HarnessError as exc:
+        reason = (
+            "missing_history_index"
+            if exc.code == "missing_history_index"
+            else "incomplete_history"
+        )
+        problems.append(Problem(examined + 1, reason))
     except (
         sqlite3.Error,
         OSError,
-        HarnessError,
         ValueError,
         TypeError,
         KeyError,

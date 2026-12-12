@@ -536,20 +536,26 @@ def test_verify_stops_at_its_captured_tip(
     assert not report.problems and s.verify().through == 4
 
 
+def corrupt_new_receipt(patch: pytest.MonkeyPatch) -> None:
+    """Only alter the new row. The same reader validates existing parents."""
+    from harness_core.decisions import history
+
+    seal = history.Proposal.row
+
+    def wrong(proposal: history.Proposal, *args: Any) -> history.Row:
+        return seal(replace(proposal, fp="0" * 64), *args)
+
+    patch.setattr(history.Proposal, "row", wrong)
+
+
 def test_verify_checks_identity_even_with_broken_ancestry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core.decisions import contract
-
     s = stream(tmp_path)
     root = s.append(event(), expected_revision=0).version
     child = s.append(event("child", body=claim(root)), expected_revision=0).version
-
-    def wrong_fingerprint(*_: object) -> str:
-        return "0" * 64
-
     with monkeypatch.context() as old:
-        old.setattr(contract, "fingerprint", wrong_fingerprint)
+        corrupt_new_receipt(old)
         s.append(event("last", body=claim(child)), expected_revision=0)
     with closing(sqlite3.connect(s.root / "history", autocommit=True)) as db:
         db.execute("UPDATE ev SET body=x'FF' WHERE p=1")

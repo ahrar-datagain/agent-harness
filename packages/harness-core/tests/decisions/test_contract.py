@@ -96,7 +96,7 @@ def test_pins_and_withdrawals(stream: Store) -> None:
         stream.append(event(sequence=3), expected_revision=2)
     fresh = stream.append(event(sequence=3, generation=2), expected_revision=2)
     assert stream.check_current(fresh.version).status == "current"
-    assert stream.check_current(v).invalidation == "superseded"
+    assert stream.check_current(v).invalidation == "withdrawn"
     assert stream.check_current(last).invalidation == "stale_dependency"
     with pytest.raises(HarnessError, match="decision_conflict"):
         stream.append(
