@@ -6,14 +6,14 @@ observations belongs in the key or in the required fields. No ambient lookups
 and no authority to act come from this comparison.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
 from harness_core.decisions import model
 from harness_core.errors import HarnessError
 
-type Fields = Mapping[str, str | int | bool]
+type Fields = dict[str, str | int | bool]
 type Generation = tuple[int, int]
 type Status = Literal["proved", "unknown", "incompatible"]
 CURRENT: Generation = (int(model.SCHEMA.rsplit("/", 1)[1]), model.MEANING)

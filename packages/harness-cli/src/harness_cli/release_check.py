@@ -315,9 +315,14 @@ def history(
         identity=review.identity,
         evidence=proof,
     )
+    locations: dict[str, set[str]] = {}
+    for item in review.filter(proof.matches):
+        blob = leak.BlobRef(item.hit.path, item.source)
+        commit = by_blob.get(blob, item.source)
+        locations.setdefault(item.hit.render(), set()).add(commit[:12])
     return [
-        f"{by_blob.get(leak.BlobRef(item.hit.path, item.source), item.source)[:12]} {item.hit.render()}"
-        for item in review.filter(proof.matches)
+        f"{location} in {', '.join(sorted(commits))}"
+        for location, commits in locations.items()
     ]
 
 
@@ -491,7 +496,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         int(max(0, time.time() - fetch.stat().st_mtime)) if fetch.is_file() else None
     )
     if not checker:
-        notes.append(
+        holds.append(
             "Checking code does not match the base, candidate or current checkout. Run from a clean approved export."
         )
     if checker == candidate:
@@ -510,7 +515,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     findings = history(repo, base, candidate, policy)
     if findings:
         holds.append(
-            "Review and remove flagged material in unpublished commits before pushing. "
+            "These commits are outside the approved base. Before pushing, ask the author or lead to rewrite the unpublished commits to remove each finding. "
             + " | ".join(findings)
         )
     stage("history")
@@ -582,7 +587,11 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     report["binding"] = binding(repo, candidate, tree, data, release)
     if catalog(tree) != after or catalog(approved) != before:
         raise ValueError
+    # The base may not yet include all of the new inputs. Compare candidate
+    # executions against approved expectations even while input approval waits.
     root, inventory = (tree, after) if accepted else (approved, before)
+    if not accepted and before.get("cases.json") == after.get("cases.json"):
+        root = tree
     result = compare(data, root / CORE / "matrix", inventory["inventory.json"])
     report["matrix"] = dict(
         expected=len(result.expected),
