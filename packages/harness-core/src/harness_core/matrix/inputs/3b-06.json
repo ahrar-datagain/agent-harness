@@ -1,0 +1,80 @@
+{
+  "06.g.complete": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":2,"attempts":[["one",1,"passed"],["two",1,"passed"]]}]}
+  ],
+  "06.g.all-shards": [
+    {"plan":{"a":["one"],"b":["two"]},"reports":[
+      {"shard":"b","discovered":["two"],"selected":["two"],"ran":1,"attempts":[["two",1,"passed"]]},
+      {"shard":"a","discovered":["one"],"selected":["one"],"ran":1,"attempts":[["one",1,"passed"]]}]}
+  ],
+  "06.n.declared-empty": [
+    {"plan":{"a":["one"],"b":[]},"empty":[{"shard":"b","reason":"no-match","approver":"lead","approved_s":5,"approval":"partition-policy"}],"reports":[
+      {"shard":"a","discovered":["one"],"selected":["one"],"ran":1,"attempts":[["one",1,"passed"]]},
+      {"shard":"b","discovered":[],"selected":[],"ran":0,"expect_zero":true,"attempts":[]}]}
+  ],
+  "06.n.optional-covered": [
+    {"plan":{"a":["one","two"]},"optional":["two"],"waivers":[{"case_id":"two","environment":"test","reason":"feature-off","approver":"lead","expires_s":60,"alternate":"one","approval":"optional-policy"}],"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":1,"attempts":[["one",1,"passed"],["two",1,"skipped"]]}]}
+  ],
+  "06.r.empty": [
+    {"plan":{"a":["one"]},"reports":[
+      {"shard":"a","discovered":[],"selected":[],"ran":0,"attempts":[]}]}
+  ],
+  "06.r.all-skipped": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":0,"attempts":[["one",1,"skipped"],["two",1,"skipped"]]}]}
+  ],
+  "06.r.mixed-skip": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":1,"attempts":[["one",1,"passed"],["two",1,"skipped"]]}]}
+  ],
+  "06.r.missing-shard": [
+    {"plan":{"a":["one"],"b":["two"]},"reports":[
+      {"shard":"a","discovered":["one"],"selected":["one"],"ran":1,"attempts":[["one",1,"passed"]]}]}
+  ],
+  "06.r.removed": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one"],"selected":["one"],"ran":1,"attempts":[["one",1,"passed"]]}]}
+  ],
+  "06.r.count-mismatch": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":3,"attempts":[["one",1,"passed"],["two",1,"passed"]]}]}
+  ],
+  "06.r.expired-waiver": [
+    {"plan":{"a":["one","two"]},"optional":["two"],"waivers":[{"case_id":"two","environment":"test","reason":"feature-off","approver":"lead","expires_s":9,"alternate":"one","approval":"optional-policy"}],"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":1,"attempts":[["one",1,"passed"],["two",1,"skipped"]]}]}
+  ],
+  "06.r.truncated": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one","two"],"ran":1,"end":false,"attempts":[["one",1,"passed"]]}]}
+  ],
+  "06.r.retry-hidden": [
+    {"plan":{"a":["one"]},"retry":{"plugin":true,"option":false,"environment":false,"repository":true,"history":true},"reports":[
+      {"shard":"a","discovered":["one"],"selected":["one"],"ran":2,"attempt_count":2,"retry_count":1,"attempts":[["one",1,"failed"],["one",2,"passed"]]}]}
+  ],
+  "06.r.deselected": [
+    {"plan":{"a":["one","two"]},"reports":[
+      {"shard":"a","discovered":["one","two"],"selected":["one"],"deselected":["two"],"ran":1,"attempts":[["one",1,"passed"]]}]}
+  ],
+  "15.r.union-cost": [
+    {"plan":{"a":["scale","isolation"]},"reports":[
+      {"shard":"a","discovered":["isolation"],"selected":["isolation"],"ran":1,"attempts":[["isolation",1,"passed"]]}]}
+  ],
+  "15.r.union-isolation": [
+    {"plan":{"a":["scale","isolation"]},"reports":[
+      {"shard":"a","discovered":["scale"],"selected":["scale"],"ran":1,"attempts":[["scale",1,"passed"]]}]}
+  ],
+  "15.g.scoped-work": [
+    {"plan":{"a":["scale","isolation"]},"reports":[
+      {"shard":"a","discovered":["scale","isolation"],"selected":["scale","isolation"],"ran":2,"attempts":[["scale",1,"passed"],["isolation",1,"passed"]]}]}
+  ],
+  "15.r.worst-combination": [
+    {"plan":{"a":["single","combined","retained","adjacent"]},"reports":[
+      {"shard":"a","discovered":["single","retained","adjacent"],"selected":["single","retained","adjacent"],"ran":3,"attempts":[["single",1,"passed"],["retained",1,"passed"],["adjacent",1,"passed"]]}]}
+  ],
+  "15.g.remove-generator": [
+    {"plan":{"a":["single","combined","retained","adjacent"]},"reports":[
+      {"shard":"a","discovered":["single","combined","retained","adjacent"],"selected":["single","combined","retained","adjacent"],"ran":4,"attempts":[["single",1,"passed"],["combined",1,"passed"],["retained",1,"passed"],["adjacent",1,"passed"]]}]}
+  ]
+}
