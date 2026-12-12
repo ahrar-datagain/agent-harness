@@ -965,6 +965,39 @@ def test_linked_folder(
     assert (snapshot(target) if target.exists() else None) == before
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("show",),
+        ("status",),
+        ("add",),
+        ("add", "--dry-run"),
+        ("remove",),
+        ("remove", "--dry-run"),
+    ],
+)
+def test_no_agent_homes(
+    home: Path, capsys: pytest.CaptureFixture[str], args: tuple[str, ...]
+) -> None:
+    out = call(capsys, "rules", *args, expected=3 if args[0] == "add" else 0)
+    assert out.count("Not set up here: Claude Code, Codex, Antigravity.") == 1
+    assert out.count("No changes.") == 1
+    if args[0] == "add":
+        assert "Open" in out and "once" in out and "rules add" in out
+    if args in (("show",), ("add", "--dry-run")):
+        assert "Check your work." in out
+    assert not list(home.iterdir())
+
+
+def test_partial_agent_homes(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = profile(home)
+    for action in ("show", "add", "status", "remove"):
+        out = call(capsys, "rules", action)
+        assert out.count("Not set up here: Claude Code, Codex, Antigravity.") == 1
+        assert "T3 Antigravity 1" in out and "No changes." not in out
+        assert path.exists() == (action in ("add", "status"))
+
+
 def test_unused_agents(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     profile(home)
     status = call(capsys, "rules", "status")

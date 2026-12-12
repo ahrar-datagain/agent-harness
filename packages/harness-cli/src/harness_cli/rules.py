@@ -280,14 +280,14 @@ def checks(
         if action in ("show", "add", "status"):
             print("This repository has no team rules yet.")
         return []
-    if action in ("show", "add"):
-        print(CONSENT)
     blocks: dict[bytes, int] | None = (
         {} if action == "show" or action == "add" and dry else None
     )
     destinations = frozenset(
         a.instructions for a in agents if a.instructions.parent.is_dir()
     )
+    if action in ("show", "add") and destinations:
+        print(CONSENT)
     items = [
         _visit(root, team, agent, action, changes, dry, destinations, blocks)
         for agent in agents
@@ -300,8 +300,20 @@ def checks(
             print(f"\nManual block {number}")
             print(block.decode(), end="")
     absent = [item.message for item in items if item.code == "rules.absent"]
-    if absent and action == "status":
+    if absent and action in ("show", "status", "add", "remove"):
         print("Not set up here: " + ", ".join(absent) + ".")
+        if len(absent) == len(items):
+            if dry or action != "add":
+                print("No changes.")
+            if action in ("show", "add"):
+                return [
+                    Check(
+                        "rules",
+                        "rules.no_agents",
+                        "you",
+                        "Open your agent once, then run uv run harness rules add.",
+                    )
+                ]
     return [item for item in items if item.code != "rules.absent"]
 
 

@@ -62,7 +62,7 @@ Removal keeps personal text, including text added after the block. It deletes a 
 | Antigravity | `~/.gemini/GEMINI.md` | Uses the default home |
 | Antigravity in T3 Code | `~/.t3/userdata/providers/antigravity/<profile>/GEMINI.md` | `T3CODE_HOME` replaces `~/.t3` |
 
-Use absolute paths or a leading `~/`. Only the selected homes and existing T3 profiles are checked. Open an agent once to create its folder. A missing folder is skipped. When switching between homes, select the same home again to update or remove its block.
+Use absolute paths or a leading `~/`. Only the selected homes and existing T3 profiles are checked. The command lists agents whose folders are missing. If none are set up, `rules add` reports “No changes.” and exits with code 3. Open an agent once to create its folder, then preview and add the rules again. When switching between homes, select the same home again to update or remove its block.
 
 ## If a file was left alone
 
