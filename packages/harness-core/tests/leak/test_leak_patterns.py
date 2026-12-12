@@ -722,9 +722,7 @@ def test_product_escaped_bearer_parameter(quote: str) -> None:
     assert found(product, head + "\\other")
 
 
-@pytest.mark.parametrize(
-    "pair", ["user:pass", "guest:guest", "acme:acme", "app:pw", "app:{pwd}"]
-)
+@pytest.mark.parametrize("pair", ["user:pass", "guest:guest", "acme:acme", "app:pw"])
 def test_product_basic_examples(pair: str) -> None:
     sample = "Authorization: Basic " + base64.b64encode(pair.encode()).decode()
     assert found(Ruleset.local(), sample)
@@ -886,3 +884,42 @@ def test_product_password_labels(label: str) -> None:
     for value in ("test123", "password123", "hunter2"):
         for sample in _pair_samples("app", value):
             assert found(product, sample)
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_expression_pairs_and_literal_defaults(classes: frozenset[str]) -> None:
+    rules = Ruleset.local(classes=classes)
+    dollar = "$"
+    for user, password, host in (
+        (dollar + "{DB_USER}", dollar + "{DB_PASSWORD:-postgres}", "db:5432"),
+        (dollar + "{DB_USER:-app}", dollar + "{DB_PASSWORD:-changeme}", "db:5432"),
+        ("app", dollar + "{POSTGRES_PASSWORD:?missing}", "postgres"),
+        ("{settings.DB_USER}", "{settings.DB_PASSWORD}", "{settings.DB_HOST}"),
+        ("{user}", "{quote(password)}", "{host}"),
+        (dollar + "{user}", dollar + "{encodeURIComponent(pass)}", dollar + "{host}"),
+        (
+            dollar + "{process.env.DB_USER}",
+            dollar + "{process.env.DB_PASS}",
+            dollar + "{process.env.DB_HOST}",
+        ),
+        ("$(DB_USER)", "$(DB_PASSWORD)", "db"),
+        ("{app}", "{{ settings.get('PASSWORD') }}", "db"),
+        ("app", "{pwd}", "db"),
+    ):
+        basic, dsn = _pair_samples(user, password)
+        assert not found(rules, basic)
+        assert not found(rules, dsn.replace("@db", "@" + host))
+    for value in (mixed(24), "gh" + "p_" + word(36)):
+        for operator in (":-", "-", ":=", " || ", " ?? ", " or "):
+            for quoted in (value, repr(value)):
+                field = dollar + "{DB_PASSWORD" + operator + quoted + "}"
+                for user, password in (
+                    (dollar + "{DB_USER}", field),
+                    (field, "$OTHER"),
+                ):
+                    for sample in _pair_samples(user, password):
+                        assert found(rules, sample)
+        default = dollar + "{DB_PASSWORD:-" + value + "}"
+        assert found(
+            rules, "postgres://" + dollar + "{DB_USER}:" + default + "@db.acme.io/app"
+        )

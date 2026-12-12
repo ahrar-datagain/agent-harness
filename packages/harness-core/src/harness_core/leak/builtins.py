@@ -151,16 +151,63 @@ _PLACEHOLDER_WORDS: Final = frozenset(
 
 
 _VARIABLE: Final = r"[A-Za-z_][A-Za-z0-9_]*"
-_TEMPLATE: Final = r"\{\{[ \t]*" + _VARIABLE + r"[ \t]*\}\}"
 _REFERENCE: Final = re.compile(
-    rf"\$(?:{_VARIABLE}|[0-9]+)|[$#]\{{{_VARIABLE}\}}"
-    rf"|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s|{_TEMPLATE}"
+    rf"\$(?:{_VARIABLE}|[0-9]+)|%{_VARIABLE}%|%\({_VARIABLE}\)s|%s"
 )
+_OPENER: Final = re.compile(r"[$#]?\{|\$\(")
+_LITERAL: Final = re.compile(
+    r"""(?::?-|:=|\|\||\?\?|\bor\b|['"\x60])[ \t]*([^\s'"\x60}\]),]+)"""
+)
+
+
+def _expression_end(text: str, start: int, limit: int) -> int:
+    """Skip one balanced template, keeping separators in code out of the login syntax."""
+    opening = _OPENER.match(text, start, limit)
+    if opening is None:
+        return start
+    pairs = {"{": "}", "(": ")"}
+    stack = [pairs[text[opening.end() - 1]]]
+    quote = ""
+    pos = opening.end()
+    while pos < limit:
+        char = text[pos]
+        pos += 1
+        if char in "\r\n":
+            break
+        if char == "\\":
+            pos += 1
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"\x60":
+            quote = char
+        elif char in pairs:
+            stack.append(pairs[char])
+        elif char == stack[-1]:
+            stack.pop()
+            if not stack:
+                return pos
+    return start
+
+
+def _reference(value: str) -> bool:
+    return bool(value) and (
+        _REFERENCE.fullmatch(value) is not None
+        or _expression_end(value, 0, len(value)) == len(value)
+    )
+
+
+def _split_pair(value: str) -> tuple[str, str, str]:
+    # The first colon may introduce a default inside the username.
+    colon = value.find(":", _expression_end(value, 0, len(value)))
+    if colon < 0:
+        return value, "", ""
+    return value[:colon], ":", value[colon + 1 :]
 
 
 def _placeholder(value: str) -> bool:
     v = value.strip()
-    if not v or _REFERENCE.fullmatch(v) or (v.startswith("<") and v.endswith(">")):
+    if not v or _reference(v) or (v.startswith("<") and v.endswith(">")):
         return True
     low = v.lower()
     return low in _PLACEHOLDER_WORDS or set(low) <= set("x*.-_")
@@ -248,12 +295,26 @@ _SCHEME_REVERSED: Final = re.compile(
     r"|spqma|pqma|lqssm|revreslqs|sptth|ptth)",
     re.IGNORECASE,
 )
-# A template field can contain blanks. Include any literal suffix in the
-# bounded candidate so a reference followed by text is not exempt.
-_USERINFO: Final = re.compile(
-    r"(?:\{\{[^{}:/@\r\n]{1,252}\}\})?[^/\s:@]{0,256}:"
-    r"(?:\{\{[^{}/@\r\n]{1,1020}\}\}[^/\s@]{0,1024}|[^/\s@]{1,1024})@"
-)
+_USER_TAIL: Final = re.compile(r"[^/\s:@]*:")
+_PASSWORD_TAIL: Final = re.compile(r"[^/\s@]*@")
+
+
+def _userinfo_end(text: str, start: int) -> int:
+    # Preserve the existing field widths, including any template and tail.
+    user_limit = min(len(text), start + 256)
+    user = _USER_TAIL.match(
+        text, _expression_end(text, start, user_limit), user_limit + 1
+    )
+    if user is None:
+        return start
+    sep = user.end()
+    limit = min(len(text), sep + 1024)
+    password = _PASSWORD_TAIL.match(text, _expression_end(text, sep, limit), limit + 1)
+    if password is None or password.end() == sep + 1:
+        return start
+    return password.end()
+
+
 _ATTRIBUTE_PATH: Final = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
 )
@@ -300,7 +361,15 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
 
 
 def _generic_value(value: str) -> bool:
+    if _reference(value):
+        return any(_random_value(m[1]) for m in _LITERAL.finditer(value))
     if _placeholder(value):
+        return False
+    return _random_value(value)
+
+
+def _random_value(value: str) -> bool:
+    if len(value) < 16:
         return False
     low = value.lower()
     if any(word in low for word in ("example", "placeholder", "changeme", "your")):
@@ -326,7 +395,7 @@ def _basic_pair(value: str, header: bool) -> tuple[str, str] | None:
         if not header:
             return None
         decoded = raw.decode("latin-1")
-    user, sep, password = decoded.partition(":")
+    user, sep, password = _split_pair(decoded)
     if not sep or not decoded.strip(":") or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded):
         return None
     return user, password
@@ -425,10 +494,9 @@ def _find_dsn(text: str) -> Iterator[Span]:
         start = i - scheme.end()
         if start > 0 and _word_char(text[start - 1]):
             continue
-        info = _USERINFO.match(text, m.end())
-        if info is None:
-            continue
-        yield (start, info.end(), "token.dsn")
+        end = _userinfo_end(text, m.end())
+        if end > m.end():
+            yield (start, end, "token.dsn")
 
 
 # --- addresses -------------------------------------------------------------------------
@@ -711,8 +779,8 @@ def _find_email(text: str) -> Iterator[Span]:
         # A connection's variable and its host can resemble an address.
         # Only exempt a complete reference inside the userinfo field.
         sep = text.rfind("://", max(0, i - MAX_BUILTIN_WIDTH), i)
-        if sep >= 0 and _USERINFO.fullmatch(text, sep + 3, i + 1):
-            if _REFERENCE.fullmatch(text, text.index(":", sep + 3, i) + 1, i):
+        if sep >= 0 and _userinfo_end(text, sep + 3) == i + 1:
+            if _reference(_split_pair(text[sep + 3 : i])[2]):
                 continue
         local = lm.group()[::-1]
         domain = dm.group()
@@ -781,7 +849,7 @@ def _password_label(value: str) -> bool:
 
 def _dsn_field(value: str) -> str:
     # A variable starting with two hex digits is not percent-encoded.
-    return value if _REFERENCE.fullmatch(value) else unquote(value)
+    return value if _reference(value) else unquote(value)
 
 
 def _example_pair(
@@ -809,7 +877,6 @@ def _example_pair(
         or password.casefold() in _DEFAULT_PASSWORDS
         or _placeholder(password)
         or password == "…"
-        or re.fullmatch(r"\{" + _VARIABLE + r"\}", password) is not None
     )
 
 
@@ -818,7 +885,7 @@ def is_example(
 ) -> bool:
     """Decide exceptions after extracting the candidate. Only product has logins."""
     if cls == "token.dsn":
-        user, _, password = text[start : end - 1].split("://", 1)[1].partition(":")
+        user, _, password = _split_pair(text[start : end - 1].split("://", 1)[1])
         return _example_pair(
             _dsn_field(user),
             _dsn_field(password),
@@ -831,7 +898,7 @@ def is_example(
         # An empty field may mean the other alone is a service key.
         if not pair or not all(pair):
             return False
-        if logins is None and not _REFERENCE.fullmatch(pair[1]):
+        if logins is None and not _reference(pair[1]):
             return False
         return _example_pair(*pair)
     if logins is None:
@@ -948,7 +1015,12 @@ _KEY_RULES: Final = (
 )
 VALUE_RULES: Final = (
     *_KEY_RULES,
-    ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
+    ValueRule(
+        ("token.dsn",),
+        _find_dsn,
+        (_SCHEME_SEP, _SCHEME_REVERSED),
+        (_USER_TAIL, _PASSWORD_TAIL),
+    ),
     _when_present(
         _ASSIGNMENT, _rule("token.generic", _GENERIC, _generic_ok, word_start=False)
     ),
@@ -1110,6 +1182,8 @@ def _digest() -> str:
         _IMAGE_TLDS,
         _PLACEHOLDER_WORDS,
         _REFERENCE.pattern,
+        _OPENER.pattern,
+        _LITERAL.pattern,
         _DEFAULT_PASSWORDS,
         _DSN_HOST.pattern,
         _PARAMETER.pattern,
