@@ -5,10 +5,11 @@ import hashlib
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any, Literal
 from unittest.mock import patch
 
@@ -160,6 +161,7 @@ def test_scripted_activity_has_the_required_remainder(
     result = g.read_activity(
         source, bounds, g.WatchBudget(page_size=page_size, pages=budget)
     )
+    assert result.cursor
     assert_window(
         source,
         bounds,
@@ -523,6 +525,7 @@ class Room:
         action: d.Action,
         *,
         previous_revision: int = 0,
+        group: str = GROUP,
     ) -> scope.ScopeRequest:
         unit = ref(name + " unit")
         actor = self.run.identity.actor if role == "watcher" else ref(name)
@@ -531,7 +534,7 @@ class Room:
             TENANT,
             self.store.project,
             unit,
-            GROUP,
+            group,
             1,
             (assignment.Resource(TARGET, TENANT, self.store.project, unit),),
         )
@@ -618,10 +621,11 @@ class Room:
         previous: g.Subject | None = None,
         detail: str = "Two receipts",
         model: str = "a",
+        pending: str | None = None,
     ) -> g.Subject:
         risk = p.RiskInput(
             phase="edit",
-            action="edit",
+            action=req.intake.action,
             role="writer",
             mapping="card",
             flows=("routine",) if routine else ("money",),
@@ -631,7 +635,7 @@ class Room:
         )
         who = req.approved.actor
         actor = watch.Actor(
-            ref(who + " premise"),
+            pending or ref(who + " premise"),
             "writer",
             watch.Identity(who, ref("a"), ref(model), True),
             ref(who + " context"),
@@ -675,7 +679,7 @@ class Room:
         hold = g.hold_for_watch(
             self.store,
             subject,
-            replace(self.action, request=req),
+            g.Action(req, (scope.Destination(risk.action, TARGET, "direct"),)),
             expected=expected,
             verifier=self,
         )
@@ -717,7 +721,7 @@ class Sender:
         if self.observe:
             self.observe()
         if self.timeout:
-            raise TimeoutError
+            raise HarnessError("timeout")
         return g.Reply(self.run, self.answers, self.usage)
 
 
@@ -816,6 +820,27 @@ def test_advisory_escalates_contradiction(tmp_path: Path) -> None:
     state = g.rebuild_watch_state(r.store, GROUP)
     assert state.last == "refuted" and state.follow_up == "lead"
     assert r.store.check_current(state.active[0].checkpoint).status == "held"
+    (reply,) = r.transport.answers
+    facts = replace(
+        r.subject.facts,
+        contrary=reply.counterexample,
+        observations=(*r.subject.facts.observations, reply.impact),
+    )
+    risk = replace(
+        r.subject.binding.risk, evidence="REFUTED", signals=("contradiction",)
+    )
+    changed = replace(
+        r.subject,
+        binding=replace(r.subject.binding, evidence=facts.digest, risk=risk),
+        facts=facts,
+        checkpoint=state.active[0].checkpoint,
+        question=replace(r.subject.question, blocking=True),
+    )
+    assert changed.binding.evidence != r.subject.binding.evidence
+    r.batch = replace(r.batch, advisory=False, subjects=(changed,))
+    r.transport.answers = (answer(changed.question),)
+    assert r.consume().verdict == "allow"
+    assert r.consume().reason == "duplicate" and len(r.transport.attempts) == 2
 
 
 def test_replay_does_not_upgrade_refutation(tmp_path: Path) -> None:
@@ -845,7 +870,7 @@ def test_replay_after_unseen_workspace_edit(tmp_path: Path) -> None:
 
 
 def permit_proof(r: Room, proof: g.Reconciliation) -> None:
-    state = g.rebuild_watch_state(r.store, GROUP)
+    state = g.rebuild_watch_state(r.store, r.batch.group)
     target = g.reconciliation_target(proof, r.batch, state.slot)
     r.allowed.add(
         (r.leadership, RECORDER.actor, "recorder", "verify", target, RECORDER.run)
@@ -1592,13 +1617,18 @@ def test_faulty_pages_keep_contiguous_acknowledgement() -> None:
         seen = g.read_activity(trial, window, g.WatchBudget())
         assert (
             seen.gaps
+            and seen.cursor
             and seen.cursor.position == window.after
             and seen.continuation == window
         )
         assert len(trial.reads) == 1 and not seen.facts
     source.pages[first.next_position] = None
     result = g.read_activity(source, window, g.WatchBudget())
-    assert "missing" in result.gaps and result.cursor.position == first.next_position
+    assert (
+        "missing" in result.gaps
+        and result.cursor
+        and result.cursor.position == first.next_position
+    )
     assert result.continuation == replace(window, after=first.next_position)
     assert g.read_activity(
         source, window, g.WatchBudget(), prior=result.cursor
@@ -1625,14 +1655,18 @@ def test_filter_before_exposure_and_resolve_late_completion() -> None:
     source.pages[window.after] = replace(page, items=items)
     seen = g.read_activity(source, window, g.WatchBudget())
     assert seen.facts == ((i[7].source, i[7].summary),)
-    assert seen.gaps == {"pending"} and seen.cursor.unresolved == (i[6].position,)
+    assert (
+        seen.gaps == {"pending"}
+        and seen.cursor
+        and seen.cursor.unresolved == (i[6].position,)
+    )
     next_window = replace(window, after=window.through, through=window.through + 1)
     source.pages[next_window.after] = Page(
         next_window, (replace(i[6], revision=2),), next_window.through, False, 1
     )
     done = g.read_activity(source, next_window, g.WatchBudget(), prior=seen.cursor)
     assert not done.gaps and done.facts == ((i[6].source, i[6].summary),)
-    assert not done.cursor.unresolved
+    assert done.cursor and not done.cursor.unresolved
 
 
 def test_invalid_or_unavailable_packets_fail_closed(tmp_path: Path) -> None:
@@ -1775,6 +1809,8 @@ def test_late_row_cannot_replace_an_unrelated_pending_observation() -> None:
     assert (
         seen.gaps
         and not seen.facts
+        and prior.cursor
+        and seen.cursor
         and seen.cursor.unresolved == prior.cursor.unresolved
     )
 
@@ -1785,7 +1821,7 @@ def test_out_of_order_activity_is_a_gap() -> None:
     assert first
     source.pages[window.after] = replace(first, items=first.items[::-1])
     result = g.read_activity(source, window, g.WatchBudget())
-    assert result.gaps and result.cursor.position == window.after
+    assert result.gaps and result.cursor and result.cursor.position == window.after
 
 
 def test_preplan_baseline_is_explicit(tmp_path: Path) -> None:
@@ -1936,9 +1972,11 @@ def test_routine_and_recursive_do_not_contact_reader(tmp_path: Path) -> None:
     assert not source.reads and not r.transport.attempts and r.captures == 0
 
 
-@pytest.mark.parametrize("role", ["lead", "reviewer"])
+@pytest.mark.parametrize(
+    ("role", "foreign_group"), [("lead", False), ("reviewer", False), ("lead", True)]
+)
 def test_other_examined_roles_use_their_own_binding(
-    tmp_path: Path, role: Literal["lead", "reviewer"]
+    tmp_path: Path, role: Literal["lead", "reviewer"], foreign_group: bool
 ) -> None:
     r = Room(tmp_path)
     request: p.Request
@@ -2031,6 +2069,28 @@ def test_other_examined_roles_use_their_own_binding(
     state = r.store.check_current(receipt.version)
     assert state.status == "held" and state.provenance and state.provenance.role == role
     assert state.provenance.actor == name and state.provenance.source == "recorder"
+    if foreign_group:
+        other = second_group(r)
+        other.transport.answers = (answer(question),)
+        with patch.object(
+            other, "snapshot", return_value=replace(snap, execution=other.run)
+        ):
+            foreign = other.consume()
+        assert foreign.verdict == "hold" and not other.transport.attempts
+        return
+    check = "check_leadership" if role == "lead" else "check_slot"
+    original = getattr(assignment, check)
+
+    def deny_subject(*args: Any, **kwargs: Any) -> assignment.Result:
+        if kwargs.get("action") == "assign" or kwargs.get("role") == "reviewer":
+            return assignment.Result("hold", "watch_subject_denied")
+        return original(*args, **kwargs)
+
+    with (
+        patch.object(r, "snapshot", return_value=snap),
+        patch.object(assignment, check, side_effect=deny_subject),
+    ):
+        assert r.consume().reason == "watch_subject_denied"
 
 
 def test_low_impact_suggestion_is_an_observation(tmp_path: Path) -> None:
@@ -2367,7 +2427,7 @@ def test_impostor_leadership_cannot_authorize_an_advisory_plan(tmp_path: Path) -
         with patch.object(r, "snapshot", return_value=snapshot):
             seen = r.consume()
         if pin == fake:
-            assert seen.reason == "actor" and not r.transport.attempts
+            assert seen.reason == "authority" and not r.transport.attempts
         else:
             assert seen.verdict == "allow" and len(r.transport.attempts) == 1, (
                 seen.reason
@@ -2385,12 +2445,15 @@ def test_intervening_revision_cannot_hide_conflicting_history() -> None:
     seen = g.read_activity(source, window, g.WatchBudget())
     assert (
         seen.gaps == {"conflict"}
+        and seen.cursor
         and seen.cursor.position == window.after
         and not seen.facts
     )
 
 
-def renew_scope(r: Room, req: scope.ScopeRequest) -> scope.ScopeRequest:
+def renew_scope(
+    r: Room, req: scope.ScopeRequest, *, run: str | None = None
+) -> scope.ScopeRequest:
     old = req.intake.scope
     assert old
     origin = r.store.check_current(old).provenance
@@ -2403,15 +2466,24 @@ def renew_scope(r: Room, req: scope.ScopeRequest) -> scope.ScopeRequest:
             newer,
             ref("renewal" + old.event_id)[:32],
             old.revision + 1,
-            origin,
+            replace(origin, run=run or origin.run),
             req.approved,
         ),
         expected_revision=old.revision,
     ).version
     r.allowed.add(
-        (v, req.approved.actor, req.approved.role, v.ref.key.action, READ, req.run)
+        (
+            v,
+            req.approved.actor,
+            req.approved.role,
+            v.ref.key.action,
+            READ,
+            run or req.run,
+        )
     )
-    return replace(req, intake=replace(req.intake, scope=v, sources=(v,)))
+    return replace(
+        req, run=run or req.run, intake=replace(req.intake, scope=v, sources=(v,))
+    )
 
 
 def revoke_scope(r: Room, pin: d.VersionRef | None) -> None:
@@ -2998,3 +3070,745 @@ def test_after_escalation_before_completion_can_only_abort(tmp_path: Path) -> No
         r.store.check_current(held[0]).status == "held"
         and len(r.transport.attempts) == 1
     )
+
+
+def second_group(r: Room) -> Room:
+    """Independent watch assignment in the same store."""
+    other = copy(r)
+    other.run = execution("second watcher")
+    other.watcher = other.setup(
+        "second watcher", "watcher", "watch", group=ref("second group")
+    )
+    other.batch = replace(
+        r.batch,
+        request=other.watcher,
+        candidates=(eligible(other.run),),
+        current=other.run,
+    )
+    other.transport = Sender(other.run, (answer(r.subject.question),))
+    assert (
+        scope.check_current_scope(
+            r.store, other.watcher, other.batch.destinations, verifier=other
+        ).verdict
+        == "allow"
+    )
+    return other
+
+
+def fail_twice(r: Room) -> None:
+    for attempt in (0, 1):
+        if attempt:
+            advance_subject(r, detail="Two receipts")
+        r.transport.answers = ()
+        failed = r.consume()
+        assert failed.head and failed.cost.sent == 1, failed.reason
+        close_failed(r, abort_proof(failed.head))
+    assert len(r.transport.attempts) == 2
+
+
+def test_r3_blocking_budget_survives_advisory_collision(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    fail_twice(r)
+    blocking = r.batch
+    advisory = r.challenge(r.writer, routine=True)
+    assert (advisory.binding.evidence, advisory.binding.revision) == (
+        r.subject.binding.evidence,
+        r.subject.binding.revision,
+    )
+    r.batch = replace(blocking, subjects=(advisory,), advisory=True)
+    denied = r.consume()
+    if (
+        denied.cost.sent
+    ):  # Exercise the original fourth send if the third slipped through.
+        assert denied.head
+        close_failed(r, abort_proof(denied.head))
+    r.batch = blocking
+    r.transport.answers = (answer(r.subject.question),)
+    again = r.consume()
+    print(
+        "mode change and replay",
+        denied.cost.sent,
+        again.cost.sent,
+        "total",
+        len(r.transport.attempts),
+    )
+    assert len(r.transport.attempts) == 2
+    assert denied.reason == "decision_event_reused" and denied.needs_lead_replan
+    assert denied.verdict == again.verdict == "hold"
+    assert not denied.cost.sent and not again.cost.sent
+
+
+def test_r3_advisory_wins_initial_allocation(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    claim = r.consume()
+    assert claim.verdict == "allow" and claim.head
+    before = r.store.rebuild().through
+    with pytest.raises(HarnessError) as fault:
+        r.challenge(r.writer)
+    assert fault.value.code == "decision_event_reused"
+    assert r.store.rebuild().through == before
+    assert r.store.read(p.checkpoint_ref(r.subject.binding)).status == "missing"
+    assert len(r.transport.attempts) == 1
+
+
+def test_r3_advisory_and_hold_race_share_initial_id(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    barrier = Barrier(2, timeout=45)
+    append = r.store.append
+
+    def compete(event: d.Event, **kwargs: Any) -> d.Receipt:
+        if isinstance(event.body, d.PremiseCheckpoint) or (
+            isinstance(event.body, d.Observation)
+            and event.body.outcome == d.ObservationStatus.UNMEASURED
+        ):
+            barrier.wait()
+            try:
+                return append(event, **kwargs)
+            finally:
+                barrier.wait()
+        return append(event, **kwargs)
+
+    with (
+        patch.object(r.store, "append", side_effect=compete),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        advisory = pool.submit(r.consume)
+        writer = pool.submit(r.challenge, r.writer)
+        result = advisory.result(timeout=90)
+        try:
+            blocking = writer.result(timeout=90)
+        except HarnessError as exc:
+            assert exc.code == "decision_event_reused"
+            assert result.verdict == "allow" and result.cost.sent == 1
+            assert len(r.transport.attempts) == 1
+            return
+    assert result.needs_lead_replan and result.reason == "decision_event_reused"
+    assert result.verdict == "hold" and not r.transport.attempts
+    r.batch = replace(r.batch, advisory=False, subjects=(blocking,))
+    r.transport.answers = (answer(blocking.question),)
+    assert r.consume().verdict == "allow" and len(r.transport.attempts) == 1
+
+
+def test_r3_foreign_group_cannot_replay_held_retry(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    fail_twice(r)
+    other = second_group(r)
+    replay = other.consume()
+    print(
+        "second group",
+        replay.reason,
+        "total",
+        len(r.transport.attempts) + len(other.transport.attempts),
+    )
+    assert not other.transport.attempts and replay.verdict == "hold"
+    assert not replay.cost.sent and replay.head is None
+    own = other.setup("second writer", "writer", "edit", group=other.batch.group)
+    other.changes = ()
+    own_subject = other.challenge(own)
+    other.batch = replace(other.batch, subjects=(own_subject,))
+    other.transport.answers = (answer(own_subject.question),)
+    assert other.consume().verdict == "allow"
+
+
+def test_r3_concurrent_groups_cannot_share_even_one_batch_member(
+    tmp_path: Path,
+) -> None:
+    r = Room(tmp_path)
+    other = second_group(r)
+    writer = other.setup("second writer", "writer", "edit", group=other.batch.group)
+    peer = other.challenge(writer)
+    other.batch = replace(other.batch, subjects=(peer, r.subject))
+    other.transport.answers = (answer(peer.question), answer(r.subject.question))
+    ready, resume = Event(), Event()
+    capture = r.snapshot
+
+    def pause_after_pins() -> g.Snapshot:
+        ready.set()
+        assert resume.wait(45)
+        return capture()
+
+    with (
+        patch.object(r, "snapshot", side_effect=pause_after_pins),
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        first = pool.submit(r.consume)
+        try:
+            assert ready.wait(45)
+            foreign = other.consume()
+        finally:
+            resume.set()
+        owner = first.result(timeout=90)
+    assert owner.verdict == "allow" and len(r.transport.attempts) == 1
+    assert foreign.verdict == "hold" and not other.transport.attempts
+
+
+def alternate_action(r: Room) -> scope.ScopeRequest:
+    req = r.writer
+    unit = req.assignment.unit
+    direct = replace(r.lead, allowed=("test",), targets=(TARGET,))
+    parent = r.grant("test original", direct, unit, ROOT)
+    body = replace(req.approved, allowed=("test",), parent=parent)
+    pin = r.grant(
+        "test actual", body, unit, replace(ROOT, source="delegation", run=req.run)
+    )
+    r.allowed.add((pin, body.actor, body.role, "test", READ, req.run))
+    return replace(
+        req,
+        intake=replace(req.intake, action="test", scope=pin, sources=(pin,)),
+        approved=body,
+    )
+
+
+@pytest.mark.parametrize("sibling", ["action", "unit", "advisory"])
+def test_r3_held_retry_survives_same_pending_peer(tmp_path: Path, sibling: str) -> None:
+    r = Room(tmp_path)
+    fail_twice(r)
+    original = r.batch
+    if sibling == "action":
+        req = alternate_action(r)
+    elif sibling == "unit":
+        req = r.setup("another unit", "writer", "edit")
+        r.changes = ()
+    else:
+        req = r.writer
+    peer = r.challenge(
+        req,
+        routine=sibling == "advisory",
+        pending=r.subject.binding.pending,
+        detail="Different fact",
+    )
+    r.batch = replace(r.batch, subjects=(peer,), advisory=sibling == "advisory")
+    failed = r.consume()
+    assert failed.head and failed.cost.sent == 1, failed.reason
+    close_failed(r, abort_proof(failed.head))
+    active = g.rebuild_watch_state(r.store, GROUP).active
+    (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
+    r.store = room_store(tmp_path, r.store.project, r.timer)
+    r.store.rebuild()
+    r.batch = original
+    r.changes = (g.FileChange("one.py", ref("writer"), b"before", b"change"),)
+    r.transport.answers = (answer(r.subject.question),)
+    again = r.consume()
+    print(
+        "after peer",
+        sibling,
+        "total",
+        len(r.transport.attempts),
+        "original",
+        len(r.transport.attempts) - 1,
+    )
+    assert len(r.transport.attempts) == 3 and not again.cost.sent
+    assert again.verdict == "hold"
+    assert {a.checkpoint for a in active} == {
+        r.subject.checkpoint,
+        peer.checkpoint or peer.binding.scope,
+    }
+    assert not next(a.retry for a in active if a.checkpoint == r.subject.checkpoint)
+
+
+def test_r3_same_pending_action_completion_is_exact(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.answers = ()
+    original = r.consume()
+    assert original.head
+    close_failed(r, abort_proof(original.head))
+    edit = r.subject
+    peer = r.challenge(alternate_action(r))
+    r.batch = replace(r.batch, subjects=(peer,))
+    r.transport.answers = (answer(peer.question),)
+    assert r.consume().verdict == "allow"
+    active = {a.checkpoint: a for a in g.rebuild_watch_state(r.store, GROUP).active}
+    assert edit.checkpoint and peer.checkpoint
+    assert active[edit.checkpoint].retry and not active[edit.checkpoint].finding
+    assert active[peer.checkpoint].finding and not active[peer.checkpoint].retry
+    advance_subject(r, detail="Two receipts")
+    assert r.consume().verdict == "allow"
+
+
+def absence(r: Room, claim: g.Result) -> g.Reconciliation:
+    assert claim.head and claim.cost.sent == 1
+    proof = g.Reconciliation(claim.head, "absent", RECORDER, None, ref("sender fenced"))
+    permit_proof(r, proof)
+    return proof
+
+
+@pytest.mark.parametrize("advisory", [False, True])
+def test_r3_one_fenced_replacement_only(tmp_path: Path, advisory: bool) -> None:
+    r = Room(tmp_path, routine=advisory)
+    r.transport.timeout = True
+    first = r.consume()
+    replacement = r.consume(proof=absence(r, first))
+    assert replacement.head and replacement.reason == "timeout"
+    (a, b) = r.transport.attempts
+    assert a[0] == b[0] and a[1] != b[1]
+    (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
+    r.store = room_store(tmp_path, r.store.project, r.timer)
+    r.store.rebuild()
+    denied = r.consume(proof=absence(r, replacement))
+    assert denied.head == replacement.head and not denied.cost.sent, denied.reason
+    assert denied.verdict == "hold" and len(r.transport.attempts) == 2
+    close_failed(r, abort_proof(replacement.head, "timeout"))
+    assert not g.rebuild_watch_state(r.store, GROUP).active[0].retry
+    if not advisory:
+        with pytest.raises(HarnessError, match="watch_replan"):
+            advance_subject(r, detail="Two receipts")
+
+
+def test_r3_abort_after_replacement_cannot_allocate_retry(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    replacement = r.consume(proof=absence(r, r.consume()))
+    assert replacement.head and replacement.cost.sent == 1
+    close_failed(r, abort_proof(replacement.head, "timeout"))
+    with pytest.raises(HarnessError, match="watch_replan"):
+        advance_subject(r, detail="Two receipts")
+    assert len(r.transport.attempts) == 2
+    assert not g.rebuild_watch_state(r.store, GROUP).active[0].retry
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_r3_retry_disallows_fenced_replacement(tmp_path: Path, mixed: bool) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.head
+    close_failed(r, abort_proof(first.head, "timeout"))
+    advance_subject(r, detail="Two receipts")
+    if mixed:
+        peer = r.challenge(r.setup("other", "writer", "edit"))
+        r.batch = replace(r.batch, subjects=(peer, r.subject))
+    retry = r.consume()
+    denied = r.consume(proof=absence(r, retry))
+    assert len(r.transport.attempts) == 2 and not denied.cost.sent
+    assert denied.head == retry.head and retry.head and denied.verdict == "hold"
+    close_failed(r, abort_proof(retry.head, "timeout"))
+    active = g.rebuild_watch_state(r.store, GROUP).active
+    assert {a.writer for a in active if a.retry} == ({ref("other")} if mixed else set())
+
+
+def test_r3_abort_and_absence_compete_on_exact_claim(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.head
+    retry = absence(r, first)
+    abort = abort_proof(first.head, "timeout")
+    permit_proof(r, abort)
+    barrier = Barrier(2, timeout=45)
+    append = r.store.append
+
+    def race(event: d.Event, **kwargs: Any) -> d.Receipt:
+        barrier.wait()
+        try:
+            return append(event, **kwargs)
+        finally:
+            barrier.wait()
+
+    with (
+        patch.object(r.store, "append", side_effect=race),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        a = pool.submit(r.consume, proof=abort)
+        b = pool.submit(r.consume, proof=retry)
+        closed = a.result(timeout=90)
+        replay = b.result(timeout=90)
+    state = g.rebuild_watch_state(r.store, GROUP)
+    if state.last == "aborted":
+        assert (
+            closed.reason == "aborted"
+            and not replay.cost.sent
+            and state.active[0].retry
+        )
+        advance_subject(r, detail="Two receipts")
+        assert r.consume().cost.sent == 1
+    else:
+        assert state.last == "claimed" and replay.head and replay.cost.sent == 1
+        close_failed(r, abort_proof(replay.head, "timeout"))
+    assert len(r.transport.attempts) == 2
+
+
+def writer_window(r: Room, name: str) -> tuple[Window, Activity]:
+    r.changes = ()
+    req = r.setup(name, "writer", "edit")
+    subject = r.challenge(req)
+    original, source = feed(1)
+    w = replace(original, writer=subject.binding.actor, run=subject.binding.run)
+    page = source.pages[w.after]
+    assert page
+    source.pages[w.after] = replace(page, window=w)
+    r.batch = replace(
+        r.batch, subjects=(subject,), windows=(w,), decisive_activity=True
+    )
+    r.transport.answers = (answer(subject.question),)
+    return w, source
+
+
+@pytest.mark.parametrize("changed", ["run", "actor"])
+@pytest.mark.parametrize("decisive", [False, True])
+def test_r3_superseded_writer_cursor_rebaselines(
+    tmp_path: Path, changed: str, decisive: bool
+) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    page = source.pages[w.after]
+    assert page
+    source.pages[w.after] = replace(
+        page, items=(replace(page.items[0], completed=False),)
+    )
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).verdict == "report"
+    assert g.rebuild_watch_state(r.store, GROUP).cursors[0].unresolved == (w.through,)
+    retained: set[str] = set()
+    if decisive:
+        kept, other = writer_window(r, "kept")
+        assert r.consume(source=other).verdict == "allow"
+        retained.add(kept.writer)
+    if changed == "run":
+        renew_scope(r, r.writer, run=ref("writer-run-2"))
+    else:
+        renew_scope(
+            r,
+            replace(
+                r.writer,
+                approved=replace(r.writer.approved, actor=ref("replacement-writer")),
+            ),
+        )
+    before = len(r.transport.attempts)
+    if decisive:
+        fresh, activity = writer_window(r, "next")
+        retained.add(fresh.writer)
+        result = r.consume(source=activity)
+    else:
+        result = unrelated_turn(r)
+    print("supersession", changed, decisive, result.reason, result.cost.sent)
+    assert result.verdict == "report" and result.gaps == ("rebaseline",)
+    assert result.cost.sent == 1 and len(r.transport.attempts) == before + 1
+    r.store.rebuild()
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert {c.writer for c in state.cursors} == retained and state.gaps == result.gaps
+    assert (
+        "rebaseline"
+        in (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").read_text()
+    )
+    r.batch = replace(r.batch, decisive_activity=False)
+    assert unrelated_turn(r, name="later").verdict == "allow"
+
+
+@pytest.mark.parametrize("abort", [False, True])
+def test_r3_historical_rebaseline_survives_recovery(
+    tmp_path: Path, abort: bool
+) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).verdict == "allow"
+    renew_scope(r, r.writer, run=ref("another run"))
+    _, activity = writer_window(r, "next")
+    r.transport.timeout = True
+    claim = r.consume(source=activity)
+    assert claim.head and claim.gaps == ("rebaseline",) and claim.cost.sent
+    if abort:
+        close_failed(r, abort_proof(claim.head, "timeout"))
+    else:
+        r.transport.timeout = False
+        result = r.consume(proof=absence(r, claim), source=activity)
+        assert result.verdict == "report" and result.cost.sent == 1
+        assert r.transport.attempts[-1][0] == r.transport.attempts[-2][0]
+    assert g.rebuild_watch_state(r.store, GROUP).gaps == ("rebaseline",)
+
+
+def test_r3_real_denial_and_packet_faults(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    page = source.pages[w.after]
+    assert page
+    r.batch = replace(r.batch, windows=(w,))
+    source.pages[w.after] = replace(
+        page, items=(replace(page.items[0], summary="private" + "fixture"),)
+    )
+    denied = r.consume(source=source)
+    assert denied.reason == "watch_private" and denied.gaps == ("packet",)
+    assert denied.verdict == "hold" and not denied.head and not r.transport.attempts
+
+
+@pytest.mark.parametrize("stage", ["packet", "capture", "verifier"])
+@pytest.mark.parametrize(
+    "code", ["watch_custom_code", "watch_action_scope_renewed", "act_boom", None]
+)
+def test_r3_error_identity(tmp_path: Path, stage: str, code: str | None) -> None:
+    r = Room(tmp_path)
+    target: Any = leak if stage == "packet" else r
+    field_name = {"packet": "scan_fields", "capture": "snapshot", "verifier": "verify"}[
+        stage
+    ]
+    proof = None
+    before = 0
+    if stage == "verifier":
+        r.transport.timeout = True
+        first = r.consume()
+        assert first.head
+        proof = abort_proof(first.head, "timeout")
+        permit_proof(r, proof)
+        before = 1
+    error = HarnessError(code) if code else RuntimeError("unreported text")
+    with patch.object(target, field_name, side_effect=error):
+        result = r.consume(proof=proof)
+    assert result.verdict == "hold" and result.reason == (code or "unavailable")
+    assert result.gaps == (("packet",) if stage == "packet" else ())
+    assert "unreported text" not in repr(result)
+    assert not result.cost.sent and len(r.transport.attempts) == before
+
+
+@pytest.mark.parametrize(
+    "stage",
+    ["check_slot", "check_current_scope", "leadership_target", "check_leadership"],
+)
+@pytest.mark.parametrize("code", ["watch_auth_denied", "old-lead", None])
+def test_r3_upstream_hold_reason(tmp_path: Path, stage: str, code: str | None) -> None:
+    r = Room(tmp_path)
+    proof = None
+    if stage in ("leadership_target", "check_leadership"):
+        r.transport.timeout = True
+        first = r.consume()
+        assert first.head
+        proof = abort_proof(first.head, "timeout")
+        permit_proof(r, proof)
+    fallback = {
+        "check_slot": "actor",
+        "check_current_scope": "authority",
+        "leadership_target": "reconcile",
+        "check_leadership": "authority",
+    }[stage]
+    if stage == "check_current_scope":
+        with patch.object(scope, stage, return_value=scope.ScopeResult("hold", code)):
+            result = r.consume()
+    else:
+        original = getattr(assignment, stage)
+
+        def denied(*args: Any, **kwargs: Any) -> Any:
+            if stage == "check_slot" and kwargs.get("role") != "writer":
+                return original(*args, **kwargs)
+            return assignment.Result("hold", code)
+
+        with patch.object(assignment, stage, side_effect=denied):
+            result = r.consume(proof=proof)
+            if stage == "leadership_target" and proof and code:
+                with pytest.raises(HarnessError) as fault:
+                    g.reconciliation_target(
+                        proof, r.batch, r.watcher.assignment_version
+                    )
+                assert fault.value.code == code.replace("-", "_")
+    assert result.verdict == "hold" and result.reason == (code or fallback)
+    assert not result.cost.sent and len(r.transport.attempts) == int(proof is not None)
+
+
+@pytest.mark.parametrize("kind", ["timeout", "watch_deadline", "bare", "runtime"])
+def test_r3_transport_fault_always_spends_claim(tmp_path: Path, kind: str) -> None:
+    r = Room(tmp_path)
+
+    def fault() -> None:
+        if kind == "bare":
+            raise TimeoutError("unreported text")
+        if kind == "runtime":
+            raise RuntimeError("unreported text")
+        raise HarnessError(kind)
+
+    r.transport.observe = fault
+    result = r.consume()
+    assert result.verdict == "hold" and result.head and result.cost.sent == 1
+    state = g.rebuild_watch_state(r.store, GROUP)
+    view = r.store.check_current(result.head)
+    assert state.last == "claimed" and state.follow_up == "reconcile"
+    assert (
+        isinstance(view.record, d.Observation)
+        and view.record.outcome == d.ObservationStatus.UNMEASURED
+    )
+    assert (
+        not state.active[0].retry and state.active[0].checkpoint == r.subject.checkpoint
+    )
+    r.transport.observe = None
+    r.store.rebuild()
+    replay = r.consume()
+    assert (
+        replay.reason == "reconcile"
+        and replay.head == result.head
+        and not replay.cost.sent
+    )
+    assert (
+        g.rebuild_watch_state(r.store, GROUP) == state
+        and len(r.transport.attempts) == 1
+    )
+    assert "unreported text" not in repr(result)
+    assert result.reason == ("unavailable" if kind in ("runtime", "bare") else kind)
+    close_failed(
+        r,
+        abort_proof(result.head, "timeout" if kind == "timeout" else "transport_error"),
+    )
+    advance_subject(r, detail="Two receipts")
+    assert r.consume().verdict == "allow" and len(r.transport.attempts) == 2
+
+
+@pytest.mark.parametrize("stage", ["property", "page"])
+@pytest.mark.parametrize("code", ["act_boom", "watch_activity", None])
+def test_r3_activity_fault_discards_provisional_updates(
+    tmp_path: Path, stage: str, code: str | None
+) -> None:
+    r = Room(tmp_path)
+    w, source = feed(21)
+    r.batch = replace(r.batch, windows=(w,))
+    prior = g.Cursor(w.writer, w.environment, w.run, w.after, (), r.writer.intake.scope)
+    error = HarnessError(code) if code else RuntimeError("unreported text")
+
+    class Fault:
+        @property
+        def consuming(self) -> bool:
+            if stage == "property":
+                raise error
+            return False
+
+        def read(self, window: Window, *, limit: int) -> Page | None:
+            if window.after != w.after:
+                raise error
+            return source.read(window, limit=limit)
+
+    fault: Any = Fault()
+    read = g.read_activity(fault, w, r.batch.budget, prior=prior)
+    assert read.gaps == {code or "unavailable"}
+    assert read.cursor == prior and not read.facts and read.continuation == w
+    assert (read.pages, read.tool_bytes) == ((0, 0) if stage == "property" else (2, 20))
+    result = r.consume(source=fault)
+    assert result.verdict == "hold" and result.reason == (code or "unavailable")
+    assert result.gaps == (result.reason,) and not r.transport.attempts
+    assert "unreported text" not in repr((read, result))
+
+
+def test_r3_invalid_activity_inputs_fail_closed() -> None:
+    w, source = feed(1)
+    missing: Any = None
+    invalid: Any = object()
+    for window, budget, prior in (
+        (missing, g.WatchBudget(), None),
+        (w, missing, None),
+        (w, g.WatchBudget(), invalid),
+    ):
+        seen = g.read_activity(source, window, budget, prior=prior)
+        assert not seen.facts and seen.gaps == {"unavailable"} and not source.reads
+
+
+@pytest.mark.parametrize("stage", ["missing", "property", "reserve", "ready"])
+@pytest.mark.parametrize("code", ["watch_route_error", None])
+def test_r3_reservation_fault_never_launches(
+    tmp_path: Path, stage: str, code: str | None
+) -> None:
+    r = Room(tmp_path)
+    request = replace(r.watcher.assignment, operation="launch")
+    selection = watch.select_watcher(
+        (r.subject.question.actor,), (eligible(r.run, fresh=True),)
+    )
+    receipt = d.Receipt(r.watcher.assignment_version, False, 0, False)
+    error = HarnessError(code) if code else RuntimeError("unreported text")
+
+    class BrokenSelection:
+        @property
+        def chosen(self) -> watch.Execution:
+            raise error
+
+    selected: Any = (
+        None
+        if stage == "missing"
+        else BrokenSelection()
+        if stage == "property"
+        else selection
+    )
+    with (
+        patch.object(
+            assignment,
+            "reserve_assignment",
+            return_value=assignment.Result("allow", receipt=receipt, launch=True),
+            side_effect=error if stage == "reserve" else None,
+        ) as reserve,
+        patch.object(
+            assignment, "check_current_assignment", side_effect=error
+        ) as ready,
+    ):
+        result = g.reserve_watcher(r.store, request, selected, verifier=r)
+    assert result.verdict == "hold" and not result.launch
+    assert result.reason == (code if code and stage != "missing" else "unavailable")
+    assert result.receipt == (receipt if stage == "ready" else None)
+    assert reserve.call_count == int(
+        stage in ("reserve", "ready")
+    ) and ready.call_count == int(stage == "ready")
+    assert "unreported text" not in repr(result)
+
+
+def test_r3_interrupts_propagate(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    with (
+        patch.object(source, "read", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        g.read_activity(source, w, r.batch.budget)
+    selected = watch.select_watcher(
+        (r.subject.question.actor,), (eligible(r.run, fresh=True),)
+    )
+    with (
+        patch.object(assignment, "reserve_assignment", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        g.reserve_watcher(
+            r.store,
+            replace(r.watcher.assignment, operation="launch"),
+            selected,
+            verifier=r,
+        )
+    with (
+        patch.object(r, "snapshot", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        r.consume()
+
+
+def test_r3_advisory_requires_own_action_group(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    other = second_group(r)
+    denied = other.consume()
+    assert denied.verdict == "hold" and not other.transport.attempts and not denied.head
+    assert r.consume().verdict == "allow"
+
+
+@pytest.mark.parametrize("bad", ["version", "source", "missing", "gap", "record"])
+def test_r3_cursor_successor_must_be_verified(tmp_path: Path, bad: str) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).verdict == "allow"
+    replacement = renew_scope(r, r.writer, run=ref("writer-run-2")).intake.scope
+    assert replacement
+    _, source = writer_window(r, "next")
+    check = r.store.check_many
+
+    def changed(pins: tuple[d.VersionRef, ...], **kwargs: Any) -> tuple[d.View, ...]:
+        views = check(pins, **kwargs)
+        if pins != (replacement,):
+            return views
+        (v,) = views
+        assert v.provenance
+        if bad == "version":
+            return (replace(v, version=r.writer.intake.scope),)
+        if bad == "source":
+            return (replace(v, provenance=replace(v.provenance, source="file")),)
+        if bad == "record":
+            return (replace(v, record=None),)
+        if bad == "gap":
+            return (replace(v, gaps=("busy",)),)
+        return (d.View("missing"),)
+
+    with patch.object(r.store, "check_many", side_effect=changed):
+        result = r.consume(source=source)
+    assert (
+        result.verdict == "hold"
+        and not result.cost.sent
+        and "rebaseline" not in result.gaps
+    )
+    assert len(r.transport.attempts) == 1
