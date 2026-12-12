@@ -136,10 +136,16 @@ class Review:
                 evidence=prior,
             )
             old_values: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+            # Partial reads cannot establish prior exemptions. A present
+            # but unreadable archive must not hide a new finding either.
+            incomplete: set[str] = set()
             for m in prior.matches:
-                if m.hit.pattern_id.startswith("scan."):
+                if m.hit.pattern_id == "scan.object_missing":
                     raise LeakError("leak_missing_history", rule="G.2")
-                if m.value:
+                if m.hit.pattern_id.startswith("scan."):
+                    incomplete.add(m.source)
+            for m in prior.matches:
+                if m.value and m.source not in incomplete:
                     old_values[m.source, m.path].add((m.hit.pattern_id, m.value))
             known: dict[str, set[tuple[str, str]]] = defaultdict(set)
             for commit in required:

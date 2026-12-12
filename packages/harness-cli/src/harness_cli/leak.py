@@ -289,7 +289,7 @@ def _remember(
             if not state or state.key != check.state.key:
                 return {}
             if address and not findings:
-                state.remember(repo, {address[0]: address[1]})
+                state.remember(repo, [address])
             ids = {
                 item.signature: i
                 for i, item in state.approvals.items()
@@ -513,7 +513,7 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
         if not raw:
             return 0
         address = state.remote(argv[1], argv[2])
-        known = state.remotes.get(address[0]) == address[1]
+        known = address[1] in state.remotes.get(address[0], ())
         if not known:
             print(
                 "Checking full history because this remote address is new.", flush=True

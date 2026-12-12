@@ -804,7 +804,7 @@ def test_known_receiver_walk_count(
     state = State()
     walk = push_selection(source, "example", payload, True, state, shared=True)
     assert walk.commits == [tip]
-    state.remember(source, dict([state.remote("example", "new")]))
+    state.remember(source, [state.remote("example", "new")])
     stale = push_selection(source, "example", payload, True, state, shared=True)
     assert stale.commits == ([tip] if old_tip == "available" else [tip, base])
     assert push_selection(
@@ -1272,3 +1272,122 @@ def test_product_template_checks_contents(repo: Repo, suffix: str) -> None:
     repo.add(path, "TOKEN=" + key())
     result = repo.cli("scan", "--staged", ok=3)
     assert "token.github" in result and "file.env" not in result and key() not in result
+
+
+def test_unreadable_old_archive_preserves_current_refusal(repo: Repo) -> None:
+    from zipfile import ZipFile
+
+    for marker in (
+        "packages/harness-cli/pyproject.toml",
+        "packages/harness-core/pyproject.toml",
+        "skills/manifest.json",
+    ):
+        (repo.root / marker).parent.mkdir(parents=True, exist_ok=True)
+        repo.add(marker, "example")
+    repo.add("leak-allow-binary", "old.zip sample\n")
+    path = repo.root / "old.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("a.txt", "example")
+    data = bytearray(path.read_bytes())
+    data[6] |= 1
+    data[data.rindex(b"PK\x01\x02") + 8] |= 1
+    path.write_bytes(data)
+    repo.git("add", "--", "old.zip")
+    repo.commit()
+    assert "scan.encrypted" in repo.cli("scan", "--tree", ok=3)
+    repo.names()
+    repo.cli("protect")
+    repo.git("rm", "old.zip")
+    repo.add("note.txt", TERM)
+    out = repo.git("commit", "-qm", "replace archive", ok=1)
+    assert "denylist:L1" in out and "leak_missing_history" not in out
+    assert TERM not in out
+    repo.add("note.txt", "clean")
+    repo.commit()
+
+
+def test_old_object_genuinely_missing(repo: Repo) -> None:
+    # A clean blob can be answered from the cache populated by protect.
+    repo.add("one", key())
+    repo.commit()
+    repo.names()
+    repo.cli("protect")
+    oid = repo.git("rev-parse", "HEAD:one")
+    repo.add("one", TERM)
+    blob = repo.root / ".git/objects" / oid[:2] / oid[2:]
+    saved = blob.rename(repo.home / "saved")
+    assert "leak_missing_history" in repo.git("commit", "-qm", "update", ok=1)
+    saved.rename(blob)
+    assert "denylist:L1" in repo.git("commit", "-qm", "update", ok=1)
+    repo.add("one", "after")
+    repo.commit()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_two_push_urls_remember_both_receivers(repo: Repo, when: str) -> None:
+    # Each bare destination advertises the same old commit. It contains a
+    # finding, so an accidental full walk on a known URL would block here.
+    receivers = [repo.home / "one.git", repo.home / "two.git"]
+    repo.add("previous", key() if when == "before" else "safe")
+    repo.commit()
+    repo.git("remote", "add", "origin", str(receivers[0]))
+    if when == "after":
+        repo.cli("protect")
+    for dest in receivers:
+        repo.git("init", "--bare", "-q", str(dest))
+        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
+        repo.git("remote", "set-url", "--add", "--push", "origin", str(dest))
+    if when == "before":
+        repo.cli("protect")
+    for n in range(2):
+        repo.add("safe", str(n))
+        repo.commit()
+        result = repo.git("push", "--dry-run", "origin", "main")
+        assert result.count("full history") == int(when == "after" and n == 0)
+    # A third receiver still has to see the full history, even if the
+    # fetch side's tracking ref covers a deleted private value.
+    repo.add("previous", key(2))
+    repo.git("commit", "-qm", "local", "--no-verify")
+    repo.add("previous", "clean")
+    repo.commit()
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    third = repo.home / "three.git"
+    repo.git("init", "--bare", "-q", str(third))
+    repo.git("remote", "set-url", "--add", "--push", "origin", str(third))
+    for dest in receivers:
+        repo.git("-C", str(dest), "fetch", "-q", str(repo.root), "main:refs/heads/main")
+    out = repo.git("push", "--dry-run", "origin", "main", ok=1)
+    assert "full history" in out and "token.github" in out
+
+
+def test_changed_fetch_cannot_reuse_another_known_receivers_tip(repo: Repo) -> None:
+    repo.add("one", key())
+    repo.commit()
+    repo.add("one", "clean")
+    repo.commit()
+    repo.git("remote", "add", "origin", "one")
+    for address in ("one", "two"):
+        repo.git("remote", "set-url", "--add", "--push", "origin", address)
+    repo.cli("protect")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("remote", "set-url", "origin", "two")
+    tip = repo.git("rev-parse", "HEAD")
+    raw = f"HEAD {tip} refs/heads/topic {'0' * len(tip)}\n".encode()
+    report = repo.cli("_hook", "pre-push", "origin", "two", data=raw, ok=3)
+    assert "token.github" in report
+
+
+def test_existing_single_address_record_survives_upgrade(repo: Repo) -> None:
+    import json
+
+    repo.git("remote", "add", "origin", "old")
+    repo.cli("protect")
+    path = repo.root / ".git/harness-leak/state.json"
+    state = json.loads(path.read_text())
+    [(name, [address])] = state["remotes"].items()
+    state["remotes"] = {name: address}
+    path.write_text(json.dumps(state))
+    repo.cli("status")
+    repo.git("remote", "set-url", "--add", "--push", "origin", "new")
+    repo.cli("protect")
+    assert len(json.loads(path.read_text())["remotes"][name]) == 2

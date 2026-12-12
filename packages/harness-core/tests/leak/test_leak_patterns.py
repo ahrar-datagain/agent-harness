@@ -722,7 +722,7 @@ def test_product_escaped_bearer_parameter(quote: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "pair", ["user:pass", "guest:guest", "alice:alice", "app:pw", "app:{pwd}"]
+    "pair", ["user:pass", "guest:guest", "acme:acme", "app:pw", "app:{pwd}"]
 )
 def test_product_basic_examples(pair: str) -> None:
     sample = "Authorization: Basic " + base64.b64encode(pair.encode()).decode()

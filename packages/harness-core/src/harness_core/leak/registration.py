@@ -191,7 +191,7 @@ class State:
     strict: bool = False
     identity: str = ""
     terms: list[str] = field(default_factory=list[str])
-    remotes: dict[str, str] = field(default_factory=dict[str, str])
+    remotes: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
     stale: list[str] = field(default_factory=list[str])
     approvals: dict[str, Approval] = field(default_factory=dict[str, Approval])
 
@@ -229,9 +229,14 @@ class State:
         return result
 
     def remember(
-        self, repo: Repository, current: dict[str, str], *, initial: bool = False
+        self, repo: Repository, current: list[tuple[str, str]], *, initial: bool = False
     ) -> None:
-        changed = {k for k, v in current.items() if v != self.remotes.get(k)}
+        changed: set[str] = set()
+        for name, address in current:
+            known = self.remotes.setdefault(name, [])
+            if address not in known:
+                known.append(address)
+                changed.add(name)
         if changed and not initial:
             self.stale = sorted(
                 set(self.stale).union(
@@ -240,10 +245,14 @@ class State:
                     if remote in changed
                 )
             )
-        self.remotes.update(current)
 
     def exclusions(self, repo: Repository, remote: str) -> list[str]:
         key = self.evidence().token("remote", remote)
+        # Multiple receivers share a single tracking namespace. Even if
+        # fetch now matches push, the tips may belong to another receiver.
+        # Each receiver's own advertised previous tip is still authoritative.
+        if len(self.remotes.get(key, ())) > 1:
+            return []
         stale = set(self.stale)
         return [
             tip
@@ -291,7 +300,11 @@ def _decode(doc: files.JSON) -> State:
         strict=_flag(doc["strict"]),
         identity=_digest(doc["identity"]) if doc["identity"] != "" else "",
         terms=[_digest(t) for t in terms],
-        remotes={_digest(k): _digest(v) for k, v in remotes.items()},
+        # Earlier installations recorded only one address per name.
+        remotes={
+            _digest(k): [_digest(t) for t in v] if isinstance(v, list) else [_digest(v)]
+            for k, v in remotes.items()
+        },
     )
     for identifier, item in approvals.items():
         if not isinstance(item, dict):
@@ -416,9 +429,9 @@ def _endpoints(repo: Repository) -> list[tuple[str, str, str]]:
     return result
 
 
-def addresses(repo: Repository, state: State) -> dict[str, str]:
-    return dict(
+def addresses(repo: Repository, state: State) -> list[tuple[str, str]]:
+    return [
         state.remote(name, address)
         for name, address, kind in _endpoints(repo)
         if kind == "push"
-    )
+    ]
