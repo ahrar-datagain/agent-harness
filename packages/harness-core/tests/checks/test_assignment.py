@@ -1,0 +1,1320 @@
+"""Synthetic dispatches only. The counting sink never starts an actual assignee."""
+
+import datetime as dt
+import hashlib
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+from collections.abc import Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from dataclasses import replace
+from importlib.resources import files
+from pathlib import Path
+from threading import Barrier
+from typing import TYPE_CHECKING, Any, get_args
+from unittest.mock import patch
+
+import pytest
+
+from harness_core import clock, journal, leak, matrix, paths
+from harness_core import decisions as d
+from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core.checks import assignment as a
+
+
+def digest(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+TENANT, ACME, EXAMPLE = map(digest, ("tenant", "acme", "example"))
+UNIT, GROUP, RUN = map(digest, ("unit", "group", "run"))
+VENUE, RELEASE, POLICY = map(digest, ("venue", "release", "policy"))
+LEAD, DEPUTY, OTHER = map(digest, ("lead", "deputy", "other"))
+DEST = digest("candidate")
+STAMP = clock.utc_stamp(0)
+ORIGIN = d.Provenance("policy", POLICY, digest("source"), LEAD, "lead", RUN)
+IDS = {
+    "16.r.other",
+    "16.r.venue",
+    "16.r.two-launches",
+    "16.r.old-lead",
+    "16.g.current",
+    "16.g.authorized-transfer",
+    "16.n.replay",
+    "16.n.consult",
+}
+
+
+def store(root: Path, project: str = ACME) -> d.DecisionStore:
+    return d.DecisionStore(
+        paths.resolve({"HOME": str(root)}),
+        TENANT,
+        project,
+        clock=clock.ManualClock(0),
+        tz=dt.UTC,
+        denylist=leak.Denylist.parse(""),
+    )
+
+
+def leadership(actor: str = LEAD, generation: int = 1, project: str = ACME) -> d.Event:
+    key = d.DecisionKey(
+        TENANT, project, project, "assign", generation, digest(f"{actor}-{generation}")
+    )
+    scope = d.Scope(
+        policy_version=1,
+        workflow=digest("workflow"),
+        actor=actor,
+        role="lead",
+        lead=actor,
+        allowed=("assign", "transfer", "send", "read", "verify"),
+        targets=(project,),
+        conditions=(),
+        exclusions=(),
+        expires=clock.utc_stamp(86400 * 10**9),
+    )
+    return d.Event(
+        d.RecordRef(key, "scope", digest("lead")),
+        key.input_digest[:32],
+        generation,
+        replace(ORIGIN, actor=actor),
+        scope,
+    )
+
+
+def setup_store(root: Path) -> tuple[d.DecisionStore, d.VersionRef]:
+    s = store(root)
+    return s, s.append(leadership(), expected_revision=0).version
+
+
+def observation(
+    parent: d.VersionRef,
+    destination: str = DEST,
+    *,
+    unit: str = UNIT,
+    role: d.Role = "writer",
+    sequence: int = 1,
+    phase: str = "reserved",
+) -> d.Event:
+    """Raw store vector. Deliberate faults can vary one field before publication."""
+    key = replace(
+        parent.ref.key,
+        unit=unit,
+        input_digest=digest(f"{unit}-{role}-{destination}-{sequence}-{phase}"),
+    )
+    unknown = phase == "unresolved"
+    body = d.Observation(
+        parent,
+        "assignment",
+        RELEASE,
+        VENUE,
+        "local",
+        "private",
+        role,
+        STAMP,
+        d.ObservationStatus.DEGRADED if unknown else d.ObservationStatus.OK,
+        d.Coverage(1, 0 if unknown else 1),
+        ("unknown_capability",) if unknown else (),
+        assignment=d.Assignment.from_dict(
+            {"role": role, "phase": phase, "destination": destination}
+        ),
+    )
+    return d.Event(
+        d.RecordRef(key, "observation", digest(role)),
+        key.input_digest[:32],
+        sequence,
+        ORIGIN,
+        body,
+    )
+
+
+def slot(s: d.DecisionStore, unit: str = UNIT, role: str = "writer") -> d.View:
+    return s.read_family(unit, "assign", "observation", digest(role), timeout_s=0)
+
+
+def sink(root: Path, destination: str) -> None:
+    with (root / "effects").open("ab", buffering=0) as out:
+        assert out.write(destination.encode() + b"\n") == 65
+
+
+def effects(root: Path) -> list[str]:
+    path = root / "effects"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_slice() -> None:
+    data = json.loads(files(matrix).joinpath("inputs/2b-16.json").read_bytes())
+    assert set(data) == IDS
+    rows = {c.id: c for c in matrix.corpus() if c.id in IDS}
+    assert rows.keys() == IDS
+    assert {row.project for row in rows.values()} == {"acme", "example"}
+    for key, row in rows.items():
+        assert row.proposals == (16,)
+        assert tuple(data[key]) == row.payload_by_proposal[16]
+        assert all("verdict" not in step and "reason" not in step for step in data[key])
+    report = matrix.run_matrix({})
+    assert not report.issues and not report.executed and not report.ready
+    assert {(key, 16) for key in IDS} <= report.pending
+
+
+def test_identity_control(tmp_path: Path) -> None:
+    """Case 7. A real, recognized lead can belong to the wrong project."""
+    acme, current = setup_store(tmp_path)
+    other = store(tmp_path, EXAMPLE)
+    wrong = other.append(
+        leadership(OTHER, project=EXAMPLE), expected_revision=0
+    ).version
+    assert (
+        other.check_current(wrong).status
+        == acme.check_current(current).status
+        == "current"
+    )
+    for i in range(4):
+        # Planted error: recognizing the sender is the entire preflight.
+        if other.check_current(wrong).status == "current":
+            sink(tmp_path, digest(f"candidate-{i}"))
+    print("identity only, foreign launches:", len(effects(tmp_path)))
+    assert len(set(effects(tmp_path))) == 4
+
+
+def test_replay_control(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    event = observation(parent)
+    checks = [(parent.ref.family, parent.revision)]
+    first = s.append(event, expected_revision=0, preconditions=checks)
+    sink(tmp_path, DEST)
+    s.append(leadership(OTHER, 2), expected_revision=1)
+    replay = s.append(
+        replace(event, event_id="e" * 32), expected_revision=0, preconditions=checks
+    )
+    assert replay == replace(first, replayed=True)
+    view = slot(s)
+    assert view.status == "invalidated" and view.version == first.version
+    assert view.record == event.body and view.sequence == 1
+    # Planted error: every receipt is treated as permission to launch.
+    if replay.version == first.version:
+        sink(tmp_path, DEST)
+    print(
+        "receipt only, effects:", len(effects(tmp_path)), "current status:", view.status
+    )
+    assert len(effects(tmp_path)) == 2
+
+
+def test_timeout_control(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    checks = [(parent.ref.family, parent.revision)]
+    s.append(observation(parent), expected_revision=0, preconditions=checks)
+    sink(tmp_path, DEST)
+    s.append(
+        observation(parent, phase="unresolved", sequence=2),
+        expected_revision=1,
+        preconditions=checks,
+    )
+    # A caller with the latest revision could still treat a timeout as a vacancy.
+    next_destination = digest("replacement")
+    s.append(
+        observation(parent, next_destination, sequence=3),
+        expected_revision=2,
+        preconditions=checks,
+    )
+    sink(tmp_path, next_destination)
+    print("CAS without a phase check, effects after timeout:", len(effects(tmp_path)))
+    assert effects(tmp_path) == [DEST, next_destination]
+
+
+def test_group_control(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    # A watcher keyed by individual writer unit bypasses the common group slot.
+    for unit in (UNIT, digest("second")):
+        s.append(
+            observation(parent, unit, unit=unit, role="watcher"), expected_revision=0
+        )
+        sink(tmp_path, unit)
+    print("unit-keyed watchers in one group:", len(effects(tmp_path)))
+    assert (
+        len(set(effects(tmp_path))) == 2
+        and slot(s, GROUP, "watcher").status == "missing"
+    )
+
+
+def barrier() -> None:
+    print("ready", flush=True)
+    assert select.select([sys.stdin], [], [], 20)[0]
+    assert sys.stdin.buffer.read(1) == b"x"
+
+
+def worker(root: Path, mode: str, index: int) -> None:
+    s = store(root)
+    parent = s.read(leadership().ref).version
+    assert parent and slot(s).status == "missing"
+    destination = DEST if index == 0 else digest("second")
+    checks = [(parent.ref.family, parent.revision)]
+    event = observation(parent, destination)
+    if mode == "interrupted":
+        write = journal.JournalWriter.append
+
+        def pause(writer: journal.JournalWriter, **kwargs: Any) -> journal.Appended:
+            result = write(writer, **kwargs)
+            barrier()
+            return result
+
+        with patch.object(journal.JournalWriter, "append", pause):
+            s.append(event, expected_revision=0, preconditions=checks)
+        return
+    if mode == "product":
+        from harness_core.checks import assignment
+
+        append = s.append
+
+        def wait_before_append(item: d.Event, **kwargs: Any) -> d.Receipt:
+            assert item.ref.family == event.ref.family
+            assert (
+                list(kwargs["preconditions"]) == checks
+                and kwargs["expected_revision"] == 0
+            )
+            barrier()
+            return append(item, **kwargs)
+
+        with patch.object(s, "append", wait_before_append):
+            result = assignment.reserve_assignment(
+                s, request(parent, destination), verifier=Verifier()
+            )
+        if result.verdict == "hold":
+            assert not result.launch and result.receipt is None
+            print("held")
+            return
+        assert result.receipt and result.launch == (not result.receipt.replayed)
+        receipt = result.receipt
+        if result.launch:
+            current = assignment.check_current_assignment(
+                s,
+                request(parent, destination),
+                receipt.version,
+                verifier=Verifier(),
+                receipt=receipt,
+            )
+            assert current.verdict == "allow"
+    else:
+        if mode == "candidate":
+            # Fault: both writers see a different family even with identical unit and role.
+            event = replace(event, ref=replace(event.ref, record_id=destination))
+        barrier()
+        try:
+            receipt = s.append(event, expected_revision=0, preconditions=checks)
+        except HarnessError as exc:
+            assert exc.code == "decision_conflict"
+            print("held")
+            return
+    if mode == "candidate":
+        barrier()  # Wait for both commits before checking the two wrong slots.
+    if receipt.replayed:
+        print("replay")
+        return
+    if mode != "product":
+        assert all(
+            v.status == "current" for v in s.check_many((parent, receipt.version))
+        )
+    sink(root, destination)
+    print("fresh")
+
+
+@contextmanager
+def contenders(
+    root: Path, mode: str, *indexes: int
+) -> Generator[list[subprocess.Popen[bytes]]]:
+    children: list[subprocess.Popen[bytes]] = []
+    try:
+        for index in indexes:
+            children.append(
+                subprocess.Popen(
+                    [sys.executable, "-B", __file__, mode, str(root), str(index)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    start_new_session=True,
+                )
+            )
+        for child in children:
+            assert child.stdout and select.select([child.stdout], [], [], 15)[0]
+            assert child.stdout.readline() == b"ready\n"
+        yield children
+    finally:
+        for child in children:
+            if child.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+        for child in children:
+            child.wait(timeout=5)
+            if child.stdin:
+                child.stdin.close()
+            if child.stdout:
+                child.stdout.close()
+
+
+def finish(
+    children: list[subprocess.Popen[bytes]], *, both_committed: bool = False
+) -> list[str]:
+    for child in children:
+        assert child.stdin
+        child.stdin.write(b"x")
+        child.stdin.flush()
+    if both_committed:
+        for child in children:
+            assert child.stdout and select.select([child.stdout], [], [], 15)[0]
+            assert child.stdout.readline() == b"ready\n"
+        for child in children:
+            assert child.stdin
+            child.stdin.write(b"x")
+            child.stdin.flush()
+    results = [p.communicate(timeout=20)[0].decode().strip() for p in children]
+    assert all(p.returncode == 0 for p in children)
+    return sorted(results)
+
+
+@pytest.mark.parametrize(
+    ("mode", "second"), [("candidate", 1), ("family", 1), ("family", 0)]
+)
+def test_race_control(tmp_path: Path, fs_type: str, mode: str, second: int) -> None:
+    setup_store(tmp_path)
+    with contenders(tmp_path, mode, 0, second) as children:
+        results = finish(children, both_committed=mode == "candidate")
+    report = store(tmp_path).rebuild()
+    assert not report.gaps
+    actual = effects(tmp_path)
+    print(
+        mode,
+        "same delivery" if second == 0 else "different candidates",
+        results,
+        "effects:",
+        len(actual),
+        "journal positions:",
+        report.through,
+    )
+    if mode == "candidate":
+        assert results == ["fresh", "fresh"]
+        assert set(actual) == {DEST, digest("second")} and report.through == 3
+    else:
+        assert results == ["fresh", "held" if second else "replay"]
+        assert len(actual) == 1 and report.through == 2
+        head = slot(store(tmp_path))
+        assert isinstance(head.record, d.Observation) and head.record.assignment
+        assert head.record.assignment.destination == actual[0]
+
+
+def test_transfer_control(tmp_path: Path) -> None:
+    s, old = setup_store(tmp_path)
+    with contenders(tmp_path, "family", 0) as children:
+        s.append(leadership(OTHER, 2), expected_revision=1)
+        assert finish(children) == ["held"]
+    assert s.check_current(old).status == "invalidated"
+    assert not effects(tmp_path) and slot(s).status == "missing"
+    print("transfer during preflight: stale CAS refused, effects: 0")
+
+
+def test_competing_transfers_control(tmp_path: Path) -> None:
+    s, old = setup_store(tmp_path)
+    wait = Barrier(2, timeout=10)
+
+    def transfer(actor: str) -> str:
+        assert s.check_current(old).status == "current"
+        wait.wait()
+        try:
+            s.append(leadership(actor, 2), expected_revision=old.revision)
+        except HarnessError as exc:
+            assert exc.code == "decision_conflict"
+            return "held"
+        return "fresh"
+
+    with ThreadPoolExecutor(2) as pool:
+        results = sorted(pool.map(transfer, (OTHER, DEPUTY), timeout=20))
+    assert results == ["fresh", "held"] and s.rebuild().through == 2
+    assert s.check_current(old).status == "invalidated"
+    print("two handovers on the same revision:", results)
+
+
+def test_late_confirmation_control(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    pending = s.append(
+        observation(parent, phase="unresolved"), expected_revision=0
+    ).version
+    with ThreadPoolExecutor(1) as pool:
+        wait = Barrier(2, timeout=10)
+
+        def confirm() -> None:
+            late = observation(parent, sequence=2, phase="confirmed")
+            assert slot(s).version == pending
+            wait.wait()
+            wait.wait()
+            s.append(late, expected_revision=pending.revision)
+
+        old = pool.submit(confirm)
+        wait.wait()
+        s.append(observation(parent, sequence=2, phase="released"), expected_revision=1)
+        new = s.append(
+            observation(parent, digest("new"), sequence=3), expected_revision=2
+        )
+        wait.wait()
+        with pytest.raises(HarnessError, match="decision_conflict"):
+            old.result(timeout=10)
+    assert slot(s).version == new.version
+    print(
+        "delayed confirmation after release and replacement: original version refused"
+    )
+
+
+def test_overlapping_snapshot(tmp_path: Path) -> None:
+    s, _ = setup_store(tmp_path)
+    with contenders(tmp_path, "interrupted", 0):
+        live = slot(s)
+    crashed = slot(s)
+    print("live writer:", live.gaps, "crash residue:", crashed.gaps)
+    assert live.status == crashed.status == "gap"
+    assert live.record is crashed.record is None and not effects(tmp_path)
+    assert crashed.gaps == ("dirty_preparing",)
+    assert live.gaps == ("busy",)
+
+
+class Verifier:
+    """Synthetic authority, independent of the file-backed observations."""
+
+    def __init__(self, answer: bool | Exception = True) -> None:
+        self.answer = answer
+        self.calls: list[tuple[d.VersionRef, str, d.Role, d.Action, str, str]] = []
+
+    def verify(
+        self,
+        scope: d.VersionRef,
+        *,
+        actor: str,
+        role: d.Role,
+        action: d.Action,
+        target: str,
+        run: str,
+    ) -> bool:
+        self.calls.append((scope, actor, role, action, target, run))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def binding(parent: d.VersionRef, actor: str = LEAD) -> dict[str, object]:
+    return dict(
+        tenant=TENANT,
+        environment=VENUE,
+        project=ACME,
+        lead=actor,
+        deputy=DEPUTY,
+        generation=parent.ref.key.scope_revision,
+        leadership=parent.to_dict(),
+        source_digest=ORIGIN.source_digest,
+    )
+
+
+def request(
+    parent: d.VersionRef,
+    destination: str = DEST,
+    *,
+    unit: str = UNIT,
+    actor: str = LEAD,
+    owner: str = LEAD,
+) -> a.Request:
+    from harness_core.checks import assignment
+
+    routes = assignment.RouteConfig.from_dict(
+        {"version": 1, "bindings": [binding(parent, owner)]}
+    )
+    claims = assignment.Claims(
+        tenant=TENANT,
+        project=ACME,
+        unit=unit,
+        group=GROUP,
+        revision=1,
+        resources=(assignment.Resource(digest("shared"), TENANT, ACME, unit),),
+    )
+    event = leadership(owner, parent.ref.key.scope_revision)
+    assert isinstance(event.body, d.Scope)
+    return assignment.Request(
+        routes=routes,
+        leadership=d.View(
+            "current", event.body, parent, event.sequence, event.provenance
+        ),
+        claims=claims,
+        actor=actor,
+        actor_role="lead",
+        run=RUN,
+        environment=VENUE,
+        destination=destination,
+        unit=unit,
+        role="writer",
+        operation="launch",
+        generation=parent.ref.key.scope_revision,
+        release_id=RELEASE,
+        observed_at=STAMP,
+        expected_revision=0,
+        sequence=1,
+        event_id=digest(unit + destination)[:32],
+    )
+
+
+def held(result: a.Result) -> None:
+    assert result.verdict == "hold" and result.reason and result.remedy
+    assert not result.launch
+
+
+def test_effect_requires_fresh_receipt_and_matching_input(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    proof = Verifier()
+    first = assignment.reserve_assignment(s, req, verifier=proof)
+    assert first.launch and first.receipt
+    v = first.receipt.version
+    held(assignment.check_current_assignment(s, req, v, verifier=proof))
+    for fresh in (
+        req,
+        replace(req, claims=replace(req.claims, revision=2)),
+        replace(req, release_id=digest("new")),
+        replace(req, event_id=digest("new")[:32]),
+        replace(req, observed_at=clock.utc_stamp(1_000_000_000)),
+    ):
+        result = assignment.check_current_assignment(
+            s, fresh, v, verifier=proof, receipt=first.receipt
+        )
+        assert (result.verdict == "allow") == (fresh is req)
+    retry = assignment.reserve_assignment(s, req, verifier=proof)
+    assert retry.receipt and retry.receipt.replayed
+    replayed = assignment.check_current_assignment(
+        s, req, v, verifier=proof, receipt=retry.receipt
+    )
+    held(replayed)
+    assert replayed.reason == "duplicate-effect"
+    for stale in (
+        replace(req, destination=digest("new")),
+        replace(req, observed_at=clock.utc_stamp(1_000_000_000)),
+    ):
+        held(assignment.reserve_assignment(s, stale, verifier=proof))
+    assert slot(s).version == v
+
+
+def test_foreign_lead(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    other = store(tmp_path, EXAMPLE)
+    other.append(leadership(OTHER, project=EXAMPLE), expected_revision=0)
+    for i in range(4):
+        unit = digest(f"unit-{i}")
+        req = request(parent, digest(f"candidate-{i}"), unit=unit, actor=OTHER)
+        result = assignment.reserve_assignment(s, req, verifier=Verifier())
+        if result.launch:
+            sink(tmp_path, req.destination)
+        held(result)
+        assert result.reason == "other" and slot(s, unit).status == "missing"
+    assert not effects(tmp_path)
+    assert assignment.reserve_assignment(s, request(parent), verifier=Verifier()).launch
+
+
+def test_authority_and_claims(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    claims = req.claims
+    resource = claims.resources[0]
+    for bad in (
+        replace(req, actor=OTHER),
+        replace(req, environment=digest("remote")),
+        replace(req, actor=DEPUTY),
+        replace(req, actor_role="deputy"),
+        replace(req, generation=2),
+        replace(req, unit=digest("wrong")),
+        replace(req, claims=replace(claims, project=EXAMPLE)),
+        replace(req, claims=replace(claims, tenant=digest("neighbor"))),
+        replace(req, claims=replace(claims, resources=())),
+        replace(
+            req,
+            claims=replace(
+                claims, resources=(resource, replace(resource, project=EXAMPLE))
+            ),
+        ),
+        replace(
+            req,
+            claims=replace(claims, resources=(replace(resource, unit=digest("else")),)),
+        ),
+        replace(req, operation="follow_up"),
+        replace(req, operation="steer"),
+        replace(req, operation="replace"),
+    ):
+        held(assignment.reserve_assignment(s, bad, verifier=Verifier()))
+    for verifier in (None, Verifier(False), Verifier(RuntimeError("private"))):
+        held(assignment.reserve_assignment(s, req, verifier=verifier))
+    deputy = replace(req, actor=DEPUTY, actor_role="deputy")
+    held(assignment.reserve_assignment(s, deputy, verifier=Verifier(False)))
+    for invalid in (replace(req, observed_at="invalid"), replace(req, observed_at="")):
+        held(assignment.check_assignment(invalid, verifier=Verifier()))
+    assert slot(s).status == "missing"
+    grant = Verifier()
+    assert assignment.reserve_assignment(s, deputy, verifier=grant).launch
+    assert len(grant.calls) == 1
+    pin, sender, role, action, target, run = grant.calls[0]
+    assert (pin, sender, role, action, run) == (parent, DEPUTY, "deputy", "assign", RUN)
+    assert target and len(target) == 64
+
+
+def test_scope_and_handover_preflight(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    proof = Verifier()
+    scope = req.leadership.record
+    assert isinstance(scope, d.Scope)
+    wrong = replace(scope, targets=(EXAMPLE,))
+    for view in (
+        d.View("missing"),
+        d.View("held"),
+        d.View("invalidated"),
+        d.View("gap", gaps=("busy",)),
+        replace(req.leadership, record=wrong),
+        replace(
+            req.leadership, provenance=replace(ORIGIN, source_digest=digest("wrong"))
+        ),
+    ):
+        held(assignment.check_assignment(replace(req, leadership=view), verifier=proof))
+    grant = leadership(OTHER, 2)
+    transfer = replace(
+        req,
+        operation="transfer",
+        expected_revision=1,
+        destination=OTHER,
+        sequence=2,
+        event_id=grant.event_id,
+    )
+    for bad in (
+        replace(transfer, destination=DEPUTY),
+        replace(transfer, expected_revision=0),
+        replace(transfer, event_id=req.event_id),
+    ):
+        held(assignment.check_assignment(bad, verifier=proof, successor=grant))
+    assert not proof.calls
+    assert (
+        assignment.check_assignment(transfer, verifier=proof, successor=grant).verdict
+        == "allow"
+    )
+    assert proof.calls[-1][3] == "transfer"
+    assert s.check_current(parent).status == "current"
+
+
+def test_private_schema(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    _, parent = setup_store(tmp_path)
+    entry = binding(parent)
+    planted = "synthetic" + "private"
+    for wire in (
+        {"version": 2, "bindings": [entry]},
+        {"version": 1, "bindings": [entry, entry]},
+        {"version": 1, "bindings": [entry, dict(entry, environment=digest("remote"))]},
+        {"version": 1, "bindings": [dict(entry, extra=planted)]},
+        {"version": 1, "bindings": [dict(entry, deputy=LEAD)]},
+        {"version": 1, "bindings": [dict(entry, generation=True)]},
+        {"version": 1, "bindings": [dict(entry, project=EXAMPLE)]},
+        {"version": 1, "bindings": [dict(entry, lead=planted)]},
+        {"version": 1, "bindings": [{k: v for k, v in entry.items() if k != "lead"}]},
+    ):
+        with pytest.raises(HarnessError) as err:
+            assignment.RouteConfig.from_dict(wire)
+        assert planted not in str(err.value)
+
+
+def test_verification_needs_explicit_terms(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    pin = s.append(observation(parent), expected_revision=0).version
+    narrow = req.leadership.record
+    assert isinstance(narrow, d.Scope)
+    req = replace(
+        next_event(req, pin, "follow"),
+        leadership=replace(req.leadership, record=replace(narrow, allowed=("assign",))),
+    )
+    held(
+        assignment.reconcile_assignment(
+            s, req, evidence(pin, "absent"), verifier=Verifier()
+        )
+    )
+    assert slot(s).version == pin
+
+
+def test_grant_for_one_intent_cannot_authorize_another(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    _, parent = setup_store(tmp_path)
+    req = request(parent)
+    grant = assignment.assignment_intent(req)
+    assert isinstance(grant, assignment.AssignmentIntent)
+    expected = grant.target
+
+    class Exact:
+        def verify(
+            self,
+            scope: d.VersionRef,
+            *,
+            actor: str,
+            role: d.Role,
+            action: d.Action,
+            target: str,
+            run: str,
+        ) -> bool:
+            return (scope, actor, role, action, target, run) == (
+                parent,
+                LEAD,
+                "lead",
+                "assign",
+                expected,
+                RUN,
+            )
+
+    verifier = Exact()
+    assert assignment.check_assignment(req, verifier=verifier).verdict == "allow"
+    for other in (
+        replace(req, destination=digest("other")),
+        replace(req, role="watcher"),
+        replace(req, role="reviewer"),
+        replace(req, operation="steer"),
+        replace(req, claims=replace(req.claims, revision=2)),
+        replace(req, claims=replace(req.claims, group=digest("other"))),
+        replace(req, release_id=digest("other")),
+    ):
+        held(assignment.check_assignment(other, verifier=verifier))
+
+
+def test_consultation(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = replace(
+        request(parent, actor=OTHER), operation="consult", actor_role="reader"
+    )
+    held(assignment.reserve_assignment(s, req, verifier=Verifier(False)))
+    auth = Verifier()
+    answer = assignment.reserve_assignment(s, req, verifier=auth)
+    assert answer.verdict == "allow" and not answer.launch and answer.receipt is None
+    assert len(auth.calls) == 1 and auth.calls[0][3] == "read"
+    for op in ("launch", "steer", "follow_up", "replace"):
+        held(
+            assignment.reserve_assignment(s, replace(req, operation=op), verifier=auth)
+        )
+    assert slot(s).status == "missing" and s.rebuild().through == 1
+
+
+def evidence(
+    pin: d.VersionRef, outcome: a.Resolution, destination: str = DEST
+) -> a.Reconciliation:
+    from harness_core.checks import assignment
+
+    return assignment.Reconciliation(
+        attempt=pin,
+        destination=destination,
+        outcome=outcome,
+        source=d.Provenance(
+            "recorder",
+            digest("adapter"),
+            digest(outcome),
+            digest("service"),
+            "recorder",
+            RUN,
+        ),
+    )
+
+
+def next_event(req: a.Request, pin: d.VersionRef, name: str) -> a.Request:
+    return replace(
+        req,
+        event_id=digest(name)[:32],
+        expected_revision=pin.revision,
+        sequence=pin.revision + 1,
+    )
+
+
+def test_timeout_and_reconciliation(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    proof = Verifier()
+    first = assignment.reserve_assignment(s, req, verifier=proof)
+    assert first.launch and first.receipt
+    pin = first.receipt.version
+    # Crash window: the process has no record of the outcome yet.
+    s = store(tmp_path)
+    held(
+        assignment.reserve_assignment(s, next_event(req, pin, "again"), verifier=proof)
+    )
+    timeout = next_event(req, pin, "timeout")
+    pending = assignment.reconcile_assignment(
+        s, timeout, evidence(pin, "timeout"), verifier=proof
+    )
+    held(pending)
+    assert pending.receipt
+    unknown = pending.receipt.version
+    view = slot(s)
+    assert view.version == unknown and isinstance(view.record, d.Observation)
+    assert view.record.assignment == d.Assignment("writer", "unresolved", DEST)
+    assert view.record.outcome == d.ObservationStatus.DEGRADED
+    assert view.record.coverage == d.Coverage(1, 0) and view.record.gaps == (
+        "unknown_capability",
+    )
+    retry = assignment.reserve_assignment(
+        s, replace(req, event_id=digest("retry")[:32]), verifier=proof
+    )
+    assert retry.receipt == replace(first.receipt, replayed=True) and not retry.launch
+    held(retry)
+    check = next_event(req, unknown, "result")
+    held(
+        assignment.reserve_assignment(
+            s, replace(check, operation="replace"), verifier=proof
+        )
+    )
+    for wrong in (
+        evidence(pin, "absent"),
+        evidence(unknown, "confirmed", digest("wrong")),
+    ):
+        held(assignment.reconcile_assignment(s, check, wrong, verifier=proof))
+    held(
+        assignment.reconcile_assignment(
+            s, check, evidence(unknown, "absent"), verifier=Verifier(False)
+        )
+    )
+    assert slot(s).version == unknown
+    confirmed = assignment.reconcile_assignment(
+        s, check, evidence(unknown, "confirmed"), verifier=proof
+    )
+    assert confirmed.receipt and not confirmed.launch
+    active = confirmed.receipt.version
+    follow = next_event(req, active, "follow")
+    for op in ("follow_up", "steer"):
+        same = replace(follow, operation=op)
+        result = assignment.check_current_assignment(s, same, active, verifier=proof)
+        assert result.verdict == "allow" and not result.launch
+        held(
+            assignment.check_current_assignment(
+                s, replace(same, destination=digest("wrong")), active, verifier=proof
+            )
+        )
+        held(
+            assignment.check_current_assignment(
+                s, replace(same, actor=OTHER), active, verifier=proof
+            )
+        )
+        held(
+            assignment.check_current_assignment(
+                s, same, active, verifier=Verifier(False)
+            )
+        )
+    held(
+        assignment.reserve_assignment(
+            s, replace(follow, operation="replace"), verifier=proof
+        )
+    )
+    assert slot(s).version == active
+
+
+@pytest.mark.parametrize("outcome", ["absent", "terminated"])
+def test_definitive_result_required(tmp_path: Path, outcome: a.Resolution) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    auth = Verifier()
+    first = assignment.reserve_assignment(s, req, verifier=auth)
+    assert first.receipt
+    pin = first.receipt.version
+    check = next_event(req, pin, "release")
+    closed = assignment.reconcile_assignment(
+        s, check, evidence(pin, outcome), verifier=auth
+    )
+    assert closed.receipt and not closed.launch
+    moved = next_event(req, closed.receipt.version, "replacement")
+    second = assignment.reserve_assignment(
+        s,
+        replace(moved, operation="replace", destination=digest("new")),
+        verifier=auth,
+    )
+    assert second.launch and second.receipt
+    held(
+        assignment.reconcile_assignment(
+            s, check, evidence(pin, "confirmed"), verifier=auth
+        )
+    )
+    assert slot(s).version == second.receipt.version
+    replay = assignment.reserve_assignment(s, req, verifier=auth)
+    assert replay.receipt == replace(first.receipt, replayed=True) and not replay.launch
+
+
+@pytest.mark.parametrize("second", [0, 1])
+def test_two_process_reservations(tmp_path: Path, second: int, fs_type: str) -> None:
+    from harness_core.checks import assignment
+
+    _, parent = setup_store(tmp_path)
+    with contenders(tmp_path, "product", 0, second) as children:
+        assert finish(children) == ["fresh", "held" if second else "replay"]
+    [winner] = effects(tmp_path)
+    s = store(tmp_path)
+    head = slot(s)
+    assert head.version and isinstance(head.record, d.Observation)
+    assert head.record.assignment == d.Assignment("writer", "reserved", winner)
+    confirm = next_event(request(parent, winner), head.version, "confirmed")
+    result = assignment.reconcile_assignment(
+        s,
+        confirm,
+        evidence(head.version, "confirmed", winner),
+        verifier=Verifier(),
+    )
+    assert result.receipt and not result.launch
+    assert s.rebuild().through == 3
+    view = slot(store(tmp_path))
+    assert view.version == result.receipt.version and isinstance(
+        view.record, d.Observation
+    )
+    assert view.record.assignment == d.Assignment("writer", "confirmed", winner)
+
+
+def test_future_revision_cannot_race_a_replacement(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    closed = s.append(
+        observation(parent, phase="released"), expected_revision=0
+    ).version
+    winner = observation(parent, sequence=2)
+    append = s.append
+
+    def replace_before_append(item: d.Event, **kwargs: Any) -> d.Receipt:
+        append(winner, expected_revision=closed.revision)
+        return append(item, **kwargs)
+
+    req = replace(
+        request(parent, digest("second")),
+        operation="replace",
+        sequence=3,
+        expected_revision=2,
+    )
+    with patch.object(s, "append", replace_before_append):
+        held(assignment.reserve_assignment(s, req, verifier=Verifier()))
+    assert slot(s).version == closed
+
+
+def test_released_before_transfer(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    closed = s.append(
+        observation(parent, phase="released"), expected_revision=0
+    ).version
+    new = s.append(leadership(OTHER, 2), expected_revision=1).version
+    req = next_event(request(new, actor=OTHER, owner=OTHER), closed, "rebind")
+    held(
+        assignment.reserve_assignment(
+            s, replace(req, operation="replace"), verifier=Verifier()
+        )
+    )
+    check = assignment.reconcile_assignment(
+        s, req, evidence(closed, "absent"), verifier=Verifier()
+    )
+    assert check.receipt and check.verdict == "allow" and not check.launch
+    move = next_event(req, check.receipt.version, "replacement")
+    assert assignment.reserve_assignment(
+        s, replace(move, operation="replace"), verifier=Verifier()
+    ).launch
+
+
+def test_route_must_match_pinned_scope(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    forged = replace(
+        request(parent, actor=OTHER, owner=OTHER), leadership=s.check_current(parent)
+    )
+    held(assignment.reserve_assignment(s, forged, verifier=Verifier()))
+    assert slot(s).status == "missing"
+
+
+@pytest.mark.parametrize("phase", ["confirmed", "unresolved"])
+def test_handover_keeps_occupied_slot(tmp_path: Path, phase: str) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    auth = Verifier()
+    req = request(parent)
+    old = s.append(observation(parent, phase=phase), expected_revision=0).version
+    successor = leadership(OTHER, 2)
+    transfer = replace(
+        req,
+        operation="transfer",
+        destination=OTHER,
+        expected_revision=parent.revision,
+        event_id=successor.event_id,
+        sequence=successor.sequence,
+    )
+    held(
+        assignment.transfer_leadership(s, transfer, successor, verifier=Verifier(False))
+    )
+    assert s.check_current(parent).status == "current"
+    decision = assignment.transfer_leadership(s, transfer, successor, verifier=auth)
+    assert decision.receipt and not decision.launch
+    new_parent = decision.receipt.version
+    assert slot(s).status == "invalidated" and slot(s).version == old
+    held(
+        assignment.transfer_leadership(
+            s, transfer, leadership(digest("different"), 2), verifier=auth
+        )
+    )
+    held(assignment.check_current_assignment(s, req, old, verifier=auth))
+    held(assignment.reserve_assignment(s, req, verifier=auth))
+    current = request(new_parent, actor=OTHER, owner=OTHER)
+    reconcile = next_event(current, old, "rebind")
+    held(assignment.reserve_assignment(s, reconcile, verifier=auth))
+    result = assignment.reconcile_assignment(
+        s, reconcile, evidence(old, "confirmed"), verifier=auth
+    )
+    assert result.receipt and not result.launch
+    view = slot(s)
+    assert view.status == "current" and isinstance(view.record, d.Observation)
+    assert view.record.parent == new_parent
+    assert view.record.assignment == d.Assignment("writer", "confirmed", DEST)
+
+
+def test_transfer_during_dispatch(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, _ = setup_store(tmp_path)
+    with contenders(tmp_path, "product", 0) as children:
+        s.append(leadership(OTHER, 2), expected_revision=1)
+        assert finish(children) == ["held"]
+    assert slot(s).status == "missing" and not effects(tmp_path)
+    new = s.read(leadership(OTHER, 2).ref).version
+    assert new
+    req = request(new, actor=OTHER, owner=OTHER)
+    result = assignment.reserve_assignment(s, req, verifier=Verifier())
+    assert result.launch and result.receipt
+    s.append(leadership(LEAD, 3), expected_revision=2)
+    held(
+        assignment.check_current_assignment(
+            s, req, result.receipt.version, verifier=Verifier(), receipt=result.receipt
+        )
+    )
+
+
+def test_group_roles(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    auth = Verifier()
+    other = digest("second")
+    for unit in (UNIT, other):
+        assert assignment.reserve_assignment(
+            s, request(parent, digest(unit), unit=unit), verifier=auth
+        ).launch
+    for role in ("watcher", "reviewer"):
+        req = replace(request(parent, digest(role)), role=role)
+        held(assignment.reserve_assignment(s, req, verifier=Verifier(False)))
+        assert assignment.reserve_assignment(s, req, verifier=auth).launch
+        different = replace(
+            request(parent, digest(role + "-second"), unit=other), role=role
+        )
+        held(assignment.reserve_assignment(s, different, verifier=auth))
+        assert slot(s, GROUP, role).status == "current"
+        different_group = replace(
+            different, claims=replace(different.claims, group=digest("next"))
+        )
+        assert assignment.reserve_assignment(s, different_group, verifier=auth).launch
+    assert s.rebuild().through == 7
+
+
+def test_watcher_continues_across_units_only_in_its_group(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    auth = Verifier()
+    req = replace(request(parent), role="watcher")
+    first = assignment.reserve_assignment(s, req, verifier=auth)
+    assert first.receipt and first.launch
+    v = first.receipt.version
+    confirmed = assignment.reconcile_assignment(
+        s, next_event(req, v, "result"), evidence(v, "confirmed"), verifier=auth
+    )
+    assert confirmed.receipt
+    current = confirmed.receipt.version
+    neighbor = request(parent, unit=digest("neighbor"))
+    follow = replace(
+        next_event(neighbor, current, "check"), operation="follow_up", role="watcher"
+    )
+    answer = assignment.check_current_assignment(s, follow, current, verifier=auth)
+    assert answer.verdict == "allow" and not answer.launch
+    for wrong in (
+        replace(follow, role="reviewer"),
+        replace(follow, expected_revision=1),
+        replace(follow, claims=replace(follow.claims, group=digest("other"))),
+    ):
+        held(assignment.check_current_assignment(s, wrong, current, verifier=auth))
+    assert slot(s, GROUP, "watcher").version == current and s.rebuild().through == 3
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_lookup_and_transition(tmp_path: Path, size: int) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    resources = tuple(
+        replace(req.claims.resources[0], ref=digest(str(i))) for i in range(size)
+    )
+    req = replace(req, claims=replace(req.claims, resources=resources))
+    proof = Verifier()
+    with (
+        patch.object(
+            assignment.RouteConfig, "lookup", wraps=req.routes.lookup
+        ) as select_route,
+        patch.object(s, "read_family", wraps=s.read_family) as read,
+        patch.object(s, "append", wraps=s.append) as write,
+        patch.object(s, "check_many", wraps=s.check_many) as batch,
+        patch.object(os, "scandir", side_effect=AssertionError),
+        patch.object(journal, "read_since", side_effect=AssertionError),
+    ):
+        result = assignment.reserve_assignment(s, req, verifier=proof)
+        assert result.launch and result.receipt
+        assert (
+            select_route.call_count
+            == len(proof.calls)
+            == read.call_count
+            == write.call_count
+            == 1
+        )
+        batch.assert_not_called()
+        receipt = result.receipt
+        assert (
+            assignment.check_current_assignment(
+                s, req, receipt.version, verifier=proof, receipt=receipt
+            ).verdict
+            == "allow"
+        )
+        batch.assert_called_once_with((parent, receipt.version))
+        assert select_route.call_count == len(proof.calls) == 2
+        read.assert_called_once()
+        write.assert_called_once()
+
+
+def test_gap_remedies(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    assert d.GAP_REMEDIES["busy"] == "retry_later"
+    assert d.GAP_REMEDIES["dirty_preparing"] == "rebuild"
+    with patch.object(s, "append") as write, patch.object(s, "rebuild") as repair:
+        assert set(d.GAP_REMEDIES) == set(get_args(d.GapReason))
+        for reason in get_args(d.GapReason):
+            remedy = d.GAP_REMEDIES[reason]
+            gap = d.View("gap", gaps=(reason,))
+            with patch.object(s, "read_family", return_value=gap) as read:
+                result = assignment.reserve_assignment(s, req, verifier=Verifier())
+            held(result)
+            assert result.reason == reason and result.remedy == remedy
+            read.assert_called_once()
+        write.assert_not_called()
+        repair.assert_not_called()
+
+
+def test_expiry_and_failed_clock(tmp_path: Path) -> None:
+    from harness_core.checks import assignment
+
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    with patch.object(s.clock, "now_ns", side_effect=OSError("private")):
+        held(assignment.reserve_assignment(s, req, verifier=Verifier()))
+    assert isinstance(s.clock, clock.ManualClock)
+    s.clock.advance(86401)
+    held(assignment.reserve_assignment(s, req, verifier=Verifier()))
+    assert slot(s).status == "missing"
+
+
+def test_matrix_control() -> None:
+    def identity_only(batch: tuple[matrix.CaseInput, ...]) -> Generator[matrix.Outcome]:
+        for case in batch:
+            actor = case.payload["steps"][-1]["actor"]
+            assert actor in ("acme", "example")
+            yield matrix.Outcome(case.id, "allow", counts=(("launches", 1),))
+
+    report = matrix.run_matrix({16: identity_only})
+    expected = {(key, 16) for key in IDS if ".g." not in key}
+    assert not report.issues and expected <= report.failed
+    assert {(key, 16) for key in IDS} <= report.executed
+    print(
+        "identity-only checker rejected:",
+        sorted(key for key, _ in report.failed if key in IDS),
+    )
+
+
+def test_maintenance_operations_without_registering_cases() -> None:
+    from harness_core.checks import assignment
+
+    launch = dict(
+        op="launch", actor="acme", venue=1, generation=1, candidate=1, attempt=1
+    )
+
+    def run(*steps: Mapping[str, object]) -> matrix.Outcome:
+        case = matrix.CaseInput(
+            "synthetic", 16, {"project": "acme", "steps": [launch, *steps]}
+        )
+        [outcome] = assignment.check_assignments((case,))
+        assert outcome.counts == (("launches", 0),)
+        return outcome
+
+    assert run(dict(launch)).verdict == "allow"
+    assert run(dict(launch, op="deliver")).reason == "duplicate-effect"
+    unknown = dict(launch, op="timeout", attempt=2)
+    assert run(unknown).reason == "launch-unknown"
+    assert run(unknown, dict(launch, op="confirmed", attempt=3)).verdict == "allow"
+    with pytest.raises(HarnessError):
+        run(dict(launch, attempt=True))
+    with pytest.raises(HarnessError):
+        run(dict(launch, candidate=2, ignored=True))
+
+
+def test_real_matrix() -> None:
+    from harness_core.checks import assignment
+
+    report = matrix.run_matrix({16: assignment.check_assignments})
+    owned = {(key, 16) for key in IDS}
+    assert not report.issues and owned <= report.executed
+    assert not owned.intersection(
+        report.failed | report.pending | report.duplicate | report.missing
+    )
+    assert all(report.cases[key] == "pass" for key in IDS)
+    # Mutating a sender must change the effect even with the original ID and scenario.
+    current = next(c for c in matrix.corpus() if c.id == "16.g.current")
+    [launch] = current.payload_by_proposal[16]
+    changed = matrix.CaseInput(
+        current.id,
+        16,
+        {
+            "project": current.project,
+            "scenario": current.scenario,
+            "steps": [dict(launch, actor="example")],
+        },
+    )
+    [result] = assignment.check_assignments((changed,))
+    assert result == matrix.Outcome(
+        current.id, "hold", reason="other", counts=(("launches", 0),)
+    )
+
+
+if __name__ == "__main__":
+    worker(Path(sys.argv[2]), sys.argv[1], int(sys.argv[3]))
