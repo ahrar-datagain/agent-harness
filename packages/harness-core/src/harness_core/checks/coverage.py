@@ -209,7 +209,8 @@ class CoverageAdapter(Protocol):
     """Emit one lane per real process exit, even with internal distribution.
 
     Only independent worker exits can back separate lanes. In a pinned dynamic
-    pool the adapter marks a successful idle lane expect_zero. Static partitions
+    pool the adapter marks a successful idle lane expect_zero. It has no
+    executed attempts; its only rows may be approved skips. Static partitions
     need prior, explicit approval instead.
     """
 
@@ -359,7 +360,7 @@ class _Trace:
             and row.number == (prior.number + 1 if prior else 1),
             "attempt-sequence",
         )
-        _require(not self.gates[row.shard].expect_zero, "empty-approval")
+        _require(dynamic or not self.gates[row.shard].expect_zero, "empty-approval")
         _require(row.evidence not in self.evidence, "attempt-sequence")
         self.evidence.add(row.evidence)
         self.rows.append(row)
@@ -478,6 +479,7 @@ def _exceptions(result: CoverageOutcome, now: Stamp) -> frozenset[Digest]:
 def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcome:
     """Derive the same decision from normalized or already materialized rows."""
     zero = False
+    unexpected_execution = False
     wrong_count = False
     nonzero = False
     unattributed = False
@@ -488,6 +490,7 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         else:
             wrong_count |= gate.tests_ran != trace.ran[gate.lane]
         zero |= not gate.expect_zero and not trace.ran[gate.lane]
+        unexpected_execution |= gate.expect_zero and trace.ran[gate.lane] > 0
         nonzero |= gate.exit != 0
         unattributed |= gate.exit != 0 and gate.lane not in trace.red
 
@@ -506,6 +509,12 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         issues.append("nonzero-exit")
     if issues:
         result = replace(result, verdict="hold", reason=issues[0], issues=tuple(issues))
+    if unexpected_execution:
+        return _hold("empty-approval", result=result)
+    # A worker owns every assignment it reported, including explicit skips.
+    # Check waiver eligibility separately from this disjoint-union invariant.
+    if result.dynamic and result.selected != trace.last.keys():
+        return _hold("partition-mismatch", result=result)
     # All diagnostics above came from validated attempts and gates. A late
     # refusal must not erase them or return a malformed approval as evidence.
     try:
@@ -529,9 +538,7 @@ def _judge(result: CoverageOutcome, trace: _Trace, now: Stamp) -> CoverageOutcom
         return _hold("removed", result=result)
     if result.deselected:
         return _hold("deselected", result=result)
-    if result.dynamic and result.selected != result.executed:
-        return _hold("partition-mismatch", result=result)
-    if result.selected != trace.last.keys():
+    if not result.dynamic and result.selected != trace.last.keys():
         return _hold("incomplete", result=result)
     if result.skipped != waived or result.missing != waived:
         return _hold("mixed-skip", result=result)
@@ -776,8 +783,6 @@ class _Reader:
         )
         if self.plan.keys() != self.trace.gates.keys():
             return _hold("missing-shard", result=result)
-        if self.shared is not None and self.trace.last.keys() != self.selected:
-            return _hold("partition-mismatch", result=result)
         if self.trace.results["passed"].intersection(inventory.expected_failures):
             return _hold("xpass", result=result)
         if result.xfailed != frozenset(

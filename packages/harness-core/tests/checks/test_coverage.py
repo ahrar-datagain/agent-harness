@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from importlib.resources import files
+from itertools import product
 from threading import Barrier
 from typing import Any, Literal
 from unittest.mock import patch
@@ -1651,3 +1652,151 @@ def test_clock_oserror_uses_shared_code(entry: str) -> None:
         "clock_unavailable",
     )
     assert "sensitive content" not in repr(result)
+
+
+def scheduled(workers: int, owners: tuple[int, ...], approved: bool) -> Data:
+    step = dynamic(workers, len(owners))
+    step["optional"] = ["case-3"]
+    if approved:
+        (waiver,) = sample("06.n.optional-covered")["waivers"]
+        step["waivers"] = [dict(waiver, case_id="case-3", alternate="case-0")]
+    for worker, report in enumerate(step["reports"]):
+        rows = [
+            [f"case-{i}", 1, "skipped" if i == 3 else "passed"]
+            for i, owner in enumerate(owners)
+            if owner == worker
+        ]
+        ran = sum(row[2] != "skipped" for row in rows)
+        report.update(attempts=rows, ran=ran, expect_zero=ran == 0)
+    return step
+
+
+def candidate(step: Data) -> c.CoverageOutcome:
+    """Supply the observed rows directly so a reader refusal cannot mask a receiver bug."""
+    pin, _, facts = prepare(step)
+    plan = facts.inventory
+    expected = frozenset(
+        plan.dynamic or (case for part in plan.partitions for case in part.cases)
+    )
+    skipped = frozenset(a.case_id for a in facts.attempts if a.outcome == "skipped")
+    executed = frozenset(a.case_id for a in facts.attempts if a.outcome != "skipped")
+    failed = frozenset(a.case_id for a in facts.attempts if a.outcome == "failed")
+    return c.CoverageOutcome(
+        binding=pin,
+        started_at=clock.utc_stamp(START_S * 10**9),
+        status="complete",
+        verdict="hold" if failed else "allow",
+        reason="failed" if failed else None,
+        issues=("failed", "nonzero-exit") if failed else (),
+        dynamic=plan.dynamic is not None,
+        expected=expected,
+        required=expected.difference(plan.optional),
+        discovered=expected,
+        selected=expected,
+        executed=executed,
+        missing=expected - executed,
+        failed=failed,
+        skipped=skipped,
+        waived=frozenset(w.case_id for w in plan.waivers),
+        gates=facts.gates,
+        attempts=facts.attempts,
+        waivers=plan.waivers,
+    )
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("workers", [1, 2, 3])
+def test_dynamic_skip_is_independent_of_assignment(
+    entry: str, approved: bool, workers: int
+) -> None:
+    decisions: Counter[tuple[str, str, str | None]] = Counter()
+    summaries: set[tuple[frozenset[str], ...]] = set()
+    for assignment in product(range(workers), repeat=4):
+        step = scheduled(workers, assignment, approved)
+        result = decide(step, candidate(step) if entry == "receiver" else None)
+        decisions[(result.status, result.verdict, result.reason)] += 1
+        summaries.add(
+            (
+                result.expected,
+                result.required,
+                result.discovered,
+                result.selected,
+                result.executed,
+                result.missing,
+                result.deselected,
+                result.skipped,
+                result.failed,
+                result.errors,
+                result.retried,
+                result.xfailed,
+                result.xpassed,
+                result.waived,
+            )
+        )
+    wanted = (
+        ("complete", "allow", None) if approved else ("invalid", "hold", "mixed-skip")
+    )
+    required = frozenset(digest(f"case-{i}") for i in range(3))
+    skipped = frozenset({digest("case-3")})
+    all_ids = required | skipped
+    none = frozenset[str]()
+    print("schedules", entry, workers, approved, dict(decisions))
+    assert decisions == {wanted: workers**4}
+    assert summaries == {
+        (
+            all_ids,
+            required,
+            all_ids,
+            all_ids,
+            required,
+            skipped,
+            none,
+            skipped,
+            none,
+            none,
+            none,
+            none,
+            none,
+            skipped if approved else none,
+        )
+    }
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+@pytest.mark.parametrize("failed", [False, True])
+def test_execution_on_dynamic_zero_lane_is_visible(entry: str, failed: bool) -> None:
+    step = dynamic(2, 2)
+    lane = step["reports"][0]
+    if failed:
+        lane["attempts"][0][2] = "failed"
+        lane.update(exit=1, report_exit=1)
+    lane["expect_zero"] = True
+    result = decide(step, candidate(step) if entry == "receiver" else None)
+    assert (result.status, result.verdict, result.reason) == (
+        "invalid",
+        "hold",
+        "empty-approval",
+    )
+    assert result.executed == {digest("case-0"), digest("case-1")}
+    assert result.failed == ({digest("case-0")} if failed else set())
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+def test_missing_assignment_is_not_a_waived_skip(entry: str) -> None:
+    step = dynamic(2, 2)
+    step["reports"][0].update(attempts=[], ran=0, expect_zero=True)
+    expect_hold(
+        step,
+        "partition-mismatch",
+        receipt=candidate(step) if entry == "receiver" else None,
+    )
+
+
+@pytest.mark.parametrize("entry", ["reader", "receiver"])
+def test_static_only_skip_still_needs_a_productive_lane(entry: str) -> None:
+    step = sample("06.g.all-shards")
+    step.update(optional=["two"], waivers=sample("06.n.optional-covered")["waivers"])
+    step["reports"][0].update(attempts=[["two", 1, "skipped"]], ran=0)
+    assert gate(step["reports"][0]).verdict == "ZERO-RUN"
+    expect_hold(step, "empty", receipt=candidate(step) if entry == "receiver" else None)
