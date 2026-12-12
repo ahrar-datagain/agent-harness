@@ -232,7 +232,8 @@ _AUTH_SCHEME: Final = re.compile(
     r"(?P<scheme>bearer|basic)[ \t]{1,8}"
 )
 _BEARER: Final = re.compile(r"[A-Za-z0-9._~+/\-=]{16,4096}")
-_BASIC: Final = re.compile(r"[A-Za-z0-9+/]{2,4096}={0,2}")
+# Stop before the first "=". _decode64 restores padding from the body length.
+_BASIC: Final = re.compile(r"[A-Za-z0-9+/]{2,4096}")
 _JWT_HEADER: Final = re.compile(
     rf"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{{3,{MAX_BUILTIN_WIDTH}}}+(?=\.)"
 )
@@ -326,7 +327,7 @@ def _find_jwt(text: str) -> Iterator[Span]:
             obj = json.loads(raw.decode("utf-8"))
         except ValueError, RecursionError:
             continue
-        if isinstance(obj, dict):
+        if isinstance(obj, dict) and "alg" in obj:
             yield start, tail.end(), "token.jwt"
 
 

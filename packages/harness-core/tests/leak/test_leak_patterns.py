@@ -406,6 +406,32 @@ def test_standalone_credentials(classes: frozenset[str], case: int) -> None:
     }
 
 
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_jwt_requires_top_level_alg(classes: frozenset[str]) -> None:
+    rs = Ruleset.local(classes=classes)
+    tail = "." + "foo" + "." + "bar"
+    for header in ({}, {"typ": "JWT"}, {"nested": {"alg": word()}}, {"ALG": word()}):
+        assert not found(rs, encoded(json.dumps(header)) + tail)
+    assert found(rs, encoded(json.dumps({"alg": word()})) + tail) == {
+        (1, 1, "token.jwt")
+    }
+
+
+@pytest.mark.parametrize("classes", (STRICT, PRODUCT), ids=("strict", "product"))
+def test_basic_boundary_at_first_equals(classes: frozenset[str]) -> None:
+    rs = Ruleset.local(classes=classes)
+    value = "user" + ":" + "p"
+    for extra in ("", "p", "pp"):
+        padded = "basic " + base64.b64encode((value + extra).encode()).decode()
+        body = padded.rstrip("=")
+        for text in (body + "=foo", body + "==foo", body, padded):
+            assert rs.spans(text) == [(0, len(body), "token.generic")]
+    assert not found(rs, "basic " + encoded(word(6)) + "=foo")
+    assert not found(
+        rs, "basic " + encoded(value) + "a=foo"
+    )  # impossible base64 length
+
+
 def test_rejected_scheme_does_not_consume_the_next_credential() -> None:
     rs = Ruleset.local()
     basic = base64.b64encode(f"{word()}:{mixed(16)}".encode()).decode()
