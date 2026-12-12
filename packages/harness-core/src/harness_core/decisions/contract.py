@@ -3,7 +3,7 @@
 import datetime as dt
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, cast, get_args
@@ -167,6 +167,15 @@ def check_transition(
     invalid: Callable[[tuple[VersionRef, ...]], str | None],
     lookup: Callable[[VersionRef], Event],
 ) -> None:
+    check_order(event, prior, previous_sequence, withdrawn)
+    if not isinstance(event.body, Withdrawal):
+        require(invalid(event.parents) is None, "decision_conflict")
+        check_authority(event, now, (lookup(pin) for pin in event.parents))
+
+
+def check_order(
+    event: Event, prior: VersionRef | None, previous_sequence: int, withdrawn: bool
+) -> None:
     if prior is not None:
         require(
             event.sequence > previous_sequence
@@ -179,37 +188,35 @@ def check_transition(
                 and not isinstance(event.body, Withdrawal),
                 "decision_conflict",
             )
-    body = event.body
-    if isinstance(body, Withdrawal):
+    if isinstance(event.body, Withdrawal):
         require(prior is not None and prior.ref == event.ref, "decision_conflict")
-    else:
-        require(invalid(event.parents) is None, "decision_conflict")
-        if isinstance(body, Claim) and event.ref.key.action in (
-            "approve",
-            "approve_unit",
-            "release",
-        ):
-            # The verified dependencies are already in this snapshot's cache.
-            for ref in body.dependencies:
-                dependency = lookup(ref).body
-                require(
-                    not isinstance(dependency, Observation)
-                    or dependency.subject != "watch",
-                    "decision_authority",
-                )
-        if isinstance(body, Scope):
-            require(body.expires > now, "decision_conflict")
-            if body.parent:
-                # Every delegation edge is checked here, including on rebuild.
-                parent = lookup(body.parent)
-                require(
-                    parent.provenance.source in ("person", "policy", "delegation")
-                    and isinstance(parent.body, Scope)
-                    and (event.provenance.actor, event.provenance.role)
-                    == (parent.body.actor, parent.body.role)
-                    and body.narrows(parent.body),
-                    "decision_authority",
-                )
+
+
+def check_authority(event: Event, now: str, parents: Iterable[Event]) -> None:
+    """Check all readable parents. Only history inspection has blocked pins."""
+    body = event.body
+    if isinstance(body, Claim) and event.ref.key.action in (
+        "approve",
+        "approve_unit",
+        "release",
+    ):
+        for dependency in parents:
+            require(
+                not isinstance(dependency.body, Observation)
+                or dependency.body.subject != "watch",
+                "decision_authority",
+            )
+    if isinstance(body, Scope):
+        require(body.expires > now, "decision_conflict")
+        for parent in parents:
+            require(
+                parent.provenance.source in ("person", "policy", "delegation")
+                and isinstance(parent.body, Scope)
+                and (event.provenance.actor, event.provenance.role)
+                == (parent.body.actor, parent.body.role)
+                and body.narrows(parent.body),
+                "decision_authority",
+            )
 
 
 def as_view(

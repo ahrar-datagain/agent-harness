@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from harness_core import clock, leak, paths
-from harness_core import decisions as d
 from harness_core.decisions.sqlite_store import SQLiteStore as Store
 from harness_core.errors import HarnessError
 
@@ -386,7 +385,7 @@ def test_new_reader_rechecks_old_delegation(
         def legacy_rule(*args: object) -> None:
             pass
 
-        old.setattr(contract, "check_transition", legacy_rule)
+        old.setattr(contract, "check_authority", legacy_rule)
         bad = s.append(unsafe, expected_revision=0).version
         child = s.append(event("claim", body=claim(bad)), expected_revision=0).version
     assert [v.status for v in s.check_many((root, bad, child))] == [
@@ -395,6 +394,9 @@ def test_new_reader_rechecks_old_delegation(
         "gap",
     ]
     assert s.append(event("other"), expected_revision=0).version.position == 4
+    assert [(p.position, p.reason, p.dependents) for p in s.verify().problems] == [
+        (2, "decision_authority", 1)
+    ]
 
 
 def test_grandparent_withdrawn_between_snapshot_and_begin(
@@ -468,7 +470,13 @@ def test_verify_is_read_only_paged_and_local(tmp_path: Path) -> None:
         problem = bad.problems[0]
         assert problem.position == 1 and problem.reason == "decision_payload"
         assert problem.dependents == 3 and problem.build and problem.subject
-        assert {p.position for p in bad.problems} >= {1, 2, 3, 4}
+        assert bad.problems == (problem,)
+    with closing(sqlite3.connect(s.root / "history", autocommit=True)) as db:
+        db.execute("UPDATE ev SET body=x'FF' WHERE p=2")
+    assert [(p.position, p.reason, p.dependents) for p in s.verify().problems] == [
+        (1, "decision_payload", 3),
+        (2, "decision_payload", 1),
+    ]
     assert s.read(other.ref).status == "current"
     assert s.append(event("later"), expected_revision=0).version.position == 7
 
@@ -481,16 +489,50 @@ def test_verify_reports_lost_boundary(tmp_path: Path) -> None:
     assert s.verify().problems and not s.verify().through
 
 
-def test_history_stops_at_its_captured_tip(tmp_path: Path) -> None:
+def test_verify_stops_at_its_captured_tip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import history
+
     s = stream(tmp_path)
-    records = [event(str(i)) for i in range(3)]
-    for item in records:
-        s.append(item, expected_revision=0)
-    rows = iter(s.history(page_bytes=1))
-    first = next(rows)
-    s.append(event("later"), expected_revision=0)
-    assert [r.p for r in (first, *rows)] == [1, 2, 3]
-    assert first.body.decode() == d.encode(records[0])
+    for i in range(3):
+        s.append(event(str(i)), expected_revision=0)
+    resolve = history.resolve
+
+    def append_during_verify(*args: Any) -> history.Fact:
+        monkeypatch.setattr(history, "resolve", resolve)
+        assert s.append(event("later"), expected_revision=0).version.position == 4
+        return resolve(*args)
+
+    monkeypatch.setattr(history, "resolve", append_during_verify)
+    report = s.verify(page_bytes=1)
+    assert report.through == report.examined == report.pages == 3
+    assert not report.problems and s.verify().through == 4
+
+
+def test_verify_checks_identity_even_with_broken_ancestry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import contract
+
+    s = stream(tmp_path)
+    root = s.append(event(), expected_revision=0).version
+    child = s.append(event("child", body=claim(root)), expected_revision=0).version
+
+    def wrong_fingerprint(*_: object) -> str:
+        return "0" * 64
+
+    with monkeypatch.context() as old:
+        old.setattr(contract, "fingerprint", wrong_fingerprint)
+        s.append(event("last", body=claim(child)), expected_revision=0)
+    with closing(sqlite3.connect(s.root / "history", autocommit=True)) as db:
+        db.execute("UPDATE ev SET body=x'FF' WHERE p=1")
+    assert [
+        (p.position, p.reason, p.dependents) for p in s.verify(page_bytes=1).problems
+    ] == [
+        (1, "decision_payload", 2),
+        (3, "decision_identity", 0),
+    ]
 
 
 def test_reader_budget_for_exclusive_recovery(

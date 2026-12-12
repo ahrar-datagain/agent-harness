@@ -200,6 +200,10 @@ class Proposal:
         return version
 
 
+# Still a gap for every consumer. Only verify distinguishes its cause.
+INHERITED = "decision_ancestor"
+
+
 @dataclass(slots=True)
 class Fact:
     row: Row
@@ -277,6 +281,9 @@ def resolve(
             and row.op == event.operation,
             "decision_envelope",
         )
+        # A readable body can expose independent faults in a child even when
+        # this parent fails its own checks. An issue always blocks use.
+        fact.event = event
         pins = event.parents
         require(
             digest([v.to_dict() for v in pins]) == row.pins
@@ -288,15 +295,10 @@ def resolve(
         else:
             if isinstance(event.body, Scope):
                 fact.expires = event.body.expires
-            parents: dict[VersionRef, Event] = {}
+            parents: list[Event] = []
             for pin in pins:
                 parent = known.get(pin.position)
-                if (
-                    parent is None
-                    or parent.version != pin
-                    or parent.issue
-                    or parent.event is None
-                ):
+                if parent is None or parent.version != pin:
                     raise HarnessError("decision_parent")
                 require(
                     pin.position < row.p
@@ -304,14 +306,16 @@ def resolve(
                     and (not parent.expires or parent.expires > row.at),
                     "decision_parent",
                 )
-                parents[pin] = parent.event
+                if parent.issue:
+                    fact.issue = INHERITED
+                if parent.event is not None:
+                    parents.append(parent.event)
+                else:
+                    require(bool(parent.issue), "decision_parent")
                 fact.retired = earlier(fact.retired, parent.retired)
                 fact.expires = earlier(fact.expires, parent.expires)
             # Reapply today's parent and issuer rules at the original publication time.
-            contract.check_transition(
-                event, None, 0, False, row.at, lambda _: None, parents.__getitem__
-            )
-        fact.event = event
+            contract.check_authority(event, row.at, parents)
     except HarnessError as exc:
         fact.issue = exc.code
     except ValueError, TypeError, KeyError, OverflowError, RecursionError:

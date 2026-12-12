@@ -11,7 +11,7 @@ from harness_core import clock, journal
 from harness_core.errors import HarnessError
 
 from . import contract, database, history
-from .model import Event, Family, VersionRef, canonical, require
+from .model import Family, canonical, require
 from .storage import ZERO, Compare, Unchanged, safe_dir
 
 PAGE = f"""SELECT {history.DETAILS},
@@ -72,33 +72,6 @@ def _pages(
         yield page
 
 
-def records(store: contract.Store, page_bytes: int) -> Iterator[history.Row]:
-    """Private lossless export in position order through a captured tip.
-
-    No open cursor across yields. A consumer must scan its own presentation
-    and discard incomplete output on error.
-    """
-    require(type(page_bytes) is int and page_bytes > 0)
-    if not safe_dir(store.root):
-        return
-    database.check_files(store.root)
-    with database.connection(store.root / "history", write=False) as db:
-        hi, tip = database.boundary(db, store.root.name)
-        prev = ZERO
-        pos = 0
-        for page in _pages(db, hi, page_bytes):
-            for data in page:
-                row = history.Row(*data[:-4])
-                require(
-                    row.p == pos + 1 and row.prev == prev and row.intact(),
-                    "decision_gap",
-                )
-                row.envelope(store.root.name)
-                prev, pos = row.seal, row.p
-                yield row
-        require((pos, prev) == (hi, tip), "decision_gap")
-
-
 def _conditions(
     db: sqlite3.Connection, store: contract.Store, page: list[tuple[Any, ...]]
 ) -> tuple[dict[int, tuple[Compare, ...]], dict[tuple[str, int], history.Fact]]:
@@ -131,11 +104,9 @@ def _check(
     prior: history.Fact | None,
     checks: tuple[Compare, ...],
     compared: dict[tuple[str, int], history.Fact],
-    parents: dict[int, history.Fact],
 ) -> None:
     row, event = fact.row, fact.event
-    if event is None:
-        return
+    assert event is not None
     require(clock.utc_stamp(clock.parse_utc_stamp(row.at)) == row.at)
     contract.compare_revision(row.rev - 1, prior.row.rev if prior else 0)
     key = contract.receipt_key(event, row.rev - 1)
@@ -158,28 +129,20 @@ def _check(
                 and (
                     isinstance(condition, Unchanged)
                     or (
-                        not target.issue
-                        and (not target.retired or target.retired >= row.p)
+                        # Later corruption is reported at the target. It does
+                        # not establish a conflict at the time of this write.
+                        (not target.retired or target.retired >= row.p)
                         and (not target.expires or target.expires > row.at)
                     )
                 ),
                 "decision_conflict",
             )
 
-    def lookup(v: VersionRef) -> Event:
-        parent = parents[v.position].event
-        if parent is None:
-            raise HarnessError("decision_parent")
-        return parent
-
-    contract.check_transition(
+    contract.check_order(
         event,
         prior.version if prior else None,
         int(prior.row.seq) if prior else 0,
         bool(prior and prior.row.op == "invalidate"),
-        row.at,
-        lambda _: None,
-        lookup,
     )
 
 
@@ -209,12 +172,12 @@ def verify(store: contract.Store, page_bytes: int = journal.PAGE_BYTES) -> Repor
                     require(pos == examined + 1 and row.prev == prev, "decision_gap")
                     fact = history.resolve(store, data[:-1], parents)
                     prior = previous.pop(pos, None)
-                    if not fact.issue:
+                    if fact.issue in (None, history.INHERITED):
                         try:
-                            _check(fact, prior, checks.get(pos, ()), compared, parents)
+                            _check(fact, prior, checks.get(pos, ()), compared)
                         except HarnessError as exc:
                             fact.issue = exc.code
-                    if fact.issue:
+                    if fact.issue and fact.issue != history.INHERITED:
                         problems.append(
                             Problem(
                                 pos,

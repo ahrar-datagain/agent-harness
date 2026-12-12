@@ -3,7 +3,7 @@
 import os
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 
 from harness_core import clock, files, journal
 from harness_core.errors import HarnessError
@@ -188,9 +188,3 @@ class SQLiteStore(contract.Store):
     def verify(self, *, page_bytes: int = journal.PAGE_BYTES) -> audit.Report:
         """Check committed history without writer admission or changing a verdict."""
         return audit.verify(self, page_bytes)
-
-    def history(self, *, page_bytes: int = journal.PAGE_BYTES) -> Iterator[history.Row]:
-        try:
-            yield from audit.records(self, page_bytes)
-        except (sqlite3.Error, *_FAILURES):
-            raise HarnessError("decision_gap") from None
