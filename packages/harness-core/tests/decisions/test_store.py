@@ -696,7 +696,9 @@ def _worker() -> None:
             def skip_compare(*args: object) -> None:
                 pass
 
-            patch("harness_core.decisions.store.compare_revision", skip_compare).start()
+            patch(
+                "harness_core.decisions.contract.compare_revision", skip_compare
+            ).start()
         print("ready", flush=True)
         assert sys.stdin.buffer.read(1) == b"x"
         try:

@@ -1,0 +1,129 @@
+"""One public contract for each backend. Never inspect a journal or SQL table here."""
+
+import datetime as dt
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from harness_core import clock, leak, paths
+from harness_core import decisions as d
+from harness_core.errors import HarnessError
+
+from .test_store import (
+    ACME,
+    DAY,
+    ORIGIN,
+    SCOPE,
+    TENANT,
+    checkpoint,
+    claim,
+    event,
+    observation,
+)
+
+
+@pytest.fixture(params=[d.DecisionStore])
+def stream(request: pytest.FixtureRequest, tmp_path: Path) -> d.DecisionStore:
+    return request.param(
+        paths.resolve({"HOME": str(tmp_path)}),
+        TENANT,
+        ACME,
+        denylist=leak.Denylist.parse(""),
+        clock=clock.ManualClock(0),
+        tz=dt.UTC,
+    )
+
+
+def test_ordered_compares_and_delivery(stream: d.DecisionStore) -> None:
+    a, b = event("a"), event("b")
+    assert stream.read(a.ref).status == "missing" and not stream.root.exists()
+    conditions = ((a.ref.family, 0), (b.ref.family, 0))
+    first = stream.append(a, expected_revision=0, preconditions=conditions)
+    other = stream.append(b, expected_revision=0)
+    retry = replace(a, event_id="e" * 32)
+    assert stream.append(
+        retry, expected_revision=0, preconditions=conditions
+    ) == replace(first, replayed=True)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(retry, expected_revision=0, preconditions=conditions[::-1])
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(
+            replace(a, body=replace(SCOPE, expires=clock.utc_stamp(DAY))),
+            expected_revision=0,
+            preconditions=conditions,
+        )
+    with pytest.raises(HarnessError, match="decision_event_reused"):
+        stream.append(
+            replace(a, event_id=other.version.event_id),
+            expected_revision=0,
+            preconditions=conditions,
+        )
+    # A transport id on a historical reply is never bound.
+    c = replace(event("c"), event_id=retry.event_id)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(c, expected_revision=0, preconditions=conditions)
+    assert stream.append(c, expected_revision=0).version.position == 3
+
+
+def test_pins_and_withdrawals(stream: d.DecisionStore) -> None:
+    root = stream.append(event(), expected_revision=0)
+    v = root.version
+    one = stream.append(event("first", body=checkpoint(v)), expected_revision=0).version
+    two = stream.append(
+        event("second", body=observation(v)), expected_revision=0
+    ).version
+    last = stream.append(
+        event("both", body=claim(one, two)), expected_revision=0
+    ).version
+    batch = (last, v, two, last, one)
+    assert tuple(r.version for r in stream.check_many(batch)) == batch
+    assert all(r.status == "current" for r in stream.check_many(batch))
+    gone = stream.invalidate(
+        v.ref,
+        "revoked",
+        expected_revision=1,
+        event_id="d" * 32,
+        sequence=2,
+        provenance=ORIGIN,
+    )
+    assert stream.append(event(), expected_revision=0) == replace(root, replayed=True)
+    assert stream.check_current(v).version == gone.version
+    assert stream.check_current(v).invalidation == "revoked"
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(event(sequence=3), expected_revision=2)
+    fresh = stream.append(event(sequence=3, generation=2), expected_revision=2)
+    assert stream.check_current(fresh.version).status == "current"
+    assert stream.check_current(v).invalidation == "superseded"
+    assert stream.check_current(last).invalidation == "stale_dependency"
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(
+            event("after"), expected_revision=0, preconditions=((one.ref.family, 1),)
+        )
+    with pytest.raises(HarnessError):
+        stream.append(
+            event("bad", body=claim(replace(fresh.version, position=1))),
+            expected_revision=0,
+        )
+
+
+def test_one_transition_rule(
+    stream: d.DecisionStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import contract
+
+    seen: list[tuple[int, int]] = []
+    original = contract.compare_revision
+
+    def observe(expected: int, current: int) -> None:
+        seen.append((expected, current))
+        original(expected, current)
+
+    monkeypatch.setattr(contract, "compare_revision", observe)
+    a = event()
+    v = stream.append(a, expected_revision=0).version
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(
+            event("next"), expected_revision=0, preconditions=((v.ref.family, 0),)
+        )
+    assert (0, 0) in seen and (0, 1) in seen
