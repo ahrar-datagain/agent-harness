@@ -234,6 +234,7 @@ links' contents. Installing again picks up any new skills.
 
 | What you see | What to do |
 | --- | --- |
+| Git says `Repository not found` | The address may be wrong, or Git may be using an account without access. Check the URL under **Code**. For SSH, `ssh -T -l git github.com` names the account in its greeting. For HTTPS, check the account saved for GitHub in your credential manager. If Git uses GitHub CLI to sign in, run `gh auth status --active --hostname github.com`. |
 | No checkout found | Return to the folder containing `README.md` and `pyproject.toml`. |
 | Invalid name or skill already exists | Choose a new lowercase name with single internal hyphens, or edit the existing skill. |
 | `skill_frontmatter` | Remove extra fields such as `license` and `allowed-tools`. Copy the four-line header above and keep the description on one line. |

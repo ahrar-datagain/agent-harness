@@ -1,0 +1,119 @@
+name: Skills on macOS
+
+# Manual only. Billed minutes cost $0.062 on macOS vs $0.006 on Linux x64 (2 cores). https://docs.github.com/en/billing/reference/actions-runner-pricing
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  skills:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+          require-checksums: "true"
+          enable-cache: "false"
+
+      - name: Set up and validate the checkout
+        id: setup
+        run: |
+          uv sync --frozen
+          uv run harness skills validate
+
+      - name: Run all skill tests
+        run: |
+          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          TMPDIR="$temp" uv run --no-sync pytest \
+            packages/harness-core/tests/skills \
+            packages/harness-cli/tests/test_skill_authoring.py \
+            packages/harness-cli/tests/test_skills_cli.py
+
+      - name: Write and install a skill in an empty home
+        # Collect both results even if a platform-specific test fails.
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          home=$(mktemp -d "$temp/skills.XXXXXXXX")
+          trap 'rm -rf "$home"' EXIT
+          export HOME="$home" TMPDIR="$temp"
+          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
+          mkdir "$HOME/.claude" "$HOME/.codex"
+
+          name="release-notes-$GITHUB_RUN_ID"
+          uv run harness skills new "$name" --description "Use when asked to turn a list of changes into release notes."
+          [[ -s "skills/$name/SKILL.md" ]]
+          # Use the worked example directly so edits to the guide get tested too.
+          .venv/bin/python - "$name" <<'PY'
+          import sys
+          from pathlib import Path
+
+          name = sys.argv[1]
+          guide = Path("docs/adding-a-skill.md").read_text()
+          _, example = guide.split("```markdown\n", 1)
+          body, _ = example.split("\n```", 1)
+          entry = Path("skills", name, "SKILL.md")
+          entry.write_text(body.replace('name: "release-notes"', f'name: "{name}"') + "\n")
+          PY
+          uv run harness skills update
+          uv run harness skills validate
+
+          entries=(skills/*/SKILL.md)
+          check_install() {
+            local expected=$1 report=$2 agent folder entry source skill link
+            printf '%s\n' "$report"
+            for agent in "Claude Code" Codex; do
+              folder="$HOME/.agents/skills"
+              if [[ "$agent" == "Claude Code" ]]; then folder="$HOME/.claude/skills"; fi
+              for entry in "${entries[@]}"; do
+                source=${entry%/SKILL.md}
+                skill=${source#skills/}
+                link="$folder/$skill"
+                grep -Fxq "$agent / $skill  $expected" <<< "$report" || {
+                  echo "Expected $agent / $skill to report $expected" >&2
+                  exit 1
+                }
+                if [[ "$expected" == "would install" ]]; then
+                  [[ ! -e "$link" && ! -L "$link" ]] || { echo "Preview wrote $agent / $skill" >&2; exit 1; }
+                else
+                  [[ -L "$link" && "$link" -ef "$source" ]] || { echo "Wrong link for $agent / $skill" >&2; exit 1; }
+                  [[ -s "$link/SKILL.md" ]] || { echo "Missing or empty entry for $agent / $skill" >&2; exit 1; }
+                  cmp "$entry" - < "$link/SKILL.md"
+                fi
+              done
+            done
+          }
+
+          preview=$(uv run harness skills install --dry-run)
+          check_install "would install" "$preview"
+          first=$(uv run harness skills install)
+          check_install "installed" "$first"
+          second=$(uv run harness skills install)
+          check_install "already installed" "$second"
+
+          foreign="$HOME/other/$name"
+          mkdir -p "$foreign"
+          echo "Keep this skill" > "$foreign/SKILL.md"
+          folder_id() {
+            .venv/bin/python -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$1"
+          }
+          original=$(folder_id "$foreign")
+          status=0
+          uv run harness skills install --home "claude=$HOME/other" || status=$?
+          [[ "$status" == 3 ]] || { echo "Expected conflict exit 3, got $status" >&2; exit 1; }
+          current=$(folder_id "$foreign")
+          [[ -d "$foreign" && ! -L "$foreign" && "$current" == "$original" ]]
+          cmp "$foreign/SKILL.md" - <<< "Keep this skill"
