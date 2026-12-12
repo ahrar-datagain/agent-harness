@@ -29,6 +29,47 @@ Category = Literal[
     "checks",
 ]
 Publication = Literal["local-only", "required"]
+PathState = Digest | Literal["absent"] | None
+Failure = Literal["failed", "error", "xpass"]
+WorkReason = Literal[
+    "open-low",
+    "open-medium",
+    "open-high",
+    "open-critical",
+    "unresolved",
+    "owned-change",
+    "generated",
+    "owned-process",
+    "outstanding-check",
+    "unpushed",
+    "second-unpushed",
+    "missing-pass",
+    Failure,
+]
+OpenReason = Literal[
+    WorkReason,
+    "stale-finding",
+    "unanchored",
+    "pending-finding",
+    "disputed",
+    "decline-authority",
+    "skip",
+    "unknown-owner",
+    "unknown-baseline",
+    "unknown-commit",
+    "unknown-upstream",
+    "unknown-process",
+    "unknown-paths",
+    "missing-repository",
+    "ownership-conflict",
+    "dead-reference",
+    "invalid-keep",
+    "expired-keep",
+    "invalid-process",
+    "invalid-start",
+    "invalid-assignment",
+]
+_WORK = frozenset(get_args(WorkReason))
 
 
 @dataclass(frozen=True)
@@ -125,6 +166,12 @@ class Commit(Fact):
 
 @dataclass(frozen=True)
 class Repository(Fact):
+    """For required publication, query the baseline and every listed commit.
+
+    contains is the subset verified upstream at the exact ref, including the
+    baseline even when the range above it is empty. None means no reading.
+    """
+
     repository: Digest
     baseline: Digest | None
     head: Digest | None
@@ -139,10 +186,12 @@ class Repository(Fact):
 
 @dataclass(frozen=True)
 class Change(Fact):
+    """Each observation is a digest, verified absence ("absent"), or unknown (None)."""
+
     repository: Digest
     item: Digest
-    baseline: Digest | None
-    current: Digest | None
+    baseline: PathState
+    current: PathState
     owner: Owner
     generated: bool
     renamed: bool
@@ -271,6 +320,7 @@ class OpenItem:
     reason: str
     blocker: bool = False
     owner: str | None = None
+    marker: Literal["release-blocker"] | None = None
 
 
 @dataclass(frozen=True)
@@ -328,6 +378,7 @@ def _unique[T](items: tuple[T, ...], reason: str) -> set[T]:
 class _Report:
     inventory: Inventory
     open: list[OpenItem] = field(default_factory=list[OpenItem])
+    integrity_failure: str | None = None
     issues: set[str] = field(default_factory=set[str])
     preserved: set[str] = field(default_factory=set[str])
     exceptions: set[str] = field(default_factory=set[str])
@@ -340,19 +391,36 @@ class _Report:
         default_factory=list[tuple[coverage.CoverageBinding, coverage.CoverageOutcome]]
     )
 
-    def add(
-        self, item: str, reason: str, *, blocker: bool = False, owner: str | None = None
-    ) -> None:
-        self.issues.add(reason)
-        self.open.append(OpenItem(item, reason, blocker, owner))
+    def _record(self, issue: OpenItem, *, work: bool) -> None:
+        self.issues.add(issue.reason)
+        if issue.marker:
+            self.issues.add(issue.marker)
+        if not work and self.integrity_failure is None:
+            self.integrity_failure = issue.reason
+        self.open.append(issue)
 
-    def owned(self, item: str, owner: Owner, *, changed: bool = False) -> bool:
+    def add(
+        self,
+        item: str,
+        reason: OpenReason,
+        *,
+        blocker: bool = False,
+        owner: str | None = None,
+        marker: Literal["release-blocker"] | None = None,
+    ) -> None:
+        self._record(
+            OpenItem(item, reason, blocker, owner, marker), work=reason in _WORK
+        )
+
+    def refusal(self, item: str, reason: str, *, blocker: bool) -> None:
+        # Even "failed", "error" or "xpass" can be the primary reason on
+        # an incomplete receipt. Such a diagnostic never proves execution.
+        self._record(OpenItem(item, reason, blocker), work=False)
+
+    def owned(self, item: str, owner: Owner) -> bool:
         # The baseline, not the actor, identifies work from a previous unit.
         if owner.relation == "prior":
-            if changed:
-                self.add(item, "ownership-conflict")
-            else:
-                self.preserved.add(item)
+            self.preserved.add(item)
         elif owner.relation == "mixed":
             self.add(item, "ownership-conflict")
         elif owner.relation == "unknown" or owner.actor is None:
@@ -638,8 +706,12 @@ def _repository(report: _Report, repo: Repository, policy: RepositoryPolicy) -> 
         and repo.contains is not None
     )
     release = report.inventory.request.purpose == "release"
-    if release and policy.publication != "local-only" and not known:
-        # A release needs a verified ref even when the baseline is the tip.
+    if (
+        release
+        and policy.publication != "local-only"
+        and (not known or policy.baseline not in public)
+    ):
+        # The commit range above the baseline need not include its starting point.
         report.add(key, "unknown-upstream", blocker=True)
     ancestors: list[str] = []
     for c in repo.commits:
@@ -683,25 +755,25 @@ def _work(report: _Report, data: Capture) -> None:
         _repository(report, repo, policies[repo.repository])
     _unique(tuple(p.item for p in data.paths), "unknown-paths")
     for path in data.paths:
-        changed = (
-            path.current is not None
-            and path.baseline is not None
-            and path.current != path.baseline
-        )
-        if not report.owned(path.item, path.owner, changed=changed):
+        # A named neighbour is independent of our path observations. Prior
+        # attribution, however, only protects a proven unchanged path.
+        prior = path.owner.relation == "prior"
+        if not prior and not report.owned(path.item, path.owner):
             continue
         if path.repository not in policies:
             report.add(path.item, "missing-repository")
-        elif (
-            path.baseline is None
-            or path.current is None
-            or path.renamed
-            and path.other_side is None
-        ):
+        elif path.baseline is None or path.current is None:
+            report.add(path.item, "unknown-paths")
+        elif prior:
+            if path.current != path.baseline:
+                report.add(path.item, "ownership-conflict")
+            else:
+                report.preserved.add(path.item)
+        elif path.renamed and path.other_side is None:
             report.add(path.item, "unknown-paths")
         else:
             report.eligible[path.item] += 1
-            if changed:
+            if path.current != path.baseline:
                 report.add(path.item, "generated" if path.generated else "owned-change")
     for item in _unique(data.generated, "generated"):
         report.eligible[item] += 1
@@ -851,7 +923,7 @@ def _decisions(
         supported = intake.claim_supports(view)
         # Shared support alone allows pending, unanchored and declined
         # findings. Handoff needs the last checked tree and a final decision.
-        reason = None
+        reason: OpenReason | None = None
         blocker = False
         if finding is None:
             _require(
@@ -885,16 +957,16 @@ def _decisions(
             ):
                 reason = "decline-authority"
             elif not supported or claim.disposition != "accepted":
-                reason = "open-" + finding.severity.lower()
+                reason = cast(OpenReason, "open-" + finding.severity.lower())
             blocker = finding.severity in inv.blocking_severities
         if reason:
             report.add(
                 item,
-                "release-blocker" if blocker else reason,
+                reason,
                 blocker=blocker,
                 owner=claim.next_owner,
+                marker="release-blocker" if blocker else None,
             )
-            report.issues.add(reason)
 
 
 def _suites(
@@ -942,12 +1014,12 @@ def _checks(report: _Report, now: Stamp) -> None:
     ):
         report.issues.update(outcome.issues)
         passed: set[str] = set()
-        failed: set[str] = set()
+        failed: dict[str, Failure] = {}
         skipped: set[str] = set()
         for attempt in outcome.attempts:
             case = attempt.case_id
             if attempt.outcome in ("failed", "error", "xpass"):
-                failed.add(case)
+                failed[case] = attempt.outcome
                 report.issues.add(attempt.outcome)
             elif attempt.outcome == "skipped":
                 skipped.add(case)
@@ -969,17 +1041,18 @@ def _checks(report: _Report, now: Stamp) -> None:
                 report.add(case, "skip", blocker=suite.required_gate)
         if complete:
             report.eligible.update(outcome.expected)
-        if not complete or outcome.verdict != "allow":
-            # Keep diagnostics on both sorts of refusal. Never count them
-            # as execution proof, permission to skip or a usable exception.
-            refusal = outcome.reason or "unproven"
-            if not complete or not failed:
-                report.add(binding.invocation, refusal, blocker=suite.required_gate)
-            for case in sorted(failed):
-                report.add(case, refusal, blocker=suite.required_gate)
-            continue
-        if outcome.started_at is None or outcome.started_at > now:
+        if complete and (outcome.started_at is None or outcome.started_at > now):
             report.add(binding.invocation, "invalid-start", blocker=suite.required_gate)
+        if not complete or outcome.verdict != "allow":
+            if complete and failed and outcome.reason in ("failed", "error", "xpass"):
+                for case, failure in sorted(failed.items()):
+                    report.add(case, failure, blocker=suite.required_gate)
+            else:
+                refusal = outcome.reason or "unproven"
+                report.refusal(binding.invocation, refusal, blocker=suite.required_gate)
+                for case in sorted(failed):
+                    report.refusal(case, refusal, blocker=suite.required_gate)
+            continue
         report.exceptions.update(outcome.xfailed | (outcome.waived - expired))
         for case in sorted(_unique(suite.required_pass, "missing-pass") - passed):
             report.add(case, "missing-pass", blocker=suite.required_gate)
@@ -1027,28 +1100,23 @@ def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
     elif invalid:
         verdict, reason = "hold", "invalid-assignment"
     elif req.purpose == "disposition":
-        for issue in report.open:
-            if issue.blocker:
-                continue
-            if issue.item not in accepted or issue.reason not in {
-                "open-low",
-                "open-medium",
-                "open-high",
-                "open-critical",
-                "unresolved",
-                "owned-change",
-                "generated",
-                "owned-process",
-                "outstanding-check",
-            }:
-                verdict, reason = "hold", issue.reason
-                break
+        # Escalation adds a release obligation. It cannot repair evidence.
+        if report.integrity_failure:
+            verdict, reason = "hold", report.integrity_failure
         else:
             if escalated:
                 verdict = "report"
+            for issue in report.open:
+                if not issue.blocker and issue.item not in accepted:
+                    verdict, reason = "hold", issue.reason
+                    break
     elif not clean:
         verdict = "hold"
-        reason = report.open[0].reason if report.open else "owned-process"
+        if report.open:
+            first = report.open[0]
+            reason = first.marker or first.reason
+        else:
+            reason = "owned-process"
     return LeftoversResult(
         verdict,
         reason,

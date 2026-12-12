@@ -8,7 +8,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.resources import files
-from typing import Any, cast
+from itertools import product
+from typing import Any, Literal, cast, get_args, get_origin, get_type_hints
 from unittest.mock import Mock, patch
 
 import pytest
@@ -354,6 +355,12 @@ def _owner(label: Any) -> l.Owner:
     return l.Owner(label or "unknown", _id(label))
 
 
+def _path_state(value: str | None) -> str | None:
+    if value == "absent":
+        return value
+    return _id(value)
+
+
 def _instance(row: Data) -> l.Instance:
     return l.Instance(
         _id(row.get("namespace")),
@@ -561,7 +568,11 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
             for pin in pins
         ),
         tuple(
-            l.Suite(run.binding, tuple(map(digest, row.get("required_pass", ()))), True)
+            l.Suite(
+                run.binding,
+                tuple(map(digest, row.get("required_pass", ()))),
+                row.get("required_gate", True),
+            )
             for run, row in runs
         ),
         ("HIGH", "CRITICAL"),
@@ -580,8 +591,8 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
             l.Change(
                 digest(p["repo"]),
                 digest(p["repo"] + ":" + p["path"]),
-                _id(p["baseline"]),
-                _id(p["current"]),
+                _path_state(p["baseline"]),
+                _path_state(p["current"]),
                 _owner(p["owner"]),
                 p["current"] == "generated",
                 p["current"] == "renamed",
@@ -1000,7 +1011,7 @@ def test_stale_tracking_stays_visible_when_publication_is_settled(
         ({"owner": "writer", "current": "different"}, "owned-change"),
         ({"owner": "unknown", "current": "different"}, "unknown-owner"),
         ({"owner": "mixed", "current": "different"}, "ownership-conflict"),
-        ({"owner": "writer", "current": "deleted"}, "owned-change"),
+        ({"owner": "writer", "current": "absent"}, "owned-change"),
         (
             {"owner": "writer", "current": "renamed", "other_side": None},
             "unknown-paths",
@@ -1194,6 +1205,7 @@ def test_assignment_never_resolves_a_release_blocker(
     handoff: Handoffs, severity: str, purpose: str
 ) -> None:
     data = sample("07.n.partial")
+    data["repositories"][0]["contains"].append("primary:base")
     data["purpose"] = purpose
     data["finding"]["severity"] = severity
     if purpose in ("clean", "release"):
@@ -1634,6 +1646,7 @@ def test_worker_cannot_verify_own_work(handoff: Handoffs, change: Data) -> None:
 
 def test_release_is_an_explicit_separate_check(handoff: Handoffs) -> None:
     clean = sample("07.g.resolved")
+    clean["repositories"][0]["contains"].append("primary:base")
     allowed(handoff(clean))
     allowed(handoff({**clean, "purpose": "release"}), release=True)
 
@@ -2110,7 +2123,7 @@ def test_rvb_publication_policy_matters_for_own_work_or_release(
         )
     else:
         require_hold(handoff(data), "unknown-upstream")
-    repo.update(head="primary:base", tracking="primary:base", commits=[])
+    repo.update(head="primary:base", tracking="primary:base", commits=[], contains=[])
     if purpose == "release":
         require_hold(handoff(data), "unknown-upstream")
         repo.update(publication="local-only")
@@ -2129,9 +2142,18 @@ def test_rvb_publication_policy_matters_for_own_work_or_release(
 def test_rvb_required_release_always_needs_a_current_ref(
     handoff: Handoffs, prior: bool, change: Data
 ) -> None:
-    repo: Data = {**PRIMARY_STATUS, "owners": {"a2": "prior"}}
+    repo: Data = {
+        **PRIMARY_STATUS,
+        "owners": {"a2": "prior"},
+        "contains": ["primary:base", "a2"],
+    }
     if not prior:
-        repo.update(head="primary:base", tracking="primary:base", commits=[])
+        repo.update(
+            head="primary:base",
+            tracking="primary:base",
+            commits=[],
+            contains=["primary:base"],
+        )
     bad = {"purpose": "release", "repositories": [{**repo, **change}]}
     good = {"purpose": "release", "repositories": [repo]}
     compare(handoff(bad), "unknown-upstream", handoff(good), release=True)
@@ -2146,18 +2168,20 @@ def test_rvb_release_covers_prior_history_but_excludes_new_neighbour_tip(
         "commits": ["base", "own", "a2"],
         "owners": {"base": "prior", "own": "writer", "a2": "parallel"},
         "parents": {"own": ["base"], "a2": ["own"]},
-        "contains": ["base", "own"],
+        "contains": ["primary:base", "base", "own"],
     }
     data: Data = {"purpose": "release", "repositories": [repo]}
     assert allowed(handoff(data), release=True).preserved == {
         digest("primary:base"),
         digest("primary:a2"),
     }
-    repo.update(commits=["base", "a2"], parents={"a2": ["base"]}, contains=[])
+    repo.update(
+        commits=["base", "a2"], parents={"a2": ["base"]}, contains=["primary:base"]
+    )
     bad = require_hold(handoff(data), "unpushed")
     assert bad.escalated == {digest("primary:base")}
     assert bad.preserved == {digest("primary:base"), digest("primary:a2")}
-    repo.update(contains=["base"])
+    repo.update(contains=["primary:base", "base"])
     allowed(handoff(data), release=True)
 
 
@@ -2223,3 +2247,365 @@ def test_partial_lists_an_invalid_assignment_without_accepting_it(
     assert l.OpenItem(digest("current"), "invalid-assignment") in result.outstanding
     assert result.follow_up is None and result.escalated == {digest("finding")}
     require_hold(handoff({**data, "purpose": "disposition"}), "invalid-assignment")
+
+
+# Expected rows are independent of the production policy. Read both closed
+# vocabularies so a new reason cannot silently inherit a disposition.
+WORK = frozenset(
+    """
+    open-low open-medium open-high open-critical unresolved owned-change generated
+    owned-process outstanding-check unpushed second-unpushed missing-pass failed error xpass
+""".split()
+)
+EVIDENCE = frozenset(
+    """
+    stale-finding unanchored pending-finding disputed decline-authority skip
+    unknown-owner unknown-baseline unknown-commit unknown-upstream unknown-process
+    unknown-paths missing-repository ownership-conflict dead-reference invalid-keep
+    expired-keep invalid-process invalid-start invalid-assignment
+""".split()
+)
+REFUSALS = frozenset(
+    """
+    all-skipped attempt-sequence base-judgment binding-mismatch collection-error
+    count-mismatch deselected discovery-mismatch duplicate-shard empty empty-approval
+    error exit-mismatch expired-waiver failed gate-edit incomplete inconsistent interrupted
+    invalid-start invalid-waiver inventory-mismatch missing-shard mixed-skip nonzero-exit
+    outcome partition-mismatch provenance removed retry-contradiction retry-hidden
+    retry-history selection-mismatch shard-mismatch truncated unattributed-exit unavailable
+    unexpected-case unexpected-shard unproven unverified xfail xpass
+""".split()
+)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_every_disposition_reason_with_and_without_escalation(
+    handoff: Handoffs, refused: bool
+) -> None:
+    # Drive the actual in-memory reconciler for combinations a particular
+    # producer may never emit, including an otherwise valid assignment.
+    trial = handoff(
+        {
+            "purpose": "disposition",
+            "suite": {"required": ["first"], "attempts": [["first", "passed"]]},
+        }
+    )
+    _, snapshot, authority = _receipts(trial)
+    (run,) = trial.runs
+    (suite,) = authority.inventory.suites
+    report_type = vars(l)["_Report"]
+    local = set(get_args(get_type_hints(report_type.add)["reason"]))
+    upstream: frozenset[str] = vars(c)["_REASONS"]
+    item = run.binding.invocation
+    follow = l.Assignment(
+        item, digest("reviewer"), digest("verify"), "policy", True, RELEASE, _stamp(100)
+    )
+    expected = REFUSALS if refused else WORK | EVIDENCE
+    actual = upstream if refused else local
+    reasons = expected | actual
+    if refused:
+        reasons = reasons | {"receipt_unavailable"}
+    mismatches: list[tuple[str, bool, bool, object]] = []
+    for reason, blocker, assigned in product(
+        sorted(reasons), (False, True), (False, True)
+    ):
+        inv = replace(
+            authority.inventory, suites=(replace(suite, required_gate=blocker),)
+        )
+        report = report_type(inv)
+        report.eligible[item] += 1
+        if refused:
+            outcome = replace(
+                run.outcome,
+                status="invalid",
+                verdict="hold",
+                reason=reason,
+                issues=(reason,),
+            )
+            report.coverage_results.append((run.binding, outcome))
+            vars(l)["_checks"](report, _stamp(10))
+        else:
+            report.add(item, reason, blocker=blocker)
+        capture = replace(snapshot.capture, assignments=(follow,) if assigned else ())
+        answer: l.LeftoversResult = vars(l)["_finish"](report, capture, _stamp(10))
+        verdict = "hold"
+        if not refused and reason in WORK:
+            if blocker:
+                verdict = "report"
+            elif assigned:
+                verdict = "allow"
+        observed = (
+            answer.verdict,
+            answer.reason,
+            answer.clean,
+            answer.release_cleared,
+            answer.escalated,
+        )
+        wanted = (
+            verdict,
+            reason if verdict == "hold" else None,
+            False,
+            False,
+            {item} if blocker else set[str](),
+        )
+        if observed != wanted:
+            mismatches.append((reason, blocker, assigned, observed))
+    assert not mismatches, (len(mismatches), mismatches[:3])
+    assert actual == expected
+
+
+def test_every_owner_and_pair_of_path_states(handoff: Handoffs) -> None:
+    # Exercise all rows in a single authenticated batch, without one store
+    # read per cell. Enumerate the actual contract, including absence literals.
+    owners = get_args(get_type_hints(l.Owner)["relation"])
+    literals = {
+        value
+        for hint in get_args(get_type_hints(l.Change, include_extras=True)["baseline"])
+        if get_origin(hint) is Literal
+        for value in get_args(hint)
+    }
+    hints = get_type_hints(l.Change, include_extras=True)
+    assert hints["baseline"] == hints["current"]
+    states = ["first", "second", None, *literals]
+    paths: list[Data] = []
+    preserved: set[str] = set()
+    issues: dict[str, str] = {}
+    for relation, actor, repo, before, after in product(
+        owners, (None, "writer", "neighbour"), ("primary", "unlisted"), states, states
+    ):
+        name = f"entry-{len(paths)}"
+        item = digest(repo + ":" + name)
+        paths.append(
+            {
+                "repo": repo,
+                "path": name,
+                "baseline": before,
+                "current": after,
+                "owner": {"relation": relation, "actor": actor},
+            }
+        )
+        if relation == "mixed":
+            issues[item] = "ownership-conflict"
+        elif relation == "unknown" or (actor is None and relation != "prior"):
+            issues[item] = "unknown-owner"
+        elif relation == "parallel" and actor == "neighbour":
+            preserved.add(item)
+        elif relation == "parallel" or (relation == "writer" and actor != "writer"):
+            issues[item] = "ownership-conflict"
+        elif repo == "unlisted":
+            issues[item] = "missing-repository"
+        elif before is None or after is None:
+            issues[item] = "unknown-paths"
+        elif before != after:
+            issues[item] = (
+                "ownership-conflict" if relation == "prior" else "owned-change"
+            )
+        elif relation == "prior":
+            preserved.add(item)
+    result = require_hold(
+        handoff({"purpose": "clean", "paths": paths}), "unknown-owner"
+    )
+    actual = {row.item: row.reason for row in result.outstanding}
+    assert len(result.outstanding) == len(issues)
+    assert actual == issues
+    assert result.preserved == preserved
+    assert set(owners) == {"writer", "prior", "parallel", "mixed", "unknown"}
+    assert literals == {"absent"}
+    assert len(paths) == 480
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"baseline": None},
+        {"current": None},
+        {"baseline": None, "current": None},
+        {"repo": "unlisted"},
+    ],
+)
+def test_prior_equality_needs_positive_evidence(
+    handoff: Handoffs, change: Data
+) -> None:
+    good = sample("07.n.preexisting")
+    good["purpose"] = "release"
+    good["repositories"][0]["contains"].append("primary:base")
+    bad = deepcopy(good)
+    bad["paths"][0].update(change)
+    reason = "missing-repository" if "repo" in change else "unknown-paths"
+    result = compare(handoff(bad), reason, handoff(good), release=True)
+    assert not result.preserved
+    bad["paths"][0]["owner"] = "parallel"
+    assert allowed(handoff(bad), release=True).preserved
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"verified_tree": "earlier"}, "stale-finding"),
+        ({"verified": "UNANCHORED"}, "unanchored"),
+        ({"disposition": "pending"}, "pending-finding"),
+        ({"status": "disputed"}, "disputed"),
+        ({"status": "declined", "declined_by": "writer"}, "decline-authority"),
+    ],
+)
+@pytest.mark.parametrize("severity", ["LOW", "HIGH", "CRITICAL"])
+def test_disposition_keeps_finding_cause_at_every_severity(
+    handoff: Handoffs, change: Data, reason: str, severity: str
+) -> None:
+    data = sample("07.g.authorized-assignment")
+    data["finding"].update(severity=severity, claim_status="supported")
+    blocker = severity != "LOW"
+    control, _ = receive(handoff(data))
+    expect(control, "report" if blocker else "allow", None)
+    data["finding"].update(change)
+    result = require_hold(handoff(data), reason)
+    assert result.escalated == ({digest("finding")} if blocker else set())
+    assert ("release-blocker" in result.issues) == blocker
+    assert reason in {row.reason for row in result.outstanding}
+
+
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("reason", ["failed", "error", "xpass", "missing-pass"])
+def test_optional_attributable_work_needs_acceptance(
+    handoff: Handoffs, required: bool, reason: str
+) -> None:
+    suite: Data = {
+        "required": ["first", "second"],
+        "required_gate": required,
+        "attempts": [["first", "passed"], ["second", reason]],
+        "exit": 1,
+    }
+    if reason == "missing-pass":
+        suite.update(
+            attempts=[["first", "passed"], ["second", "xfail"]],
+            declared_xfail=["second"],
+            required_pass=["second"],
+            exit=0,
+        )
+    data: Data = {"purpose": "disposition", "suite": suite}
+    trial = handoff(data)
+    assert trial.runs[0].outcome.status == "complete"
+    unassigned, _ = receive(trial)
+    expect(unassigned, "report" if required else "hold", None if required else reason)
+    data["follow_up"] = {"item": "second", **sample("07.n.partial")["follow_up"]}
+    assigned, _ = receive(handoff(data))
+    expect(assigned, "report" if required else "allow", None)
+    assert assigned.outstanding == (l.OpenItem(digest("second"), reason, required),)
+    assert assigned.follow_up == (digest("reviewer"), digest("verify"))
+
+
+@pytest.mark.parametrize("failure", ["failed", "error"])
+def test_incomplete_failure_is_never_assignable_work(
+    handoff: Handoffs, failure: str
+) -> None:
+    suite: Data = {"required": ["first"], "attempts": [["first", failure]], "exit": 0}
+    data = {"purpose": "disposition", "suite": suite}
+    trial = handoff(data)
+    assert (trial.runs[0].outcome.status, trial.runs[0].outcome.reason) == (
+        "invalid",
+        failure,
+    )
+    result = require_hold(trial, failure)
+    assert result.escalated == {digest("first"), trial.runs[0].binding.invocation}
+    suite.update(exit=1)
+    expect(receive(handoff(data))[0], "report", None)
+
+
+@pytest.mark.parametrize("policy", ["required", None])
+def test_unknown_remote_proof_cannot_be_escalated_away(
+    handoff: Handoffs, policy: str | None
+) -> None:
+    data = sample("07.r.unknown-upstream")
+    data["purpose"] = "disposition"
+    data["repositories"][0]["publication"] = policy
+    result = require_hold(handoff(data), "unknown-upstream")
+    assert result.escalated == ({digest("primary:a2")} if policy else set())
+
+
+@pytest.mark.parametrize("tip", [None, "writer", "prior", "parallel"])
+def test_required_release_proves_the_baseline_itself(
+    handoff: Handoffs, tip: str | None
+) -> None:
+    repo: Data = {
+        **PRIMARY_STATUS,
+        "owners": {"a2": tip},
+        "contains": [] if tip in (None, "parallel") else ["a2"],
+    }
+    if tip is None:
+        repo.update(head="primary:base", tracking="primary:base", commits=[])
+    bad = {"purpose": "release", "repositories": [repo]}
+    covered = {**repo, "contains": [*repo["contains"], "primary:base"]}
+    result = compare(
+        handoff(bad),
+        "unknown-upstream",
+        handoff({**bad, "repositories": [covered]}),
+        release=True,
+    )
+    assert result.outstanding == (l.OpenItem(PRIMARY, "unknown-upstream", True),)
+    assert result.escalated == {PRIMARY}
+    allowed(handoff({**bad, "purpose": "clean"}))
+    repo["publication"] = "local-only"
+    allowed(handoff(bad), release=True)
+
+
+def test_observed_absence_is_a_distinct_receipt_state() -> None:
+    change = l.Change(
+        PRIMARY, digest("module"), None, None, _owner("prior"), False, False, None
+    )
+    wire = change.to_dict()
+    wire["current"] = "absent"
+    try:
+        observed = l.Change.from_dict(wire)
+    except HarnessError as exc:
+        pytest.fail(f"Observed absence must be representable, got {exc.code}")
+    assert observed.baseline is None and observed.current == "absent"
+    assert observed.to_dict() == wire
+    with pytest.raises(HarnessError):
+        l.Change.from_dict({**wire, "current": "unobserved"})
+
+
+@pytest.mark.parametrize("reason", ["unverified", "attempt-sequence", "skip"])
+def test_required_gate_refusals_hold_disposition(
+    handoff: Handoffs, reason: str
+) -> None:
+    data = sample("07.r.skip")
+    data["purpose"] = "disposition"
+    suite = data["suite"]
+    if reason == "skip":
+        suite.update(
+            required=["first"], optional=["second"], alternate="first", expires=11
+        )
+        assert allowed(handoff(data)).exceptions == {digest("second")}
+        trial = handoff(data)
+        trial.setup.clock.advance(1)
+    else:
+        suite["attempts"][1][1] = "passed"
+        allowed(handoff(data))
+        if reason == "unverified":
+            suite["producer_verified"] = False
+        else:
+            suite["attempts"].append(["second", "passed"])
+        trial = handoff(data)
+        assert (trial.runs[0].outcome.status, trial.runs[0].outcome.reason) == (
+            "invalid",
+            reason,
+        )
+    result = require_hold(trial, reason)
+    assert result.escalated and not result.exceptions
+
+
+def test_one_complete_gate_preserves_different_failure_reasons(
+    handoff: Handoffs,
+) -> None:
+    suite = {
+        "required": ["first", "second"],
+        "attempts": [["first", "failed"], ["second", "error"]],
+        "exit": 1,
+    }
+    trial = handoff({"purpose": "disposition", "suite": suite})
+    result, _ = receive(trial)
+    expect(result, "report", None)
+    assert {row.item: row.reason for row in result.outstanding} == {
+        digest("first"): "failed",
+        digest("second"): "error",
+    }
