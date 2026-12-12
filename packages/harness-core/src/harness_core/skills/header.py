@@ -15,7 +15,9 @@ class TextIssue(NamedTuple):
     reason: str = ""
 
 
-_KEY = re.compile(r"""([\w.-]+|'[^']*'|"(?:[^"\\]|\\.)*") *:(?: +|$)""")
+_KEY = re.compile(
+    r"""((?!- |--- |\.\.\. )[\w.-]+(?: +[\w.-]+)*|'[^']*'|"(?:[^"\\]|\\.)*") *:(?: +|$)"""
+)
 _BLOCK = re.compile(r"([|>])([+-]?[1-9]?|[1-9][+-])(?: +#.*)? *")
 _NON_TEXT = re.compile(
     r"(?i:true|false|yes|no|on|off|null|~|[+-]?\.inf|\.nan)"
@@ -189,14 +191,22 @@ def _flow_end(lines: list[str], start: int, first: str, end: int) -> int:
     raise ValueError
 
 
+def closing_marker(lines: list[str]) -> int | None:
+    if lines[0].removeprefix("\ufeff").rstrip(" ") != "---":
+        return None
+    return next(
+        (i for i in range(1, len(lines)) if lines[i].rstrip(" ") == "---"), None
+    )
+
+
 def frontmatter(text: str, name: str) -> tuple[str, range, list[TextIssue]]:
     lines = text.replace("\r\n", "\n").split("\n")
-    if lines[0] != "---":
-        return "", range(0), [TextIssue("skill_frontmatter", 1)]
-    try:
-        end = lines.index("---", 1)
-    except ValueError:
-        return "", range(0), [TextIssue("skill_frontmatter", 1, reason="closing")]
+    if text.startswith("\ufeff"):
+        return "", range(0), [TextIssue("skill_frontmatter", 1, reason="bom")]
+    end = closing_marker(lines)
+    if end is None:
+        reason = "closing" if lines[0].rstrip(" ") == "---" else ""
+        return "", range(0), [TextIssue("skill_frontmatter", 1, reason=reason)]
     issues: list[TextIssue] = []
     seen: set[str] = set()
     description = ""

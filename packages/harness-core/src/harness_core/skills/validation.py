@@ -9,8 +9,10 @@ from harness_core import leak
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 
-from . import content, manifest, tree
+from . import content, header, manifest, tree
 from .budgets import Budgets
+
+_TEXT_ADVICE = ("skill_tool_reference", "skill_link_placeholder")
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,10 @@ def review(
     for name, mode in manifest.contents(release_root, checkout=True).items():
         try:
             manifest.folder_name(name, mode)
-            rows = manifest.entries(root / name)
+            nested_git: list[str] = []
+            rows = manifest.entries(root / name, nested_git=nested_git)
+            for path in sorted(nested_git):
+                problems.append(Problem(f"{name}/{path}", "skill_nested_git"))
         except (HarnessError, OSError) as exc:
             code = (
                 exc.code if isinstance(exc, HarnessError) else "skill_tree_unreadable"
@@ -155,27 +160,20 @@ def review(
                         content.TextIssue(item.code, source.start + item.line)
                         for item in content.check_text(row.path, value, files, extra)
                     )
-                if lines[0] == "---" and "---" in lines[1:]:
-                    end = lines.index("---", 1) + 1
-                    text = "\n" * end + "\n".join(lines[end:])
+                end = header.closing_marker(lines)
+                if end is not None:
+                    text = "\n" * (end + 1) + "\n".join(lines[end + 1 :])
             issues.extend(content.check_text(row.path, text, files, extra))
-            tool_lines = [
-                item.line for item in issues if item.code == "skill_tool_reference"
-            ]
-            if tool_lines:
-                advice.append(
-                    Problem(
-                        path,
-                        "skill_tool_reference",
-                        min(tool_lines),
-                        more=len(tool_lines) - 1,
+            for code in _TEXT_ADVICE:
+                occurrences = [item.line for item in issues if item.code == code]
+                if occurrences:
+                    advice.append(
+                        Problem(path, code, min(occurrences), more=len(occurrences) - 1)
                     )
-                )
             for issue in dict.fromkeys(issues):
-                if issue.code == "skill_tool_reference":
+                if issue.code in _TEXT_ADVICE:
                     continue
-                target = advice if issue.code == "skill_link_placeholder" else problems
-                target.append(
+                problems.append(
                     Problem(
                         path,
                         issue.code,

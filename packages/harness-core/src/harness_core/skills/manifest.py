@@ -116,6 +116,8 @@ def contents(root: Path, *, checkout: bool) -> dict[str, int]:
 
 
 def folder_name(name: str, mode: int) -> str:
+    if name.casefold() == ".git":
+        raise HarnessError("skill_nested_git")
     if stat.S_ISREG(mode):
         raise HarnessError("skill_loose_file")
     return safe_name(name, what="skill")
@@ -128,10 +130,12 @@ def folders(root: Path, *, checkout: bool = False) -> tuple[str, ...]:
     )
 
 
-def entries(folder: Path) -> tuple[Entry, ...]:
+def entries(folder: Path, *, nested_git: list[str] | None = None) -> tuple[Entry, ...]:
     return tuple(
         Entry(rel, info.st_size, tree.read(folder / rel, info, digest=True).hex())
-        for rel, info in tree.inventory(folder, checkout=True).items()
+        for rel, info in tree.inventory(
+            folder, checkout=True, nested_git=nested_git
+        ).items()
     )
 
 

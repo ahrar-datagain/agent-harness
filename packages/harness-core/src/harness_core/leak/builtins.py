@@ -638,6 +638,7 @@ _LOCAL_REVERSED: Final = re.compile(r"[A-Za-z0-9._%+\-]{1,64}")
 _DOMAIN: Final = re.compile(
     r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}[A-Za-z]{2,24}(?![A-Za-z0-9-])"
 )
+_EXACT_EXAMPLE_DOMAIN: Final = "acme.com"
 _EXAMPLE_DOMAINS: Final = ("example.com", "example.org", "example.net")
 _RESERVED_TLDS: Final = frozenset(("example", "invalid", "test", "localhost"))
 _IMAGE_TLDS: Final = frozenset(
@@ -658,7 +659,9 @@ def _email_allowed(local: str, domain: str, after: str) -> bool:
         return True
     if d == _NOREPLY_DOMAIN or d.endswith("." + _NOREPLY_DOMAIN):
         return True
-    if any(d == e or d.endswith("." + e) for e in _EXAMPLE_DOMAINS):
+    if d == _EXACT_EXAMPLE_DOMAIN or any(
+        d == e or d.endswith("." + e) for e in _EXAMPLE_DOMAINS
+    ):
         return True
     tld = d.rsplit(".", 1)[-1]
     if tld in _RESERVED_TLDS or tld in _IMAGE_TLDS:
@@ -870,6 +873,7 @@ def _digest() -> str:
         _HOME_ALLOWED_MAC,
         _WINDOWS_ALLOWED,
         NOREPLY_ROLE_ADDRESSES,
+        _EXACT_EXAMPLE_DOMAIN,
         _EXAMPLE_DOMAINS,
         _RESERVED_TLDS,
         _IMAGE_TLDS,

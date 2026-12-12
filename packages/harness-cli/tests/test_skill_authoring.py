@@ -153,6 +153,7 @@ def test_builtin_and_path_privacy(
     assert run("validate") == 1
     out, err = capsys.readouterr()
     assert "skills/example/SKILL.md:5 " in err and "token.github" in err
+    assert "token.github.  Remove" in err
     assert token not in out + err
     deny = paths.resolve().leak_denylist
     deny.parent.mkdir(parents=True)
@@ -172,7 +173,12 @@ def test_missing_entry_does_not_hide_others(
     assert run("update") == 1
     err = capsys.readouterr().err
     assert "skills/empty/SKILL.md" in err
-    assert "skills/centaur/SKILL.md:2" in err and "skill_frontmatter" in err
+    assert "skills/centaur/SKILL.md:1" in err and "skill_frontmatter" in err
+    assert "skill_tool_reference" not in err  # No manifest changes were written.
+    assert run("validate") == 1
+    err = capsys.readouterr().err
+    assert "skills/centaur/SKILL.md:2" in err and "skill_tool_reference" in err
+    assert "skills/empty/SKILL.md" in err and "skill_frontmatter" in err
 
 
 @pytest.mark.parametrize("action", ["validate", "update", "new", "install"])
@@ -304,6 +310,10 @@ def test_explicit_and_foreign(
         out, err = capsys.readouterr()
         assert "left alone" in out and "centaur" in out and "example" in out
         assert "skill_path_occupied" in out and str(home) not in out + err
+        assert "your own older copy" in out and "move it outside" in out
+        assert (
+            "uv run harness skills install again" in out and "pick another name" in out
+        )
         assert marker.read_text() == "untouched" and foreign.stat().st_ino == identity
         assert not (home / ".claude/skills").exists()
         assert (other / "centaur").is_symlink() == (not opts)
@@ -322,7 +332,7 @@ def test_invalid_before_install(
     for opts in (["--dry-run"], []):
         assert run("install", "--home", f"example={directory}", *opts) == 1
         err = capsys.readouterr().err
-        assert "skill_tool_reference" in err and "skill_manifest_mismatch" in err
+        assert "note:" not in err and "skill_manifest_mismatch" in err
         assert not directory.exists() and not paths.resolve().skills_dir.exists()
 
 
@@ -513,6 +523,9 @@ def test_advice_on_all_commands(
         assert run(*opts) == 0
         out, err = capsys.readouterr()
         assert out.strip().endswith("ok: 2 skills")
+        if opts[0] == "install":
+            assert not err
+            continue
         assert all(line.startswith("note: ") for line in err.splitlines())
         for code in (
             "skill_over_budget",
@@ -577,3 +590,102 @@ def test_description_positions_and_opaque_metadata(
         and "skill_tool_reference" in err
         and "skill_link_invalid" not in err
     )
+
+
+@pytest.mark.parametrize("relative", [".git", "vendor/.git"])
+def test_nested_git(
+    second: Path, capsys: pytest.CaptureFixture[str], relative: str
+) -> None:
+    history = second / relative
+    objects = history / "objects"
+    objects.mkdir(parents=True)
+    for name in ("first", "second"):
+        (objects / name).write_bytes(b"\x00\xfe")
+    manifest = second.parent / "manifest.json"
+    old = manifest.read_bytes()
+    for command in ("update", "validate", "install"):
+        assert run(command) == 1
+        out, err = capsys.readouterr()
+        assert err.count("skill_nested_git") == 1 and err.endswith("1 problem\n")
+        assert "its own Git history" in err and "Remove .git from the copy" in err
+        assert "objects" not in err + out and manifest.read_bytes() == old
+    # Even unreadable skill content inside Git metadata must stay out of the scan.
+    (objects / "link").symlink_to("missing")
+    (second / "note.md").write_text("[broken](missing.md)\n")
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert "skill_link_invalid" in err and "skill_nested_git" in err
+    assert err.endswith("2 problems\n")
+    assert (objects / "first").read_bytes() == b"\x00\xfe"
+
+
+def test_advice_scope(second: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = second / "SKILL.md"
+    entry.write_text(entry.read_text() + "\nUse the Bash tool\n[Example](URL)\n")
+    (second / "notes.md").write_text(
+        "Call functions.exec\nUse the Bash tool\n[A](URL) [B](URL)\n"
+    )
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    for code in ("skill_tool_reference", "skill_link_placeholder"):
+        lines = [line for line in err.splitlines() if code in line]
+        assert len(lines) == 1 and "release-notes/SKILL.md:" in lines[0]
+        assert "2 more in this skill" in lines[0]
+    assert run("update") == 0
+    assert "note: skills/" not in capsys.readouterr().err
+    assert run("new", "example", "--description", "Use the Bash tool") == 0
+    err = capsys.readouterr().err
+    assert "example/SKILL.md:3" in err and "release-notes" not in err
+    assert run("validate") == 0
+    err = capsys.readouterr().err
+    assert (
+        err.count("skill_tool_reference") == 2
+        and err.count("skill_link_placeholder") == 1
+    )
+    (second / "notes.md").write_text("Use the Bash tool\n[broken](missing.md)")
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert "release-notes" in err and "skills/example/" not in err
+    for cmd in ("update", "install"):
+        assert run(cmd) == 1
+        err = capsys.readouterr().err
+        assert "note: skills/" not in err and "skill_link_invalid" in err
+
+
+@pytest.mark.parametrize(("pad", "key"), [("   ", "metadata"), ("", "when to use")])
+def test_imported_headers(
+    second: Path, capsys: pytest.CaptureFixture[str], pad: str, key: str
+) -> None:
+    entry = second / "SKILL.md"
+    entry.write_bytes(
+        (
+            f"---{pad}\r\nname: release-notes\r\n{key}: '[hidden](missing.md)'\r\n"
+            f"description: Use the Bash tool\r\n---{pad}\r\nBody\r\n"
+        ).encode()
+    )
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    assert (
+        "SKILL.md:4 " in err and "more" not in err and "skill_link_invalid" not in err
+    )
+
+
+def test_imported_bom(second: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = second / "SKILL.md"
+    entry.write_bytes(b"\xef\xbb\xbf" + entry.read_bytes())
+    assert run("update") == 1
+    err = capsys.readouterr().err
+    assert "SKILL.md:1 " in err and "byte order mark" in err
+    assert (
+        "UTF-8 without BOM" in err
+        and "skill_frontmatter" in err
+        and err.endswith("1 problem\n")
+    )
+
+
+def test_large_folder_note(second: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (second / "details.txt").write_text("detail\n" * 10000)
+    assert run("update") == 0
+    err = capsys.readouterr().err
+    assert "This skill is large." in err and "Check that it needs every file." in err
+    assert "time to load" not in err

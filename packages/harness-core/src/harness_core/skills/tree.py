@@ -62,7 +62,9 @@ def children(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]
             yield name, info
 
 
-def inventory(folder: Path, *, checkout: bool = False) -> dict[str, os.stat_result]:
+def inventory(
+    folder: Path, *, checkout: bool = False, nested_git: list[str] | None = None
+) -> dict[str, os.stat_result]:
     """Include dotfiles, refuse links/special files and ambiguous portable names."""
     result: dict[str, os.stat_result] = {}
 
@@ -73,6 +75,13 @@ def inventory(folder: Path, *, checkout: bool = False) -> dict[str, os.stat_resu
             if name.casefold() in names or not valid_path(name):
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())
+            if checkout and name.casefold() == ".git":
+                # Never open Git objects. Review still checks the other files,
+                # while a manifest build must stop before writing anything.
+                if nested_git is None:
+                    raise HarnessError("skill_nested_git")
+                nested_git.append(prefix + name)
+                continue
             if stat.S_ISDIR(info.st_mode):
                 child = os.open(name, DIR, dir_fd=fd)
                 try:

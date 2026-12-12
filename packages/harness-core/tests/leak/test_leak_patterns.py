@@ -531,3 +531,12 @@ def test_documentation_homes(name: str) -> None:
         assert not found(rs, sep.join([prefix, name, "file"]))
         for other in (name + "1", name.upper(), word()):
             assert found(rs, sep.join([prefix, other, "file"])) == {(1, 1, "path.home")}
+
+
+def test_exact_example_address_domain() -> None:
+    rules = Ruleset.local()
+    local = word() + "@"
+    for other in ("sub.acme.com", "notacme.com", "acme.com.org"):
+        assert any(p == "person.email" for _, _, p in found(rules, local + other))
+    for example in ("acme.com", "ACME.COM"):
+        assert not found(rules, local + example)

@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Never
@@ -23,6 +24,10 @@ _MESSAGES = {
         "This is a binary file.",
         "Skills can hold text files only. Remove it or replace it with text.",
     ),
+    "skill_nested_git": (
+        "This copy has its own Git history.",
+        "Remove .git from the copy in skills/ only. Keep the original repository intact.",
+    ),
     "skill_loose_file": (
         "Only skill folders belong here.",
         "Move this file into a skill folder or delete it.",
@@ -33,7 +38,8 @@ _MESSAGES = {
     ),
     "skill_path_occupied": (
         "Something else has that name.",
-        "Preserve it and choose a different name or agent.",
+        "If this is your own older copy, move it outside the agent's skills folder "
+        "and run uv run harness skills install again. Otherwise, pick another name.",
     ),
     "skill_generation_conflict": (
         "This location belongs to another release.",
@@ -77,6 +83,10 @@ _MESSAGES = {
         "The header must start with ---.",
         "Put name and description between two --- lines.",
     ),
+    "bom": (
+        "A hidden byte order mark (BOM) comes before the header.",
+        "Save SKILL.md as UTF-8 without BOM.",
+    ),
     "closing": (
         "The header has no closing marker.",
         "Close it with --- on its own line.",
@@ -96,7 +106,7 @@ _MESSAGES = {
         "Remove this field.",
     ),
     "skill_link_placeholder": (
-        "This link looks like a placeholder.",
+        "This link looks like a placeholder{more}.",
         "Link to a file or put the placeholder in backticks.",
     ),
     "entry": (
@@ -104,8 +114,8 @@ _MESSAGES = {
         "Move details into linked files.",
     ),
     "tree": (
-        "This skill may take a long time to load.",
-        "Keep only the files needed to use it.",
+        "This skill is large.",
+        "Check that it needs every file.",
     ),
     "skill_name_mismatch": (
         "The name differs from the folder.",
@@ -194,7 +204,8 @@ def _hint(rule: str) -> str:
         return f"Remove the term on line {rule.removeprefix('denylist:L')} of the local list from the skill."
     if rule.startswith("denylist:S"):
         return "Remove the private term matching this sealed list entry."
-    return leak.fix_hint(rule)
+    hint = leak.fix_hint(rule)
+    return hint[:1].upper() + hint[1:]
 
 
 def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
@@ -223,7 +234,7 @@ def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
         hint=_hint(problem.rule),
         list_path=_list_path(),
         sizes=sizes,
-        more=f" ({problem.more} more in this file)" if problem.more else "",
+        more=f" ({problem.more} more in this skill)" if problem.more else "",
     )
     return f"{path}  {words}  [{problem.code}]"
 
@@ -409,7 +420,7 @@ Describe what success looks like and how to verify it.
         raise HarnessError("skill_exists")
 
 
-def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
+def _update(root: Path, harness_version: str, scanner: Scanner) -> set[str]:
     target = root / "skills/manifest.json"
     data = skills.build_manifest(root, harness_version=harness_version)
     try:
@@ -418,7 +429,7 @@ def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
         old = None
     if old == data:
         print("Manifest is up to date.")
-        return
+        return set()
     try:
         before: Mapping[str, tuple[manifest.Entry, ...]] = (
             manifest.decode(old).skills if old is not None else {}
@@ -428,6 +439,7 @@ def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
         before = {}
     after = manifest.decode(data).skills
     files.atomic_write(target, data, mode=0o644)
+    changed: set[str] = set()
     for name in sorted(before.keys() | after.keys()):
         if before.get(name) != after.get(name):
             change = (
@@ -438,6 +450,28 @@ def _update(root: Path, harness_version: str, scanner: Scanner) -> None:
                 else "Changed"
             )
             print(change, scanner.display(name))
+            if name in after:
+                changed.add(name)
+    return changed
+
+
+def _advice(
+    result: validation.Review, scanner: Scanner, changed: set[str] | None
+) -> None:
+    for note in result.notes:
+        print(f"note: {note}", file=sys.stderr)
+    grouped: dict[tuple[str, str], validation.Problem] = {}
+    for item in result.advice:
+        name = item.path.partition("/")[0]
+        if changed is not None and name not in changed:
+            continue
+        key = name, item.code
+        first = grouped.get(key)
+        grouped[key] = (
+            item if first is None else replace(first, more=first.more + 1 + item.more)
+        )
+    for item in grouped.values():
+        print("note:", message(item, scanner), file=sys.stderr)
 
 
 def _home(item: str) -> skills.Home:
@@ -504,7 +538,7 @@ def _author(args: argparse.Namespace) -> int:
     scanner = None
     try:
         root = checkout(args.release_root)
-        ruleset, _ = rules(args)
+        ruleset, _ = rules(args, quiet=args.action == "install")
         scanner = Scanner(ruleset)
         harness_version = (
             args.harness_version
@@ -514,12 +548,14 @@ def _author(args: argparse.Namespace) -> int:
         if args.action == "new":
             _new(root, args.name, args.description)
         failure = None
+        changed: set[str] | None = None
         if args.action in ("new", "update"):
             try:
-                _update(root, harness_version, scanner)
+                changed = _update(root, harness_version, scanner)
             except HarnessError as exc:
                 # A missing entry can prevent a rebuild. Still check every readable skill.
                 failure = exc
+                changed = set()
         result = validation.review(
             root,
             harness_version=harness_version,
@@ -528,10 +564,8 @@ def _author(args: argparse.Namespace) -> int:
                 args.budget_config if args.action == "validate" else None
             ),
         )
-        for note in result.notes:
-            print(f"note: {note}", file=sys.stderr)
-        for item in result.advice:
-            print("note:", message(item, scanner), file=sys.stderr)
+        if args.action != "install":
+            _advice(result, scanner, changed)
         if failure and not any(p.code == failure.code for p in result.problems):
             result.problems.append(validation.Problem("manifest.json", failure.code))
         if result.release is not None and not result.problems:
