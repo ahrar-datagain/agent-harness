@@ -28,27 +28,58 @@ scratch, jump to [Create the skill](#create-the-skill).
 
 ## Bring a skill you already have
 
-Suppose your skill lives in `$HOME/example/release-notes/`. Use the
-path to your own folder and replace `release-notes` with its name
-throughout this guide. Review the files for
-[private details](#check-for-private-names) first. Check that the folder
-name is free under `skills/` so you don't mix two skills together.
+This example uses a skill already installed in Claude Code. Replace
+`release-notes` with your skill's name and use its actual folder. Review
+the files for [private details](#check-for-private-names) first. From the
+repository's top folder, copy the skill into a **new** folder.
 
 ```sh
-cp -R "$HOME/example/release-notes" skills/
+mkdir skills/release-notes && cp -R "$HOME/.claude/skills/release-notes/." skills/release-notes/
+```
+
+**Stop if that command fails.** If the destination already exists, choose
+another name or work with the existing skill.
+
+### Remove Git history from the copy
+
+A skill cloned from GitHub can contain a hidden `.git` folder. This command
+removes it only from the new copy. Your original keeps its full history.
+
+```sh
+test ! -L skills/release-notes && rm -rf -- skills/release-notes/.git
+```
+
+Now update the list of skill files.
+
+```sh
 uv run harness skills update
 ```
 
-Expect `Added release-notes` and an updated `skills/manifest.json`, which
-lists the files in each skill. The checker blocks broken skills, unreadable
-files, private content and fields that could run commands without asking,
-but only gives advice about size, tool names and placeholder links.
+Expect `Added release-notes` and an updated `skills/manifest.json`. The
+checker blocks broken skills, unreadable files, private content and fields
+that could run commands without asking, but only gives advice about size,
+tool names and placeholder links. Read the `note:` lines. If you see
+problems, [fix them](#common-problems) in the copy and repeat the update
+until you see `ok:` and the skill count.
 
-Read lines starting with `note:`. You can continue if you see
-`ok: 2 skills` or the expected count. Otherwise, [fix the problems](#common-problems)
-in the copy and repeat the update. Then [try it in your agent](#try-it-in-your-agent)
-with a request you know it handles. If the original is already installed,
-use a different agent so you test the copy.
+### Switch to the shared copy
+
+While the original is in the agent's skills folder, install reports
+`left alone` and exits with code 3. If this is your own folder, move it
+to a new backup folder outside the agent's skills and install again.
+If it belongs to someone else, choose another skill name.
+
+```sh
+mkdir "$HOME/release-notes-backup" &&
+  mv "$HOME/.claude/skills/release-notes" "$HOME/release-notes-backup/" &&
+  uv run harness skills install --home "claude=$HOME/.claude/skills"
+```
+
+If the backup folder exists, the commands stop before moving anything.
+Expect `claude / release-notes  installed`. [Try it in a new chat](#try-it-in-your-agent)
+with a request you know it handles. To go back, remove only the new
+`~/.claude/skills/release-notes` link and move the original folder from
+`~/release-notes-backup/` back into `~/.claude/skills/`.
 
 ## Create the skill
 
@@ -266,18 +297,19 @@ links' contents. Installing again picks up any new skills.
 | Git says `Repository not found` | The address may be wrong, or Git may be using an account without access. Check the URL under **Code**. For SSH, `ssh -T -l git github.com` names the account in its greeting. For HTTPS, check the account saved for GitHub in your credential manager. If Git uses GitHub CLI to sign in, run `gh auth status --active --hostname github.com`. |
 | No checkout found | Return to the folder containing `README.md` and `pyproject.toml`. |
 | Invalid name or skill already exists | Choose a new lowercase name with single internal hyphens, or edit the existing skill. |
-| `skill_frontmatter` | Use two `---` lines around the header. Include `name` and `description` exactly once each. Quote ambiguous text, such as a description containing a colon followed by a space. |
+| `skill_frontmatter` | Use two `---` lines around the header. Include `name` and `description` exactly once each. Quote descriptions containing a colon followed by a space. If the error mentions a byte order mark (BOM), save as UTF-8 without BOM. |
 | `skill_automatic_action` | Remove top-level `allowed-tools` and `hooks`. Describe when the agent should ask permission in the instructions. |
 | `skill_name_mismatch` | Match `name` to the folder exactly. |
 | `skill_link_invalid` | Fix unsafe links and missing files. Check spelling and case. A local file link such as `references/notes.md` must stay inside the skill. |
 | `note:` with `skill_link_placeholder` | A bare target such as `URL` looks like a placeholder. Link to a real file or put the example in backticks. |
 | `note:` with `skill_tool_reference` | A tool may work in only one agent. For wider use, replace “Use the Bash tool” with the action, such as “Run the tests.” |
-| `note:` with `skill_over_budget` | Large skills can load slowly. An agent may lose the end of a long `SKILL.md` during a conversation. Move details to linked files. |
+| `note:` with `skill_over_budget` | Check whether the skill needs every file. An agent may lose the end of a long `SKILL.md` during a conversation. Move details to linked files. |
 | `skill_manifest_mismatch` | Run the update step after editing. Include the generated manifest in the same commit. |
+| `skill_nested_git` | [Remove the hidden `.git` from the copy](#remove-git-history-from-the-copy). Leave the original and the repository’s own `.git` alone. |
 | `skill_binary` | Remove the binary file from the skill or replace it with text. For an image, describe what the reader needs to see. |
 | `skill_loose_file` | Move the file into the skill it belongs to. Leave only skill folders and the generated manifest under `skills/`. |
 | `skill_leak` | Check the file, line and rule. For example, `denylist:L1` points to line 1 in your local list. Remove private details from the skill and update again. |
 | `leak_denylist_missing` | Check the local list's location. The strict check needs the file. |
 | No agent found | Set up your agent on this machine or specify its skills folder with `--home`. |
-| `left alone` (exit code 3) | Read the reason on that line. For `skill_path_occupied`, preserve the existing folder. Choose a unique skill name or try a different agent. |
+| `left alone` (exit code 3) | For `skill_path_occupied`, [move your own original aside and reinstall](#switch-to-the-shared-copy). If the folder belongs to someone else, pick another name. |
 | Installed but missing in chat | Start a new session. Check the agent, profile and skills folder in the environment where the agent runs. |
