@@ -73,6 +73,36 @@ Role = Literal[
     "reader",
     "admin",
 ]
+Phase = Literal[
+    "impact",
+    "plan",
+    "edit",
+    "approval",
+    "review",
+    "claim",
+    "handoff",
+    "resume",
+    "mid_run",
+    "dispatch",
+    "release",
+    "acceptance",
+]
+Venue = Literal["local", "private", "remote", "production", "staging", "ci", "service"]
+Mode = Literal[
+    "private",
+    "managed",
+    "observe",
+    "enforce",
+    "file",
+    "service",
+    "headless",
+    "headful",
+    "live",
+    "offline",
+    "test",
+    "local",
+    "manual",
+]
 Stage = Literal["written", "checked", "reviewed", "live"]
 Gap = Literal[
     "failed",
@@ -379,20 +409,7 @@ _UNSAFE = re.compile(
 class PremiseCheckpoint(Fact):
     kind: ClassVar[Kind] = "premise"
     parent: VersionRef
-    phase: Literal[
-        "impact",
-        "plan",
-        "edit",
-        "approval",
-        "review",
-        "claim",
-        "handoff",
-        "resume",
-        "mid_run",
-        "dispatch",
-        "release",
-        "acceptance",
-    ]
+    phase: Phase
     next_action: Action
     premise: str = field(repr=False)
     counterexample: Digest
@@ -491,24 +508,8 @@ class Observation(Fact):
     ]
     release_id: Digest
     runtime: Digest
-    venue: Literal[
-        "local", "private", "remote", "production", "staging", "ci", "service"
-    ]
-    mode: Literal[
-        "private",
-        "managed",
-        "observe",
-        "enforce",
-        "file",
-        "service",
-        "headless",
-        "headful",
-        "live",
-        "offline",
-        "test",
-        "local",
-        "manual",
-    ]
+    venue: Venue
+    mode: Mode
     role: Role
     observed_at: Stamp
     outcome: ObservationStatus

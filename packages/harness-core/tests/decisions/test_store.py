@@ -1338,3 +1338,16 @@ def test_two_crash_probes_do_not_block_or_repair(
             result.result(timeout=5).gaps == ("dirty_preparing",) for result in views
         )
     assert (s.root / "commit.json").read_bytes() == before
+
+
+def test_public_binding_types() -> None:
+    from typing import get_args, get_type_hints
+
+    for record, field, name in (
+        (d.PremiseCheckpoint, "phase", "Phase"),
+        (d.Observation, "venue", "Venue"),
+        (d.Observation, "mode", "Mode"),
+    ):
+        assert name in d.__all__
+        alias = getattr(d, name)
+        assert get_args(alias) and alias == get_type_hints(record)[field]
