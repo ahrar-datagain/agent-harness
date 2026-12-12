@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 from uuid import uuid4
 
 from harness_core import clock as clocks
@@ -88,9 +88,12 @@ GapReason = Literal[
 ]
 
 
+ViewStatus = Literal["missing", "gap", "current", "held", "invalidated"]
+
+
 @dataclass(frozen=True)
 class View:
-    status: Literal["missing", "gap", "current", "held", "invalidated", "closed"]
+    status: ViewStatus
     record: Record | None = None
     version: VersionRef | None = None
     sequence: int | None = None
@@ -100,6 +103,7 @@ class View:
     trust: Literal["advisory"] = "advisory"
 
     def __post_init__(self) -> None:
+        require(type(self.status) is str and self.status in get_args(ViewStatus))
         require(
             all(type(reason) is str and reason in GAP_REMEDIES for reason in self.gaps)
         )
@@ -418,6 +422,8 @@ class DecisionStore:
     def check_many(
         self, versions: Sequence[VersionRef], *, timeout_s: float = READ_BUDGET
     ) -> tuple[View, ...]:
+        versions = tuple(versions)
+        require(bool(versions), "decision_empty_batch")
         for version in versions:
             self._scope(version.ref)
         return self._read(tuple((v.ref.family, v) for v in versions), timeout_s)

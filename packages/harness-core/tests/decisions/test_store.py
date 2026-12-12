@@ -1282,3 +1282,59 @@ def test_gap_vocabulary_is_closed() -> None:
         assert backend._gap(key).gaps == (key,)  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(HarnessError, match="decision_invalid"):
         d.View("gap", gaps=(cast(Any, "unknown"),))
+
+
+def test_empty_snapshot_is_an_error(tmp_path: Path) -> None:
+    s = store(tmp_path)
+    for corrupt in (False, True):
+        if corrupt:
+            s.append(event(), expected_revision=0)
+            (s.root / "commit.json").write_bytes(b"{")
+        with pytest.raises(HarnessError) as err:
+            s.check_many(())
+        assert str(err.value) == "error code=decision_empty_batch"
+
+
+def test_view_status_is_closed() -> None:
+    from typing import get_args, get_type_hints
+
+    assert set(get_args(get_type_hints(d.View)["status"])) == {
+        "missing",
+        "gap",
+        "current",
+        "held",
+        "invalidated",
+    }
+    with pytest.raises(HarnessError):
+        d.View("closed")  # pyright: ignore[reportArgumentType]
+
+
+def test_two_crash_probes_do_not_block_or_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    s = store(tmp_path)
+    a = event()
+    s.append(a, expected_revision=0)
+    child = _start(tmp_path, "full")
+    try:
+        assert child.wait(10) == 51
+    finally:
+        _reap(child)
+    before = (s.root / "commit.json").read_bytes()
+    real = fcntl.flock
+    together = threading.Barrier(2)
+
+    def overlap(fd: int, op: int) -> None:
+        real(fd, op)
+        assert op == (fcntl.LOCK_SH | fcntl.LOCK_NB)
+        together.wait(timeout=3)
+
+    monkeypatch.setattr(fcntl, "flock", overlap)
+    with ThreadPoolExecutor(2) as pool:
+        views = [pool.submit(s.read, a.ref) for _ in range(2)]
+        assert all(
+            result.result(timeout=5).gaps == ("dirty_preparing",) for result in views
+        )
+    assert (s.root / "commit.json").read_bytes() == before
