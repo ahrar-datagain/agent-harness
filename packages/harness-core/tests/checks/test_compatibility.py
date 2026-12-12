@@ -261,6 +261,7 @@ def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
     op, value = step["operation"], step["input"]
     home.mkdir(parents=True)
     successes: list[str] = []
+    first: d.Receipt | None = None
     reason = None
     if op == "package":
         installed = Path(harness_core.__file__).resolve().parent
@@ -328,6 +329,7 @@ def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
             if op == "restore":
                 assert (
                     not successes
+                    and first is not None
                     and store.check_current(first.version).status == "invalidated"
                 )
             else:
