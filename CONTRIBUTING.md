@@ -33,14 +33,14 @@ Git creates a folder and the second command takes you into it. You should see
 `README.md`, `packages/` and `skills/`. Run the remaining commands there.
 
 ```sh
-uv python install
 uv sync --frozen
 uv run harness skills validate
 ```
 
 uv installs or finds Python 3.15 and prepares `.venv` using the exact package
-versions in `uv.lock`. Look for `ok: N skills`. A note about missing private
-names is expected on a new machine. Resolve any errors before editing.
+versions in `uv.lock`. Look for `ok: 1 skill` or a higher count. A note that
+private names were skipped is expected on a new machine. Resolve any errors
+before editing.
 
 ## Add a skill
 

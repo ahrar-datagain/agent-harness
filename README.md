@@ -23,8 +23,9 @@ uv run harness skills install --dry-run
 ```
 
 The first command prepares a local Python environment in `.venv`. The
-second checks the skills and ends with `ok: N skills`, where N is the
-count. Without a [private list](docs/adding-a-skill.md#check-for-private-names),
+second checks the skills. Expect `ok: 1 skill` if you have only `centaur`,
+or a higher count if more skills have shipped.
+Without a [private list](docs/adding-a-skill.md#check-for-private-names),
 it checks for common secrets and tells you it skipped private names.
 
 The last command previews the links for Claude Code, Codex, Antigravity and
@@ -36,9 +37,12 @@ right, run this once to link **all** the skills in this checkout.
 uv run harness skills install
 ```
 
-Look for an installation result for each skill and agent. Existing unrelated
-folders stay in place. Start a fresh conversation and ask the agent to use
-`centaur` to check a claim. It should identify evidence it would need.
+Look for `installed` or `already installed` for each skill and agent. If you
+see `left alone`, read the reason on that line. The installer preserves
+unrelated folders with the same name.
+
+Start a fresh conversation and ask the agent to use `centaur` to check a
+claim. It should identify evidence it would need.
 
 Keep this folder where it is. The links point here, so even uncommitted edits
 can affect your agent. Pulling changes updates linked files. Run the install

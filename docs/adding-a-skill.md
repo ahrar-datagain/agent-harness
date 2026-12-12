@@ -30,12 +30,12 @@ uv run harness skills new release-notes --description "Use when asked to turn a 
 ```
 
 Expect `Added release-notes` and a new `skills/release-notes/SKILL.md`.
-The command also updates `skills/manifest.json`.
+The command also updates `skills/manifest.json` and checks all skills.
 This **manifest** lists the files in each skill and a fingerprint of each
 file's contents. Let the command generate it.
 
 Choose a unique name of 1 to 64 lowercase letters or digits, with single
-hyphens between words. The count includes hyphens. Avoid `synced`, which
+hyphens between words. The count includes hyphens. You cannot use `synced`, which
 Claude Code reserves. For your own skill, replace `release-notes` throughout
 this example and describe the request that should trigger it.
 
@@ -46,7 +46,7 @@ template with the text below and save it.
 
 ```markdown
 ---
-name: release-notes
+name: "release-notes"
 description: "Use when asked to turn a list of changes into release notes."
 ---
 
@@ -73,15 +73,27 @@ the action in ordinary words so different agents can follow it. Put longer
 examples in a text file inside the skill and link to it with a relative
 path, as [centaur](../skills/centaur/SKILL.md) does.
 
+## Choose files for the skill
+
+Keep each skill in its own folder under `skills/`. The generated
+`manifest.json` is the only file that belongs directly under `skills/`.
+
+- Start with `SKILL.md`. You can include scripts and other UTF-8 text
+  files in the same folder or its subfolders. The rules for tool names
+  and links apply to Markdown. All included files get privacy checks.
+- Leave out images and other binary files. The checker cannot read them yet.
+- The checker ignores files left by your computer or editor, such as
+  `.DS_Store`, swap files and Python's `__pycache__` folders.
+
 ## Check for private names
 
 Never include names of people, teams, clients, projects, servers or
 accounts. Never include keys or tokens. This includes file names, examples,
 comments, commit messages and the pull request. Use `acme` or `example`.
 
-Validation checks skill files for common secret patterns. To check for
-private names too, make a **denylist**, a local text file of terms to flag.
-Create its folder outside this repository.
+Validation checks skill files for common secret patterns. This next step
+is optional. To check for private names too, make a **denylist**, a local
+text file of terms to flag. Create its folder outside this repository.
 
 ```sh
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/agent-harness"
@@ -136,9 +148,10 @@ Preview the installation first.
 uv run harness skills install --dry-run
 ```
 
-Look for your agent and `release-notes`. The preview makes no links.
-The installer looks for existing agent setups and links **all** the
-skills in this checkout. Here are the usual destinations.
+Look for your agent, `release-notes` and `would install` for a new skill.
+The preview makes no links. The installer checks the skills first.
+It looks for existing agent setups and links **all** the skills in
+this checkout. Here are the usual destinations.
 
 | Agent | Skills folder |
 | --- | --- |
@@ -188,7 +201,8 @@ git add -- skills/release-notes/SKILL.md skills/manifest.json
 git diff --cached
 ```
 
-Expect a new skill and an updated manifest. Read the diff, the exact
+Expect a new skill and an updated manifest. If you added any other files,
+include their paths in the `git add` command too. Read the diff, the exact
 changes about to go into the commit. If Git opens a viewer, press `q`
 to leave it. Stop if anything private or unrelated appears.
 
@@ -228,8 +242,10 @@ links' contents. Installing again picks up any new skills.
 | `skill_link_invalid` | Check spelling and case. A local link must lead to a file inside this skill. |
 | `skill_over_budget` | Shorten the entry. Move details to linked files or split a large skill into smaller tasks. |
 | `skill_manifest_mismatch` | Run the update step after editing. Include the generated manifest in the same commit. |
-| `skill_leak` | Check the reported file, line and rule. Remove private details, then update and check again. |
+| `skill_binary` | Remove the binary file from the skill or replace it with text. For an image, describe what the reader needs to see. |
+| `skill_loose_file` | Move the file into the skill it belongs to. Leave only skill folders and the generated manifest under `skills/`. |
+| `skill_leak` | Check the file, line and rule. For example, `denylist:L1` points to line 1 in your local list. Remove private details from the skill and update again. |
 | `leak_denylist_missing` | Check the local list's location. The strict check needs the file. |
 | No agent found | Set up your agent on this machine or specify its skills folder with `--home`. |
-| A skill was left alone | Preserve the existing folder. Choose a unique name for your new skill or try a different agent. |
+| `left alone` (exit code 3) | Read the reason on that line. For `skill_path_occupied`, preserve the existing folder. Choose a unique skill name or try a different agent. |
 | Installed but missing in chat | Start a new session. Check the agent, profile and skills folder in the environment where the agent runs. |
