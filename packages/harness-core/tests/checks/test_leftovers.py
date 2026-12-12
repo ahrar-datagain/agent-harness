@@ -2226,6 +2226,35 @@ def test_rvb_skip_and_refusal_are_both_outstanding(handoff: Handoffs) -> None:
     assert not allowed(handoff(data)).outstanding
 
 
+@pytest.mark.parametrize("failure", ["failed", "error", "xpass"])
+@pytest.mark.parametrize("required", [False, True])
+def test_mixed_skip_names_each_failure_before_the_skip(
+    handoff: Handoffs, failure: str, required: bool
+) -> None:
+    data = sample("07.r.skip")
+    data["suite"].update(
+        required_gate=required,
+        attempts=[["second", "skipped"], ["first", failure]],
+        declared_xfail=["first"] if failure == "xpass" else [],
+        exit=1,
+    )
+    result = _reader(handoff(data))
+    checked = result.coverage_results[0][1]
+    assert (checked.status, checked.reason) == ("invalid", "mixed-skip")
+    first, second = digest("first"), digest("second")
+    assert result.outstanding == (
+        l.OpenItem(first, failure, required),
+        l.OpenItem(second, "skip", required),
+    )
+    assert (result.verdict, result.reason, result.hold_kind) == (
+        "hold",
+        failure,
+        "integrity",
+    )
+    assert result.escalated == ({first, second} if required else set[str]())
+    assert {failure, "mixed-skip", "skip"} <= result.issues
+
+
 @pytest.mark.parametrize(
     ("verified", "reason"), [(None, "unproven"), (False, "unverified")]
 )
@@ -3894,7 +3923,7 @@ def test_compare_suite_records(handoff: Handoffs) -> None:
         for s in statuses
         for r in {
             "pending": ("unproven",),
-            "invalid": ("unverified",),
+            "invalid": ("unverified", "mixed-skip"),
             "complete": (None, "failed", "error", "xpass", "retry-hidden"),
         }[s]
     ]
@@ -3952,7 +3981,12 @@ def test_compare_suite_records(handoff: Handoffs) -> None:
                     common.add((key, "expired-waiver"))
             if not complete:
                 assert reason
-                common.update((key, reason) for key in (binding.invocation, *failures))
+                if reason == "mixed-skip" and any(r == "skip" for _, r in common):
+                    common.update(failures.items())
+                else:
+                    common.update(
+                        (key, reason) for key in (binding.invocation, *failures)
+                    )
             if complete:
                 common.update(failures.items())
                 if start != _NOW:
@@ -3996,7 +4030,7 @@ def test_compare_suite_records(handoff: Handoffs) -> None:
                             cut.assignments if complete else ()
                         )
                         n += 1
-    _count("suite", n, 604800)
+    _count("suite", n, 691200)
 
 
 def test_missing_check_cannot_disclose_sensitive_id(handoff: Handoffs) -> None:

@@ -1292,10 +1292,12 @@ def _suite_refusal(
 ) -> None:
     if outcome.status != "complete":
         reason = outcome.reason or "unproven"
-        # A mixed-skip summary describes the same defect as its skipped
-        # cases. Keep the diagnostic and count each affected case once.
+        # Skipped cases account for mixed-skip. Other failures still need
+        # their own names, without granting proof from an incomplete suite.
         if reason == "mixed-skip" and skipped:
             report.issues.add(reason)
+            for case, failure in sorted(failed):
+                report.refusal(case, failure, blocker=suite.required_gate)
         else:
             report.refusal(
                 suite.binding.invocation, reason, blocker=suite.required_gate
