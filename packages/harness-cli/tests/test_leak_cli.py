@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 TERM = "acme & example"
+PRIVATE_ADDRESS = ".".join(("192", "168", "10", "8"))
 
 
 def key(n: int = 1) -> str:
@@ -157,7 +158,7 @@ def test_existing_blob_new_name_and_message(repo: Repo) -> None:
 
 
 def test_product_defaults_and_invalid_private_list(repo: Repo) -> None:
-    repo.add("settings", "example@" + "z" * 7 + ".io 192.168." + "10.8\n")
+    repo.add("settings", "example@" + "z" * 7 + f".io {PRIVATE_ADDRESS}\n")
     repo.cli("scan", "--staged")
     repo.names("# first\nre:[")
     out = repo.cli("scan", "--staged", ok=1)
@@ -364,7 +365,7 @@ def test_strict_rules_only_committed_allowance(repo: Repo) -> None:
     assert "strict" in repo.cli("scan", "--staged", ok=3)
     repo.git("commit", "-qm", "policy", "--", "leak-allow-binary")
     repo.cli("scan", "--staged")
-    repo.add("settings", "192.168." + "10.8")
+    repo.add("settings", PRIVATE_ADDRESS)
     assert "strict" in repo.cli("scan", "--staged", ok=3)
 
 
