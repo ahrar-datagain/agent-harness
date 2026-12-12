@@ -170,6 +170,7 @@ class IntakeResult:
     corrective_step: str | None
     readiness: Mapping[str, d.ObservationStatus]
     files_state: str | None = None
+    release_id: str | None = None
     scope: d.VersionRef | None = None
     lead: str | None = None
     instruction: str | None = None
@@ -186,6 +187,7 @@ class _Findings:
         default_factory=lambda: dict.fromkeys(SUBJECTS, d.ObservationStatus.UNMEASURED)
     )
     files_state: str | None = None
+    release_id: str | None = None
 
     def hold(self, reason: str, remedy: str = "refresh_evidence") -> None:
         self.problems.setdefault(reason, remedy)
@@ -261,6 +263,7 @@ def _presence(
         return
     row = rows[0]
     findings.files_state = row.state
+    findings.release_id = report.release_id
     for subject in SUBJECTS:
         item = row.observations.get(subject)
         if item is None or item.release_id != request.release_id:
@@ -483,6 +486,7 @@ def evaluate_intake(
         next(iter(findings.problems.values()), None),
         findings.readiness,
         files_state=findings.files_state,
+        release_id=findings.release_id,
         scope=request.scope,
         lead=lead,
         instruction=_INSTRUCTION if request.boundary in _BRIEF else None,

@@ -333,3 +333,17 @@ def test_boundary_cannot_be_overridden(
     call.args.extend(["--boundary=progress"])
     assert call.execute() == 2
     failure(capsys, call)
+
+
+def test_publication_identifies_only_the_verified_release(
+    call: Invocation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin_index = call.args.index("--pin") + 1
+    actual = call.args[pin_index]
+    for pin, expected in ((actual, actual), (digest("different release"), None)):
+        call.args[pin_index] = pin
+        assert call.execute() == 3
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["release_id"] == expected
+        if expected is None:
+            assert "unverifiable_release" in payload["unmet"]
