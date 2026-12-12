@@ -302,15 +302,24 @@ def _links(text: str) -> Iterator[Span]:
     # Match brackets with a stack, including parentheses inside destinations.
     # Mask escaped delimiters without changing their source width.
     plain = _ESCAPED.sub("xx", text)
-    for m in _REF.finditer(plain):
-        label = 2 if m[2] else 1
-        yield Span("reference", m.start(label), m.end(label))
+
+    def label(start: int, end: int) -> str:
+        return " ".join(unescape(text[start:end]).casefold().split())
+
+    definitions: set[str] = set()
     for m in _DEF.finditer(plain):
         end = text.find("\n", m.end())
         found = _destination(text, m.end(), len(text) if end < 0 else end)
         if found:
+            definitions.add(label(*m.span(1)))
             yield Span("definition", m.start(1), m.end(1))
             yield found
+    # Unresolved adjacent brackets are ordinary prose, e.g. matrix[i][j].
+    if definitions:
+        for m in _REF.finditer(plain):
+            start, end = m.span(2 if m[2] else 1)
+            if label(start, end) in definitions:
+                yield Span("reference", start, end)
     brackets = 0
     parens: list[int] = []
     label_end = -1

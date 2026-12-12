@@ -49,12 +49,16 @@ def review(
     root = release_root / "skills"
     limits = budgets or Budgets.load()
     problems: list[Problem] = []
+    directories: dict[str, set[str]] = {}
     inventory: dict[str, tuple[manifest.Entry, ...]] = {}
     for name, mode in manifest.contents(release_root, checkout=True).items():
         try:
             manifest.folder_name(name, mode)
             nested_git: list[str] = []
-            rows = manifest.entries(root / name, nested_git=nested_git)
+            directories[name] = set()
+            rows = manifest.entries(
+                root / name, nested_git=nested_git, folders=directories[name]
+            )
             for path in sorted(nested_git):
                 problems.append(Problem(f"{name}/{path}", "skill_nested_git"))
         except (HarnessError, OSError) as exc:
@@ -158,12 +162,18 @@ def review(
                     value = raw if len(source) > 1 and "\\" not in raw else description
                     issues.extend(
                         content.TextIssue(item.code, source.start + item.line)
-                        for item in content.check_text(row.path, value, files, extra)
+                        for item in content.check_text(
+                            row.path, value, files, extra, folders=directories[name]
+                        )
                     )
                 end = header.closing_marker(lines)
                 if end is not None:
                     text = "\n" * (end + 1) + "\n".join(lines[end + 1 :])
-            issues.extend(content.check_text(row.path, text, files, extra))
+            issues.extend(
+                content.check_text(
+                    row.path, text, files, extra, folders=directories[name]
+                )
+            )
             for code in _TEXT_ADVICE:
                 occurrences = [item.line for item in issues if item.code == code]
                 if occurrences:

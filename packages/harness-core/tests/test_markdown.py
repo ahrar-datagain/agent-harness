@@ -78,9 +78,7 @@ def test_dense_unclosed_markup() -> None:
 def test_reference_use_and_definition_labels() -> None:
     text = r"[file][missing-ref] [other][] ![img][a\]b]" + "\n[other]: ./ok\n"
     assert [(s.kind, text[s.start : s.end]) for s in spans(text)] == [
-        ("reference", "missing-ref"),
         ("reference", "other"),
-        ("reference", r"a\]b"),
         ("definition", "other"),
         ("link", "./ok"),
     ]
@@ -140,3 +138,16 @@ def test_initial_list_code_uses_one_separator_column(marker: str) -> None:
 )
 def test_list_code_boundaries(text: str, visible: str) -> None:
     assert "".join(mask_code(text).split()) == visible
+
+
+def test_only_defined_references() -> None:
+    text = (
+        r"[go][A\]B] [not][defined] [use][  case   fold ]"
+        + "\n"
+        + r"[a\]b]: filename.md"
+        + "\n[case fold]: ../file.md"
+    )
+    assert [text[s.start : s.end] for s in spans(text) if s.kind == "reference"] == [
+        r"A\]B",
+        "  case   fold ",
+    ]

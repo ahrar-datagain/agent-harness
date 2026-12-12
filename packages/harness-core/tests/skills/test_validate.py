@@ -319,7 +319,12 @@ def test_configured_budget(release: Path, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "link",
-    ["[text][absent]", "[absent][]", r"[x](..\%2F..%2Fbad)", "[x](%2e%2e/%2e%2e/out)"],
+    [
+        "[text][id]\n[id]: missing.md",
+        "[a][]\n[a]: missing.md",
+        r"[x](..\%2F..%2Fbad)",
+        "[x](%2e%2e/%2e%2e/out)",
+    ],
 )
 def test_reference_and_encoding(release: Path, link: str) -> None:
     (release / "skills/example/references/note.md").write_text(link)
@@ -409,3 +414,25 @@ def test_lowered_entry_leg_warning(release: Path, tmp_path: Path) -> None:
             assert ("entry_bytes" in limits.check(size, path.read_bytes())) == (
                 size >= 800
             )
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "[text][absent]",
+        "[absent][]",
+        "matrix[i][j]",
+        "[LEVEL][TIMESTAMP]",
+        "[docs](references/)",
+        "[empty](./scripts)",
+        "[home](./)",
+        "[docs][d]\n[d]: references/",
+    ],
+)
+def test_skill_directory_and_prose(release: Path, item: str) -> None:
+    folder = release / "skills/example"
+    (folder / "scripts").mkdir()
+    file = folder / "SKILL.md"
+    file.write_text(file.read_text() + "\n" + item + "\n")
+    pin(release)
+    assert not verify(release).notes

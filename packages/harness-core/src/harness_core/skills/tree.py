@@ -63,7 +63,11 @@ def children(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]
 
 
 def inventory(
-    folder: Path, *, checkout: bool = False, nested_git: list[str] | None = None
+    folder: Path,
+    *,
+    checkout: bool = False,
+    nested_git: list[str] | None = None,
+    folders: set[str] | None = None,
 ) -> dict[str, os.stat_result]:
     """Include dotfiles, refuse links/special files and ambiguous portable names."""
     result: dict[str, os.stat_result] = {}
@@ -83,6 +87,8 @@ def inventory(
                 nested_git.append(prefix + name)
                 continue
             if stat.S_ISDIR(info.st_mode):
+                if folders is not None:
+                    folders.add(prefix + name)
                 child = os.open(name, DIR, dir_fd=fd)
                 try:
                     walk(child, prefix + name + "/")

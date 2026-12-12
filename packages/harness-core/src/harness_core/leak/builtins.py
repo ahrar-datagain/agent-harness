@@ -253,7 +253,7 @@ _ATTRIBUTE_PATH: Final = re.compile(
 
 def _varied(tail: str) -> bool:
     """A single repeated character in the entire payload is a documentation sample."""
-    return len(set(tail)) > 1
+    return len(set(tail) - {"-", "_"}) > 1
 
 
 def _token_ok(_text: str, m: re.Match[str]) -> bool:
@@ -317,10 +317,14 @@ def _find_auth(text: str) -> Iterator[Span]:
         if basic:
             # Basic encodes user:password, unlike ordinary base64 text.
             try:
-                decoded = _decode64(value).decode("utf-8")
-                if ":" not in decoded or not decoded.isprintable():
-                    continue
+                raw = _decode64(value).rstrip(b" \t\r\n")
             except ValueError:
+                continue
+            try:
+                decoded = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                decoded = raw.decode("latin-1")
+            if ":" not in decoded or re.search(r"[\x00-\x1f\x7f-\x9f]", decoded):
                 continue
         else:
             if (
@@ -585,8 +589,8 @@ _HOME_ALLOWED: Final = frozenset(
     )
 )
 _HOME_ALLOWED_LINUX: Final = frozenset(("linuxbrew",))
-_HOME_ALLOWED_MAC: Final = frozenset(("Shared",))
-_WINDOWS_ALLOWED: Final = frozenset((*_HOME_ALLOWED, "Public", "Default", "All Users"))
+_HOME_ALLOWED_MAC: Final = frozenset(("shared",))
+_WINDOWS_ALLOWED: Final = frozenset((*_HOME_ALLOWED, "public", "default", "all users"))
 _UID_RUNTIME: Final = re.compile(r"/run/user/\d{1,10}(?!\w)")
 
 
@@ -606,7 +610,7 @@ def _home_checker(allowed: frozenset[str]) -> Callable[[str, re.Match[str]], boo
     def ok(text: str, m: re.Match[str]) -> bool:
         if not _path_start_ok(text, m.start()):
             return False
-        name = m.group("name")
+        name = m.group("name").casefold()
         if name in _HOME_ALLOWED or name in allowed:
             return False
         return not (name[0] == "%" or set(name) <= {"."})
@@ -621,7 +625,7 @@ def _find_windows_home(text: str) -> Iterator[Span]:
         drive = _DRIVE_BEFORE.match(text[max(0, m.start() - 4) : m.start()][::-1])
         if drive is None:
             continue
-        name = m.group("name")
+        name = m.group("name").casefold()
         if name in _WINDOWS_ALLOWED or set(name) <= {"."}:
             continue
         yield (m.start() - drive.end(), m.end(), "path.home")

@@ -82,7 +82,9 @@ class _HTML(HTMLParser):
                 self.destinations.append((value, self.getpos()[0]))
 
 
-def _check_destination(value: str, path: str, files: Collection[str]) -> None:
+def _check_destination(
+    value: str, path: str, files: Collection[str], folders: Collection[str]
+) -> None:
     try:
         if not value.isprintable():
             raise ValueError
@@ -108,7 +110,10 @@ def _check_destination(value: str, path: str, files: Collection[str]) -> None:
                 parts.pop()
             elif part not in ("", "."):
                 parts.append(part)
-        if "/".join(parts) not in files:
+        target_path = "/".join(parts)
+        if not parts or target_path in folders:
+            return
+        if target_path not in files or target.endswith("/"):
             if re.fullmatch(r"[\w-]+", target):
                 raise HarnessError("skill_link_placeholder")
             raise ValueError
@@ -117,8 +122,17 @@ def _check_destination(value: str, path: str, files: Collection[str]) -> None:
 
 
 def check_text(
-    path: str, text: str, files: Collection[str], extra: Collection[str]
+    path: str,
+    text: str,
+    files: Collection[str],
+    extra: Collection[str],
+    *,
+    folders: Collection[str] | None = None,
 ) -> list[TextIssue]:
+    if folders is None:
+        folders = {
+            str(parent) for rel in files for parent in PurePosixPath(rel).parents
+        }
     regions = markdown.spans(text)
     newlines = [m.start() for m in re.finditer("\n", text)]
     issues: list[TextIssue] = []
@@ -128,7 +142,7 @@ def check_text(
 
     def link(value: str, number: int) -> None:
         try:
-            _check_destination(value, path, files)
+            _check_destination(value, path, files, folders)
         except HarnessError as failure:
             issues.append(TextIssue(failure.code, number))
 
@@ -137,21 +151,10 @@ def check_text(
             TextIssue("skill_tool_reference", line(pos))
             for pos in set(tool_positions(text, extra, regions))
         )
-    refs: list[tuple[str, int]] = []
-    definitions: set[str] = set()
     for span in regions:
-        if span.kind not in ("link", "reference", "definition"):
-            continue
-        value = markdown.unescape(text[span.start : span.end])
         if span.kind == "link":
+            value = markdown.unescape(text[span.start : span.end])
             link(html.unescape(value), line(span.start))
-        elif span.kind == "reference":
-            refs.append((" ".join(value.casefold().split()), line(span.start)))
-        else:
-            definitions.add(" ".join(value.casefold().split()))
-    for label, number in refs:
-        if label not in definitions:
-            issues.append(TextIssue("skill_link_invalid", number))
     if "<" in text:
         parser = _HTML()
         parser.feed(markdown.mask_code(text))

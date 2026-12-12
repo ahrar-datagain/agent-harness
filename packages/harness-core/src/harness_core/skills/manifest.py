@@ -130,11 +130,16 @@ def folders(root: Path, *, checkout: bool = False) -> tuple[str, ...]:
     )
 
 
-def entries(folder: Path, *, nested_git: list[str] | None = None) -> tuple[Entry, ...]:
+def entries(
+    folder: Path,
+    *,
+    nested_git: list[str] | None = None,
+    folders: set[str] | None = None,
+) -> tuple[Entry, ...]:
     return tuple(
         Entry(rel, info.st_size, tree.read(folder / rel, info, digest=True).hex())
         for rel, info in tree.inventory(
-            folder, checkout=True, nested_git=nested_git
+            folder, checkout=True, nested_git=nested_git, folders=folders
         ).items()
     )
 

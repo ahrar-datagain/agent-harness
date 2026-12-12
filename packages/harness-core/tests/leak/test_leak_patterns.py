@@ -529,7 +529,9 @@ def test_documentation_homes(name: str) -> None:
         ("C:" + "\\\\Users", "\\\\"),
     ):
         assert not found(rs, sep.join([prefix, name, "file"]))
-        for other in (name + "1", name.upper(), word()):
+        for sample in (name.upper(), name.title()):
+            assert not found(rs, sep.join([prefix, sample, "file"]))
+        for other in (name + "1", name.upper() + "1", word()):
             assert found(rs, sep.join([prefix, other, "file"])) == {(1, 1, "path.home")}
 
 
@@ -540,3 +542,25 @@ def test_exact_example_address_domain() -> None:
         assert any(p == "person.email" for _, _, p in found(rules, local + other))
     for example in ("acme.com", "ACME.COM"):
         assert not found(rules, local + example)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "sep"), [("xo" + "xb-", "-"), ("github" + "_pat_", "_")]
+)
+def test_grouped_placeholder(prefix: str, sep: str) -> None:
+    sample = prefix + sep.join(["x" * 4] * 10)
+    assert not found(Ruleset.local(), sample)
+    assert found(Ruleset.local(), sample[:-1] + "y")
+
+
+@pytest.mark.parametrize("end", [b"\n", b"\r\n", b"\t ", b"\xe9", b"\xe9 \r\n"])
+def test_basic_decoded_text(end: bytes) -> None:
+    text = (
+        "Basic "
+        + base64.b64encode(word().encode() + b":" + word().encode() + end).decode()
+    )
+    for classes in (STRICT, PRODUCT):
+        rs = Ruleset.local(classes=classes)
+        assert found(rs, text) == {(1, 1, "token.generic")}
+        for value in (b"text:\x00 \r\n", b"text:\tmore", b"text:\x92"):
+            assert not found(rs, "Basic " + base64.b64encode(value).decode())
