@@ -22,11 +22,13 @@ from harness_core.errors import HarnessError
 
 from .scope_fixtures import (
     ENVIRONMENT,
+    EXPIRES,
     LEAD,
     LEAD_RUN,
     PERSON,
     RELEASE,
     TENANT,
+    WORKFLOW,
     Authority,
     ScopeFixture,
     Setup,
@@ -1878,4 +1880,273 @@ def test_effective_exclusions_across_plan_intersect_and_check(
                 (scope.Destination(action, X, "direct"),),
                 request=replace(trial.request, approved=empty),
             )
+            assert not trial.verifier.calls
+
+
+@contextmanager
+def _direct_lead_fixture(
+    action: d.Action,
+    *,
+    source: Literal["person", "policy"] = "person",
+    targets: tuple[str, ...] = (X, Y),
+    exclusions: tuple[str, ...] = (),
+) -> Generator[ScopeFixture[scope.LeadScopeRequest]]:
+    from harness_core.checks import scope
+
+    with prepare("acme", action="plan", targets=targets, role="lead") as setup:
+        approved = d.Scope(
+            1,
+            WORKFLOW,
+            LEAD,
+            "lead",
+            LEAD,
+            (action,),
+            targets,
+            (),
+            exclusions,
+            EXPIRES,
+        )
+        origin = PERSON if source == "person" else replace(PERSON, source="policy")
+        pin = setup.store.append(
+            grant_event(setup.store, f"direct-{action}", approved, origin=origin),
+            expected_revision=0,
+        ).version
+        taken = read(setup.store, pin, approved, LEAD_RUN)
+        assert taken.verdict == "allow" and taken.scope == pin
+        lead_target = a.leadership_target(
+            setup.routes,
+            setup.claims,
+            environment=ENVIRONMENT,
+            release_id=RELEASE,
+        )
+        assert isinstance(lead_target, str)
+        auth = Authority(
+            {
+                (setup.leadership, LEAD, "lead", "verify", lead_target, LEAD_RUN),
+                (
+                    pin,
+                    LEAD,
+                    "lead",
+                    action,
+                    scope.target_set_id(tuple(approved.effective)),
+                    LEAD_RUN,
+                ),
+            }
+        )
+        req = scope.LeadScopeRequest(
+            taken,
+            setup.routes,
+            setup.claims,
+            ENVIRONMENT,
+            LEAD,
+            LEAD_RUN,
+            WORKFLOW,
+            1,
+            RELEASE,
+            approved=approved,
+        )
+        yield ScopeFixture(
+            setup.store, req, auth, setup.clock, setup.original, setup.leadership
+        )
+
+
+@pytest.mark.parametrize("source", ["person", "policy"])
+@pytest.mark.parametrize("action", ["publish", "release", "deploy"])
+def test_lead_direct_publish_release_deploy_allowed(
+    source: Literal["person", "policy"],
+    action: Literal["publish", "release", "deploy"],
+) -> None:
+    from harness_core.checks import scope
+
+    with _direct_lead_fixture(action, source=source, targets=(X, Y)) as trial:
+        batch = (
+            scope.Destination(action, X, "remote"),
+            scope.Destination(action, Y, "remote"),
+        )
+        out = Sink()
+        res = effect(trial, batch, receiver=out)
+        assert res.verdict == "allow" and res.scope == trial.request.intake.scope
+        out.expect((X, Y))
+        single_out = Sink()
+        single = effect(
+            trial, (scope.Destination(action, X, "direct"),), receiver=single_out
+        )
+        assert single.verdict == "allow"
+        single_out.expect((X,))
+
+
+@pytest.mark.parametrize("action", ["publish", "release", "deploy"])
+def test_lead_delegated_publish_release_deploy_holds(
+    action: Literal["publish", "release", "deploy"],
+) -> None:
+    from harness_core.checks import scope
+
+    with scope_fixture("acme", action=action, targets=(X, Y), role="lead") as trial:
+        trial.verifier.calls.clear()
+        blocked = denied(trial, (scope.Destination(action, X, "remote"),))
+        assert blocked.reason == "direct-grant"
+        assert not trial.verifier.calls
+
+    # Defense in depth: even with parent=None on the body, snapshot provenance must be direct.
+    with _direct_lead_fixture(action, source="person", targets=(X, Y)) as trial:
+        pin = trial.request.intake.scope
+        assert pin
+        actual = trial.store.check_many
+
+        def delegated_view(versions: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+            return tuple(
+                replace(
+                    v,
+                    provenance=replace(v.provenance, source="delegation"),
+                )
+                if v.version == pin and v.provenance is not None
+                else v
+                for v in actual(versions)
+            )
+
+        with patch.object(trial.store, "check_many", side_effect=delegated_view):
+            blocked = denied(trial, (scope.Destination(action, X, "remote"),))
+        assert blocked.reason == "direct-grant"
+
+
+@pytest.mark.parametrize("action", ["publish", "release", "deploy"])
+def test_lead_direct_publish_release_deploy_guardrails(
+    action: Literal["publish", "release", "deploy"],
+) -> None:
+    from harness_core.checks import scope
+
+    # Grant that does not list the action holds.
+    with _direct_lead_fixture("plan", source="person", targets=(X, Y)) as wrong_action:
+        wrong_action.verifier.calls.clear()
+        blocked = denied(wrong_action, (scope.Destination(action, X, "remote"),))
+        assert blocked.reason == "action"
+        assert not wrong_action.verifier.calls
+
+    # Wrong target and excluded target hold before any verifier call; effective target allows.
+    with _direct_lead_fixture(
+        action, source="policy", targets=(X, Y), exclusions=(Y,)
+    ) as trial:
+        ok = Sink()
+        assert (
+            effect(
+                trial, (scope.Destination(action, X, "remote"),), receiver=ok
+            ).verdict
+            == "allow"
+        )
+        ok.expect((X,))
+        for bad_target in (NOTE, Y):
+            trial.verifier.calls.clear()
+            blocked = denied(trial, (scope.Destination(action, bad_target, "remote"),))
+            assert blocked.reason == "wrong-target"
+            assert not trial.verifier.calls
+
+        # Expired direct grant holds.
+        trial.clock.advance(86400)
+        expired = denied(trial, (scope.Destination(action, X, "remote"),))
+        assert expired.reason == "revoked"
+
+    # Superseded direct grant holds.
+    with _direct_lead_fixture(action, source="person", targets=(X, Y)) as trial:
+        ok = Sink()
+        assert (
+            effect(
+                trial, (scope.Destination(action, X, "remote"),), receiver=ok
+            ).verdict
+            == "allow"
+        )
+        ok.expect((X,))
+        old_pin = trial.request.intake.scope
+        assert old_pin
+        newer = replace(trial.request.approved, targets=(Y,))
+        trial.store.append(
+            grant_event(
+                trial.store,
+                f"direct-{action}",
+                newer,
+                generation=2,
+                sequence=2,
+                origin=PERSON,
+            ),
+            expected_revision=old_pin.revision,
+        )
+        superseded = denied(trial, (scope.Destination(action, X, "remote"),))
+        assert superseded.reason == "revoked"
+
+
+@pytest.mark.parametrize("action", ["publish", "release", "deploy"])
+def test_reviewer_watcher_reader_cannot_publish_release_deploy(
+    action: Literal["publish", "release", "deploy"],
+) -> None:
+    from harness_core.checks import scope
+
+    for assigned_role in ("reviewer", "watcher"):
+        with scope_fixture(
+            "acme",
+            action=action,
+            targets=(X,),
+            role=assigned_role,
+        ) as trial:
+            trial.verifier.calls.clear()
+            blocked = denied(trial, (scope.Destination(action, X, "remote"),))
+            assert blocked.reason == "action"
+            assert not trial.verifier.calls
+
+    # Reader with a direct person grant still cannot execute publish/release/deploy.
+    with prepare("acme", action="plan", targets=(X,), role="lead") as setup:
+        reader_actor = digest("reader")
+        reader_scope = d.Scope(
+            1,
+            WORKFLOW,
+            reader_actor,
+            "reader",
+            LEAD,
+            (action,),
+            (X,),
+            (),
+            (),
+            EXPIRES,
+        )
+        pin = setup.store.append(
+            grant_event(setup.store, f"reader-{action}", reader_scope, origin=PERSON),
+            expected_revision=0,
+        ).version
+        taken = read(setup.store, pin, reader_scope, LEAD_RUN)
+        assert taken.verdict == "allow"
+        req = scope.LeadScopeRequest(
+            taken,
+            setup.routes,
+            setup.claims,
+            ENVIRONMENT,
+            reader_actor,
+            LEAD_RUN,
+            WORKFLOW,
+            1,
+            RELEASE,
+            approved=reader_scope,
+        )
+        auth = Authority()
+        out = Sink()
+        res = scope.check_current_scope(
+            setup.store,
+            req,
+            (scope.Destination(action, X, "remote"),),
+            verifier=auth,
+        )
+        assert res.verdict == "hold" and res.reason == "action"
+        assert not auth.calls
+        out.expect()
+
+    # Lead still cannot perform edit/write/test/build/delegate even with a direct person grant.
+    non_lead_actions: tuple[d.Action, ...] = (
+        "edit",
+        "write",
+        "test",
+        "build",
+        "delegate",
+    )
+    for forbidden in non_lead_actions:
+        with _direct_lead_fixture(forbidden, source="person", targets=(X,)) as trial:
+            trial.verifier.calls.clear()
+            blocked = denied(trial, (scope.Destination(forbidden, X, "direct"),))
+            assert blocked.reason == "action"
             assert not trial.verifier.calls

@@ -268,6 +268,9 @@ def _verified(
     )
 
 
+_DIRECT_LEAD_ACTIONS: tuple[d.Action, ...] = ("publish", "deploy", "release")
+
+
 def _role_permits(role: d.Role, action: d.Action) -> bool:
     if action in ("read", "investigate", "report", "verify"):
         return True
@@ -276,7 +279,14 @@ def _role_permits(role: d.Role, action: d.Action) -> bool:
     if role == "watcher":
         return action == "watch"
     if role == "lead":
-        return action in ("plan", "send", "review", "approve", "approve_unit")
+        return action in (
+            "plan",
+            "send",
+            "review",
+            "approve",
+            "approve_unit",
+            *_DIRECT_LEAD_ACTIONS,
+        )
     return role == "writer" and action in (
         "edit",
         "write",
@@ -342,6 +352,11 @@ def _snapshot(
     ):
         return refuse("scope")
     if isinstance(request, LeadScopeRequest):
+        if destinations[0].action in _DIRECT_LEAD_ACTIONS and (
+            grant.provenance.source not in ("person", "policy")
+            or grant.record.parent is not None
+        ):
+            return refuse("direct-grant")
         lead = a.check_leadership(
             by_pin[leadership],
             request.routes,
@@ -517,6 +532,8 @@ def _check(
                 assigned.reason or "assignment", assigned.remedy or "verify_assignment"
             )
     else:
+        if action in _DIRECT_LEAD_ACTIONS and body.parent is not None:
+            return _hold("direct-grant")
         lead_target = a.leadership_target(
             routes,
             claims,
@@ -565,10 +582,12 @@ def check_current_scope(
     policy, claims and approvals. For ScopeRequest, assignment authority uses
     assignment_intent; for LeadScopeRequest, leadership verification uses
     assignment.leadership_target (binding claims, environment, release and
-    approved route). The action scope target is target_set_id of Scope.effective
-    (approved targets minus exclusions), including for a singleton. An empty
-    effective set never reaches the verifier. Local membership restricts each
-    use to that set. A changed destination requires another complete check.
+    approved route). Lead publish, release and deploy actions require a direct
+    person or policy grant (never a delegated scope). The action scope target is
+    target_set_id of Scope.effective (approved targets minus exclusions),
+    including for a singleton. An empty effective set never reaches the verifier.
+    Local membership restricts each use to that set. A changed destination
+    requires another complete check.
 
     Only allow applies to the returned tuple. Dependency views on a hold are
     diagnostic only. External commits need their own final authorization.
