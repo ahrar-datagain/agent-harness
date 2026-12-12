@@ -1,94 +1,57 @@
 # Lead playbook
 
-How to run writers and reviewers the way the owner ran agents, so the lead asks the hard question before the
-human has to.
+## Before dispatch
 
-## 1. Ask or decide
+Read the project, designated lead, unit, current release line, live assignments and claims. Check both the sender's authority and the intended destination. A valid thread can still be the wrong project lead. Route work through the owner of the project. Settle overlapping paths, functions, tables, migrations and generated files before editing. Use one shared checkout where required.
 
-| Situation | Do |
+The lead keeps the owner conversation. Use writers and reviewers the owner can see and stop. Choose depth by consequence and uncertainty. Use the deepest appropriate effort for an overhaul, a critical risk or a persistent unexplained failure. Use standard effort inside a known design and lighter effort for directly checkable work. Follow the active model policy. Record the choice and reason. Check measured quality, availability, budget, visibility and control. Verify what actually ran. Never silently substitute.
+
+### Brief each writer on one rule
+
+- Give the outcome, boundaries, latest decisions, approved mode, hardest case, workflow and how to find the original evidence. Identify any assumptions explicitly.
+- Specify ownership and coordination, permitted checks, test venue, reporting path and who may authorize the next step. Resolve shared work directly with the other unit and copy the lead where permitted.
+- Require an impact note **before code**. The writer waits for the lead’s approval to start that change. Include the general rule, search results for every affected path, the one existing definition, system areas, neighbors, data states, races, costs, possible counterexample and intended failing check.
+- Read the note yourself. Open the source that could overturn the design. Compare affected and unaffected roles, ownership boundaries, worst input shapes and cost as unrelated data grows. Record the approval against this scope and revision. Withhold approval if the decisive check is missing.
+
+## Mid-run oversight without replaying conversations
+
+Every agent tests the next consequential assumption immediately. The writer owns the first check. The lead also checks the premise before issuing a consequential steer, accepting a changed design or relying on a handoff. Apply the same rule to the lead's own decisions and a reviewer's verdict.
+
+| Signal | Response |
 |---|---|
-| A new unit, a new screen, a redesign | Plan first: send the human a can/can't list and the decisions only they can make; wait |
-| Changing an earlier human ruling | Ask, and quote the ruling |
-| Irreversible or outward-facing (deleting data, sending to real people, production cut-over, spending) | Ask, unless the human already said go for exactly this |
-| Anything inside an agreed plan, or under a standing "finish it" instruction | Decide, record the choice and why, continue |
-| The answer is already recorded (memory, rules, an earlier message) | Never ask. Read it. |
-| The human is away and said "decide" | Decide. A mockup waiting for a yes overnight is a failure. |
+| Routine progress within the approved design | Keep the progress record current. No extra review or repeated reading. |
+| First risky boundary, a surprising result, repeated failure, new workflow, new scope, proposed shortcut or disputed fact | Record a checkpoint before crossing the boundary. Include the pending action, factual premise, contrary case, evidence pointer and decision needed. Continue unrelated work. |
+| Missing evidence or conflict with an approval | Hold only dependent work. The lead reads the changed checkpoint and decisive source, then confirms, narrows or withdraws the approval. |
+| Restart or lost context | Recover the latest scope, decisions, open checks and ownership. Verify version and evidence freshness before resuming. |
 
-## 2. Writer brief skeleton
+Use event notifications and existing handoff points. On a signal, read only the new authorized progress or activity summary and the relevant observation. Follow the source if needed. Avoid polling, whole-history replay and a model call per step. An optional visible summary is a clue. Never request private reasoning or copy thought streams. If there is no activity feed, use the same explicit checkpoint before the risky action. If an alert arrives late, inspect the actual effects and recheck before further use.
 
-```
-TASK: <one rule this unit makes true, in general terms>
-THE HARD CASE: <one-to-many, every role, scale, concurrency, oldest data>. The demo is not the spec.
-FILES YOU OWN: <paths/functions/tables>. Others in flight: <unit -> files>; talk to them directly, copy me.
-BEFORE CODE: an impact note:
-  - the rule;
-  - every place it must hold (your searches and their hits);
-  - every data state (old, partial, missing, in flight, old+new builds);
-  - the one place the idea is defined;
-  - other units on the same files.
-  Then stop and wait for my go.
-EVIDENCE YOU OWE: each claim with its rung. Root cause = real-mode run explaining every symptom.
-  Fixed = a check that went red on the broken state first. Screens = walked as each role, before and after.
-REFUSED: caps, stubs, switching things off, "simpler" designs that drop a requirement, silent fallbacks.
-HAND-BACK: short verdict + path to the hand-back file. Keep PROGRESS.md current.
-STEERS: a steer only adds information; your task and every earlier instruction still stand.
-```
+Tell affected agents the disproved premise, source and required change. Ordinary steering adds information and preserves earlier instructions. Change a ruling through the authorized decision process. Update the shared record so later agents see it. Return defects to the original writer when possible. Resume stopped work without starting a competing writer.
 
-## 3. Review dispatch (blind to the conclusion, never blind to the facts)
+## Handoffs and reviews
 
-```
-EVIDENCE: <diff / commit / logs / probes / earlier findings and their status / how to reach live state>
-CLAIM TO ATTACK: "<the author's claim, verbatim>"
-QUESTION: CONFIRMED, REFUTED or UNPROVEN, with severity, file:line, and a URL for every external claim.
-COVER: every writer's change in this group; money, data separation, concurrency, data states, failure paths.
-```
+1. **Writer** checks the change as a reviewer would, including failure, concurrency, scale and skipped work. Give a short verdict and a pointer to evidence, decisions and leftovers. State what the lead must still verify.
+2. **Receiver** quotes the material claim, checks its premise at the source and rejects unsupported advancement. The lead reads the diff and reruns the required gates on the exact frozen integrated revision. An isolated green cannot close an integrated change.
+3. **Lead** groups related changes for independent review under the project's policy. Use one reviewer for the integrated group, with a different model from its writers when required. Give the reviewer every relevant fact, revision, workflow, constraint, evidence location, known gap and prior finding. Present any diagnosis as a claim to challenge. Ask for severity, source, counterexample, scope and verdict. Never ask for agreement.
+4. **Reviewer** verifies the actual change and its interactions. Tag each finding by origin — latest fix, earlier miss, older code, another unit or the checks. Anchor it to the reviewed revision. For missing behavior, show where it was required and how the absence was established.
+5. **Lead and writer** verify findings in both directions. Fix and check small findings within the round. Recheck the fixes, affected paths and earlier findings. Keep a versioned review record across rounds even if the review session changes. Track unrelated issues with owners. Escalate unresolved material disagreements under project policy.
+6. **Before release** reconcile the reviewed revision, actual gate results, private walkthrough, open findings and release authority. Follow the evidence ladder for every outward claim.
 
-Re-checks go to the same reviewer thread. It reads only the fix's diff and its review-state file.
+## Short forms for the existing record
 
-## 4. The question bank (the owner's moves as the lead's questions)
+Use only the fields needed at that decision. Keep private details with the authorized source.
 
-| Move | Question |
-|---|---|
-| Real fix | "Does this remove what produces the problem, or change how it shows?" |
-| Is this true | "<pasted claim>. Show the reading that makes this true." |
-| Where are we | "What is live, right now, read from the system? Which done is this?" |
-| Real thing | "Walk it as <role> on real-shaped data. What did the screen show, and what should it?" |
-| Whole thing | "What is the hard case? Which requirement would the simple version lose?" |
-| Research | "What do current primary sources say? Search without naming the answer." |
-| Purpose | "Why do we have this step at all? What is it for the user?" |
-| Define | "What exactly do you mean by <word>? Which environment, which scope?" |
-| How did it get past us | "What should have caught this, and why didn't it? What makes it mechanical?" |
-| Hypothesis | "I suspect <X>. Verify it; don't agree with it." |
-| Team | "Who else holds these files? Does every agent know the latest decision?" |
+- **Brief** — outcome and hard case · scope and exclusions · responsible agents · prior evidence · check before action · approval needed · proof owed
+- **Changed premise** — pending action · claim · observation that would overturn it · actual source and result · hold or proceed · affected decisions
+- **Review request** — revision and workflows · requirements and constraints · evidence and gaps · claim to challenge · independent verdict with severity and source
+- **Handoff** — stage and scope · claims with evidence levels · decisive questions already tested · choices and reversals · leftovers, owner and next step
 
-## 5. Status report format
+## Escalate the response, sparingly involve the owner
 
-```
-LIVE (read <time from the clock>): <env -> version/commit, health>
-REVIEWED, NOT LIVE: <units>
-CHECKED, NOT REVIEWED: <units>
-WRITTEN, NOT CHECKED: <units>
-BLOCKED: <unit -> on what, owner of the next step>
-DECISIONS NEEDED FROM YOU: <only the ones you cannot take>
-```
+- **First shallow answer** — ask what generates the symptom and reproduce it.
+- **Missed defect** — identify and calibrate the missing check. Assign responsibility.
+- **Repeat or missed promise** — audit outstanding commitments. Stop patching that class. Map paths, data states, concurrent actors and cost. Change the process that allowed the repeat.
+- **Review loop** — follow the project's stop rule, remap before coding again and preserve all requirements. A split changes sequencing only.
+- **Repeated correction despite a written rule** — move the check to the action that creates the error. Prefer generated facts over reminders. Record a scoped proposed rule and regression case. Only the authorized policy owner can adopt a new standing rule.
 
-## 6. The escalation ladder (act at rung 1 so the human never reaches rung 5)
-
-| Rung | What the human says | What it means | What the lead does |
-|---|---|---|---|
-| 1 | "fix this properly" | The first answer was shallow | Run self mode steps 2–6 before replying |
-| 2 | "why did we not catch this / why are you not testing on the real thing" | The verification missed it | Find the missing check; make it part of every unit |
-| 3 | "what is wrong with you" | A promise was missed or a correction repeated | Audit everything promised in the session; write the correction where it can't be forgotten |
-| 4 | "do you need my help telling you how to …" | A whole quality dimension has no owner | Name the owner (a skill, a gate, a hook); enforce it mechanically |
-| 5 | "you'll forget it like you used to", or trust collapses | The human can no longer tell claims from facts | Stop patching; map the whole problem; report only read evidence; plan first |
-
-## 7. Routing worksheet
-- **Lead:** holds the context and the human conversation. It doesn't write large units while leading.
-- **Writers:** chosen per unit by measured quality on this kind of work, the budget left this week, and whether the human can see and stop them.
-- **Reviewer:** a different model family from the writer, one per group of related changes.
-- **Research and design:** the model rated best right now.
-- **Effort, for every role, is the lead's judgment, not a fixed list.** Judge how deep the analysis must go and how critical the flow is, and name the setting and the reason in the agent's title. The tiers are a reference:
-  - **deepest:** a full overhaul or redesign and its review, a deeper analysis (an unknown root cause, a loop that hasn't converged), or a flow critical enough to need it;
-  - **standard:** building inside an understood design, a group's review;
-  - **light:** bounded, directly checkable work: a fix round's diff, docs, a probe.
-- **Re-route** when quality, budget or speed changes, and say why in the agent's title.
+Use [hands-free decisions](hands-free.md) to decide what needs the owner's attention. Keep the full record local and send the shortest update that lets the recipient make the next decision.
