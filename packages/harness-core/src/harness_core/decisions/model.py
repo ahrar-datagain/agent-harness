@@ -196,16 +196,39 @@ def publication(value: object, codec: PublicationCodec | None) -> PublicationLik
         raise HarnessError("decision_publication_invalid") from None
 
 
+_PATTERNS = {
+    "digest": re.compile("[0-9a-f]{64}"),
+    "event_id": re.compile("[0-9a-f]{32}"),
+    "tree": re.compile("[0-9a-f]{40}"),
+    "finding": re.compile(r"F-[1-9][0-9]*"),
+}
+
+
+class _Field:
+    """Resolve the finite schema once. Never cache a submitted value."""
+
+    def __init__(self, hint: Any) -> None:
+        self.hint = hint
+        self.origin = get_origin(hint)
+        self.args = get_args(hint)
+        self.children: tuple[_Field, ...] = (
+            tuple(_Field(arg) for arg in self.args if arg not in (type(None), Ellipsis))
+            if self.origin in (UnionType, tuple)
+            else ()
+        )
+
+
 @cache
-def _spec(cls: type[Fact]) -> dict[str, Any]:
+def _spec(cls: type[Fact]) -> dict[str, _Field]:
     annotations = get_type_hints(cls, include_extras=True)
-    return {f.name: annotations[f.name] for f in fields(cls)}
+    return {f.name: _Field(annotations[f.name]) for f in fields(cls)}
 
 
-def _value(hint: Any, value: Any, *, wire: bool, codec: PublicationCodec | None) -> Any:
+def _value(
+    spec: _Field, value: Any, *, wire: bool, codec: PublicationCodec | None
+) -> Any:
     """One closed decoder for both constructors and wire inputs. Never coerce primitive types."""
-    origin = get_origin(hint)
-    args = get_args(hint)
+    hint, origin, args = spec.hint, spec.origin, spec.args
     if origin is Annotated:
         base, name = args
         require(type(value) is base)
@@ -214,27 +237,14 @@ def _value(hint: Any, value: Any, *, wire: bool, codec: PublicationCodec | None)
         elif base is int:
             require(value >= int(name == "positive"))
         else:
-            require(
-                re.fullmatch(
-                    {
-                        "digest": "[0-9a-f]{64}",
-                        "event_id": "[0-9a-f]{32}",
-                        "tree": "[0-9a-f]{40}",
-                        "finding": r"F-[1-9][0-9]*",
-                    }[name],
-                    value,
-                )
-                is not None
-            )
+            require(_PATTERNS[name].fullmatch(value) is not None)
     elif origin is Literal:
         require(type(value) is str and value in args)
     elif origin is UnionType:
         if value is None and type(None) in args:
             return None
-        for alternative in args:
-            if alternative is type(None):
-                continue
-            if alternative is PublicationLike:
+        for alternative in spec.children:
+            if alternative.hint is PublicationLike:
                 return _value(alternative, value, wire=wire, codec=codec)
             try:
                 return _value(alternative, value, wire=wire, codec=codec)
@@ -244,12 +254,12 @@ def _value(hint: Any, value: Any, *, wire: bool, codec: PublicationCodec | None)
     elif origin is tuple:
         require(type(value) is (list if wire else tuple))
         return tuple(
-            _value(args[0], item, wire=wire, codec=codec)
+            _value(spec.children[0], item, wire=wire, codec=codec)
             for item in cast(tuple[Any, ...], value)
         )
     elif hint is PublicationLike:
         if wire:
-            return publication(value, codec)
+            value = publication(value, codec)
         require(isinstance(value, PublicationLike))
     elif issubclass(hint, Fact):
         if wire:
@@ -264,14 +274,16 @@ def _value(hint: Any, value: Any, *, wire: bool, codec: PublicationCodec | None)
 
 
 def _wire(value: Any) -> Any:
+    if value is None or type(value) in (str, int, bool):
+        return value
+    if type(value) is tuple:
+        return [_wire(item) for item in cast(tuple[Any, ...], value)]
     if isinstance(value, Fact):
         return value.to_dict()
     if isinstance(value, StrEnum):
         return value.value
     if isinstance(value, PublicationLike):
         return value.to_dict()
-    if type(value) is tuple:
-        return [_wire(item) for item in cast(tuple[Any, ...], value)]
     return value
 
 
@@ -294,12 +306,15 @@ class Fact:
             raise HarnessError("decision_invalid")
         data = cast(dict[str, object], value)
         require(data.keys() == spec.keys())
-        return cls(
-            **{
-                name: _value(hint, data[name], wire=True, codec=stamp_codec)
-                for name, hint in spec.items()
-            }
-        )
+        # _value already checks every field, including nested facts and the
+        # publication protocol. A second constructor pass repeats all those checks.
+        # Publish the frozen object only after its cross-field invariants hold.
+        result = object.__new__(cls)
+        for name, hint in spec.items():
+            value = _value(hint, data[name], wire=True, codec=stamp_codec)
+            object.__setattr__(result, name, value)
+        result.validate()
+        return result
 
     def to_dict(self) -> dict[str, object]:
         return {name: _wire(getattr(self, name)) for name in _spec(type(self))}

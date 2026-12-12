@@ -110,7 +110,7 @@ class Row(NamedTuple):
             ]
         )
 
-    def envelope(self, stream: str) -> VersionRef:
+    def envelope(self, stream: str, ref: RecordRef | None = None) -> VersionRef:
         require(
             self.checksum(stream) == self.seal
             and self.op in ("append", "invalidate")
@@ -118,7 +118,10 @@ class Row(NamedTuple):
             and int(self.seq) > 0,
             "decision_gap",
         )
-        ref = RecordRef.from_dict(json.loads(self.ref))
+        # A known body already validated this exact reference. Unknown or
+        # damaged payloads must still be independently addressable.
+        if ref is None or canonical(ref.to_dict()).encode() != self.ref:
+            ref = RecordRef.from_dict(json.loads(self.ref))
         require(
             family_key(ref.family) == self.f
             and digest([ref.key.tenant, ref.key.project]) == stream,
@@ -246,8 +249,6 @@ def resolve(
     row = Row(*data[:-3])
     successor, edges, previous = data[-3:]
     require(row.prev == (ZERO if row.p == 1 else previous), "decision_gap")
-    version = row.envelope(store.root.name)
-    fact = Fact(row, version, retired=successor)
     try:
         require(row.intact(), "decision_payload")
         require(
@@ -255,6 +256,12 @@ def resolve(
             "decision_generation",
         )
         event = model.decode(row.body.decode(), stamp_codec=store.codec)
+    except (HarnessError, UnicodeError) as exc:
+        issue = exc.code if isinstance(exc, HarnessError) else "decision_payload"
+        return Fact(row, row.envelope(store.root.name), issue=issue, retired=successor)
+    version = row.envelope(store.root.name, event.ref)
+    fact = Fact(row, version, retired=successor)
+    try:
         require(
             event.ref == version.ref
             and event.event_id == row.eid
@@ -313,7 +320,7 @@ class Snapshot:
     def read(
         cls, db: sqlite3.Connection, store: contract.Store, families: Iterable[Family]
     ) -> Snapshot:
-        roots = {family_key(f) for f in families}
+        roots = {family_key(f) for f in set(families)}
         heads: dict[str, int | None] = {}
         data: dict[int, tuple[Any, ...]] = {}
         params = {
