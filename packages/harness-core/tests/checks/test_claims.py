@@ -3061,32 +3061,35 @@ def test_sweep_words_are_not_a_review(
     assert refused.decision == ("hold", "implied-promotion", "invalid")
 
 
-@pytest.mark.parametrize(
-    ("mixed", "reviewed"), [(False, True), (False, False), (True, True)]
-)
-def test_one_review_and_two_sweeps_in_the_release(
-    lifetime: ExitStack, mixed: bool, reviewed: bool
-) -> None:
+def release_with_two_sweeps(
+    lifetime: ExitStack,
+    *,
+    mixed: bool = False,
+    reviewed: bool = True,
+    shared: bool = False,
+    first_dates: tuple[int, ...] = (),
+    second_dates: tuple[int, ...] = (20, 30),
+) -> c.ClaimResult:
     from .test_stages import direct_trial
 
     handoff = sweeps.Handoffs(lifetime)
-    clean = release_sweep(handoff, "r43", (), ())
-    kept = release_sweep(handoff, "r44", (20,), (30,))
+    revision = "r43" if shared else "r44"
+    first_pair = release_sweep(handoff, "r43", first_dates[:1], first_dates[1:])
+    second_pair = release_sweep(handoff, revision, second_dates[:1], second_dates[1:])
     db = handoff.projects["acme"].store
     rows = [
         {"stage": "reviewed", "target": "search", "revision": rev, "source": name}
-        for rev, name in (("r42", "review"), ("r43", "clean"), ("r44", "kept"))
+        for rev, name in (("r42", "review"), ("r43", "first"), (revision, "second"))
     ]
     step: Facts = {
         "boundary": "release",
         "text": "Release evidence.",
         "rows": rows,
-        "promote": rows,
         "sources": {
-            r["source"]: {**r, "observed_at": clean[0].observed_at} for r in rows
+            r["source"]: {**r, "observed_at": first_pair[0].observed_at} for r in rows
         },
     }
-    trial = report_context(db, (digest("search"),), clean[0].request.leadership)
+    trial = report_context(db, (digest("search"),), first_pair[0].request.leadership)
     ctx = direct_trial(
         cast(grants.ScopeFixture[scope.LeadScopeRequest], trial), "release"
     )
@@ -3098,15 +3101,16 @@ def test_one_review_and_two_sweeps_in_the_release(
         revisions={digest(f"r{i}"): f"revision {i}" for i in (42, 43, 44)},
     )
     with prepared(step, receiver) as call:
+        call.request = replace(call.request, promote=call.request.required)
         review, first, second = call.batch.records
         first = replace(
             first,
-            issued=clean,
+            issued=first_pair,
             lineage=replace(first.lineage, issuer="leftovers", reviewed=reviewed),
         )
         second = replace(
             second,
-            issued=kept,
+            issued=second_pair,
             lineage=replace(second.lineage, issuer="leftovers", reviewed=reviewed),
         )
         if mixed:
@@ -3116,7 +3120,16 @@ def test_one_review_and_two_sweeps_in_the_release(
             combined = replace(sweep, uses=(*sweep.uses, extra))
             call.request = replace(call.request, plan=(original, combined, other))
         call.batch = replace(call.batch, records=(review, first, second))
-        answer = call.check()
+        return call.check()
+
+
+@pytest.mark.parametrize(
+    ("mixed", "reviewed"), [(False, True), (False, False), (True, True)]
+)
+def test_one_review_and_two_sweeps_in_the_release(
+    lifetime: ExitStack, mixed: bool, reviewed: bool
+) -> None:
+    answer = release_with_two_sweeps(lifetime, mixed=mixed, reviewed=reviewed)
     print("one review, two sweeps", answer.verdict, answer.reason, answer.statement)
     if mixed:
         assert (answer.status, answer.reason, answer.remedy) == (
@@ -3372,3 +3385,31 @@ def test_open_work_is_accepted_for_only_one_release_and_policy(
             "wrong-proof",
         )
         assert not row.proof and not answer.proof
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "total"),
+    [
+        ((), (), 0),
+        ((), (20, 30), 1),
+        ((20, 30), (), 1),
+        ((20, 30), (20, 30), 2),
+        ((28, 30), (20, 39), 2),
+    ],
+)
+def test_shared_artifact_reports_all_sweeps_once(
+    lifetime: ExitStack, first: tuple[int, ...], second: tuple[int, ...], total: int
+) -> None:
+    answer = release_with_two_sweeps(
+        lifetime, shared=True, first_dates=first, second_dates=second
+    )
+    assert answer.proof and len(answer.proof.claims) == 3
+    expected = [
+        "nothing left over.",
+        "1 known item stays open until 1970-01-01 at 00:00:20 UTC and 1 process keeps running until 1970-01-01 at 00:00:30 UTC.",
+        "2 known items stay open, the first until 1970-01-01 at 00:00:20 UTC and 2 processes keep running, the first until 1970-01-01 at 00:00:30 UTC.",
+    ]
+    assert (
+        answer.statement
+        == "Search, revision 42. Reviewed. At revision 43, " + expected[total]
+    )

@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -211,6 +211,35 @@ def _words(
     return words
 
 
+def _artifact_rows(rows: list[Reading]) -> list[Reading]:
+    """Combine unit counts before wording can hide identical deadlines.
+
+    Never mix a past observation with the present or a different date.
+    """
+    result: list[Reading] = []
+    groups: dict[tuple[str, str | None], list[Sweep]] = {}
+    for row in rows:
+        if row.sweep is not None:
+            key = (row.state, None if row.state == "current" else row.stamp)
+            group = groups.setdefault(key, [])
+            group.append(row.sweep)
+            if len(group) > 1:
+                continue
+        result.append(row)
+    for i, row in enumerate(result):
+        if row.sweep is not None:
+            group = groups[(row.state, None if row.state == "current" else row.stamp)]
+            if len(group) > 1:
+                result[i] = replace(
+                    row,
+                    sweep=Sweep(
+                        items=tuple(t for unit in group for t in unit.items),
+                        processes=tuple(t for unit in group for t in unit.processes),
+                    ),
+                )
+    return result
+
+
 def render(names: DisplayNames, readings: tuple[Reading, ...], zone: ZoneInfo) -> str:
     targets, revisions, environments, owners = map(
         _index, (names.targets, names.revisions, names.environments, names.owners)
@@ -230,7 +259,7 @@ def render(names: DisplayNames, readings: tuple[Reading, ...], zone: ZoneInfo) -
                 current: list[str] = []
                 unknown: list[str] = []
                 older: list[str] = []
-                for r in rows:
+                for r in _artifact_rows(rows):
                     part = _words(r, environments, owners, zone)
                     if r.state in ("absent", "gap", "unproven"):
                         unknown.append(part)
