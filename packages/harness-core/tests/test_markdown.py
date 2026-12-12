@@ -111,3 +111,32 @@ def test_escaped_openers_and_raw_destinations() -> None:
     assert not [s for s in spans(text) if s.kind == "reference"]
     assert markdown.unescape(r"a\(b\)\q\\c\]") == "a(b)\\q\\c]"
     assert markdown.unescape(r"\\(") == r"\("
+
+
+@pytest.mark.parametrize("marker", ["1.", "12)", "  *", "-", "> +"])
+def test_initial_list_code_uses_one_separator_column(marker: str) -> None:
+    text = marker + "     [code](hidden)\r\n"
+    assert [(s.start, s.end) for s in spans(text) if s.kind == "indented_code"] == [
+        (len(marker) + 1, len(text))
+    ]
+    assert [s for s in spans(text) if s.kind == "link"] == []
+    prose = marker + "    [prose](visible)\r\n"
+    assert [prose[s.start : s.end] for s in spans(prose) if s.kind == "link"] == [
+        "visible"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "visible"),
+    [
+        ("1.     first\n       more\n   prose", "1.prose"),
+        ("- prose\n-      code\n- other", "-prose--other"),
+        ("-     first\n\n      more\n  prose", "-prose"),
+        ("-\t\tcode\n-\ttext", "--text"),
+        ("1.\t  prose", "1.prose"),
+        ("paragraph\n1.     code", "paragraph1."),
+        ("paragraph\n2.     prose", "paragraph2.prose"),
+    ],
+)
+def test_list_code_boundaries(text: str, visible: str) -> None:
+    assert "".join(mask_code(text).split()) == visible

@@ -271,6 +271,12 @@ class TimeVerdict(NamedTuple):
 
 # Detection is independent of the wall clock. Find clock tokens only after the
 # structural pass, then evaluate the roles of the individual tokens in prose.
+# A signed zone qualifies a clock or a zone name. Normalize only the suffix
+# before tokenization, preserving UTC/GMT labels and the following prose.
+_OFFSET = re.compile(
+    r"(\b(?:UTC|GMT)|:\d\d(?:[.,]\d++)?)\s*[+−-](?:[01]\d|2[0-3]):?[0-5]\d(?![\d:])",
+    re.I,
+)
 _TIME = re.compile(
     r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
     r"|(?P<dot>(?<![\w.])(?:[01]?\d|2[0-3])\.[0-5]\d(?:\.[0-5]\d)?(?![\w.]?\d))"
@@ -317,7 +323,8 @@ _NONCURRENT = re.compile(
 )
 _AFTER = re.compile(
     r"^[^,.;!?]*\b(?:yesterday|tomorrow|ago|elapsed|scheduled|duration|per the board|previous)\b"
-    r"|^\s+of (?:wall|cpu|run) time\b"
+    # A duration's resource can have modifiers. Require the unit itself.
+    r"|^\s+of\s+(?:[\w-]+\s+)*(?:wall(?:[- ]clock)?|cpu|run|processing|compute|execution|user|system)\s+time\b"
     r"|^(?:\s+[a-z]{2,6})?\s+(?:was|were|showed|marked)\b",
     re.I,
 )
@@ -328,7 +335,7 @@ _ATTRIBUTION = re.compile(
     r"^\s+(?:UTC|GMT|[A-Z]{2,5})\s+(?:según|d['’]après)\s+\S", re.I
 )
 _RECORD = re.compile(
-    r"^(?:\s+[a-z]{2,6})?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
+    r"^(?:\s+(?:[a-z]{2,6}|\((?:UTC|GMT)\)))?\s*,?\s*(?:(?:the|a) )?(?:\w+ )?(?:board|run|log|build|job|receipt|start)"
     r"\b[^,.;!?]*\b(?:said|recorded|shows|ended|started|finished|ran)\b",
     re.I,
 )
@@ -354,6 +361,7 @@ def _typed(clause: str, *, quoted: bool) -> bool:
     # never grants permission to an unrelated timestamp later in the paragraph.
     if _SPOKEN.search(clause):
         return True
+    clause = _OFFSET.sub(r"\1", clause)
     tokens = list(_TIME.finditer(clause))
     last = 0
     contextual = False

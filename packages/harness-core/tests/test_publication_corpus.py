@@ -104,8 +104,70 @@ REVIEW_OTHER = (
     "Price 16.40 USD",
     "At the moment it is sixteen forty dollars.",
 )
+OFFSET_HISTORY = (
+    "At 14:36 UTC+05:30, the build log recorded a timeout.",
+    "At 07:25 GMT-03:30, the job finished.",
+    "At 07:25:40 +05:45, the run ended.",
+    "At 07:25 (UTC−03:30), the log recorded a timeout.",
+    "The build finished at 07:25:40.321-03:30.",
+    "Run 3 ended at 2025-08-03T07:25:40+05:45.",
+    "The board says 13:15 UTC +02:00.",
+    "El envío finalizó a las 18:20 UTC+05:30 según el registro.",
+)
+OFFSET_CURRENT = (
+    "Current time: 16&colon;40 UTC.",
+    "At 14:36 UTC+05:30, status green.",
+    "14:36:20-03:30 — report",
+    "The board says 14:36 UTC+05:30 by the hook clock.",
+    "The test ended at 14:36 +0545, now 15:10 -03:30.",
+    "The test ended, and the time (UTC+05:45) is 15:10.",
+    "At 14:36 UTC+05:30, the run ended and now it is 15:10.",
+)
+DURATIONS = (
+    "The operation required 01:45:02 of total CPU time.",
+    "The operation consumed 00:25 of actual wall-clock time.",
+    "The job used 03:15 of aggregate processing time.",
+    "That represents 02:15:32 of total user CPU time.",
+    "The operation required 01:45 of wall clock time.",
+    "Elapsed time: 01&#58;45 of wall time.",
+)
+DURATION_CURRENT = (
+    "Current time: 01:45:02 of total CPU time.",
+    "01:45 of total CPU time, and current time: 16:40.",
+    "01:45:02 of actual wall-clock time, 16:40 UTC by my clock.",
+    "16:40 UTC, review of total CPU time.",
+    "16:40 of the current time zone.",
+)
+LIST_CODE = (
+    "1.     Current time: 16:40 UTC.",
+    "-     Current time: 16:40 UTC.",
+    "  22)      Now 16:40.",
+    "> +     Now 16:40 UTC.",
+    "-\t\tNow 16:40 UTC.",
+    "- one\n-     Now 16:40 UTC.",
+    "1.     code\n       Now 16:40 UTC.",
+    "1.     code\n\t   Now 16:40 UTC.",
+    "-     code\n  \t  Now 16:40 UTC.",
+    "# Example\n    Current time: 16:40 UTC.",
+)
+LIST_CURRENT = (
+    "1.    Current time: 16:40 UTC.",
+    "-    Current time: 16:40 UTC.",
+    "  22)    Now 16:40.",
+    "> +    Now 16:40 UTC.",
+    "-\tNow 16:40 UTC.",
+    "1.     code\n   Now 16:40 UTC.",
+    "1.     code\n\t  Now 16:40 UTC.",
+    "-     code\n  \t Now 16:40 UTC.",
+    "-\t\tcode\n\t Now 16:40 UTC.",
+    "-     Now 16:40 UTC.\n- Now 16:41 UTC.",
+    "Paragraph\n2.     Now 16:40 UTC.",
+)
 CURRENT = (
-    REVIEW_CURRENT
+    OFFSET_CURRENT
+    + DURATION_CURRENT
+    + LIST_CURRENT
+    + REVIEW_CURRENT
     + INCIDENTS
     + WATCH_CURRENT
     + LEAD_CURRENT
@@ -148,7 +210,8 @@ CURRENT = (
     )
 )
 HISTORY = (
-    REVIEW_HISTORY
+    OFFSET_HISTORY
+    + REVIEW_HISTORY
     + WATCH_HISTORY
     + LEAD_HISTORY
     + (
@@ -189,45 +252,50 @@ HISTORY = (
         "The correction refers to yesterday’s 08:21 report.",
     )
 )
-OTHER = REVIEW_OTHER + (
-    "`status 11:11`",
-    "``a ` 11:11``",
-    "```txt\n11:11\n```",
-    "~~~\n11:11\n~~~",
-    "    now 11:11",
-    "> 11:11 log entry",
-    "> 13:15:25 user joined",
-    "> build log: 12:15 failed",
-    "> At 12:00 the previous hook clock was wrong.",
-    "Log: “11:11 passed”",
-    "Elapsed 01:25:10",
-    "Duration: 12:01",
-    "5 min 10 s",
-    "Took 03:05.",
-    "See reports/12:15/item",
-    "src/mod.py:12:34",
-    "line 12:34",
-    "https://example.test:1234/log/12:10",
-    "v2.1.3",
-    "[log](notes/12:12)",
-    "Example: 12:10 UTC",
-    "For example, status 12:10.",
-    "Sample header: 12:15",
-    "Scheduled for 12:30 UTC.",
-    "Scheduled time: 12:30 UTC.",
-    "Elapsed time is 01:10.",
-    "The prior run time was 12:30 UTC.",
-    "08:05 elapsed",
-    "example.md:11:30",
-    "Elapsed 00:01, not 00:03",
-    "See C:\\logs\\02:08\\a",
-    "The job took 01:03:07.",
-    "The next check is due at 01:00.",
-    "Tomorrow at 00:14 UTC.",
-    "09:30 is the scheduled time.",
-    "The clock is unavailable.",
-    "No current value.",
-    "",
+OTHER = (
+    DURATIONS
+    + LIST_CODE
+    + REVIEW_OTHER
+    + (
+        "`status 11:11`",
+        "``a ` 11:11``",
+        "```txt\n11:11\n```",
+        "~~~\n11:11\n~~~",
+        "    now 11:11",
+        "> 11:11 log entry",
+        "> 13:15:25 user joined",
+        "> build log: 12:15 failed",
+        "> At 12:00 the previous hook clock was wrong.",
+        "Log: “11:11 passed”",
+        "Elapsed 01:25:10",
+        "Duration: 12:01",
+        "5 min 10 s",
+        "Took 03:05.",
+        "See reports/12:15/item",
+        "src/mod.py:12:34",
+        "line 12:34",
+        "https://example.test:1234/log/12:10",
+        "v2.1.3",
+        "[log](notes/12:12)",
+        "Example: 12:10 UTC",
+        "For example, status 12:10.",
+        "Sample header: 12:15",
+        "Scheduled for 12:30 UTC.",
+        "Scheduled time: 12:30 UTC.",
+        "Elapsed time is 01:10.",
+        "The prior run time was 12:30 UTC.",
+        "08:05 elapsed",
+        "example.md:11:30",
+        "Elapsed 00:01, not 00:03",
+        "See C:\\logs\\02:08\\a",
+        "The job took 01:03:07.",
+        "The next check is due at 01:00.",
+        "Tomorrow at 00:14 UTC.",
+        "09:30 is the scheduled time.",
+        "The clock is unavailable.",
+        "No current value.",
+        "",
+    )
 )
 
 
@@ -262,6 +330,9 @@ def test_labelled_corpus() -> None:
         ("quote-and-history-controls", WATCH_CURRENT[4:], WATCH_HISTORY[12:]),
         ("lead", LEAD_CURRENT, LEAD_HISTORY),
         ("review", REVIEW_CURRENT, REVIEW_HISTORY + REVIEW_OTHER),
+        ("offsets", OFFSET_CURRENT, OFFSET_HISTORY),
+        ("durations", DURATION_CURRENT, DURATIONS),
+        ("lists", LIST_CURRENT, LIST_CODE),
     ]:
         print(
             label,
@@ -280,7 +351,7 @@ def test_labelled_corpus() -> None:
             ],
         )
     assert not misses and not false_holds
-    for claim in REVIEW_CURRENT:
+    for claim in REVIEW_CURRENT + OFFSET_CURRENT + DURATION_CURRENT + LIST_CURRENT:
         assert pub.check_author_time(claim, legacy=True).action == "report"
 
 

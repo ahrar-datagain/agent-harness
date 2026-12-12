@@ -33,7 +33,7 @@ class Span(NamedTuple):
 
 CODE: frozenset[Kind] = frozenset({"fence", "indented_code", "inline_code"})
 _QUOTE = re.compile(r"(?: {0,3}>[ \t]?)+")
-_LIST = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+")
+_LIST = re.compile(r" {0,3}(?:[-+*]|(\d{1,9})[.)])([ \t]+)")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _RUN = re.compile(r"\\.|`+")
 _ESCAPED = re.compile(r"\\([" + re.escape(string.punctuation) + r"])")
@@ -59,6 +59,22 @@ def _inline(text: str, start: int, end: int) -> Iterator[Span]:
         if run.start() >= start and run.start() in following:
             start = following[run.start()]
             yield Span("inline_code", run.start(), start)
+
+
+def _list_continuation(line: str, lead: int, indent: int) -> tuple[int, str] | None:
+    """Remove list indentation by column, including partially consumed tabs."""
+    column = len(line[:lead].expandtabs(4))
+    target = column + indent
+    cut = lead
+    pos = lead
+    while pos < len(line) and line[pos] in " \t":
+        if column < target:
+            cut = pos + 1
+        column += 4 - column % 4 if line[pos] == "\t" else 1
+        pos += 1
+    if column < target:
+        return None
+    return cut, " " * (column - target) + line[pos:]
 
 
 def _structure(text: str) -> Iterator[Span]:
@@ -88,7 +104,8 @@ def _structure(text: str) -> Iterator[Span]:
         if quote:
             yield Span("blockquote", offset, end)
         if fence:
-            stripped = body.removeprefix(" " * indent)
+            continuation = _list_continuation(line, lead, indent) if indent else None
+            stripped = continuation[1] if continuation else body
             close = _FENCE.fullmatch(stripped)
             if close and close[1].startswith(fence) and not close[2].strip():
                 yield Span("fence", paragraph, end)
@@ -99,21 +116,37 @@ def _structure(text: str) -> Iterator[Span]:
             paragraph = end
         else:
             marker = _LIST.match(body)
+            if marker and paragraph < offset and not indent and marker[1]:
+                # Only a list starting at one can interrupt a paragraph.
+                if int(marker[1]) != 1:
+                    marker = None
+            initial_code = False
             if marker:
-                indent = marker.end()
-                lead += indent
-                body = body[indent:]
-            elif indent and body.startswith(" " * indent):
-                lead += indent
-                body = body[indent:]
+                yield from _inline(text, paragraph, offset)
+                paragraph = offset
+                # CommonMark list items, rule 2. At five or more columns,
+                # only one separates the marker. Four belong to the code.
+                # Count tabs in columns but keep source offsets in characters.
+                pad = marker.start(2)
+                col = len(line[: lead + pad].expandtabs(4))
+                width = len(line[: lead + marker.end()].expandtabs(4)) - col
+                initial_code = width >= 5
+                indent = pad + (1 if initial_code else width)
+                consumed = pad + 1 if initial_code else marker.end()
+                lead += consumed
+                body = body[consumed:]
+            elif indent and (continuation := _list_continuation(line, lead, indent)):
+                lead, body = continuation
             else:
                 indent = 0
-            opening = _FENCE.fullmatch(body)
+            opening = None if initial_code else _FENCE.fullmatch(body)
             if opening and not (opening[1][0] == "`" and "`" in opening[2]):
                 yield from _inline(text, paragraph, offset)
                 fence = opening[1]
                 paragraph = offset + lead
-            elif paragraph == offset and body.expandtabs(4).startswith("    "):
+            elif initial_code or (
+                paragraph == offset and body.expandtabs(4).startswith("    ")
+            ):
                 yield Span("indented_code", offset + lead, end)
                 paragraph = end
             elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", body) or (
@@ -124,9 +157,6 @@ def _structure(text: str) -> Iterator[Span]:
                 yield from _inline(text, paragraph, offset)
                 yield from _inline(text, offset, end)
                 paragraph = end
-            elif marker:
-                yield from _inline(text, paragraph, offset)
-                paragraph = offset
         offset = end
     if fence:
         yield Span("fence", paragraph, offset)
