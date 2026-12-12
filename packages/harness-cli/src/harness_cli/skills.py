@@ -15,6 +15,8 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
+from .discovery import discover
+
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
 _MESSAGES = {
     "skill_binary": (
@@ -195,7 +197,7 @@ def _hint(rule: str) -> str:
     return leak.fix_hint(rule)
 
 
-def _message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
+def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
     key = problem.reason or problem.code
     what, fix = _MESSAGES.get(
         key,
@@ -323,7 +325,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
-def _checkout(explicit: Path | None) -> Path:
+def checkout(explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit.resolve()
     here = Path.cwd()
@@ -336,12 +338,16 @@ def _checkout(explicit: Path | None) -> Path:
     raise HarnessError("skill_checkout_missing")
 
 
-def _rules(args: argparse.Namespace) -> leak.Ruleset:
+def rules(
+    args: argparse.Namespace, *, quiet: bool = False
+) -> tuple[leak.Ruleset, str | None]:
+    """Return the rules and any private-list notice, even when the caller handles output."""
+    notice = None
     if args.action == "validate" and args.sealed_list is not None:
         sealed = leak.SealedDenylist.load(args.sealed_list)
         with os.fdopen(os.dup(args.salt_fd), "r", encoding="ascii") as stream:
             salt = leak.Salt.from_hex(stream.read().strip())
-        return leak.Ruleset.ci(sealed, salt)
+        return leak.Ruleset.ci(sealed, salt), None
     explicit = args.denylist if args.action == "validate" else None
     source = explicit or paths.resolve().leak_denylist
     try:
@@ -354,12 +360,11 @@ def _rules(args: argparse.Namespace) -> leak.Ruleset:
             or (args.action == "validate" and args.require_denylist)
         ):
             raise
-        print(
-            f"note: private names were not checked. Add one term per line to {_list_path()}. Built-in secret checks still run.",
-            file=sys.stderr,
-        )
+        notice = f"Add one term per line to {_list_path()}. Built-in secret checks still run."
+        if not quiet:
+            print("note: private names were not checked.", notice, file=sys.stderr)
         private = leak.Denylist.empty()
-    return leak.Ruleset.local(private)
+    return leak.Ruleset.local(private), notice
 
 
 def _new(root: Path, name: str, description: str) -> None:
@@ -444,27 +449,6 @@ def _home(item: str) -> skills.Home:
     return skills.Home(provider, Path(directory))
 
 
-def _discover(home: Path) -> list[skills.Home]:
-    agents: list[skills.Home] = []
-    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
-    if claude.is_dir():
-        agents.append(skills.Home("Claude Code", claude / "skills"))
-    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-    shared = home / ".agents/skills"
-    if codex.is_dir() or shared.is_dir():
-        agents.append(skills.Home("Codex", shared))
-    gemini = home / ".gemini"
-    if gemini.is_dir():
-        agents.append(skills.Home("Antigravity", gemini / "config/skills"))
-    profiles = home / ".t3/userdata/providers/antigravity"
-    if profiles.is_dir():
-        for i, folder in enumerate(
-            sorted(p for p in profiles.iterdir() if p.is_dir()), 1
-        ):
-            agents.append(skills.Home(f"T3 Antigravity {i}", folder / "config/skills"))
-    return agents
-
-
 def _install(
     root: Path,
     release: skills.Manifest,
@@ -473,7 +457,7 @@ def _install(
     dry: bool,
 ) -> int:
     config = paths.resolve()
-    homes = requested or _discover(config.home)
+    homes = requested or discover(config.home)
     if not homes:
         print(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
@@ -519,9 +503,9 @@ def _install(
 def _author(args: argparse.Namespace) -> int:
     scanner = None
     try:
-        root = _checkout(args.release_root)
-        rules = _rules(args)
-        scanner = Scanner(rules)
+        root = checkout(args.release_root)
+        ruleset, _ = rules(args)
+        scanner = Scanner(ruleset)
         harness_version = (
             args.harness_version
             if args.action == "validate" and args.harness_version is not None
@@ -539,7 +523,7 @@ def _author(args: argparse.Namespace) -> int:
         result = validation.review(
             root,
             harness_version=harness_version,
-            ruleset=rules,
+            ruleset=ruleset,
             budgets=skills.Budgets.load(
                 args.budget_config if args.action == "validate" else None
             ),
@@ -547,7 +531,7 @@ def _author(args: argparse.Namespace) -> int:
         for note in result.notes:
             print(f"note: {note}", file=sys.stderr)
         for item in result.advice:
-            print("note:", _message(item, scanner), file=sys.stderr)
+            print("note:", message(item, scanner), file=sys.stderr)
         if failure and not any(p.code == failure.code for p in result.problems):
             result.problems.append(validation.Problem("manifest.json", failure.code))
         if result.release is not None and not result.problems:
@@ -573,7 +557,7 @@ def _author(args: argparse.Namespace) -> int:
             )
         ]
     for problem in problems:
-        print(_message(problem, scanner), file=sys.stderr)
+        print(message(problem, scanner), file=sys.stderr)
     print(
         f"{len(problems)} problem{'s' if len(problems) != 1 else ''}", file=sys.stderr
     )
