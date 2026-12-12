@@ -44,6 +44,8 @@ WorkReason = Literal[
     "unpushed",
     "second-unpushed",
     "missing-pass",
+    "skip",
+    "dead-reference",
     Failure,
 ]
 OpenReason = Literal[
@@ -53,7 +55,6 @@ OpenReason = Literal[
     "pending-finding",
     "disputed",
     "decline-authority",
-    "skip",
     "unknown-owner",
     "unknown-baseline",
     "unknown-commit",
@@ -62,7 +63,6 @@ OpenReason = Literal[
     "unknown-paths",
     "missing-repository",
     "ownership-conflict",
-    "dead-reference",
     "invalid-keep",
     "expired-keep",
     "invalid-process",
@@ -342,10 +342,18 @@ class LeftoversResult:
         tuple[coverage.CoverageBinding, coverage.CoverageOutcome], ...
     ] = ()
     remedy: str | None = None
+    hold_kind: Literal["integrity", "work"] | None = None
 
 
 class _Refusal(Exception):
-    def __init__(self, reason: str, remedy: str | None = None) -> None:
+    def __init__(
+        self,
+        reason: str,
+        remedy: str | None = None,
+        *,
+        escalated: frozenset[str] = frozenset(),
+    ) -> None:
+        self.escalated = escalated
         self.reason = reason
         self.remedy = remedy
 
@@ -378,7 +386,7 @@ def _unique[T](items: tuple[T, ...], reason: str) -> set[T]:
 class _Report:
     inventory: Inventory
     open: list[OpenItem] = field(default_factory=list[OpenItem])
-    integrity_failure: str | None = None
+    integrity_failure: OpenItem | None = None
     issues: set[str] = field(default_factory=set[str])
     preserved: set[str] = field(default_factory=set[str])
     exceptions: set[str] = field(default_factory=set[str])
@@ -396,7 +404,7 @@ class _Report:
         if issue.marker:
             self.issues.add(issue.marker)
         if not work and self.integrity_failure is None:
-            self.integrity_failure = issue.reason
+            self.integrity_failure = issue
         self.open.append(issue)
 
     def add(
@@ -495,7 +503,14 @@ def _authenticate(
     return inv, routes, claims
 
 
-def _inventory(inv: Inventory, data: Capture, claims: assignment.Claims) -> None:
+def _required_checks(inv: Inventory, data: Capture) -> None:
+    present = _unique(tuple(row.item for row in data.checks), "outstanding-check")
+    missing = _unique(inv.required_checks, "outstanding-check") - present
+    if missing:
+        raise _Refusal("outstanding-check", escalated=frozenset(missing))
+
+
+def _scope_baseline(inv: Inventory, data: Capture) -> None:
     req = inv.request
     _require(data.generation == inv.generation, "stale-inventory")
     _require(
@@ -505,6 +520,9 @@ def _inventory(inv: Inventory, data: Capture, claims: assignment.Claims) -> None
         "unknown-baseline",
     )
     _require(data.routes_complete, "unknown-scope")
+
+
+def _repositories(inv: Inventory, data: Capture, claims: assignment.Claims) -> None:
     expected = _unique(
         tuple(r.repository for r in inv.repositories), "duplicate-repository"
     )
@@ -519,6 +537,9 @@ def _inventory(inv: Inventory, data: Capture, claims: assignment.Claims) -> None
     )
     resources = _unique(tuple(r.ref for r in claims.resources), "ownership-conflict")
     _require(expected <= inv.approved.effective & resources, "unknown-scope")
+
+
+def _decision_inventory(inv: Inventory, data: Capture) -> None:
     decisions = _unique(tuple(row.pin for row in inv.decisions), "unbound")
     reviews = {row.pin for row in inv.decisions if row.round is not None}
     _require(_unique(data.decisions, "unbound") == decisions, "unbound")
@@ -527,33 +548,41 @@ def _inventory(inv: Inventory, data: Capture, claims: assignment.Claims) -> None
         and _unique(tuple(r.pin for r in data.findings), "unknown-findings") == reviews,
         "unknown-findings",
     )
-    _require(
-        _unique(tuple(row.item for row in data.checks), "outstanding-check")
-        >= _unique(inv.required_checks, "outstanding-check"),
-        "outstanding-check",
-    )
+
+
+def _inventory(inv: Inventory, data: Capture, claims: assignment.Claims) -> None:
+    _scope_baseline(inv, data)
+    _repositories(inv, data, claims)
+    _decision_inventory(inv, data)
+    _required_checks(inv, data)
     # Positive proof is mandatory even for a count of zero. The authenticated
     # member evidence prevents replacement of one entry by a different one.
     counts = {
-        "repositories": len(actual),
+        "repositories": len(data.repositories),
         "paths": len(data.paths),
         "generated": len(data.generated),
         "references": len(data.dead_references),
         "commits": sum(len(r.commits) for r in data.repositories),
         "processes": len(data.processes),
         "keeps": len(data.keeps),
-        "decisions": len(decisions),
-        "findings": len(reviews),
+        "decisions": len(data.decisions),
+        "findings": len(data.findings),
         "checks": len(data.checks) + len(inv.suites),
     }
+    _proofs(inv.proofs, data.proofs, counts)
+
+
+def _proofs(
+    expected: tuple[Proof, ...], actual: tuple[Proof, ...], counts: dict[str, int]
+) -> None:
     categories = set(get_args(Category))
-    for batch in (inv.proofs, data.proofs):
+    for batch in (expected, actual):
         _require(
             _unique(tuple(p.category for p in batch), "unproven-category") == categories
             and all(counts[p.category] == p.count for p in batch),
             "unproven-category",
         )
-    _require(set(data.proofs) == set(inv.proofs), "unproven-category")
+    _require(set(actual) == set(expected), "unproven-category")
 
 
 def _views(
@@ -685,44 +714,71 @@ def _views(
     return by_pin
 
 
-def _repository(report: _Report, repo: Repository, policy: RepositoryPolicy) -> None:
-    key = repo.repository
+def _baseline(report: _Report, repo: Repository, policy: RepositoryPolicy) -> None:
     if repo.baseline != policy.baseline:
-        report.add(key, "unknown-baseline")
+        report.add(repo.repository, "unknown-baseline")
+
+
+def _path_inventory(report: _Report, repo: Repository) -> None:
     if not repo.paths_complete or not repo.ignored_complete:
-        report.add(key, "unknown-paths")
+        report.add(repo.repository, "unknown-paths")
+
+
+def _head(
+    report: _Report,
+    repo: Repository,
+    policy: RepositoryPolicy,
+    commits: dict[str, Commit],
+) -> None:
+    if repo.head is None or (repo.head != policy.baseline and repo.head not in commits):
+        report.add(repo.repository, "unknown-commit")
+
+
+def _tracking(report: _Report, repo: Repository) -> None:
     if not repo.tracking_current:
         report.issues.add("stale-tracking")
-    commits = {c.oid: c for c in repo.commits}
-    _require(len(commits) == len(repo.commits), "unknown-commit")
-    if repo.head is None or (repo.head != policy.baseline and repo.head not in commits):
-        report.add(key, "unknown-commit")
+
+
+def _upstream(
+    report: _Report, repo: Repository, policy: RepositoryPolicy, release: bool
+) -> set[str] | None:
     public = _unique(repo.contains or (), "unknown-upstream")
     known = (
-        policy.publication == "required"
-        and policy.remote_ref is not None
+        policy.remote_ref is not None
         and repo.remote_current
         and repo.verified_ref == policy.remote_ref
         and repo.contains is not None
     )
-    release = report.inventory.request.purpose == "release"
     if (
         release
-        and policy.publication != "local-only"
+        and policy.publication == "required"
         and (not known or policy.baseline not in public)
     ):
-        # The commit range above the baseline need not include its starting point.
-        report.add(key, "unknown-upstream", blocker=True)
-    ancestors: list[str] = []
-    for c in repo.commits:
-        owned = report.owned(c.item, c.owner)
-        if owned:
-            report.eligible[c.item] += 1
-        elif not (release and c.owner.relation == "prior"):
-            continue
-        if policy.publication == "local-only":
-            continue
-        if not known:
+        report.add(repo.repository, "unknown-upstream", blocker=True)
+    return public if known else None
+
+
+def _publication_policy(
+    report: _Report, policy: RepositoryPolicy, release: bool
+) -> None:
+    if release and policy.publication is None:
+        report.add(policy.repository, "unknown-upstream", blocker=True)
+
+
+def _publication(
+    report: _Report,
+    policy: RepositoryPolicy,
+    c: Commit,
+    public: set[str] | None,
+    release: bool,
+    ancestors: list[str],
+) -> None:
+    owned = report.owned(c.item, c.owner)
+    if owned:
+        report.eligible[c.item] += 1
+    relevant = owned or (release and c.owner.relation == "prior")
+    if relevant and policy.publication != "local-only":
+        if public is None or policy.publication is None:
             report.add(
                 c.item, "unknown-upstream", blocker=policy.publication == "required"
             )
@@ -730,20 +786,126 @@ def _repository(report: _Report, repo: Repository, policy: RepositoryPolicy) -> 
             reason = "unpushed" if policy.source == "assignment" else "second-unpushed"
             report.add(c.item, reason, blocker=True)
             ancestors.extend(c.parents)
-    # Traverse the required unpublished ancestry once, even for shared parents.
-    seen: set[str] = set()
-    while ancestors:
-        oid = ancestors.pop()
-        if oid in seen or oid in public:
-            continue
-        seen.add(oid)
-        parent = commits.get(oid)
-        if parent is None:
-            report.add(key, "unknown-commit")
-        else:
-            if parent.item in report.preserved:
-                report.issues.add("unpublished-ancestor")
-            ancestors.extend(parent.parents)
+
+
+def _ancestry(
+    report: _Report,
+    repo: Repository,
+    commits: dict[str, Commit],
+    public: set[str],
+    ancestors: list[str],
+) -> None:
+    # A shared parent and a back edge are different. Walk only unpublished
+    # ancestry and retain a separate set for the active path.
+    pending = [(oid, False) for oid in ancestors]
+    done: set[str] = set()
+    active: set[str] = set()
+    while pending:
+        oid, leaving = pending.pop()
+        if leaving:
+            active.remove(oid)
+            done.add(oid)
+        elif oid not in public and oid not in done:
+            parent = commits.get(oid)
+            if parent is None or oid in active:
+                report.add(repo.repository, "unknown-commit")
+            else:
+                if parent.item in report.preserved:
+                    report.issues.add("unpublished-ancestor")
+                active.add(oid)
+                pending.append((oid, True))
+                pending.extend((key, False) for key in parent.parents)
+
+
+def _repository(
+    report: _Report, repo: Repository, policy: RepositoryPolicy
+) -> tuple[dict[str, Commit], set[str] | None]:
+    commits = {c.oid: c for c in repo.commits}
+    _require(len(commits) == len(repo.commits), "unknown-commit")
+    release = report.inventory.request.purpose == "release"
+    _baseline(report, repo, policy)
+    _path_inventory(report, repo)
+    _head(report, repo, policy, commits)
+    _tracking(report, repo)
+    public = _upstream(report, repo, policy, release)
+    _publication_policy(report, policy, release)
+    return commits, public
+
+
+def _commits(
+    report: _Report,
+    repo: Repository,
+    policy: RepositoryPolicy,
+    commits: dict[str, Commit],
+    public: set[str] | None,
+) -> None:
+    release = report.inventory.request.purpose == "release"
+    ancestors: list[str] = []
+    for c in repo.commits:
+        _publication(report, policy, c, public, release, ancestors)
+    _ancestry(report, repo, commits, public or set(), ancestors)
+
+
+def _path_states(path: Change) -> bool:
+    return path.baseline is not None and path.current is not None
+
+
+def _partner(path: Change) -> bool:
+    if path.renamed:
+        return path.other_side is not None and path.other_side != path.item
+    return path.other_side is None
+
+
+def _prior_path(report: _Report, path: Change, proved: bool, changed: bool) -> None:
+    if path.owner.relation == "prior":
+        if changed:
+            report.add(path.item, "ownership-conflict")
+        if proved and not changed:
+            report.preserved.add(path.item)
+
+
+def _writer_path(report: _Report, path: Change, owned: bool, changed: bool) -> None:
+    if owned:
+        report.eligible[path.item] += 1
+        if changed:
+            report.add(path.item, "generated" if path.generated else "owned-change")
+
+
+def _path(report: _Report, path: Change, listed: bool) -> None:
+    # Prior attribution cannot establish preservation until identity and
+    # both states are proved. A named parallel edit needs no such comparison.
+    prior = path.owner.relation == "prior"
+    owned = not prior and report.owned(path.item, path.owner)
+    in_scope = owned or prior
+    known = _path_states(path)
+    paired = _partner(path)
+    if in_scope and not listed:
+        report.add(path.item, "missing-repository")
+    if in_scope and ((listed and not known) or not paired):
+        report.add(path.item, "unknown-paths")
+    changed = path.renamed or (listed and known and path.baseline != path.current)
+    _prior_path(report, path, listed and known and paired, changed)
+    _writer_path(report, path, owned, changed)
+
+
+def _generated(report: _Report, items: tuple[str, ...]) -> None:
+    _unique(items, "generated")
+    for item in items:
+        report.eligible[item] += 1
+        report.add(item, "generated")
+
+
+def _references(report: _Report, items: tuple[str, ...]) -> None:
+    _unique(items, "dead-reference")
+    for item in items:
+        report.eligible[item] += 1
+        report.add(item, "dead-reference")
+
+
+def _check(report: _Report, check: Check, required: set[str]) -> None:
+    report.eligible[check.item] += 1
+    if check.state != "passed":
+        report.add(check.item, "outstanding-check", blocker=check.item in required)
 
 
 def _work(report: _Report, data: Capture) -> None:
@@ -751,43 +913,29 @@ def _work(report: _Report, data: Capture) -> None:
     _unique(
         tuple(c.item for r in data.repositories for c in r.commits), "unknown-commit"
     )
-    for repo in data.repositories:
+    # A repository gap takes precedence over a commit in any repository.
+    readings = [
         _repository(report, repo, policies[repo.repository])
+        for repo in data.repositories
+    ]
+    for repo, (commits, public) in zip(data.repositories, readings, strict=True):
+        _commits(report, repo, policies[repo.repository], commits, public)
     _unique(tuple(p.item for p in data.paths), "unknown-paths")
     for path in data.paths:
-        # A named neighbour is independent of our path observations. Prior
-        # attribution, however, only protects a proven unchanged path.
-        prior = path.owner.relation == "prior"
-        if not prior and not report.owned(path.item, path.owner):
-            continue
-        if path.repository not in policies:
-            report.add(path.item, "missing-repository")
-        elif path.baseline is None or path.current is None:
-            report.add(path.item, "unknown-paths")
-        elif prior:
-            if path.current != path.baseline:
-                report.add(path.item, "ownership-conflict")
-            else:
-                report.preserved.add(path.item)
-        elif path.renamed and path.other_side is None:
-            report.add(path.item, "unknown-paths")
-        else:
-            report.eligible[path.item] += 1
-            if path.current != path.baseline:
-                report.add(path.item, "generated" if path.generated else "owned-change")
-    for item in _unique(data.generated, "generated"):
-        report.eligible[item] += 1
-        report.add(item, "generated")
-    for item in _unique(data.dead_references, "dead-reference"):
-        report.add(item, "dead-reference")
+        _path(report, path, path.repository in policies)
+    _generated(report, data.generated)
+    _references(report, data.dead_references)
     required = set(report.inventory.required_checks)
     for check in data.checks:
-        report.eligible[check.item] += 1
-        if check.state != "passed":
-            report.add(check.item, "outstanding-check", blocker=check.item in required)
+        _check(report, check, required)
 
 
-def _processes(report: _Report, data: Capture, now: Stamp) -> None:
+type _Live = dict[tuple[str | None, int | None], set[Instance]]
+
+
+def _instances(
+    report: _Report, data: Capture
+) -> tuple[list[Process], set[Instance], set[Instance]]:
     _require(data.lifecycle_complete, "unknown-process")
     _require(data.keeps_valid, "invalid-keep")
     _unique(tuple(p.item for p in data.processes), "unknown-process")
@@ -799,23 +947,38 @@ def _processes(report: _Report, data: Capture, now: Stamp) -> None:
         elif (
             process.item in report.preserved and type(process.instance.pid) is not bool
         ):
-            # A boolean pid must never consume the live observation of pid 1.
             preserved.add(process.instance)
     instances = _unique(tuple(p.instance for p in owned), "unknown-process")
     _require(instances.isdisjoint(preserved), "ownership-conflict")
+    return owned, instances, preserved
+
+
+def _keep_index(
+    writer: str,
+    rows: tuple[Keep, ...],
+    instances: set[Instance],
+    preserved: set[Instance],
+) -> tuple[dict[Instance, Keep], list[str]]:
     keeps: dict[Instance, Keep] = {}
-    for keep in data.keeps:
-        if type(keep.instance.pid) is not bool and keep.instance in preserved:
-            continue
-        if keep.instance not in instances:
-            if keep.owner is None or keep.owner == report.inventory.approved.actor:
-                report.add(keep.selector, "invalid-keep")
-            continue
-        _require(keep.instance not in keeps, "invalid-keep")
-        keeps[keep.instance] = keep
-    captures: dict[tuple[str | None, int | None], set[Instance]] = {}
+    orphaned: list[str] = []
+    for keep in rows:
+        # True and 1 compare equal in Python. Never join them as identities.
+        typed = type(keep.instance.pid) is not bool
+        if typed and keep.instance in instances:
+            _require(keep.instance not in keeps, "invalid-keep")
+            keeps[keep.instance] = keep
+        elif not (typed and keep.instance in preserved):
+            if keep.owner is None or keep.owner == writer:
+                orphaned.append(keep.selector)
+    return keeps, orphaned
+
+
+def _live_index(
+    rows: tuple[LiveCapture, ...], preserved: set[Instance]
+) -> tuple[_Live, set[Instance]]:
+    captures: _Live = {}
     observed: set[Instance] = set()
-    for capture in data.live:
+    for capture in rows:
         key = capture.namespace, capture.boot
         _require(
             capture.complete and None not in key and key not in captures,
@@ -836,61 +999,219 @@ def _processes(report: _Report, data: Capture, now: Stamp) -> None:
             "unknown-process",
         )
         observed.update(relevant)
+    return captures, observed
+
+
+def _identity(report: _Report, p: Process) -> bool:
+    ident = p.instance
+    bad = ident.pid is not None and (type(ident.pid) is not int or ident.pid <= 0)
+    missing = None in (ident.pid, ident.namespace, ident.boot, ident.start_ticks)
+    if bad:
+        report.add(p.item, "invalid-process")
+    if missing:
+        report.add(p.item, "unknown-process")
+    return not (bad or missing)
+
+
+def _attribution(report: _Report, p: Process) -> bool:
+    if p.scope_conflict:
+        report.add(p.item, "ownership-conflict")
+    if not (p.session or p.call):
+        report.add(p.item, "unknown-owner")
+    return not p.scope_conflict and bool(p.session or p.call)
+
+
+def _consistent(p: Process, seen: bool | None) -> bool:
+    return (seen is None or seen == p.live) and not (p.live and p.terminal is not None)
+
+
+def _finished(p: Process, seen: bool | None) -> bool:
+    terminal = (
+        p.terminal is not None
+        and type(p.terminal.pid) is int
+        and p.terminal == p.instance
+    )
+    natural = p.terminal is None and p.event is None and seen is False
+    return p.live or terminal or natural
+
+
+def _running(report: _Report, p: Process, keep: Keep | None) -> None:
+    if p.live and keep is None:
+        report.add(p.item, "invalid-keep" if p.event == "kept" else "owned-process")
+
+
+def _authorized_keep(p: Process, keep: Keep) -> bool:
+    return (
+        p.live
+        and p.terminal is None
+        and p.event not in ("refused", "error")
+        and keep.approval == "policy"
+        and keep.owner == p.owner.actor
+        and type(keep.instance.pid) is int
+        and keep.instance == p.instance
+        and keep.reason is not None
+        and keep.durable_location is not None
+        and keep.expires is not None
+    )
+
+
+def _expired(keep: Keep, now: Stamp) -> bool:
+    return keep.expires is not None and keep.expires <= now
+
+
+def _keep(report: _Report, p: Process, keep: Keep, now: Stamp, verified: bool) -> None:
+    valid = _authorized_keep(p, keep)
+    expired = _expired(keep, now)
+    if not valid:
+        report.add(p.item if p.live else keep.selector, "invalid-keep")
+    if expired:
+        report.add(p.item, "expired-keep")
+    if valid and not expired and verified:
+        report.kept.append(keep)
+        report.exceptions.add("keep")
+
+
+def _worker(report: _Report, p: Process, seen: bool | None, keep: Keep | None) -> bool:
+    known = _identity(report, p)
+    attributed = _attribution(report, p)
+    consistent = _consistent(p, seen)
+    finished = _finished(p, seen)
+    if not consistent or not finished:
+        report.add(p.item, "unknown-process")
+    if known and attributed:
+        report.eligible[p.item] += 1
+    _running(report, p, keep)
+    return known and attributed and consistent and finished
+
+
+def _keeps(
+    report: _Report,
+    orphaned: list[str],
+    matched: list[tuple[Process, Keep, bool]],
+    now: Stamp,
+) -> None:
+    for selector in orphaned:
+        report.add(selector, "invalid-keep")
+    for p, keep, verified in matched:
+        _keep(report, p, keep, now, verified)
+
+
+def _processes(report: _Report, data: Capture, now: Stamp) -> None:
+    owned, instances, preserved = _instances(report, data)
+    keeps, orphaned = _keep_index(
+        report.inventory.approved.actor, data.keeps, instances, preserved
+    )
+    matched: list[tuple[Process, Keep, bool]] = []
+    captures, observed = _live_index(data.live, preserved)
     for p in owned:
         ident = p.instance
-        item = p.item
-        if ident.pid is not None and (type(ident.pid) is not int or ident.pid <= 0):
-            report.add(item, "invalid-process")
-            continue
-        if None in (ident.pid, ident.namespace, ident.boot, ident.start_ticks):
-            report.add(item, "unknown-process")
-            continue
-        if p.scope_conflict:
-            report.add(item, "ownership-conflict")
-            continue
-        if not (p.session or p.call):
-            report.add(item, "unknown-owner")
-            continue
         live = captures.get((ident.namespace, ident.boot))
-        if live is not None and (ident in live) != p.live:
-            report.add(item, "unknown-process")
-        observed.discard(ident)
-        report.eligible[item] += 1
-        if not p.live:
-            # Positive terminal evidence, or natural exit in a complete
-            # same-namespace, same-boot capture. Never infer from a stop log.
-            natural = p.event is None and live is not None and ident not in live
-            terminal = (
-                p.terminal is not None
-                and type(p.terminal.pid) is int
-                and p.terminal == ident
-            )
-            if not (terminal or (p.terminal is None and natural)):
-                report.add(item, "unknown-process")
-            continue
-        keep = keeps.pop(ident, None)
-        if keep is None:
-            report.add(item, "invalid-keep" if p.event == "kept" else "owned-process")
-        elif (
-            keep.approval != "policy"
-            or keep.owner != p.owner.actor
-            or type(keep.instance.pid) is not int
-            or keep.reason is None
-            or keep.durable_location is None
-            or keep.expires is None
-            or p.terminal is not None
-            or p.event in ("refused", "error")
-        ):
-            report.add(item, "invalid-keep")
-        elif keep.expires <= now:
-            report.add(item, "expired-keep")
-        else:
-            report.kept.append(keep)
-            report.exceptions.add("keep")
-    for keep in keeps.values():
-        report.add(keep.selector, "invalid-keep")
+        typed = type(ident.pid) is int
+        seen = ident in live if live is not None and typed else None
+        if typed:
+            observed.discard(ident)
+        keep = keeps.get(ident)
+        verified = _worker(report, p, seen, keep)
+        if keep is not None:
+            matched.append((p, keep, verified))
+    _keeps(report, orphaned, matched, now)
     if observed:
         report.add(data.generation, "unknown-owner")
+
+
+def _claim(inv: Inventory, expected: Decision, view: d.View) -> d.Claim:
+    claim, source = view.record, view.provenance
+    if type(claim) is not d.Claim or source is None:
+        raise _Refusal("unbound")
+    _require(
+        source.source == "recorder"
+        and source.role == "recorder"
+        and source.actor == expected.recorder
+        and source.actor != inv.approved.actor
+        and source.run == inv.request.run,
+        "wrong-source",
+    )
+    _require(
+        claim.dependencies == expected.dependencies
+        and claim.evidence == expected.evidence,
+        "unbound",
+    )
+    return claim
+
+
+def _review_scope(
+    inv: Inventory, expected: Decision, claim: d.Claim, finding: d.Finding
+) -> None:
+    _require(
+        claim.assertion_kind == "finding"
+        and expected.round == finding.round
+        and expected.reviewers == finding.reviewers
+        and d.Evidence(finding.anchor, "anchor") in claim.evidence
+        and inv.approved.actor not in finding.reviewers,
+        "stale-finding",
+    )
+
+
+def _anchor(report: _Report, finding: d.Finding) -> bool:
+    if finding.verified == "waived" and finding.waiver is not None:
+        report.exceptions.add(finding.waiver)
+    return finding.verified != "UNANCHORED"
+
+
+def _open_finding(claim: d.Claim, finding: d.Finding, supported: bool) -> bool:
+    # A pending or disputed decision alone is uncertainty. An independently
+    # open finding still needs its own owner even when the evidence is stale.
+    return finding.status == "open" or (
+        finding.status != "disputed"
+        and claim.disposition not in ("pending", "disputed")
+        and (not supported or claim.disposition != "accepted")
+    )
+
+
+def _finding_status(claim: d.Claim, finding: d.Finding) -> tuple[bool, bool]:
+    return (
+        claim.disposition == "pending",
+        finding.status == "disputed" or claim.disposition == "disputed",
+    )
+
+
+def _decline_authorized(finding: d.Finding, review: Review, lead: str) -> bool:
+    return finding.status != "declined" or review.declined_by == lead
+
+
+def _finding(
+    report: _Report,
+    item: str,
+    claim: d.Claim,
+    finding: d.Finding,
+    review: Review,
+    supported: bool,
+) -> None:
+    inv = report.inventory
+    blocker = finding.severity in inv.blocking_severities
+
+    def add(reason: OpenReason) -> None:
+        report.add(
+            item,
+            reason,
+            blocker=blocker,
+            owner=claim.next_owner,
+            marker="release-blocker" if blocker else None,
+        )
+
+    if finding.export_tree != inv.tree:
+        add("stale-finding")
+    if not _anchor(report, finding):
+        add("unanchored")
+    pending, disputed = _finding_status(claim, finding)
+    if pending:
+        add("pending-finding")
+    if disputed:
+        add("disputed")
+    if not _decline_authorized(finding, review, inv.request.lead):
+        add("decline-authority")
+    if _open_finding(claim, finding, supported):
+        add(cast(OpenReason, "open-" + finding.severity.lower()))
 
 
 def _decisions(
@@ -901,72 +1222,20 @@ def _decisions(
     for expected in inv.decisions:
         pin = expected.pin
         view = views[pin]
-        claim, source = view.record, view.provenance
-        if type(claim) is not d.Claim or source is None:
-            raise _Refusal("unbound")
-        _require(
-            source.source == "recorder"
-            and source.role == "recorder"
-            and source.actor == expected.recorder
-            and source.actor != inv.approved.actor
-            and source.run == inv.request.run,
-            "wrong-source",
-        )
-        _require(
-            claim.dependencies == expected.dependencies
-            and claim.evidence == expected.evidence,
-            "unbound",
-        )
+        claim = _claim(inv, expected, view)
         item = pin.ref.record_id
         report.eligible[item] += 1
-        finding = claim.finding
         supported = intake.claim_supports(view)
-        # Shared support alone allows pending, unanchored and declined
-        # findings. Handoff needs the last checked tree and a final decision.
-        reason: OpenReason | None = None
-        blocker = False
-        if finding is None:
+        if claim.finding is None:
             _require(
                 expected.round is None and claim.assertion_kind != "finding",
                 "unknown-findings",
             )
             if not supported or claim.disposition != "accepted":
-                reason = "unresolved"
+                report.add(item, "unresolved", owner=claim.next_owner)
         else:
-            _require(
-                claim.assertion_kind == "finding"
-                and expected.round == finding.round
-                and expected.reviewers == finding.reviewers
-                and d.Evidence(finding.anchor, "anchor") in claim.evidence
-                and inv.approved.actor not in finding.reviewers,
-                "stale-finding",
-            )
-            if finding.verified == "waived" and finding.waiver is not None:
-                report.exceptions.add(finding.waiver)
-            if finding.export_tree != inv.tree:
-                reason = "stale-finding"
-            elif finding.verified == "UNANCHORED":
-                reason = "unanchored"
-            elif claim.disposition == "pending":
-                reason = "pending-finding"
-            elif finding.status == "disputed" or claim.disposition == "disputed":
-                reason = "disputed"
-            elif (
-                finding.status == "declined"
-                and reviews[pin].declined_by != inv.request.lead
-            ):
-                reason = "decline-authority"
-            elif not supported or claim.disposition != "accepted":
-                reason = cast(OpenReason, "open-" + finding.severity.lower())
-            blocker = finding.severity in inv.blocking_severities
-        if reason:
-            report.add(
-                item,
-                reason,
-                blocker=blocker,
-                owner=claim.next_owner,
-                marker="release-blocker" if blocker else None,
-            )
+            _review_scope(inv, expected, claim, claim.finding)
+            _finding(report, item, claim, claim.finding, reviews[pin], supported)
 
 
 def _suites(
@@ -1006,79 +1275,159 @@ def _suites(
     _require(not received, "binding-mismatch")
 
 
-def _checks(report: _Report, now: Stamp) -> None:
-    # An unqualified case ID cannot receive one assignment on behalf of
-    # multiple invocations. Retain all attempts under their full bindings.
-    for suite, (binding, outcome) in zip(
-        report.inventory.suites, report.coverage_results, strict=True
-    ):
-        report.issues.update(outcome.issues)
-        passed: set[str] = set()
-        failed: dict[str, Failure] = {}
-        skipped: set[str] = set()
-        for attempt in outcome.attempts:
-            case = attempt.case_id
-            if attempt.outcome in ("failed", "error", "xpass"):
-                failed[case] = attempt.outcome
-                report.issues.add(attempt.outcome)
-            elif attempt.outcome == "skipped":
-                skipped.add(case)
-            elif attempt.outcome == "passed":
-                passed.add(case)
-            if attempt.number > 1:
-                report.issues.add("retried")
-        complete = outcome.status == "complete"
-        expired = (
-            {w.case_id for w in outcome.waivers if w.expires <= now}
-            if complete
-            else set[str]()
-        )
-        if expired:
-            report.issues.add("expired-waiver")
-        unexcused = (skipped - outcome.waived if complete else skipped) | expired
-        if unexcused:
-            for case in sorted(unexcused):
-                report.add(case, "skip", blocker=suite.required_gate)
-        if complete:
-            report.eligible.update(outcome.expected)
-        if complete and (outcome.started_at is None or outcome.started_at > now):
-            report.add(binding.invocation, "invalid-start", blocker=suite.required_gate)
-        if not complete or outcome.verdict != "allow":
-            if complete and failed and outcome.reason in ("failed", "error", "xpass"):
-                for case, failure in sorted(failed.items()):
-                    report.add(case, failure, blocker=suite.required_gate)
-            else:
-                refusal = outcome.reason or "unproven"
-                report.refusal(binding.invocation, refusal, blocker=suite.required_gate)
-                for case in sorted(failed):
-                    report.refusal(case, refusal, blocker=suite.required_gate)
-            continue
+def _attempts(
+    report: _Report, outcome: coverage.CoverageOutcome
+) -> tuple[set[str], set[tuple[str, Failure]], set[str]]:
+    report.issues.update(outcome.issues)
+    passed: set[str] = set()
+    failed: set[tuple[str, Failure]] = set()
+    skipped: set[str] = set()
+    for attempt in outcome.attempts:
+        if attempt.outcome in ("failed", "error", "xpass"):
+            failed.add((attempt.case_id, attempt.outcome))
+            report.issues.add(attempt.outcome)
+        if attempt.outcome == "skipped":
+            skipped.add(attempt.case_id)
+        if attempt.outcome == "passed":
+            passed.add(attempt.case_id)
+        if attempt.number > 1:
+            report.issues.add("retried")
+    return passed, failed, skipped
+
+
+def _suite_refusal(
+    report: _Report,
+    suite: Suite,
+    outcome: coverage.CoverageOutcome,
+    failed: set[tuple[str, Failure]],
+) -> None:
+    if outcome.status != "complete":
+        reason = outcome.reason or "unproven"
+        report.refusal(suite.binding.invocation, reason, blocker=suite.required_gate)
+        for case in sorted({case for case, _ in failed}):
+            report.refusal(case, reason, blocker=suite.required_gate)
+
+
+def _suite_history(
+    report: _Report, suite: Suite, outcome: coverage.CoverageOutcome, now: Stamp
+) -> None:
+    if outcome.status == "complete":
+        if outcome.started_at is None or outcome.started_at > now:
+            report.add(
+                suite.binding.invocation, "invalid-start", blocker=suite.required_gate
+            )
+        if outcome.reason == "retry-hidden":
+            report.refusal(
+                suite.binding.invocation, "retry-hidden", blocker=suite.required_gate
+            )
+
+
+def _case_failures(
+    report: _Report,
+    suite: Suite,
+    outcome: coverage.CoverageOutcome,
+    failed: set[tuple[str, Failure]],
+) -> None:
+    if outcome.status == "complete":
+        for case, failure in sorted(failed):
+            report.add(case, failure, blocker=suite.required_gate)
+
+
+def _skips(
+    report: _Report,
+    suite: Suite,
+    outcome: coverage.CoverageOutcome,
+    skipped: set[str],
+    expired: set[str],
+) -> None:
+    if expired:
+        report.issues.add("expired-waiver")
+    if outcome.status == "complete":
+        for case in sorted((skipped - outcome.waived) | expired):
+            report.add(case, "skip", blocker=suite.required_gate)
+    else:
+        for case in sorted(skipped):
+            report.refusal(case, "skip", blocker=suite.required_gate)
+
+
+def _exceptions(
+    report: _Report, outcome: coverage.CoverageOutcome, expired: set[str]
+) -> None:
+    if outcome.status == "complete":
         report.exceptions.update(outcome.xfailed | (outcome.waived - expired))
-        for case in sorted(_unique(suite.required_pass, "missing-pass") - passed):
+
+
+def _required_passes(
+    report: _Report, suite: Suite, outcome: coverage.CoverageOutcome, passed: set[str]
+) -> None:
+    required = set(suite.required_pass)
+    if len(required) != len(suite.required_pass):
+        # A duplicate in the policy concerns the invocation. No assignment
+        # of an individual case can authenticate that policy.
+        report.refusal(
+            suite.binding.invocation, "missing-pass", blocker=suite.required_gate
+        )
+    if outcome.status == "complete":
+        for case in sorted(required - passed):
             report.add(case, "missing-pass", blocker=suite.required_gate)
 
 
-def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
-    inv = report.inventory
-    req = inv.request
+def _suite(
+    report: _Report, suite: Suite, outcome: coverage.CoverageOutcome, now: Stamp
+) -> None:
+    passed, failed, skipped = _attempts(report, outcome)
+    expired = {w.case_id for w in outcome.waivers if w.expires <= now}
+    if outcome.status == "complete":
+        report.eligible.update(outcome.expected)
+    _skips(report, suite, outcome, skipped, expired)
+    _suite_refusal(report, suite, outcome, failed)
+    _suite_history(report, suite, outcome, now)
+    _case_failures(report, suite, outcome, failed)
+    _exceptions(report, outcome, expired)
+    _required_passes(report, suite, outcome, passed)
+
+
+def _checks(report: _Report, now: Stamp) -> None:
+    for suite, (_, outcome) in zip(
+        report.inventory.suites, report.coverage_results, strict=True
+    ):
+        _suite(report, suite, outcome, now)
+
+
+def _unambiguous(
+    report: _Report, row: Assignment, accepted: dict[str, Assignment]
+) -> bool:
+    return (
+        report.eligible[row.item] == 1
+        and row.item not in report.preserved
+        and row.item not in accepted
+    )
+
+
+def _authorized(inv: Inventory, row: Assignment, now: Stamp) -> bool:
+    return (
+        row.owner is not None
+        and row.owner != inv.approved.actor
+        and row.approval == "policy"
+        and row.accepted
+        and bool(row.action)
+        and row.release_id == inv.request.release_id
+        and row.expires > now
+    )
+
+
+def _accepted(
+    report: _Report, data: Capture, now: Stamp
+) -> dict[str, Assignment] | None:
     accepted: dict[str, Assignment] = {}
     invalid = False
     for row in data.assignments:
-        if (
-            report.eligible[row.item] != 1
-            or row.item in report.preserved
-            or row.item in accepted
-            or row.owner is None
-            or row.owner == inv.approved.actor
-            or row.approval != "policy"
-            or not row.accepted
-            or not row.action
-            or row.release_id != req.release_id
-            or row.expires <= now
-        ):
+        distinct = _unambiguous(report, row, accepted)
+        authorized = _authorized(report.inventory, row, now)
+        if distinct and authorized:
+            accepted[row.item] = row
+        else:
             invalid = True
-            continue
-        accepted[row.item] = row
     for issue in report.open:
         if (
             issue.owner
@@ -1086,42 +1435,58 @@ def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
             and accepted[issue.item].owner != issue.owner
         ):
             invalid = True
-    if invalid:
-        accepted.clear()
+    return None if invalid else accepted
+
+
+def _assignments(report: _Report, data: Capture, now: Stamp) -> dict[str, Assignment]:
+    accepted = _accepted(report, data, now)
+    if accepted is None:
         report.add(data.generation, "invalid-assignment")
+        return {}
+    return accepted
+
+
+def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
+    inv = report.inventory
+    req = inv.request
+    accepted = _assignments(report, data, now)
     escalated = frozenset(issue.item for issue in report.open if issue.blocker)
     clean = not report.open and not report.kept
-    release_cleared = req.purpose == "release" and clean
+    # All obligations have been collected. Select a primary explanation
+    # without removing secondary reasons, assignments or escalation.
+    hold = report.integrity_failure
+    if hold is None:
+        hold = next(
+            (
+                issue
+                for issue in report.open
+                if issue.item not in accepted
+                and (req.purpose != "disposition" or not issue.blocker)
+            ),
+            None,
+        )
+    if hold is None and req.purpose == "release":
+        hold = next((issue for issue in report.open if issue.blocker), None)
+    if hold is None and req.purpose == "clean" and report.open:
+        hold = report.open[0]
     verdict: Literal["allow", "hold", "report"] = "allow"
+    kind: Literal["work", "integrity"] | None = None
     reason = None
     if req.purpose == "partial":
-        # The authenticated report lists every open item without clearing it.
         verdict = "report"
-    elif invalid:
-        verdict, reason = "hold", "invalid-assignment"
-    elif req.purpose == "disposition":
-        # Escalation adds a release obligation. It cannot repair evidence.
-        if report.integrity_failure:
-            verdict, reason = "hold", report.integrity_failure
-        else:
-            if escalated:
-                verdict = "report"
-            for issue in report.open:
-                if not issue.blocker and issue.item not in accepted:
-                    verdict, reason = "hold", issue.reason
-                    break
-    elif not clean:
+    elif hold or (req.purpose == "clean" and report.kept):
         verdict = "hold"
-        if report.open:
-            first = report.open[0]
-            reason = first.marker or first.reason
-        else:
-            reason = "owned-process"
+        kind = "integrity" if report.integrity_failure else "work"
+        reason = "owned-process" if hold is None else hold.reason
+        if hold and hold.marker and req.purpose != "disposition":
+            reason = hold.marker
+    elif req.purpose == "disposition" and escalated:
+        verdict = "report"
     return LeftoversResult(
         verdict,
         reason,
         clean,
-        release_cleared,
+        req.purpose == "release" and verdict == "allow",
         req,
         inv.generation,
         tuple(report.open),
@@ -1132,6 +1497,19 @@ def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
         frozenset(report.exceptions),
         tuple(report.kept),
         tuple(report.coverage_results),
+        hold_kind=kind,
+    )
+
+
+def _lifetime(inv: Inventory, views: dict[d.VersionRef, d.View], now: Stamp) -> None:
+    _require(inv.observed_at <= now < inv.expires, "stale-inventory")
+    _require(
+        all(
+            v.record.expires > now
+            for v in views.values()
+            if isinstance(v.record, d.Scope)
+        ),
+        "revoked",
     )
 
 
@@ -1157,20 +1535,21 @@ def check_leftovers(
             raise _Refusal("decision_policy_missing")
         inv, routes, claims = _authenticate(store, request, snapshot, verifier)
         data = snapshot.capture
-        _inventory(inv, data, claims)
+        try:
+            _inventory(inv, data, claims)
+        except _Refusal as exc:
+            # Even an authenticated omission can name a sensitive item.
+            if (
+                exc.escalated
+                and not leak.scan_text(store.rules, repr(exc.escalated)).ok
+            ):
+                raise _Refusal("decision_unsafe") from None
+            raise
         report = _Report(inv)
         _suites(report, snapshot, coverage_verifier, store.clock)
         views = _views(store, inv, routes, claims)
         now = clock.utc_stamp(clock.read_ns(clock=store.clock))
-        _require(inv.observed_at <= now < inv.expires, "stale-inventory")
-        _require(
-            all(
-                v.record.expires > now
-                for v in views.values()
-                if isinstance(v.record, d.Scope)
-            ),
-            "revoked",
-        )
+        _lifetime(inv, views, now)
         _work(report, data)
         _processes(report, data, now)
         _decisions(report, data, views)
@@ -1180,8 +1559,18 @@ def check_leftovers(
             raise _Refusal("decision_unsafe")
         return result
     except _Refusal as exc:
-        return LeftoversResult("hold", exc.reason, False, False, remedy=exc.remedy)
+        return LeftoversResult(
+            "hold",
+            exc.reason,
+            False,
+            False,
+            remedy=exc.remedy,
+            escalated=exc.escalated,
+            hold_kind="integrity",
+        )
     except HarnessError as exc:
-        return LeftoversResult("hold", exc.code, False, False)
+        return LeftoversResult("hold", exc.code, False, False, hold_kind="integrity")
     except Exception:
-        return LeftoversResult("hold", "unavailable", False, False)
+        return LeftoversResult(
+            "hold", "unavailable", False, False, hold_kind="integrity"
+        )

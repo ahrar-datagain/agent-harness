@@ -6,7 +6,7 @@ from collections.abc import Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cache, partial
 from importlib.resources import files
 from itertools import product
 from typing import Any, Literal, cast, get_args, get_origin, get_type_hints
@@ -189,6 +189,10 @@ class Answer:
     coverage_results: tuple[tuple[c.CoverageBinding, c.CoverageOutcome], ...] = ()
 
 
+def _finding_id(spec: Data) -> str:
+    return digest(json.dumps(spec, sort_keys=True))
+
+
 def record_finding(s: Setup, spec: Data) -> d.VersionRef:
     """A real supported claim can describe an open or disputed issue."""
     parent = s.result.scope
@@ -230,8 +234,8 @@ def record_finding(s: Setup, spec: Data) -> d.VersionRef:
         s.run,
     )
     event = d.Event(
-        d.RecordRef(parent.ref.key, "claim", digest("finding")),
-        digest("finding-event")[:32],
+        d.RecordRef(parent.ref.key, "claim", _finding_id(spec)),
+        digest("finding-event" + _finding_id(spec))[:32],
         1,
         provenance,
         claim,
@@ -241,9 +245,10 @@ def record_finding(s: Setup, spec: Data) -> d.VersionRef:
 
 @dataclass
 class Handoffs:
-    """One real store per distinct read-only history. Mutations use their own stack."""
+    """Share an immutable scope per project, with a different claim family per fixture."""
 
     stack: ExitStack
+    projects: dict[str, Setup] = field(default_factory=dict[str, Setup])
     histories: dict[tuple[str, str], tuple[Setup, d.VersionRef | None]] = field(
         default_factory=dict[tuple[str, str], tuple[Setup, d.VersionRef | None]]
     )
@@ -258,7 +263,7 @@ class Handoffs:
             **step,
         }
         key = project, json.dumps(step.get("finding"), sort_keys=True)
-        if key not in self.histories:
+        if project not in self.projects:
             s = self.stack.enter_context(
                 prepare(project, action="edit", targets=(PRIMARY, EXTRA))
             )
@@ -270,6 +275,9 @@ class Handoffs:
             s.verifier.grants.add(
                 (s.leadership, LEAD, "lead", "verify", target, LEAD_RUN)
             )
+            self.projects[project] = s
+        s = self.projects[project]
+        if key not in self.histories:
             pin = record_finding(s, step["finding"]) if "finding" in step else None
             self.histories[key] = s, pin
         s, pin = self.histories[key]
@@ -594,8 +602,8 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
                 _path_state(p["baseline"]),
                 _path_state(p["current"]),
                 _owner(p["owner"]),
-                p["current"] == "generated",
-                p["current"] == "renamed",
+                p.get("generated", p["current"] == "generated"),
+                p.get("renamed", p["current"] == "renamed"),
                 _id(p.get("other_side")),
             )
             for p in data["paths"]
@@ -638,7 +646,9 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         ),
         (
             l.Assignment(
-                digest(follow.get("item", "finding")),
+                trial.claim.ref.record_id
+                if trial.claim and follow.get("item", "finding") == "finding"
+                else digest(follow.get("item", "finding")),
                 _id(follow["owner"]),
                 _id(follow["action"]),
                 follow["approval"],
@@ -1236,7 +1246,7 @@ def test_assignment_never_resolves_a_release_blocker(
             release=purpose == "release",
         )
     assert result.preserved_owners == {digest("reviewer")}
-    assert result.escalated == {digest("finding")}
+    assert result.escalated == {_finding_id(data["finding"])}
     assert result.follow_up == (digest("reviewer"), digest("verify"))
 
 
@@ -1450,7 +1460,7 @@ def test_reconcile_one_handoff_with_all_four_obligations(
         "mixed-skip",
         "open-low",
     }
-    expect(answer, "hold", "second-unpushed")
+    expect(answer, "hold", "skip")  # Integrity takes precedence over work.
     assert len(answer.preserved) == 2
 
 
@@ -2057,7 +2067,9 @@ def test_rvb_escalation_cannot_hide_a_disposition_hold(
         item = "primary:a2"
     data["follow_up"] = {"item": item, **sample("07.n.partial")["follow_up"]}
     result = require_hold(handoff(data), reason)
-    assert result.escalated == {digest(item)}
+    assert result.escalated == {
+        _finding_id(data["finding"]) if blocker == "finding" else digest(item)
+    }
     data.pop("process")
     data.pop("keep", None)
     expect(receive(handoff(data))[0], "report", None)
@@ -2245,7 +2257,9 @@ def test_partial_lists_an_invalid_assignment_without_accepting_it(
     result, _ = receive(handoff(data))
     expect(result, "report", None)
     assert l.OpenItem(digest("current"), "invalid-assignment") in result.outstanding
-    assert result.follow_up is None and result.escalated == {digest("finding")}
+    assert result.follow_up is None and result.escalated == {
+        _finding_id(data["finding"])
+    }
     require_hold(handoff({**data, "purpose": "disposition"}), "invalid-assignment")
 
 
@@ -2254,14 +2268,14 @@ def test_partial_lists_an_invalid_assignment_without_accepting_it(
 WORK = frozenset(
     """
     open-low open-medium open-high open-critical unresolved owned-change generated
-    owned-process outstanding-check unpushed second-unpushed missing-pass failed error xpass
+    owned-process outstanding-check unpushed second-unpushed missing-pass failed error xpass skip dead-reference
 """.split()
 )
 EVIDENCE = frozenset(
     """
-    stale-finding unanchored pending-finding disputed decline-authority skip
+    stale-finding unanchored pending-finding disputed decline-authority
     unknown-owner unknown-baseline unknown-commit unknown-upstream unknown-process
-    unknown-paths missing-repository ownership-conflict dead-reference invalid-keep
+    unknown-paths missing-repository ownership-conflict invalid-keep
     expired-keep invalid-process invalid-start invalid-assignment
 """.split()
 )
@@ -2279,14 +2293,15 @@ REFUSALS = frozenset(
 
 
 @pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("purpose", get_args(l.Purpose))
 def test_every_disposition_reason_with_and_without_escalation(
-    handoff: Handoffs, refused: bool
+    handoff: Handoffs, refused: bool, purpose: str
 ) -> None:
     # Drive the actual in-memory reconciler for combinations a particular
     # producer may never emit, including an otherwise valid assignment.
     trial = handoff(
         {
-            "purpose": "disposition",
+            "purpose": purpose,
             "suite": {"required": ["first"], "attempts": [["first", "passed"]]},
         }
     )
@@ -2329,10 +2344,13 @@ def test_every_disposition_reason_with_and_without_escalation(
         capture = replace(snapshot.capture, assignments=(follow,) if assigned else ())
         answer: l.LeftoversResult = vars(l)["_finish"](report, capture, _stamp(10))
         verdict = "hold"
-        if not refused and reason in WORK:
-            if blocker:
+        work = not refused and reason in WORK
+        if purpose == "partial":
+            verdict = "report"
+        if purpose in ("disposition", "release") and work:
+            if blocker and purpose == "disposition":
                 verdict = "report"
-            elif assigned:
+            if assigned and not blocker:
                 verdict = "allow"
         observed = (
             answer.verdict,
@@ -2340,18 +2358,25 @@ def test_every_disposition_reason_with_and_without_escalation(
             answer.clean,
             answer.release_cleared,
             answer.escalated,
+            answer.hold_kind,
         )
         wanted = (
             verdict,
             reason if verdict == "hold" else None,
             False,
-            False,
+            purpose == "release" and verdict == "allow",
             {item} if blocker else set[str](),
+            ("work" if work else "integrity") if verdict == "hold" else None,
         )
         if observed != wanted:
             mismatches.append((reason, blocker, assigned, observed))
     assert not mismatches, (len(mismatches), mismatches[:3])
     assert actual == expected
+    _count(
+        "refusals" if refused else "local reasons",
+        len(reasons) * 4,
+        176 if refused else 140,
+    )
 
 
 def test_every_owner_and_pair_of_path_states(handoff: Handoffs) -> None:
@@ -2459,7 +2484,7 @@ def test_disposition_keeps_finding_cause_at_every_severity(
     expect(control, "report" if blocker else "allow", None)
     data["finding"].update(change)
     result = require_hold(handoff(data), reason)
-    assert result.escalated == ({digest("finding")} if blocker else set())
+    assert result.escalated == ({_finding_id(data["finding"])} if blocker else set())
     assert ("release-blocker" in result.issues) == blocker
     assert reason in {row.reason for row in result.outstanding}
 
@@ -2609,3 +2634,1460 @@ def test_one_complete_gate_preserves_different_failure_reasons(
         digest("first"): "failed",
         digest("second"): "error",
     }
+
+
+# The receiver asks each question on the same sealed cut, including on release.
+PUBLISHED = {**PRIMARY_STATUS, "contains": ["primary:base", "a2"]}
+
+
+def _reader(trial: Trial, *, tick: bool = False) -> l.LeftoversResult:
+    request, snapshot, authority = _receipts(trial)
+    store = trial.setup.store
+    read = store.check_many
+
+    def observe(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        if tick:
+            trial.setup.clock.advance(1)
+        return read(pins)
+
+    with observe_effects() as effects, patch.object(store, "check_many", new=observe):
+        result = l.check_leftovers(
+            store, request, snapshot, verifier=authority, coverage_verifier=authority
+        )
+    assert not effects.attempted
+    return result
+
+
+def _follow(item: str) -> Data:
+    return {"item": item, **sample("07.n.partial")["follow_up"]}
+
+
+@pytest.mark.parametrize("failure", ["failed", "error", "xpass", "passed"])
+@pytest.mark.parametrize("exception", ["xfail", "skipped"])
+@pytest.mark.parametrize("required", [False, True])
+def test_failure_cannot_hide_a_distinct_required_pass(
+    handoff: Handoffs, failure: str, exception: str, required: bool
+) -> None:
+    waived = exception == "skipped"
+    spec = {
+        "required": ["first", "alternate"] + ([] if waived else ["second"]),
+        "optional": ["second"] if waived else [],
+        "required_pass": ["second"],
+        "required_gate": required,
+        "attempts": [
+            ["first", failure],
+            ["second", exception],
+            ["alternate", "passed"],
+        ],
+        "exit": int(failure != "passed"),
+        "declared_xfail": (["first"] if failure == "xpass" else [])
+        + ([] if waived else ["second"]),
+        "alternate": "alternate",
+        "expires": 20,
+    }
+    trial = handoff(
+        {"purpose": "disposition", "suite": spec, "follow_up": _follow("first")}
+    )
+    first, second = digest("first"), digest("second")
+    result = _reader(trial)
+    checked = result.coverage_results[0][1]
+    assert (checked.status, checked.reason) == (
+        "complete",
+        None if failure == "passed" else failure,
+    )
+    assert (result.verdict, result.reason) == (
+        ("report", None) if required else ("hold", "missing-pass")
+    )
+    assert result.exceptions == {second}
+    wanted = {l.OpenItem(second, "missing-pass", required)}
+    if failure != "passed":
+        wanted.add(l.OpenItem(first, failure, required))
+    assert set(result.outstanding) == wanted
+    assert result.escalated == ({r.item for r in wanted} if required else set[str]())
+
+
+@pytest.mark.parametrize("purpose", get_args(l.Purpose))
+def test_duplicate_required_pass_is_untrusted_policy(
+    handoff: Handoffs, purpose: str
+) -> None:
+    result = _reader(
+        handoff(
+            {
+                "purpose": purpose,
+                "repositories": [PUBLISHED],
+                "suite": {
+                    "required": ["first", "second"],
+                    "required_pass": ["second", "second"],
+                    "required_gate": False,
+                    "attempts": [["first", "failed"], ["second", "passed"]],
+                    "exit": 1,
+                },
+                "follow_up": _follow("first"),
+            }
+        )
+    )
+    assert result.verdict == ("report" if purpose == "partial" else "hold")
+    assert result.reason == (None if purpose == "partial" else "missing-pass")
+    assert result.issues >= {"missing-pass", "failed"}
+    assert len(result.assignments) == 1 and not result.release_cleared
+
+
+@pytest.mark.parametrize("relation", ["prior", "writer", "parallel"])
+@pytest.mark.parametrize("side", [None, "primary:module", "old"])
+def test_move_with_equal_bytes(
+    handoff: Handoffs, relation: str, side: str | None
+) -> None:
+    data = sample("07.n.preexisting")
+    data.update(purpose="release", repositories=[PUBLISHED])
+    data["paths"][0].update(owner=relation, renamed=True, other_side=side)
+    result = _reader(handoff(data))
+    causes = {
+        "prior": {"ownership-conflict"},
+        "writer": {"owned-change"},
+        "parallel": set[str](),
+    }[relation]
+    if relation != "parallel" and side != "old":
+        causes.add("unknown-paths")
+    assert (result.verdict, result.clean, result.release_cleared) == (
+        ("hold", False, False) if causes else ("allow", True, True)
+    )
+    assert result.issues == causes
+    assert bool(result.preserved) == (relation == "parallel")
+
+
+@pytest.mark.parametrize("purpose", get_args(l.Purpose))
+@pytest.mark.parametrize(
+    "name",
+    [
+        "parallel",
+        "prior",
+        "failure",
+        "skip",
+        "move",
+        "reuse",
+        "keep",
+        "reference",
+        "low",
+    ],
+)
+def test_handoff_in_practice(handoff: Handoffs, purpose: str, name: str) -> None:
+    data: Data = {}
+    if name == "parallel":
+        data = sample("07.n.parallel")
+    if name in {"prior", "move"}:
+        data = sample("07.n.preexisting")
+        path = data["paths"][0]
+        path["owner"] = {"relation": "prior"}
+        if name == "move":
+            path.update(owner="writer", renamed=True, other_side="old")
+    if name == "reuse":
+        data = sample("07.n.pid-reused")
+    if name == "failure":
+        data.update(
+            suite={
+                "required_gate": False,
+                "required": ["first"],
+                "attempts": [["first", "failed"]],
+                "exit": 1,
+            },
+            follow_up=_follow("first"),
+        )
+    if name == "skip":
+        data = sample("07.r.skip")
+        data["suite"].update(
+            required_gate=False,
+            required=["first"],
+            optional=["second"],
+            alternate="first",
+            expires=11,
+        )
+        data["follow_up"] = _follow("second")
+    if name == "keep":
+        data = sample("07.g.valid-keep")
+    if name == "reference":
+        data.update(dead_references=["old"], follow_up=_follow("old"))
+    if name == "low":
+        data = sample("07.g.authorized-assignment")
+    data.update(purpose=purpose, repositories=[PUBLISHED])
+    result = _reader(handoff(data), tick=name == "skip")
+    reasons = {
+        "failure": "failed",
+        "skip": "skip",
+        "move": "owned-change",
+        "reference": "dead-reference",
+        "low": "open-low",
+        "keep": "owned-process",
+    }
+    clean = name not in reasons
+    hold = purpose != "partial" and (
+        name == "move" or (purpose == "clean" and not clean)
+    )
+    verdict = "report" if purpose == "partial" else "hold" if hold else "allow"
+    assert (result.verdict, result.reason, result.clean, result.release_cleared) == (
+        verdict,
+        reasons[name] if hold else None,
+        clean,
+        purpose == "release" and not hold,
+    )
+    assert bool(result.keeps) == (name == "keep")
+    assert len(result.assignments) == int("follow_up" in data)
+    assert [row.reason for row in result.outstanding] == (
+        [] if clean or name == "keep" else [reasons[name]]
+    )
+    if name == "skip":
+        assert "expired-waiver" in result.issues and not result.exceptions
+        assert result.coverage_results[0][1].status == "complete"
+    assert getattr(result, "hold_kind", None) == ("work" if hold else None)
+    print(
+        "everyday",
+        name,
+        purpose,
+        verdict,
+        result.reason,
+        "clean",
+        result.clean,
+        "cleared",
+        result.release_cleared,
+    )
+
+
+def test_integrity_retains_concurrent_defects(handoff: Handoffs) -> None:
+    data = sample("07.r.expired-keep")
+    data["keep"]["reason"] = None
+    data["process"]["terminal"] = True
+    data["finding"] = {
+        "severity": "HIGH",
+        "status": "open",
+        "verified": "UNANCHORED",
+        "verified_tree": "old",
+        "disposition": "disputed",
+    }
+    answer = _reader(handoff(data))
+    assert answer.issues >= {
+        "unknown-process",
+        "invalid-keep",
+        "expired-keep",
+        "disputed",
+        "unanchored",
+        "open-high",
+        "stale-finding",
+        "release-blocker",
+    }
+    assert (answer.reason, getattr(answer, "hold_kind", None)) == (
+        "unknown-process",
+        "integrity",
+    )
+
+
+def test_whole_refusal_is_integrity(handoff: Handoffs) -> None:
+    for data, reason in [
+        ({"dead_references": ["x", "x"]}, "dead-reference"),
+        ({"snapshot_verifier": False}, "authority"),
+        ({"snapshot_verifier": "raises-runtime"}, "unavailable"),
+        ({"snapshot_verifier": "raises-harness"}, "receipt_unavailable"),
+    ]:
+        out = _reader(handoff({"purpose": "partial", **data}))
+        assert (out.verdict, out.reason, getattr(out, "hold_kind", None)) == (
+            "hold",
+            reason,
+            "integrity",
+        )
+
+
+def test_missing_required_check_escalates(handoff: Handoffs) -> None:
+    trial = handoff({"purpose": "disposition"})
+    req, snap, auth = _receipts(trial)
+    auth.inventory = replace(auth.inventory, required_checks=(digest("mandatory"),))
+    result = l.check_leftovers(
+        trial.setup.store, req, snap, verifier=auth, coverage_verifier=auth
+    )
+    assert (result.verdict, result.reason, result.escalated) == (
+        "hold",
+        "outstanding-check",
+        {digest("mandatory")},
+    )
+    assert getattr(result, "hold_kind", None) == "integrity"
+
+
+def test_retry_retains_both_failures_and_the_exception(handoff: Handoffs) -> None:
+    data: Data = {
+        "purpose": "disposition",
+        "suite": {
+            "required": ["first", "second"],
+            "required_pass": ["second"],
+            "declared_xfail": ["second"],
+            "attempts": [["first", "failed"], ["first", "error"], ["second", "xfail"]],
+            "exit": 1,
+        },
+    }
+    result = _reader(handoff(data))
+    assert result.coverage_results[0][1].status == "complete"
+    assert result.reason == "retry-hidden"
+    assert {row.reason for row in result.outstanding} >= {
+        "failed",
+        "error",
+        "retry-hidden",
+        "missing-pass",
+    }
+    assert result.exceptions == {digest("second")}
+    assert getattr(result, "hold_kind", None) == "integrity"
+
+
+# Independent finite domains for the record comparisons. Keep the fixtures
+# immutable and exercise the real in-memory stages after the trust boundary.
+_BITS = (False, True)
+_NOW = _stamp(10)
+_SELF, _OTHER, _ITEM, _ALT = map(digest, ("writer", "other", "item", "alternate"))
+_Report = vars(l)["_Report"]
+_Refusal = vars(l)["_Refusal"]
+
+
+def _domain(record: type[Any], field_name: str, expected: str) -> tuple[Any, ...]:
+    hint = get_type_hints(record)[field_name]
+    actual = get_args(hint)
+    if type(None) in actual:
+        actual = (*get_args(actual[0]), None)
+    assert set(actual) == {
+        None if value == "none" else value for value in expected.split()
+    }, (record, field_name)
+    return actual
+
+
+def _owners() -> Iterator[tuple[l.Owner, str]]:
+    relations = _domain(l.Owner, "relation", "prior writer parallel mixed unknown")
+    # Order of the columns is missing, worker, neighbour.
+    answers = {
+        "prior": ("prior",) * 3,
+        "writer": ("unknown-owner", "writer", "ownership-conflict"),
+        "parallel": ("unknown-owner", "ownership-conflict", "parallel"),
+        "mixed": ("ownership-conflict",) * 3,
+        "unknown": ("unknown-owner",) * 3,
+    }
+    for relation in relations:
+        for actor, answer in zip((None, _SELF, _OTHER), answers[relation], strict=True):
+            yield l.Owner(relation, actor), answer
+
+
+def _count(name: str, observed: int, wanted: int) -> None:
+    assert observed == wanted, (name, observed)
+    print("compared", name, observed)
+
+
+def _contexts(trial: Trial) -> tuple[l.Inventory, l.Inventory]:
+    _, _, auth = _receipts(trial)
+    inv = auth.inventory
+    return inv, replace(inv, request=replace(inv.request, purpose="release"))
+
+
+def test_compare_path_records(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    n = 0
+    states = (None, "absent", _ITEM, _ALT)
+    for (owner, who), listed, before, after, generated, moved, partner in product(
+        _owners(), _BITS, states, states, _BITS, _BITS, (None, _ITEM, _ALT)
+    ):
+        path = l.Change(
+            PRIMARY if listed else EXTRA,
+            _ITEM,
+            before,
+            after,
+            owner,
+            generated,
+            moved,
+            partner,
+        )
+        expected: set[str] = set()
+        preserve = who == "parallel"
+        if who in ("writer", "prior"):
+            if not listed:
+                expected.add("missing-repository")
+            if listed and None in (before, after):
+                expected.add("unknown-paths")
+            if (moved, partner) not in ((True, _ALT), (False, None)):
+                expected.add("unknown-paths")
+            different = listed and None not in (before, after) and before != after
+            if different or moved:
+                expected.add(
+                    "ownership-conflict"
+                    if who == "prior"
+                    else "generated"
+                    if generated
+                    else "owned-change"
+                )
+            preserve = who == "prior" and not expected
+        elif who != "parallel":
+            expected.add(who)
+        for inv in contexts:
+            r = _Report(inv)
+            vars(l)["_path"](r, path, listed)
+            assert r.issues == expected and (_ITEM in r.preserved) == preserve, path
+            assert r.eligible[_ITEM] == int(who == "writer")
+            n += 1
+    _count("path", n, 11520)
+
+
+def test_compare_repository_records(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    base, tip, ref = map(digest, ("base", "tip", "ref"))
+    commit = l.Commit(_ITEM, tip, l.Owner("parallel", _OTHER), ())
+    sources = _domain(l.RepositoryPolicy, "source", "assignment gate tool")
+    publications = _domain(
+        l.RepositoryPolicy, "publication", "local-only required none"
+    )
+    policies = {
+        (a, b, c): l.RepositoryPolicy(PRIMARY, a, base, b, c)
+        for a, b, c in product(sources, publications, (None, ref))
+    }
+    n = 0
+    for initial, head, paths, ignored, track, remote, (target, read), public in product(
+        (None, base, _OTHER),
+        (None, base, tip, _OTHER),
+        _BITS,
+        _BITS,
+        _BITS,
+        _BITS,
+        [(None, None), (None, ref), (ref, None), (ref, ref), (ref, _OTHER)],
+        (None, (), (base,), (tip,), (base, tip), (base, base)),
+    ):
+        repo = l.Repository(
+            PRIMARY,
+            initial,
+            head,
+            paths,
+            ignored,
+            track,
+            remote,
+            read,
+            public,
+            (commit,),
+        )
+        expected: set[str] = set()
+        if initial != base:
+            expected.add("unknown-baseline")
+        if not (paths and ignored):
+            expected.add("unknown-paths")
+        if not track:
+            expected.add("stale-tracking")
+        if head not in (base, tip):
+            expected.add("unknown-commit")
+        for inv, source, pub in product(contexts, sources, publications):
+            r = _Report(inv)
+            proof = remote and read == target == ref and base in (public or ())
+            missing = inv.request.purpose == "release" and (
+                pub is None or (pub == "required" and not proof)
+            )
+            try:
+                vars(l)["_repository"](r, repo, policies[source, pub, target])
+            except _Refusal as exc:
+                assert public == (base, base) and exc.reason == "unknown-upstream"
+            else:
+                assert public != (base, base)
+                assert r.issues == expected.union(
+                    {"unknown-upstream"} if missing else set[str]()
+                )
+                assert {o.item for o in r.open if o.blocker} == (
+                    {PRIMARY} if missing else set[str]()
+                )
+            n += 1
+    _count("repository", n, 103680)
+
+
+def test_compare_commit_records(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    n = 0
+    parent, tip, base = map(digest, ("parent", "tip", "base"))
+    for (owner, who), source, pub, state, chain in product(
+        _owners(),
+        _domain(l.RepositoryPolicy, "source", "assignment gate tool"),
+        _domain(l.RepositoryPolicy, "publication", "local-only required none"),
+        ("unknown", "in", "out"),
+        ("root", "public", "owned", "prior", "missing", "shared", "cycle"),
+    ):
+        policy = l.RepositoryPolicy(PRIMARY, source, base, pub, _ALT)
+        parents = {"root": (), "public": (base,), "shared": (parent, parent)}.get(
+            chain, (parent,)
+        )
+        child = l.Commit(_ITEM, tip, owner, parents)
+        middle = l.Commit(
+            _ALT,
+            parent,
+            l.Owner("writer", _SELF) if chain == "owned" else l.Owner("prior", None),
+            (parent,) if chain == "cycle" else (base,),
+        )
+        commits = (
+            (child, middle)
+            if chain in {"owned", "prior", "shared", "cycle"}
+            else (child,)
+        )
+        public = (
+            None if state == "unknown" else (base, tip) if state == "in" else (base,)
+        )
+        repo = l.Repository(
+            PRIMARY, base, tip, True, True, True, True, _ALT, public, commits
+        )
+        for inv in contexts:
+            r = _Report(inv)
+            by_oid, public = vars(l)["_repository"](r, repo, policy)
+            vars(l)["_commits"](r, repo, policy, by_oid, public)
+            release = inv.request.purpose == "release"
+            active = who == "writer" or (who == "prior" and release)
+            missing = pub == "required" and state == "out"
+            unknown = pub is None or (pub == "required" and state == "unknown")
+            reason = "unpushed" if source == "assignment" else "second-unpushed"
+            wanted: set[str] = set()
+            if who in ("unknown-owner", "ownership-conflict"):
+                wanted.add(who)
+            if active and unknown:
+                wanted.add("unknown-upstream")
+            if active and missing:
+                wanted.add(reason)
+            assert {o.reason for o in r.open if o.item == _ITEM} == wanted
+            assert (_ITEM in r.preserved) == (who in ("prior", "parallel"))
+            # The prior parent is a release subject in its own right.
+            # Publishing only the child is not a coherent cycle proof.
+            prior_cycle = (
+                release
+                and pub == "required"
+                and state != "unknown"
+                and chain == "cycle"
+            )
+            assert ("unknown-commit" in r.issues) == (
+                prior_cycle or (active and missing and chain in ("missing", "cycle"))
+            )
+            assert ("unpublished-ancestor" in r.issues) == (
+                prior_cycle
+                or (active and missing and chain in ("prior", "shared", "cycle"))
+            )
+            n += 1
+    _count("commit", n, 5670)
+
+
+def test_compare_process_records(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    n = 0
+    events = _domain(
+        l.Process, "event", "stop kept refused sweep run-start run-stop error none"
+    )
+    identities = {
+        (missing, bad): l.Instance(PRIMARY, 1, 0 if bad else 3, None if missing else 0)
+        for missing, bad in product(_BITS, repeat=2)
+    }
+    keeps = {
+        i: l.Keep("command", _ALT, i, _SELF, _ALT, _ITEM, _LATER, "policy")
+        for i in identities.values()
+    }
+    rejected = {i: replace(k, approval="file") for i, k in keeps.items()}
+    other = replace(_IDENT, start_ticks=4)
+    for (
+        owner,
+        who,
+    ), missing, bad, session, call, conflict, live, event, end in product(
+        _owners(),
+        _BITS,
+        _BITS,
+        _BITS,
+        _BITS,
+        _BITS,
+        _BITS,
+        events,
+        ("none", "same", "other"),
+    ):
+        ident = identities[missing, bad]
+        terminal = {"none": None, "same": ident, "other": other}[end]
+        p = l.Process(
+            _ITEM,
+            ident,
+            owner,
+            _SELF if session else None,
+            _ALT if call else None,
+            conflict,
+            live,
+            event,
+            terminal,
+        )
+        keep = keeps[ident]
+        for seen, retained in product(
+            (None, False, True), (None, keep, rejected[ident])
+        ):
+            wanted: set[str] = set()
+            kept = False
+            if who == "writer":
+                if bad:
+                    wanted.add("invalid-process")
+                if missing or (seen is not None and seen != live):
+                    wanted.add("unknown-process")
+                if conflict:
+                    wanted.add("ownership-conflict")
+                if not (session or call):
+                    wanted.add("unknown-owner")
+                if live and end != "none":
+                    wanted.add("unknown-process")
+                if (
+                    not live
+                    and end != "same"
+                    and (end != "none" or event is not None or seen is not False)
+                ):
+                    wanted.add("unknown-process")
+                if retained is None and live:
+                    wanted.add("invalid-keep" if event == "kept" else "owned-process")
+                if retained is not None:
+                    if (
+                        not live
+                        or retained != keep
+                        or event in ("error", "refused")
+                        or end != "none"
+                    ):
+                        wanted.add("invalid-keep")
+                    kept = not wanted
+            elif who not in ("prior", "parallel"):
+                wanted.add(who)
+            for inv in contexts:
+                r = _Report(inv)
+                if r.owned(_ITEM, owner):
+                    verified = vars(l)["_worker"](r, p, seen, retained)
+                    if retained is not None:
+                        vars(l)["_keep"](r, p, retained, _NOW, verified)
+                assert {o.reason for o in r.open} == wanted, (p, seen, retained)
+                assert bool(r.kept) == kept and bool(r.preserved) == (
+                    who in ("prior", "parallel")
+                )
+                assert r.exceptions == ({"keep"} if kept else set[str]())
+                n += 1
+    _count("process", n, 414720)
+
+
+_LATER = _stamp(20)
+_IDENT = l.Instance(PRIMARY, 1, 3, 0)
+_WORKER = l.Process(
+    _ITEM, _IDENT, l.Owner("writer", _SELF), _SELF, None, False, True, None, None
+)
+
+
+def test_compare_keeps(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    make_keep = cache(l.Keep)
+
+    @cache
+    def worker(live: bool, terminal: bool, event: Any) -> l.Process:
+        return replace(
+            _WORKER, live=live, terminal=_IDENT if terminal else None, event=event
+        )
+
+    n = 0
+    for (
+        kind,
+        target,
+        owner,
+        why,
+        location,
+        expiry,
+        approval,
+        terminal,
+        event,
+    ) in product(
+        _domain(l.Keep, "kind", "port command path"),
+        ("live", "finished", "preserved", "unmatched", "duplicate"),
+        (None, _SELF, _OTHER),
+        _BITS,
+        _BITS,
+        (None, _stamp(9), _NOW, _LATER),
+        _domain(l.Keep, "approval", "none file policy"),
+        _BITS,
+        ("refused", "error", None),
+    ):
+        keep = make_keep(
+            kind,
+            _ALT,
+            _IDENT,
+            owner,
+            _ITEM if why else None,
+            _ALT if location else None,
+            expiry,
+            approval,
+        )
+        p = worker(target == "live", terminal, event)
+        present = target in ("live", "finished", "duplicate")
+        wanted: set[str] = set()
+        if target == "unmatched" and owner != _OTHER:
+            wanted.add("invalid-keep")
+        if present:
+            if (
+                target != "live"
+                or terminal
+                or event
+                or approval != "policy"
+                or not why
+                or not location
+                or not expiry
+                or owner != _SELF
+            ):
+                wanted.add("invalid-keep")
+            if expiry and expiry <= _NOW:
+                wanted.add("expired-keep")
+        for inv in contexts:
+            r = _Report(inv)
+            try:
+                index, orphaned = vars(l)["_keep_index"](
+                    _SELF,
+                    (keep,) * (2 if target == "duplicate" else 1),
+                    {_IDENT} if present else set[l.Instance](),
+                    {_IDENT} if target == "preserved" else set[l.Instance](),
+                )
+            except _Refusal as exc:
+                assert target == "duplicate" and exc.reason == "invalid-keep"
+            else:
+                assert target != "duplicate"
+                matched = [(p, index[_IDENT], True)] if index else []
+                vars(l)["_keeps"](r, orphaned, matched, _NOW)
+                assert r.issues == wanted, (p, keep, target)
+                assert r.kept == ([keep] if present and not wanted else [])
+            n += 1
+    _count("keep", n, 25920)
+
+
+def test_compare_instances_and_live_capture(handoff: Handoffs) -> None:
+    contexts = _contexts(handoff({"purpose": "clean"}))
+    trial = handoff({"purpose": "clean"})
+    _, snap, _ = _receipts(trial)
+    n = 0
+    for inv, pid, space, boot, start in product(
+        contexts, (None, -1, True, 1), _BITS, _BITS, _BITS
+    ):
+        ident = l.Instance(
+            PRIMARY if space else None, 1 if boot else None, pid, 0 if start else None
+        )
+        r = _Report(inv)
+        valid = vars(l)["_identity"](r, replace(_WORKER, instance=ident))
+        wanted: set[str] = set()
+        if pid is True or pid == -1:
+            wanted.add("invalid-process")
+        if pid is None or not all((space, boot, start)):
+            wanted.add("unknown-process")
+        assert r.issues == wanted and valid == (not wanted)
+        n += 1
+    _count("instance", n, 64)
+    n = 0
+    for inv, space, boot, full, repeat, member in product(
+        contexts,
+        _BITS,
+        _BITS,
+        _BITS,
+        _BITS,
+        ("empty", "writer", "prior", "orphan", "repeat", "bad", "wrong"),
+    ):
+        i = {"bad": replace(_IDENT, pid=True), "wrong": replace(_IDENT, boot=2)}.get(
+            member, _IDENT
+        )
+        rows = () if member == "empty" else (i,) * (2 if member == "repeat" else 1)
+        capture = l.LiveCapture(
+            PRIMARY if space else None, 1 if boot else None, full, rows
+        )
+        obs = {
+            "writer": (_WORKER,),
+            "prior": (replace(_WORKER, owner=l.Owner("prior", None)),),
+        }.get(member, ())
+        cut = replace(
+            snap.capture, processes=obs, live=(capture,) * (2 if repeat else 1)
+        )
+        r = _Report(inv)
+        invalid = (
+            not (space and boot and full)
+            or repeat
+            or member in ("repeat", "bad", "wrong")
+        )
+        try:
+            vars(l)["_processes"](r, cut, _NOW)
+        except _Refusal as exc:
+            assert invalid and exc.reason == "unknown-process"
+        else:
+            assert not invalid
+            assert r.issues == {
+                "orphan": {"unknown-owner"},
+                "writer": {"owned-process"},
+            }.get(member, set[str]())
+        n += 1
+    _count("live", n, 224)
+
+
+def test_compare_categories(handoff: Handoffs) -> None:
+    trial = handoff({"purpose": "clean"})
+    _, snap, auth = _receipts(trial)
+    contexts = _contexts(trial)
+    categories = _domain(l.Proof, "category", " ".join(CATEGORIES))
+    n = 0
+    for inv, key, state, now, current in product(
+        contexts,
+        categories,
+        ("empty", "one", "missing", "duplicate", "count", "swap"),
+        (_stamp(9), _NOW, _stamp(100)),
+        _BITS,
+    ):
+        counts = {k: int(k == key and state != "empty") for k in categories}
+        expected = tuple(l.Proof(k, _ITEM, counts[k]) for k in categories)
+        others = tuple(v for v in expected if v.category != key)
+        actual = {
+            "missing": others,
+            "duplicate": expected + (l.Proof(key, _ITEM, 1),),
+            "count": others + (l.Proof(key, _ITEM, 2),),
+            "swap": others + (l.Proof(key, _ALT, 1),),
+        }.get(state, expected)
+        cut = replace(snap.capture, generation=inv.generation if current else _ALT)
+        error = None
+        try:
+            vars(l)["_inventory"](inv, cut, auth.claims)
+            vars(l)["_proofs"](expected, actual, counts)
+            vars(l)["_lifetime"](inv, {}, now)
+        except _Refusal as exc:
+            error = exc.reason
+        assert error == (
+            "stale-inventory"
+            if not current
+            else "unproven-category"
+            if state not in ("empty", "one")
+            else "stale-inventory"
+            if now != _NOW
+            else None
+        )
+        n += 1
+    _count("proof", n, 720)
+
+
+def test_compare_outputs_and_checks(handoff: Handoffs) -> None:
+    trial = handoff({"purpose": "clean", "repositories": [PUBLISHED]})
+    _, snap, _ = _receipts(trial)
+    contexts = _contexts(trial)
+    for reason, collect, aliases in (
+        ("generated", "_generated", _BITS),
+        ("dead-reference", "_references", (False,)),
+    ):
+        n = 0
+        for inv, count, alias in product(contexts, range(3), aliases):
+            r = _Report(inv)
+            r.eligible[_ITEM] = int(alias)
+            try:
+                vars(l)[collect](r, (_ITEM,) * count)
+            except _Refusal as exc:
+                assert count == 2 and exc.reason == reason
+            else:
+                assert count < 2
+                assert r.open == [l.OpenItem(_ITEM, reason)] * count
+                assert r.eligible[_ITEM] == count + int(alias)
+            n += 1
+        _count(reason, n, 12 if reason == "generated" else 6)
+    states = _domain(l.Check, "state", "passed running pending failed error skipped")
+    n = 0
+    for inv, required, state in product(
+        contexts, range(3), (*states, "missing", "duplicate")
+    ):
+        checks = (
+            ()
+            if state == "missing"
+            else (l.Check(_ITEM, "passed"),) * 2
+            if state == "duplicate"
+            else (l.Check(_ITEM, state),)
+        )
+        policy = replace(inv, required_checks=(_ITEM,) * required)
+        cut = replace(snap.capture, checks=checks)
+        broken = required == 2 or state == "duplicate" or (required == 1 and not checks)
+        try:
+            vars(l)["_required_checks"](policy, cut)
+        except _Refusal as exc:
+            assert broken and exc.reason == "outstanding-check"
+            assert bool(exc.escalated) == (required == 1 and not checks)
+        else:
+            assert not broken
+            r = _Report(policy)
+            vars(l)["_work"](r, cut)
+            assert r.open == (
+                []
+                if state in ("passed", "missing")
+                else [l.OpenItem(_ITEM, "outstanding-check", bool(required))]
+            )
+        n += 1
+    _count("check", n, 48)
+
+
+def test_compare_assignments(handoff: Handoffs) -> None:
+    trial = handoff({"purpose": "clean"})
+    _, snap, _ = _receipts(trial)
+    contexts = _contexts(trial)
+    n = 0
+    for owner, action, approval, accepted, release, expiry in product(
+        (None, _SELF, _OTHER, _ALT),
+        _BITS,
+        _domain(l.Assignment, "approval", "none file policy"),
+        _BITS,
+        _BITS,
+        (_stamp(9), _NOW, _LATER),
+    ):
+        row = l.Assignment(
+            _ITEM,
+            owner,
+            _ALT if action else None,
+            approval,
+            accepted,
+            RELEASE if release else _ALT,
+            expiry,
+        )
+        for repeated in _BITS:
+            cut = replace(snap.capture, assignments=(row,) * (1 + repeated))
+            for inv, num, preserved in product(contexts, range(3), _BITS):
+                r = _Report(inv)
+                r.eligible[_ITEM] = num
+                if preserved:
+                    r.preserved.add(_ITEM)
+                r.add(_ITEM, "unresolved", owner=_OTHER)
+                result = vars(l)["_assignments"](r, cut, _NOW)
+                ok = (
+                    num == 1
+                    and not preserved
+                    and not repeated
+                    and owner == _OTHER
+                    and action
+                    and approval == "policy"
+                    and accepted
+                    and release
+                    and expiry == _LATER
+                )
+                assert result == ({_ITEM: row} if ok else {})
+                assert ("invalid-assignment" in r.issues) != ok
+                n += 1
+    _count("assignment", n, 6912)
+
+
+def test_compare_review_join(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.r.open-low"))
+    assert trial.claim
+    _, snap, _ = _receipts(trial)
+    view = trial.setup.store.check_current(trial.claim)
+    assert view.provenance and isinstance(view.record, d.Claim) and view.record.finding
+    contexts = _contexts(trial)
+    n = 0
+    for same, recorder, run, deps, proof, kind, round_ok, reviewers, anchor in product(
+        _BITS, repeat=9
+    ):
+        evidence = (d.Evidence(digest("anchor") if anchor else _ITEM, "anchor"),)
+        expected = replace(
+            contexts[0].decisions[0],
+            recorder=digest("observer") if recorder else _SELF,
+            round=1 if round_ok else 2,
+            dependencies=view.record.dependencies if deps else (),
+            reviewers=view.record.finding.reviewers if reviewers else (_OTHER,),
+            evidence=evidence if proof else (),
+        )
+        record = replace(
+            view.record,
+            assertion_kind="finding" if kind else "status",
+            evidence=evidence,
+        )
+        source = replace(view.provenance, run=trial.setup.run if run else _ALT)
+        observed = replace(view, record=record, provenance=source)
+        for inv in contexts:
+            error = None
+            try:
+                bound = replace(inv, decisions=(expected,))
+                if not same:
+                    vars(l)["_inventory"](
+                        bound, replace(snap.capture, decisions=()), trial.setup.claims
+                    )
+                vars(l)["_decisions"](
+                    _Report(bound), snap.capture, {trial.claim: observed}
+                )
+            except _Refusal as exc:
+                error = exc.reason
+            assert error == (
+                "unbound"
+                if not same
+                else "wrong-source"
+                if not (recorder and run)
+                else "unbound"
+                if not (deps and proof)
+                else "stale-finding"
+                if not all((kind, round_ok, reviewers, anchor))
+                else None
+            )
+            n += 1
+    _count("decision join", n, 1024)
+
+
+def test_compare_claims(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.r.open-low"))
+    pin = trial.claim
+    assert pin
+    _, snap, _ = _receipts(trial)
+    contexts = _contexts(trial)
+    view = trial.setup.store.check_current(pin)
+    assert isinstance(view.record, d.Claim) and view.record.finding
+    severities = _domain(d.Finding, "severity", "LOW MEDIUM HIGH CRITICAL")
+    statuses = _domain(d.Finding, "status", "open fixed disputed declined")
+    verified = _domain(d.Finding, "verified", "anchored UNANCHORED waived")
+    claims = _domain(d.Claim, "status", "supported gap withdrawn refuted unproven")
+    dispositions = _domain(
+        d.Claim, "disposition", "pending accepted open rejected disputed waived"
+    )
+    variants: list[d.Finding | None] = [None]
+    for severity, status, proof, current in product(
+        severities, statuses, verified, _BITS
+    ):
+        variants.append(
+            replace(
+                view.record.finding,
+                severity=severity,
+                status=status,
+                verified=proof,
+                export_tree=contexts[0].tree if current else _ALT[:40],
+                waiver=_ALT if proof == "waived" else None,
+            )
+        )
+    n = 0
+    for f in variants:
+        cases: list[tuple[l.Inventory, l.Capture, bool, str | None]] = []
+        for inv, block, lead in product(
+            contexts, _BITS if f else (False,), (None, LEAD, _OTHER) if f else (None,)
+        ):
+            expected = replace(inv.decisions[0], round=1 if f else None)
+            policy = replace(
+                inv,
+                decisions=(expected,),
+                blocking_severities=(f.severity,) if f and block else (),
+            )
+            cases.append(
+                (
+                    policy,
+                    replace(snap.capture, findings=(l.Review(pin, lead),) if f else ()),
+                    block,
+                    lead,
+                )
+            )
+        for claim, disposition, owner in product(
+            claims, dispositions, (None, _SELF, _OTHER)
+        ):
+            try:
+                actual = replace(
+                    view.record,
+                    assertion_kind="finding" if f else "status",
+                    finding=f,
+                    status=claim,
+                    disposition=disposition,
+                    next_owner=owner,
+                )
+            except HarnessError as exc:
+                assert (
+                    owner is None
+                    and claim in ("gap", "unproven")
+                    and exc.code == "decision_invalid"
+                )
+                n += len(cases)
+                continue
+            assert owner is not None or claim not in ("gap", "unproven")
+            observed = replace(
+                view,
+                status="current" if claim == "supported" else "held",
+                record=actual,
+            )
+            for inv, cut, blocker, lead in cases:
+                r = _Report(inv)
+                vars(l)["_decisions"](r, cut, {pin: observed})
+                reasons: list[str] = []
+                resolved = claim == "supported" and disposition == "accepted"
+                if f is None and not resolved:
+                    reasons.append("unresolved")
+                if f:
+                    if f.export_tree != inv.tree:
+                        reasons.append("stale-finding")
+                    if f.verified == "UNANCHORED":
+                        reasons.append("unanchored")
+                    if disposition == "pending":
+                        reasons.append("pending-finding")
+                    if f.status == "disputed" or disposition == "disputed":
+                        reasons.append("disputed")
+                    if f.status == "declined" and lead != LEAD:
+                        reasons.append("decline-authority")
+                    if f.status == "open" or (
+                        f.status in ("fixed", "declined")
+                        and not resolved
+                        and disposition not in ("pending", "disputed")
+                    ):
+                        reasons.append("open-" + f.severity.lower())
+                assert r.open == [
+                    l.OpenItem(
+                        pin.ref.record_id,
+                        reason,
+                        blocker,
+                        owner,
+                        "release-blocker" if blocker else None,
+                    )
+                    for reason in reasons
+                ]
+                assert r.exceptions == (
+                    {_ALT} if f and f.verified == "waived" else set[str]()
+                )
+                n += 1
+    _count("claim", n, 103860)
+
+
+def test_compare_coexisting_obligations(handoff: Handoffs) -> None:
+    assert set(get_args(l.Purpose)) == {"partial", "release", "disposition", "clean"}
+    n = 0
+    for purpose in get_args(l.Purpose):
+        _, snapshot, authority = _receipts(
+            handoff({**sample("07.g.valid-keep"), "purpose": purpose})
+        )
+        row = l.Assignment(_ITEM, _OTHER, _ITEM, "policy", True, RELEASE, _LATER)
+        for assigned, unassigned, blocked, gap, bad_gate, kept in product(
+            _BITS, repeat=6
+        ):
+            r = _Report(authority.inventory)
+            if assigned:
+                r.eligible[_ITEM] = 1
+                r.add(_ITEM, "generated")
+            if blocked:
+                r.add(PRIMARY, "unpushed", blocker=True)
+            if unassigned:
+                r.add(EXTRA, "owned-change")
+            if gap:
+                r.add(_ALT, "unknown-process")
+            if bad_gate:
+                r.refusal(_OTHER, "unverified", blocker=True)
+            if kept:
+                r.kept.extend(snapshot.capture.keeps)
+            cut = replace(snapshot.capture, assignments=(row,) if assigned else ())
+            out: l.LeftoversResult = vars(l)["_finish"](r, cut, _NOW)
+            clean = not any((assigned, unassigned, blocked, gap, bad_gate, kept))
+            integrity = gap or bad_gate
+            verdict = "allow"
+            if purpose == "partial":
+                verdict = "report"
+            elif (
+                integrity
+                or unassigned
+                or (purpose == "clean" and not clean)
+                or (purpose == "release" and blocked)
+            ):
+                verdict = "hold"
+            elif blocked:
+                verdict = "report"
+            assert (out.verdict, out.clean, out.release_cleared) == (
+                verdict,
+                clean,
+                purpose == "release" and verdict == "allow",
+            )
+            assert out.hold_kind == (
+                ("integrity" if integrity else "work") if verdict == "hold" else None
+            )
+            assert out.assignments == cut.assignments and bool(out.keeps) == kept
+            assert out.escalated == {
+                i for i, yes in ((PRIMARY, blocked), (_OTHER, bad_gate)) if yes
+            }
+            if verdict == "hold":
+                assert out.reason == (
+                    "unknown-process"
+                    if gap
+                    else "unverified"
+                    if bad_gate
+                    else "unpushed"
+                    if blocked and purpose != "disposition"
+                    else "owned-change"
+                    if unassigned
+                    else "generated"
+                    if assigned
+                    else "owned-process"
+                )
+            else:
+                assert out.reason is None
+            n += 1
+    _count("coexistence", n, 256)
+
+
+def _histories(key: str) -> dict[str, tuple[c.Attempt, ...]]:
+    outcomes = _domain(c.Attempt, "outcome", "failed passed error skipped xfail xpass")
+    histories: dict[str, tuple[c.Attempt, ...]] = {
+        v: (c.Attempt(shard=_ITEM, case_id=key, number=1, outcome=v, evidence=_ALT),)
+        for v in outcomes
+    }
+    histories["none"] = ()
+    histories["waived"] = histories["expired"] = histories["skipped"]
+    histories["retry"] = (
+        histories["failed"][0],
+        replace(histories["passed"][0], number=2),
+    )
+    return histories
+
+
+def test_compare_suite_records(handoff: Handoffs) -> None:
+    # Challenge consumption in isolation, including unreachable combinations.
+    # No verifier approves these projections. The real journeys above exercise
+    # actual refusals and successful authentication of the complete history.
+    trial = handoff(sample("07.g.resolved"))
+    binding = trial.runs[0].binding
+    contexts = _contexts(trial)
+    _, snapshot, _ = _receipts(trial)
+    keys = (_ITEM, _OTHER)
+    acceptance = {
+        key: l.Assignment(key, _OTHER, _ITEM, "policy", True, RELEASE, _LATER)
+        for key in keys
+    }
+    cuts = [
+        replace(
+            snapshot.capture,
+            assignments=tuple(
+                acceptance[k] for k, yes in zip(keys, selection, strict=True) if yes
+            ),
+        )
+        for selection in product(_BITS, repeat=2)
+    ]
+    policies = [
+        l.Suite(binding, (_ITEM,) * a + (_OTHER,) * b, gate)
+        for a, b, gate in product(range(3), range(3), _BITS)
+    ]
+    statuses = _domain(c.CoverageOutcome, "status", "complete pending invalid")
+    answers = [
+        (s, r)
+        for s in statuses
+        for r in {
+            "pending": ("unproven",),
+            "invalid": ("unverified",),
+            "complete": (None, "failed", "error", "xpass", "retry-hidden"),
+        }[s]
+    ]
+    first, second = map(_histories, keys)
+    alternate = _histories(_ALT)["passed"]
+    n = 0
+    for a, b in product(first, second):
+        by_case = {_ITEM: a, _OTHER: b}
+        xfails = frozenset(k for k, h in by_case.items() if h == "xfail")
+        waived = frozenset(k for k, h in by_case.items() if h in ("waived", "expired"))
+        waivers = tuple(
+            c.OptionalSkip(
+                case_id=k,
+                environment=ENVIRONMENT,
+                reason=_ITEM,
+                approver=_OTHER,
+                expires=_NOW if by_case[k] == "expired" else _LATER,
+                alternate=_ALT,
+                approval=_OTHER,
+            )
+            for k in waived
+        )
+        failures = {
+            k: ("failed" if h == "retry" else h)
+            for k, h in by_case.items()
+            if h in ("retry", "failed", "error", "xpass")
+        }
+        for (status, reason), dynamic, start in product(
+            answers, _BITS, (None, _NOW, _LATER)
+        ):
+            complete = status == "complete"
+            outcome = c.CoverageOutcome(
+                binding=binding,
+                started_at=start,
+                status=status,
+                verdict="allow" if reason is None else "hold",
+                reason=reason,
+                dynamic=dynamic,
+                expected=frozenset((*keys, _ALT)),
+                attempts=first[a] + second[b] + alternate,
+                xfailed=xfails,
+                waived=waived if complete else frozenset(),
+                waivers=waivers if complete else (),
+            )
+            exceptions = {
+                k for k, h in by_case.items() if complete and h in ("waived", "xfail")
+            }
+            common: set[tuple[str, str]] = set()
+            for key, history in by_case.items():
+                if history in ("skipped", "expired") or (
+                    not complete and history == "waived"
+                ):
+                    common.add((key, "skip"))
+            if not complete:
+                assert reason
+                common.update((key, reason) for key in (binding.invocation, *failures))
+            if complete:
+                common.update(failures.items())
+                if start != _NOW:
+                    common.add((binding.invocation, "invalid-start"))
+                if reason == "retry-hidden":
+                    common.add((binding.invocation, "retry-hidden"))
+            for suite in policies:
+                wanted = common.copy()
+                duplicate = len(set(suite.required_pass)) < len(suite.required_pass)
+                if duplicate:
+                    wanted.add((binding.invocation, "missing-pass"))
+                if complete:
+                    wanted.update(
+                        (k, "missing-pass")
+                        for k in suite.required_pass
+                        if by_case[k] not in ("passed", "retry")
+                    )
+                for inv in contexts:
+                    r = _Report(inv)
+                    vars(l)["_suite"](r, suite, outcome, _NOW)
+                    assert {(o.item, o.reason) for o in r.open} == wanted
+                    assert all(o.blocker == suite.required_gate for o in r.open)
+                    assert r.exceptions == exceptions
+                    assert ("retried" in r.issues) == ("retry" in (a, b))
+                    assert ("expired-waiver" in r.issues) == (
+                        complete and "expired" in (a, b)
+                    )
+                    assert bool(r.integrity_failure) == (
+                        not complete
+                        or start != _NOW
+                        or duplicate
+                        or reason == "retry-hidden"
+                    )
+                    # Each acceptance combination sees the same adjudicated
+                    # rows. Finalization rejects all credit for refused cases.
+                    for cut in cuts:
+                        result = vars(l)["_accepted"](r, cut, _NOW)
+                        if complete or not cut.assignments:
+                            assert tuple(result.values()) == cut.assignments
+                        else:
+                            assert result is None
+                        n += 1
+    _count("suite", n, 604800)
+
+
+def test_missing_check_cannot_disclose_sensitive_id(handoff: Handoffs) -> None:
+    from harness_core import leak
+
+    trial = handoff({"purpose": "clean"})
+    req, snap, auth = _receipts(trial)
+    auth.inventory = replace(auth.inventory, required_checks=(_ITEM,))
+    rules = leak.Ruleset.local(leak.Denylist.parse(_ITEM), classes=leak.STRICT)
+    with patch.object(trial.setup.store, "rules", rules):
+        result = l.check_leftovers(
+            trial.setup.store, req, snap, verifier=auth, coverage_verifier=auth
+        )
+    assert (result.verdict, result.reason, result.hold_kind) == (
+        "hold",
+        "decision_unsafe",
+        "integrity",
+    )
+    assert not result.escalated and _ITEM not in repr(result)
+
+
+def test_commit_and_binding_duplicates_refuse_the_whole_cut(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.g.resolved"))
+    req, snap, auth = _receipts(trial)
+    repo = snap.capture.repositories[0]
+    other = replace(repo.commits[0], item=_ITEM)
+    twice = replace(repo, commits=(*repo.commits, other))
+    for observation, fault, reason in (
+        (twice, snap.suites, "unknown-commit"),
+        (repo, 2 * snap.suites, "binding-mismatch"),
+    ):
+        proofs = tuple(
+            replace(p, count=len(observation.commits)) if p.category == "commits" else p
+            for p in snap.capture.proofs
+        )
+        auth.inventory = replace(auth.inventory, proofs=proofs)
+        auth.sealed = replace(
+            snap,
+            capture=replace(snap.capture, proofs=proofs, repositories=(observation,)),
+            suites=fault,
+        )
+        result = l.check_leftovers(
+            trial.setup.store, req, auth.sealed, verifier=auth, coverage_verifier=auth
+        )
+        assert (result.verdict, result.reason, result.hold_kind) == (
+            "hold",
+            reason,
+            "integrity",
+        )
+        assert not result.request
+
+
+def test_bad_row_invalidates_the_entire_assignment_set(handoff: Handoffs) -> None:
+    trial = handoff(
+        {"purpose": "partial", "generated": ["one", "two"], "follow_up": _follow("one")}
+    )
+    req, snap, auth = _receipts(trial)
+    row = snap.capture.assignments[0]
+    for accepted in _BITS:
+        pair = (row, replace(row, item=digest("two"), accepted=accepted))
+        auth.sealed = replace(snap, capture=replace(snap.capture, assignments=pair))
+        result = l.check_leftovers(
+            trial.setup.store, req, auth.sealed, verifier=auth, coverage_verifier=auth
+        )
+        assert result.verdict == "report" and result.assignments == (
+            pair if accepted else ()
+        )
+        assert ("invalid-assignment" in result.issues) != accepted
+
+
+def test_integrity_precedence_is_by_section_across_records(handoff: Handoffs) -> None:
+    # A commit in the first repository must not precede a repository
+    # problem in the second.
+    extra = {
+        "repo": "extra",
+        "source": "gate",
+        "head": "b2",
+        "tracking": "b2",
+        "contains": ["b2"],
+        "paths_complete": False,
+    }
+    primary = {**PRIMARY_STATUS, "owners": {"a2": "unknown"}}
+    for repos in ([primary, extra], [extra, primary]):
+        answer = _reader(handoff({"purpose": "clean", "repositories": repos}))
+        assert answer.issues == {"unknown-paths", "unknown-owner"}
+        assert answer.reason == "unknown-paths"
+
+
+def test_process_evidence_precedes_keep_problems(handoff: Handoffs) -> None:
+    process = sample("07.r.owned-process")["process"]
+    process.update(pid=0)
+    keep = sample("07.g.valid-keep")["keep"]
+    answer = _reader(
+        handoff({"purpose": "disposition", "process": process, "keep": keep})
+    )
+    assert {"invalid-process", "invalid-keep"} <= answer.issues
+    assert answer.reason == "invalid-process"
+
+
+def test_release_needs_an_owner_for_each_distinct_open_case(handoff: Handoffs) -> None:
+    trial = handoff(
+        {
+            "purpose": "release",
+            "repositories": [PUBLISHED],
+            "follow_up": _follow("first"),
+            "suite": {
+                "required": ["first", "second"],
+                "required_gate": False,
+                "required_pass": ["second"],
+                "attempts": [["first", "failed"], ["second", "xfail"]],
+                "declared_xfail": ["second"],
+                "exit": 1,
+            },
+        }
+    )
+    request, snapshot, authority = _receipts(trial)
+    (first,) = snapshot.capture.assignments
+    second = replace(first, item=digest("second"))
+    for assignments, reason in (
+        ((), "failed"),
+        ((first,), "missing-pass"),
+        ((second,), "failed"),
+        ((first, second), None),
+    ):
+        authority.sealed = replace(
+            snapshot, capture=replace(snapshot.capture, assignments=assignments)
+        )
+        result = l.check_leftovers(
+            trial.setup.store,
+            request,
+            authority.sealed,
+            verifier=authority,
+            coverage_verifier=authority,
+        )
+        assert (
+            result.verdict,
+            result.reason,
+            result.clean,
+            result.release_cleared,
+        ) == ("hold" if reason else "allow", reason, False, reason is None)
+        assert result.assignments == assignments and result.exceptions == {second.item}
+        assert result.outstanding == (
+            l.OpenItem(first.item, "failed"),
+            l.OpenItem(second.item, "missing-pass"),
+        )
