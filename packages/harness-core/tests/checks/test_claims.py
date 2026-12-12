@@ -3719,13 +3719,18 @@ def test_shared_pair_retains_individual_bindings_and_common_refusals(
 
 
 def history_claim(
-    db: d.DecisionStore, name: str, parents: c.Pins, *, gap: bool = False
+    db: d.DecisionStore,
+    name: str,
+    parents: c.Pins,
+    *,
+    gap: bool = False,
+    stage: d.Stage = "checked",
 ) -> d.VersionRef:
     body = d.Claim(
         digest(name),
         "behavior",
         "gap" if gap else "supported",
-        "checked",
+        stage,
         ("read",),
         () if gap else (d.Evidence(digest("ev"), "outcome"),),
         parents,
@@ -3907,3 +3912,71 @@ def test_named_gap_history_walks_each_shared_parent_once(tmp_path: Path) -> None
                 for i in range(1, 1000):
                     db.append(primary.event(f"unrelated-{i}"), expected_revision=0)
             assert measure_graph(width, 1000, wide, diamond) == before
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_review_handoff_rejects_a_nested_failure_even_when_its_sibling_is_named(
+    tmp_path: Path, complete: bool
+) -> None:
+    h = primary.history(tmp_path, revised=True)
+    db = h.db
+    failed = history_reading(db, h.scope, failed=True)
+    gap = history_claim(db, "named-gap", (h.scope,), gap=True, stage="written")
+    body = db.check_current(h.claim).record
+    assert isinstance(body, d.Claim)
+    formal = replace(body, dependencies=(*body.dependencies, gap))
+    claim = db.append(primary.event("formal", formal), expected_revision=0).version
+    middle = history_claim(db, "middle", (failed, gap))
+    top = history_claim(db, "top", (h.scope, middle, gap), stage="reviewed")
+    assert tuple(p.position for p in (failed, gap, middle, top)) == (12, 13, 15, 16)
+    for view in db.check_many((middle, top)):
+        assert view.fate and view.fate.interruption == d.PinChange(gap, "failed")
+    # Reuse the same writer grant and store for the control. Only the
+    # formal selection changes, never the top claim or any of its parents.
+    context: Trial | None = None
+    answers: list[c.ClaimResult] = []
+    for named in (True, False) if not complete else (True,):
+        form = replace(h, claim=claim, unresolved=(gap,)) if named else h
+        step, receiver = checked_handoff(form)
+        receiver.context = context
+        step["rows"].append(
+            {"target": "search", "stage": "reviewed", "pin": top, "source": "review"}
+        )
+        step["sources"]["review"] = {"target": "search", "stage": "reviewed"}
+        if named:
+            step["rows"].append(
+                {"target": "reports", "stage": "written", "intent": "gap", "pin": gap}
+            )
+        with prepared(step, receiver) as call:
+            context = receiver.context
+            suite, review = call.batch.records
+            call.batch = replace(
+                call.batch,
+                records=(
+                    suite,
+                    replace(review, lineage=replace(review.lineage, complete=complete)),
+                ),
+            )
+            with patch.object(db, "check_many", wraps=db.check_many) as snapshots:
+                answer = call.check()
+        selection = snapshots.call_args.args[0]
+        assert {middle, top, gap} <= set(selection) and failed not in selection
+        answers.append(answer)
+        print(
+            "Nested failure",
+            complete,
+            named,
+            answer.verdict,
+            answer.decisions[1].reason,
+            answer.statement,
+        )
+    for answer in answers:
+        checked, reviewed = answer.decisions[:2]
+        assert checked.proof and reviewed.key.stage == "reviewed"
+        assert (answer.verdict, answer.status, answer.reason, reviewed.reason) == (
+            "hold",
+            "invalid",
+            "failed",
+            "failed",
+        )
+        assert not answer.statement and not answer.proof
