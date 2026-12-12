@@ -347,7 +347,11 @@ class _Report:
     def owned(self, item: str, owner: Owner) -> bool:
         if owner.relation == "mixed":
             self.add(item, "ownership-conflict")
-        elif owner.relation == "unknown" or owner.actor is None:
+        # An authenticated baseline identifies prior work without an author.
+        # A concurrent change still needs an independently identified owner.
+        elif owner.relation == "unknown" or (
+            owner.actor is None and owner.relation != "prior"
+        ):
             self.add(item, "unknown-owner")
         elif (owner.relation == "writer") != (
             owner.actor == self.inventory.approved.actor

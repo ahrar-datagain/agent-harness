@@ -1823,3 +1823,76 @@ def test_confirmed_coverage_controls_use_the_readers_actual_decisions(
         )
         assert (checked.status, checked.verdict, checked.reason) == expected
         assert trial.gate == checked.gates[0]
+
+
+@contextmanager
+def anonymous(relation: str) -> Generator[None]:
+    """Remove only the actor from the synthetic source, before sealing it."""
+    import sys
+
+    original = _owner
+
+    def translate(label: Any) -> l.Owner:
+        row = original(label)
+        return replace(row, actor=None) if row.relation == relation else row
+
+    with patch.object(sys.modules[__name__], "_owner", translate):
+        yield
+
+
+@pytest.mark.parametrize("kind", ["path", "commit", "process"])
+@pytest.mark.parametrize("relation", ["prior", "parallel"])
+def test_anonymous_attribution(handoff: Handoffs, kind: str, relation: str) -> None:
+    data: Data
+    if kind == "path":
+        data = sample("07.n.preexisting")
+        data["paths"][0]["owner"] = relation
+        item = digest("primary:module")
+    elif kind == "commit":
+        repo = {
+            **PRIMARY_STATUS,
+            "commits": ["a2", "side"],
+            "owners": {"a2": "writer", "side": relation},
+        }
+        data = {"purpose": "clean", "repositories": [repo]}
+        item = digest("primary:side")
+    else:
+        data = sample("07.n.parallel")
+        data["process"]["owner"] = relation
+        item = digest(str(_instance(data["process"])))
+    trial = handoff(data)
+    assert allowed(trial).preserved == {item}
+    with anonymous(relation):
+        if relation == "parallel":
+            require_hold(trial, "unknown-owner")
+        else:
+            assert allowed(trial).preserved == {item}
+
+
+def test_anonymous_prior_path_must_still_match_the_baseline(handoff: Handoffs) -> None:
+    data = sample("07.n.preexisting")
+    changed = deepcopy(data)
+    changed["paths"][0]["current"] = "different"
+    with anonymous("prior"):
+        compare(handoff(changed), "ownership-conflict", handoff(data))
+
+
+def test_anonymous_prior_parent_cannot_clear_publication(handoff: Handoffs) -> None:
+    repo = {
+        **PRIMARY_STATUS,
+        "commits": ["prior", "a2"],
+        "owners": {"prior": "prior", "a2": "writer"},
+        "parents": {"prior": ["base"], "a2": ["prior"]},
+        "contains": ["base"],
+    }
+    bad = {"purpose": "clean", "repositories": [repo]}
+    published = {**repo, "contains": ["base", "prior", "a2"]}
+    with anonymous("prior"):
+        answer = compare(
+            handoff(bad),
+            "unpushed",
+            handoff({"purpose": "clean", "repositories": [published]}),
+        )
+    assert answer.preserved == {digest("primary:prior")}
+    assert answer.escalated == {digest("primary:a2")}
+    assert "unpublished-ancestor" in answer.issues
