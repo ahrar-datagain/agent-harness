@@ -97,11 +97,11 @@ def test_overlapping_readers_cannot_starve_writer(
     real = fcntl.flock
     baton = threading.Condition()
     stopped = threading.Event()
-    entered = 0
+    entered = blocked = 0
     readers = threading.local()
 
     def widened(fd: int, operation: int) -> None:
-        nonlocal entered
+        nonlocal entered, blocked
         is_turn = (
             getattr(readers, "active", False)
             and os.fstat(fd).st_ino == turn_inode
@@ -109,14 +109,23 @@ def test_overlapping_readers_cannot_starve_writer(
         )
         if is_turn and shared_turnstile:
             operation = (operation & ~fcntl.LOCK_EX) | fcntl.LOCK_SH
-        real(fd, operation)
+        try:
+            real(fd, operation)
+        except BlockingIOError:
+            if is_turn:
+                with baton:
+                    blocked += 1
+                    baton.notify_all()
+            raise
         if is_turn:
             with baton:
                 entered += 1
-                current = entered
+                current = entered, blocked
                 baton.notify_all()
-                baton.wait_for(
-                    lambda: entered > current or stopped.is_set(), timeout=0.025
+                # Wait for an actual follower. It either joined the turnstile
+                # or could not join it. A scheduling pause cannot end the handoff.
+                assert baton.wait_for(
+                    lambda: (entered, blocked) != current or stopped.is_set(), timeout=4
                 )
 
     def read_continuously() -> None:
