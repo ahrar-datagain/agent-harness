@@ -93,7 +93,11 @@ def _prepare(
     name = clock.filename_stamp(clock=timer) if backup else secrets.token_hex(16)
     generation = 1 if previous is None else previous.generation + 1
     pending = Pending(
-        old, name, cross_volume(dest), previous.release_id if previous else None
+        old,
+        name,
+        cross_volume(dest),
+        previous.release_id if previous else None,
+        previous.identity if previous and previous.identity != old else None,
     )
     work = _work(dest, pending)
     if pending.cross:
@@ -180,6 +184,42 @@ def _retain(dest: Destination, pending: Pending, stage: Path) -> Path | None:
     return None
 
 
+def abort(dest: Destination, record: Receipt) -> Receipt | None:
+    """Undo an unpublished intent under the destination lock. Never remove the occupant."""
+    plan = record.pending
+    if plan is None or identify(dest.path) == record.identity:
+        raise HarnessError("skill_pending_conflict")
+    restore = None
+    if plan.previous_pin is not None:
+        prior = plan.previous_identity or plan.old
+        if prior is None or record.generation < 2:
+            raise HarnessError("skill_pending_conflict")
+        restore = replace(
+            record,
+            identity=prior,
+            pending=None,
+            release_id=plan.previous_pin,
+            generation=record.generation - 1,
+        )
+    stage = _work(dest, plan) / plan.stage
+    if not plan.aborting:
+        if identify(stage) != record.identity:
+            raise HarnessError("skill_identity_changed")
+        # A crash after stage removal must resume cleanup, never publication.
+        dest.save(replace(record, pending=replace(plan, aborting=True)))
+    staged = identify(stage)
+    if staged is not None:
+        if staged != record.identity:
+            raise HarnessError("skill_identity_changed")
+        if staged.mode == "copy":
+            shutil.rmtree(stage)
+        else:
+            stage.unlink()
+    _sync(stage.parent)
+    dest.save(restore)
+    return restore
+
+
 def install(
     dest: Destination,
     old: Identity | None,
@@ -202,7 +242,10 @@ def install(
     if identify(dest.path) != record.identity:
         _verify(dest, stage, record, manifest, visit)
         verify_source()
-        if identify(dest.path) != plan.old or identify(stage) != record.identity:
+        if identify(dest.path) != plan.old:
+            abort(dest, record)
+            raise HarnessError("skill_identity_changed")
+        if identify(stage) != record.identity:
             raise HarnessError("skill_identity_changed")
         publish(
             stage, dest.path, record.identity.mode, plan.old.mode if plan.old else None
@@ -217,26 +260,7 @@ def install(
             swap.exchange_back(stage, dest.path)
             if identify(dest.path) != displaced or identify(stage) != record.identity:
                 raise HarnessError("skill_identity_changed")
-            # Our own stage is back in private storage. Restore the last
-            # committed receipt so the operator can clear the foreign occupant
-            # and retry without an obsolete pending operation blocking the path.
-            restore = None
-            if plan.previous_pin is not None:
-                restore = replace(
-                    record,
-                    identity=plan.old,
-                    pending=None,
-                    release_id=plan.previous_pin,
-                    generation=record.generation - 1,
-                )
-            dest.save(restore)
-            if identify(stage) != record.identity:
-                raise HarnessError("skill_identity_changed")
-            if record.identity.mode == "copy":
-                shutil.rmtree(stage)
-            else:
-                stage.unlink()
-            _sync(stage.parent)
+            abort(dest, record)
             raise HarnessError("skill_path_occupied")
     _verify(dest, dest.path, record, manifest, visit)
     backup = _retain(dest, plan, stage)

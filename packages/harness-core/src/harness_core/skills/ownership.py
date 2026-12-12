@@ -161,6 +161,18 @@ class Pending:
     stage: str
     cross: bool
     previous_pin: str | None
+    previous_identity: Identity | None = None
+    aborting: bool = False
+
+    def document(self) -> dict[str, files.JSON]:
+        # Keep prepared receipts from the original schema readable. A missing
+        # destination can still have a committed receipt from an earlier repair.
+        data = asdict(self)
+        if self.previous_identity is None:
+            del data["previous_identity"]
+        if not self.aborting:
+            del data["aborting"]
+        return data
 
 
 @dataclass(frozen=True)
@@ -180,7 +192,7 @@ class Receipt:
             **asdict(self.identity),
             "release_id": self.release_id,
             "generation": self.generation,
-            "pending": asdict(self.pending) if self.pending else None,
+            "pending": self.pending.document() if self.pending else None,
         }
 
 
@@ -225,8 +237,19 @@ def _parse(value: object) -> Receipt:
             prior = op["previous_pin"]
             if prior is not None and not DIGEST.fullmatch(prior):
                 raise ValueError
+            aborting = op.get("aborting", False)
+            if type(aborting) is not bool:
+                raise ValueError
+            previous = op.get("previous_identity")
+            if previous is not None and prior is None:
+                raise ValueError
             pending = Pending(
-                _identity(op["old"]) if op["old"] else None, stage, op["cross"], prior
+                _identity(op["old"]) if op["old"] else None,
+                stage,
+                op["cross"],
+                prior,
+                _identity(previous) if previous is not None else None,
+                aborting,
             )
         record = Receipt(
             data["destination_key"],

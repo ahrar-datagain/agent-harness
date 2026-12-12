@@ -135,6 +135,20 @@ def _process(
             if old and old.mode == "copy" and old.copy_id is None:
                 # The read-only path never writes a probe to the volume.
                 raise HarnessError(ownership.identity_unavailable())
+            if (
+                writable
+                and record
+                and record.pending
+                and record.release_id == spec.release_id
+                and (
+                    record.pending.aborting
+                    or old not in (record.identity, record.pending.old)
+                )
+            ):
+                # The previous process may have stopped before it could record
+                # or finish an abort. Only a verified private stage can be removed.
+                record = install.abort(dest, record)
+                old = identify(dest.path)
             pending = record is not None and record.pending is not None
             before = _classify(dest, old, record, spec, issues[dest.path.name], visit)
             if (

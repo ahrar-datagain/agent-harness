@@ -651,16 +651,91 @@ def test_displaced_after_staging(
     receipt_write = ownership.Destination.save
 
     def replace_before_publication(
-        dest: ownership.Destination, record: ownership.Receipt
+        dest: ownership.Destination, record: ownership.Receipt | None
     ) -> None:
         receipt_write(dest, record)
-        if record.pending:
+        if record and record.pending and not dest.path.exists():
             dest.path.write_text("foreign")
 
-    monkeypatch.setattr(ownership.Destination, "save", replace_before_publication)
-    result = skills.repair(release, [home], state_dir=state, pin=pin)
+    with monkeypatch.context() as changes:
+        changes.setattr(ownership.Destination, "save", replace_before_publication)
+        result = skills.repair(release, [home], state_dir=state, pin=pin)
     assert not result.ok and result.rows[0].reason == "skill_identity_changed"
-    assert (home.skills_dir / "example").read_text() == "foreign"
+    dest = home.skills_dir / "example"
+    assert dest.read_text() == "foreign"
+    dest.unlink()
+    retry = skills.repair(release, [home], state_dir=state, pin=pin)
+    assert retry.ok and retry.rows[0].action == "restored"
+    assert dest.resolve() == release / "skills/example"
+
+
+@pytest.mark.parametrize("prior", ["link", "copy", "removed"])
+@pytest.mark.parametrize("interruption", ["none", "prepared", "cleanup"])
+def test_refused_upgrade_retries_after_operator_removal(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    prior: str,
+    interruption: str,
+) -> None:
+    from harness_core.skills import ownership
+
+    state = tmp_path / "state"
+    home = skills.Home(
+        "example", tmp_path / "home", "copy" if prior == "copy" else "link"
+    )
+    old = publish(release)
+    assert skills.repair(release, [home], state_dir=state, pin=old).ok
+    receipt = next(state.rglob("receipt.json"))
+    committed = receipt.read_bytes()
+    dest = home.skills_dir / "example"
+    if prior == "removed":
+        dest.unlink()
+    new = tmp_path / "new"
+    shutil.copytree(release, new)
+    (new / "skills/example/references/note.md").write_text("New")
+    pin = publish(new)
+    arrival = tmp_path / "arrival"
+    arrival.write_bytes(b"foreign\x00")
+    inode = arrival.lstat().st_ino
+    save = ownership.Destination.save
+
+    def interrupt(
+        target: ownership.Destination, record: ownership.Receipt | None
+    ) -> None:
+        if interruption == "cleanup" and record and record.pending is None:
+            raise OSError("receipt restoration interrupted")
+        save(target, record)
+        if arrival.exists():
+            if prior != "removed":
+                dest.rename(tmp_path / "moved")
+            arrival.rename(dest)
+            if interruption == "prepared":
+                raise OSError("interrupted after staging")
+
+    def upgrade() -> skills.Report:
+        return skills.repair(new, [home], state_dir=state, pin=pin, previous_pin=old)
+
+    with monkeypatch.context() as changes:
+        changes.setattr(ownership.Destination, "save", interrupt)
+        first = upgrade()
+    assert not first.ok
+    assert dest.lstat().st_ino == inode and dest.read_bytes() == b"foreign\x00"
+    after = receipt.read_bytes()
+    staged = list(receipt.parent.glob("backups/*")) + list(
+        receipt.parent.glob("staging/*")
+    )
+    dest.unlink()
+    retry = upgrade()
+    assert (retry.rows[0].before, retry.rows[0].state) == ("missing", "ok")
+    assert (dest / "references/note.md").read_text() == "New"
+    assert not list(receipt.parent.glob("staging/*"))
+    assert not list(receipt.parent.glob("backups/*"))
+    if interruption == "none":
+        assert first.rows[0].reason == "skill_identity_changed"
+        assert after == committed and not staged
+    else:
+        assert first.rows[0].reason == "skill_io_error"
 
 
 def test_failed_sync_after_exchange(
@@ -886,3 +961,32 @@ def test_foreign_arrival_during_link_upgrade(
     dest.unlink()
     assert upgrade().ok
     assert dest.resolve() == new_root / "skills/example"
+
+
+def test_abort_keeps_replaced_stage(
+    release: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.skills import ownership
+
+    state = tmp_path / "state"
+    home = skills.Home("example", tmp_path / "home")
+    pin = publish(release)
+    save = ownership.Destination.save
+
+    def replace_stage(
+        target: ownership.Destination, record: ownership.Receipt | None
+    ) -> None:
+        save(target, record)
+        if record and record.pending and not target.path.exists():
+            target.path.write_text("foreign")
+            stage = target.private / "staging" / record.pending.stage
+            stage.unlink()
+            stage.write_text("unexpected")
+
+    monkeypatch.setattr(ownership.Destination, "save", replace_stage)
+    assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
+    assert not skills.repair(release, [home], state_dir=state, pin=pin).ok
+    assert (home.skills_dir / "example").read_text() == "foreign"
+    assert [p.read_text() for p in state.glob("*/staging/*")] == ["unexpected"]
