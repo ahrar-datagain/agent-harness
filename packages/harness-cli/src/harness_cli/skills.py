@@ -479,9 +479,21 @@ def _home(item: str) -> skills.Home:
     return skills.Home(provider, Path(directory))
 
 
-def link_refusal(reason: str | None) -> tuple[str, str, str]:
+def link_refusal(
+    reason: str | None, receipt_key: str | None = None
+) -> tuple[str, str, str]:
     """Return the explanation, next step and diagnostic code for a link left alone."""
     code = reason or "skill_io_error"
+    if code == "skill_receipt_invalid" and receipt_key:
+        base = (
+            "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
+        )
+        record = f"{base}/{paths.APP}/skills/{receipt_key}/receipt.json"
+        return (
+            f"left alone. Cannot read the installation record {record}.",
+            "Delete that file and run uv run harness skills install again.",
+            code,
+        )
     what, fix = _MESSAGES.get(
         code,
         (
@@ -495,6 +507,7 @@ def link_refusal(reason: str | None) -> tuple[str, str, str]:
 def link_action(action: str) -> str | None:
     """Same prediction and result wording in install, doctor and onboard."""
     return {
+        "kept": "left as it is. It comes from another checkout.",
         "would_relink": "would link to this checkout (it pointed to another one)",
         "relinked": "now links to this checkout (it pointed to another one)",
         "would_remove": "would remove the old link and its record for this retired skill",
@@ -542,11 +555,11 @@ def _install(
             message = "would install"
         else:
             blocked = True
-            what, fix, code = link_refusal(row.reason)
+            what, fix, code = link_refusal(row.reason, row.receipt_key)
             message = f"{what} {fix} [{code}]"
         print(f"{label} / {name}  {message}")
     print(
-        "Links point to this checkout. Use git pull to update existing skills. Run uv run harness skills install again for new skills."
+        "Use git pull to update existing skills. Run uv run harness skills install again for new skills."
     )
     return 3 if blocked else 0
 

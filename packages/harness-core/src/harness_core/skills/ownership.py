@@ -222,7 +222,11 @@ def _identity(data: dict[str, Any]) -> Identity:
         or fields.owner_uid not in (os.geteuid(), 0)
         or (
             fields.mode == "link"
-            and (not isinstance(fields.target, str) or not fields.target)
+            and (
+                not isinstance(fields.target, str)
+                or not fields.target
+                or "\0" in fields.target
+            )
         )
         or (fields.mode == "link" and fields.copy_id is not None)
         or (
@@ -319,6 +323,32 @@ def external(path: Path | None) -> dict[str, Receipt]:
         raise HarnessError("skill_ownership_invalid") from None
 
 
+def _stored(private: Path) -> Receipt | None:
+    """The inventory and the locked row must use the same receipt checks."""
+    try:
+        with tree.directory(private, owned=True) as fd:
+            folder = os.fstat(fd)
+            if (
+                folder.st_uid != os.geteuid()
+                or stat.S_IMODE(folder.st_mode) != files.DIR_MODE
+            ):
+                raise ValueError
+            info = os.stat("receipt.json", dir_fd=fd, follow_symlinks=False)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != files.FILE_MODE
+                or info.st_nlink != 1
+            ):
+                raise ValueError
+            doc = files.read_state(private / "receipt.json", default=False)
+        return _parse(doc) if doc is not False else None
+    except FileNotFoundError:
+        return None
+    except OSError, HarnessError, ValueError, RecursionError:
+        raise HarnessError("skill_receipt_invalid") from None
+
+
 @dataclass(frozen=True)
 class Destination:
     path: Path
@@ -341,18 +371,11 @@ class Destination:
         return self.private / "receipt.json"
 
     def read(self, evidence: dict[str, Receipt]) -> Receipt | None:
-        try:
-            with tree.directory(self.private, owned=True) as fd:
-                if os.fstat(fd).st_mode & 0o077:
-                    raise HarnessError("skill_ownership_invalid")
-                doc = files.read_state(self.receipt, default=False)
-        except FileNotFoundError:
-            doc = False
-        record = _parse(doc) if doc is not False else evidence.get(self.key)
+        record = _stored(self.private) or evidence.get(self.key)
         if record and (
             record.destination_key != self.key or record.skill != self.path.name
         ):
-            raise HarnessError("skill_ownership_invalid")
+            raise HarnessError("skill_receipt_invalid")
         return record
 
     def save(self, record: Receipt | None) -> None:
@@ -417,14 +440,12 @@ def retired(
         if not DIGEST.fullmatch(key):
             continue
         try:
-            with tree.directory(state / key, owned=True) as fd:
-                if os.fstat(fd).st_mode & 0o077:
-                    continue
-                doc = files.read_state(state / key / "receipt.json", default=False)
-            if doc is False:
-                continue
-            record = _parse(doc)
-        except FileNotFoundError:
+            record = _stored(state / key)
+        except HarnessError:
+            # No trustworthy name for retirement. Active destinations report
+            # their own failure when read under the destination lock.
+            continue
+        if not record:
             continue
         name = record.skill
         if name in active or record.identity.mode != "link":

@@ -752,3 +752,96 @@ def test_retired_skill_cli(second: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert run(*args) == 0
     assert "release-notes  removed" in capsys.readouterr().out and not link.is_symlink()
     assert run(*args) == 0 and "release-notes" not in capsys.readouterr().out
+
+
+def _receipt(link: Path) -> Path:
+    return (
+        paths.resolve().skills_dir
+        / hashlib.sha256(bytes(link)).hexdigest()
+        / "receipt.json"
+    )
+
+
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize(
+    "problem", ["truncated", "mode", "new_schema", "symlink", "deep", "invalid_target"]
+)
+def test_bad_receipt_is_local(
+    second: Path, capsys: pytest.CaptureFixture[str], active: bool, problem: str
+) -> None:
+    directory = second.parents[2] / "destination"
+    args = ("install", "--home", f"example={directory}")
+    assert run(*args) == 0
+    link = directory / second.name
+    receipt = _receipt(link)
+    if problem == "truncated":
+        data = receipt.read_bytes()
+        receipt.write_bytes(data[: len(data) // 2])
+    elif problem == "mode":
+        receipt.chmod(0o644)
+    elif problem == "symlink":
+        receipt.rename(receipt.with_suffix(".old"))
+        receipt.symlink_to(receipt.with_suffix(".old"))
+    elif problem == "deep":
+        receipt.write_text("[" * 2000)
+    else:
+        obj = json.loads(receipt.read_bytes())
+        if problem == "invalid_target":
+            obj["target"] = "bad\x00target"
+        else:
+            obj["schema"] = "agent-harness/skill-ownership/2"
+        receipt.write_text(json.dumps(obj))
+    data = receipt.read_bytes()
+    if not active:
+        shutil.rmtree(second)
+        assert run("update") == 0
+    good = directory / "centaur"
+    good.unlink()
+    capsys.readouterr()
+    for flags in (("--dry-run",), ()):
+        assert run(*args, *flags) == (3 if active else 0)
+        out, err = capsys.readouterr()
+        assert "centaur  " in out and "could not finish" not in err
+        assert good.is_symlink() == (not flags)
+        assert receipt.read_bytes() == data and link.readlink() == second
+        if active:
+            assert (
+                f"$XDG_STATE_HOME/agent-harness/skills/{receipt.parent.name}/receipt.json"
+                in out
+            )
+            assert "Delete that file" in out and "uv run harness skills install" in out
+            assert (
+                "skill_receipt_invalid" in out
+                and str(directory.parent) not in out + err
+            )
+        else:
+            assert second.name not in out
+    if active:
+        receipt.unlink()
+        assert run(*args) == 0 and not receipt.exists()
+
+
+def test_other_checkout_keeps_live_skill(
+    second: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = second.parents[2] / "destination"
+    args = ("install", "--home", f"example={directory}")
+    assert run(*args) == 0
+    link = directory / second.name
+    receipt = _receipt(link)
+    original = receipt.read_bytes()
+    other = second.parents[2] / "other"
+    shutil.copytree(second.parents[1], other)
+    shutil.rmtree(other / "skills" / second.name)
+    monkeypatch.chdir(other)
+    assert run("update") == 0
+    capsys.readouterr()
+    for flags in (("--dry-run",), ()):
+        assert run(*args, *flags) == 0
+        out = capsys.readouterr().out
+        assert "release-notes  left as it is. It comes from another checkout" in out
+        assert receipt.read_bytes() == original and link.readlink() == second
+    assert (directory / "centaur").readlink() == other / "skills/centaur"
+    shutil.rmtree(second)
+    assert run(*args, "--dry-run") == 0 and "would remove" in capsys.readouterr().out
+    assert run(*args) == 0 and not link.is_symlink() and not receipt.exists()

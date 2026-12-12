@@ -69,6 +69,7 @@ class Row:
     reason: str | None
     observations: Mapping[str, Observation]
     backup: Path | None = field(default=None, repr=False)
+    receipt_key: str | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, object]:
         return {

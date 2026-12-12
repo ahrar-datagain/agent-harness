@@ -148,12 +148,18 @@ def _checkout_link(
             return Change(good, good)
         raise HarnessError("skill_path_occupied")
     if retired:
-        if (
-            record
-            and not record.checkout
-            and record.identity.target != str(dest.source)
-        ):
-            raise HarnessError("skill_path_occupied")
+        if record and record.identity.target != str(dest.source):
+            if not record.checkout or not record.identity.target:
+                raise HarnessError("skill_path_occupied")
+            # A different branch can have skills this checkout never shipped.
+            # Only definite absence permits us to retire its recorded link.
+            try:
+                Path(record.identity.target).stat()
+            except FileNotFoundError:
+                pass
+            else:
+                good = Status("ok")
+                return Change(good, good, "kept")
         before = Status("stale_link", "skill_retired")
         if not write:
             return Change(before, before, "would_remove")
@@ -468,7 +474,13 @@ def check(
                 )
             change = changes[dest.path]
             # A successful retirement confirms absence, not readiness.
-            observed = Status("missing") if change.action == "removed" else change.final
+            observed = (
+                Status("missing")
+                if change.action == "removed"
+                else Status("unverifiable")
+                if change.action == "kept"
+                else change.final
+            )
             observations = _observations(
                 pin, observed, listing.get((home, name), "unmeasured")
             )
@@ -483,6 +495,9 @@ def check(
                     change.final.reason,
                     observations,
                     change.backup,
+                    dest.key
+                    if change.final.reason == "skill_receipt_invalid"
+                    else None,
                 )
             )
     issue = "skill_source_invalid" if any(issues.values()) else None
