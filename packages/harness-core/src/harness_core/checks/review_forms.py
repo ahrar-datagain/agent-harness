@@ -56,6 +56,31 @@ class Review:
         return tuple(form for form, _ in self.contributions)
 
 
+def check_review_shape(record: object) -> Review:
+    need(type(record) is Review, "record-format")
+    assert isinstance(record, Review)
+    contribs: object = record.contributions
+    need(type(contribs) is tuple, "record-format")
+    assert isinstance(contribs, tuple)
+    for entry in contribs:
+        need(
+            type(entry) is tuple
+            and len(entry) == 2
+            and type(entry[0]) is tuple
+            and len(entry[0]) == 3
+            and type(entry[1]) is tuple
+            and bool(entry[1])
+            and all(type(u) is str and bool(u) for u in entry[1]),
+            "record-format",
+        )
+    raw_findings: object = record.findings
+    need(type(raw_findings) is tuple, "record-format")
+    assert isinstance(raw_findings, tuple)
+    for item in raw_findings:
+        need(type(item) is Finding, "record-format")
+    return record
+
+
 @dataclass(frozen=True)
 class Comparison:
     revision: str

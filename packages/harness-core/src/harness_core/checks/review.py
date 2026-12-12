@@ -76,6 +76,7 @@ class Panel:
     prior: tuple[Finding, ...] = ()
     counts: tuple[tuple[str, int], ...] = ()
     owners: tuple[tuple[str, str], ...] = ()
+    impact_maps: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,7 @@ def _eligible(p: Panel, req: assignment.Request) -> str:
     target = [p.group, p.round, req.environment, [e.to_dict() for e in p.exports]]
     roster = [w.to_dict() for w in p.writers]
     facts = [target, p.units, roster, c.to_dict(), p.watcher.to_dict(), gate.to_dict()]
-    history = [p.counts, [asdict(f) for f in p.prior]]
+    history = [p.counts, p.impact_maps, [asdict(f) for f in p.prior]]
     return _digest(canonical([*facts, p.risk.to_dict(), asdict(risk), history]))
 
 
@@ -307,7 +308,14 @@ def accept(
         checked.answer_digest,
         t.group,
     )
-    counts, remove = review_findings.advance_counts(p.counts, p.units, found)
+    counts, remove = review_findings.advance_counts(
+        p.counts,
+        p.units,
+        found,
+        prior=p.prior,
+        group=t.group,
+        impact_maps=p.impact_maps,
+    )
     slot = assignment.check_current_assignment(db, follow, current, verifier=grants)
     if slot.verdict != "allow":
         return Decision("hold", slot.reason, remedy=slot.remedy)
@@ -364,17 +372,22 @@ def _verify_sweeps(
 
 
 def _compare(r: Release, lead: str) -> None:
+    for group in r.groups:
+        for record in group.reviews:
+            review_forms.check_review_shape(record)
     forms = review_forms.collect_forms(r)
     finding_state = review_findings.collect_findings(
         r.groups, r.findings, forms.shipping
     )
     fixed = review_findings.validate_fixes(
-        finding_state.findings, r.fixes, forms.tests, lead
+        finding_state.findings, r.fixes, forms.tests, forms.shipping, lead
     )
     steps = review_forms.build_fix_steps(
         r.fixes, forms.judged, forms.affected, forms.tests
     )
-    review_findings.verify_findings(finding_state, fixed, forms.reviewed)
+    review_findings.verify_findings(
+        finding_state, fixed, forms.reviewed, forms.waived_units
+    )
     review_forms.verify_coverage_and_walks(r, forms, steps)
     _verify_sweeps(r, forms.shipping, forms.waived_units, forms.reviewed)
 
@@ -441,12 +454,13 @@ def release(
     scope = (db.tenant, db.project, request.release_id, request.policy_version)
     reviews: dict[str, str] = {}
     for group in r.groups:
+        for record in group.reviews:
+            review_forms.check_review_shape(record)
+            t = record.target
+            _need(scope == (t.tenant, t.project, t.release, t.policy), "context")
         if group.reviews:
             key = _digest(canonical([asdict(a) for a in group.reviews]))
             reviews[key] = revision(group.reviews[-1].target.exports)
-        for record in group.reviews:
-            t = record.target
-            _need(scope == (t.tenant, t.project, t.release, t.policy), "context")
     _compare(r, request.actor)
     parents = {
         u.origin.scope

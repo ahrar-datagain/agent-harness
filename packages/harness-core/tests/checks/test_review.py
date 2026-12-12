@@ -1227,7 +1227,7 @@ def test_blocker_history_cannot_be_downgraded_or_erased(graph: Graph) -> None:
                 evidence=digest("rebuttal"),
             )
             assert decide(t, replace(r, findings=(changed,))).verdict == "hold"
-        accepted = replace(f, person=grants.PERSON, evidence=digest("decision"))
+        accepted = replace(f, person=grants.PERSON, decision=digest("decision"))
         assert decide(t, replace(r, findings=(accepted,))).verdict == "allow"
 
 
@@ -2394,7 +2394,7 @@ def test_person_resolution_survives_rewording(graph: Graph, state: str) -> None:
     with day(graph) as t:
         first = reviewed(visit(t, finding="HIGH"))
         settled = replace(
-            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+            first.findings[0], person=grants.PERSON, decision=digest("resolution")
         )
         plan = replace(release_of(t, group_of(first)), findings=(settled,))
         assert decide(t, plan).verdict == "allow"
@@ -2416,7 +2416,7 @@ def test_person_resolution_leaves_new_findings_open(graph: Graph) -> None:
     with day(graph) as t:
         first = reviewed(visit(t, finding="HIGH"))
         settled = replace(
-            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+            first.findings[0], person=grants.PERSON, decision=digest("resolution")
         )
         result = visit(
             t,
@@ -2438,7 +2438,7 @@ def test_person_resolution_needs_a_new_finding_for_refutation(graph: Graph) -> N
     with day(graph) as t:
         first = reviewed(visit(t, finding="HIGH"))
         settled = replace(
-            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+            first.findings[0], person=grants.PERSON, decision=digest("resolution")
         )
         changed = visit(
             t,
@@ -2456,7 +2456,7 @@ def test_person_resolution_only_a_person_can_withdraw(graph: Graph) -> None:
     with day(graph) as t:
         first = reviewed(visit(t, finding="HIGH"))
         settled = replace(
-            first.findings[0], person=grants.PERSON, evidence=digest("resolution")
+            first.findings[0], person=grants.PERSON, decision=digest("resolution")
         )
         protected = reviewed(
             visit(
