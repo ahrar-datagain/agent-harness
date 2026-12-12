@@ -30,7 +30,7 @@ class Identity:
     dev: int
     ino: int
     target: str | None
-    copy_id: str | int | None
+    copy_id: str | None
 
 
 # struct file_handle from fcntl.h, with MAX_HANDLE_SZ bytes for f_handle.
@@ -42,16 +42,19 @@ class Handle(ctypes.Structure):
     ]
 
 
-def copy_generation(path: Path, info: os.stat_result) -> str | int | None:
+def identity_unavailable() -> str:
+    """Darwin copy mode awaits a proven identity. Links do not need this probe."""
+    if sys.platform == "darwin":
+        return "skill_darwin_copy_unsupported"
+    return "skill_identity_unsupported"
+
+
+def copy_generation(path: Path) -> str | None:
     """A directory inode may be recycled immediately after removal.
 
     Linux file_handle is an opaque filesystem identity, distinct across
     generations on the probed filesystem. Only its digest enters the receipt.
     """
-    if sys.platform == "darwin":
-        born = getattr(info, "st_birthtime_ns", None)
-        if type(born) is int and born > 0:
-            return born
     if sys.platform != "linux":
         return None
     name_to_handle = getattr(
@@ -86,32 +89,45 @@ def copy_generation(path: Path, info: os.stat_result) -> str | int | None:
     return hashlib.sha256(kind + bytes(handle.body[: handle.size])).hexdigest()
 
 
-_PROVEN: dict[int, bool] = {}
+_PROVEN: dict[int, bool | None] = {}
 _LOCK = Lock()
 
 
-def _probe_generation(scratch: Path) -> bool:
+def _probe_generation(scratch: Path) -> bool | None:
     with tempfile.TemporaryDirectory(dir=scratch) as area:
         first, second = Path(area) / "first", Path(area) / "second"
         first.mkdir()
-        original = copy_generation(first, first.lstat())
+        original = copy_generation(first)
         if original is None:
-            return False
+            return None
+        seen = {first.lstat().st_ino: original}
         first.rename(second)
-        if copy_generation(second, second.lstat()) != original:
+        if copy_generation(second) != original:
             return False
         (second / "probe").touch()
-        if copy_generation(second, second.lstat()) != original:
+        if copy_generation(second) != original:
             return False
         (second / "probe").unlink()
-        second.rmdir()
-        second.mkdir()
-        fresh = copy_generation(second, second.lstat())
-        return fresh is not None and fresh != original
+        # A fresh inode trivially has a different handle. Require actual reuse.
+        # 49/50 immediate recreations reused the inode on the measured volume.
+        # Bound setup to eight attempts, then withhold the capability.
+        for _ in range(8):
+            second.rmdir()
+            second.mkdir()
+            inode = second.lstat().st_ino
+            fresh = copy_generation(second)
+            if fresh is None:
+                return None
+            if inode in seen:
+                return fresh != seen[inode]
+            seen[inode] = fresh
+        return False
 
 
-def stable_identity(scratch: Path) -> bool:
-    """Prove copy identity on this volume before trusting it in a mutation."""
+def stable_identity(scratch: Path) -> bool | None:
+    """True after observed reuse, False if unproven, None if unavailable."""
+    if sys.platform != "linux":
+        return None
     volume = scratch.stat().st_dev
     with _LOCK:
         if volume not in _PROVEN:
@@ -135,7 +151,7 @@ def identify(path: Path) -> Identity | None:
         if stat.S_ISDIR(info.st_mode)
         else "other"
     )
-    generation = copy_generation(path, info) if mode == "copy" else None
+    generation = copy_generation(path) if mode == "copy" else None
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
 
@@ -144,6 +160,7 @@ class Pending:
     old: Identity | None
     stage: str
     cross: bool
+    previous_pin: str | None
 
 
 @dataclass(frozen=True)
@@ -188,13 +205,7 @@ def _identity(data: dict[str, Any]) -> Identity:
             and (
                 fields.target is not None
                 or not fields.copy_id
-                or not (
-                    (
-                        isinstance(fields.copy_id, str)
-                        and DIGEST.fullmatch(fields.copy_id)
-                    )
-                    or (type(fields.copy_id) is int and fields.copy_id > 0)
-                )
+                or not DIGEST.fullmatch(fields.copy_id)
             )
         )
     ):
@@ -211,8 +222,11 @@ def _parse(value: object) -> Receipt:
             stage = safe_name(op["stage"], what="stage")
             if type(op["cross"]) is not bool:
                 raise ValueError
+            prior = op["previous_pin"]
+            if prior is not None and not DIGEST.fullmatch(prior):
+                raise ValueError
             pending = Pending(
-                _identity(op["old"]) if op["old"] else None, stage, op["cross"]
+                _identity(op["old"]) if op["old"] else None, stage, op["cross"], prior
             )
         record = Receipt(
             data["destination_key"],
@@ -292,8 +306,10 @@ class Destination:
             raise HarnessError("skill_ownership_invalid")
         return record
 
-    def save(self, record: Receipt) -> None:
-        files.update_state(self.receipt, lambda _: record.document())
+    def save(self, record: Receipt | None) -> None:
+        files.update_state(
+            self.receipt, lambda _: record.document() if record else False
+        )
 
     def approved_link(self, target: str) -> bool:
         """Only direct version children of an explicitly approved root can be cold."""

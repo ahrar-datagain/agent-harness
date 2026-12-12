@@ -50,7 +50,9 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         )
         check.add_argument("--state-dir", type=Path)
         check.add_argument(
-            "--copy", action="store_true", help="provider requires copies"
+            "--copy",
+            action="store_true",
+            help="provider requires copies (Linux with proven identity and exchange only, unsupported on Darwin)",
         )
         check.add_argument("--json", action="store_true")
         if action == "check":
@@ -119,7 +121,15 @@ def run(argv: Sequence[str]) -> int:
                 print(
                     f"home={row.home} skill={row.skill} before={row.before} before_reason={row.before_reason} state={row.state} action={row.action} reason={row.reason}"
                 )
-                if row.reason == "skill_identity_unsupported":
+                if row.reason == "skill_darwin_copy_unsupported":
+                    print(
+                        "Darwin copy mode is unsupported. Use links where supported.",
+                        file=sys.stderr,
+                    )
+                if row.reason in (
+                    "skill_identity_unsupported",
+                    "skill_identity_unproven",
+                ):
                     print(
                         "Copy mode needs a stable identity. Preserve any existing copy and use a supported volume.",
                         file=sys.stderr,

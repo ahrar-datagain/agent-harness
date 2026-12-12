@@ -736,3 +736,84 @@ def test_foreign_replacement_during_exchange(
         skills.check(release, [home], state_dir=state, pin=pin).rows[0].state
         == "foreign"
     )
+    # After the operator removes the unrelated folder, a retry must be able to install.
+    shutil.rmtree(dest)
+    assert (
+        skills.check(release, [home], state_dir=state, pin=pin).rows[0].state
+        == "missing"
+    )
+    assert not list(state.rglob("SKILL.md"))
+    monkeypatch.setattr(install, "publish", swap.publish)
+    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
+    assert (dest / "SKILL.md").read_bytes() == (
+        release / "skills/example/SKILL.md"
+    ).read_bytes()
+
+
+def test_read_only_unavailable_identity(
+    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.skills import ownership
+
+    state = tmp_path / "state"
+    home = skills.Home("example", tmp_path / "home", "copy")
+    pin = publish(release)
+    assert skills.repair(release, [home], state_dir=state, pin=pin).ok
+    before = {p: p.lstat().st_mtime_ns for p in state.rglob("*")}
+
+    def unavailable(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(ownership, "copy_generation", unavailable)
+    result = skills.check(release, [home], state_dir=state, pin=pin)
+    assert result.rows[0].state == "unverifiable"
+    assert result.rows[0].reason == "skill_identity_unsupported"
+    assert result.rows[0].observations["files_present"].outcome == "degraded"
+    assert result.coverage == "degraded" and not result.ok
+    assert before == {p: p.lstat().st_mtime_ns for p in state.rglob("*")}
+
+
+def test_darwin_copy_refusal(
+    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from harness_core.skills import ownership
+
+    monkeypatch.setattr(ownership, "sys", SimpleNamespace(platform="darwin"))
+    state = tmp_path / "state"
+    home = skills.Home("example", tmp_path / "home", "copy")
+    pin = publish(release)
+    result = skills.repair(release, [home], state_dir=state, pin=pin)
+    assert result.rows[0].reason == "skill_darwin_copy_unsupported"
+    assert not (home.skills_dir / "example").exists()
+    assert skills.repair(
+        release, [skills.Home("example", home.skills_dir)], state_dir=state, pin=pin
+    ).ok
+
+
+def test_fresh_inodes_are_inconclusive(
+    release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.skills import ownership
+
+    # Holding the removed directories open prevents Linux reusing their inodes.
+    real_rmdir = Path.rmdir
+    held: list[int] = []
+
+    def hold(path: Path) -> None:
+        held.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+        real_rmdir(path)
+
+    monkeypatch.setattr(ownership, "_PROVEN", dict[int, bool]())
+    monkeypatch.setattr(Path, "rmdir", hold)
+    try:
+        pin = publish(release)
+        home = skills.Home("example", tmp_path / "home", "copy")
+        result = skills.repair(release, [home], state_dir=tmp_path / "state", pin=pin)
+        assert not result.ok and result.rows[0].reason == "skill_identity_unproven"
+        assert 1 < len(held) <= 16
+        assert not (home.skills_dir / "example").exists()
+    finally:
+        for fd in held:
+            os.close(fd)

@@ -82,7 +82,7 @@ def _prepare(
     dest: Destination,
     old: Identity | None,
     pin: str,
-    generation: int,
+    previous: Receipt | None,
     timer: clock.Clock,
     discovery: set[Path],
 ) -> Receipt:
@@ -91,7 +91,10 @@ def _prepare(
         pass
     backup = old is not None and old.mode == "copy"
     name = clock.filename_stamp(clock=timer) if backup else secrets.token_hex(16)
-    pending = Pending(old, name, cross_volume(dest))
+    generation = 1 if previous is None else previous.generation + 1
+    pending = Pending(
+        old, name, cross_volume(dest), previous.release_id if previous else None
+    )
     work = _work(dest, pending)
     if pending.cross:
         if any(
@@ -108,8 +111,11 @@ def _prepare(
     else:
         files.ensure_private_dir(work)
     if backup or dest.mode == "copy":
-        if not ownership.stable_identity(work):
-            raise HarnessError("skill_identity_unsupported")
+        proven = ownership.stable_identity(work)
+        if proven is None:
+            raise HarnessError(ownership.identity_unavailable())
+        if not proven:
+            raise HarnessError("skill_identity_unproven")
         if not swap.supported(work, "copy", "copy"):
             raise HarnessError("skill_swap_unsupported")
     if not swap.supported(work, dest.mode, old.mode if old else None):
@@ -190,8 +196,7 @@ def install(
     if previous and previous.pending:
         record = previous
     else:
-        generation = 1 if previous is None else previous.generation + 1
-        record = _prepare(dest, old, manifest.release_id, generation, timer, discovery)
+        record = _prepare(dest, old, manifest.release_id, previous, timer, discovery)
     plan = record.pending
     if plan is None or record.release_id != manifest.release_id:
         raise HarnessError("skill_pending_conflict")
@@ -214,6 +219,26 @@ def install(
             swap.exchange_back(stage, dest.path)
             if identify(dest.path) != displaced or identify(stage) != record.identity:
                 raise HarnessError("skill_identity_changed")
+            # Our own stage is back in private storage. Restore the last
+            # committed receipt so the operator can clear the foreign occupant
+            # and retry without an obsolete pending operation blocking the path.
+            restore = None
+            if plan.previous_pin is not None:
+                restore = replace(
+                    record,
+                    identity=plan.old,
+                    pending=None,
+                    release_id=plan.previous_pin,
+                    generation=record.generation - 1,
+                )
+            dest.save(restore)
+            if identify(stage) != record.identity:
+                raise HarnessError("skill_identity_changed")
+            if record.identity.mode == "copy":
+                shutil.rmtree(stage)
+            else:
+                stage.unlink()
+            _sync(stage.parent)
             raise HarnessError("skill_path_occupied")
     _verify(dest, dest.path, record, manifest, visit)
     backup = _retain(dest, plan, stage)

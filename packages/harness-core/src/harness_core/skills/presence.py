@@ -11,7 +11,7 @@ from harness_core import files
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 
-from . import install, manifest, tree
+from . import install, manifest, ownership, tree
 from .ownership import Destination, Identity, Receipt, external, identify
 from .report import Discovery, Home, Observation, Outcome, Report, Row, State
 from .snapshot import Snapshot, Visit
@@ -132,6 +132,9 @@ def _process(
         with lock:
             record = dest.read(evidence)
             old = identify(dest.path)
+            if old and old.mode == "copy" and old.copy_id is None:
+                # The read-only path never writes a probe to the volume.
+                raise HarnessError(ownership.identity_unavailable())
             pending = record is not None and record.pending is not None
             before = _classify(dest, old, record, spec, issues[dest.path.name], visit)
             if (
