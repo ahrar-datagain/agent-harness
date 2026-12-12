@@ -14,7 +14,8 @@ import pytest
 
 import harness_cli
 from harness_core import files, rules, skills
-from harness_core.rules.publish import staging
+from harness_core.errors import HarnessError
+from harness_core.rules.publish import publish_bytes, staging
 from harness_core.skills import swap, tree
 
 PERSONAL = "This private sentence belongs to the example author."
@@ -608,6 +609,81 @@ def test_concurrent(
     assert path.read_bytes().count(BEGIN) == 1
     call(capsys, "rules", "remove")
     assert path.read_text() == PERSONAL
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", "settings.json"])
+@pytest.mark.parametrize("when", ["recheck", "create", "rollback", "remove"])
+def test_retry_after_editor_save(
+    home: Path, capsys: pytest.CaptureFixture[str], name: str, when: str
+) -> None:
+    path = home / ".claude" / name
+    path.parent.mkdir()
+    before = None if when == "create" else b"ORIGINAL_A\n"
+    after = None if when == "remove" else b"CANDIDATE_B\n"
+    if before:
+        path.write_bytes(before)
+    calls = 0
+
+    def recheck() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            path.write_bytes(b"EDITOR_INPLACE_C\n")
+            if when == "recheck":
+                raise ValueError
+
+    error = {"create": FileExistsError, "recheck": ValueError}.get(when, HarnessError)
+    with pytest.raises(error):
+        publish_bytes(
+            path,
+            before,
+            after,
+            path.stat() if before else None,
+            write=True,
+            recheck=recheck,
+            on_success=lambda: pytest.fail("lost race"),
+        )
+    assert calls == 2 and path.read_bytes() == b"EDITOR_INPLACE_C\n"
+    assert not staging(path).exists()
+    if name == "CLAUDE.md":
+        call(capsys, "rules", "status")
+        call(capsys, "rules", "add")
+        call(capsys, "rules", "remove")
+        assert path.read_bytes() == b"EDITOR_INPLACE_C\n"
+    else:
+        publish_bytes(
+            path,
+            path.read_bytes(),
+            b"RETRY\n",
+            path.stat(),
+            write=True,
+            recheck=lambda: None,
+        )
+        assert path.read_bytes() == b"RETRY\n"
+
+
+def test_unexpected_staged_edit_survives_abort(home: Path) -> None:
+    path = profile(home)
+    path.write_bytes(b"original")
+    folder = staging(path)
+
+    def recheck() -> None:
+        if folder.exists():
+            path.write_bytes(b"new")
+            next(folder.iterdir()).write_bytes(b"unrecognized")
+            raise ValueError
+
+    with pytest.raises(ValueError):
+        publish_bytes(
+            path,
+            path.read_bytes(),
+            b"candidate",
+            path.stat(),
+            write=True,
+            recheck=recheck,
+        )
+    assert path.read_bytes() == b"new"
+    assert next(folder.iterdir()).read_bytes() == b"unrecognized"
 
 
 @pytest.mark.parametrize("when", ["before", "exchange", "after"])

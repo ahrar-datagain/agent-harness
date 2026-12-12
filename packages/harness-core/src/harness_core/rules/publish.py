@@ -33,7 +33,13 @@ def _contents(fd: int, name: str) -> tuple[os.stat_result | None, bytes | None]:
         return info, stream.read()
 
 
-def _clean(parent: int, folder: Path, path: Path) -> None:
+def _clean(
+    parent: int,
+    folder: Path,
+    path: Path,
+    *,
+    aborted: tuple[str, os.stat_result | None] | None = None,
+) -> None:
     """The staged name records both byte digests, never a user's path or prose."""
     with tree.directory(folder, owned=True) as stage:
         info = os.fstat(stage)
@@ -47,10 +53,24 @@ def _clean(parent: int, folder: Path, path: Path) -> None:
             ):
                 raise HarnessError("rules_stage")
             before, after = name.split(".")
-            live = digest(_contents(parent, path.name)[1])
-            saved = digest(_contents(stage, name)[1])
-            if not (live == before or live == after and saved == before):
-                raise HarnessError("rules_stage")
+            staged, data = _contents(stage, name)
+            saved = digest(data)
+            if aborted is not None:
+                # The editor owns the live bytes. Only discard our own candidate,
+                # even if a failed rename actually exchanged the files.
+                expected, candidate = aborted
+                if (
+                    name != expected
+                    or not candidate
+                    or not staged
+                    or not os.path.samestat(candidate, staged)
+                    or saved != after
+                ):
+                    return
+            else:
+                live = digest(_contents(parent, path.name)[1])
+                if not (live == before or live == after and saved == before):
+                    raise HarnessError("rules_stage")
             os.unlink(name, dir_fd=stage)
             os.fsync(stage)
     os.rmdir(folder.name, dir_fd=parent)
@@ -115,6 +135,7 @@ def publish_bytes(
         recheck()
         os.mkdir(folder.name, 0o700, dir_fd=parent)
         with tree.directory(folder, owned=True) as stage:
+            candidate = None
             if after is not None:
                 fd = os.open(
                     name, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=stage
@@ -125,14 +146,21 @@ def publish_bytes(
                         os.fchown(fd, -1, info.st_gid)
                     os.fchmod(fd, stat.S_IMODE(info.st_mode) if info else 0o600)
                     os.fsync(fd)
+                    candidate = os.fstat(fd)
                 finally:
                     os.close(fd)
                 os.fsync(stage)
-            recheck()
-            if after is None:
-                swap.move_at(parent, path.name, stage, name)
-            else:
-                swap.move_at(stage, name, parent, path.name, exchange=info is not None)
+            try:
+                recheck()
+                if after is None:
+                    swap.move_at(parent, path.name, stage, name)
+                else:
+                    swap.move_at(
+                        stage, name, parent, path.name, exchange=info is not None
+                    )
+            except OSError, HarnessError, ValueError:
+                _clean(parent, folder, path, aborted=(name, candidate))
+                raise
             old, saved = _contents(stage, name)
             if (
                 saved != before
@@ -149,6 +177,7 @@ def publish_bytes(
                     swap.move_at(
                         stage, name, parent, path.name, exchange=after is not None
                     )
+                    _clean(parent, folder, path, aborted=(name, candidate))
                 raise HarnessError("rules_changed")
             if _contents(parent, path.name)[1] != after:
                 raise HarnessError("rules_changed")
