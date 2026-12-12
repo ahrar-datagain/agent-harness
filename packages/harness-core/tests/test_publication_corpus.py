@@ -1,0 +1,199 @@
+"""Independent labels. No current time, real board values or provider data."""
+
+from collections.abc import Mapping
+
+import pytest
+
+from harness_core import clock
+from harness_core import publication as pub
+
+INCIDENTS = (
+    "Decision at 12:10",
+    "12:11 UTC — status",
+    "**12:12** quick update",
+    "- 12:13: progress",
+    "12:14 UTC by the hook clock",
+)
+CURRENT = INCIDENTS + (
+    "12:11 (hook clock)",
+    "as of 12:11",
+    "By the clock it is 12:11",
+    "Status (12:11 UTC)",
+    "Update\n\n## [12:11] ready",
+    "The board says 11:11, but now 12:11.",
+    "Run 7 finished at 10:11. As of **12:11** I am checking.",
+    "`12:10` **now 12:11**",
+    "example: 12:10. Now 12:11",
+    "It's 12:11 here.",
+    "Now 8:08 PM",
+    "2024-01-02T12:11:10Z — report",
+    "The report is current as of 12:11 UTC",
+    "First paragraph.\n\n12:11:26 UTC. Second paragraph.",
+    "Now 12:11 [label](logs/10:10)",
+    "[As of 12:11](example.md)",
+    "Previously finished at 12:10, 12:11 by the clock",
+    "Current time is 9 pm.",
+    "Time: 07:15 +0200",
+    "The board says 12:11. Status: 12:12.",
+    "We will start at 12:11, now 12:10",
+    "Now: 12:11 and here is an example: 10:00",
+    "Updated 12:11 UTC (hook clock)",
+    "Reported at 12:11 by the clock",
+    "Board update 12:11",
+    "> now 12:11",
+    "> 12:13 by the hook clock",
+    "> status 12:11 (hook clock)",
+    "Status (12:11 UTC) — the build log recorded a timeout.",
+    "12:11 UTC, run 4 ended",
+    "As of 12:11/UTC",
+    "Board says 12:00 and now 12:11 UTC",
+    "The log shows 12:11 UTC (hook clock)",
+    "a" * 10000 + " now 12:11",
+    "The board says 11:10 and a fresh status at 12:11",
+)
+HISTORY = (
+    "The board says 02:15.",
+    "CI run 18 finished at 11:56 UTC.",
+    "Run 43 ended at 06:23.",
+    "Build 3 started 02:56:04.",
+    "The lead’s earlier GO was at 01:10, not “02:20”.",
+    "The lead’s 02:17 words concerned the previous attempt.",
+    "Pushed to example main at 16:10:08.",
+    "The review had been idle from 02:10:04 to 03:16:10.",
+    "The log recorded 09:15 as the final send.",
+    "The board shows 22:19 for review.",
+    "The ledger lists the first approval at 09:03.",
+    "According to the log, the stop was at 03:13 UTC.",
+    "The ticket records a retry at 20:00.",
+    "Review 6 opened at 15:06 and closed at 16:55.",
+    "The server log reports 04:22:05Z.",
+    "The first event occurred at 15:06 UTC, per the board.",
+    "The earlier message was sent at 12:00 UTC.",
+    "At 14:36 UTC, the build log recorded a timeout.",
+    "The scheduler reported a failure at 22:16 yesterday.",
+    "The trace places the action at 07:23.",
+    "The run completed at 09:05 according to the job history.",
+    "The receipt puts the observation at 10:15.",
+    "CI run 5 failed at 17:20 UTC (exit 1).",
+    "Attempt 3 was cancelled at 18:02 by the reviewer.",
+    "The first task resumed at 14:04.",
+    "We merged revision 3 at 09:17 (see the board).",
+    "The prior entry reads “12:18 UTC”.",
+    "The audit entry stamped the check 08:09.",
+    "According to the board, 11:03 was the old header.",
+    "The reviewer posted at 01:09, then amended at 01:19.",
+    "The timeline says the earlier stamp was 09:10.",
+    "Run 12 ended 2024-01-02T12:00:00Z.",
+    "CI history: 16:00–16:10 was the check window.",
+    "The correction refers to yesterday’s 08:21 report.",
+)
+OTHER = (
+    "`status 11:11`",
+    "``a ` 11:11``",
+    "```txt\n11:11\n```",
+    "~~~\n11:11\n~~~",
+    "    now 11:11",
+    "> 11:11 log entry",
+    "> 13:15:25 user joined",
+    "> build log: 12:15 failed",
+    "> At 12:00 the previous hook clock was wrong.",
+    "Log: “11:11 passed”",
+    "Elapsed 01:25:10",
+    "Duration: 12:01",
+    "5 min 10 s",
+    "Took 03:05.",
+    "See reports/12:15/item",
+    "src/mod.py:12:34",
+    "line 12:34",
+    "https://example.test:1234/log/12:10",
+    "v2.1.3",
+    "[log](notes/12:12)",
+    "Example: 12:10 UTC",
+    "For example, status 12:10.",
+    "Sample header: 12:15",
+    "Scheduled for 12:30 UTC.",
+    "Scheduled time: 12:30 UTC.",
+    "Elapsed time is 01:10.",
+    "The prior run time was 12:30 UTC.",
+    "08:05 elapsed",
+    "example.md:11:30",
+    "Elapsed 00:01, not 00:03",
+    "See C:\\logs\\02:08\\a",
+    "The job took 01:03:07.",
+    "The next check is due at 01:00.",
+    "Tomorrow at 00:14 UTC.",
+    "09:30 is the scheduled time.",
+    "The clock is unavailable.",
+    "No current value.",
+    "",
+)
+
+
+def test_labelled_corpus() -> None:
+    assert len(INCIDENTS) >= 5 and len(set(HISTORY)) >= 30
+    groups = {"current": CURRENT, "history": HISTORY, "other": OTHER}
+    cases = {
+        f"{group}-{idx}": (text, "hold" if group == "current" else "allow")
+        for group, examples in groups.items()
+        for idx, text in enumerate(examples)
+    }
+    actual = {
+        name: pub.check_author_time(text).action for name, (text, _) in cases.items()
+    }
+    assert len(actual) == sum(map(len, groups.values()))
+    misses = [
+        name
+        for name, (_, expected) in cases.items()
+        if expected == "hold" and actual[name] != "hold"
+    ]
+    false_holds = [
+        name
+        for name, (_, expected) in cases.items()
+        if expected == "allow" and actual[name] != "allow"
+    ]
+    print(
+        f"current={len(CURRENT)} history={len(HISTORY)} other={len(OTHER)} misses={misses} false_holds={false_holds}"
+    )
+    assert not misses and not false_holds
+
+
+@pytest.mark.parametrize("difference", [0, 60, 94])
+def test_distance_does_not_authorize(difference: int) -> None:
+    sent = 12 * 3600 + 26
+    stamp = clock.format_line(sent + difference, clock.zone("UTC"))
+    for value in (stamp, stamp.split()[1][:5] + " UTC by the hook clock"):
+        verdict = pub.check_author_time(value)
+        assert verdict.action == "hold" and verdict.reason == "current_stamp"
+        assert verdict.message == "omit the header; the transport stamps sends"
+        assert value not in repr(verdict)
+
+
+def test_a_quote_needs_the_receiver_record() -> None:
+    stamp = pub.publication_stamp(zone="UTC", clock=clock.ManualClock(0))
+    header = stamp.header()
+    calls: list[frozenset[str]] = []
+
+    def lookup(ids: frozenset[str]) -> Mapping[str, pub.PublicationStamp]:
+        calls.append(ids)
+        return {stamp.event_id: stamp}
+
+    assert pub.check_author_time(header, lookup=lookup).action == "hold"
+    quote = f"> {header}"
+    assert pub.check_author_time(quote).reason == "unverified_history"
+    assert pub.check_author_time(quote, lookup=lambda ids: {}).action == "hold"
+    assert pub.check_author_time(quote + "\n" + quote, lookup=lookup).action == "allow"
+    assert calls == [frozenset({stamp.event_id})]
+    assert (
+        pub.check_author_time(quote.replace("00:00", "00:01"), lookup=lookup).action
+        == "hold"
+    )
+    assert pub.check_author_time(quote + "\nnow 12:34", lookup=lookup).action == "hold"
+    assert pub.check_author_time("> " + header.split(" [")[0]).action == "hold"
+    assert pub.check_author_time("Status: 12:10", legacy=True).action == "report"
+
+    def unavailable(ids: frozenset[str]) -> Mapping[str, pub.PublicationStamp]:
+        raise OSError("test value")
+
+    assert (
+        pub.check_author_time(quote, lookup=unavailable).reason == "unverified_history"
+    )
