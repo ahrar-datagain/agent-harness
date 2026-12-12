@@ -13,6 +13,7 @@ import tarfile
 import time
 import tomllib
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -70,13 +71,15 @@ def execute(
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         start_new_session=True,
     ) as process:
         try:
-            stdout, _ = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(timeout=timeout)
             if process.returncode:
-                raise HarnessError("release_process_failed")
+                raise subprocess.CalledProcessError(
+                    process.returncode, Path(command[0]).name, stderr=stderr
+                )
             return stdout
         finally:
             try:
@@ -89,7 +92,7 @@ def execute(
 
 def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
     """Build from the export and install alongside it, outside all source paths."""
-    wheel_dir, lib = work / "wheels", work / "lib"
+    wheel_dir, environment = work / "wheels", work / "environment"
     env = {
         k: os.environ[k]
         for k in (
@@ -123,27 +126,40 @@ def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
     members = list((tree / "packages").glob("*/pyproject.toml"))
     if not wheels or len(wheels) != len(members):
         raise HarnessError("release_wheels_missing")
-    config = tomllib.loads((tree / "pyproject.toml").read_text())
-    pytest = next(
-        x for x in config["dependency-groups"]["dev"] if x.startswith("pytest==")
+    # A frozen sync caches locked artifacts without the registry index
+    # needed to resolve package names again. Reuse the lock in an empty env.
+    execute(
+        [
+            *uv,
+            "sync",
+            "--frozen",
+            "--no-install-workspace",
+            "--link-mode",
+            "copy",
+            *python,
+        ],
+        tree,
+        env | {"UV_PROJECT_ENVIRONMENT": str(environment)},
+        60,
     )
+    interpreter = ["--python", str(environment / "bin/python")]
     execute(
         [
             *uv,
             "pip",
             "install",
-            "--target",
-            str(lib),
+            "--no-deps",
             "--link-mode",
             "copy",
-            *python,
+            *interpreter,
             *map(str, wheels),
-            pytest,
         ],
         tree,
         env,
         60,
     )
+    execute([*uv, "pip", "check", *interpreter], tree, env, 60)
+    (lib,) = (environment / "lib").glob("python*/site-packages")
     return wheels, lib
 
 
@@ -660,10 +676,38 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         )
     stage("cases_and_skills")
 
-    report["retry"] = (
-        "Populate the build cache with uv sync --frozen in a trusted checkout of this version, then retry."
-    )
-    wheels, lib = build(tree, work)
+    @contextmanager
+    def diagnostics(phase: str) -> Iterator[None]:
+        try:
+            yield
+        except subprocess.CalledProcessError as exc:
+            raw = exc.stderr or b""
+            code = f"release_{phase}_failed"
+            if phase == "build" and (
+                b"wasn't found in the cache" in raw or b"not found in the cache" in raw
+            ):
+                code = "release_cache_missing"
+                report["retry"] = (
+                    "Run uv sync --frozen with network access in a trusted checkout "
+                    "of this version, then rerun the release check."
+                )
+            # uv prints its error before hints. Python puts the exception last.
+            lines = raw.decode("utf-8", "replace").strip().splitlines()
+            if lines:
+                line = next((s for s in lines if s.startswith("error: ")), lines[-1])
+                report["diagnostic"] = (
+                    line
+                    if line.isprintable()
+                    and "/" not in line
+                    and "\\" not in line
+                    and leak.scan_text(policy, line).ok
+                    else "Diagnostic withheld by the privacy check."
+                )
+            raise HarnessError(code) from None
+
+    report["retry"] = "Check the candidate's build and locked dependencies, then retry."
+    with diagnostics("build"):
+        wheels, lib = build(tree, work)
     report["wheels"] = [wheel.name for wheel in wheels]
     stage("build_install")
     report["retry"] = (
@@ -682,7 +726,8 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     report["retry"] = (
         "Check the installed modules, dependencies and tests/release_matrix.py in the candidate export."
     )
-    data = observe(tree, lib, work)
+    with diagnostics("worker"):
+        data = observe(tree, lib, work)
     stage("installed_matrix")
     report["retry"] = (
         "Verify the decision and marker versions, team rules and the matrix driver output."
@@ -792,6 +837,8 @@ def run(argv: Sequence[str]) -> int:
             print("Caller accepted", report["digest"])
         if "matrix" in report:
             print("Matrix", json.dumps(report["matrix"]))
+        if "diagnostic" in report:
+            print("Diagnostic", report["diagnostic"])
         print("Seconds", json.dumps(report["seconds"]))
         print(
             report["verdict"].upper(), report.get("error", ""), report.get("retry", "")

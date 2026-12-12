@@ -203,6 +203,7 @@ def test_history_includes_superseded_files_identities_and_messages(
 def test_worker_environment_does_not_inherit_the_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: bool
 ) -> None:
+    import sys
     from collections.abc import Sequence
 
     from harness_cli import release_check
@@ -229,11 +230,25 @@ def test_worker_environment_does_not_inherit_the_caller(
     )
     out = observe(tree, tmp_path / "lib", tmp_path)
     assert out["empty"] and out["isolated"] and out["site"]
-    assert set(out["environment"]) <= {
+    # Compare against a clean interpreter on this same platform. The OS
+    # and Python may add variables even when the caller provides none.
+    baseline = release_check.execute(
+        [
+            sys.executable,
+            "-ISB",
+            "-c",
+            "import json,os,pathlib,runpy; print(json.dumps(sorted(os.environ)))",
+        ],
+        tmp_path,
+        {},
+        10,
+    )
+    keys = set(out["environment"])
+    assert not keys.intersection({"EXAMPLE_PRIVATE", "SSH_AUTH_SOCK"})
+    assert keys == set(json.loads(baseline)) | {
         "PATH",
         "TMPDIR",
         "HOME",
-        "LC_CTYPE",
         "PYTHONNOUSERSITE",
     }
 
