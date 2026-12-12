@@ -712,6 +712,8 @@ _DSN_HOST: Final = re.compile(
 )
 _PARAMETER: Final = re.compile(r"[a-z][a-z0-9_]*=")
 _WORDS: Final = re.compile(r"[A-Za-z]++(?:[._-][A-Za-z]++)++[.]?")
+# Slashes alone occur in base64. Look for a word component or route syntax.
+_ROUTE_PART: Final = re.compile(r"/[a-z]{3,}(?:/|$)|[][()*?{}]")
 _CAMEL_TEXT: Final = re.compile(r"[a-z]*+(?:[A-Z][a-z]{2,}+)++")
 
 
@@ -782,7 +784,7 @@ def product_example(
         value = generic["quoted"] or generic["bare"]
     if value.startswith(("https://", "http://", "../", "./", "~/")):
         return True
-    if value.startswith("/") and ("/" in value[1:] or "[" in value):
+    if value.startswith("/") and _ROUTE_PART.search(value):
         return True
     return bool(
         _CAMEL_TEXT.fullmatch(value)
@@ -1023,6 +1025,7 @@ def _digest() -> str:
         _PARAMETER.pattern,
         _WORDS.pattern,
         _CAMEL_TEXT.pattern,
+        _ROUTE_PART.pattern,
         SQLITE_MAGIC,
         STRICT,
         PRODUCT,

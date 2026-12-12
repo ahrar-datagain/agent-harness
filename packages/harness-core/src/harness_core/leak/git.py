@@ -340,7 +340,10 @@ def scan_git(
                 else:
                     _metadata(sc, sink, cat.whole(found[1]), identity, tag=is_tag)
                 sc.emit(
-                    f"{'tag' if is_tag else 'commit'}:{oid[:12]}:", sink, source=oid
+                    f"{'tag' if is_tag else 'commit'}:{oid[:12]}:",
+                    sink,
+                    source=oid,
+                    commit="" if is_tag else oid[:12],
                 )
     for name in refs:
         sink = Sink()

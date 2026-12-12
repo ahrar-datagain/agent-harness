@@ -360,6 +360,26 @@ def test_additional_forms_in_active_profiles(case: int) -> None:
         assert ((1, col, cls) in hits) == (cls in classes and not tolerated), cls
 
 
+def test_slash_prefixed_values_require_evidence_of_a_path() -> None:
+    # Each block starts with a slash even after base64 encoding the pair.
+    block = bytes([252, *range(39, 50)])
+    value = base64.b64encode(block * 2).decode()
+    assert value.startswith("/") and value.count("/") == 2
+    strict = Ruleset.local()
+    product = Ruleset.local(classes=PRODUCT)
+    for rs in (strict, product):
+        for prefix in ("password=", "Bearer "):
+            assert "token.generic" in {hit[2] for hit in found(rs, prefix + value)}
+    for route in (
+        "/invite/" + value[1:16],
+        value[:16] + "/images",
+        "/([A-Za-z0-9_-]+)",
+    ):
+        line = "token=" + repr(route)
+        assert found(strict, line)
+        assert not found(product, line)
+
+
 def test_placeholder_and_address_boundaries() -> None:
     rs = Ruleset.local()
     for placeholder in ("%s", "<password>", "$" + "{DB_PASSWORD}"):

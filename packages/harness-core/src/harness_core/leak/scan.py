@@ -338,7 +338,13 @@ class Scanner:
         return shown
 
     def emit(
-        self, prefix: str, sink: Sink, *, source: str = "", binary: bool = False
+        self,
+        prefix: str,
+        sink: Sink,
+        *,
+        source: str = "",
+        binary: bool = False,
+        commit: str = "",
     ) -> None:
         # A product archive with an unreadable member already requires a
         # decision on every byte of the outer file. Keep concrete findings
@@ -373,7 +379,7 @@ class Scanner:
                         else prefix.split(":")[0] + ":" + suffix
                     )
                 self.evidence.matches.append(
-                    Match(hit, source, self.evidence.token("path", path), value)
+                    Match(hit, source, self.evidence.token("path", path), value, commit)
                 )
 
     def result(self) -> ScanResult:

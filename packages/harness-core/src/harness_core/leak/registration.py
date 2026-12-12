@@ -119,15 +119,22 @@ def clients() -> list[tuple[Path, bool]]:
         *(Path(d).absolute() / "git" for d in os.get_exec_path()),
         Path("/usr/bin/git"),
     ]
-    support: dict[Path, bool] = {}
+    seen: set[tuple[int, int]] = set()
     result: list[tuple[Path, bool]] = []
     for path in dict.fromkeys(programs):
-        if not path.is_file() or not os.access(path, os.X_OK):
+        try:
+            info = path.stat()
+        except OSError:
             continue
-        target = path.resolve()
-        if target not in support:
-            support[target] = probe(path)
-        result.append((path, support[target]))
+        identity = info.st_dev, info.st_ino
+        if (
+            identity in seen
+            or not stat.S_ISREG(info.st_mode)
+            or not os.access(path, os.X_OK)
+        ):
+            continue
+        seen.add(identity)
+        result.append((path, probe(path)))
     return result
 
 

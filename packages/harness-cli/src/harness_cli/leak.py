@@ -267,6 +267,7 @@ def _show(
     findings: list[Match],
     *,
     quiet: bool = False,
+    message: bool = False,
     address: tuple[str, str] | None = None,
 ) -> int:
     ids = _remember(check, findings, address)
@@ -274,18 +275,34 @@ def _show(
         if not quiet:
             print(f"OK ({_profile(check.state)}).")
         return 0
+    head = ""
+    if any(m.commit and m.hit.is_denylist for m in findings):
+        head = (
+            check.repo.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True)
+            .decode()
+            .strip()[:12]
+        )
     for m in dict.fromkeys(findings):
         hit = m.hit
         hint = hit.fix()
         if hit.is_denylist:
-            hint = (
-                "Remove the term on line "
-                + hit.pattern_id.split("L")[-1]
-                + " of your local list."
-            )
+            line = hit.pattern_id.split("L")[-1]
+            hint = f"This is the name on line {line} of your private list. "
+            if m.commit:
+                hint += f"Change commit {m.commit} before you push."
+                if m.commit == head:
+                    hint += " To edit the last commit, run git commit --amend."
+            elif message and not m.source and hit.path == "message":
+                hint += "Take it out of the commit message."
+            else:
+                hint += "Take it out of the file."
         elif hit.pattern_id.startswith("binary.") and not check.state.strict:
             hint = "This file may contain private data. Remove it or check its contents before approving."
-        locator = f"commit {m.commit}  " if m.commit else ""
+        locator = (
+            f"commit {m.commit}  "
+            if m.commit and not hit.path.startswith(f"commit:{m.commit}:")
+            else ""
+        )
         print(
             f"{_profile(check.state)}  {locator}{hit.render()}  {hint[:1].upper() + hint[1:]}"
         )
@@ -310,7 +327,7 @@ def _check(repo: Repository, args: argparse.Namespace) -> int:
         leak.scan_text(
             check.rules, args.message.read_bytes(), path="message", evidence=records
         )
-        return _show(check, check.filter(records.matches))
+        return _show(check, check.filter(records.matches), message=True)
     selected = repo.commit_range(args.range) if args.range else repo.staged()
     return _show(check, check.inspect(selected))
 
@@ -330,7 +347,9 @@ def _hook(repo: Repository, argv: Sequence[str]) -> int:
             leak.scan_identity(
                 check.rules, *person, identity=check.identity, evidence=records
             )
-        return _show(check, findings + check.filter(records.matches), quiet=True)
+        return _show(
+            check, findings + check.filter(records.matches), quiet=True, message=True
+        )
     if len(argv) == 3 and argv[0] == "pre-push":
         raw = sys.stdin.buffer.read()
         if not raw:

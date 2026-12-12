@@ -107,6 +107,47 @@ def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
 
 
+@pytest.mark.parametrize("where", ("file", "message", "last", "older"))
+def test_private_name_hints(repo: Repo, where: str) -> None:
+    repo.names("# example\n" + TERM)
+    lead = "This is the name on line 2 of your private list. "
+    if where == "file":
+        repo.add("message", TERM)
+        out = repo.cli("scan", "--staged", ok=3)
+        assert lead + "Take it out of the file." in out
+    elif where == "message":
+        (repo.root / "example").write_text(TERM)
+        out = repo.cli("scan", "--message", "example", ok=3)
+        assert lead + "Take it out of the commit message." in out
+    else:
+        repo.add("note", TERM)
+        repo.commit(TERM)
+        original = repo.git("rev-parse", "HEAD")[:12]
+        if where == "older":
+            repo.add("note", "ok")
+            repo.commit()
+        out = repo.cli("scan", "--range", "HEAD", ok=3)
+        expected = lead + f"Change commit {original} before you push."
+        assert out.count(expected) == 2
+        assert ("git commit --amend" in out) == (where == "last")
+    assert TERM not in out
+
+
+def test_git_aliases_reported_once(repo: Repo) -> None:
+    import shutil
+
+    git = shutil.which("git")
+    assert git
+    first, second = repo.home / "first", repo.home / "second"
+    for folder in (first, second):
+        folder.mkdir()
+        (folder / "git").symlink_to(git)
+    repo.env["PATH"] = os.pathsep.join((str(first), str(second), repo.env["PATH"]))
+    out = repo.cli("status", ok=3)
+    assert "~/first/git" in out
+    assert "~/second/git" not in out
+
+
 def test_select_and_redact(repo: Repo) -> None:
     repo.names()
     repo.add("one", "ok\n" + TERM + "\n")
