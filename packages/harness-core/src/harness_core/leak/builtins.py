@@ -119,7 +119,7 @@ FIX_HINTS: Final = {
     "ref": "remove the T3 thread or environment reference",
     "file": "do not commit or publish this file; keep it local (and list it in .gitignore)",
     "binary": "list the file in leak-allow-binary with a reason, or do not commit it; never commit a real store",
-    "denylist": "remove the name; check your deny-list entry with `harness leak denylist which <id>`",
+    "denylist": "remove the private name from the file or message",
     "scan": "the engine could not read this input, so it cannot vouch for it: remove it or make it readable",
 }
 

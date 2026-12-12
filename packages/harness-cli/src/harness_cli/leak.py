@@ -15,6 +15,7 @@ from typing import Never
 from harness_core import files, leak, terminal
 from harness_core.errors import HarnessError
 from harness_core.leak import registration as hooks
+from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.model import Match
 from harness_core.leak.repository import Repository
 from harness_core.leak.review import Review, entries, push_selection
@@ -153,7 +154,13 @@ def _review(
                 f"Git identity changed. Check your settings and run {_command(rs)} protect again. [identity_changed]"
             )
         current = None
-    return Review(repo, rs, state, entries(private, state.evidence()), current)
+    return Review(
+        repo,
+        rs,
+        state,
+        entries(private, state.evidence(), strict=state.strict),
+        current,
+    )
 
 
 def _profile(state: hooks.State) -> str:
@@ -453,6 +460,8 @@ def _show(
                 hint += "Take it out of the commit message."
             else:
                 hint += "Take it out of the file."
+            if strict:
+                hint += " " + WORD_HINT
         elif hit.pattern_id.startswith("binary.") and not strict:
             hint = "This file may contain private data. Remove it or check its contents before approving."
         locator = (

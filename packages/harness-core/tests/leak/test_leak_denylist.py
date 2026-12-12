@@ -12,6 +12,7 @@ import pytest
 
 from harness_core.errors import render
 from harness_core.leak import (
+    PRODUCT,
     STRICT,
     Denylist,
     LeakError,
@@ -435,10 +436,12 @@ def test_new_seals_require_v3_and_old_seals_require_plaintext(old: str) -> None:
     assert sealed.startswith("# agent-harness leak-denylist.sealed v3 ")
 
 
-def both(entries: str) -> tuple[Ruleset, Ruleset]:
+def both(entries: str, classes: frozenset[str] = STRICT) -> tuple[Ruleset, Ruleset]:
     plain = Denylist.parse(entries)
     key = salt()
-    return Ruleset.local(plain), Ruleset.ci(SealedDenylist.parse(plain.seal(key)), key)
+    return Ruleset.local(plain, classes=classes), Ruleset.ci(
+        SealedDenylist.parse(plain.seal(key)), key, classes=classes
+    )
 
 
 @pytest.mark.parametrize(
@@ -647,3 +650,156 @@ def test_property_mixed_spellings() -> None:
         assert deny_positions(rs, "\n".join(names)) == {
             (i, 1) for i in range(1, len(names) + 1)
         }
+
+
+@pytest.mark.parametrize(
+    ("entry", "sample", "product", "strict"),
+    [
+        ("Ana", "ana_id", True, True),
+        ("Ana", "getAnaData", True, True),
+        ("Ana", "Ana's", True, True),
+        ("Ana", "ana42", True, True),
+        ("Ana", "3Ana", True, True),
+        ("Ana", "analysis", False, True),
+        ("Raj", "trajectory", False, True),
+        ("Ravi", "gravity", False, True),
+        ("acme corp", "acmeCorp", True, True),
+        ("acme corp", "acme-corp", True, True),
+        ("acme", "acmecorp.com", False, True),
+        ("acme*", "acmecorp.com", True, True),
+        ("acme*", "preacme", False, True),
+        ("*acme", "preacme", True, True),
+        ("*acme", "acmecorp.com", False, True),
+        ("*acme*", "preacmecorp", True, True),
+        ("*acme*", "preac mecorp", False, False),
+        ("*acme*", "acme", True, True),
+        ("*o'brien", "preo’brien", True, True),
+        ("*o'brien", "preo’briens", False, True),
+        ("*o'brien", 'o", "brien', False, False),
+    ],
+)
+def test_literal_boundaries(
+    entry: str, sample: str, product: bool, strict: bool
+) -> None:
+    for classes, expected in ((PRODUCT, product), (STRICT, strict)):
+        for rs in both(entry, classes):
+            assert bool(deny_positions(rs, sample)) == expected, rs.mode
+
+
+@pytest.mark.parametrize(
+    "entry", ["*", "**", "***", "ac*me", "**acme", "acme**", "* *"]
+)
+def test_misplaced_star(entry: str) -> None:
+    with pytest.raises(LeakError) as err:
+        Denylist.parse("# note\n\n" + entry)
+    assert err.value.code == "leak_denylist_bad_star"
+    assert err.value.detail == {"line": 3}
+
+
+def test_literal_stars_are_bound_to_the_same_spelling() -> None:
+    for rs in both("*acme\nacme*", PRODUCT):
+        assert rs.spans("preacme") and rs.spans("acmecorp")
+        assert not rs.spans("preacmecorp")
+    for rs in both("*ac,me\nac&me*", PRODUCT):
+        assert rs.spans("preac,me") and rs.spans("ac&mes")
+        assert not rs.spans("preac&me") and not rs.spans("ac,mes")
+    key = salt()
+    plain = Denylist.parse("acme\nacme*\n*acme\n*acme*")
+    sealed = plain.seal(key)
+    assert "*" not in sealed and "acme" not in sealed
+    assert len(SealedDenylist.parse(sealed).entries()) == 4
+    assert Ruleset.local(Denylist.parse("re:acme.*")).spans("acme")
+
+    def hashes(entry: str) -> set[str]:
+        names = Denylist.parse(entry)
+        sealed = SealedDenylist.parse(names.seal(key))
+        return {
+            Ruleset.local(names, classes=PRODUCT).hash,
+            Ruleset.ci(sealed, key, classes=PRODUCT).hash,
+        }
+
+    assert (
+        len(
+            set[str]().union(
+                *(hashes(entry) for entry in ("acme", "*acme", "acme*", "*acme*"))
+            )
+        )
+        == 8
+    )
+
+
+def test_product_boundaries_follow_identity_archive_and_binary() -> None:
+    import io
+    import zipfile
+
+    from harness_core.leak.git import scan_identity
+
+    for classes in (STRICT, PRODUCT):
+        for rs in both("Ana", classes):
+            for text in ("analysis", "ana_id", "Ana"):
+                expected = text != "analysis" or classes == STRICT
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    archive.writestr("note", text)
+                for result in (
+                    scan_identity(rs, text, "", identity=None),
+                    scan_identity(rs, "", text + "@example.org", identity=None),
+                    scan_text(rs, buffer.getvalue()),
+                    scan_text(rs, b"\0" * 20 + text.encode() + b"\0"),
+                ):
+                    assert any(h.is_denylist for h in result.hits) == expected
+                assert not scan_identity(rs, text, "", identity=(text, "")).hits
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_pass_for_literal_edges(size: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from harness_core.leak.ac import Automaton
+
+    calls: list[int] = []
+    find = Automaton.find
+
+    def counted(self: Automaton, data: bytes) -> list[tuple[int, int]]:
+        calls.append(len(data))
+        return find(self, data)
+
+    monkeypatch.setattr(Automaton, "find", counted)
+    rules = Ruleset.local(
+        Denylist.parse("\n".join(f"acme{i}*" for i in range(size))), classes=PRODUCT
+    )
+    assert rules.spans("acme0 corp")
+    assert calls == [9]
+
+
+def test_product_segment_edges_do_not_create_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.leak import text
+
+    # A name cut flush with the right edge, then with the left overlap edge.
+    monkeypatch.setattr(text, "SEGMENT_BYTES", 128)
+    monkeypatch.setattr(text, "OVERLAP_BYTES", 32)
+    for rs in both("Ana", PRODUCT):
+        for start in (96, 125):
+            left, right = ("x", ".") if start == 96 else (".", "x")
+            assert not deny_positions(rs, left * start + "ana" + right * 140)
+            assert deny_positions(rs, "." * start + "ana." + "x" * 140) == {
+                (1, start + 1)
+            }
+
+
+def test_binary_read_edges_do_not_create_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.leak import scan
+
+    monkeypatch.setattr(scan, "SEGMENT_BYTES", 128)
+    monkeypatch.setattr(scan, "OVERLAP_BYTES", 32)
+    for rs in both("Ana", PRODUCT):
+        for start in (224, 253):
+            left, right = (b"x", b".") if start == 224 else (b".", b"x")
+            data = b"\0" + left * (start - 1) + b"ana" + right * 140
+            assert not scan_text(rs, data).hits
+            data = b"\0" + b"." * (start - 1) + b"ana." + b"x" * 140
+            assert [h.col for h in scan_text(rs, data).hits] == [start + 1]
+        data = b"\0" * 255 + b"ana\0"
+        assert [h.col for h in scan_text(rs, data).hits] == [256]

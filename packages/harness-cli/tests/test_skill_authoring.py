@@ -1065,3 +1065,22 @@ def test_sealed_list_recovery(
     out, err = capsys.readouterr()
     assert f"line {line}" in err and "sealed list" in err and "original" in err
     assert str(path) not in out + err and "salt-id=" not in out + err
+
+
+def test_private_list_stars_and_strict_hint(
+    checkout: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    private = paths.resolve().leak_denylist
+    private.parent.mkdir(parents=True)
+    private.write_text("# note\nac*me\n")
+    assert run("validate") == 1
+    err = capsys.readouterr().err
+    assert "line 2" in err and "star" in err and "ac*me" not in err
+    private.write_text("*acme*\n")
+    (checkout / "skills/example").mkdir()
+    (checkout / "skills/example/SKILL.md").write_text(
+        "---\nname: example\ndescription: Check\n---\npreacmecorp\n"
+    )
+    assert run("validate") == 1
+    err = capsys.readouterr().err
+    assert "denylist:L1" in err and r"re:\bname\b" in err and "preacmecorp" not in err

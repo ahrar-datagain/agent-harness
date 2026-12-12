@@ -11,7 +11,8 @@ Terms:
 - **join**: what lies between two neighbouring glued characters in the original line. Empty, one separator and
   runs of blanks are always eligible. Other joins must match the entry's own punctuation at that offset, ignoring
   blanks and folding quote and dash styles. A match may not combine punctuation from different entries.
-- **substring rule**: a match that crosses no space or tab may start and end anywhere (a name glued into a longer word).
+- **substring rule**: within a run, strict accepts matches inside words. Product requires token boundaries
+  except where the literal explicitly opens an edge with a star.
 - **n-gram rule**: a match that crosses a space or tab must start at a token start and end at a token end.
 - **token**: camelCase parts, digit runs and runs of other letters (`TOKEN_RE`).
 """
@@ -287,6 +288,7 @@ class Segment:
     text: str
     line: int
     col: int
+    continues: bool = False
 
 
 def decode(data: bytes) -> str:
@@ -353,8 +355,9 @@ def segments(first: bytes, read: Reader) -> Iterator[Segment]:
             return
         else:
             cut = _char_boundary(buf, SEGMENT_BYTES)
-            yield Segment(decode(buf[:cut]), line, col)
-            advance = _char_boundary(buf, cut - OVERLAP_BYTES)
+            yield Segment(decode(buf[:cut]), line, col, continues=True)
+            # Even a maximum-width literal needs a neighbour at each edge.
+            advance = _char_boundary(buf, cut - OVERLAP_BYTES - 2)
             if advance <= 0:
                 advance = cut
             col += len(decode(buf[:advance]))

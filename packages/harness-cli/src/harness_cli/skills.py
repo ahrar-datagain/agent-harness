@@ -13,6 +13,7 @@ from typing import Never
 
 from harness_core import files, leak, paths, skills
 from harness_core.errors import HarnessError
+from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
@@ -207,6 +208,10 @@ _MESSAGES = {
         "Missing sealed list.",
         "Check the path given to --sealed-list.",
     ),
+    "leak_denylist_bad_star": (
+        "Misplaced star in a private term.",
+        "Use at most one star at each end of a word or phrase.",
+    ),
     "leak_denylist_bad_regex": (
         "Invalid private-terms pattern.",
         "Correct the regular expression or use one plain term per line.",
@@ -232,7 +237,7 @@ _MESSAGES = {
 
 def _hint(rule: str) -> str:
     if rule.startswith("denylist:L"):
-        return f"Remove the term on line {rule.removeprefix('denylist:L')} of the local list from the skill."
+        return f"Remove the term on line {rule.removeprefix('denylist:L')} of the local list from the skill. {WORD_HINT}"
     if rule.startswith("denylist:S"):
         return "Remove the private term matching this sealed list entry."
     hint = leak.fix_hint(rule)

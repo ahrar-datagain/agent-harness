@@ -3,7 +3,7 @@ matcher that applies them to one piece of text. Immutable once built, so one rul
 
 **Local deny-list matching** is one Aho-Corasick pass over the glued stream (`text.glue`). A candidate counts when it
 crosses generic joins or the entry's own joins and, across a blank, spans whole tokens (`text.GluedLine`):
-that is G.1's sub-token, n-gram and substring matching, from one pass. Only candidates crossing unusual joins require profile comparison.
+that is G.1's sub-token, n-gram and substring matching, from one pass. Product also requires word edges unless the same spelling explicitly opens them.
 
 **CI matching** has no plaintext. Per position of the glued stream it takes the ``q``-character slice, computes its
 keyed prefix fingerprint once per distinct slice, and only where the fingerprint names entries does it HMAC the
@@ -33,12 +33,19 @@ from .builtins import (
     is_example,
     path_classes,
 )
-from .denylist import PREFIX_CHARS, Denylist, Salt, SealedDenylist
+from .denylist import (
+    OPEN_LEFT,
+    OPEN_RIGHT,
+    PREFIX_CHARS,
+    Denylist,
+    Salt,
+    SealedDenylist,
+)
 from .model import LeakError
 from .text import GluedLine, Profile, glue, newline_offsets
 
-# Previous clean results could hide a service key in a login's user field.
-ENGINE_VERSION: Final = "4"
+# Product literals now require token boundaries unless the entry opens an edge.
+ENGINE_VERSION: Final = "5"
 type Profiles = list[tuple[str, Profile]]
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 
@@ -236,7 +243,13 @@ class Ruleset:
         return self._allow.allows(path)
 
     def spans(
-        self, text: str, *, substring: bool = True, denylist: bool = True
+        self,
+        text: str,
+        *,
+        substring: bool = True,
+        denylist: bool = True,
+        cut_start: bool = False,
+        cut_end: bool = False,
     ) -> list[Span]:
         """Every match in ``text`` as (start, end, pattern id), sorted. ``substring`` turns CI's substring windows on
         (changed blobs); the local pass always runs in full. ``denylist=False`` skips the deny-list (the configured
@@ -252,10 +265,20 @@ class Ruleset:
             deny: list[Span] = []
             if self._automaton is not None:
                 deny += self._local_literals(text)
-            for pid, rx in self._regexes:
-                deny += [(m.start(), m.end(), pid) for m in rx.finditer(text)]
             if self._q:
                 deny += self._sealed(text, substring)
+            if self.classes == PRODUCT and (cut_start or cut_end):
+                # A cut through a long line or binary string is not a word
+                # boundary. Its overlapping window has the missing context.
+                deny = [
+                    span
+                    for span in deny
+                    if not (
+                        cut_start and span[0] == 0 or cut_end and span[1] == len(text)
+                    )
+                ]
+            for pid, rx in self._regexes:
+                deny += [(m.start(), m.end(), pid) for m in rx.finditer(text)]
             found += [(s, len(VALUE_RULES), e, pid) for s, e, pid in deny]
         found.sort()
         out: list[Span] = []
@@ -280,17 +303,21 @@ class Ruleset:
     ) -> str | None:
         # Keep the ordinary path constant-time. All exceptions must belong
         # to one spelling, even if several profiles have the same letters.
-        if line.bad[b - 1] == line.bad[a]:
+        left = self.classes == PRODUCT and a not in line.starts
+        right = self.classes == PRODUCT and b not in line.ends
+        if not left and not right and line.bad[b - 1] == line.bad[a]:
             return profiles[0][0]
         if not any(profile for _, profile in profiles):
             return None
-        joins = line.required(a, b)
-        if mac is None:
-            required = frozenset(joins)
-        else:
+        required = set(line.required(a, b))
+        if left:
+            required.add(OPEN_LEFT)
+        if right:
+            required.add(OPEN_RIGHT)
+        if mac is not None:
             salt = self._salt
             assert salt is not None
-            required = frozenset(salt.join_mac(mac, join) for join in joins)
+            required = {salt.join_mac(mac, join) for join in required}
         return next((pid for pid, profile in profiles if required <= profile), None)
 
     def _local_literals(self, text: str) -> list[Span]:
@@ -381,7 +408,9 @@ class Ruleset:
             a = p - gs
             for length in lengths:
                 b = a + length
-                if not line.token_bounds(a, b, substring=substring):
+                if not line.token_bounds(
+                    a, b, substring=substring or self.classes == PRODUCT
+                ):
                     continue
                 piece = glued[p : p + length]
                 if piece in macs:

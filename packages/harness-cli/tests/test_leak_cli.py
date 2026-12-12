@@ -1482,3 +1482,53 @@ def test_bad_committed_binary_policy_points_to_working_recovery(repo: Repo) -> N
     repo.add("leak-allow-binary", "# example\nimage.png example\n")
     repo.commit()
     repo.git(*push)
+
+
+def test_word_boundaries_during_protection(repo: Repo) -> None:
+    if not repo.native():
+        repo.cli("protect", ok=3)
+        return
+    repo.names("Ana\nRaj\nRavi")
+    repo.add("analysis", "trajectory gravity Raj_id")
+    repo.commit()
+    for args in (("protect", "--dry-run"), ("protect",)):
+        out = repo.cli(*args)
+        assert "Line 2 of your list is already used" in out
+        assert "Line 1 of your list" not in out and "Line 3 of your list" not in out
+    repo.add("new", "Raj")
+    repo.commit("analysis")
+    repo.add("note", "getAnaData")
+    assert "denylist:L1" in repo.git("commit", "-qm", "change", ok=1)
+    repo.add("note", "analysis")
+    assert "denylist:L3" in repo.git("commit", "-qm", "Ravi", ok=1)
+    repo.add("ana_id", "ordinary")
+    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
+    repo.names("Ana*")
+    assert "Line 1 of your list is already used" in repo.cli("protect", "--dry-run")
+
+
+def test_old_substring_allowance_is_not_a_word_allowance(repo: Repo) -> None:
+    from harness_core.leak import registration
+    from harness_core.leak.repository import Repository
+
+    repo.names("Ana")
+    repo.add("file", "analysis")
+    repo.commit()
+    target = Repository(repo.root, repo.root / ".git", repo.root / ".git")
+    state = registration.State()
+    state.terms = [state.evidence().token("literal", "ana")]
+    registration.private(target).mkdir(mode=0o700)
+    registration.save(target, state)
+    repo.add("file", "Ana")
+    assert "denylist:L1" in repo.cli("scan", "--staged", ok=3)
+
+
+def test_star_error_and_strict_word_hint(repo: Repo) -> None:
+    repo.names("# note\nac*me")
+    repo.add("file", "analysis")
+    out = repo.cli("scan", "--staged", ok=1)
+    assert "line 2" in out and "star" in out and "ac*me" not in out
+    repo.names("Ana")
+    _strict_checkout(repo)
+    out = repo.cli("scan", "--staged", ok=3)
+    assert r"re:\bname\b" in out and "Ana" not in out and "analysis" not in out

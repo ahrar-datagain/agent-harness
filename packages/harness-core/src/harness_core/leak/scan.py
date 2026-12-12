@@ -23,6 +23,7 @@ from .builtins import PRODUCT, SQLITE_MAGIC
 from .model import Evidence, Hit, LeakError, Match, ScanResult
 from .rules import Ruleset
 from .text import (
+    MIN_ENTRY_CHARS,
     OVERLAP_BYTES,
     SEGMENT_BYTES,
     Reader,
@@ -36,7 +37,9 @@ from .text import (
 
 _SEPARATORS: Final = re.compile(r"[/!#]")
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
-_PRINTABLE: Final = re.compile(rb"[\x20-\x7e\t]{4,}")
+_ASCII_RUN: Final = rb"[\x20-\x7e\t]"
+_PRINTABLE: Final = re.compile(_ASCII_RUN + rb"{%d,}" % MIN_ENTRY_CHARS)
+_PARTIAL_RUN: Final = re.compile(_ASCII_RUN + rb"+\Z")
 _REDACTED: Final = "<redacted>"
 
 
@@ -107,7 +110,13 @@ class Scanner:
         denylist: bool = True,
     ) -> None:
         for seg in segs:
-            spans = self.rs.spans(seg.text, substring=substring, denylist=denylist)
+            spans = self.rs.spans(
+                seg.text,
+                substring=substring,
+                denylist=denylist,
+                cut_start=bool(seg.col),
+                cut_end=seg.continues,
+            )
             if not spans:
                 continue
             nl = newline_offsets(seg.text)
@@ -224,9 +233,10 @@ class Scanner:
         *,
         substring: bool,
     ) -> None:
-        """A binary's printable ASCII runs of 4 or more bytes, matched like text. Hits: line 0, col = byte offset + 1."""
+        """Printable ASCII runs long enough for a literal, matched like text. Hits: line 0, col = byte offset + 1."""
         buf = first
         base = 0
+        cut_start = False
         eof = False
         while True:
             if not eof:
@@ -237,18 +247,28 @@ class Scanner:
                     eof = True
             runs: list[tuple[int, bytes]] = []
             keep = len(buf)
+            cut_end = False
             for m in _PRINTABLE.finditer(buf):
                 if not eof and m.end() == len(buf):
-                    keep = (
-                        m.start()
-                        if m.end() - m.start() < OVERLAP_BYTES
-                        else len(buf) - OVERLAP_BYTES
-                    )
-                    if keep != m.start():
-                        runs.append((base + m.start(), m.group()))
-                    break
+                    keep = max(m.start(), len(buf) - OVERLAP_BYTES - 2)
+                    cut_end = keep > m.start()
+                    if not cut_end:
+                        break
                 runs.append((base + m.start(), m.group()))
-            self._match_runs(sink, suffix, runs, substring=substring)
+            if not eof and keep == len(buf):
+                # Even one trailing byte can start a name in the next read.
+                tail = _PARTIAL_RUN.search(buf, max(0, len(buf) - MIN_ENTRY_CHARS + 1))
+                if tail:
+                    keep = tail.start()
+            self._match_runs(
+                sink,
+                suffix,
+                runs,
+                substring=substring,
+                cut_start=cut_start,
+                cut_end=cut_end,
+            )
+            cut_start = cut_end
             if eof:
                 return
             base += keep
@@ -261,6 +281,8 @@ class Scanner:
         runs: Sequence[tuple[int, bytes]],
         *,
         substring: bool,
+        cut_start: bool,
+        cut_end: bool,
     ) -> None:
         if not runs:
             return
@@ -270,7 +292,9 @@ class Scanner:
             starts.append(pos)
             pos += len(run) + 1
         text = "\n".join(run.decode("ascii") for _, run in runs)
-        for start, stop, pid in self.rs.spans(text, substring=substring):
+        for start, stop, pid in self.rs.spans(
+            text, substring=substring, cut_start=cut_start, cut_end=cut_end
+        ):
             i = bisect.bisect_right(starts, start) - 1
             self._record(
                 sink,

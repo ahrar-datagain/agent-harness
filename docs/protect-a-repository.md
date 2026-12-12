@@ -42,10 +42,17 @@ or under `$XDG_CONFIG_HOME/agent-harness` if set. Use the same
 Without it the built-in checks still run. The list is read on each check.
 A name split across two lines can go undetected.
 
+In a product repository, `Ana` matches `ana_id` and `getAnaData` but leaves
+`analysis` alone, including when checking which names are already in use.
+One star at either end opens that side, so `acme*` also matches
+`acmecorp.com` and `*acme*` matches anywhere within a word.
+For a common word like Max or Grant, list the full name.
+
 The preview shows which lines already occur in committed files at `HEAD`,
 and how many files use each. Those terms are allowed here after protection.
 This lets you use your own project's name inside the project. Read the
-preview first. Run `protect` again to recalculate after changing the list.
+preview first. Run `protect` again after changing the list or upgrading
+from substring matching to recalculate these allowances.
 An uncommitted edit cannot grant itself that allowance.
 
 ## Try it in a disposable repository

@@ -155,6 +155,12 @@ Matching ignores case, blank lines and lines starting with `#`. Use at
 least three letters or digits per entry. **A name split across lines
 won't match**, so keep it on one line or list its parts separately.
 
+Skills use strict matching, so `Ana` even matches inside `analysis`.
+In product repositories `Ana` matches `getAnaData` and `ana_id`, and a
+single star at either end widens that side (`Ana*` includes `analysis`).
+Stars make no difference in strict checks. For an ordinary word like
+Max or Grant, list the full name.
+
 Keep the list local. CI cannot see it. Without it, validation reports
 that private names were skipped. Always review your changes yourself.
 

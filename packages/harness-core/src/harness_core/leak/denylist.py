@@ -3,6 +3,7 @@
 Plaintext, ``~/.config/agent-harness/leak-denylist.txt`` (never committed)::
 
     # one entry per line: a literal word or phrase, or re:<regex>. Case-insensitive.
+    # In product, one leading or trailing star opens that edge of a literal.
     # A line whose first non-blank character is '#' is a comment; anywhere else '#' is part of the entry.
 
 Sealed, ``leak-denylist.sealed`` (S10, with its header line)::
@@ -12,7 +13,7 @@ Sealed, ``leak-denylist.sealed`` (S10, with its header line)::
 
 - Each entry line is ``HMAC-SHA256(salt, utf8(normal form))``, the normal form being `text.fold` of the entry.
 - Join tags are sorted, dot-separated HMACs of the entry MAC and each punctuation join at its folded offset,
-  keyed separately from entry and prefix matching. A dash means no joins. Neither punctuation nor offsets appear.
+  or a permitted open edge, keyed separately from entry and prefix matching. A dash means no joins. Neither punctuation nor offsets appear.
   Different spellings of the same folded text can have different sets of tags.
 - Lines are sorted by HMAC, so the file shows no order. CI names entry n (1-based, in file order) ``denylist:S<n>``.
 - ``salt-id`` lets CI refuse a list sealed with another salt, which would otherwise silently match nothing.
@@ -36,8 +37,18 @@ from typing import Final, Self, final
 from .model import LeakError
 from .text import MIN_ENTRY_CHARS, OVERLAP_BYTES, GluedLine, Profile
 
+WORD_HINT: Final = (
+    r"If this is part of a longer word, replace the local entry with re:\bname\b "
+    "using your word in place of name. Regular expressions run locally only."
+)
+
 SALT_MIN_BYTES: Final = 16
 """A shorter salt could be brute-forced, and then every sealed name dictionary-checked. 16 bytes is 128 bits."""
+
+# Join tags begin with an integer offset. Edge permissions use the same
+# opaque v3 profile without colliding with any punctuation or exposing stars.
+OPEN_LEFT: Final = "edge:left"
+OPEN_RIGHT: Final = "edge:right"
 
 _JOIN_LABEL: Final = b"agent-harness/leak/join/v3"
 _PREFIX_LABEL: Final = b"agent-harness/leak/prefix/v1"
@@ -185,6 +196,17 @@ class Denylist:
                     )
                 regexes.append((number, rx))
                 continue
+            capture: set[str] = set()
+            if entry.startswith("*"):
+                capture.add(OPEN_LEFT)
+                entry = entry[1:]
+            if entry.endswith("*"):
+                capture.add(OPEN_RIGHT)
+                entry = entry[:-1]
+            if not entry.strip() or "*" in entry:
+                raise LeakError(
+                    "leak_denylist_bad_star", rule="S10", detail={"line": number}
+                )
             # Every exact spelling must fit in the overlap of two long-line
             # windows. Count source bytes, including punctuation and blanks.
             if len(entry.encode("utf-8", "surrogatepass")) > OVERLAP_BYTES:
@@ -193,7 +215,6 @@ class Denylist:
                     rule="S10",
                     detail={"line": number, "max_bytes": OVERLAP_BYTES},
                 )
-            capture: set[str] = set()
             glued = GluedLine.build(entry, capture=capture)
             normal = glued.text
             profile = frozenset(capture)

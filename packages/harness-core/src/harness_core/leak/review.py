@@ -17,9 +17,12 @@ from .repository import Repository, Selection, oid
 from .rules import Ruleset
 
 
-def entries(denylist: Denylist, ev: Evidence) -> dict[str, str]:
+def entries(denylist: Denylist, ev: Evidence, *, strict: bool) -> dict[str, str]:
+    # Old product baselines could exempt a name found only inside another
+    # word. Recompute it at the next protect, never from uncommitted text.
+    kind = "literal" if strict else "word"
     result = {
-        f"denylist:L{line}": ev.token("literal", normal, *sorted(profile))
+        f"denylist:L{line}": ev.token(kind, normal, *sorted(profile))
         for (line, normal), profile in zip(
             denylist.literals(), denylist.profiles(), strict=True
         )
