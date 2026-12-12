@@ -336,3 +336,14 @@ def test_implicit_push(shared: Path) -> None:
     )
     assert decide("git push --force", shared)
     assert not decide("git push --force acme topic", shared)
+
+
+def test_linked_checkout(shared: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def linked(_: Path) -> tuple[Path, Path, Path]:
+        common = shared / ".git"
+        return shared, common / "worktrees" / "example", common
+
+    monkeypatch.setattr(decision, "repository", linked)
+    assert decide("git add -A && git commit -am x", shared) is None
+    for cmd in ("git restore .", "git stash", "git push -f origin main"):
+        assert decide(cmd, shared)

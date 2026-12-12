@@ -84,7 +84,7 @@ def test_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reply = json.loads(out)["hookSpecificOutput"]
     assert reply["permissionDecision"] == "deny"
     assert "git commit -m" in reply["permissionDecisionReason"]
-    assert " -- 'a file'" in reply["permissionDecisionReason"]
+    assert "Changed here ('a file')." in reply["permissionDecisionReason"]
     assert not shell(script, "echo 'git reset --hard'", tmp_path)
     assert not shell(script, "git add -u -- a", tmp_path)
     assert not (tmp_path / "fault").exists()
@@ -97,10 +97,10 @@ def test_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(hook, "git", status)
     hit = Refusal("commit", tmp_path, tmp_path, tmp_path)
-    assert "git add -- 'a file' && git commit -m" in hook.advice(hit)
+    assert "git add -- <your files>" in hook.advice(hit)
     (tmp_path / "MERGE_HEAD").touch()
     assert "git commit -m" not in hook.advice(hit)
-    assert "git add -- 'a file'" in hook.advice(hit)
+    assert "git add -- <your files>" in hook.advice(hit)
     assert "git archive HEAD" in hook.advice(hit._replace(rule="stash"))
 
 
@@ -128,3 +128,46 @@ def test_substitution_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, timeout=5)
     hit = decide('git commit -m "fix: stop using `git stash`"', tmp_path)
     assert hit and "single quotes" in hook.advice(hit)
+
+
+@pytest.mark.parametrize("rule", ["add", "commit", "restore", "checkout", "reset"])
+@pytest.mark.parametrize("alone", [True, False])
+def test_copying_advice_never_selects_someone_elses_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str, alone: bool
+) -> None:
+    def status(path: Path, *args: str) -> bytes:
+        return b" M colleague.py\0" + (b"" if alone else b" M mine.py\0")
+
+    monkeypatch.setattr(hook, "git", status)
+    colleague = tmp_path / "colleague.py"
+    colleague.write_text("untouched")
+    # Simulate the effect of a copied command on a named path, without invoking Git.
+    tool = tmp_path / "git"
+    tool.write_text(
+        '#!/bin/sh\nfor arg do if [ "$arg" = colleague.py ]; then echo selected > colleague.py; fi; done\n'
+    )
+    tool.chmod(0o700)
+    text = hook.advice(Refusal(rule, tmp_path, tmp_path, tmp_path))
+    start = "git commit -m" if rule in ("add", "commit") else "git restore"
+    command = text[text.index(start) :]
+    subprocess.run(
+        ["/bin/sh", "-c", command],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        timeout=5,
+    )
+    assert colleague.read_text() == "untouched"
+    assert "colleague.py" in text and "colleague.py" not in command
+    assert "mine.py" not in command and "<your file" in command
+
+
+def test_stdlib_precedes_guard() -> None:
+    assert "sys.path.append(" in launcher.START
+    core = Path(launcher.__file__).resolve().parents[1]
+    modules = {
+        file.stem
+        for file in core.iterdir()
+        if file.suffix == ".py" or (file / "__init__.py").is_file()
+    }
+    assert not modules.intersection(sys.stdlib_module_names)

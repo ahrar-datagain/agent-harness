@@ -39,8 +39,8 @@ def exceptions(state: Path, common: Path) -> list[str]:
         return rules
 
 
-def _paths(hit: Refusal) -> tuple[str, bool]:
-    default = ("src/a.py", False)
+def _changes(hit: Refusal) -> str:
+    """Status is context only. A changed path is never evidence of ownership."""
     try:
         data = git(
             hit.root,
@@ -51,42 +51,36 @@ def _paths(hit: Refusal) -> tuple[str, bool]:
             "--untracked-files=all",
         )
     except OSError, subprocess.TimeoutExpired:
-        return default
+        return ""
     rows = data.rstrip(b"\0").split(b"\0")
     if len(rows) > 5 or not data:
-        return default
+        return ""
     names: list[str] = []
-    new = False
     for row in rows:
         path = os.fsdecode(row[3:])
         if not path or not path.isprintable() or path.startswith(":"):
-            return default
-        if row.startswith(b"??"):
-            if hit.rule not in ("add", "commit"):
-                continue
-            new = True
+            return ""
         names.append(shlex.quote(path))
-    return (" ".join(names), new) if names else default
+    return f" Changed here ({', '.join(names)})."
 
 
 def advice(hit: Refusal) -> str:
     if hit.substitution:
-        return "The shell runs the Git command inside backticks or $(), which can change shared work. Put the message in single quotes or use git commit -F message.txt -- src/a.py"
+        return "The shell runs the Git command inside backticks or $(), which can change shared work. Put the message in single quotes or use git commit -F message.txt -- <your files>"
     if hit.rule == "push":
         return "This could overwrite or delete the shared main branch. Push your work to a new branch instead, for example git push origin HEAD:refs/heads/acme-fix"
     if hit.rule == "clean":
         return "A forced clean could delete another person's files. Preview with git clean -nd and name only your own paths."
     if hit.rule == "stash":
         return 'The stash is shared and this can move someone else’s work. To test HEAD separately, use d=$(mktemp -d) && git archive HEAD | tar -x -C "$d"'
-    names, new = _paths(hit)
+    changes = _changes(hit)
     if hit.rule in ("add", "commit"):
-        warning = "This can include other people's changes."
+        warning = f"This can include other people's changes.{changes}"
         if (hit.gitdir / "MERGE_HEAD").is_file():
-            return f"{warning} Stage just your resolved files with git add -- {names} and finish the merge with git commit"
-        stage = f"git add -- {names} && " if new else ""
-        return f"{warning} For your own files only, add new files first and commit by path, for example {stage}git commit -m 'describe the change' -- {names}"
+            return f"{warning} Stage just your resolved files with git add -- <your files> and review git diff --cached before finishing the merge with git commit"
+        return f"{warning} Stage new files first with git add -- <your files> and commit only your changes with git commit -m 'describe the change' -- <your files>"
     option = "--staged " if hit.staged else ""
-    return f"This can discard other people's changes. Check git diff HEAD first and name only your files, for example git restore {option}-- {names}"
+    return f"This can discard other people's changes.{changes} Check git diff HEAD first and restore only your own changes with git restore {option}-- <your file>"
 
 
 def deny(reason: str) -> str:

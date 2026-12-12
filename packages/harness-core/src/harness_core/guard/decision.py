@@ -303,6 +303,8 @@ def decide(
                     staged=bool(flags & {"--staged", "-S"}),
                     substitution=substitution,
                 )
+                if rule in ("add", "commit") and hit.gitdir != hit.common:
+                    continue
                 if not allowed or not allowed(hit):
                     return hit
     except ValueError, IndexError, OSError, RecursionError, subprocess.TimeoutExpired:
