@@ -484,9 +484,11 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     if args.base and base != args.base:
         raise ValueError
     candidate = resolve(repo, args.candidate)
+    behind = int(repo.run("rev-list", "--count", f"{candidate}..{base}"))
     checker = checker_version(repo, base, candidate)
     report.update(
         checker=checker,
+        behind=behind,
         base=base,
         candidate=candidate,
         base_source="explicit" if args.base else "origin/main",
@@ -495,17 +497,40 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     report["fetch_age_seconds"] = (
         int(max(0, time.time() - fetch.stat().st_mtime)) if fetch.is_file() else None
     )
+    if not args.base:
+        notes.append(
+            "This uses the last local fetch. Run git fetch origin main to refresh it before checking."
+        )
+    if behind:
+        label = "Published main" if not args.base else "The selected base"
+        noun = "commit" if behind == 1 else "commits"
+        holds.append(
+            f"{label} has {behind} {noun} the candidate lacks. Merge or rebase first, then run the check again."
+        )
+        return
+    if base == candidate:
+        report["message"] = (
+            "Nothing to release. The candidate and base are the same commit."
+        )
+        return
+    required = {CORE / "matrix/cases.json", CORE / "matrix/inventory.json", PIN}
+    present = repo.run(
+        "ls-tree", "-r", "--name-only", "-z", base, "--", *map(str, required)
+    )
+    if {Path(os.fsdecode(path)) for path in present.split(b"\0") if path} != required:
+        holds.append(
+            "The base is too old for this check. Select an approved --base with the case catalog, inventory and pin."
+        )
+        return
+    stage("range")
     if not checker:
         holds.append(
             "Checking code does not match the base, candidate or current checkout. Run from a clean approved export."
         )
     if checker == candidate:
         notes.append(
-            f"Candidate checked itself. For an independent check run from the approved base with uv run --offline --frozen harness release check --base {base} --candidate {candidate}."
+            f"Candidate checked itself. For an independent check, run the checker from the approved base with harness release check --base {base} --candidate {candidate}."
         )
-    notes.append(
-        "Approval is the selected base. Git cannot verify who approved its push."
-    )
     report["retry"] = "Check the private list and the local Git history, then retry."
     private, notice = private_list.read()
     policy = leak.Ruleset.local(private)
@@ -513,10 +538,10 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         notes.append("Private names were not checked. " + notice)
     report["changed_adapters"] = adapters(repo, base, candidate)
     findings = history(repo, base, candidate, policy)
+    report["findings"] = findings
     if findings:
         holds.append(
-            "These commits are outside the approved base. Before pushing, ask the author or lead to rewrite the unpublished commits to remove each finding. "
-            + " | ".join(findings)
+            "These commits are outside the approved base. Before pushing, ask the author or lead to rewrite the unpublished commits to remove each finding."
         )
     stage("history")
 
@@ -567,9 +592,8 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     )
     output = scan_outputs(policy, tree, wheels)
     if output:
-        holds.extend(
-            "Remove the flagged output and rebuild. " + hit.render() for hit in output
-        )
+        findings.extend(hit.render() for hit in output)
+        holds.append("Remove the flagged output and rebuild.")
     if not resources_match(tree / CORE, lib / "harness_core"):
         holds.append(
             "Include the matrix, input slices and skills budgets in the core wheel, then rebuild."
@@ -654,7 +678,9 @@ def run(argv: Sequence[str]) -> int:
     else:
         report.pop("retry")
         status = 3 if report["holds"] else 0
-        report["verdict"] = "hold" if status else "pass"
+        report["verdict"] = (
+            "hold" if status else "empty" if "message" in report else "pass"
+        )
     report["seconds"]["total"] = round(time.monotonic() - start, 3)
     if args.json:
         print(json.dumps(report))
@@ -672,6 +698,17 @@ def run(argv: Sequence[str]) -> int:
         for label in ("changes", "changed_adapters", "holds", "not_checked"):
             for message in report.get(label, ()):
                 print(label.replace("_", " ").capitalize(), message)
+        if "message" in report:
+            print(report["message"])
+        findings = report.get("findings", [])
+        # Keep a terminal page readable. The machine report retains every finding.
+        preview = 20
+        for line in findings[:preview]:
+            print("Finding", line)
+        if len(findings) > preview:
+            print(
+                f"Showing {preview} of {len(findings)} findings. Rerun with --json to see all."
+            )
         if report.get("accepted"):
             print("Caller accepted", report["digest"])
         if "matrix" in report:
