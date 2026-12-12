@@ -357,11 +357,44 @@ def _lock_failed(lock_path: str | os.PathLike[str], exc: OSError) -> HarnessErro
     )
 
 
+# https://codebrowser.dev/linux/linux/include/uapi/linux/magic.h.html
+# LL_SUPER_MAGIC comes from the Lustre header instead:
+# https://raw.githubusercontent.com/lustre/lustre-release/master/include/uapi/linux/lustre/lustre_user.h
+_UNSUPPORTED_LINUX_FS: Final = {
+    0x6969: "nfs",
+    0x65735546: "fuse",
+    0xFF534D42: "cifs",
+    0xFE534D42: "smb2",
+    0x517B: "smb",
+    0x01021997: "9p",
+    0x00C36400: "ceph",
+    0x0BD00BD0: "lustre",
+    0x5346414F: "afs",  # AFS_SUPER_MAGIC
+    0x6B414653: "afs",  # AFS_FS_MAGIC
+}
+
+_FSTATFS_SYMBOL: Final = (
+    "fstatfs$INODE64"
+    if sys.platform == "darwin" and os.uname().machine == "x86_64"
+    else "fstatfs"
+)
+
+
+def _lock_libc() -> ctypes.CDLL:
+    # CDLL caches attributes. Configure the shared function before any threads use it.
+    library = ctypes.CDLL(None, use_errno=True)
+    probe = getattr(library, _FSTATFS_SYMBOL, None)
+    if probe is not None:
+        probe.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        probe.restype = ctypes.c_int
+    return library
+
+
+_LIBC = _lock_libc()
+
+
 # fstatvfs omits the filesystem type. Query the actual open descriptor so path
 # changes and bind mounts cannot make the probe describe a different filesystem.
-_LIBC = ctypes.CDLL(None, use_errno=True)
-
-
 def _lock_filesystem(fd: int) -> str:
     """Identify mounts where the local open-description flock contract cannot be assumed."""
     # Linux statfs starts with a native word (f_type). Darwin's 64-bit statfs
@@ -370,14 +403,9 @@ def _lock_filesystem(fd: int) -> str:
     darwin = sys.platform == "darwin"
     if not darwin and sys.platform != "linux":
         raise OSError(errno.ENOTSUP, "filesystem probe unavailable")
-    symbol = "fstatfs"
-    if darwin and os.uname().machine == "x86_64":
-        symbol = "fstatfs$INODE64"
-    probe = getattr(_LIBC, symbol, None)
+    probe = getattr(_LIBC, _FSTATFS_SYMBOL, None)
     if probe is None:
         raise OSError(errno.ENOSYS, "filesystem probe unavailable")
-    probe.argtypes = [ctypes.c_int, ctypes.c_void_p]
-    probe.restype = ctypes.c_int
     buffer = ctypes.create_string_buffer(72 + 16 + 2 * 1024 + 32)
     if probe(fd, buffer) != 0:
         raise OSError(ctypes.get_errno(), "filesystem probe failed")
@@ -387,10 +415,11 @@ def _lock_filesystem(fd: int) -> str:
             raise OSError(errno.EIO, "filesystem type unavailable")
         if name.startswith(b"nfs"):
             return "nfs"
+        if name in (b"smbfs", b"afpfs", b"webdav"):
+            return name.decode("ascii")
         return "fuse" if b"fuse" in name else "local"
     magic = ctypes.c_ulong.from_buffer(buffer).value
-    # linux/magic.h: NFS_SUPER_MAGIC and FUSE_SUPER_MAGIC.
-    return {0x6969: "nfs", 0x65735546: "fuse"}.get(magic, "local")
+    return _UNSUPPORTED_LINUX_FS.get(magic, "local")
 
 
 def _open_lock_file(path: str | os.PathLike[str]) -> tuple[int, os.stat_result]:
@@ -483,7 +512,7 @@ def exclusive_lock(
     **Fair hand-off.** A waiter first takes the turnstile ``<lock_path>.turn``, then the lock, then drops the
     turnstile, always in that order. A process that has just released the lock must pass the turnstile again, which
     the next waiter holds, so it cannot take the lock straight back. Timed waits poll with jitter.
-    NFS and FUSE are refused on both descriptors with ``state_lock_unsupported``.
+    Known remote, cluster and FUSE filesystems are refused on either descriptor with ``state_lock_unsupported``.
 
     ``timeout_s`` is one budget for the turnstile and the lock together; past it, ``state_lock_busy`` with the total
     ``waited_ms``. ``timeout_s=0`` tries once. ``timeout_s=None`` waits without a limit (both waits block

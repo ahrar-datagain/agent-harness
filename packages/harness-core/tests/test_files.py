@@ -5,6 +5,7 @@ import errno
 import fcntl
 import json
 import os
+import runpy
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol
+from unittest import mock
 
 import pytest
 
@@ -686,35 +688,66 @@ def test_unlimited_turnstile_blocks_in_kernel(
     ]
 
 
-@pytest.mark.parametrize("kind", ["nfs", "fuse"])
 @pytest.mark.parametrize("turnstile", [False, True])
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_lock_refuses_unsupported_filesystem(
+@pytest.mark.parametrize(
+    "fs_type,kind",
+    [
+        (0x6969, "nfs"),
+        (0x65735546, "fuse"),
+        (0xFF534D42, "cifs"),
+        (0xFE534D42, "smb2"),
+        (0x517B, "smb"),
+        (0x01021997, "9p"),
+        (0x00C36400, "ceph"),
+        (0x0BD00BD0, "lustre"),
+        (0x5346414F, "afs"),
+        (0x6B414653, "afs"),
+        (b"nfs", "nfs"),
+        (b"macfuse", "fuse"),
+        (b"smbfs", "smbfs"),
+        (b"afpfs", "afpfs"),
+        (b"webdav", "webdav"),
+        (0xEF53, None),  # ext4
+        (0x58465342, None),  # xfs
+        (0x9123683E, None),  # btrfs
+        (0x2FC12FC1, None),  # zfs
+        (0x01021994, None),  # tmpfs
+        (0x794C7630, None),  # overlayfs
+        (0x12345678, None),  # unlisted
+        (b"apfs", None),
+        (b"unlisted", None),
+    ],
+)
+def test_lock_filesystem_on_each_descriptor(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    kind: str,
+    fs_type: int | bytes,
+    kind: str | None,
     turnstile: bool,
-    platform: str,
 ) -> None:
     calls = 0
 
     def probe(fd: int, buffer: ctypes.Array[ctypes.c_char]) -> int:
         nonlocal calls
         calls += 1
-        unsupported = calls == (2 if turnstile else 1)
-        if platform == "linux":
-            magic = 0x6969 if kind == "nfs" else 0x65735546
-            ctypes.c_ulong.from_buffer(buffer).value = magic if unsupported else 0xEF53
+        selected = calls == (2 if turnstile else 1)
+        if isinstance(fs_type, int):
+            ctypes.c_ulong.from_buffer(buffer).value = fs_type if selected else 0xEF53
         else:
-            name = b"nfs" if kind == "nfs" else b"macfuse"
-            buffer[72:88] = (name if unsupported else b"apfs").ljust(16, b"\0")
+            buffer[72:88] = (fs_type if selected else b"apfs").ljust(16, b"\0")
         return 0
 
     library = SimpleNamespace(fstatfs=probe)
     setattr(library, "fstatfs$INODE64", probe)
     with monkeypatch.context() as patch:
-        patch.setattr(sys, "platform", platform)
+        patch.setattr(
+            sys, "platform", "linux" if isinstance(fs_type, int) else "darwin"
+        )
         patch.setattr(files, "_LIBC", library)
+        if kind is None:
+            with files.exclusive_lock(tmp_path / "lock"):
+                assert calls == 2
+            return
         with (
             pytest.raises(HarnessError) as caught,
             files.exclusive_lock(tmp_path / "lock"),
@@ -722,6 +755,41 @@ def test_lock_refuses_unsupported_filesystem(
             pass
     assert caught.value.code == "state_lock_unsupported"
     assert caught.value.detail == {"filesystem": kind}
+    assert calls == (2 if turnstile else 1)
+
+
+def test_filesystem_probe_signature_set_once_at_import(tmp_path: Path) -> None:
+    writes: list[tuple[str, object]] = []
+
+    class Probe:
+        def __setattr__(self, name: str, value: object) -> None:
+            writes.append((name, value))
+
+        def __call__(self, fd: int, buffer: ctypes.Array[ctypes.c_char]) -> int:
+            if sys.platform == "darwin":
+                buffer[72:88] = b"apfs".ljust(16, b"\0")
+            else:
+                ctypes.c_ulong.from_buffer(buffer).value = 0xEF53
+            return 0
+
+    probe = Probe()
+    library = SimpleNamespace(fstatfs=probe)
+    setattr(library, "fstatfs$INODE64", probe)
+    # Execute a fresh import without registering a second persistent fork hook.
+    with (
+        mock.patch.object(ctypes, "CDLL", return_value=library),
+        mock.patch.object(os, "register_at_fork"),
+    ):
+        module = runpy.run_path(files.__file__)
+    expected = [
+        ("argtypes", [ctypes.c_int, ctypes.c_void_p]),
+        ("restype", ctypes.c_int),
+    ]
+    assert writes == expected
+    for lock in ("exclusive_lock", "shared_lock"):
+        with module[lock](tmp_path / "lock"):
+            pass
+    assert writes == expected
 
 
 def test_missing_filesystem_probe_fails_loudly(
