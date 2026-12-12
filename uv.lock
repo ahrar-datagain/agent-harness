@@ -66,6 +66,12 @@ wheels = [
 name = "harness-agentd"
 version = "0.0.0"
 source = { editable = "packages/harness-agentd" }
+dependencies = [
+    { name = "harness-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 
 [[package]]
 name = "harness-cli"
