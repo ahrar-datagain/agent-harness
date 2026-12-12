@@ -217,3 +217,28 @@ def test_worker_environment_does_not_inherit_the_caller(
         "LC_CTYPE",
         "PYTHONNOUSERSITE",
     }
+
+
+def test_usage_never_echoes_a_value(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["release", "check", "--example-private"]) == 2
+    assert "example-private" not in capsys.readouterr().err
+
+
+def test_check_preserves_error_code_and_interruption(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import Mock
+
+    from harness_cli import release_check
+    from harness_core.errors import HarnessError
+
+    for exc, code in (
+        (HarnessError("release_missing"), "release_missing"),
+        (RuntimeError("example-private"), "unavailable"),
+    ):
+        monkeypatch.setattr(release_check, "check", Mock(side_effect=exc))
+        assert main(["release", "check", "--json"]) == 1
+        output = capsys.readouterr().out
+        assert json.loads(output)["error"] == code and "example-private" not in output
+    monkeypatch.setattr(release_check, "check", Mock(side_effect=KeyboardInterrupt))
+    assert main(["release", "check"]) == 130

@@ -340,3 +340,60 @@ def maintenance(home: Path, case: matrix.CaseInput) -> matrix.Outcome:
         reason=reason,
         counts=(("duplicate_effects", len(successes) - len(set(successes))),),
     )
+
+
+def test_malformed_evidence_does_not_spoil_related_rows() -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    need = Need("entry", ("edit",), {"workflow": "current"})
+    fact = Fact("entry", need.fields)
+    fake = SimpleNamespace(key=need.key, verified=True, fields=need.fields)
+    missing = Fact.__new__(Fact)
+    for broken in (missing, cast(Fact, fake), cast(Fact, None)):
+        bad, other = check_compatibility(
+            (need, replace(need, key="other")), (broken, replace(fact, key="other"))
+        )
+        assert bad.status == "unknown" and bad.waits and other.status == "proved"
+    invalid, good = check_compatibility((Need.__new__(Need), need), (fact,))
+    assert invalid.status == "unknown" and invalid.waits and good.status == "proved"
+
+
+def test_partial_evidence_and_interruption() -> None:
+    from collections.abc import Iterator
+
+    from harness_core.checks.compatibility import Fact, Need, check_compatibility
+
+    need = Need("proof", ("edit",), {"support": True})
+
+    def source(exc: BaseException) -> Iterator[Fact]:
+        yield Fact("proof", need.fields)
+        raise exc
+
+    for exc, code in (
+        (HarnessError("receiver_missing"), "receiver_missing"),
+        (OSError("private"), "unavailable"),
+    ):
+        (result,) = check_compatibility((need,), source(exc))
+        assert result.reason == code and result.waits
+    with pytest.raises(KeyboardInterrupt):
+        check_compatibility((need,), source(KeyboardInterrupt()))
+
+
+def test_lost_scope_check_detects_an_incorrect_permission() -> None:
+    from unittest.mock import patch
+
+    original = scope.check_current_scope
+
+    def weak(*args: Any, **kwargs: Any) -> scope.ScopeResult:
+        result = original(*args, **kwargs)
+        if result.reason == "intake":
+            return replace(result, verdict="allow", reason=None, destinations=args[2])
+        return result
+
+    case = next(c for c in FAULTS if c.id == "09.r.lost-scope")
+    with patch.object(scope, "check_current_scope", side_effect=weak):
+        bad = scopes.replay(case.id, case.project, case.payload_by_proposal[9][0])
+    assert bad != case.expected[9] and bad.counts == (("mutations", 1),)
