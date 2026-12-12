@@ -528,33 +528,41 @@ def release_hold(
         )
         held = store.check_current(approval.held)
         _require(not held.gaps)
-        prior = held.record
         recovery: tuple[d.VersionRef, ...] = ()
         if held.status == "held":
-            _require(
-                held.version == approval.held
-                and isinstance(prior, d.PremiseCheckpoint)
-                and prior.action_taken in ("hold", "withdraw")
-                and prior.parent == binding.scope
-                and prior.next_action == binding.risk.action
-                and prior.phase == binding.risk.phase
-                and prior.release_id == binding.release_id
-                and prior.actual != binding.evidence
-                and _recorded(held.provenance, actors, binding.run)
-            )
+            _require(held.version == approval.held)
+            prior, origin = held.record, held.provenance
         else:
-            # A check of the superseded pin returns the actual family head.
-            # Only the exact release can recover its lost acknowledgement.
-            if held.version is None:
+            # Recover a lost acknowledgement only while the original hold's
+            # first successor is still the head. A later proceed can look identical.
+            fate = held.fate
+            if fate is None or fate.pin != approval.held or fate.first is None:
                 raise HarnessError("premise_invalid")
+            first = fate.first
             _require(
                 held.status == "invalidated"
                 and held.invalidation == "superseded"
-                and _successor(held.version, event.ref, approval)
+                and fate.original.ref == approval.held.ref
+                and fate.original.event_id == approval.held.event_id
+                and first.cause == "replaced"
+                and fate.worst == first
+                and held.version == first.version
+                and _successor(first.version, event.ref, approval)
                 and held.sequence == event.sequence
-                and prior == event.body
+                and held.record == event.body
             )
-            recovery = (held.version,)
+            prior, origin = fate.original.body, fate.original.provenance
+            recovery = (first.version,)
+        _require(
+            isinstance(prior, d.PremiseCheckpoint)
+            and prior.action_taken in ("hold", "withdraw")
+            and prior.parent == binding.scope
+            and prior.next_action == binding.risk.action
+            and prior.phase == binding.risk.phase
+            and prior.release_id == binding.release_id
+            and prior.actual != binding.evidence
+            and _recorded(origin, actors, binding.run)
+        )
         target = _verified(request, destinations, binding, approval, actors, verifier)
         if target is None:
             raise HarnessError("premise_approval")

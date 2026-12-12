@@ -1600,7 +1600,17 @@ def delivery(case: Dispute, key: str, events: list[dict[str, Any]]) -> matrix.Ou
     if plan and release:
         if change:
             old, new = case.store.check_many((release.version, change.version))
-            assert old.invalidation == "superseded" and new.status == "held"
+            assert not old.gaps and not new.gaps
+            assert old.status == "invalidated" and old.invalidation == "failed"
+            assert old.fate and old.fate.pin == release.version
+            assert old.fate.original.body == plan.proposed.body
+            assert (
+                old.fate.first
+                == old.fate.worst
+                == d.PinChange(change.version, "failed")
+            )
+            assert old.version == new.version == change.version
+            assert new.status == "held" and new.record == case.objection.body
         result = plan.check(release)
         if change:
             assert result.verdict == "hold" and result.reason == "revoked"
@@ -2101,9 +2111,29 @@ def test_a1_recovery_requires_the_exact_successor_view(
     store = plan.case.store
     head = store.check_current(plan.approval.held)
     assert head.version == first.version and head.invalidation == "superseded"
+    fate = head.fate
+    assert (
+        fate and fate.pin == plan.approval.held and fate.original == plan.case.objection
+    )
+    assert fate.first == fate.worst == d.PinChange(first.version, "replaced")
+    other_event = replace(fate.original, event_id=digest("another-hold")[:32])
+    other_body = replace(fate.original, body=plan.proposed.body)
+    other_source = replace(fate.original, provenance=recorder())
+    other_first = replace(first.version, position=first.version.position + 1)
+    wrong = d.PinChange(other_first, "replaced")
+    failed = d.PinChange(first.version, "failed")
     for other in (
         d.View("gap", gaps=("busy",)),
         d.View("missing"),
+        replace(head, fate=None),
+        replace(head, fate=replace(fate, pin=first.version)),
+        replace(head, fate=replace(fate, original=other_event)),
+        replace(head, fate=replace(fate, original=other_body)),
+        replace(head, fate=replace(fate, original=other_source)),
+        replace(head, fate=replace(fate, first=None)),
+        replace(head, fate=replace(fate, first=wrong, worst=wrong)),
+        replace(head, fate=replace(fate, first=failed, worst=failed)),
+        replace(head, fate=replace(fate, worst=d.PinChange(other_first, "withdrawn"))),
         replace(head, invalidation="revoked"),
         replace(head, version=replace(first.version, event_id=digest("other")[:32])),
         replace(
@@ -2120,6 +2150,54 @@ def test_a1_recovery_requires_the_exact_successor_view(
             plan.release()
         assert error.value.code == "premise_invalid"
         write.assert_not_called()
+
+
+@pytest.mark.parametrize("later", ("correction", "withdrawal"))
+def test_recovery_requires_the_first_successor_to_still_be_current(later: str) -> None:
+    with scope_fixture("example", action="edit", targets=(X,)) as trial:
+        plan = prepared(dispute(trial))
+        first = plan.release()
+        store = trial.store
+        current = store.check_current(first.version)
+        assert current.provenance and current.status == "current"
+        event_id = digest(later)[:32]
+        if later == "correction":
+            # Even a new proceed with the same body and recorder is a distinct release.
+            correction = replace(
+                plan.proposed,
+                event_id=event_id,
+                sequence=3,
+                provenance=current.provenance,
+            )
+            latest = store.append(correction, expected_revision=first.version.revision)
+        else:
+            latest = store.invalidate(
+                first.version.ref,
+                "contrary_observation",
+                expected_revision=first.version.revision,
+                event_id=event_id,
+                sequence=3,
+                provenance=current.provenance,
+            )
+        old = store.check_current(plan.approval.held)
+        assert not old.gaps and old.version == latest.version
+        assert old.fate and old.fate.pin == plan.approval.held
+        assert old.fate.first == d.PinChange(first.version, "replaced")
+        if later == "correction":
+            assert old.fate.worst == old.fate.first
+        else:
+            assert old.fate.worst == d.PinChange(
+                latest.version, "withdrawn", "contrary_observation"
+            )
+        with (
+            patch.object(store, "append") as write,
+            pytest.raises(HarnessError) as error,
+        ):
+            plan.release()
+        assert error.value.code == "premise_invalid"
+        write.assert_not_called()
+        plan.refused(first)
+        plan.refused(latest)
 
 
 @pytest.mark.parametrize("method", ("read_family", "check_many", "verify"))
