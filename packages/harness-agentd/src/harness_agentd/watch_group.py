@@ -744,11 +744,12 @@ def rebuild_watch_state(store: d.DecisionStore, group: str) -> State:
 
 def _attempt_id(
     store: d.DecisionStore,
-    b: premise.Binding,
+    b: premise.Binding | Active,
     kind: Literal["initial", "retry", "advisory"],
 ) -> str:
+    pending = b.pending if isinstance(b, premise.Binding) else b.premise
     return _digest(
-        ["watch", kind, store.tenant, store.project, b.pending, b.evidence, b.revision]
+        ["watch", kind, store.tenant, store.project, pending, b.evidence, b.revision]
     )[:32]
 
 
@@ -928,6 +929,8 @@ def hold_for_watch(
     sequence = 1 if expected is None else expected.revision + 1
     ref = premise.checkpoint_ref(b)
     event_id = _attempt_id(store, b, "initial")
+    if expected and expected.event_id == _attempt_id(store, b, "retry"):
+        raise HarnessError("watch_replan")
     if expected and expected.event_id == event_id:
         group = (
             request.assignment.claims
@@ -1328,7 +1331,16 @@ def _abort(
     _require(leadership.verdict == "allow", "authority")
     # Keep the executed slot and selection together, even across a replacement.
     active = tuple(
-        replace(a, retry=a.premise not in affected) if a.premise in members else a
+        replace(
+            a,
+            retry=(
+                a.premise not in affected
+                and a.checkpoint.ref.kind == "premise"
+                and a.checkpoint.event_id == _attempt_id(store, a, "initial")
+            ),
+        )
+        if a.premise in members
+        else a
         for a in prior.active
     )
     closed = replace(

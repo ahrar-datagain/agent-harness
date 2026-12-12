@@ -2611,6 +2611,9 @@ def test_failed_same_input_only_one_reestablished_hold(tmp_path: Path) -> None:
     assert claim.head
     close_failed(r, abort_proof(claim.head))
     assert r.consume().reason == "aborted"
+    assert g.rebuild_watch_state(r.store, GROUP).active[0].retry
+    first_pin = r.subject.checkpoint
+    assert first_pin
     advance_subject(r, detail="Two receipts")
     r.transport.answers = ()
     second = r.consume()
@@ -2618,11 +2621,33 @@ def test_failed_same_input_only_one_reestablished_hold(tmp_path: Path) -> None:
     close_failed(r, abort_proof(second.head))
     (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
     r.store.rebuild()
+    assert not g.rebuild_watch_state(r.store, GROUP).active[0].retry
     assert r.consume().verdict == "hold"
+    assert len(r.transport.attempts) == 2
     assert unrelated_turn(r).verdict == "allow"
     replace_watcher(r, terminate_watcher(r))
-    with pytest.raises(HarnessError, match="decision_event_reused"):
+    with pytest.raises(HarnessError, match="watch_replan"):
         advance_subject(r, detail="Two receipts")
+    # The store independently fences a caller reusing the original event ID.
+    pin = r.subject.checkpoint
+    assert pin
+    held = r.store.check_current(pin)
+    assert held.provenance and isinstance(held.record, d.PremiseCheckpoint)
+    with pytest.raises(HarnessError, match="decision_event_reused"):
+        p.record_hold(
+            r.store,
+            d.Event(
+                pin.ref,
+                first_pin.event_id,
+                pin.revision + 1,
+                held.provenance,
+                held.record,
+            ),
+            expected=pin,
+            request=r.writer,
+            destinations=r.action.destinations,
+            verifier=r,
+        )
     assert r.consume().verdict == "hold"
     assert len(r.transport.attempts) == 3  # Two failed watches plus the unrelated turn.
     advance_subject(r, detail="Actually changed")
@@ -2688,6 +2713,7 @@ def test_advisory_survives_renewal_and_unrelated_turn(tmp_path: Path) -> None:
     failed = r.consume()
     assert failed.head
     close_failed(r, abort_proof(failed.head))
+    assert not g.rebuild_watch_state(r.store, GROUP).active[0].retry
     assert unrelated_turn(r).verdict == "allow"
     r.writer = renew_scope(r, r.writer)
     scope_pin = r.writer.intake.scope
