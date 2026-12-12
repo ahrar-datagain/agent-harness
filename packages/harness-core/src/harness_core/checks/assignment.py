@@ -11,12 +11,13 @@ idempotently at the effect. Never retry a possibly delivered launch.
 import hashlib
 import json
 import re
-from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
+from functools import wraps
 from types import MappingProxyType
 from typing import Literal, cast
 
-from harness_core import clock, matrix
+from harness_core import clock
 from harness_core import decisions as d
 from harness_core.errors import HarnessError
 
@@ -195,6 +196,25 @@ def _hold(
     return Result("hold", reason, remedy, receipt)
 
 
+def _guard[T, **P](check: Callable[P, T]) -> Callable[P, T | Result]:
+    """Only public decision calls translate failures. Interrupts still propagate."""
+
+    @wraps(check)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> T | Result:
+        try:
+            return check(*args, **kwargs)
+        except HarnessError as exc:
+            if exc.code in ("decision_conflict", "decision_event_reused"):
+                return _hold(exc.code, "reconcile_assignment")
+            if exc.code == "state_lock_busy":
+                return _hold(exc.code, d.GAP_REMEDIES["busy"])
+            return _hold(exc.code)
+        except Exception:
+            return _hold("unavailable")
+
+    return guarded
+
+
 def _problem(view: d.View) -> Result | None:
     if view.gaps:
         reason = view.gaps[0]
@@ -252,6 +272,7 @@ def _target(terms: tuple[object, ...]) -> str:
     return _digest(json.dumps(terms, sort_keys=True, separators=(",", ":")))
 
 
+@_guard
 def claims_digest(claims: Claims) -> str | Result:
     """Bind the owner, unit, group, revision and complete ordered resource batch."""
     fields = _claim_fields(claims)
@@ -269,6 +290,7 @@ def _route_fields(route: _Binding, environment: str) -> tuple[object, ...]:
     )
 
 
+@_guard
 def leadership_target(
     routes: RouteConfig, claims: Claims, *, environment: str, release_id: str
 ) -> str | Result:
@@ -286,12 +308,14 @@ def leadership_target(
     )
 
 
+@_guard
 def check_claims(claims: Claims) -> Result:
     """Check selected claim ownership locally. Freshness needs independent authority."""
     checked = _claim_fields(claims)
     return checked if isinstance(checked, Result) else Result("allow")
 
 
+@_guard
 def assignment_intent(
     req: Request,
     *,
@@ -332,10 +356,7 @@ def assignment_intent(
         or type(req.generation) is not int
     ):
         return _hold("invalid")
-    try:
-        clock.parse_utc_stamp(req.observed_at)
-    except HarnessError:
-        return _hold("invalid")
+    clock.parse_utc_stamp(req.observed_at)
     route = req.routes.lookup(claims.tenant, req.environment, claims.project)
     if route is None:
         return _hold("venue", "verify_route")
@@ -426,25 +447,23 @@ def _authorize(
     intent = assignment_intent(req, slot=slot, evidence=evidence, successor=successor)
     if isinstance(intent, Result):
         return intent
-    try:
-        if (
-            verifier is None
-            or verifier.verify(
-                intent.binding.leadership,
-                actor=req.actor,
-                role=req.actor_role,
-                action=intent.action,
-                target=intent.target,
-                run=req.run,
-            )
-            is not True
-        ):
-            return _hold("authority", "verify_grant")
-    except Exception:
-        return _hold("unavailable", "verify_grant")
+    if (
+        verifier is None
+        or verifier.verify(
+            intent.binding.leadership,
+            actor=req.actor,
+            role=req.actor_role,
+            action=intent.action,
+            target=intent.target,
+            run=req.run,
+        )
+        is not True
+    ):
+        return _hold("authority", "verify_grant")
     return intent
 
 
+@_guard
 def check_assignment(
     req: Request,
     *,
@@ -477,6 +496,7 @@ def _scope(view: d.View, route: _Binding, action: d.Action) -> Result | None:
     return None
 
 
+@_guard
 def check_leadership(
     view: d.View,
     routes: RouteConfig,
@@ -576,6 +596,7 @@ def _current_slot(
     return Result("allow")
 
 
+@_guard
 def check_slot(
     view: d.View,
     version: d.VersionRef,
@@ -663,18 +684,11 @@ def _persist(
     )
 
 
-def _error(exc: HarnessError) -> Result:
-    if exc.code in ("decision_conflict", "decision_event_reused"):
-        return _hold("conflict", "reconcile_assignment")
-    if exc.code == "state_lock_busy":
-        return _hold("busy", d.GAP_REMEDIES["busy"])
-    return _hold(exc.code, "verify_store")
-
-
 def _same_stream(store: d.DecisionStore, req: Request) -> bool:
     return (store.tenant, store.project) == (req.claims.tenant, req.claims.project)
 
 
+@_guard
 def reserve_assignment(
     store: d.DecisionStore, req: Request, *, verifier: d.GrantVerifier | None
 ) -> Result:
@@ -713,6 +727,13 @@ def reserve_assignment(
         if req.expected_revision > view.version.revision:
             return _hold("conflict", "reconcile_assignment")
         historical = req.expected_revision < view.version.revision
+        # The immediate successor records the winning intent. Older replays
+        # still need the store's event history to identify the original receipt.
+        if (
+            view.version.revision == req.expected_revision + 1
+            and view.version.ref.key.input_digest != auth.target
+        ):
+            return _hold("two-launches", "reconcile_assignment")
         unresolved = slot.phase == "unresolved"
         if not historical and (slot.phase != "released" or req.operation != "replace"):
             return _hold(
@@ -727,17 +748,13 @@ def reserve_assignment(
         req.actor_role,
         req.run,
     )
-    try:
-        result = _persist(store, req, auth, "reserved", source, historical=historical)
-        if unresolved:
-            return _hold("launch-unknown", "reconcile_assignment", result.receipt)
-        return result
-    except HarnessError as exc:
-        if historical and exc.code == "decision_conflict":
-            return _hold("two-launches", "reconcile_assignment")
-        return _error(exc)
+    result = _persist(store, req, auth, "reserved", source, historical=historical)
+    if unresolved:
+        return _hold("launch-unknown", "reconcile_assignment", result.receipt)
+    return result
 
 
+@_guard
 def reconcile_assignment(
     store: d.DecisionStore,
     req: Request,
@@ -803,12 +820,10 @@ def reconcile_assignment(
         if evidence.outcome == "confirmed"
         else "released"
     )
-    try:
-        return _persist(store, req, auth, phase, evidence.source, historical=historical)
-    except HarnessError as exc:
-        return _error(exc)
+    return _persist(store, req, auth, phase, evidence.source, historical=historical)
 
 
+@_guard
 def transfer_leadership(
     store: d.DecisionStore,
     req: Request,
@@ -825,17 +840,15 @@ def transfer_leadership(
     old = auth.binding.leadership
     if problem := _scope(store.check_current(old), auth.binding, "transfer"):
         return problem
-    try:
-        receipt = store.append(
-            successor,
-            expected_revision=old.revision,
-            preconditions=[(old.ref.family, old.revision)],
-        )
-    except HarnessError as exc:
-        return _error(exc)
+    receipt = store.append(
+        successor,
+        expected_revision=old.revision,
+        preconditions=[(old.ref.family, old.revision)],
+    )
     return Result("allow", receipt=receipt)
 
 
+@_guard
 def check_current_assignment(
     store: d.DecisionStore,
     req: Request,
@@ -862,7 +875,10 @@ def check_current_assignment(
         version.ref.key.project,
     ) != (store.tenant, store.project):
         return _hold("claims")
-    lead, view = store.check_many((parent, version))
+    views = store.check_many((parent, version))
+    if len(views) != 2:
+        return _hold("unavailable")
+    lead, view = views
     if problem := _scope(lead, auth.binding, auth.action):
         return problem
     checked = _current_slot(
@@ -888,239 +904,3 @@ def check_current_assignment(
     ):
         return _hold("stale")
     return Result("allow")
-
-
-def check_assignments(cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Outcome]:
-    """Offline matrix only. Isolate each case and exercise the real transition path."""
-    import datetime as dt
-    from tempfile import TemporaryDirectory
-
-    from harness_core import leak, paths
-
-    for case in cases:
-        project = case.payload["project"]
-        _require(case.proposal == 16 and project in ("acme", "example"))
-        with TemporaryDirectory() as root:
-            store = d.DecisionStore(
-                paths.resolve({"HOME": root}),
-                _digest("tenant"),
-                _digest(project),
-                clock=clock.ManualClock(0),
-                tz=dt.UTC,
-                denylist=leak.Denylist.parse(""),
-            )
-            outcome = _exercise(store, case)
-        yield outcome
-
-
-def _exercise(store: d.DecisionStore, case: matrix.CaseInput) -> matrix.Outcome:
-    """Steps before the last arrange state. Only the last action's new effects count."""
-    unit, venue, run = _digest("unit"), _digest("1"), _digest("run")
-    claims = Claims(
-        store.tenant,
-        store.project,
-        unit,
-        _digest("group"),
-        1,
-        (Resource(_digest("resource"), store.tenant, store.project, unit),),
-    )
-    origin = d.Provenance(
-        "policy", _digest("policy"), _digest("source"), _digest("owner"), "person", run
-    )
-
-    def leadership(actor: str, generation: int) -> d.Event:
-        key = d.DecisionKey(
-            store.tenant,
-            store.project,
-            store.project,
-            "assign",
-            generation,
-            _digest(f"{actor}-{generation}"),
-        )
-        scope = d.Scope(
-            1,
-            _digest("workflow"),
-            actor,
-            "lead",
-            actor,
-            ("assign", "transfer", "read", "send", "verify"),
-            (store.project,),
-            (),
-            (),
-            clock.utc_stamp(86400 * 10**9),
-        )
-        return d.Event(
-            d.RecordRef(key, "scope", _digest("lead")),
-            key.input_digest[:32],
-            generation,
-            origin,
-            scope,
-        )
-
-    owner = _digest(case.payload["project"])
-    pin = store.append(leadership(owner, 1), expected_revision=0).version
-
-    class FixtureAuthority:
-        def verify(
-            self,
-            scope: d.VersionRef,
-            *,
-            actor: str,
-            role: d.Role,
-            action: d.Action,
-            target: str,
-            run: str,
-        ) -> bool:
-            return (
-                scope == pin
-                and run == origin.run
-                and _opaque(target)
-                and (
-                    (actor == owner and role == "lead")
-                    or (role == "reader" and action == "read" and delegated == "read")
-                )
-            )
-
-    verifier = FixtureAuthority()
-    effects: list[d.VersionRef] = []
-    steps: list[dict[str, object]] = case.payload["steps"]
-    _require(bool(steps))
-    result = _hold("invalid")
-    previous: d.Receipt | None = None
-    launches = 0
-    for index, step in enumerate(steps):
-        before = len(effects)
-        op, actor, generation = step["op"], step["actor"], step["generation"]
-        delegated = step.get("delegated")
-        _require(actor in ("acme", "example") and type(generation) is int)
-        for field in ("generation", "venue", "attempt", "candidate"):
-            value = step.get(field, 1)
-            _require(type(value) is int and value > 0)
-        routes = RouteConfig.from_dict(
-            {
-                "version": 1,
-                "bindings": [
-                    {
-                        "tenant": store.tenant,
-                        "environment": venue,
-                        "project": store.project,
-                        "lead": owner,
-                        "deputy": None,
-                        "generation": pin.ref.key.scope_revision,
-                        "leadership": pin.to_dict(),
-                        "source_digest": origin.source_digest,
-                    }
-                ],
-            }
-        )
-        req = Request(
-            routes,
-            store.check_current(pin),
-            claims,
-            _digest(str(actor)),
-            "lead",
-            run,
-            _digest(str(step.get("venue", 1))),
-            _digest(str(step.get("candidate", 1))),
-            unit,
-            "writer",
-            "launch",
-            cast(int, generation),
-            _digest("release"),
-            clock.utc_stamp(0),
-            0,
-            1,
-            _digest(str(step.get("attempt", 1)))[:32],
-        )
-        if op == "transfer":
-            _require(
-                set(step) == {"op", "actor", "successor", "generation"}
-                and step["successor"] in ("acme", "example")
-            )
-            new = _digest(str(step["successor"]))
-            event = leadership(new, req.generation)
-            transfer = replace(
-                req,
-                operation="transfer",
-                destination=new,
-                generation=pin.ref.key.scope_revision,
-                expected_revision=pin.revision,
-                sequence=event.sequence,
-                event_id=event.event_id,
-            )
-            result = transfer_leadership(store, transfer, event, verifier=verifier)
-            if not result.receipt:
-                raise HarnessError("assignment_fixture_transfer")
-            owner, pin = new, result.receipt.version
-        elif op == "consult":
-            _require(
-                set(step)
-                == {"op", "actor", "venue", "generation", "delegated", "requested"}
-            )
-            result = (
-                reserve_assignment(
-                    store,
-                    replace(req, operation="consult", actor_role="reader"),
-                    verifier=verifier,
-                )
-                if step["requested"] == "read"
-                else _hold("consult")
-            )
-        elif op in ("launch", "deliver", "timeout", "confirmed"):
-            _require(
-                set(step)
-                == {"op", "actor", "venue", "generation", "candidate", "attempt"}
-            )
-            if op in ("timeout", "confirmed"):
-                if not previous:
-                    raise HarnessError("assignment_fixture_missing")
-                prior = previous.version
-                source = d.Provenance(
-                    "recorder",
-                    _digest("adapter"),
-                    _digest(str(op)),
-                    _digest("service"),
-                    "recorder",
-                    run,
-                )
-                evidence = Reconciliation(
-                    prior, req.destination, cast(Resolution, op), source
-                )
-                req = replace(
-                    req, expected_revision=prior.revision, sequence=prior.revision + 1
-                )
-                result = reconcile_assignment(store, req, evidence, verifier=verifier)
-            else:
-                result = reserve_assignment(store, req, verifier=verifier)
-                receipt = result.receipt
-                if receipt and receipt.replayed:
-                    _require(
-                        previous is not None and previous.version == receipt.version
-                    )
-                if receipt and (result.launch or op == "deliver"):
-                    ready = check_current_assignment(
-                        store, req, receipt.version, verifier=verifier, receipt=receipt
-                    )
-                    if ready.verdict == "allow":
-                        effects.append(receipt.version)
-                    else:
-                        result = ready
-            previous = result.receipt
-        else:
-            raise HarnessError("assignment_fixture_operation")
-        launches = len(effects) - before
-        # A failed setup must never turn a later zero-effect probe green.
-        if index + 1 < len(steps):
-            if op == "launch" and req.generation < pin.ref.key.scope_revision:
-                _require(result.reason == "old-lead" and not launches)
-            elif op == "launch":
-                _require(launches == 1)
-            elif op == "timeout":
-                _require(
-                    result.reason == "launch-unknown" and result.receipt is not None
-                )
-            else:
-                _require(result.verdict == "allow")
-    return matrix.Outcome(
-        case.id, result.verdict, reason=result.reason, counts=(("launches", launches),)
-    )

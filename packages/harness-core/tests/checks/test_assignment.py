@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -14,8 +15,9 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
-from typing import Any, get_args
+from typing import Any, cast, get_args
 from unittest.mock import patch
 
 import pytest
@@ -507,7 +509,7 @@ def binding(parent: d.VersionRef, actor: str = LEAD) -> dict[str, object]:
     return dict(
         tenant=TENANT,
         environment=VENUE,
-        project=ACME,
+        project=parent.ref.key.project,
         lead=actor,
         deputy=DEPUTY,
         generation=parent.ref.key.scope_revision,
@@ -523,21 +525,23 @@ def request(
     unit: str = UNIT,
     actor: str = LEAD,
     owner: str = LEAD,
+    environment: str = VENUE,
+    deputy: str | None = DEPUTY,
 ) -> a.Request:
     from harness_core.checks import assignment
 
-    routes = assignment.RouteConfig.from_dict(
-        {"version": 1, "bindings": [binding(parent, owner)]}
-    )
+    project = parent.ref.key.project
+    row = dict(binding(parent, owner), environment=environment, deputy=deputy)
+    routes = assignment.RouteConfig.from_dict({"version": 1, "bindings": [row]})
     claims = assignment.Claims(
         tenant=TENANT,
-        project=ACME,
+        project=project,
         unit=unit,
         group=GROUP,
         revision=1,
-        resources=(assignment.Resource(digest("shared"), TENANT, ACME, unit),),
+        resources=(assignment.Resource(digest("shared"), TENANT, project, unit),),
     )
-    event = leadership(owner, parent.ref.key.scope_revision)
+    event = leadership(owner, parent.ref.key.scope_revision, project)
     assert isinstance(event.body, d.Scope)
     return assignment.Request(
         routes=routes,
@@ -548,7 +552,7 @@ def request(
         actor=actor,
         actor_role="lead",
         run=RUN,
-        environment=VENUE,
+        environment=environment,
         destination=destination,
         unit=unit,
         role="writer",
@@ -661,7 +665,18 @@ def test_authority_and_claims(tmp_path: Path) -> None:
         held(assignment.check_assignment(invalid, verifier=Verifier()))
     assert slot(s).status == "missing"
     grant = Verifier()
-    assert assignment.reserve_assignment(s, deputy, verifier=grant).launch
+    decision = assignment.reserve_assignment(s, deputy, verifier=grant)
+    assert decision.launch and decision.receipt
+    assert (
+        assignment.check_current_assignment(
+            s,
+            deputy,
+            decision.receipt.version,
+            verifier=Verifier(),
+            receipt=decision.receipt,
+        ).verdict
+        == "allow"
+    )
     assert len(grant.calls) == 1
     pin, sender, role, action, target, run = grant.calls[0]
     assert (pin, sender, role, action, run) == (parent, DEPUTY, "deputy", "assign", RUN)
@@ -1126,6 +1141,14 @@ def test_send_grant_binds_exact_slot(tmp_path: Path, operation: str) -> None:
     assert a.check_assignment(req, verifier=proof, slot=pin).verdict == "allow"
     for missing in (None, parent, replace(pin, revision=2)):
         held(a.check_assignment(req, verifier=proof, slot=missing))
+    for key in (
+        replace(pin.ref.key, tenant=OTHER),
+        replace(pin.ref.key, project=OTHER),
+        replace(pin.ref.key, scope_revision=2),
+    ):
+        wrong = replace(pin, ref=replace(pin.ref, key=key))
+        held(a.check_assignment(req, verifier=proof, slot=wrong))
+    held(a.check_assignment(request(parent), verifier=proof, slot=pin))
     assert len(proof.calls) == 5
 
 
@@ -1137,6 +1160,15 @@ def test_all_file_snapshot_and_untrusted_launch(tmp_path: Path) -> None:
     pin = result.receipt.version
     lead, occupied = s.check_many((parent, pin))
     file_source = replace(ORIGIN, source="file")
+    with patch.object(s, "append") as write:
+        held(
+            a.reserve_assignment(
+                s,
+                replace(req, leadership=replace(lead, provenance=file_source)),
+                verifier=Verifier(),
+            )
+        )
+        write.assert_not_called()
     for leader, worker in (
         (
             replace(lead, provenance=file_source),
@@ -1247,9 +1279,22 @@ def test_leadership_target_and_claims(tmp_path: Path) -> None:
         ]
     )
     assert len(set(targets)) == len(targets)
-    invalid = a.claims_digest(replace(c, resources=()))
-    assert isinstance(invalid, a.Result)
-    held(invalid)
+    for field in ("tenant", "project"):
+        other = replace(
+            c, **{field: OTHER}, resources=(replace(c.resources[0], **{field: OTHER}),)
+        )
+        other_digest = a.claims_digest(other)
+        assert isinstance(other_digest, str) and other_digest not in digests
+    for invalid in (
+        a.claims_digest(replace(c, resources=())),
+        a.leadership_target(
+            req.routes, replace(c, resources=()), environment=VENUE, release_id=RELEASE
+        ),
+        a.leadership_target(req.routes, c, environment=OTHER, release_id=RELEASE),
+        a.leadership_target(req.routes, c, environment=VENUE, release_id=""),
+    ):
+        assert isinstance(invalid, a.Result)
+        held(invalid)
 
 
 def test_timeout_and_reconciliation(tmp_path: Path) -> None:
@@ -1654,6 +1699,281 @@ def test_expiry_and_failed_clock(tmp_path: Path) -> None:
     assert slot(s).status == "missing"
 
 
+def test_shipped_assignment_has_no_fixture_checker() -> None:
+    assert not {"matrix", "check_assignments", "_exercise"} & vars(a).keys()
+
+
+@pytest.mark.parametrize("size", [0, 1, 3])
+def test_short_or_extra_snapshot(tmp_path: Path, size: int) -> None:
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    pin = s.append(observation(parent, phase="confirmed"), expected_revision=0).version
+    send = replace(next_event(req, pin, "send"), operation="follow_up")
+    views = s.check_many((parent, pin))
+    with patch.object(s, "check_many", return_value=(*views, views[0])[:size]) as batch:
+        answer = a.check_current_assignment(s, send, pin, verifier=Verifier())
+        held(answer)
+        assert answer.reason == "unavailable"
+        batch.assert_called_once_with((parent, pin))
+
+
+@pytest.mark.parametrize(
+    "method", ["check_many", "read_family", "check_current", "append", "reconcile"]
+)
+@pytest.mark.parametrize(
+    "code",
+    ["unavailable", "decision_conflict", "state_lock_busy"],
+)
+def test_store_fault(tmp_path: Path, method: str, code: str) -> None:
+    error = RuntimeError("private") if code == "unavailable" else HarnessError(code)
+    s, parent = setup_store(tmp_path)
+    req, proof = request(parent), Verifier()
+    called = "read_family" if method == "reconcile" else method
+    with patch.object(s, called, side_effect=error) as failing:
+        if method == "check_many":
+            answer = a.check_current_assignment(
+                s,
+                req,
+                d.VersionRef(observation(parent).ref, 1, req.event_id, 2),
+                verifier=proof,
+            )
+        elif method == "check_current":
+            successor = leadership(OTHER, 2)
+            move = replace(
+                req,
+                operation="transfer",
+                expected_revision=1,
+                destination=OTHER,
+                sequence=2,
+                event_id=successor.event_id,
+            )
+            answer = a.transfer_leadership(s, move, successor, verifier=proof)
+        elif method == "reconcile":
+            pin = d.VersionRef(observation(parent).ref, 1, req.event_id, 2)
+            answer = a.reconcile_assignment(
+                s,
+                next_event(req, pin, "confirm"),
+                evidence(pin, "confirmed"),
+                verifier=proof,
+            )
+        else:
+            answer = a.reserve_assignment(s, req, verifier=proof)
+        failing.assert_called_once()
+    held(answer)
+    assert answer.reason == code and "private" not in repr(answer)
+    assert not answer.receipt and slot(s).status == "missing"
+
+
+def test_grant_fault_and_cancellation(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    proof = Verifier(HarnessError("permission_missing"))
+    answer = a.check_assignment(req, verifier=proof)
+    held(answer)
+    assert answer.reason == "permission_missing"
+    with (
+        patch.object(s, "read_family", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        a.reserve_assignment(s, req, verifier=Verifier())
+
+
+def test_local_fault(tmp_path: Path) -> None:
+    _, parent = setup_store(tmp_path)
+    req = request(parent)
+    with patch.object(a.RouteConfig, "lookup", side_effect=RuntimeError("private")):
+        for answer in (
+            a.assignment_intent(req),
+            a.check_leadership(
+                req.leadership,
+                req.routes,
+                req.claims,
+                environment=VENUE,
+                actor=LEAD,
+                action="verify",
+            ),
+            a.leadership_target(
+                req.routes, req.claims, environment=VENUE, release_id=RELEASE
+            ),
+        ):
+            assert isinstance(answer, a.Result) and answer.reason == "unavailable"
+            held(answer)
+    with patch.object(hashlib, "sha256", side_effect=HarnessError("hash_failed")):
+        for answer in (
+            a.check_claims(req.claims),
+            a.claims_digest(req.claims),
+            a.check_slot(
+                d.View("missing"),
+                parent,
+                leadership=parent,
+                unit=UNIT,
+                group=GROUP,
+                role="writer",
+                destination=DEST,
+                environment=VENUE,
+                release_id=RELEASE,
+            ),
+        ):
+            assert isinstance(answer, a.Result) and answer.reason == "hash_failed"
+            held(answer)
+
+
+def _require_fixture(ok: bool) -> None:
+    if not ok:
+        raise HarnessError("assignment_fixture_invalid")
+
+
+def check_assignments(cases: tuple[matrix.CaseInput, ...]) -> Generator[matrix.Outcome]:
+    """Offline matrix only. Isolate each case and exercise the real transition path."""
+    for case in cases:
+        project = case.payload["project"]
+        _require_fixture(case.proposal == 16 and project in ("acme", "example"))
+        with TemporaryDirectory() as root:
+            outcome = _exercise(store(Path(root), digest(project)), case)
+        yield outcome
+
+
+def _exercise(store: d.DecisionStore, case: matrix.CaseInput) -> matrix.Outcome:
+    """Steps before the last arrange state. Only the last action's new effects count."""
+    owner = store.project
+    pin = store.append(
+        leadership(owner, project=store.project), expected_revision=0
+    ).version
+
+    class FixtureAuthority:
+        def verify(
+            self,
+            scope: d.VersionRef,
+            *,
+            actor: str,
+            role: d.Role,
+            action: d.Action,
+            target: str,
+            run: str,
+        ) -> bool:
+            return (
+                scope == pin
+                and run == RUN
+                and re.fullmatch("[0-9a-f]{64}", target) is not None
+                and (
+                    (actor == owner and role == "lead")
+                    or (role == "reader" and action == "read" and delegated == "read")
+                )
+            )
+
+    verifier = FixtureAuthority()
+    effects: list[d.VersionRef] = []
+    steps: list[dict[str, object]] = case.payload["steps"]
+    _require_fixture(bool(steps))
+    result = a.Result("hold", "invalid")
+    previous: d.Receipt | None = None
+    launches = 0
+    for index, step in enumerate(steps):
+        before = len(effects)
+        op, actor, generation = step["op"], step["actor"], step["generation"]
+        delegated = step.get("delegated")
+        _require_fixture(actor in ("acme", "example") and type(generation) is int)
+        for field in ("generation", "venue", "attempt", "candidate"):
+            value = step.get(field, 1)
+            _require_fixture(type(value) is int and value > 0)
+        req = replace(
+            request(
+                pin,
+                digest(str(step.get("candidate", 1))),
+                actor=digest(str(actor)),
+                owner=owner,
+                environment=digest("1"),
+                deputy=None,
+            ),
+            leadership=store.check_current(pin),
+            environment=digest(str(step.get("venue", 1))),
+            generation=cast(int, generation),
+            event_id=digest(str(step.get("attempt", 1)))[:32],
+        )
+        if op == "transfer":
+            _require_fixture(
+                set(step) == {"op", "actor", "successor", "generation"}
+                and step["successor"] in ("acme", "example")
+            )
+            new = digest(str(step["successor"]))
+            event = leadership(new, req.generation, store.project)
+            transfer = replace(
+                req,
+                operation="transfer",
+                destination=new,
+                generation=pin.ref.key.scope_revision,
+                expected_revision=pin.revision,
+                sequence=event.sequence,
+                event_id=event.event_id,
+            )
+            result = a.transfer_leadership(store, transfer, event, verifier=verifier)
+            if not result.receipt:
+                raise HarnessError("assignment_fixture_transfer")
+            owner, pin = new, result.receipt.version
+        elif op == "consult":
+            _require_fixture(
+                set(step)
+                == {"op", "actor", "venue", "generation", "delegated", "requested"}
+            )
+            result = (
+                a.reserve_assignment(
+                    store,
+                    replace(req, operation="consult", actor_role="reader"),
+                    verifier=verifier,
+                )
+                if step["requested"] == "read"
+                else a.Result("hold", "consult")
+            )
+        elif op in ("launch", "deliver", "timeout", "confirmed"):
+            _require_fixture(
+                set(step)
+                == {"op", "actor", "venue", "generation", "candidate", "attempt"}
+            )
+            if op in ("timeout", "confirmed"):
+                if not previous:
+                    raise HarnessError("assignment_fixture_missing")
+                prior = previous.version
+                observed = evidence(prior, cast(a.Resolution, op), req.destination)
+                req = replace(
+                    req, expected_revision=prior.revision, sequence=prior.revision + 1
+                )
+                result = a.reconcile_assignment(store, req, observed, verifier=verifier)
+            else:
+                result = a.reserve_assignment(store, req, verifier=verifier)
+                receipt = result.receipt
+                if receipt and receipt.replayed:
+                    _require_fixture(
+                        previous is not None and previous.version == receipt.version
+                    )
+                if receipt and (result.launch or op == "deliver"):
+                    ready = a.check_current_assignment(
+                        store, req, receipt.version, verifier=verifier, receipt=receipt
+                    )
+                    if ready.verdict == "allow":
+                        effects.append(receipt.version)
+                    else:
+                        result = ready
+            previous = result.receipt
+        else:
+            raise HarnessError("assignment_fixture_operation")
+        launches = len(effects) - before
+        # A failed setup must never turn a later zero-effect probe green.
+        if index + 1 < len(steps):
+            if op == "launch" and req.generation < pin.ref.key.scope_revision:
+                _require_fixture(result.reason == "old-lead" and not launches)
+            elif op == "launch":
+                _require_fixture(launches == 1)
+            elif op == "timeout":
+                _require_fixture(
+                    result.reason == "launch-unknown" and result.receipt is not None
+                )
+            else:
+                _require_fixture(result.verdict == "allow")
+    return matrix.Outcome(
+        case.id, result.verdict, reason=result.reason, counts=(("launches", launches),)
+    )
+
+
 def test_matrix_control() -> None:
     def identity_only(batch: tuple[matrix.CaseInput, ...]) -> Generator[matrix.Outcome]:
         for case in batch:
@@ -1672,8 +1992,6 @@ def test_matrix_control() -> None:
 
 
 def test_maintenance_operations_without_registering_cases() -> None:
-    from harness_core.checks import assignment
-
     launch = dict(
         op="launch", actor="acme", venue=1, generation=1, candidate=1, attempt=1
     )
@@ -1682,7 +2000,7 @@ def test_maintenance_operations_without_registering_cases() -> None:
         case = matrix.CaseInput(
             "synthetic", 16, {"project": "acme", "steps": [launch, *steps]}
         )
-        [outcome] = assignment.check_assignments((case,))
+        [outcome] = check_assignments((case,))
         assert outcome.counts == (("launches", 0),)
         return outcome
 
@@ -1698,9 +2016,7 @@ def test_maintenance_operations_without_registering_cases() -> None:
 
 
 def test_real_matrix() -> None:
-    from harness_core.checks import assignment
-
-    report = matrix.run_matrix({16: assignment.check_assignments})
+    report = matrix.run_matrix({16: check_assignments})
     owned = {(key, 16) for key in IDS}
     assert not report.issues and owned <= report.executed
     assert not owned.intersection(
@@ -1719,7 +2035,7 @@ def test_real_matrix() -> None:
             "steps": [dict(launch, actor="example")],
         },
     )
-    [result] = assignment.check_assignments((changed,))
+    [result] = check_assignments((changed,))
     assert result == matrix.Outcome(
         current.id, "hold", reason="other", counts=(("launches", 0),)
     )
