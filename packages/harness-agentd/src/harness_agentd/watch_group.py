@@ -3,10 +3,19 @@
 The trusted receiver resolves identities, grants, an approved neutral packet
 and the attributed workspace changes. A watch receipt describes coverage
 only. A dependent operation must independently pass the premise check.
+
+The store's durable event index bounds attempts even after a group drops old
+subjects. For each tenant, project, pending premise, evidence and revision,
+the examiner's hold IDs have ordinals 0 and 1. Only a recorded eligible
+failure permits ordinal 1. Original single-subject advisory claims use a
+separate stable ID on the same inputs. Other group events, including fenced
+absence replacements, bind the preceding revision and the receipt digest.
+A replay never acquires the right to send.
 """
 
 import hashlib
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -17,7 +26,14 @@ from typing import Literal, Protocol
 from harness_core import clock, files, leak
 from harness_core import decisions as d
 from harness_core.checks import assignment, premise, scope, watch
-from harness_core.decisions.model import Count, Digest, Fact, Positive, canonical
+from harness_core.decisions.model import (
+    INVALIDATIONS,
+    Count,
+    Digest,
+    Fact,
+    Positive,
+    canonical,
+)
 from harness_core.errors import HarnessError
 
 
@@ -113,6 +129,7 @@ class Cursor(Fact):
     run: Digest
     position: Count
     pending: tuple[Pending, ...]
+    scope: d.VersionRef | None = None
 
     @property
     def unresolved(self) -> tuple[int, ...]:
@@ -125,7 +142,7 @@ class ActivityResult:
     facts: tuple[tuple[str, str], ...]
     pages: int
     tool_bytes: int
-    gap: str | None
+    gaps: frozenset[str]
     capped: bool
     continuation: Window | None
 
@@ -142,10 +159,23 @@ def read_activity(
     current = window
     pages = tool_bytes = 0
     pending = {item.position: item for item in prior.pending} if prior else {}
+    observed: dict[tuple[str, int], Item] = {}
     updates: dict[str, Item] = {}
-    gap = None
+    gaps: set[str] = set()
 
-    def finish(problem: str | None) -> ActivityResult:
+    def finish(problem: str | None = None) -> ActivityResult:
+        if problem:
+            gaps.add(problem)
+        if "conflict" in gaps:
+            # Even earlier pages are speculative until this entire read agrees.
+            start = prior or Cursor(
+                window.writer, window.environment, window.run, window.after, ()
+            )
+            return ActivityResult(
+                start, (), pages, tool_bytes, frozenset(gaps), False, window
+            )
+        if pending:
+            gaps.add("pending")
         cursor = Cursor(
             window.writer,
             window.environment,
@@ -163,8 +193,8 @@ def read_activity(
             facts,
             pages,
             tool_bytes,
-            problem,
-            problem == "ceiling",
+            frozenset(gaps),
+            "ceiling" in gaps,
             current if current.after < current.through else None,
         )
 
@@ -176,7 +206,7 @@ def read_activity(
     ):
         return finish("cursor")
     if window.after == window.through:
-        return finish("pending" if pending else None)
+        return finish()
     if source is None or source.consuming is not False:
         return finish("unavailable")
     while current.after < current.through:
@@ -217,10 +247,10 @@ def read_activity(
                     or item.kind == "other"
                 ):
                     continue
+                if observed.setdefault((item.identity, item.revision), item) != item:
+                    return finish("conflict")
                 previous = updates.get(item.identity)
                 if previous and item.revision <= previous.revision:
-                    if item.revision == previous.revision and item != previous:
-                        gap = "conflict"
                     continue
                 waiting = pending.get(item.position)
                 if item.position <= current.after and (
@@ -228,7 +258,7 @@ def read_activity(
                     or waiting.identity != item.identity
                     or item.revision <= waiting.revision
                 ):
-                    gap = "late"
+                    gaps.add("late")
                     continue
                 if not item.completed:
                     pending[item.position] = Pending(
@@ -237,12 +267,12 @@ def read_activity(
                 else:
                     pending.pop(item.position, None)
                     if item.relevant and not item.summary:
-                        gap = "unavailable"
+                        gaps.add("unavailable")
                 updates[item.identity] = item
             current = replace(current, after=page.next_position)
             if not page.has_more:
-                return finish(gap or ("pending" if pending else None))
-    return finish(gap)
+                return finish()
+    return finish()
 
 
 @dataclass(frozen=True)
@@ -346,6 +376,8 @@ class Subject:
     question: watch.Challenge
     facts: Facts
     checkpoint: d.VersionRef | None
+    # A trusted adapter supplies the selected refs for a proper subset.
+    targets: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -445,6 +477,27 @@ class Active(Fact):
     revision: Digest
     rechecked: bool
     finding: Digest | None
+    completed: Digest | None = None
+    retry: bool = False
+
+
+AbortReason = Literal[
+    "bad_reply",
+    "workspace_changed",
+    "pin_changed",
+    "slot_revoked",
+    "scope_retired",
+    "timeout",
+    "transport_error",
+    "pre_send_abort",
+]
+
+
+@dataclass(frozen=True)
+class Failure(Fact):
+    cause: AbortReason
+    evidence: Digest
+    affected: tuple[Digest, ...]
 
 
 @dataclass(frozen=True)
@@ -459,11 +512,18 @@ class State(Fact):
     active: tuple[Active, ...]
     cursors: tuple[Cursor, ...]
     cost: Cost
-    last: Literal["claimed", "confirmed", "refuted", "unproven"]
+    last: Literal["claimed", "confirmed", "refuted", "unproven", "aborted"]
     follow_up: Literal["reconcile", "lead", "observe"]
     packet: Digest
     gaps: tuple[str, ...]
     warnings: tuple[str, ...]
+    # Only a completed turn acknowledges cursors. A claim keeps the exact
+    # pre-image for recorder-authorized replay, including pending late rows.
+    before: tuple[Cursor, ...] | None = None
+    windows: tuple[Window, ...] = ()
+    members: tuple[Digest, ...] = ()
+    failure: Failure | None = None
+    rebind: bool = False
 
 
 @dataclass(frozen=True)
@@ -479,6 +539,10 @@ class Result:
     continuations: tuple[Window, ...] = ()
     head: d.VersionRef | None = None
     inspect_effect: bool = False
+
+    @property
+    def needs_lead_replan(self) -> bool:
+        return self.reason in ("action-scope-renewed", "action-scope-retired", "replan")
 
     @property
     def remedy(self) -> str | None:
@@ -507,64 +571,201 @@ def _checked(store: d.DecisionStore, text: str) -> bytes:
 _HEAD = _digest("watch")
 
 
-def _load(
-    store: d.DecisionStore, group: str
-) -> tuple[d.VersionRef | None, State | None]:
-    head = store.read_family(group, "watch", "observation", _HEAD)
-    if head.status == "missing" and not head.gaps:
-        return None, None
+@dataclass(frozen=True)
+class _Head:
+    pin: d.VersionRef
+    record: d.Observation
+    origin: d.Provenance
+    sequence: int
+    state: State
+    retired: bool = False
+
+
+def _load(store: d.DecisionStore, group: str) -> _Head | None:
+    view = store.read_family(group, "watch", "observation", _HEAD)
+    if view == d.View("missing"):
+        return None
+    retired = view.status == "invalidated" and view.invalidation in (
+        "expired",
+        "stale_dependency",
+    )
     if (
-        head.status != "current"
-        or head.gaps
-        or not head.version
-        or not head.provenance
-        or not isinstance(head.record, d.Observation)
-        or head.record.subject != "watch"
+        (view.status != "current" and not retired)
+        or view.gaps
+        or not view.version
+        or not view.sequence
+        or not view.provenance
+        or view.provenance.source != "recorder"
+        or view.provenance.role != "recorder"
+        or not isinstance(view.record, d.Observation)
+        or view.record.subject != "watch"
     ):
-        raise HarnessError("watch_" + (head.gaps[0] if head.gaps else "state"))
-    ref = head.provenance.source_digest
-    state = State.from_dict(files.read_state(watch_directory(store, group) / ref))
+        raise HarnessError("watch_" + (view.gaps[0] if view.gaps else "state"))
+    ref = view.provenance.source_digest
+    raw = files.read_state(watch_directory(store, group) / ref)
+    if not isinstance(raw, dict) or _digest(raw) != ref:
+        raise HarnessError("watch_state")
+    if "before" not in raw and "windows" not in raw:
+        # Legacy claims can confirm or close, never replay without their pre-image.
+        raw.update(
+            {
+                "before": None,
+                "windows": [],
+                "members": [],
+                "failure": None,
+                "rebind": False,
+            }
+        )
+        for name in ("active", "cursors"):
+            rows = raw.get(name)
+            if not isinstance(rows, list):
+                raise HarnessError("watch_state")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise HarnessError("watch_state")
+                if name == "active":
+                    row.update(
+                        {
+                            "completed": row.get("evidence")
+                            if row.get("finding")
+                            else None,
+                            "retry": False,
+                        }
+                    )
+                else:
+                    row["scope"] = None
+    state = State.from_dict(raw)
+    record = view.record
+    status = d.ObservationStatus
+    expected = (
+        status.FAILED
+        if state.last == "aborted"
+        else status.UNMEASURED
+        if state.last == "claimed"
+        else status.OK
+    )
+    run = state.selection.chosen
     _require(
         state.group == group
-        and state.turn == head.version.ref.key.input_digest
-        and state.release == head.record.release_id
-        and (state.last == "claimed")
-        == (head.record.outcome == d.ObservationStatus.UNMEASURED)
-        and _digest(state.to_dict()) == ref,
+        and state.turn == view.version.ref.key.input_digest == record.coverage.inventory
+        and state.release == record.release_id
+        and record.outcome == expected
+        and (state.failure is not None) == (expected == status.FAILED)
+        and (
+            not state.members
+            or len(set(state.members)) == len(state.members) == record.coverage.expected
+        )
+        and run is not None
+        and (run.runtime, run.venue, run.mode)
+        == (record.runtime, record.venue, record.mode),
         "state",
     )
-    return head.version, state
+    return _Head(view.version, record, view.provenance, view.sequence, state, retired)
+
+
+def _snapshot_views(
+    store: d.DecisionStore, pins: tuple[d.VersionRef, ...], head: _Head | None
+) -> dict[d.VersionRef, d.View]:
+    """The historical group head must still be exact. Its dead parent need not be."""
+    refs = list(pins)
+    if head:
+        refs.append(head.pin)
+        if head.retired:
+            refs.append(head.record.parent)
+    keys = tuple(dict.fromkeys(refs))
+    views = dict(zip(keys, store.check_many(keys), strict=True))
+    for view in views.values():
+        if view.gaps:
+            raise HarnessError("watch_" + view.gaps[0])
+    if not head:
+        return views
+    v = views[head.pin]
+    _require(
+        v.version == head.pin
+        and v.record == head.record
+        and v.provenance == head.origin
+        and v.sequence == head.sequence,
+        "stale",
+    )
+    if not head.retired:
+        _require(v.status == "current" and v.invalidation is None, "stale")
+        return views
+    _require(
+        v.status == "invalidated" and v.invalidation in ("expired", "stale_dependency"),
+        "stale",
+    )
+    parent = head.record.parent
+    old = views[parent]
+    _require(
+        old.status == "invalidated"
+        and old.version is not None
+        and (
+            (
+                old.version == parent
+                and old.invalidation in ("expired", "stale_dependency")
+            )
+            or (
+                old.version.ref.family == parent.ref.family
+                and old.version.revision > parent.revision
+                and old.invalidation in INVALIDATIONS["scope"] | {"stale_dependency"}
+            )
+        ),
+        "state",
+    )
+    return views
 
 
 def rebuild_watch_state(store: d.DecisionStore, group: str) -> State:
     """A missing projection is harmless. A missing referenced receipt is a gap."""
     folder = watch_directory(store, group)
     with files.exclusive_lock(folder / "projection.lock"):
-        pin, state = _load(store, group)
-        if pin is None or state is None:
+        head = _load(store, group)
+        if head is None:
             raise HarnessError("watch_missing")
-        text = canonical({"version": pin.to_dict(), "state": state.to_dict()})
+        text = canonical(
+            {
+                "version": head.pin.to_dict(),
+                "state": head.state.to_dict(),
+                "retired": head.retired,
+                "outcome": head.record.outcome.value,
+                "usable": not head.retired
+                and head.record.outcome == d.ObservationStatus.OK,
+                "sequence": head.sequence,
+                "scope_revision": head.pin.ref.key.scope_revision,
+            }
+        )
         wire = _checked(store, text)
         view = b"# Watch state\n\n" + wire + b"\n"
         _require(leak.scan_text(store.rules, view).ok, "private")
-        _require(store.check_current(pin).status == "current", "stale")
+        _snapshot_views(store, (), head)
         files.atomic_write(folder / "WATCH_STATE.md", view)
-    return state
+    return head.state
+
+
+def _attempt_id(
+    store: d.DecisionStore,
+    b: premise.Binding,
+    kind: Literal["initial", "retry", "advisory"],
+) -> str:
+    return _digest(
+        ["watch", kind, store.tenant, store.project, b.pending, b.evidence, b.revision]
+    )[:32]
 
 
 def _publish(
     store: d.DecisionStore,
     batch: Batch,
     state: State,
-    prior: d.VersionRef | None,
+    prior: _Head | None,
     pins: tuple[d.VersionRef, ...],
     result: str | None,
-) -> d.VersionRef:
+    *,
+    abort: Reconciliation | None = None,
+) -> _Head:
     """Stage private immutable content, then perform one conditional head write."""
     request = batch.request
     run = state.selection.chosen
-    parent = request.intake.scope
-    if not run or not parent:
+    if not run:
         raise HarnessError("watch_identity")
     encoded = canonical(state.to_dict())
     raw = _checked(store, encoded)
@@ -572,33 +773,60 @@ def _publish(
     folder = watch_directory(store, state.group)
     if not files.atomic_write(folder / ref, raw, replace=False):
         _require(_digest(files.read_state(folder / ref)) == ref, "state")
-    count = len(batch.subjects)
-    revision_number = prior.revision if prior else 0
-    key = replace(parent.ref.key, unit=state.group, input_digest=state.turn)
-    obs = d.Observation(
-        parent,
-        "watch",
-        state.release,
-        run.runtime,
-        run.venue,
-        run.mode,
-        "watcher",
-        clock.utc_stamp(clock.read_ns(clock=store.clock)),
-        d.ObservationStatus.OK if result else d.ObservationStatus.UNMEASURED,
-        d.Coverage(count, count if result else 0, state.turn, result),
-        () if result else ("unmeasured",),
-    )
-    origin = d.Provenance(
-        "recorder", run.context, ref, run.identity.actor, "recorder", request.run
+    revision_number = prior.pin.revision if prior else 0
+    sequence = max(revision_number, prior.sequence if prior else 0) + 1
+    event_id = _digest(
+        [store.tenant, store.project, state.group, state.turn, revision_number, ref]
+    )[:32]
+    if abort:
+        if not prior or prior.pin != abort.claim or prior.state.last != "claimed":
+            raise HarnessError("watch_stale")
+        parent = pins[0]
+        record = replace(
+            prior.record,
+            parent=parent,
+            observed_at=clock.utc_stamp(clock.read_ns(clock=store.clock)),
+            outcome=d.ObservationStatus.FAILED,
+            gaps=("failed",),
+        )
+        origin = replace(abort.recorder, source_digest=ref)
+    else:
+        parent = request.intake.scope
+        if not parent:
+            raise HarnessError("watch_identity")
+        count = len(batch.subjects)
+        record = d.Observation(
+            parent,
+            "watch",
+            state.release,
+            run.runtime,
+            run.venue,
+            run.mode,
+            "watcher",
+            clock.utc_stamp(clock.read_ns(clock=store.clock)),
+            d.ObservationStatus.OK if result else d.ObservationStatus.UNMEASURED,
+            d.Coverage(count, count if result else 0, state.turn, result),
+            () if result else ("unmeasured",),
+        )
+        origin = d.Provenance(
+            "recorder", run.context, ref, run.identity.actor, "recorder", request.run
+        )
+        if (
+            batch.advisory
+            and not result
+            and (not prior or prior.state.last != "claimed")
+        ):
+            event_id = _attempt_id(store, batch.subjects[0].binding, "advisory")
+    floor = prior.pin.ref.key.scope_revision if prior else 0
+    key = replace(
+        parent.ref.key,
+        action="watch",
+        unit=state.group,
+        input_digest=state.turn,
+        scope_revision=max(floor, parent.ref.key.scope_revision),
     )
     event = d.Event(
-        d.RecordRef(key, "observation", _HEAD),
-        _digest(
-            [store.tenant, store.project, state.group, state.turn, revision_number, ref]
-        )[:32],
-        revision_number + 1,
-        origin,
-        obs,
+        d.RecordRef(key, "observation", _HEAD), event_id, sequence, origin, record
     )
     receipt = store.append(
         event,
@@ -606,8 +834,7 @@ def _publish(
         preconditions=tuple((v.ref.family, v.revision) for v in dict.fromkeys(pins)),
     )
     _require(not receipt.replayed, "reconcile")
-    rebuild_watch_state(store, state.group)
-    return receipt.version
+    return _Head(receipt.version, record, origin, sequence, state)
 
 
 def reserve_watcher(
@@ -700,9 +927,30 @@ def hold_for_watch(
     )
     sequence = 1 if expected is None else expected.revision + 1
     ref = premise.checkpoint_ref(b)
-    event = d.Event(
-        ref, _digest([ref.to_dict(), sequence])[:32], sequence, origin, body
-    )
+    event_id = _attempt_id(store, b, "initial")
+    if expected and expected.event_id == event_id:
+        group = (
+            request.assignment.claims
+            if isinstance(request, scope.ScopeRequest)
+            else request.claims
+        ).group
+        history = _load(store, group)
+        _require(
+            bool(
+                history
+                and any(
+                    item.checkpoint == expected
+                    and item.retry
+                    and item.premise == b.pending
+                    and item.evidence == b.evidence
+                    and item.revision == b.revision
+                    for item in history.state.active
+                )
+            ),
+            "replan",
+        )
+        event_id = _attempt_id(store, b, "retry")
+    event = d.Event(ref, event_id, sequence, origin, body)
     receipt = premise.record_hold(
         store,
         event,
@@ -720,8 +968,10 @@ def _pins(
     batch: Batch,
     run: watch.Execution,
     verifier: d.GrantVerifier | None,
-    head: d.VersionRef | None,
-) -> tuple[d.VersionRef, ...]:
+    head: _Head | None,
+    *,
+    history: bool = False,
+) -> tuple[tuple[d.VersionRef, ...], dict[d.VersionRef, d.View]]:
     request = batch.request
     req = request.assignment
     targets = tuple(t.target for t in batch.destinations)
@@ -749,38 +999,65 @@ def _pins(
         request.approved.parent,
         route.leadership,
     ]
-    if head:
-        refs.append(head)
+    if head and not head.retired:
+        refs.append(head.pin)
     for s in batch.subjects:
         refs.extend((s.binding.scope, s.binding.assignment_version))
         if s.checkpoint:
             refs.append(s.checkpoint)
     pins = tuple(dict.fromkeys(refs))
-    views = dict(zip(pins, store.check_many(pins), strict=True))
+    if history and head:
+        refs.extend(a.checkpoint for a in head.state.active)
+        refs.extend(c.scope for c in head.state.cursors if c.scope)
+    views = _snapshot_views(store, tuple(refs), head)
     held = {
         s.checkpoint for s in batch.subjects if s.checkpoint and s.question.blocking
     }
-    for ref, view in views.items():
-        if view.gaps:
-            raise HarnessError("watch_" + view.gaps[0])
+    for subject in batch.subjects:
+        if subject.checkpoint:
+            action_scope = views[subject.binding.scope]
+            if action_scope.status == "invalidated":
+                renewed = action_scope.invalidation == "superseded" and isinstance(
+                    action_scope.record, d.Scope
+                )
+                raise HarnessError(
+                    "watch_action_scope_renewed"
+                    if renewed
+                    else "watch_action_scope_retired"
+                )
+    for ref in pins:
+        view = views[ref]
         _require(
             view.version == ref
-            and view.status == ("held" if ref in held else "current"),
+            and view.status == ("held" if ref in held else "current")
+            and view.sequence is not None
+            and view.invalidation is None
+            and view.provenance is not None
+            and view.provenance.source != "file",
             "stale",
         )
     for s in batch.subjects:
         b = s.binding
         actor = s.question.actor
         body = views[b.scope].record
-        slot = views[b.assignment_version].record
+        source = views[b.scope].provenance
+        if not isinstance(body, d.Scope):
+            raise HarnessError("watch_binding")
+        effective = body.effective
+        selected = tuple(effective) if s.targets is None else s.targets
         _require(
-            isinstance(body, d.Scope)
+            bool(selected)
+            and effective.issuperset(selected)
+            and b.target == scope.target_set_id(selected)
+            and b.risk.action in body.allowed
+            and source is not None
+            and source.source in ("person", "policy", "delegation")
+            and source.run == b.run
             and b.actor == body.actor == actor.identity.actor
             and body.lead == route.lead
             and b.pending == actor.premise
             and (b.scope.ref.key.tenant, b.scope.ref.key.project)
             == (store.tenant, store.project)
-            and views[b.scope].provenance is not None
             and b.risk.role == body.role == actor.role
             and body.workflow == b.workflow
             and body.policy_version == b.policy_version
@@ -790,32 +1067,37 @@ def _pins(
             and b.revision == s.question.revision,
             "binding",
         )
+        slot = views[b.assignment_version]
         if actor.role == "lead":
-            _require(
-                isinstance(slot, d.Scope)
-                and slot.actor == b.actor
-                and slot.role == "lead"
-                and b.assignment_version.ref.key.action == "assign"
-                and b.assignment_version.ref.key.unit == store.project,
-                "actor",
+            checked = assignment.check_leadership(
+                slot,
+                req.routes,
+                req.claims,
+                environment=req.environment,
+                actor=b.actor,
+                action="assign",
             )
         else:
-            _require(
-                isinstance(slot, d.Observation)
-                and slot.subject == "assignment"
-                and slot.parent == route.leadership
-                and slot.assignment is not None
-                and slot.assignment.role == actor.role
-                and slot.assignment.phase == "confirmed"
-                and slot.assignment.destination == b.actor
-                and slot.release_id == b.release_id
-                and b.assignment_version.ref.key.unit
-                == (batch.group if actor.role == "reviewer" else b.scope.ref.key.unit),
-                "actor",
+            checked = assignment.check_slot(
+                slot,
+                b.assignment_version,
+                leadership=route.leadership,
+                unit=b.scope.ref.key.unit,
+                group=batch.group,
+                role=actor.role,
+                destination=b.actor,
+                environment=req.environment,
+                release_id=b.release_id,
             )
+        _require(checked.verdict == "allow", "actor")
         if s.checkpoint is None:
             _require(batch.advisory and not s.question.blocking, "missing")
             continue
+        _require(
+            s.checkpoint.event_id
+            in (_attempt_id(store, b, "initial"), _attempt_id(store, b, "retry")),
+            "replan",
+        )
         checkpoint = views[s.checkpoint]
         dispute = checkpoint.record
         origin = checkpoint.provenance
@@ -841,7 +1123,7 @@ def _pins(
             == (b.actor, b.risk.role, b.run),
             "checkpoint",
         )
-    return pins
+    return pins, views
 
 
 def _capture(
@@ -898,12 +1180,18 @@ def _packet(
 @dataclass(frozen=True)
 class Reconciliation:
     claim: d.VersionRef
-    outcome: Literal["confirmed", "absent"]
+    outcome: Literal["confirmed", "absent", "aborted"]
     recorder: d.Provenance
     response: Reply | None
+    fence_proof: str | None = None
+    cause: AbortReason | None = None
+    evidence: str | None = None
+    affected: tuple[str, ...] = ()
 
 
-def reconciliation_target(proof: Reconciliation) -> str:
+def reconciliation_target(
+    proof: Reconciliation, batch: Batch, claimed_slot: d.VersionRef
+) -> str:
     """Bind the independent recorder grant to the exact response, including usage."""
     response = proof.response
     result = (
@@ -915,14 +1203,39 @@ def reconciliation_target(proof: Reconciliation) -> str:
             response.usage.to_dict(),
         ]
     )
+    request = batch.request
+    req = request.assignment
+    claims = req.claims
+    binding = assignment.leadership_target(
+        req.routes, claims, environment=req.environment, release_id=req.release_id
+    )
+    if not isinstance(binding, str):
+        raise HarnessError("watch_reconcile")
     return _digest(
-        [proof.claim.to_dict(), proof.outcome, proof.recorder.to_dict(), result]
+        [
+            binding,
+            claims.tenant,
+            claims.project,
+            batch.group,
+            claimed_slot.to_dict(),
+            request.assignment_version.to_dict(),
+            request.intake.scope.to_dict() if request.intake.scope else None,
+            proof.claim.to_dict(),
+            proof.outcome,
+            proof.recorder.to_dict(),
+            result,
+            proof.fence_proof,
+            proof.cause,
+            proof.evidence,
+            proof.affected,
+        ]
     )
 
 
 def _reconciled(
     batch: Batch,
     head: d.VersionRef,
+    claimed_slot: d.VersionRef,
     proof: Reconciliation | None,
     verifier: d.GrantVerifier | None,
 ) -> Reply | None:
@@ -932,14 +1245,32 @@ def _reconciled(
         or proof.recorder.source != "recorder"
         or proof.recorder.role != "recorder"
         or (proof.outcome == "confirmed") != (proof.response is not None)
-        or proof.outcome not in ("confirmed", "absent")
+        or proof.outcome not in ("confirmed", "absent", "aborted")
+        or (
+            proof.outcome != "aborted"
+            and (
+                proof.cause is not None or proof.evidence is not None or proof.affected
+            )
+        )
+        or (
+            proof.outcome == "absent"
+            and (
+                type(proof.fence_proof) is not str
+                or not re.fullmatch("[0-9a-f]{64}", proof.fence_proof)
+            )
+        )
+        or (proof.outcome != "absent" and proof.fence_proof is not None)
         or not verifier
     ):
         raise HarnessError("watch_reconcile")
-    target = reconciliation_target(proof)
+    req = batch.request.assignment
+    route = req.routes.lookup(req.claims.tenant, req.environment, req.claims.project)
+    if route is None:
+        raise HarnessError("watch_reconcile")
+    target = reconciliation_target(proof, batch, claimed_slot)
     _require(
         verifier.verify(
-            batch.request.assignment_version,
+            route.leadership,
             actor=proof.recorder.actor,
             role="recorder",
             run=proof.recorder.run,
@@ -952,45 +1283,163 @@ def _reconciled(
     return proof.response
 
 
-def _active(
-    store: d.DecisionStore, prior: State | None, batch: Batch, *, recovering: bool
-) -> tuple[Active, ...]:
-    """Discard resolved history using exact checkpoint heads, never a journal walk."""
-    previous = prior.active if prior else ()
-    views = (
-        store.check_many(tuple(item.checkpoint for item in previous))
-        if previous
-        else ()
+def _abort(
+    store: d.DecisionStore,
+    batch: Batch,
+    head: _Head | None,
+    proof: Reconciliation,
+    verifier: d.GrantVerifier | None,
+) -> _Head:
+    if (
+        not head
+        or head.state.last != "claimed"
+        or not proof.cause
+        or not proof.evidence
+    ):
+        raise HarnessError("watch_reconcile")
+    prior = head.state
+    failure = Failure(proof.cause, proof.evidence, proof.affected)
+    affected = set(failure.affected)
+    members = set(prior.members)
+    _require(
+        len(affected) == len(failure.affected)
+        and affected <= members
+        and bool(affected) == (failure.cause in ("workspace_changed", "pin_changed")),
+        "reconcile",
     )
-    prior_keys = {(a.checkpoint.ref.family, a.premise): a for a in previous}
+    req = batch.request.assignment
+    route = req.routes.lookup(store.tenant, req.environment, store.project)
+    if not route or (req.claims.tenant, req.claims.project) != (
+        store.tenant,
+        store.project,
+    ):
+        raise HarnessError("watch_authority")
+    _reconciled(batch, head.pin, prior.slot, proof, verifier)
+    pins = (route.leadership,)
+    views = _snapshot_views(store, pins, head)
+    leadership = assignment.check_leadership(
+        views[route.leadership],
+        req.routes,
+        req.claims,
+        environment=req.environment,
+        actor=route.lead,
+        action="verify",
+    )
+    _require(leadership.verdict == "allow", "authority")
+    # Keep the executed slot and selection together, even across a replacement.
+    active = tuple(
+        replace(a, retry=a.premise not in affected) if a.premise in members else a
+        for a in prior.active
+    )
+    closed = replace(
+        prior,
+        last="aborted",
+        follow_up="lead",
+        failure=failure,
+        active=active,
+        cursors=prior.before or (),
+        before=None,
+        windows=(),
+        rebind=head.retired or failure.cause == "scope_retired",
+        gaps=prior.gaps if prior.before is not None else (*prior.gaps, "rebaseline"),
+    )
+    return _publish(store, batch, closed, head, pins, None, abort=proof)
+
+
+def _active(
+    views: dict[d.VersionRef, d.View],
+    prior: State | None,
+    batch: Batch,
+    *,
+    recovering: bool,
+) -> tuple[Active, ...]:
+    """Only completed findings count towards the single targeted recheck."""
+    if recovering and prior:
+        return prior.active
+    previous = {a.premise: a for a in prior.active} if prior else {}
     live: dict[str, Active] = {}
-    for item, view in zip(previous, views, strict=True):
-        _require(not view.gaps and view.status != "missing", "state")
-        if view.version == item.checkpoint and view.status == "held":
-            live[item.premise] = item
-    for s in batch.subjects:
-        b = s.binding
-        pin = s.checkpoint or b.scope
-        key = s.question.actor.premise
-        old = prior_keys.get((pin.ref.family, key))
-        if old and not recovering:
+    for key, item in previous.items():
+        view = views[item.checkpoint]
+        _require(view.status != "missing", "state")
+        if view.version == item.checkpoint and view.status in ("held", "current"):
+            live[key] = item
+    for subject in batch.subjects:
+        b = subject.binding
+        pin = subject.checkpoint or b.scope
+        old = previous.get(b.pending)
+        if old:
             _require(
                 old.checkpoint != pin
                 or old.evidence != b.evidence
                 or old.revision != b.revision,
                 "duplicate",
             )
-            _require(not old.rechecked and old.evidence != b.evidence, "replan")
-        live[key] = Active(
+            if old.completed:
+                _require(not old.rechecked and old.completed != b.evidence, "replan")
+        live[b.pending] = Active(
             pin,
-            key,
+            b.pending,
             b.actor,
             b.evidence,
             b.revision,
-            old.rechecked if recovering and old else bool(old),
+            old.rechecked if old else False,
             None,
+            old.completed if old else None,
         )
     return tuple(live.values())
+
+
+def _cursors(
+    store: d.DecisionStore,
+    prior: State | None,
+    views: dict[d.VersionRef, d.View],
+    gaps: set[str],
+) -> tuple[Cursor, ...]:
+    if not prior:
+        return ()
+    # check_many(old) reports superseded even when the successor is current.
+    # Resolve all such versions once, never once per pending activity.
+    successors = tuple(
+        dict.fromkeys(
+            v.version
+            for c in prior.cursors
+            if c.scope
+            and (v := views[c.scope]).version
+            and v.version != c.scope
+            and v.invalidation == "superseded"
+        )
+    )
+    current = _snapshot_views(store, successors, None) if successors else {}
+    retained: list[Cursor] = []
+    for cursor in prior.cursors:
+        if not cursor.scope:
+            gaps.add("rebaseline")
+            continue
+        owner = views[cursor.scope]
+        if owner.version in current:
+            owner = current[owner.version]
+            _require(
+                bool(
+                    owner.version
+                    and owner.version in current
+                    and owner.version.ref.family == cursor.scope.ref.family
+                ),
+                "stale",
+            )
+        if owner.status == "invalidated" and owner.invalidation != "superseded":
+            gaps.add("rebaseline")
+            continue
+        _require(
+            owner.status == "current"
+            and isinstance(owner.record, d.Scope)
+            and owner.record.actor == cursor.writer
+            and owner.provenance is not None
+            and owner.provenance.source in ("person", "policy", "delegation")
+            and owner.provenance.run == cursor.run,
+            "cursor",
+        )
+        retained.append(replace(cursor, scope=owner.version))
+    return tuple(retained)
 
 
 def _escalate(
@@ -1013,6 +1462,64 @@ def _escalate(
     ).version
 
 
+def _required(
+    batch: Batch, advisory_action: Action | None
+) -> tuple[Literal["allow", "report", "hold"], str] | None:
+    _require(bool(batch.subjects), "missing")
+    risks = tuple(premise.classify_risk(s.binding.risk) for s in batch.subjects)
+    if any(
+        s.binding.risk.role == "watcher" or s.binding.risk.action == "watch"
+        for s in batch.subjects
+    ):
+        return ("report", "recursive")
+    if not any(r.watch for r in risks) and not batch.advisory:
+        return ("allow", "routine")
+    if batch.advisory:
+        _require(
+            len(batch.subjects) == 1
+            and advisory_action is not None
+            and not risks[0].material
+            and not batch.subjects[0].question.blocking,
+            "advisory",
+        )
+    else:
+        _require(
+            all(
+                r.watch
+                and r.reason != "missing_map"
+                and s.question.blocking
+                and s.checkpoint
+                for r, s in zip(risks, batch.subjects, strict=True)
+            ),
+            "missing",
+        )
+    if any(s.facts.gaps for s in batch.subjects):
+        return ("hold", "incomplete")
+    return None
+
+
+def _check_rebind(
+    batch: Batch, run: watch.Execution, prior: State | None, retired: bool
+) -> None:
+    if prior and prior.selection.chosen:
+        last = prior.selection.chosen
+        _require(
+            (
+                not retired
+                and not prior.rebind
+                and last == run
+                and prior.slot == batch.request.assignment_version
+                and prior.release == batch.request.assignment.release_id
+            )
+            or (
+                last.context != run.context
+                and run.generation > last.generation
+                and prior.slot != batch.request.assignment_version
+            ),
+            "rebind",
+        )
+
+
 def consume_watch(
     store: d.DecisionStore,
     batch: Batch,
@@ -1031,9 +1538,10 @@ def consume_watch(
     """
     cost = Cost()
     selected = None
-    gaps: list[str] = []
+    gaps: set[str] = set()
     continuations: list[Window] = []
     head = None
+    inspect_effect = False
     started = time.monotonic_ns()
 
     def finish(
@@ -1048,43 +1556,23 @@ def consume_watch(
             selected,
             findings,
             replace(cost, elapsed_ns=elapsed),
-            tuple(gaps),
+            tuple(sorted(gaps)),
             tuple(continuations),
             head,
-            batch.after_effect and verdict == "hold",
+            inspect_effect,
         )
 
     try:
-        _require(bool(batch.subjects), "missing")
-        risks = tuple(premise.classify_risk(s.binding.risk) for s in batch.subjects)
-        if any(
-            s.binding.risk.role == "watcher" or s.binding.risk.action == "watch"
-            for s in batch.subjects
-        ):
-            return finish("report", "recursive")
-        if not any(r.watch for r in risks) and not batch.advisory:
-            return finish("allow", "routine")
-        if batch.advisory:
-            _require(
-                len(batch.subjects) == 1
-                and advisory_action is not None
-                and not risks[0].material
-                and not batch.subjects[0].question.blocking,
-                "advisory",
-            )
-        else:
-            _require(
-                all(
-                    r.watch
-                    and r.reason != "missing_map"
-                    and s.question.blocking
-                    and s.checkpoint
-                    for r, s in zip(risks, batch.subjects, strict=True)
-                ),
-                "missing",
-            )
-        if any(s.facts.gaps for s in batch.subjects):
-            return finish("hold", "incomplete")
+        if reconciliation and reconciliation.outcome == "aborted":
+            previous = _load(store, batch.group)
+            head = previous.pin if previous else None
+            closed = _abort(store, batch, previous, reconciliation, verifier)
+            head = closed.pin
+            rebuild_watch_state(store, batch.group)
+            return finish("hold", "aborted")
+        skipped = _required(batch, advisory_action)
+        if skipped:
+            return finish(*skipped)
         actors = tuple(s.question.actor for s in batch.subjects)
         selected = watch.select_watcher(actors, batch.candidates, current=batch.current)
         run = selected.chosen
@@ -1092,23 +1580,14 @@ def consume_watch(
             return finish("hold", selected.reason)
         if selected.rebind or batch.current != run:
             return finish("hold", "rebind")
-        head, prior = _load(store, batch.group)
-        pins = _pins(store, batch, run, verifier, head)
-        if prior and prior.selection.chosen:
-            last = prior.selection.chosen
-            _require(
-                (
-                    last == run
-                    and prior.slot == batch.request.assignment_version
-                    and prior.release == batch.request.assignment.release_id
-                )
-                or (
-                    last.context != run.context
-                    and run.generation > last.generation
-                    and prior.slot != batch.request.assignment_version
-                ),
-                "rebind",
-            )
+        previous = _load(store, batch.group)
+        head = previous.pin if previous else None
+        prior = previous.state if previous else None
+        retired = bool(previous and previous.retired)
+        if retired and prior and prior.last == "claimed":
+            return finish("hold", "reconcile")
+        pins, views = _pins(store, batch, run, verifier, previous, history=True)
+        _check_rebind(batch, run, prior, retired)
         turn = _digest(
             sorted(
                 _digest(
@@ -1123,10 +1602,12 @@ def consume_watch(
         )
         recovering = bool(prior and prior.last == "claimed")
         if prior and prior.last != "claimed" and prior.turn == turn:
+            if prior.last == "aborted" or retired:
+                return finish("hold", "aborted" if prior.last == "aborted" else "stale")
             _require(prior.selection.chosen == run, "rebind")
             _capture(batch, run, capture)
-            _pins(store, batch, run, verifier, head)
-            gaps.extend(prior.gaps)
+            _pins(store, batch, run, verifier, previous)
+            gaps.update(prior.gaps)
             if prior.last != "confirmed":
                 return finish(
                     "hold" if prior.follow_up == "lead" else "report", prior.last
@@ -1141,33 +1622,36 @@ def consume_watch(
                 and prior.selection.chosen == run,
                 "reconcile",
             )
-            if head is None:
+            if head is None or prior is None:
                 raise HarnessError("watch_reconcile")
-            response = _reconciled(batch, head, reconciliation, verifier)
+            response = _reconciled(batch, head, prior.slot, reconciliation, verifier)
         elif reconciliation:
             return finish("hold", "stale")
-        active = _active(store, prior, batch, recovering=recovering)
+        active = _active(views, prior, batch, recovering=recovering)
+        members = tuple(s.binding.pending for s in batch.subjects)
+        _require(len(set(members)) == len(members), "inventory")
         delta = _capture(batch, run, capture)
-        live_writers = {item.writer for item in active}
-        cursors = (
-            {
-                (c.writer, c.environment, c.run): c
-                for c in prior.cursors
-                if c.pending or c.writer in live_writers
-            }
-            if prior
-            else {}
-        )
+        replay = recovering and response is None
+        if replay and (
+            not prior or prior.before is None or prior.windows != batch.windows
+        ):
+            raise HarnessError("watch_reconcile")
+        if recovering and prior:
+            saved = (
+                prior.before if replay and prior.before is not None else prior.cursors
+            )
+        else:
+            saved = _cursors(store, prior, views, gaps)
+        cursors = {(c.writer, c.environment, c.run): c for c in saved}
         summaries: list[tuple[str, str, str, str]] = []
         if response is None:
             if transport is None:
                 return finish("hold", "transport")
-            writers = {(s.binding.actor, s.binding.run) for s in batch.subjects}
-            if recovering:
-                # The recorder proved absence. Re-read the original window and
-                # permit a replacement only for the same cleared packet.
-                for w in batch.windows:
-                    cursors.pop((w.writer, w.environment, w.run), None)
+            writers = {
+                (s.binding.actor, s.binding.run): s.binding.scope
+                for s in batch.subjects
+            }
+            before = tuple(cursors.values())
             for w in batch.windows:
                 _require(
                     (w.tenant, w.project, w.group, w.environment)
@@ -1190,34 +1674,38 @@ def consume_watch(
                     tool_bytes=cost.tool_bytes + seen.tool_bytes,
                     capped=cost.capped + int(seen.capped),
                 )
-                if seen.gap in ("cursor", "window", "page", "conflict"):
-                    gaps.append(seen.gap)
+                gaps.update(seen.gaps)
+                if seen.gaps.intersection(("cursor", "window", "page", "conflict")):
                     return finish("hold", "activity")
-                cursors[key] = seen.cursor
+                cursors[key] = replace(seen.cursor, scope=writers[w.writer, w.run])
                 if seen.continuation:
                     continuations.append(seen.continuation)
-                if seen.gap:
-                    gaps.append(seen.gap)
                 summaries.extend(
                     (w.writer, w.run, source, summary) for source, summary in seen.facts
                 )
             if batch.decisive_activity and not batch.windows:
-                gaps.append("unavailable")
+                gaps.add("unavailable")
             if cost.capped or batch.decisive_activity and gaps:
                 return finish("hold", "activity")
             try:
-                wire = _packet(batch, delta, summaries, gaps)
+                wire = _packet(batch, delta, summaries, sorted(gaps))
                 raw = _checked(store, wire)
                 cost = replace(cost, input_estimate=measure(wire))
             except Exception:
-                gaps.append("packet")
+                gaps.add("packet")
                 return finish("hold", "unavailable")
             if "input" in cost.overruns(batch.budget):
-                gaps.extend(("packet", hashlib.sha256(raw).hexdigest()))
+                gaps.update(("packet", hashlib.sha256(raw).hexdigest()))
                 return finish("report" if batch.advisory else "hold", "targeted-read")
             packet = hashlib.sha256(raw).hexdigest()
             _require(
-                not recovering or bool(prior and prior.packet == packet), "reconcile"
+                not recovering
+                or bool(
+                    prior
+                    and prior.packet == packet
+                    and prior.cursors == tuple(cursors.values())
+                ),
+                "reconcile",
             )
             state = State(
                 batch.group,
@@ -1233,12 +1721,17 @@ def consume_watch(
                 "claimed",
                 "reconcile",
                 packet,
-                tuple(gaps),
+                tuple(sorted(gaps)),
                 cost.warnings(batch.budget),
+                before,
+                batch.windows,
+                members,
             )
-            head = _publish(store, batch, state, head, pins, None)
+            previous = _publish(store, batch, state, previous, pins, None)
+            head = previous.pin
+            rebuild_watch_state(store, batch.group)
             _require(_capture(batch, run, capture) == delta, "changed")
-            _pins(store, batch, run, verifier, head)
+            _pins(store, batch, run, verifier, previous)
             cap = batch.budget.reply if transport.supports_cap else None
             cost = replace(cost, sent=1, wire_bytes=len(raw))
             try:
@@ -1251,7 +1744,7 @@ def consume_watch(
             if not prior:
                 raise HarnessError("watch_reconcile")
             packet = prior.packet
-            gaps.extend(prior.gaps)
+            gaps.update(prior.gaps)
             cost = replace(prior.cost, sent=0)
         if type(response) is not Reply or type(response.usage) is not Usage:
             return finish("hold", "reply")
@@ -1272,12 +1765,18 @@ def consume_watch(
             elapsed_ns=time.monotonic_ns() - started,
         )
         if "reply" in cost.overruns(batch.budget):
-            gaps.append("overrun")
+            gaps.add("overrun")
         _require(_capture(batch, run, capture) == delta, "changed")
-        pins = _pins(store, batch, run, verifier, head)
+        pins, _ = _pins(store, batch, run, verifier, previous)
         answers = {a.premise: a for a in decision.answers}
         updated = tuple(
-            replace(item, finding=_digest(answers[item.premise].to_dict()))
+            replace(
+                item,
+                finding=_digest(answers[item.premise].to_dict()),
+                rechecked=item.completed is not None,
+                completed=item.evidence,
+                retry=False,
+            )
             if item.premise in answers
             else item
             for item in active
@@ -1291,6 +1790,7 @@ def consume_watch(
                 for a in updated
             )
             pins = (*pins, held)
+        inspect_effect = batch.after_effect and bool(decision.contradictions)
         refuted = any(a.status == "REFUTED" for a in decision.answers)
         unknown = any(a.status == "UNPROVEN" for a in decision.answers)
         state = State(
@@ -1307,12 +1807,19 @@ def consume_watch(
             "refuted" if refuted else "unproven" if unknown else "confirmed",
             "lead" if not batch.advisory or decision.contradictions else "observe",
             packet,
-            tuple(gaps),
+            tuple(sorted(gaps)),
             cost.warnings(batch.budget),
         )
-        head = _publish(
-            store, batch, state, head, pins, hashlib.sha256(reply.encode()).hexdigest()
+        completed = _publish(
+            store,
+            batch,
+            state,
+            previous,
+            pins,
+            hashlib.sha256(reply.encode()).hexdigest(),
         )
+        head = completed.pin
+        rebuild_watch_state(store, batch.group)
         if refuted or unknown:
             return finish(
                 "hold" if state.follow_up == "lead" else "report",
@@ -1322,6 +1829,8 @@ def consume_watch(
         return finish("report" if gaps else "allow", None, decision.answers)
     except HarnessError as exc:
         reason = exc.code.removeprefix("watch_")
+        if reason in ("action_scope_retired", "action_scope_renewed"):
+            reason = reason.replace("_", "-")
         return finish("hold", reason)
     except Exception:
         # Adapter failures cannot grant a retry or disclose their exception text.

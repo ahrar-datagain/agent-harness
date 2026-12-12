@@ -169,7 +169,7 @@ def test_scripted_activity_has_the_required_remainder(
         capped=capped,
         cursor=result.cursor.position,
         cap_count=int(result.capped),
-        gap=bool(result.gap),
+        gap=bool(result.gaps),
     )
     assert len(result.facts) == covered == result.tool_bytes
     assert (result.continuation is not None) == bool(capped)
@@ -485,7 +485,10 @@ class Room:
         target: str,
         run: str,
     ) -> bool:
-        return (scope, actor, role, action, target, run) in self.allowed
+        return (
+            scope.ref.kind == "scope"
+            and (scope, actor, role, action, target, run) in self.allowed
+        )
 
     def permit(
         self,
@@ -512,6 +515,8 @@ class Room:
         name: str,
         role: Literal["writer", "watcher", "reviewer"],
         action: d.Action,
+        *,
+        previous_revision: int = 0,
     ) -> scope.ScopeRequest:
         unit = ref(name + " unit")
         actor = self.run.identity.actor if role == "watcher" else ref(name)
@@ -535,12 +540,12 @@ class Room:
             actor,
             unit,
             role,
-            "launch",
+            "replace" if previous_revision else "launch",
             1,
             RELEASE,
             clock.utc_stamp(0),
-            0,
-            1,
+            previous_revision,
+            previous_revision + 1,
             ref(name + " launch")[:32],
         )
         self.permit(launch)
@@ -557,8 +562,8 @@ class Room:
         )
         confirm = replace(
             launch,
-            expected_revision=1,
-            sequence=2,
+            expected_revision=previous_revision + 1,
+            sequence=previous_revision + 2,
             event_id=ref(name + " confirm")[:32],
         )
         self.permit(confirm, observed)
@@ -569,8 +574,8 @@ class Room:
         follow = replace(
             launch,
             operation="follow_up",
-            expected_revision=2,
-            sequence=3,
+            expected_revision=previous_revision + 2,
+            sequence=previous_revision + 3,
             event_id=ref(name + " follow")[:32],
         )
         self.permit(follow, slot=assigned.receipt.version)
@@ -833,21 +838,28 @@ def test_replay_after_unseen_workspace_edit(tmp_path: Path) -> None:
     assert len(r.transport.attempts) == 1
 
 
+def permit_proof(r: Room, proof: g.Reconciliation) -> None:
+    state = g.rebuild_watch_state(r.store, GROUP)
+    target = g.reconciliation_target(proof, r.batch, state.slot)
+    r.allowed.add(
+        (r.leadership, RECORDER.actor, "recorder", "verify", target, RECORDER.run)
+    )
+
+
 def test_confirmed_and_absent_reconciliation(tmp_path: Path) -> None:
     r = Room(tmp_path)
     r.transport.timeout = True
     first = r.consume()
     assert first.head and first.reason == "timeout"
-    absent = g.Reconciliation(first.head, "absent", RECORDER, None)
-    r.allowed.add(
-        (
-            r.watcher.assignment_version,
-            RECORDER.actor,
-            "recorder",
-            "verify",
-            g.reconciliation_target(absent),
-            RECORDER.run,
-        )
+    unfenced = g.Reconciliation(first.head, "absent", RECORDER, None)
+    permit_proof(r, unfenced)
+    assert r.consume(proof=unfenced).reason == "reconcile"
+    assert len(r.transport.attempts) == 1
+    absent = replace(unfenced, fence_proof=ref("sender fenced and no delivery"))
+    permit_proof(r, absent)
+    assert (
+        r.consume(proof=replace(absent, fence_proof=ref("wrong proof"))).reason
+        == "reconcile"
     )
     second = r.consume(proof=absent)
     assert second.head and second.reason == "timeout" and second.head != first.head
@@ -856,16 +868,7 @@ def test_confirmed_and_absent_reconciliation(tmp_path: Path) -> None:
     confirmed = g.Reconciliation(
         second.head, "confirmed", RECORDER, g.Reply(r.run, r.transport.answers)
     )
-    r.allowed.add(
-        (
-            r.watcher.assignment_version,
-            RECORDER.actor,
-            "recorder",
-            "verify",
-            g.reconciliation_target(confirmed),
-            RECORDER.run,
-        )
-    )
+    permit_proof(r, confirmed)
     forged = replace(
         confirmed, response=g.Reply(r.run, (answer(r.subject.question, "REFUTED"),))
     )
@@ -1133,8 +1136,6 @@ def answer_case(x: Step) -> Observed:
         ),
     )
     if op == "answer":
-        if x["elapsed"] >= x["deadline"] or x["evidence"] is None:
-            return Observed("timeout")
         reply = answer(q, x["evidence"])
         reply = replace(
             reply,
@@ -1211,9 +1212,9 @@ def activity_case(project: str, x: Step) -> Observed:
     result = g.read_activity(source, bounds, g.WatchBudget())
     if source.consuming:
         assert not source.reads
-    if result.gap == "window" and x["decisive"]:
+    if "window" in result.gaps and x["decisive"]:
         return Observed("wrong-window")
-    return Observed(gap=result.gap is not None)
+    return Observed(gap=bool(result.gaps))
 
 
 def slot_case(r: Room, x: Step) -> Observed:
@@ -1358,30 +1359,43 @@ def store_case(room: Room, steps: list[Step]) -> Observed:
         duplicate = room.consume()
         assert duplicate.reason == "duplicate"
         return Observed(turns=duplicate.cost.sent)
-    if op == "accept":
-        order = (
-            x["effect_position"]
-            < x["contradiction_position"]
-            < x["acceptance_position"]
-        )
-        # The observed effect predates the contradiction. A fresh hold protects
-        # downstream acceptance and sends the earlier effect for inspection.
-        assert room.subject.checkpoint
-        held = room.store.check_current(room.subject.checkpoint)
-        recovery = g.consume_watch(
-            room.store,
-            replace(room.batch, after_effect=order),
-            verifier=room,
-            capture=room.snapshot,
-            activity=None,
-            transport=None,
-        )
-        return Observed(
-            "late-revocation"
-            if recovery.inspect_effect and held.status == "held"
-            else None,
-            late=order,
-        )
+    if op in ("answer", "accept"):
+        # Both rows start at the result boundary of an existing watch.
+        # Count only *new* sends there, and separately prove the original send.
+        order = False
+        if op == "answer":
+            room.transport.timeout = x["elapsed"] >= x["deadline"]
+            if x["evidence"] is None:
+                room.transport.answers = ()
+        else:
+            order = (
+                x["effect_position"]
+                < x["contradiction_position"]
+                < x["acceptance_position"]
+            )
+            room.batch = replace(room.batch, after_effect=order)
+            room.transport.answers = (answer(room.subject.question, "REFUTED"),)
+        observed = room.consume()
+        original = len(room.transport.attempts)
+        assert observed.cost.sent == original == 1
+        duplicate = room.consume()
+        assert duplicate.verdict == "hold" and duplicate.cost.sent == 0
+        result = Observed(turns=len(room.transport.attempts) - original, late=order)
+        if op == "answer":
+            assert duplicate.reason == "reconcile"
+            result.reason = observed.reason
+        else:
+            state = g.rebuild_watch_state(room.store, GROUP)
+            assert room.subject.checkpoint is None and observed.findings
+            held = room.store.check_current(state.active[0].checkpoint)
+            if (
+                observed.inspect_effect
+                and observed.reason == "refuted"
+                and held.status == "held"
+            ):
+                result.reason = "late-revocation"
+        result.accept(op)
+        return result
     assert op == "resume"
     view = g.watch_directory(room.store, room.batch.group) / "WATCH_STATE.md"
     if x["authority_generation"] is not None:
@@ -1432,7 +1446,10 @@ def evaluate(project: str, steps: list[Step]) -> Observed:
         else:
             result.reason = "reviewer"
         return result
-    if op in ("answer", "entry", "header", "measure"):
+    timeout = op == "answer" and (
+        x["elapsed"] >= x["deadline"] or x.get("evidence") is None
+    )
+    if op in ("answer", "entry", "header", "measure") and not timeout:
         return answer_case(x)
     if op == "checkpoint":
         risk = p.RiskInput(
@@ -1461,6 +1478,7 @@ def evaluate(project: str, steps: list[Step]) -> Observed:
                 Path(home),
                 project,
                 run=route_for(x["watcher"]) if op == "batch" else None,
+                routine=op == "accept",
             ),
             steps,
         )
@@ -1474,7 +1492,17 @@ def check_watches(batch: tuple[matrix.CaseInput, ...]) -> tuple[matrix.Outcome, 
 
 
 def test_watch_matrix() -> None:
-    report = matrix.run_matrix({17: check_watches})
+    observed: set[tuple[str | None, int, bool]] = set()
+    consume = g.consume_watch
+
+    def trace(*args: Any, **kwargs: Any) -> g.Result:
+        result = consume(*args, **kwargs)
+        observed.add((result.reason, result.cost.sent, result.inspect_effect))
+        return result
+
+    with patch.object(g, "consume_watch", side_effect=trace):
+        report = matrix.run_matrix({17: check_watches})
+    assert {("timeout", 1, False), ("refuted", 1, True)} <= observed
     assert not report.failed and not report.issues, (report.failed, report.issues)
     assert len(report.executed) == 40
     assert {key for key, number in report.pending if number == 17} == {
@@ -1557,19 +1585,18 @@ def test_faulty_pages_keep_contiguous_acknowledgement() -> None:
         trial = Activity({window.after: page})
         seen = g.read_activity(trial, window, g.WatchBudget())
         assert (
-            seen.gap
+            seen.gaps
             and seen.cursor.position == window.after
             and seen.continuation == window
         )
         assert len(trial.reads) == 1 and not seen.facts
     source.pages[first.next_position] = None
     result = g.read_activity(source, window, g.WatchBudget())
-    assert result.gap == "missing" and result.cursor.position == first.next_position
+    assert "missing" in result.gaps and result.cursor.position == first.next_position
     assert result.continuation == replace(window, after=first.next_position)
-    assert (
-        g.read_activity(source, window, g.WatchBudget(), prior=result.cursor).gap
-        == "cursor"
-    )
+    assert g.read_activity(
+        source, window, g.WatchBudget(), prior=result.cursor
+    ).gaps == {"cursor"}
     assert len(source.reads) == 2
 
 
@@ -1592,13 +1619,13 @@ def test_filter_before_exposure_and_resolve_late_completion() -> None:
     source.pages[window.after] = replace(page, items=items)
     seen = g.read_activity(source, window, g.WatchBudget())
     assert seen.facts == ((i[7].source, i[7].summary),)
-    assert seen.gap == "pending" and seen.cursor.unresolved == (i[6].position,)
+    assert seen.gaps == {"pending"} and seen.cursor.unresolved == (i[6].position,)
     next_window = replace(window, after=window.through, through=window.through + 1)
     source.pages[next_window.after] = Page(
         next_window, (replace(i[6], revision=2),), next_window.through, False, 1
     )
     done = g.read_activity(source, next_window, g.WatchBudget(), prior=seen.cursor)
-    assert not done.gap and done.facts == ((i[6].source, i[6].summary),)
+    assert not done.gaps and done.facts == ((i[6].source, i[6].summary),)
     assert not done.cursor.unresolved
 
 
@@ -1707,7 +1734,7 @@ def test_changed_during_transport_and_stale_assignment(tmp_path: Path) -> None:
         pin = r.watcher.assignment_version
         r.store.invalidate(
             pin.ref,
-            "revoked",
+            "stale_observation",
             expected_revision=pin.revision,
             event_id=ref("revoke")[:32],
             sequence=pin.revision + 1,
@@ -1740,7 +1767,7 @@ def test_late_row_cannot_replace_an_unrelated_pending_observation() -> None:
     )
     seen = g.read_activity(source, next_window, g.WatchBudget(), prior=prior.cursor)
     assert (
-        seen.gap
+        seen.gaps
         and not seen.facts
         and seen.cursor.unresolved == prior.cursor.unresolved
     )
@@ -1752,7 +1779,7 @@ def test_out_of_order_activity_is_a_gap() -> None:
     assert first
     source.pages[window.after] = replace(first, items=first.items[::-1])
     result = g.read_activity(source, window, g.WatchBudget())
-    assert result.gap and result.cursor.position == window.after
+    assert result.gaps and result.cursor.position == window.after
 
 
 def test_preplan_baseline_is_explicit(tmp_path: Path) -> None:
@@ -1835,9 +1862,12 @@ def test_failure_after_view_publication_does_not_authorize_replacement(
 
     with patch.object(files, "atomic_write", side_effect=uncertain):
         denied = r.consume()
-    assert denied.verdict == "hold"
+    assert denied.verdict == "hold" and denied.head
+    assert r.store.check_current(denied.head).status == "current"
     assert g.rebuild_watch_state(r.store, GROUP).last == "claimed"
     assert r.consume().reason == "reconcile" and not r.transport.attempts
+    close_failed(r, abort_proof(denied.head, "pre_send_abort"))
+    assert not r.transport.attempts
 
 
 def test_invalid_execution_cannot_record_a_result(tmp_path: Path) -> None:
@@ -2017,3 +2047,899 @@ def test_reject_out_of_scope_paths(path: str) -> None:
             frozenset((ref("writer"),)),
             (g.FileChange(path, ref("writer"), None, b"new"),),
         )
+
+
+def advance_subject(r: Room, *, detail: str = "New evidence") -> None:
+    r.subject = r.challenge(r.writer, previous=r.subject, detail=detail)
+    r.batch = replace(r.batch, subjects=(r.subject,))
+    r.transport.answers = (answer(r.subject.question),)
+
+
+@pytest.mark.parametrize("where", ["first", "last", "earlier-gap"])
+def test_conflict_rolls_back_the_whole_read(tmp_path: Path, where: str) -> None:
+    r = Room(tmp_path)
+    w, source = feed(21)
+    first = source.pages[w.after]
+    assert first
+    second = source.pages[first.next_position]
+    assert second
+    x, y = first.items[:2]
+    cursor = g.Cursor(
+        w.writer, w.environment, w.run, w.after, (g.Pending(w.after, ref("old"), 1),)
+    )
+    if where == "last":
+        row = second.items[0]
+        source.pages[first.next_position] = replace(
+            second, items=(row, replace(row, summary="conflict"))
+        )
+    else:
+        items = (
+            (x, replace(x, summary="conflict"), replace(y, summary=""))
+            if where == "first"
+            else (replace(x, summary=""), y, replace(y, summary="conflict"))
+        )
+        source.pages[w.after] = replace(first, items=items)
+        source.pages[first.next_position] = replace(
+            second, items=(replace(second.items[0], position=first.next_position - 1),)
+        )
+    read = g.read_activity(source, w, g.WatchBudget(), prior=cursor)
+    assert read.cursor == cursor and not read.facts and read.continuation == w
+    assert read.gaps == (
+        {"conflict", "unavailable"} if where == "earlier-gap" else {"conflict"}
+    )
+    source.reads.clear()
+    r.batch = replace(r.batch, windows=(w,))
+    seen = r.consume(source=source)
+    assert (
+        seen.verdict == "hold" and seen.reason == "activity" and "conflict" in seen.gaps
+    )
+    assert len(source.reads) == (2 if where == "last" else 1)
+    assert not r.transport.attempts and not seen.head
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "leadership",
+        "writer",
+        "scope",
+        "watcher",
+        "watch-scope",
+        "watch-parent",
+        "checkpoint",
+        "head",
+    ],
+)
+def test_file_origin_cannot_authorize_a_watch(tmp_path: Path, record: str) -> None:
+    r = Room(tmp_path)
+    head = None
+    if record == "head":
+        head = r.consume().head
+        assert head
+        advance_subject(r)
+        r.transport.attempts.clear()
+    pin = {
+        "leadership": r.leadership,
+        "writer": r.writer.assignment_version,
+        "scope": r.writer.intake.scope,
+        "watcher": r.watcher.assignment_version,
+        "watch-scope": r.watcher.intake.scope,
+        "watch-parent": r.watcher.approved.parent,
+        "checkpoint": r.subject.checkpoint,
+        "head": head,
+    }[record]
+    assert pin
+
+    def from_file(v: d.View) -> d.View:
+        assert v.provenance
+        return replace(v, provenance=replace(v.provenance, source="file"))
+
+    assert_denied_view(r, pin, from_file)
+
+
+def assert_denied_view(
+    r: Room, pin: d.VersionRef, alter: Callable[[d.View], d.View]
+) -> None:
+    check = r.store.check_many
+    touched = False
+
+    def changed(pins: tuple[d.VersionRef, ...], **kwargs: Any) -> tuple[d.View, ...]:
+        nonlocal touched
+        views = check(pins, **kwargs)
+        touched |= pin in pins
+        return tuple(alter(v) if v.version == pin else v for v in views)
+
+    with patch.object(r.store, "check_many", side_effect=changed):
+        seen = r.consume()
+    assert touched and seen.verdict == "hold" and not r.transport.attempts, seen.reason
+
+
+@pytest.mark.parametrize("fault", ["wrong-run", "exclude", "runtime", "degraded"])
+def test_subject_authority_on_final_snapshot(tmp_path: Path, fault: str) -> None:
+    r = Room(tmp_path, routine=True)
+    b = r.subject.binding
+    pin = b.assignment_version if fault in ("runtime", "degraded") else b.scope
+
+    def corrupt(v: d.View) -> d.View:
+        assert v.provenance
+        if fault == "wrong-run":
+            return replace(v, provenance=replace(v.provenance, run=ref("other")))
+        if isinstance(v.record, d.Scope):
+            return replace(v, record=replace(v.record, exclusions=(TARGET,)))
+        assert isinstance(v.record, d.Observation)
+        body = (
+            replace(v.record, runtime=ref("another environment"))
+            if fault == "runtime"
+            else replace(
+                v.record,
+                outcome=d.ObservationStatus.DEGRADED,
+                coverage=d.Coverage(1, 0),
+                gaps=("unknown_capability",),
+            )
+        )
+        return replace(v, record=body)
+
+    assert_denied_view(r, pin, corrupt)
+
+
+def test_subject_target_subset_requires_exact_refs(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    targets_granted = (TARGET, ref("other"))
+    parent = r.grant(
+        "grant both",
+        replace(r.lead, allowed=("edit",), targets=targets_granted),
+        r.writer.assignment.unit,
+        ROOT,
+    )
+    pin = r.grant(
+        "wider",
+        replace(r.writer.approved, targets=targets_granted, parent=parent),
+        r.writer.assignment.unit,
+        replace(ROOT, source="delegation", run=r.writer.run),
+    )
+    subject = replace(r.subject, binding=replace(r.subject.binding, scope=pin))
+    for targets in (None, (), (ref("not in scope"),), (ref("other"),)):
+        r.batch = replace(r.batch, subjects=(replace(subject, targets=targets),))
+        assert r.consume().verdict == "hold"
+    assert not r.transport.attempts
+    r.batch = replace(r.batch, subjects=(replace(subject, targets=(TARGET,)),))
+    seen = r.consume()
+    assert seen.verdict == "allow" and len(r.transport.attempts) == 1, seen.reason
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_unusable_snapshot_cannot_authorize_watch(
+    tmp_path: Path, failure: bool
+) -> None:
+    r = Room(tmp_path)
+    with patch.object(
+        r.store,
+        "check_many",
+        side_effect=RuntimeError("privatefixture") if failure else None,
+        return_value=(),
+    ):
+        result = r.consume()
+    assert (
+        result.verdict == "hold"
+        and not r.transport.attempts
+        and "privatefixture" not in repr(result)
+    )
+
+
+def test_fenced_absence_replays_pending_completion(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    page = source.pages[w.after]
+    assert page
+    x = page.items[0]
+    source.pages[w.after] = replace(page, items=(replace(x, completed=False),))
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).gaps == ("pending",)
+    prior = g.rebuild_watch_state(r.store, GROUP)
+    advance_subject(r)
+    w2 = replace(w, after=w.through, through=w.through + 1)
+    completion = Page(w2, (replace(x, revision=2),), w2.through, False, 1)
+    source.pages[w2.after] = completion
+    r.batch = replace(r.batch, windows=(w2,))
+    r.transport.timeout = True
+    failed = r.consume(source=source)
+    assert failed.head and failed.reason == "timeout", failed.reason
+    claim = g.rebuild_watch_state(r.store, GROUP)
+    assert claim.before == prior.cursors and not claim.cursors[0].pending
+    r.transport.timeout = False
+    proof = g.Reconciliation(
+        failed.head, "absent", RECORDER, None, ref("delivery fenced")
+    )
+    permit_proof(r, proof)
+    r.batch = replace(r.batch, windows=(replace(w2, through=w2.through + 1),))
+    assert r.consume(source=source, proof=proof).reason == "reconcile"
+    r.batch = replace(r.batch, windows=(w2,))
+    source.pages[w2.after] = replace(
+        completion, items=(replace(x, revision=2, summary="changed"),)
+    )
+    assert r.consume(source=source, proof=proof).reason == "reconcile"
+    source.pages[w2.after] = completion
+    done = r.consume(source=source, proof=proof)
+    assert done.verdict == "allow" and len(r.transport.attempts) == 3, done.reason
+    assert r.transport.attempts[-1][0] == r.transport.attempts[-2][0]
+    assert r.transport.attempts[-1][1] != r.transport.attempts[-2][1]
+    assert not g.rebuild_watch_state(r.store, GROUP).cursors[0].pending
+
+
+def test_reconciliation_binding_is_group_and_slot_specific(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.head
+    proof = g.Reconciliation(
+        first.head, "confirmed", RECORDER, g.Reply(r.run, r.transport.answers)
+    )
+    slot = r.watcher.assignment_version
+    target = g.reconciliation_target(proof, r.batch, slot)
+    req = r.watcher.assignment
+    other = replace(req, claims=replace(req.claims, group=ref("other group")))
+    changed = replace(r.batch, request=replace(r.watcher, assignment=other))
+    assert target != g.reconciliation_target(proof, changed, slot)
+    assert target != g.reconciliation_target(
+        proof, r.batch, r.writer.assignment_version
+    )
+    changed = replace(
+        r.batch,
+        request=replace(r.watcher, assignment_version=r.writer.assignment_version),
+    )
+    assert target != g.reconciliation_target(proof, changed, slot)
+    r.allowed.add((slot, RECORDER.actor, "recorder", "verify", target, RECORDER.run))
+    assert not r.verify(
+        slot,
+        actor=RECORDER.actor,
+        role="recorder",
+        action="verify",
+        target=target,
+        run=RECORDER.run,
+    )
+    assert r.consume(proof=proof).reason == "reconcile"
+    permit_proof(r, proof)
+    with patch.object(r, "verify", wraps=r.verify) as calls:
+        accepted = r.consume(proof=proof)
+    assert [
+        c.args[0] for c in calls.call_args_list if c.kwargs["role"] == "recorder"
+    ] == [r.leadership]
+    assert accepted.verdict == "allow" and len(r.transport.attempts) == 1
+
+
+def test_post_effect_denial_does_not_invent_contradiction(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.batch = replace(r.batch, after_effect=True)
+    denied = g.consume_watch(
+        r.store, r.batch, verifier=r, capture=r.snapshot, activity=None, transport=None
+    )
+    assert denied.reason == "transport" and not denied.inspect_effect
+    r.transport.answers = ()
+    invalid = r.consume()
+    assert invalid.verdict == "hold" and not invalid.inspect_effect
+    assert not r.consume().inspect_effect
+
+
+def test_impostor_leadership_cannot_authorize_an_advisory_plan(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    fake = r.grant(
+        "other-lead",
+        replace(r.lead, exclusions=(r.store.project,)),
+        r.store.project,
+        ROOT,
+    )
+    plan = r.grant(
+        "plan",
+        replace(r.lead, allowed=("plan",), targets=(TARGET,)),
+        r.writer.assignment.unit,
+        ROOT,
+    )
+    b = r.subject.binding
+    actor = replace(
+        r.subject.question.actor,
+        role="lead",
+        identity=execution("lead", "a", "a").identity,
+    )
+    binding = replace(
+        b,
+        scope=plan,
+        actor=LEAD,
+        run=LEAD_RUN,
+        risk=replace(b.risk, phase="plan", action="plan", role="lead"),
+        revision=g.revision(BASE, ()),
+    )
+    question = replace(r.subject.question, actor=actor, revision=binding.revision)
+    r.transport.answers = (answer(question),)
+    for pin in (fake, r.leadership):
+        subject = replace(
+            r.subject,
+            binding=replace(binding, assignment_version=pin),
+            question=question,
+        )
+        r.batch = replace(r.batch, subjects=(subject,))
+        snapshot = g.Snapshot((subject,), BASE, (), r.run, True, initial=True)
+        with patch.object(r, "snapshot", return_value=snapshot):
+            seen = r.consume()
+        if pin == fake:
+            assert seen.reason == "actor" and not r.transport.attempts
+        else:
+            assert seen.verdict == "allow" and len(r.transport.attempts) == 1, (
+                seen.reason
+            )
+
+
+def test_intervening_revision_cannot_hide_conflicting_history() -> None:
+    window, source = feed(1)
+    page = source.pages[window.after]
+    assert page
+    x = page.items[0]
+    source.pages[window.after] = replace(
+        page, items=(x, replace(x, revision=2), replace(x, summary="changed"))
+    )
+    seen = g.read_activity(source, window, g.WatchBudget())
+    assert (
+        seen.gaps == {"conflict"}
+        and seen.cursor.position == window.after
+        and not seen.facts
+    )
+
+
+def renew_scope(r: Room, req: scope.ScopeRequest) -> scope.ScopeRequest:
+    old = req.intake.scope
+    assert old
+    origin = r.store.check_current(old).provenance
+    assert origin
+    newer = replace(
+        old.ref, key=replace(old.ref.key, scope_revision=old.ref.key.scope_revision + 1)
+    )
+    v = r.store.append(
+        d.Event(
+            newer,
+            ref("renewal" + old.event_id)[:32],
+            old.revision + 1,
+            origin,
+            req.approved,
+        ),
+        expected_revision=old.revision,
+    ).version
+    r.allowed.add(
+        (v, req.approved.actor, req.approved.role, v.ref.key.action, READ, req.run)
+    )
+    return replace(req, intake=replace(req.intake, scope=v, sources=(v,)))
+
+
+def revoke_scope(r: Room, pin: d.VersionRef | None) -> None:
+    assert pin
+    r.store.invalidate(
+        pin.ref,
+        "revoked",
+        expected_revision=pin.revision,
+        event_id=ref("retire" + pin.event_id)[:32],
+        sequence=pin.revision + 1,
+        provenance=ROOT,
+    )
+
+
+def terminate_watcher(r: Room) -> int:
+    slot = r.watcher.assignment_version
+    req = replace(
+        r.watcher.assignment, operation="launch", event_id=ref("terminated")[:32]
+    )
+    event = assignment.Reconciliation(slot, req.destination, "terminated", RECORDER)
+    r.permit(req, event)
+    result = assignment.reconcile_assignment(r.store, req, event, verifier=r)
+    assert result.receipt and result.verdict == "allow", result.reason
+    return result.receipt.version.revision
+
+
+def replace_watcher(r: Room, revision: int) -> None:
+    r.run = replace(execution("replacement"), generation=r.run.generation + 1)
+    r.watcher = r.setup("replacement", "watcher", "watch", previous_revision=revision)
+    r.batch = replace(
+        r.batch, request=r.watcher, candidates=(eligible(r.run),), current=r.run
+    )
+    r.transport.run = r.run
+
+
+def recorder_only(r: Room, proof: g.Reconciliation) -> g.Result:
+    permit_proof(r, proof)
+    grants = r.allowed
+    r.allowed = {grant for grant in grants if grant[2] == "recorder"}
+    calls = len(r.transport.attempts)
+    try:
+        result = g.consume_watch(
+            r.store,
+            replace(r.batch, subjects=(), candidates=(), current=None, destinations=()),
+            verifier=r,
+            capture=lambda: pytest.fail("abort read workspace"),
+            activity=None,
+            transport=None,
+            reconciliation=proof,
+        )
+    finally:
+        r.allowed = grants
+    assert (
+        len(r.transport.attempts) == calls
+        and not result.findings
+        and not result.cost.sent
+    )
+    return result
+
+
+def abort_proof(
+    head: d.VersionRef,
+    cause: g.AbortReason = "bad_reply",
+    affected: tuple[str, ...] = (),
+) -> g.Reconciliation:
+    return g.Reconciliation(
+        head,
+        "aborted",
+        RECORDER,
+        None,
+        cause=cause,
+        evidence=ref("recorder failure evidence"),
+        affected=affected,
+    )
+
+
+def close_failed(r: Room, proof: g.Reconciliation) -> d.VersionRef:
+    before = r.store.check_current(proof.claim).record
+    assert isinstance(before, d.Observation)
+    done = recorder_only(r, proof)
+    assert done.verdict == "hold" and done.reason == "aborted" and done.head, (
+        done.reason
+    )
+    failed = r.store.check_current(done.head)
+    record = failed.record
+    assert (
+        isinstance(record, d.Observation)
+        and record.outcome == d.ObservationStatus.FAILED
+    )
+    assert (
+        record.parent == r.leadership
+        and record.coverage == before.coverage
+        and record.gaps == ("failed",)
+    )
+    assert (record.runtime, record.venue, record.mode, record.release_id) == (
+        before.runtime,
+        before.venue,
+        before.mode,
+        before.release_id,
+    )
+    assert failed.provenance and failed.provenance.actor == RECORDER.actor
+    return done.head
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "bad_reply",
+        "workspace_changed",
+        "pin_changed",
+        "slot_revoked",
+        "scope_retired",
+        "transport_error",
+    ],
+)
+def test_failed_turn_to_next_completion(tmp_path: Path, event: g.AbortReason) -> None:
+    r = Room(tmp_path)
+    released = 0
+    original = r.subject
+
+    def drift() -> None:
+        nonlocal released
+        if event == "workspace_changed":
+            r.changes = (replace(r.changes[0], after=b"updated"),)
+        elif event == "pin_changed":
+            advance_subject(r)
+        elif event == "slot_revoked":
+            released = terminate_watcher(r)
+        elif event == "scope_retired":
+            revoke_scope(r, r.watcher.intake.scope)
+        elif event == "transport_error":
+            raise ConnectionError("privatefixture")
+
+    r.transport.observe = drift
+    if event == "bad_reply":
+        r.transport.answers = ()
+    claim = r.consume()
+    r.transport.observe = None
+    assert claim.head and claim.verdict == "hold" and len(r.transport.attempts) == 1, (
+        claim.reason
+    )
+    assert "privatefixture" not in repr(claim)
+    affected = (
+        (original.binding.pending,)
+        if event in ("workspace_changed", "pin_changed")
+        else ()
+    )
+    proof = abort_proof(claim.head, event, affected)
+    failed = close_failed(r, proof)
+    assert (
+        recorder_only(r, proof).verdict == "hold"
+        and r.store.check_current(failed).status == "current"
+    )
+    if event == "scope_retired":
+        released = terminate_watcher(r)
+    if released:
+        replace_watcher(r, released)
+    if event != "pin_changed":
+        advance_subject(
+            r,
+            detail="Two receipts"
+            if event == "workspace_changed"
+            else "Fresh observation",
+        )
+    completed = r.consume()
+    assert completed.verdict == "allow" and completed.head, completed.reason
+    assert (
+        len(r.transport.attempts) == 2
+        and len({a[1] for a in r.transport.attempts}) == 2
+    )
+    assert g.rebuild_watch_state(r.store, GROUP).last == "confirmed"
+    assert (
+        r.subject.checkpoint
+        and r.store.check_current(r.subject.checkpoint).status == "held"
+    )
+
+
+def test_abort_needs_bound_failure_evidence(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    claim = r.consume()
+    assert claim.head
+    proof = abort_proof(claim.head, "timeout")
+    assert r.consume(proof=proof).verdict == "hold"
+    permit_proof(r, proof)
+    for wrong in (
+        replace(proof, cause="bad_reply"),
+        replace(proof, evidence=ref("other")),
+        replace(proof, recorder=ROOT),
+        replace(proof, evidence=None),
+        replace(proof, cause=None),
+    ):
+        assert r.consume(proof=wrong).verdict == "hold"
+        assert r.store.check_current(claim.head).status == "current"
+    assert len(r.transport.attempts) == 1
+    close_failed(r, proof)
+
+
+def test_failed_same_input_only_one_reestablished_hold(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.answers = ()
+    claim = r.consume()
+    assert claim.head
+    close_failed(r, abort_proof(claim.head))
+    assert r.consume().reason == "aborted"
+    advance_subject(r, detail="Two receipts")
+    r.transport.answers = ()
+    second = r.consume()
+    assert second.head and second.reason == claim.reason, second.reason
+    close_failed(r, abort_proof(second.head))
+    (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").unlink()
+    r.store.rebuild()
+    assert r.consume().verdict == "hold"
+    assert unrelated_turn(r).verdict == "allow"
+    replace_watcher(r, terminate_watcher(r))
+    with pytest.raises(HarnessError, match="decision_event_reused"):
+        advance_subject(r, detail="Two receipts")
+    assert r.consume().verdict == "hold"
+    assert len(r.transport.attempts) == 3  # Two failed watches plus the unrelated turn.
+    advance_subject(r, detail="Actually changed")
+    assert r.consume().verdict == "allow"
+
+
+@pytest.mark.parametrize("retirement", ["renew", "revoke", "ancestor", "expire"])
+def test_retired_completed_head_requires_new_slot(
+    tmp_path: Path, retirement: str
+) -> None:
+    r = Room(tmp_path)
+    if retirement == "expire":
+        r.watcher = replace(
+            r.watcher,
+            approved=replace(r.watcher.approved, expires=clock.utc_stamp(10**9)),
+        )
+    r.watcher = renew_scope(r, r.watcher)
+    r.batch = replace(r.batch, request=r.watcher)
+    done = r.consume()
+    assert done.head and done.verdict == "allow", done.reason
+    if retirement == "expire":
+        r.timer.advance(2)
+    elif retirement == "renew":
+        r.watcher = renew_scope(r, r.watcher)
+        r.batch = replace(r.batch, request=r.watcher)
+    else:
+        revoke_scope(
+            r,
+            r.watcher.approved.parent
+            if retirement == "ancestor"
+            else r.watcher.intake.scope,
+        )
+    assert g.rebuild_watch_state(r.store, GROUP).last == "confirmed"
+    text = (g.watch_directory(r.store, GROUP) / "WATCH_STATE.md").read_text()
+    assert '"retired":true' in text and '"usable":false' in text
+    assert r.consume().verdict == "hold"
+    advance_subject(r)
+    assert r.consume().verdict == "hold" and len(r.transport.attempts) == 1
+    replace_watcher(r, terminate_watcher(r))
+    next_watch = r.consume()
+    assert next_watch.verdict == "allow" and next_watch.head, next_watch.reason
+    assert (
+        next_watch.head.ref.key.scope_revision == 2 and len(r.transport.attempts) == 2
+    )
+
+
+def unrelated_turn(r: Room, *, name: str = "elsewhere") -> g.Result:
+    old = (r.batch, r.subject, r.changes, r.transport.answers)
+    r.changes = ()
+    req = r.setup(name, "writer", "edit")
+    r.subject = r.challenge(req)
+    r.batch = replace(r.batch, subjects=(r.subject,), windows=(), advisory=False)
+    r.transport.answers = (answer(r.subject.question),)
+    try:
+        return r.consume()
+    finally:
+        r.batch, r.subject, r.changes, r.transport.answers = old
+
+
+def test_advisory_survives_renewal_and_unrelated_turn(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    r.transport.answers = ()
+    failed = r.consume()
+    assert failed.head
+    close_failed(r, abort_proof(failed.head))
+    assert unrelated_turn(r).verdict == "allow"
+    r.writer = renew_scope(r, r.writer)
+    scope_pin = r.writer.intake.scope
+    assert scope_pin
+    r.subject = replace(r.subject, binding=replace(r.subject.binding, scope=scope_pin))
+    r.batch = replace(r.batch, subjects=(r.subject,))
+    r.transport.answers = (answer(r.subject.question),)
+    assert r.consume().verdict == "hold" and len(r.transport.attempts) == 2
+
+
+def test_cursor_survives_renewal_then_drops_at_revocation(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    w, source = feed(1)
+    page = source.pages[w.after]
+    assert page
+    source.pages[w.after] = replace(
+        page, items=(replace(page.items[0], completed=False),)
+    )
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).verdict == "report"
+    req = renew_scope(r, r.writer)
+    assert unrelated_turn(r).verdict == "allow"
+    state = g.rebuild_watch_state(r.store, GROUP)
+    (cursor,) = state.cursors
+    assert (
+        cursor.position == w.through
+        and cursor.unresolved == (w.through,)
+        and cursor.scope == req.intake.scope
+    )
+    revoke_scope(r, req.intake.scope)
+    assert unrelated_turn(r, name="third").verdict == "report"
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert not state.cursors and "rebaseline" in state.gaps
+
+
+def test_abort_preserves_pre_turn_and_recheck_budget(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    w, source = feed(1)
+    r.batch = replace(r.batch, windows=(w,))
+    assert r.consume(source=source).verdict == "allow"
+    before = g.rebuild_watch_state(r.store, GROUP)
+    advance_subject(r)
+    r.batch = replace(r.batch, windows=())
+    r.transport.answers = ()
+    claim = r.consume()
+    assert claim.head and claim.verdict == "hold"
+    close_failed(r, abort_proof(claim.head))
+    state = g.rebuild_watch_state(r.store, GROUP)
+    assert state.cursors == before.cursors and not state.active[0].rechecked
+    advance_subject(r)
+    assert r.consume().verdict == "allow"
+    advance_subject(r, detail="Another change")
+    assert r.consume().reason == "replan"
+
+
+def test_abort_cannot_replace_a_newer_turn(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.transport.timeout = True
+    first = r.consume()
+    assert first.head
+    old = abort_proof(first.head, "timeout")
+    close_failed(r, old)
+    advance_subject(r)
+    newer = r.consume()
+    assert newer.head and newer.head != first.head
+    assert r.consume(proof=old).verdict == "hold"
+    assert r.store.check_current(newer.head).status == "current"
+    assert len(r.transport.attempts) == 2
+
+
+@pytest.mark.parametrize("event", ["renewed", "retired"])
+def test_binding_lost_under_action_scope_change(tmp_path: Path, event: str) -> None:
+    r = Room(tmp_path)
+    held = r.subject.checkpoint
+    assert held
+    if event == "renewed":
+        req = renew_scope(r, r.writer)
+        assert (
+            scope.check_current_scope(
+                r.store, req, r.action.destinations, verifier=r
+            ).verdict
+            == "allow"
+        )
+        with pytest.raises(HarnessError, match="watch_replan"):
+            r.challenge(req, previous=r.subject)
+        with pytest.raises(HarnessError, match="premise_invalid"):
+            r.challenge(req, previous=r.subject, detail="Fresh observation")
+    else:
+        revoke_scope(r, r.writer.intake.scope)
+    result = r.consume()
+    assert (
+        result.verdict == "hold"
+        and result.reason == "action-scope-" + event
+        and result.needs_lead_replan
+    )
+    assert not result.head and not r.transport.attempts
+    prior = r.store.check_current(held)
+    assert prior.version == held and prior.status == "invalidated"
+
+
+def test_abort_can_retry_only_innocent_peer(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    r.changes = ()
+    advance_subject(r)
+    other = r.setup("elsewhere", "writer", "edit")
+    peer = r.challenge(other)
+    r.batch = replace(r.batch, subjects=(r.subject, peer))
+    r.transport.answers = ()
+    claim = r.consume()
+    assert claim.head and claim.cost.sent == 1, claim.reason
+    abort = abort_proof(claim.head, "workspace_changed", (r.subject.binding.pending,))
+    closed = close_failed(r, abort)
+    old = r.store.check_current(closed).record
+    assert isinstance(old, d.Observation) and old.coverage.expected == 2
+    with pytest.raises(HarnessError, match="watch_replan"):
+        r.challenge(r.writer, previous=r.subject, detail="New evidence")
+    fresh = r.challenge(other, previous=peer)
+    r.batch = replace(r.batch, subjects=(fresh,))
+    r.transport.answers = (answer(fresh.question),)
+    seen = r.consume()
+    assert seen.verdict == "allow" and len(r.transport.attempts) == 2, seen.reason
+
+
+def test_withdrawn_group_is_not_a_retired_parent(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    first = r.consume()
+    assert first.head
+    r.store.invalidate(
+        first.head.ref,
+        "stale_observation",
+        expected_revision=first.head.revision,
+        event_id=ref("withdraw observation")[:32],
+        sequence=first.head.revision + 1,
+        provenance=ROOT,
+    )
+    with pytest.raises(HarnessError, match="watch_state"):
+        g.rebuild_watch_state(r.store, GROUP)
+    advance_subject(r)
+    assert r.consume().reason == "state" and len(r.transport.attempts) == 1
+
+
+def test_recorder_close_fences_late_reply(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+
+    def close_while_running() -> None:
+        state = g.rebuild_watch_state(r.store, GROUP)
+        assert state.last == "claimed"
+        observation = r.store.read_family(
+            GROUP, "watch", "observation", ref(json.dumps("watch"))
+        )
+        assert observation.version
+        close_failed(r, abort_proof(observation.version, "timeout"))
+
+    r.transport.observe = close_while_running
+    stale = r.consume()
+    assert stale.verdict == "hold" and not stale.findings
+    assert g.rebuild_watch_state(r.store, GROUP).last == "aborted"
+    assert len(r.transport.attempts) == 1
+
+
+def test_unrecognized_checkpoint_lineage_goes_to_lead(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    held = r.subject.checkpoint
+    assert held
+    prior = r.store.check_current(held)
+    assert prior.provenance and isinstance(prior.record, d.PremiseCheckpoint)
+    different = p.record_hold(
+        r.store,
+        d.Event(
+            held.ref, ref("independent hold")[:32], 2, prior.provenance, prior.record
+        ),
+        expected=held,
+        request=r.writer,
+        destinations=r.action.destinations,
+        verifier=r,
+    )
+    r.subject = replace(
+        r.subject,
+        checkpoint=different.version,
+        question=replace(r.subject.question, generation=2),
+    )
+    r.batch = replace(r.batch, subjects=(r.subject,))
+    result = r.consume()
+    assert (
+        result.needs_lead_replan
+        and result.verdict == "hold"
+        and not r.transport.attempts
+    )
+
+
+def test_large_sequence_on_legacy_claim_is_a_floor(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    append = r.store.append
+
+    def higher(event: d.Event, **kwargs: Any) -> d.Receipt:
+        return append(replace(event, sequence=77), **kwargs)
+
+    with patch.object(r.store, "append", side_effect=higher):
+        claim = r.consume()
+    assert claim.head and claim.verdict == "hold" and not r.transport.attempts
+    closed = close_failed(r, abort_proof(claim.head, "pre_send_abort"))
+    assert r.store.check_current(closed).sequence == 78
+    advance_subject(r)
+    done = r.consume()
+    assert done.head and r.store.check_current(done.head).sequence == 80
+
+
+def test_loss_after_terminal_commit_is_rebuilt_without_resend(tmp_path: Path) -> None:
+    r = Room(tmp_path)
+    original = g.rebuild_watch_state
+
+    def project(store: d.DecisionStore, group: str) -> g.State:
+        if r.transport.attempts:
+            raise OSError
+        return original(store, group)
+
+    with patch.object(g, "rebuild_watch_state", side_effect=project):
+        failed = r.consume()
+    assert failed.head and failed.head.revision == 2 and failed.verdict == "hold"
+    assert g.rebuild_watch_state(r.store, GROUP).last == "confirmed"
+    assert r.consume().reason == "duplicate" and len(r.transport.attempts) == 1
+
+
+def test_after_escalation_before_completion_can_only_abort(tmp_path: Path) -> None:
+    r = Room(tmp_path, routine=True)
+    r.transport.answers = (answer(r.subject.question, "REFUTED"),)
+    append = r.store.append
+    held: list[d.VersionRef] = []
+
+    def interrupt(event: d.Event, **kwargs: Any) -> d.Receipt:
+        if (
+            isinstance(event.body, d.Observation)
+            and event.body.outcome == d.ObservationStatus.OK
+        ):
+            raise OSError
+        receipt = append(event, **kwargs)
+        if isinstance(event.body, d.PremiseCheckpoint):
+            held.append(receipt.version)
+        return receipt
+
+    with patch.object(r.store, "append", side_effect=interrupt):
+        claim = r.consume()
+    assert claim.head and claim.verdict == "hold" and len(held) == 1
+    proof = g.Reconciliation(
+        claim.head, "confirmed", RECORDER, g.Reply(r.run, r.transport.answers)
+    )
+    permit_proof(r, proof)
+    assert r.consume(proof=proof).verdict == "hold"
+    close_failed(
+        r, abort_proof(claim.head, "pin_changed", (r.subject.binding.pending,))
+    )
+    assert (
+        r.store.check_current(held[0]).status == "held"
+        and len(r.transport.attempts) == 1
+    )
