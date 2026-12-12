@@ -283,6 +283,7 @@ class WatchDecision:
     reason: str | None
     answers: tuple[Verdict, ...] = ()
     contradictions: tuple[str, ...] = ()
+    problems: tuple[tuple[str, str], ...] = ()
 
 
 def validate_verdicts(
@@ -303,34 +304,61 @@ def validate_verdicts(
         return WatchDecision(False, "execution-changed")
     if (
         type(challenges) is not tuple
-        or not challenges
         or any(type(c) is not Challenge for c in challenges)
         or type(replies) is not tuple
         or any(type(r) is not Verdict for r in replies)
-        or len(replies) != len(challenges)
     ):
         return WatchDecision(False, "incomplete")
     group = _Group(tuple(c.actor for c in challenges))
-    if conflict := group.conflict(executed):
+    # Keep the original refusal precedence for 2F, including the last reply
+    # for a repeated premise. Never let a short batch hide the other defects.
+    reason: str | None = None
+    if not challenges or len(replies) != len(challenges):
+        reason = "incomplete"
+    elif conflict := group.conflict(executed):
         return WatchDecision(False, conflict)
-    by_id = {r.premise: r for r in replies}
+    expected = {c.actor.premise for c in challenges}
+    by_id: dict[str, list[Verdict]] = {}
+    surplus: list[tuple[str, str]] = []
+    for reply in replies:
+        if reply.premise in by_id:
+            surplus.append((reply.premise, "duplicate"))
+        elif reply.premise not in expected:
+            surplus.append((reply.premise, "extra"))
+        by_id.setdefault(reply.premise, []).append(reply)
+    problems: list[tuple[str, str]] = []
     answers: list[Verdict] = []
     contradictions: list[str] = []
     for c in challenges:
-        answer = by_id.pop(c.actor.premise, None)
-        if answer is None:
-            return WatchDecision(False, "inventory")
-        if answer.generation != c.generation or answer.revision != c.revision:
-            return WatchDecision(False, "stale-verdict")
-        if answer.anchor not in c.anchors or (answer.anchor.kind == "checkpoint") != (
-            answer.status == "UNPROVEN"
-        ):
-            return WatchDecision(False, "unanchored")
+        received = by_id.pop(c.actor.premise, None)
+        if not received:
+            reason = reason or "inventory"
+            problems.append((c.actor.premise, "missing"))
+            continue
+        # Disjoint buckets. Each received reply is inspected once, even
+        # when a later duplicate would hide a defect in the first one.
+        anchors = c.anchors if len(received) == 1 else set(c.anchors)
+        for reply in received:
+            if reply.generation != c.generation or reply.revision != c.revision:
+                if reply is received[-1]:
+                    reason = reason or "stale-verdict"
+                problems.append((reply.premise, "stale-verdict"))
+            if reply.anchor not in anchors or (reply.anchor.kind == "checkpoint") != (
+                reply.status == "UNPROVEN"
+            ):
+                if reply is received[-1]:
+                    reason = reason or "unanchored"
+                problems.append((reply.premise, "unanchored"))
+        answer = received[-1]
         if answer.status == "REFUTED" and (
             c.blocking or answer.severity in ("CRITICAL", "HIGH")
         ):
             contradictions.append(answer.premise)
         answers.append(answer)
+    if reason or surplus:
+        return WatchDecision(
+            False, reason or "inventory", problems=tuple(problems + surplus)
+        )
     return WatchDecision(True, None, tuple(answers), tuple(contradictions))
 
 
