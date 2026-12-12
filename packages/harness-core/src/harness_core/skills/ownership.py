@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
@@ -49,7 +50,7 @@ def identity_unavailable() -> str:
     return "skill_identity_unsupported"
 
 
-def copy_generation(path: Path) -> str | None:
+def copy_generation(path: Path, dir_fd: int | None = None) -> str | None:
     """A directory inode may be recycled immediately after removal.
 
     Linux file_handle is an opaque filesystem identity, distinct across
@@ -73,7 +74,9 @@ def copy_generation(path: Path) -> str | None:
     name_to_handle.restype = ctypes.c_int
     handle = Handle(128)
     mount = ctypes.c_int()
-    with tree.directory(path.parent) as parent:
+    with (
+        tree.directory(path.parent) if dir_fd is None else nullcontext(dir_fd)
+    ) as parent:
         ctypes.set_errno(0)
         if name_to_handle(
             parent, os.fsencode(path.name), ctypes.byref(handle), ctypes.byref(mount), 0
@@ -138,12 +141,13 @@ def stable_identity(scratch: Path) -> bool | None:
         return _PROVEN[volume]
 
 
-def identify(path: Path) -> Identity | None:
+def identify(path: Path, *, dir_fd: int | None = None) -> Identity | None:
+    name = path if dir_fd is None else path.name
     try:
-        info = path.lstat()
+        info = os.lstat(name, dir_fd=dir_fd)
     except FileNotFoundError:
         return None
-    target = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+    target = os.readlink(name, dir_fd=dir_fd) if stat.S_ISLNK(info.st_mode) else None
     mode = (
         "link"
         if target is not None
@@ -151,7 +155,7 @@ def identify(path: Path) -> Identity | None:
         if stat.S_ISDIR(info.st_mode)
         else "other"
     )
-    generation = copy_generation(path) if mode == "copy" else None
+    generation = copy_generation(path, dir_fd) if mode == "copy" else None
     return Identity(mode, info.st_uid, info.st_dev, info.st_ino, target, generation)
 
 
@@ -163,6 +167,7 @@ class Pending:
     previous_pin: str | None
     previous_identity: Identity | None = None
     aborting: bool = False
+    quarantine: str | None = None
 
     def document(self) -> dict[str, files.JSON]:
         # Keep prepared receipts from the original schema readable. A missing
@@ -172,6 +177,8 @@ class Pending:
             del data["previous_identity"]
         if not self.aborting:
             del data["aborting"]
+        if self.quarantine is None:
+            del data["quarantine"]
         return data
 
 
@@ -243,6 +250,9 @@ def _parse(value: object) -> Receipt:
             previous = op.get("previous_identity")
             if previous is not None and prior is None:
                 raise ValueError
+            quarantine = op.get("quarantine")
+            if quarantine is not None:
+                quarantine = safe_name(quarantine, what="quarantine")
             pending = Pending(
                 _identity(op["old"]) if op["old"] else None,
                 stage,
@@ -250,6 +260,7 @@ def _parse(value: object) -> Receipt:
                 prior,
                 _identity(previous) if previous is not None else None,
                 aborting,
+                quarantine,
             )
         record = Receipt(
             data["destination_key"],

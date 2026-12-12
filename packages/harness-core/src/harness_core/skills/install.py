@@ -24,29 +24,23 @@ def _sync(path: Path) -> None:
 
 
 def _copy(source: Path, destination: Path, *, preserve_links: bool = False) -> None:
-    """Exclusive root creation. Flush children before restoring the directory mode."""
-    destination.mkdir(mode=0o700)
-    try:
-        for path in source.iterdir():
-            target = destination / path.name
-            info = path.lstat()
-            if stat.S_ISDIR(info.st_mode):
-                _copy(path, target, preserve_links=preserve_links)
-            elif stat.S_ISREG(info.st_mode):
-                files.atomic_write(
-                    target, tree.read(path, info), mode=info.st_mode & 0o777
-                )
-            elif preserve_links and stat.S_ISLNK(info.st_mode):
-                target.symlink_to(os.readlink(path))
-            else:
-                raise HarnessError("skill_tree_type")
-        with tree.directory(destination) as fd:
-            os.fchmod(fd, source.lstat().st_mode & 0o777)
-            os.fsync(fd)
-        _sync(destination.parent)
-    except BaseException:
-        shutil.rmtree(destination)
-        raise
+    """Populate an exclusively created root. Only the owner may retire the root."""
+    for path in source.iterdir():
+        target = destination / path.name
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            target.mkdir(mode=0o700)
+            _copy(path, target, preserve_links=preserve_links)
+        elif stat.S_ISREG(info.st_mode):
+            files.atomic_write(target, tree.read(path, info), mode=info.st_mode & 0o777)
+        elif preserve_links and stat.S_ISLNK(info.st_mode):
+            target.symlink_to(os.readlink(path))
+        else:
+            raise HarnessError("skill_tree_type")
+    with tree.directory(destination) as fd:
+        os.fchmod(fd, source.lstat().st_mode & 0o777)
+        os.fsync(fd)
+    _sync(destination.parent)
 
 
 def _same_backup(left: Path, right: Path) -> bool:
@@ -76,6 +70,24 @@ def _work(dest: Destination, pending: Pending) -> Path:
     if pending.old and pending.old.mode == "copy":
         return dest.private / "backups"
     return dest.private / "staging"
+
+
+def _quarantine(dest: Destination, plan: Pending, mode: str) -> Path:
+    """Prove exclusive moves for abort and for retiring the previous entry."""
+    work = _work(dest, plan)
+    if not swap.supported(work, mode, None) or (
+        plan.old
+        and plan.old.mode != mode
+        and not swap.supported(work, plan.old.mode, None)
+    ):
+        raise HarnessError("skill_quarantine_unsupported")
+    root = files.ensure_private_dir(
+        (work if plan.cross else dest.private) / "quarantine"
+    )
+    if root.stat().st_dev != work.stat().st_dev:
+        raise HarnessError("skill_stage_unavailable")
+    _sync(root.parent)
+    return root
 
 
 def _prepare(
@@ -122,27 +134,39 @@ def _prepare(
             raise HarnessError("skill_identity_unproven")
         swap.require_supported(work, "copy", "copy")
     swap.require_supported(work, dest.mode, old.mode if old else None)
+    if old is not None:
+        _quarantine(dest, pending, dest.mode)
     stage = work / name
     try:
         if backup and pending.cross:
             target = files.ensure_private_dir(dest.private / "backups") / name
+            target.mkdir(mode=0o700)
             _copy(dest.path, target, preserve_links=True)
             if not _same_backup(dest.path, target):
                 raise HarnessError("skill_backup_conflict")
         if dest.mode == "link":
             stage.symlink_to(dest.source)
         else:
-            _copy(dest.source, stage)
+            stage.mkdir(mode=0o700)
     except FileExistsError:
         raise HarnessError("skill_stage_occupied") from None
-    _sync(work)
     identity = identify(stage)
     if identity is None:
         raise HarnessError("skill_stage_missing")
+    if identity.mode != dest.mode or (
+        identity.mode == "link" and identity.target != str(dest.source)
+    ):
+        raise HarnessError("skill_identity_changed")
     if identity.mode == "copy" and identity.copy_id is None:
-        shutil.rmtree(stage)
         raise HarnessError("skill_identity_unsupported")
     record = Receipt(dest.key, dest.path.name, identity, pin, generation, pending)
+    try:
+        if identity.mode == "copy":
+            _copy(dest.source, stage)
+        _sync(work)
+    except BaseException:
+        abort(dest, record)
+        raise
     dest.save(record)
     return record
 
@@ -161,33 +185,91 @@ def _verify(
         raise HarnessError(issue)
 
 
-def _retain(dest: Destination, pending: Pending, stage: Path) -> Path | None:
+def _discard(
+    dest: Destination,
+    record: Receipt,
+    plan: Pending,
+    expected: Identity,
+    *,
+    backup: Path | None = None,
+) -> None:
+    """Capture exclusively before cleanup. Never delete using the shared stage name."""
+    work = _work(dest, plan)
+    stage = work / plan.stage
+    root = _quarantine(dest, plan, record.identity.mode)
+    name = plan.quarantine
+    if name is None:
+        name = secrets.token_hex(16)
+        # A retry must find a captured object even if the rename completed
+        # before either directory sync or before the receipt could be cleared.
+        dest.save(replace(record, pending=replace(plan, quarantine=name)))
+    held = root / name
+    with (
+        tree.directory(work, owned=True) as src,
+        tree.directory(root, owned=True) as dst,
+    ):
+        if os.fstat(dst).st_mode & 0o077:
+            raise HarnessError("skill_stage_unavailable")
+        staged = identify(stage)
+        try:
+            if staged is not None:
+                if staged != expected:
+                    raise HarnessError("skill_identity_changed")
+                swap.move_at(src, stage.name, dst, name)
+            captured = ownership.identify(held, dir_fd=dst)
+            if captured is None:
+                if staged is not None:
+                    raise HarnessError("skill_identity_changed")
+                # Restart after removal and before the committed receipt.
+            elif captured != expected:
+                swap.move_at(dst, name, src, stage.name)
+                raise HarnessError("skill_identity_changed")
+            elif backup is not None and not _same_backup(held, backup):
+                swap.move_at(dst, name, src, stage.name)
+                raise HarnessError("skill_backup_conflict")
+            elif expected.mode == "copy":
+                shutil.rmtree(name, dir_fd=dst)
+            else:
+                os.unlink(name, dir_fd=dst)
+        except FileExistsError:
+            # A collision on capture or return must preserve both entries.
+            raise HarnessError("skill_stage_occupied") from None
+        os.fsync(dst)
+        os.fsync(src)
+        if identify(stage) is not None:
+            raise HarnessError("skill_stage_occupied")
+
+
+def _retain(
+    dest: Destination, record: Receipt, pending: Pending, stage: Path
+) -> Path | None:
     """On a separate volume the old tree must still equal the durable backup."""
     old = pending.old
-    displaced = identify(stage)
     if old and old.mode == "copy":
         backup = dest.private / "backups" / pending.stage
         if not pending.cross:
-            if displaced != old:
+            if identify(stage) != old:
                 raise HarnessError("skill_backup_conflict")
-        elif displaced is not None:
-            if displaced != old or not _same_backup(stage, backup):
-                raise HarnessError("skill_backup_conflict")
-            shutil.rmtree(stage)
         elif not backup.is_dir():
             raise HarnessError("skill_backup_conflict")
+        else:
+            _discard(dest, record, pending, old, backup=backup)
         return backup
-    if displaced is not None:
-        if displaced != old or displaced.mode != "link":
-            raise HarnessError("skill_identity_changed")
-        stage.unlink()
+    if old is not None:
+        _discard(dest, record, pending, old)
+    elif identify(stage) is not None:
+        raise HarnessError("skill_identity_changed")
     return None
 
 
 def abort(dest: Destination, record: Receipt) -> Receipt | None:
     """Undo an unpublished intent under the destination lock. Never remove the occupant."""
     plan = record.pending
-    if plan is None or identify(dest.path) == record.identity:
+    if (
+        plan is None
+        or identify(dest.path) == record.identity
+        or (plan.quarantine is not None and not plan.aborting)
+    ):
         raise HarnessError("skill_pending_conflict")
     restore = None
     if plan.previous_pin is not None:
@@ -201,21 +283,7 @@ def abort(dest: Destination, record: Receipt) -> Receipt | None:
             release_id=plan.previous_pin,
             generation=record.generation - 1,
         )
-    stage = _work(dest, plan) / plan.stage
-    if not plan.aborting:
-        if identify(stage) != record.identity:
-            raise HarnessError("skill_identity_changed")
-        # A crash after stage removal must resume cleanup, never publication.
-        dest.save(replace(record, pending=replace(plan, aborting=True)))
-    staged = identify(stage)
-    if staged is not None:
-        if staged != record.identity:
-            raise HarnessError("skill_identity_changed")
-        if staged.mode == "copy":
-            shutil.rmtree(stage)
-        else:
-            stage.unlink()
-    _sync(stage.parent)
+    _discard(dest, record, replace(plan, aborting=True), record.identity)
     dest.save(restore)
     return restore
 
@@ -240,6 +308,10 @@ def install(
         raise HarnessError("skill_pending_conflict")
     stage = _work(dest, plan) / plan.stage
     if identify(dest.path) != record.identity:
+        if plan.quarantine is not None:
+            raise HarnessError("skill_pending_conflict")
+        if previous and previous.pending and plan.old is not None:
+            _quarantine(dest, plan, record.identity.mode)
         _verify(dest, stage, record, manifest, visit)
         verify_source()
         if identify(dest.path) != plan.old:
@@ -252,7 +324,7 @@ def install(
         )
     # A non-cooperating writer can replace the occupant just before exchange.
     # Check before reading or cleaning the displaced tree, also during recovery.
-    if plan.old is not None:
+    if plan.old is not None and plan.quarantine is None:
         displaced = identify(stage)
         if displaced is not None and displaced != plan.old:
             if identify(dest.path) != record.identity:
@@ -263,7 +335,7 @@ def install(
             abort(dest, record)
             raise HarnessError("skill_path_occupied")
     _verify(dest, dest.path, record, manifest, visit)
-    backup = _retain(dest, plan, stage)
+    backup = _retain(dest, record, plan, stage)
     _sync(stage.parent)
     _sync(dest.path.parent)
     dest.save(replace(record, pending=None))

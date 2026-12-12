@@ -41,13 +41,18 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
+def move_at(
+    src: int, name: str, dst: int, target: str, *, exchange: bool = False
+) -> None:
+    """Keep both directories pinned through the rename and durability barriers."""
+    _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
+    os.fsync(dst)
+    os.fsync(src)
+
+
 def _move(stage: Path, destination: Path, *, exchange: bool) -> None:
     with tree.directory(stage.parent) as src, tree.directory(destination.parent) as dst:
-        _rename(
-            src, os.fsencode(stage.name), dst, os.fsencode(destination.name), exchange
-        )
-        os.fsync(dst)
-        os.fsync(src)
+        move_at(src, stage.name, dst, destination.name, exchange=exchange)
 
 
 def exchange_back(stage: Path, dest: Path) -> None:
