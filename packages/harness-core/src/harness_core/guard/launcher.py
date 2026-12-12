@@ -27,11 +27,11 @@ def command(state: Path) -> str:
     fault = shlex.quote(str(state / "fault"))
     return f"""# {MARKER}
 raw=$(/bin/cat 2>/dev/null) || exit 0
-case "$raw" in *git*) ;; *) exit 0 ;; esac
+case "$raw" in *[gG][iI][tT]*) ;; *) exit 0 ;; esac
 case "$raw" in {verbs}) ;; *) exit 0 ;; esac
 if reply=$(printf '%s' "$raw" | {shlex.join(argv)} 2>/dev/null); then
     [ -z "$reply" ] || printf '%s\\n' "$reply"
 else
-    [ -d {fault} ] || (umask 077; /bin/mkdir {fault}) 2>/dev/null || :
+    [ -d {fault} ] || (umask 077; /bin/mkdir -p {fault}) 2>/dev/null || :
 fi
 exit 0"""

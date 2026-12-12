@@ -310,7 +310,7 @@ def calls(
                     if len(args) > 1 and args[-1] != "-"
                     else None
                 )
-            elif name == "git":
+            elif name.lower() == "git":
                 path, argv = _git(args[1:], effective)
                 if path is not None and argv:
                     yield path, argv, substitution

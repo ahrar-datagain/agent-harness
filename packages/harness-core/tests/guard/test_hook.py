@@ -89,6 +89,19 @@ def test_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not shell(script, "echo 'git reset --hard'", tmp_path)
     assert not shell(script, "git add -u -- a", tmp_path)
     assert not (tmp_path / "fault").exists()
+    for binary in ("GIT", "Git", "/usr/bin/gIt"):
+        assert shell(script, f"{binary} add .", tmp_path) == out
+        assert not shell(script, f"{binary} add -- a", tmp_path)
+
+
+def test_missing_state_on_startup_failure(tmp_path: Path) -> None:
+    state = tmp_path / "missing" / "guard"
+    script = launcher.command(state).replace(shlex.quote(sys.executable), "/missing")
+    assert not shell(script, "git status", tmp_path)
+    assert not state.exists()
+    assert not shell(script, "git add .", tmp_path)
+    assert (state / "fault").is_dir()
+    assert (state / "fault").stat().st_mode & 0o077 == 0
 
 
 def test_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,12 +232,12 @@ def test_registered_text_is_stable() -> None:
         pinned
         == r"""# agent-harness-guard-v1
 raw=$(/bin/cat 2>/dev/null) || exit 0
-case "$raw" in *git*) ;; *) exit 0 ;; esac
+case "$raw" in *[gG][iI][tT]*) ;; *) exit 0 ;; esac
 case "$raw" in *add*|*commit*|*reset*|*checkout*|*restore*|*clean*|*stash*|*push*|*switch*) ;; *) exit 0 ;; esac
 if reply=$(printf '%s' "$raw" | python -I -S -B -c 'import sys; sys.path.append(sys.argv[1]); from guard.hook import run; run()' /example/core /example/state 2>/dev/null); then
     [ -z "$reply" ] || printf '%s\n' "$reply"
 else
-    [ -d /example/state/fault ] || (umask 077; /bin/mkdir /example/state/fault) 2>/dev/null || :
+    [ -d /example/state/fault ] || (umask 077; /bin/mkdir -p /example/state/fault) 2>/dev/null || :
 fi
 exit 0"""
     )

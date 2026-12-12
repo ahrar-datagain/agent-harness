@@ -82,11 +82,11 @@ The examples below explain decisions. Do not run the refused commands.
 
 | Rule | Stops | What to do instead |
 | --- | --- | --- |
-| `add`, `commit` | Staging everything with `-A`, `-u`, `--all`, `.`, `:/` or `*`, committing with `-a` or a sweeping path | Stage new files with `git add -- <your files>`. Use `git commit -m 'describe the change' -- <your files>` so a colleague’s staged work stays out. During a merge stage resolutions by name and review the index before a plain commit. |
+| `add`, `commit` | Staging everything with `-A`, `-u`, `--all`, `.`, `..`, `:/`, `:(top)` or `*`, committing with `-a` or a sweeping path | Stage new files with `git add -- <your files>`. Use `git commit -m 'describe the change' -- <your files>` so a colleague’s staged work stays out. During a merge stage resolutions by name and review the index before a plain commit. |
 | `reset`, `restore`, `checkout` | `reset --hard`, a broad checkout or restore, forced checkout or switch, including `switch --discard-changes` | Review `git diff HEAD` first. Restore a specific file only when you own its changes. |
 | `clean` | Forced clean without a specific path | Preview with `git clean -nd` and choose only your paths. |
 | `stash` | Everything except `list`, `show` and `create`. The stash is shared even across linked worktrees. | Inspect a committed file with `git show HEAD:src/a.py` or unpack `git archive HEAD` into a new empty folder. |
-| `push` | Forcing or deleting `main`, `master` or the branch identified by the remote’s local symbolic HEAD | Push to a new topic branch. The guard checks local references without contacting the remote. |
+| `push` | Forcing or deleting `main`, `master` or the branch identified by the remote’s local symbolic HEAD, including forced matching branches and pruning with an all-branches wildcard | Push to a new topic branch. The guard checks local references without contacting the remote. |
 
 Named paths and folders pass, including `git add -A -- src/a.py`,
 `git checkout -f -- src/a.py` and `git clean -f -- build/example`.
@@ -94,7 +94,8 @@ Dry runs and interactive patch selection for add and restore pass.
 In a linked worktree, add and commit pass too. The other rules still apply.
 
 The guard recognizes literal commands after `cd`, `git -C`, common wrappers
-such as `timeout`, and nested shell commands. Mentioning a command in a
+such as `timeout`, and nested shell commands, including process substitutions
+like `<(…)` and `>(…)`. Mentioning a command in a
 message is fine. Backticks in double quotes actually execute a command.
 Use single quotes or put the message in a file.
 
@@ -154,6 +155,9 @@ empty slot for reuse. Otherwise removal deletes the registration receipt.
   problem and repeat the add step to check the launcher and clear it.
 
 ## Limits
+
+Codex checks mixed-case program names such as `Git` and `GIT`, while
+Claude Code’s `Bash(*git*)` filter only selects calls containing lowercase `git`.
 
 Unknown directories, missing repositories, new repositories created by
 the command, and temporary checkouts under `TMPDIR`, `/tmp`,
