@@ -224,7 +224,11 @@ def _errno_number(exc: BaseException) -> int | None:
 def _errno_name(number: int | None) -> str | None:
     if number is None:
         return None
-    return _errno.errorcode.get(number, f"E{number}")
+    try:
+        name = _errno.errorcode.get(number, f"E{number}")
+    except ValueError:  # over the decimal digit limit
+        return _REDACTED
+    return name if _ok(name, _TOKEN_RE) else _REDACTED
 
 
 def _class_name(exc: BaseException) -> str:
@@ -525,7 +529,7 @@ def render(exc: BaseException, *, roots: Roots | None = None) -> str:
         return "error " + " ".join(
             f"{name}={value}" for name, value in _fields(exc, roots)
         )
-    except Exception:
+    except BaseException:
         return _FALLBACK_LINE
 
 
@@ -542,7 +546,7 @@ def to_dict(exc: BaseException, *, roots: Roots | None = None) -> dict[str, obje
         if found_paths:
             result["paths"] = found_paths
         return result
-    except Exception:
+    except BaseException:
         return {"code": "internal_error"}
 
 
@@ -551,7 +555,7 @@ def _write(stream: TextIO | None, line: str) -> None:
         target = stream if stream is not None else sys.stderr
         target.write(line + "\n")
         target.flush()
-    except Exception:
+    except BaseException:
         pass
 
 
@@ -561,15 +565,15 @@ def value_free_main(
     """Run an entry point so that only `render` output can reach the terminal.
 
     Returns ``main()``'s exit status (``None`` is 0). Any exception prints one `render` line to ``stream`` (default
-    stderr) and returns 1; Ctrl-C returns 130. ``sys.exit(n)`` keeps an integer status; a non-integer status (which
-    could be a message) is never printed and gives 1. Never raises."""
+    stderr) and returns 1. Ctrl-C returns 130. A return or SystemExit status outside 0 through 255
+    (including a message) gives 1, so a failure can never wrap to success. Never raises."""
     try:
-        status = main()
+        status: object = main()
     except SystemExit as stop:
-        code = getattr(stop, "code", 1)
-        if code is None:
-            return 0
-        return code if type(code) is int else 1
+        try:
+            status = stop.code
+        except BaseException:
+            return 1
     except KeyboardInterrupt as interrupt:
         _write(stream, render(interrupt))
         return 130
@@ -578,4 +582,4 @@ def value_free_main(
         return 1
     if status is None:
         return 0
-    return status if type(status) is int else 1
+    return status if type(status) is int and 0 <= status <= 255 else 1

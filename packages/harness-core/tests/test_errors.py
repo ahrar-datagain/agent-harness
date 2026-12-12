@@ -572,3 +572,56 @@ def test_concurrent_first_use_agrees_on_one_salt(tmp_path: Path) -> None:
     salt = tmp_path / "state" / "agent-harness" / "salt"
     assert salt.read_bytes().hex() in keys
     assert sorted(p.name for p in salt.parent.iterdir()) == ["salt"]
+
+
+def test_unreadable_exit_code_is_a_value_free_failure() -> None:
+    marker = planted()
+
+    class BadExit(SystemExit):
+        @property
+        def code(self) -> int:  # pyright: ignore[reportIncompatibleVariableOverride]
+            raise RuntimeError(marker)
+
+    def fail() -> int:
+        raise BadExit()
+
+    stream = io.StringIO()
+    assert value_free_main(fail, stream=stream) == 1
+    assert marker not in stream.getvalue()
+
+
+@pytest.mark.parametrize("status", [-256, -1, 255, 256, 512])
+def test_out_of_range_status_cannot_become_success(status: int) -> None:
+    def stop() -> int:
+        raise SystemExit(status)
+
+    expected = 255 if status == 255 else 1
+    assert value_free_main(stop) == expected
+    assert value_free_main(lambda: status) == expected
+
+
+def test_huge_errno_is_safe_to_render() -> None:
+    marker = planted()
+    error = OSError(10**5000, marker)
+    mapped = os_error("file", error)
+    assert mapped.code == "file_io_error"
+    assert marker not in render(mapped)
+    assert len(render(error)) < 100
+
+
+def test_value_free_boundary_survives_base_exception_in_output() -> None:
+    class Broken(io.StringIO):
+        def write(self, s: str, /) -> int:
+            raise SystemExit(planted())
+
+    class ErrnoExit(OSError):
+        @property
+        def errno(self) -> int:  # pyright: ignore[reportIncompatibleVariableOverride]
+            raise SystemExit(planted())
+
+    def fail() -> int:
+        raise ValueError(planted())
+
+    assert render(ErrnoExit()).startswith("error code=internal_error")
+    assert to_dict(ErrnoExit())["code"] == "internal_error"
+    assert value_free_main(fail, stream=Broken()) == 1

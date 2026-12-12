@@ -1,15 +1,18 @@
 """Private files: modes, refusals, atomic write under crash and contention, and the locked state file."""
 
+import ctypes
 import errno
 import fcntl
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Protocol
 
 import pytest
@@ -569,3 +572,188 @@ def test_a_forked_child_starts_with_no_held_locks(
         "child_other_lock": "ok",
         "child_exit": 0,
     }
+
+
+@pytest.mark.parametrize("permissions", [0o550, 0o555, 0o655])
+def test_private_dir_never_restores_owner_bits(
+    tmp_path: Path, permissions: int
+) -> None:
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    folder.chmod(permissions)
+    try:
+        raises("file_permission_denied", lambda: files.ensure_private_dir(folder))
+        assert mode(folder) == permissions
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("new", [True, 1.0])
+def test_state_preserves_json_type_transitions(
+    tmp_path: Path, exists: bool, new: bool | float
+) -> None:
+    path = tmp_path / "state.json"
+    initial: files.JSON = {"nested": [1, 0]}
+    if exists:
+        path.write_text(json.dumps(initial), encoding="utf-8")
+    expected: files.JSON = {"nested": [new, type(new)(0)]}
+    files.update_state(path, lambda _: expected, default=initial)
+    assert json.dumps(files.read_state(path)) == json.dumps(expected)
+    files.update_state(path, lambda _: initial)
+    assert json.dumps(files.read_state(path)) == json.dumps(initial)
+
+
+@pytest.mark.parametrize("after_publish", [False, True])
+def test_atomic_write_leaves_another_writers_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_publish: bool
+) -> None:
+    target = tmp_path / "state"
+    temp = tmp_path / (".state." + "a" * 16 + ".tmp")
+
+    def collision(n: int) -> str:
+        return "a" * (2 * n)
+
+    monkeypatch.setattr("secrets.token_hex", collision)
+    if after_publish:
+
+        def fail_dir_sync(fd: int) -> None:
+            if target.exists():
+                temp.write_bytes(b"other")
+                raise OSError(errno.EIO, "sync")
+
+        monkeypatch.setattr(files, "_sync", fail_dir_sync)
+    else:
+        temp.write_bytes(b"other")
+    raises("file_io_error", lambda: files.atomic_write(target, b"mine"))
+    assert temp.read_bytes() == b"other"
+    assert target.exists() == after_publish
+
+
+def test_zero_write_stops_with_io_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = 0
+
+    def stalled(fd: int, data: object) -> int:
+        nonlocal attempts
+        attempts += 1
+        assert attempts == 1, "retried without progress"
+        return 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", stalled)
+        error = raises(
+            "file_io_error", lambda: files.atomic_write(tmp_path / "state", b"x")
+        )
+    assert error.detail["errno"] == "EIO"
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_unlimited_turnstile_blocks_in_kernel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    lock = tmp_path / "state.lock"
+    calls: list[int] = []
+    waiting = threading.Event()
+    operation = files.shared_lock if shared else files.exclusive_lock
+    real = fcntl.flock
+
+    def record(fd: int, mode: int) -> None:
+        calls.append(mode)
+        waiting.set()
+        real(fd, mode)
+
+    def waiter() -> None:
+        with operation(lock, timeout_s=None):
+            pass
+
+    with Path(f"{lock}.turn").open("wb") as turn:
+        real(turn, fcntl.LOCK_EX)
+        monkeypatch.setattr(fcntl, "flock", record)
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        assert waiting.wait(5)
+        thread.join(timeout=0.15)
+        assert thread.is_alive()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert calls == [
+        fcntl.LOCK_EX,
+        fcntl.LOCK_SH if shared else fcntl.LOCK_EX,
+        fcntl.LOCK_UN,
+    ]
+
+
+@pytest.mark.parametrize("kind", ["nfs", "fuse"])
+@pytest.mark.parametrize("turnstile", [False, True])
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_lock_refuses_unsupported_filesystem(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    turnstile: bool,
+    platform: str,
+) -> None:
+    calls = 0
+
+    def probe(fd: int, buffer: ctypes.Array[ctypes.c_char]) -> int:
+        nonlocal calls
+        calls += 1
+        unsupported = calls == (2 if turnstile else 1)
+        if platform == "linux":
+            magic = 0x6969 if kind == "nfs" else 0x65735546
+            ctypes.c_ulong.from_buffer(buffer).value = magic if unsupported else 0xEF53
+        else:
+            name = b"nfs" if kind == "nfs" else b"macfuse"
+            buffer[72:88] = (name if unsupported else b"apfs").ljust(16, b"\0")
+        return 0
+
+    library = SimpleNamespace(fstatfs=probe)
+    setattr(library, "fstatfs$INODE64", probe)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        patch.setattr(files, "_LIBC", library)
+        with (
+            pytest.raises(HarnessError) as caught,
+            files.exclusive_lock(tmp_path / "lock"),
+        ):
+            pass
+    assert caught.value.code == "state_lock_unsupported"
+    assert caught.value.detail == {"filesystem": kind}
+
+
+def test_missing_filesystem_probe_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "_LIBC", object())
+    with pytest.raises(HarnessError) as caught, files.shared_lock(tmp_path / "lock"):
+        pass
+    assert caught.value.code == "state_lock_failed"
+    assert caught.value.detail["errno"] == "ENOSYS"
+
+
+@pytest.mark.parametrize("failure", [errno.ENOTSUP, errno.EINVAL, errno.ENOTTY, None])
+def test_full_sync_fallback_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: int | None,
+) -> None:
+    def unsupported(fd: int, command: int) -> int:
+        assert failure is not None
+        raise OSError(failure, "private")
+
+    calls: list[int] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "darwin")
+        patch.setattr(
+            fcntl, "F_FULLFSYNC", 123 if failure is not None else None, raising=False
+        )
+        patch.setattr(fcntl, "fcntl", unsupported)
+        patch.setattr(os, "fsync", calls.append)
+        files.atomic_write(tmp_path / "state", b"ok")
+    assert len(calls) == 2
+    assert "file_full_sync_unavailable" in caplog.text
+    assert "private" not in caplog.text and str(tmp_path) not in caplog.text

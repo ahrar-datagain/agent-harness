@@ -253,3 +253,58 @@ def test_filename_stamp_fails_without_exposing_values() -> None:
         clock.filename_stamp(clock=Broken(0))
     assert failure.value.code == "clock_unavailable"
     assert "private test marker" not in str(failure.value)
+
+
+@pytest.mark.parametrize("flag", ["--epoch", "--unknown"])
+def test_cli_never_echoes_argument_values(flag: str) -> None:
+    marker = os.urandom(12).hex() + "!"
+    result = subprocess.run(
+        [sys.executable, "-m", "harness_core.clock", flag, marker],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 2
+    assert marker not in result.stderr + result.stdout
+    assert result.stderr == "error code=clock_cli_invalid\n"
+
+
+@pytest.mark.parametrize("source", ["TZ", "localtime", "timezone"])
+def test_zone_fifo_is_rejected_without_waiting(tmp_path: Path, source: str) -> None:
+    import signal
+
+    fifo = tmp_path / "zone"
+    os.mkfifo(fifo)
+
+    def timed_out(signum: int, frame: object) -> None:
+        raise AssertionError("waiting for a FIFO writer")
+
+    previous = signal.signal(signal.SIGALRM, timed_out)
+    try:
+        signal.alarm(1)
+        with pytest.raises(HarnessError) as caught:
+            clock.system_zone(
+                {"TZ": f":{fifo}"} if source == "TZ" else {},
+                localtime=str(tmp_path / "missing" if source == "timezone" else fifo),
+                timezone_file=str(fifo),
+            )
+        assert caught.value.code == "clock_system_zone_unknown"
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("backend", ["time_ns", "monotonic_ns"])
+def test_unavailable_clock_is_value_free(
+    monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    def unavailable() -> int:
+        raise OSError("private")
+
+    monkeypatch.setattr("time." + backend, unavailable)
+    with pytest.raises(HarnessError) as caught:
+        if backend == "time_ns":
+            clock.SYSTEM.now_ns()
+        else:
+            clock.SYSTEM.monotonic_ns()
+    assert caught.value.code == "clock_unavailable"

@@ -19,12 +19,13 @@ import calendar
 import datetime as dt
 import os
 import re
+import stat
 import sys
 import time
 import uuid
 import zoneinfo
 from collections.abc import Mapping
-from typing import Final, Protocol
+from typing import Final, Never, Protocol, override
 
 from harness_core.errors import HarnessError, value_free_main
 
@@ -64,10 +65,16 @@ class SystemClock:
     """The real clock."""
 
     def now_ns(self) -> int:
-        return time.time_ns()
+        try:
+            return time.time_ns()
+        except OSError:
+            raise HarnessError("clock_unavailable") from None
 
     def monotonic_ns(self) -> int:
-        return time.monotonic_ns()
+        try:
+            return time.monotonic_ns()
+        except OSError:
+            raise HarnessError("clock_unavailable") from None
 
 
 SYSTEM: Final[Clock] = SystemClock()
@@ -111,9 +118,21 @@ def _zone_by_key(key: str, *, var: str | None = None) -> zoneinfo.ZoneInfo:
         raise HarnessError("clock_zone_unknown", detail=detail) from None
 
 
+def _open_zone(path: str, flags: int) -> int:
+    """Follow system zone symlinks, but never block opening a pipe or read a device."""
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise HarnessError("clock_system_zone_unknown")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _zone_from_file(path: str, key: str | None) -> zoneinfo.ZoneInfo:
     try:
-        with open(path, "rb") as handle:
+        with open(path, "rb", opener=_open_zone) as handle:
             return zoneinfo.ZoneInfo.from_file(handle, key=key)
     except OSError, ValueError:
         raise HarnessError("clock_system_zone_unknown", paths=[path]) from None
@@ -169,7 +188,7 @@ def system_zone(
 
 def _zone_from_timezone_file(path: str) -> zoneinfo.ZoneInfo:
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8", opener=_open_zone) as handle:
             key = handle.read(256).strip()
     except OSError, UnicodeDecodeError:
         raise HarnessError("clock_system_zone_unknown") from None
@@ -297,8 +316,15 @@ CONFORMANCE_CASES: Final[tuple[tuple[int, str], ...]] = (
 )
 
 
+class _ClockParser(argparse.ArgumentParser):
+    @override
+    def error(self, message: str) -> Never:
+        # argparse's diagnostic can contain arbitrary input. Preserve the usage status.
+        self.exit(2, "error code=clock_cli_invalid\n")
+
+
 def _main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = _ClockParser(
         prog="python -m harness_core.clock", description="Print the clock line."
     )
     parser.add_argument(

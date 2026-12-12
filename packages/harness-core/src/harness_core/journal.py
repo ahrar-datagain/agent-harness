@@ -51,7 +51,12 @@ from harness_core.clock import (
     utc_stamp,
 )
 from harness_core.errors import HarnessError, os_error
-from harness_core.files import atomic_write, ensure_private_dir, open_private_append
+from harness_core.files import (
+    FILE_MODE,
+    atomic_write,
+    ensure_private_dir,
+    open_private_append,
+)
 from harness_core.paths import safe_name
 
 __all__ = [
@@ -172,12 +177,18 @@ class Cursor:
     """How far a reader has read: a byte offset per day file. Kept by the checkpointer between reads."""
 
     days: tuple[tuple[str, int], ...] = ()
+    # Only for unfinished lines. A short tail is retried when its observed EOF changes.
+    # None means an overlong line was counted already: discard up to its newline.
+    tails: tuple[tuple[str, int | None], ...] = ()
 
     def offset(self, day: str) -> int:
         return dict(self.days).get(day, 0)
 
     def to_json(self) -> dict[str, object]:
-        return {"v": 1, "days": dict(self.days)}
+        result: dict[str, object] = {"v": 1, "days": dict(self.days)}
+        if self.tails:
+            result["tails"] = dict(self.tails)
+        return result
 
     @classmethod
     def from_json(cls, value: object) -> Cursor:
@@ -198,7 +209,21 @@ class Cursor:
             ):
                 raise HarnessError("journal_cursor_invalid")
             pairs.append((day, offset))
-        return cls(tuple(sorted(pairs)))
+        tails = data.get("tails", {})
+        if not isinstance(tails, Mapping):
+            raise HarnessError("journal_cursor_invalid")
+        unfinished: list[tuple[str, int | None]] = []
+        offsets = dict(pairs)
+        for day, end in cast(Mapping[object, object], tails).items():
+            if type(day) is not str or day not in offsets:
+                raise HarnessError("journal_cursor_invalid")
+            if end is None:
+                if offsets[day] < LINE_MAX:
+                    raise HarnessError("journal_cursor_invalid")
+            elif type(end) is not int or not 0 < end - offsets[day] < LINE_MAX:
+                raise HarnessError("journal_cursor_invalid")
+            unfinished.append((day, end))
+        return cls(tuple(sorted(pairs)), tuple(sorted(unfinished)))
 
 
 @dataclass(frozen=True)
@@ -420,20 +445,44 @@ class JournalWriter:
 
     def _spill(self, session_dir: Path, line: bytes) -> None:
         folder = session_dir / "spill"
-        target = folder / f"{hashlib.sha256(line).hexdigest()}.json"
-        try:
-            info = os.stat(target, follow_symlinks=False)
-            if stat.S_ISREG(info.st_mode) and info.st_size == len(line):
-                return  # content-addressed: already stored
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise os_error("journal", exc, paths=[target]) from None
+        digest = hashlib.sha256(line).hexdigest()
+        target = folder / f"{digest}.json"
         try:
             ensure_private_dir(folder, base=self._base)
-            atomic_write(target, line, replace=False)
+            if not _stored_spill_matches(target, len(line), digest):
+                # Concurrent writers of this digest publish exactly the same bytes.
+                atomic_write(target, line)
         except HarnessError as exc:
             raise _rearea(exc) from None
+
+
+def _stored_spill_matches(path: Path, expected: int, digest: str) -> bool:
+    """Reuse only a private, intact spill, hashing the same descriptor we checked."""
+    try:
+        fd, size = _open_read(path, private=True)
+    except HarnessError as exc:
+        if exc.code in (
+            "journal_not_found",
+            "journal_unsafe",
+            "journal_permission_denied",
+        ):
+            return False
+        raise
+    try:
+        if size != expected:
+            return False
+        check = hashlib.sha256()
+        while size:
+            chunk = os.read(fd, min(_CHUNK, size))
+            if not chunk:
+                return False
+            check.update(chunk)
+            size -= len(chunk)
+        return check.hexdigest() == digest and not os.read(fd, 1)
+    except OSError as exc:
+        raise os_error("journal", exc, paths=[path]) from None
+    finally:
+        os.close(fd)
 
 
 # --- reading ---------------------------------------------------------------------------------------------------------
@@ -478,14 +527,16 @@ def _attachments(value: object) -> tuple[Attachment, ...] | None:
     return tuple(items)
 
 
-def _parse(raw: bytes, day: str, offset: int, tally: _Tally) -> Entry | None:
+def _parse(
+    raw: bytes, day: str, offset: int, tally: _Tally, expected_session: str
+) -> Entry | None:
     """One line (without its newline) as an entry, or ``None`` after counting why not."""
     if not raw:
         tally.add("blank", day, offset)
         return None
     try:
         value: object = json.loads(raw)
-    except ValueError:
+    except ValueError, RecursionError:
         tally.add("torn", day, offset)
         return None
     if type(value) is not dict:
@@ -512,12 +563,22 @@ def _parse(raw: bytes, day: str, offset: int, tally: _Tally) -> Entry | None:
     )
     if (
         type(at) is not str
+        or type(kind) is not str
         or kind not in _KINDS
         or type(provider) is not str
+        or not _PROVIDER_RE.fullmatch(provider)
         or type(session) is not str
+        or session != expected_session
         or type(digest) is not str
+        or not _SHA_RE.fullmatch(digest)
+        or type(source) is not str
         or source not in _SOURCES
     ):
+        tally.add("invalid", day, offset)
+        return None
+    try:
+        parse_utc_stamp(at)
+    except HarnessError:
         tally.add("invalid", day, offset)
         return None
     spill_ref: SpillRef | None = None
@@ -539,6 +600,7 @@ def _parse(raw: bytes, day: str, offset: int, tally: _Tally) -> Entry | None:
             or type(spill_sha) is not str
             or not _SHA_RE.fullmatch(spill_sha)
             or type(spill_bytes) is not int
+            or spill_bytes <= LINE_MAX
         ):
             tally.add("invalid", day, offset)
             return None
@@ -559,13 +621,19 @@ def _parse(raw: bytes, day: str, offset: int, tally: _Tally) -> Entry | None:
     )
 
 
-def _lines(block: bytes, day: str, start: int, tally: _Tally) -> list[Entry]:
+def _lines(
+    block: bytes, day: str, start: int, tally: _Tally, session: str
+) -> list[Entry]:
     """Parse a block of complete lines (ending in a newline) that begins at byte ``start`` of the day file."""
     entries: list[Entry] = []
     position = 0
     while position < len(block):
         end = block.index(b"\n", position)
-        entry = _parse(block[position:end], day, start + position, tally)
+        if end - position >= LINE_MAX:  # the newline is part of the bound
+            tally.add("torn", day, start + position)
+            position = end + 1
+            continue
+        entry = _parse(block[position:end], day, start + position, tally, session)
         if entry is not None:
             entries.append(entry)
         position = end + 1
@@ -589,7 +657,7 @@ def _day_files(session_dir: Path) -> list[tuple[str, Path]]:
     return sorted(days)
 
 
-def _open_read(path: Path) -> tuple[int, int]:
+def _open_read(path: Path, *, private: bool = False) -> tuple[int, int]:
     """A read descriptor and the size, refusing symlinks, non-regular and foreign files."""
     try:
         fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
@@ -609,10 +677,25 @@ def _open_read(path: Path) -> tuple[int, int]:
             raise HarnessError(
                 "journal_unsafe", paths=[path], detail={"reason": "owner"}
             )
+        if private and (info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != FILE_MODE):
+            raise HarnessError(
+                "journal_unsafe", paths=[path], detail={"reason": "spill_permissions"}
+            )
     except BaseException:
         os.close(fd)
         raise
     return fd, info.st_size
+
+
+def _read_window(fd: int, start: int, length: int) -> bytes:
+    """Read at most length bytes, including when pread returns a short chunk."""
+    buffer = bytearray()
+    while len(buffer) < length:
+        chunk = os.pread(fd, min(_CHUNK, length - len(buffer)), start + len(buffer))
+        if not chunk:
+            break
+        buffer.extend(chunk)
+    return bytes(buffer)
 
 
 def read_since(
@@ -623,9 +706,10 @@ def read_since(
     max_bytes: int = PAGE_BYTES,
 ) -> Batch:
     """The complete lines written since ``cursor`` (from the start when ``None``), across every day file, in day
-    then file order, about ``max_bytes`` at a time (``more`` says whether to call again with the returned cursor).
+    then file order, at most ``max_bytes`` at a time (``more`` says whether to call again with the returned cursor).
 
-    A final line with no newline yet is in flight or torn: it is not consumed. Lines that do not parse, have an
+    A short unfinished line waits for another append. Once a line cannot fit even without its newline, count it
+    as torn once and skip the rest across page boundaries. Lines that do not parse, have an
     unknown ``v`` or a text whose sha256 does not match are skipped and counted, never returned as data. Because the
     cursor holds an offset per day file, a line that a backwards clock put into an earlier day is still found. A
     missing session is an empty batch."""
@@ -637,7 +721,7 @@ def read_since(
     offsets = dict(cursor.days) if cursor is not None else {}
     tally = _Tally()
     entries: list[Entry] = []
-    budget = max_bytes
+    tails = dict(cursor.tails) if cursor is not None else {}
     bytes_read = 0
     more = False
     for day, path in _day_files(session_dir):
@@ -648,41 +732,52 @@ def read_since(
                 raise HarnessError(
                     "journal_cursor_invalid", paths=[path], detail={"reason": "shrunk"}
                 )
-            if size == start:
+            if size == start or tails.get(day) == size:
                 continue
-            if budget <= 0:
+            remaining = max_bytes - bytes_read
+            # Leave enough room to decide even a maximum-size line on the next day.
+            if remaining < min(size - start, LINE_MAX):
                 more = True
                 break
-            buffer = bytearray()
-            position = start
-            while position < size:
-                # Read up to the budget; past it, only as far as the next newline, in line-sized steps.
-                want = budget - len(buffer) if len(buffer) < budget else LINE_MAX
-                chunk = os.pread(fd, min(_CHUNK, size - position, want), position)
-                if not chunk:
-                    break
-                buffer += chunk
-                position += len(chunk)
-                if len(buffer) >= budget and b"\n" in buffer:
-                    break
+            length = min(remaining, size - start)
+            data = _read_window(fd, start, length)
+            if len(data) != length:
+                raise HarnessError(
+                    "journal_cursor_invalid", paths=[path], detail={"reason": "shrunk"}
+                )
         except OSError as exc:
             raise os_error("journal", exc, paths=[path]) from None
         finally:
             os.close(fd)
-        bytes_read += len(buffer)
-        last = buffer.rfind(b"\n")
-        if last < 0:
-            continue  # only an in-flight or torn tail: nothing complete yet
-        block = bytes(buffer[: last + 1])
-        entries.extend(_lines(block, day, start, tally))
-        offsets[day] = start + len(block)
-        budget -= len(block)
-        if position < size:
+        bytes_read += length
+        end = start + length
+        if tails.pop(day, 0) is None:
+            # Even a valid-looking suffix belongs to the previously counted torn line.
+            boundary = data.find(b"\n")
+            if boundary < 0:
+                offsets[day] = end
+                tails[day] = None
+                if end < size:
+                    more = True
+                    break
+                continue
+            start += boundary + 1
+            data = data[boundary + 1 :]
+        complete = data.rfind(b"\n") + 1
+        entries.extend(_lines(data[:complete], day, start, tally, session))
+        offsets[day] = start + complete
+        if len(data) - complete >= LINE_MAX:
+            tally.add("torn", day, offsets[day])
+            offsets[day] = end
+            tails[day] = None
+        elif end == size and complete < len(data):
+            tails[day] = end
+        if end < size:
             more = True
             break
     return Batch(
         entries=tuple(entries),
-        cursor=Cursor(tuple(sorted(offsets.items()))),
+        cursor=Cursor(tuple(sorted(offsets.items())), tuple(sorted(tails.items()))),
         more=more,
         skipped=tally.result(),
         bytes_read=bytes_read,
@@ -710,7 +805,7 @@ def read_tail(
             if size == 0:
                 continue
             start = max(0, size - remaining)
-            data = os.pread(fd, size - start, start)
+            data = _read_window(fd, start, size - start)
         except OSError as exc:
             raise os_error("journal", exc, paths=[path]) from None
         finally:
@@ -727,7 +822,7 @@ def read_tail(
             first = boundary + 1 if boundary >= 0 else len(data)
         if first <= last:
             newest_first.append(
-                _lines(data[first : last + 1], day, start + first, tally)
+                _lines(data[first : last + 1], day, start + first, tally, session)
             )
         if start > 0 or remaining <= 0:
             break
@@ -754,20 +849,17 @@ def load_spill(journal_dir: str | os.PathLike[str], entry: Entry) -> Entry:
         / f"{entry.spill.sha256}.json"
     )
     try:
-        fd, size = _open_read(path)
+        fd, size = _open_read(path, private=True)
     except HarnessError as exc:
         if exc.code == "journal_not_found":
             raise HarnessError("journal_spill_missing", paths=[path]) from None
         raise
     try:
-        chunks: list[bytes] = []
-        while chunk := os.read(fd, _CHUNK):
-            chunks.append(chunk)
+        data = _read_window(fd, 0, size) if size == entry.spill.bytes else b""
     except OSError as exc:
         raise os_error("journal", exc, paths=[path]) from None
     finally:
         os.close(fd)
-    data = b"".join(chunks)
     if (
         size != entry.spill.bytes
         or len(data) != size
@@ -778,12 +870,18 @@ def load_spill(journal_dir: str | os.PathLike[str], entry: Entry) -> Entry:
         )
     tally = _Tally()
     full = _parse(
-        data[:-1] if data.endswith(b"\n") else data, entry.day, entry.offset, tally
+        data[:-1] if data.endswith(b"\n") else data,
+        entry.day,
+        entry.offset,
+        tally,
+        entry.session,
     )
     if (
         full is None
         or full.spill is not None
-        or full.session != entry.session
+        or full.provider != entry.provider
+        or full.kind != entry.kind
+        or full.source != entry.source
         or full.at != entry.at
         or full.sha256 != entry.sha256
     ):

@@ -351,6 +351,10 @@ def test_cursor_json_and_shrunk_files(tmp_path: Path) -> None:
         {"v": 2, "days": {}},
         {"v": 1, "days": {"2025-1-1": 3}},
         {"v": 1, "days": {"2025-01-01": -1}},
+        {"v": 1, "days": {}, "tails": []},
+        {"v": 1, "days": {}, "tails": {"2025-01-01": 10}},
+        {"v": 1, "days": {"2025-01-01": 0}, "tails": {"2025-01-01": None}},
+        {"v": 1, "days": {"2025-01-01": 1}, "tails": {"2025-01-01": 1}},
     ]
     for bad in bad_values:
         with pytest.raises(HarnessError) as caught:
@@ -647,3 +651,167 @@ def test_ten_writer_processes_never_tear_a_line(
         f"green: 10 x {per_writer} lines ({spilled} spilled) in {elapsed:.2f} s on {fs_type}; 0 torn, counts exact, "
         f"{blank} blank",
     )
+
+
+@pytest.mark.parametrize("mib", [1, 4, 8])
+def test_newlineless_page_advances_once_per_torn_record(
+    tmp_path: Path, mib: int
+) -> None:
+    folder = tmp_path / "s-1"
+    folder.mkdir()
+    path = folder / "2025-01-01.jsonl"
+    size = mib << 20
+    path.write_bytes(b"x" * size)
+    budget = 65536
+    cursor = Cursor()
+    for page in range(size // budget):
+        batch = journal.read_since(tmp_path, "s-1", cursor, max_bytes=budget)
+        assert batch.bytes_read == budget
+        assert batch.cursor is not None
+        cursor = Cursor.from_json(json.loads(json.dumps(batch.cursor.to_json())))
+        assert cursor.offset("2025-01-01") == (page + 1) * budget
+        assert batch.skipped.torn == int(page == 0)
+        assert batch.more == ((page + 1) * budget < size)
+    # A suffix resembling a complete record is still part of the damaged line.
+    good = journal.CONFORMANCE_VECTORS[0][2]
+    with path.open("ab") as handle:
+        handle.write(good + good)
+    recovered = journal.read_since(tmp_path, "s-1", cursor, max_bytes=budget)
+    assert [entry.offset for entry in recovered.entries] == [size + len(good)]
+    assert not recovered.more and recovered.skipped.total == 0
+
+
+def test_overlong_line_inside_page_is_torn(tmp_path: Path) -> None:
+    folder = tmp_path / "s-1"
+    folder.mkdir()
+    good = journal.CONFORMANCE_VECTORS[0][2]
+    (folder / "2025-01-01.jsonl").write_bytes(b" " * journal.LINE_MAX + good + good)
+    for result in (
+        journal.read_since(tmp_path, "s-1"),
+        journal.read_tail(tmp_path, "s-1"),
+    ):
+        assert result.skipped.torn == 1
+        assert [entry.offset for entry in result.entries] == [
+            journal.LINE_MAX + len(good)
+        ]
+
+
+def test_unfinished_days_share_one_page_budget(tmp_path: Path) -> None:
+    folder = tmp_path / "s-1"
+    folder.mkdir()
+    full = journal.CONFORMANCE_VECTORS[4][2]
+    for day in ("01", "02", "03"):
+        (folder / f"2025-01-{day}.jsonl").write_bytes(full[:-1])
+    (folder / "2025-01-04.jsonl").write_bytes(full)
+    cursor = Cursor()
+    for index in range(4):
+        page = journal.read_since(tmp_path, "s-1", cursor, max_bytes=journal.LINE_MAX)
+        assert page.bytes_read <= journal.LINE_MAX
+        assert page.cursor is not None and page.cursor != cursor
+        assert page.skipped.total == 0
+        cursor = Cursor.from_json(page.cursor.to_json())
+        assert page.more == (index < 3)
+        assert [entry.day for entry in page.entries] == (
+            [] if index < 3 else ["2025-01-04"]
+        )
+    with (folder / "2025-01-02.jsonl").open("ab") as handle:
+        handle.write(b"\n")
+    later = journal.read_since(tmp_path, "s-1", cursor, max_bytes=journal.LINE_MAX)
+    assert [entry.day for entry in later.entries] == ["2025-01-02"]
+
+
+def test_foreign_session_stub_is_invalid_in_both_readers(tmp_path: Path) -> None:
+    jw, _ = writer(tmp_path)
+    root = tmp_path / "journal"
+    jw.append(
+        session="s-2",
+        kind="person",
+        provider="example",
+        source="t3",
+        text="x" * journal.LINE_MAX,
+    )
+    name = "2025-01-01.jsonl"
+    (root / "s-1").mkdir()
+    (root / "s-1" / name).write_bytes((root / "s-2" / name).read_bytes())
+    for batch in (journal.read_since(root, "s-1"), journal.read_tail(root, "s-1")):
+        assert not batch.entries
+        assert batch.skipped.invalid == 1
+    (stub,) = journal.read_since(root, "s-2").entries
+    assert journal.load_spill(root, stub).text == "x" * journal.LINE_MAX
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("at", "bad"),
+        ("provider", "Bad Provider"),
+        ("sha256", "z" * 64),
+        ("kind", []),
+        ("source", {}),
+    ],
+)
+def test_malformed_stub_metadata_is_invalid(
+    tmp_path: Path, field: str, bad: object
+) -> None:
+    folder = tmp_path / "s-1"
+    folder.mkdir()
+    stub = json.loads(journal.CONFORMANCE_VECTORS[-1][2])
+    stub[field] = bad
+    (folder / "2025-01-01.jsonl").write_text(json.dumps(stub) + "\n", encoding="utf-8")
+    assert journal.read_since(tmp_path, "s-1").skipped.invalid == 1
+
+
+@pytest.mark.parametrize("damage", ["contents", "mode", "both", "linked", "symlink"])
+def test_repeat_append_repairs_an_unsafe_or_corrupt_spill(
+    tmp_path: Path, damage: str
+) -> None:
+    jw, _ = writer(tmp_path)
+    text = "a" * journal.LINE_MAX
+
+    def append() -> None:
+        jw.append(
+            session="s-1", kind="person", provider="example", text=text, source="t3"
+        )
+
+    append()
+    root = tmp_path / "journal"
+    (spill,) = (root / "s-1" / "spill").iterdir()
+    original = spill.read_bytes()
+    other = tmp_path / "other"
+    if damage in ("contents", "both"):
+        spill.write_bytes(b"z" * len(original))
+    if damage in ("mode", "both"):
+        spill.chmod(0o644)
+    if damage == "linked":
+        os.link(spill, other)
+    if damage == "symlink":
+        spill.rename(other)
+        spill.symlink_to(other)
+    append()
+    assert not spill.is_symlink() and spill.stat().st_nlink == 1
+    assert spill.stat().st_mode & 0o777 == 0o600
+    assert spill.read_bytes() == original
+    if other.exists():
+        assert other.read_bytes() == original
+    assert (
+        journal.load_spill(root, journal.read_since(root, "s-1").entries[-1]).text
+        == text
+    )
+
+
+def test_tail_completes_short_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "s-1"
+    folder.mkdir()
+    raw = journal.CONFORMANCE_VECTORS[0][2] * 2
+    (folder / "2025-01-01.jsonl").write_bytes(raw)
+    pread = os.pread
+
+    def short(fd: int, count: int, offset: int) -> bytes:
+        return pread(fd, min(count, 17), offset)
+
+    monkeypatch.setattr(os, "pread", short)
+    batch = journal.read_tail(tmp_path, "s-1")
+    assert batch.bytes_read == len(raw)
+    assert [entry.text for entry in batch.entries] == ["hello", "hello"]

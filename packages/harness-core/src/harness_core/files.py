@@ -3,7 +3,7 @@
 - `ensure_private_dir`: a real directory owned by this user, mode 0700. Never follows a symlink.
 - `open_private_append`: an ``O_APPEND`` descriptor on a regular 0600 file owned by this user, with one link.
 - `atomic_write`: temp file in the same directory, fsync, rename over the target, fsync the directory. The mode given
-  is kept exactly. On any failure the temp file is removed and the target is untouched.
+  is kept exactly. A directory sync failure can occur after publication.
 - `exclusive_lock`: ``flock`` on a dedicated lock file that is never renamed or removed, entered through a turnstile so
   the lock is handed on fairly. The kernel releases both when the holder's descriptor closes, including when the holder
   dies, so there is never a stale lock to clean.
@@ -14,9 +14,11 @@ Every failure is a value-free `HarnessError`.
 
 import contextlib
 import copy
+import ctypes
 import errno
 import fcntl
 import json
+import logging
 import os
 import random
 import re
@@ -96,7 +98,7 @@ def _hold_dir(path: str, *, create: bool) -> None:
                 raise _unsafe(path, "owner")
             mode = stat.S_IMODE(info.st_mode)
             if mode != DIR_MODE:
-                if mode & DIR_MODE != DIR_MODE and mode & 0o077 == 0:
+                if mode & DIR_MODE != DIR_MODE:
                     # Narrower than 0700 for its owner: someone made it so on purpose. Never reopen it.
                     raise HarnessError(
                         "file_permission_denied",
@@ -207,14 +209,20 @@ def open_private_append(path: str | os.PathLike[str]) -> int:
 def _sync(fd: int) -> None:
     """Flush a file or directory to stable storage. macOS needs ``F_FULLFSYNC``: its ``fsync`` may leave data in the
     drive's cache. A filesystem that refuses ``F_FULLFSYNC`` gets ``fsync``, the strongest it offers."""
-    full = getattr(fcntl, "F_FULLFSYNC", None)
-    if sys.platform == "darwin" and full is not None:
-        try:
-            fcntl.fcntl(fd, full)
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
-                raise
+    if sys.platform == "darwin":
+        full = getattr(fcntl, "F_FULLFSYNC", None)
+        reason = "missing"
+        if full is not None:
+            try:
+                fcntl.fcntl(fd, full)
+                return
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
+                    raise
+                reason = errno.errorcode[exc.errno]
+        logging.getLogger(__name__).warning(
+            "file_full_sync_unavailable reason=%s fallback=fsync", reason
+        )
     os.fsync(fd)
 
 
@@ -222,6 +230,8 @@ def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
+        if written == 0:
+            raise OSError(errno.EIO, "write made no progress")
         view = view[written:]
 
 
@@ -240,8 +250,9 @@ def atomic_write(
     umask), written, fsynced, renamed over ``path``, and then the directory is fsynced. Every step uses one directory
     descriptor, so a path swapped between steps cannot redirect the write. ``durable=False`` skips both fsyncs (for
     trigger files). ``replace=False`` creates ``path`` only if it does not exist, by an exclusive link, and returns
-    ``False`` if it did. On any failure the temp file is removed, the target is untouched, and a value-free error is
-    raised: ``file_no_space``, ``file_permission_denied``, ``file_not_found``, ``file_unsafe`` or ``file_io_error``."""
+    ``False`` if it did. On failure, clean up only the temp this call still owns. A failed directory sync
+    after publication leaves the new file visible with uncertain durability. Failures are value-free:
+    ``file_no_space``, ``file_permission_denied``, ``file_not_found``, ``file_unsafe`` or ``file_io_error``."""
     if mode & ~0o777:
         raise HarnessError("file_mode_invalid")
     target = os.path.abspath(path)
@@ -255,6 +266,7 @@ def atomic_write(
         raise os_error("file", exc, paths=[parent]) from None
     fd = -1
     created = True
+    owns_temp = False
     try:
         if _temp_name is not None:
             with contextlib.suppress(FileNotFoundError):
@@ -265,12 +277,13 @@ def atomic_write(
             mode,
             dir_fd=dfd,
         )
+        owns_temp = True
         os.fchmod(fd, mode)
         _write_all(fd, data)
         if durable:
             _sync(fd)
-        os.close(fd)
-        fd = -1
+        closing, fd = fd, -1
+        os.close(closing)
         if replace:
             os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         else:
@@ -281,13 +294,15 @@ def atomic_write(
             except FileExistsError:
                 created = False
             os.unlink(temp, dir_fd=dfd)
+        owns_temp = False
         if durable:
             _sync(dfd)
     except BaseException as exc:
         if fd >= 0:
             os.close(fd)
-        with contextlib.suppress(OSError):
-            os.unlink(temp, dir_fd=dfd)
+        if owns_temp:
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=dfd)
         if isinstance(exc, OSError):
             raise os_error("file", exc, paths=[target]) from None
         if isinstance(exc, NotImplementedError):
@@ -342,6 +357,42 @@ def _lock_failed(lock_path: str | os.PathLike[str], exc: OSError) -> HarnessErro
     )
 
 
+# fstatvfs omits the filesystem type. Query the actual open descriptor so path
+# changes and bind mounts cannot make the probe describe a different filesystem.
+_LIBC = ctypes.CDLL(None, use_errno=True)
+
+
+def _lock_filesystem(fd: int) -> str:
+    """Identify mounts where the local open-description flock contract cannot be assumed."""
+    # Linux statfs starts with a native word (f_type). Darwin's 64-bit statfs
+    # has a 16-byte f_fstypename at byte 72, followed by two MAXPATHLEN paths
+    # and 32 bytes of flags/reserved space (sys/mount.h).
+    darwin = sys.platform == "darwin"
+    if not darwin and sys.platform != "linux":
+        raise OSError(errno.ENOTSUP, "filesystem probe unavailable")
+    symbol = "fstatfs"
+    if darwin and os.uname().machine == "x86_64":
+        symbol = "fstatfs$INODE64"
+    probe = getattr(_LIBC, symbol, None)
+    if probe is None:
+        raise OSError(errno.ENOSYS, "filesystem probe unavailable")
+    probe.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    probe.restype = ctypes.c_int
+    buffer = ctypes.create_string_buffer(72 + 16 + 2 * 1024 + 32)
+    if probe(fd, buffer) != 0:
+        raise OSError(ctypes.get_errno(), "filesystem probe failed")
+    if darwin:
+        name = buffer.raw[72:88].split(b"\0", 1)[0].lower()
+        if not name:
+            raise OSError(errno.EIO, "filesystem type unavailable")
+        if name.startswith(b"nfs"):
+            return "nfs"
+        return "fuse" if b"fuse" in name else "local"
+    magic = ctypes.c_ulong.from_buffer(buffer).value
+    # linux/magic.h: NFS_SUPER_MAGIC and FUSE_SUPER_MAGIC.
+    return {0x6969: "nfs", 0x65735546: "fuse"}.get(magic, "local")
+
+
 def _open_lock_file(path: str | os.PathLike[str]) -> tuple[int, os.stat_result]:
     """Open (creating 0600) a lock or turnstile file: a regular file, ours, one link, never a symlink."""
     flags = os.O_RDWR | os.O_CREAT | _CLOEXEC | _NOFOLLOW | _NONBLOCK
@@ -352,13 +403,20 @@ def _open_lock_file(path: str | os.PathLike[str]) -> tuple[int, os.stat_result]:
             raise _unsafe(path, "symlink") from None
         raise _lock_failed(path, exc) from None
     try:
+        filesystem = _lock_filesystem(fd)
+        if filesystem != "local":
+            raise HarnessError(
+                "state_lock_unsupported",
+                paths=[path],
+                detail={"filesystem": filesystem},
+            )
         info = _check_regular(fd, path)
     except HarnessError:
         os.close(fd)
         raise
     except OSError as exc:
         os.close(fd)
-        raise os_error("state", exc, paths=[path]) from None
+        raise _lock_failed(path, exc) from None
     return fd, info
 
 
@@ -368,12 +426,10 @@ def _flock(
     start: float,
     deadline: float | None,
     *,
-    block: bool,
     mode: int = fcntl.LOCK_EX,
 ) -> None:
-    """Take the requested flock on ``fd``: in the kernel without a limit when ``block``; otherwise polling every 1 to 5
-    ms, with jitter, until ``deadline`` (``None``: no limit). ``state_lock_busy`` reports the wait since ``start``."""
-    if block:
+    """Block in the kernel for an unlimited wait. Only timed waits poll against the common deadline."""
+    if deadline is None:
         try:
             fcntl.flock(fd, mode)  # an interrupted wait is retried by Python itself
         except OSError as exc:
@@ -386,13 +442,13 @@ def _flock(
             return
         except BlockingIOError:
             now = time.monotonic()
-            if deadline is not None and now >= deadline:
+            if now >= deadline:
                 waited = round((now - start) * 1000)
                 raise HarnessError(
                     "state_lock_busy", paths=[lock_path], detail={"waited_ms": waited}
                 ) from None
             pause = delay * (0.5 + random.random())
-            time.sleep(pause if deadline is None else min(pause, deadline - now))
+            time.sleep(min(pause, deadline - now))
             delay = min(delay * 2, _LOCK_MAX_DELAY_S)
         except InterruptedError:
             continue
@@ -426,12 +482,12 @@ def exclusive_lock(
 
     **Fair hand-off.** A waiter first takes the turnstile ``<lock_path>.turn``, then the lock, then drops the
     turnstile, always in that order. A process that has just released the lock must pass the turnstile again, which
-    the next waiter holds, so it cannot take the lock straight back; waiters only compete with one another, all
-    polling the turnstile the same way (every 1 to 5 ms, with jitter).
+    the next waiter holds, so it cannot take the lock straight back. Timed waits poll with jitter.
+    NFS and FUSE are refused on both descriptors with ``state_lock_unsupported``.
 
     ``timeout_s`` is one budget for the turnstile and the lock together; past it, ``state_lock_busy`` with the total
-    ``waited_ms``. ``timeout_s=0`` tries once. ``timeout_s=None`` waits without a limit (the turnstile holder waits on
-    the lock in the kernel): use it only where something else bounds the run, never in a hook.
+    ``waited_ms``. ``timeout_s=0`` tries once. ``timeout_s=None`` waits without a limit (both waits block
+    in the kernel): use it only where something else bounds the run, never in a hook.
 
     A nested acquisition of the same lock file by the thread that holds it is refused at once with
     ``state_lock_reentrant``: it could only wait on itself. Another thread of the same process waits its turn like
@@ -470,8 +526,8 @@ def _lock(
         deadline = start + max(0.0, timeout_s) if timeout_s is not None else None
         turn, _ = _open_lock_file(f"{os.fspath(lock_path)}.turn")
         try:
-            _flock(turn, lock_path, start, deadline, block=False)
-            _flock(fd, lock_path, start, deadline, block=timeout_s is None, mode=mode)
+            _flock(turn, lock_path, start, deadline)
+            _flock(fd, lock_path, start, deadline, mode=mode)
         finally:
             os.close(turn)  # releases the turnstile, whether the lock was taken or not
         with _held_guard:
@@ -487,12 +543,12 @@ def _lock(
         os.close(fd)
 
 
-def _read_json(path: str, default: JSON) -> tuple[bool, JSON]:
-    """``(exists, value)``. A missing file gives a copy of ``default``; anything unreadable is loud."""
+def _read_json(path: str, default: JSON) -> JSON:
+    """A missing file gives a copy of ``default``; anything unreadable is loud."""
     try:
         fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
     except FileNotFoundError:
-        return False, copy.deepcopy(default)
+        return copy.deepcopy(default)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise _unsafe(path, "symlink") from None
@@ -523,14 +579,25 @@ def _read_json(path: str, default: JSON) -> tuple[bool, JSON]:
             paths=[path],
             detail={"reason": "json", "line": exc.lineno, "col": exc.colno},
         ) from None
-    return True, value
+    return value
 
 
 def read_state(path: str | os.PathLike[str], *, default: JSON = None) -> JSON:
     """Read a state file written by `update_state`, without the lock. Safe, because writes only rename complete
     files into place. Missing gives a copy of ``default`` (``{}`` when ``None``); a corrupt file is
     ``state_file_invalid``, never the default."""
-    return _read_json(os.path.abspath(path), {} if default is None else default)[1]
+    return _read_json(os.path.abspath(path), {} if default is None else default)
+
+
+def _state_bytes(value: JSON, target: str) -> bytes:
+    """Canonical representation keeps JSON types distinct even when Python equality does not."""
+    try:
+        text = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
+        )
+        return (text + "\n").encode("utf-8")
+    except TypeError, ValueError:
+        raise HarnessError("state_value_invalid", paths=[target]) from None
 
 
 def update_state(
@@ -544,7 +611,7 @@ def update_state(
     """Read-modify-write a JSON state file under an exclusive lock, and return the new value.
 
     The lock is ``.<name>.lock`` beside the file. ``fn`` gets a copy of the current value (a copy of ``default``, or
-    ``{}``, when the file is missing). If it returns an equal value nothing is written; otherwise the value is written
+    ``{}``, when the file is missing). If its canonical JSON is unchanged nothing is written; otherwise the value is written
     as sorted, indented UTF-8 JSON through `atomic_write`, under the lock, with the fixed temp name
     ``.<name>.locked.tmp`` (a stale one from a dead holder is replaced). An exception in ``fn`` writes nothing. A
     corrupt file raises ``state_file_invalid`` and is never reset. A value JSON cannot hold raises
@@ -553,21 +620,10 @@ def update_state(
     parent, name = os.path.split(target)
     start: JSON = {} if default is None else default
     with exclusive_lock(os.path.join(parent, f".{name}.lock"), timeout_s=timeout_s):
-        exists, old = _read_json(target, start)
+        old = _read_json(target, start)
         new = fn(copy.deepcopy(old))
-        if exists and new == old:
+        data = _state_bytes(new, target)
+        if data == _state_bytes(old, target):
             return new
-        if not exists and new == old and new == start:
-            return new
-        try:
-            text = (
-                json.dumps(
-                    new, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False
-                )
-                + "\n"
-            )
-            data = text.encode("utf-8")
-        except TypeError, ValueError:
-            raise HarnessError("state_value_invalid", paths=[target]) from None
         atomic_write(target, data, mode=mode, _temp_name=f".{name}.locked.tmp")
         return new
