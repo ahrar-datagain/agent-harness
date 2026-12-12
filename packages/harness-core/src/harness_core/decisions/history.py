@@ -38,6 +38,7 @@ BUILD = digest(
             "database",
             "history",
             "sqlite_store",
+            "audit",
         )
     ]
 )
@@ -208,6 +209,7 @@ class Fact:
     expires: str | None = None
     # Earliest retirement anywhere in this graph. Wall time never orders revisions.
     retired: int | None = None
+    successor: int | None = None
 
     def invalid(self, now: str) -> str | None:
         if self.retired:
@@ -258,9 +260,15 @@ def resolve(
         event = model.decode(row.body.decode(), stamp_codec=store.codec)
     except (HarnessError, UnicodeError) as exc:
         issue = exc.code if isinstance(exc, HarnessError) else "decision_payload"
-        return Fact(row, row.envelope(store.root.name), issue=issue, retired=successor)
+        return Fact(
+            row,
+            row.envelope(store.root.name),
+            issue=issue,
+            retired=successor,
+            successor=successor,
+        )
     version = row.envelope(store.root.name, event.ref)
-    fact = Fact(row, version, retired=successor)
+    fact = Fact(row, version, retired=successor, successor=successor)
     try:
         require(
             event.ref == version.ref

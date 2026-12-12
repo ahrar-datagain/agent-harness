@@ -177,3 +177,21 @@ def test_unchanged_counter_survives_renewal(stream: Store) -> None:
     )
     if isinstance(stream, d.DecisionStore):
         assert stream.rebuild().through == 6
+    if isinstance(stream, SQLiteStore):
+        checked = stream.verify(page_bytes=1)
+        assert not checked.problems and checked.through == 6
+
+
+def test_family_and_version_share_one_snapshot(stream: Store) -> None:
+    a, b = event("known"), event("unknown")
+    first = stream.append(a, expected_revision=0).version
+    requested = (b.ref.family, first, a.ref.family, b.ref.family)
+    missing, exact, head, again = stream.check_many(requested)
+    assert missing == again == d.View("missing")
+    assert exact == head and exact.version == first
+    second = stream.append(b, expected_revision=0).version
+    assert stream.check_many(requested)[0].version == second
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        stream.append(
+            event("later"), expected_revision=0, preconditions=((b.ref.family, 0),)
+        )

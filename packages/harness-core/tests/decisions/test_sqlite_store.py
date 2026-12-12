@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from harness_core import clock, leak, paths
+from harness_core import decisions as d
 from harness_core.decisions.sqlite_store import SQLiteStore as Store
 from harness_core.errors import HarnessError
 
@@ -394,3 +395,137 @@ def test_new_reader_rechecks_old_delegation(
         "gap",
     ]
     assert s.append(event("other"), expected_revision=0).version.position == 4
+
+
+def test_grandparent_withdrawn_between_snapshot_and_begin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.decisions import database
+
+    s = stream(tmp_path)
+    root = s.append(event(), expected_revision=0).version
+    child = s.append(event("child", body=claim(root)), expected_revision=0).version
+    grandchild = event("grandchild", body=claim(child))
+    transaction = database.transaction
+
+    @contextmanager
+    def race(db: sqlite3.Connection, path: Path) -> Generator[None]:
+        assert not db.in_transaction
+        monkeypatch.setattr(database, "transaction", transaction)
+        stream(tmp_path).invalidate(
+            root.ref,
+            "revoked",
+            expected_revision=1,
+            sequence=2,
+            event_id="d" * 32,
+            provenance=ORIGIN,
+        )
+        with transaction(db, path):
+            yield
+
+    monkeypatch.setattr(database, "transaction", race)
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(grandchild, expected_revision=0)
+    assert s.check_current(child).status == "invalidated"
+    assert s.read(grandchild.ref).status == "missing"
+
+
+def test_verify_is_read_only_paged_and_local(tmp_path: Path) -> None:
+    from harness_core import files
+
+    s = stream(tmp_path)
+    assert s.verify().examined == 0 and not s.root.exists()
+    parent = s.append(event(), expected_revision=0).version
+    a = s.append(event("a", body=claim(parent)), expected_revision=0).version
+    b = s.append(event("b", body=claim(parent)), expected_revision=0).version
+    last = s.append(event("both", body=claim(a, b)), expected_revision=0).version
+    other = event("other")
+    s.append(
+        other,
+        expected_revision=0,
+        preconditions=((other.ref.family, 0), (parent.ref.family, 1)),
+    )
+    s.invalidate(
+        parent.ref,
+        "revoked",
+        expected_revision=1,
+        sequence=2,
+        event_id="d" * 32,
+        provenance=ORIGIN,
+    )
+    assert s.check_current(last).status == "invalidated"
+    with files.exclusive_lock(s.root / "lock"):
+        healthy = s.verify(page_bytes=1)
+    assert (
+        healthy.examined == healthy.through == healthy.pages == 6
+        and not healthy.problems
+    )
+    with closing(sqlite3.connect(s.root / "history", autocommit=True)) as db:
+        db.execute("UPDATE ev SET body=x'FF' WHERE p=1")
+    for _ in range(2):
+        bad = s.verify(page_bytes=1)
+        assert bad.examined == 6 and bad.through == 0
+        problem = bad.problems[0]
+        assert problem.position == 1 and problem.reason == "decision_payload"
+        assert problem.dependents == 3 and problem.build and problem.subject
+        assert {p.position for p in bad.problems} >= {1, 2, 3, 4}
+    assert s.read(other.ref).status == "current"
+    assert s.append(event("later"), expected_revision=0).version.position == 7
+
+
+def test_verify_reports_lost_boundary(tmp_path: Path) -> None:
+    s = stream(tmp_path)
+    s.append(event(), expected_revision=0)
+    with closing(sqlite3.connect(s.root / "history", autocommit=True)) as db:
+        db.execute("UPDATE meta SET hi=100")
+    assert s.verify().problems and not s.verify().through
+
+
+def test_history_stops_at_its_captured_tip(tmp_path: Path) -> None:
+    s = stream(tmp_path)
+    records = [event(str(i)) for i in range(3)]
+    for item in records:
+        s.append(item, expected_revision=0)
+    rows = iter(s.history(page_bytes=1))
+    first = next(rows)
+    s.append(event("later"), expected_revision=0)
+    assert [r.p for r in (first, *rows)] == [1, 2, 3]
+    assert first.body.decode() == d.encode(records[0])
+
+
+def test_reader_budget_for_exclusive_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last close and recovery can briefly exclude every other connection."""
+    import threading
+
+    s = stream(tmp_path)
+    root = s.append(event(), expected_revision=0).version
+    original = sqlite3.connect
+    opening = threading.Event()
+
+    def notify(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        opening.set()
+        return original(*args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with closing(sqlite3.connect(s.root / "history", autocommit=True)) as holder:
+            assert holder.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() == (
+                "exclusive",
+            )
+            holder.execute("BEGIN EXCLUSIVE")
+            assert s.check_current(root, timeout_s=0).gaps == ("busy",)
+            monkeypatch.setattr(sqlite3, "connect", notify)
+            pending = pool.submit(s.check_current, root)
+            assert opening.wait(5)
+            with pytest.raises(TimeoutError):
+                pending.result(0.05)
+            holder.execute("ROLLBACK")
+        assert pending.result(5).status == "current"
+
+
+def test_verify_rejects_an_unsafe_root_without_empty_success(tmp_path: Path) -> None:
+    s = stream(tmp_path)
+    s.root.parent.mkdir(parents=True)
+    s.root.symlink_to(tmp_path)
+    assert s.verify().problems[0].reason == "incomplete_history"

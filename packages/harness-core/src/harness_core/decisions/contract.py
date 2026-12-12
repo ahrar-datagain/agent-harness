@@ -251,7 +251,7 @@ def as_view(
 
 # Prior shared read lock trial, 200 durable writes with one reader, p99 893867386 ns.
 # Twice that is now only the caller-overridable deadline for rechecking a raced
-# snapshot. Readers never sleep or enter the writer's queue.
+# snapshot or waiting out SQLite recovery. Readers never enter writer admission.
 READ_BUDGET = 2 * 893867386 / 1e9
 
 
@@ -367,13 +367,18 @@ class Store(ABC):
         return self.check_many((version,), timeout_s=timeout_s)[0]
 
     def check_many(
-        self, versions: Sequence[VersionRef], *, timeout_s: float = READ_BUDGET
+        self, versions: Sequence[VersionRef | Family], *, timeout_s: float = READ_BUDGET
     ) -> tuple[View, ...]:
-        versions = tuple(versions)
-        require(bool(versions), "decision_empty_batch")
-        for version in versions:
-            self._scope(version.ref)
-        return self._read(tuple((v.ref.family, v) for v in versions), timeout_s)
+        """A Family asks for the actual head, including absence, in this same snapshot."""
+        requests: list[tuple[Family, VersionRef | None]] = []
+        for item in versions:
+            if isinstance(item, Family):
+                requests.append((item, None))
+            else:
+                self._scope(item.ref)
+                requests.append((item.ref.family, item))
+        require(bool(requests), "decision_empty_batch")
+        return self._read(requests, timeout_s)
 
     def invalidate(
         self,

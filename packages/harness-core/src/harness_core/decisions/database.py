@@ -10,6 +10,7 @@ from pathlib import Path
 from harness_core import files
 from harness_core.errors import HarnessError
 
+from .contract import READ_BUDGET
 from .model import require
 from .storage import ZERO, sync
 
@@ -104,7 +105,7 @@ def check_files(root: Path, *, bootstrap: bool = False) -> bool:
 
 @contextmanager
 def connection(
-    path: Path, *, write: bool, initial: bool = False
+    path: Path, *, write: bool, initial: bool = False, timeout_s: float = READ_BUDGET
 ) -> Generator[sqlite3.Connection]:
     """The calling thread owns one handle for this operation. No pool across fork."""
     if write:
@@ -117,7 +118,7 @@ def connection(
         path.as_uri() + "?mode=" + mode,
         uri=True,
         autocommit=True,
-        timeout=5.0 if write else 0,
+        timeout=5.0 if write else timeout_s,
     )
     try:
         db.execute("PRAGMA trusted_schema=OFF")

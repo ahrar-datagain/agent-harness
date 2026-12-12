@@ -2,12 +2,13 @@
 
 import os
 import sqlite3
-from collections.abc import Sequence
+import time
+from collections.abc import Iterator, Sequence
 
-from harness_core import clock, files
+from harness_core import clock, files, journal
 from harness_core.errors import HarnessError
 
-from . import contract, database, history
+from . import audit, contract, database, history
 from .contract import Receipt, View
 from .history import Proposal, Snapshot
 from .model import (
@@ -32,12 +33,18 @@ class SQLiteStore(contract.Store):
         requests: Sequence[tuple[Family, RecordRef | VersionRef | None]],
         timeout_s: float,
     ) -> tuple[View, ...]:
-        # WAL readers never enter writer admission. Zero wait is within every caller's budget.
+        # Normal readers never enter writer admission. A last close or recovery
+        # can briefly hold an exclusive SQLite lock. Respect zero as a poll.
         try:
+            deadline = time.monotonic() + timeout_s
             if not self._exists():
                 return (View("missing"),) * len(requests)
             database.check_files(self.root)
-            with database.connection(self.root / "history", write=False) as db:
+            with database.connection(
+                self.root / "history",
+                write=False,
+                timeout_s=max(0.0, deadline - time.monotonic()),
+            ) as db:
                 snapshot = Snapshot.read(db, self, (f for f, _ in requests))
             now = clock.utc_stamp(clock.read_ns(clock=self.clock))
             return tuple(
@@ -177,3 +184,13 @@ class SQLiteStore(contract.Store):
             lambda _: None,
             parents.__getitem__,
         )
+
+    def verify(self, *, page_bytes: int = journal.PAGE_BYTES) -> audit.Report:
+        """Check committed history without writer admission or changing a verdict."""
+        return audit.verify(self, page_bytes)
+
+    def history(self, *, page_bytes: int = journal.PAGE_BYTES) -> Iterator[history.Row]:
+        try:
+            yield from audit.records(self, page_bytes)
+        except (sqlite3.Error, *_FAILURES):
+            raise HarnessError("decision_gap") from None
