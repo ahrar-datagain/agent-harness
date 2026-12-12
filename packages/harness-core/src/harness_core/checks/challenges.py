@@ -154,125 +154,140 @@ def _observation(
     )
 
 
-def _originals(
-    links: tuple[Link, ...], history: tuple[d.View, ...]
-) -> dict[d.VersionRef, Link]:
-    _require(len(links) == len(history))
-    origins: dict[d.VersionRef, Link] = {}
-    for link, view in zip(links, history, strict=True):
-        pin = link.original
-        head = view.version
+def _carried(link: Link, current: d.View, history: claims.Snapshot) -> None:
+    """An old pin projects its own ended record or this exact re-recording."""
+    pin, body = link.original, link.body
+    grant = history[body.parent]
+    observed = history[pin]
+    record = current.record
+    _require(observed.record is not None, "revoked")
+    if type(observed.record) is d.Observation:
         _require(
-            type(link.body) in (d.PremiseCheckpoint, d.Observation)
-            and link.body.kind == pin.ref.kind == link.current.ref.kind
-            and link.current not in origins
-            and pin.position < link.current.position
-            and _belongs(pin, link.current, renewed=True)
-            and _belongs(pin, link.body.parent)
-            and link.body.parent.position < pin.position
+            observed.record.outcome is d.ObservationStatus.OK
+            and not observed.record.gaps,
+            "failed",
         )
+    _require(
+        isinstance(record, d.Observation | d.PremiseCheckpoint)
+        and replace(body, parent=record.parent) == record
+    )
+    if observed.version == pin:
         _require(
-            type(view) is d.View
-            and not view.gaps
-            and head is not None
-            and view.status in ("current", "invalidated", "held")
+            observed.record == body
+            and observed.provenance is not None
+            and observed.provenance.source == "recorder"
+            and observed.provenance.run == link.run
+            and observed.invalidation
+            == ("expired" if grant.version == body.parent else "stale_dependency")
         )
-        if head == pin:
-            _require(
-                view.record == link.body
-                and view.provenance is not None
-                and view.provenance.source == "recorder"
-                and view.provenance.run == link.run
+    else:
+        _require(
+            pin.ref.family == link.current.ref.family
+            and pin.revision < link.current.revision
+            and observed
+            == replace(current, status="invalidated", invalidation="superseded")
+        )
+
+
+def _revised(
+    previous: Link,
+    answer: d.VersionRef,
+    head: d.View,
+    probe: d.VersionRef,
+    body: d.PremiseCheckpoint,
+    history: claims.Snapshot,
+) -> None:
+    """Only the answer or its named carry may have displaced the earlier question."""
+    old = previous.body
+    _require(
+        type(old) is d.PremiseCheckpoint
+        and previous.original.ref.family == answer.ref.family
+        and previous.original.revision + 1 == answer.revision
+        and previous.original.position < probe.position
+        and history[previous.original]
+        == replace(
+            head, status="invalidated", invalidation=head.invalidation or "superseded"
+        )
+        and old.next_action == body.next_action
+        and old.phase == body.phase
+        and old.release_id == body.release_id
+        and (
+            (
+                old.verdict == "REFUTED"
+                and old.action_taken in ("withdraw", "revise")
+                and (old.premise, old.source, old.source_digest)
+                != (body.premise, body.source, body.source_digest)
             )
-        else:
-            # OM-R may project a later family head. Only the authenticated link
-            # establishes the old content, never the projected successor body.
-            _require(
-                head is not None
-                and view.status == "invalidated"
-                and head.ref.family == pin.ref.family
-                and _belongs(head, pin, renewed=True)
-                and head.position > pin.position
-                and head.revision > pin.revision
+            or (
+                old.verdict == "UNPROVEN"
+                and old.action_taken == "hold"
+                and old.counterexample == body.counterexample
             )
-        origins[link.current] = link
-    return origins
+        )
+    )
 
 
 def _order(
-    sources: tuple[Evidence, ...],
+    item: Exchange,
     effect: d.VersionRef,
-    views: dict[d.VersionRef, d.View],
+    views: claims.Snapshot,
     sender: intake.IntakeRequest,
-    origins: dict[d.VersionRef, Link],
+    history: claims.Snapshot,
 ) -> None:
-    # A carried trail has one linked original for every probe, answer and effect.
-    # A prior question in the same scope/run instead belongs to a revised answer.
-    pins = tuple(p for s in sources for p in (s.probe, s.decision)) + (effect,)
-    ordered = sorted(pins, key=lambda pin: pin.position)
+    # Each pin has its own origin. Carrying a probe says nothing about when
+    # the corresponding answer or any other part of the trail was recorded.
+    pins = tuple(p for s in item.sources for p in (s.probe, s.decision)) + (effect,)
+    originals = {p: p for p in pins}
     _require(len({p.position for p in pins}) == len(pins), "checklist-only")
-    current = {pin: pin for pin in pins}
-    scope, run = sender.scope, sender.run
-    if any(link.run != run or link.body.parent != scope for link in origins.values()):
-        original_scope = origins.get(effect)
-        if original_scope is None:
-            raise _Refusal("unanchored")
-        original_run = original_scope.run
-        parent = original_scope.body.parent
-        for pin in pins:
-            if pin not in origins:
-                raise _Refusal("unanchored")
-            link = origins.pop(pin)
+    revisions: dict[d.VersionRef, Link] = {}
+    for link in item.links:
+        pin, body = link.original, link.body
+        view = history[pin]
+        if body.parent != sender.scope:
+            grant = history[body.parent]
             _require(
-                link.body.parent == parent
-                and link.run == original_run
-                and replace(link.body, parent=scope) == views[pin].record
+                claims.scope_ended(body.parent, grant),
+                "revoked" if grant.record is None else "unanchored",
             )
-            current[pin] = link.original
-        scope, run = parent, original_run
-
-    for source in sources:
-        probe, answer = current[source.probe], current[source.decision]
         _require(
-            source.probe.position < source.decision.position < effect.position
-            and probe.position < answer.position < current[effect].position,
-            "late",
+            body.kind == pin.ref.kind == link.current.ref.kind
+            and body.parent.position < pin.position < link.current.position
+            and _belongs(pin, link.current, renewed=True)
+            and _belongs(pin, body.parent)
+            and view.status == "invalidated"
+            and not view.gaps
         )
+        if type(body) is d.PremiseCheckpoint and body.action_taken != "proceed":
+            _require(link.current not in revisions)
+            revisions[link.current] = link
+        else:
+            _require(
+                body.parent != sender.scope
+                and originals.get(link.current) == link.current
+            )
+            _carried(link, views[link.current], history)
+            originals[link.current] = pin
+
+    _require(
+        len({p.position for p in originals.values()}) == len(pins), "checklist-only"
+    )
+    last = 0
+    for source in item.sources:
+        probe, answer = originals[source.probe], originals[source.decision]
+        _require(probe.position < answer.position < originals[effect].position, "late")
+        _require(last < answer.position, "decision_order")
+        last = answer.position
         if answer.revision == 1:
             continue
-        if answer not in origins:
+        if answer not in revisions:
             raise _Refusal("unanchored")
-        previous = origins.pop(answer)
-        old = previous.body
-        new = views[source.decision].record
-        _require(
-            type(old) is d.PremiseCheckpoint
-            and type(new) is d.PremiseCheckpoint
-            and previous.run == run
-            and old.parent == scope
-            and previous.original.ref.family == answer.ref.family
-            and previous.original.revision + 1 == answer.revision
-            and previous.original.position < probe.position
-            and old.next_action == new.next_action
-            and old.phase == new.phase
-            and old.release_id == new.release_id
-            and (
-                (
-                    old.verdict == "REFUTED"
-                    and old.action_taken in ("withdraw", "revise")
-                    and (old.premise, old.source, old.source_digest)
-                    != (new.premise, new.source, new.source_digest)
-                )
-                or (
-                    old.verdict == "UNPROVEN"
-                    and old.action_taken == "hold"
-                    and old.counterexample == new.counterexample
-                )
-            )
-        )
-    _require(not origins)
-    positions = [current[p].position for p in ordered]
-    _require(all(a < b for a, b in zip(positions, positions[1:])), "decision_order")
+        previous = revisions.pop(answer)
+        head = views[answer] if answer == source.decision else history[answer]
+        body = views[source.decision].record
+        if type(body) is not d.PremiseCheckpoint:
+            raise _Refusal("unanchored")
+        _revised(previous, answer, head, probe, body, history)
+    _require(not revisions)
 
 
 def _evaluate(
@@ -280,6 +295,7 @@ def _evaluate(
     sender: intake.IntakeRequest,
     effect: d.VersionRef,
     pins: claims.Pins,
+    audit: claims.Pins,
     result: claims.ClaimResult,
 ) -> None:
     request = item.request
@@ -334,7 +350,9 @@ def _evaluate(
         _observation(
             probe, sender.scope, sender.run, sender.role, sender.release_id, body
         )
-    _order(item.sources, effect, views, sender, _originals(item.links, result.history))
+    _require(len(audit) == len(result.history))
+    history = dict(zip(audit, result.history, strict=True))
+    _order(item, effect, views, sender, history)
     if request.boundary == "acceptance":
         own = item.retest
         if own is None or request.scope is None:
@@ -404,7 +422,14 @@ def check_challenges(
             type(step.sources) is tuple
             and all(type(s) is Evidence for s in step.sources)
             and type(step.links) is tuple
-            and all(type(link) is Link for link in step.links)
+            and all(
+                type(link) is Link
+                and type(link.current) is d.VersionRef
+                and type(link.original) is d.VersionRef
+                and type(link.body) in (d.PremiseCheckpoint, d.Observation)
+                and type(link.run) is str
+                for link in step.links
+            )
             and type(step.selected) is tuple
             and all(type(pin) is d.VersionRef for pin in step.selected)
             and type(step.riskiest) is d.VersionRef
@@ -420,6 +445,11 @@ def check_challenges(
         )
         if step.retest is not None:
             pins += (step.retest.observation,)
+        # Old assignments are history, never dependencies of a live claim.
+        scopes = dict.fromkeys(
+            link.body.parent for link in step.links if link.body.parent != sender.scope
+        )
+        audit = (*(link.original for link in step.links), *scopes)
         result = claims.check_claims(
             store,
             request,
@@ -430,7 +460,7 @@ def check_challenges(
             grant_verifier=grant_verifier,
             presence=presence,
             dependencies=pins,
-            history=tuple(link.original for link in step.links),
+            history=audit,
         )
         if type(result) is not claims.ClaimResult:
             raise _Refusal("unavailable")
@@ -444,7 +474,10 @@ def check_challenges(
                 "late",
             ):
                 remedy = "inspect_effects"
-            return PremiseResult("hold", result.reason, remedy)
+            reason = (
+                "missing-three" if result.reason == "missing_three" else result.reason
+            )
+            return PremiseResult("hold", reason, remedy)
         _require(
             result.verdict == "report"
             or result.verdict == "allow"
@@ -458,7 +491,7 @@ def check_challenges(
             and not result.missing
             and set(pins) <= set(result.proof.pins)
         )
-        _evaluate(step, sender, sender.effect, pins, result)
+        _evaluate(step, sender, sender.effect, pins, audit, result)
         return PremiseResult(result.verdict, result.reason, result.remedy)
     except _Refusal as exc:
         return PremiseResult("hold", exc.reason, "inspect_effects")

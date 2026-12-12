@@ -57,6 +57,8 @@ def exchange(
     gap: bool = False,
     boundary: str = "acceptance",
     carry: str = "",
+    carry_after: tuple[int, ...] = (7,),
+    same_family: bool = False,
     fail: str = "",
     revise_last: bool = False,
     late_probe: str = "",
@@ -69,23 +71,73 @@ def exchange(
     generation = 1
     run = digest("prior-run") if carry == "run" else primary.RUN
 
-    def put(name: str, record: d.Record) -> d.VersionRef:
+    def put(
+        name: str, record: d.Record, previous_pin: d.VersionRef | None = None
+    ) -> d.VersionRef:
         event = primary.event(
             name, record, project=tenant_project, generation=generation
         )
+        if previous_pin:
+            event = replace(
+                event,
+                ref=replace(event.ref, record_id=previous_pin.ref.record_id),
+                sequence=previous_pin.revision + 1,
+            )
         return db.append(
             replace(event, provenance=replace(event.provenance, run=run)),
-            expected_revision=0,
+            expected_revision=previous_pin.revision if previous_pin else 0,
         ).version
 
-    parent = put("scope", primary.SCOPE)
-    measurements = tuple(
-        put(subject, primary.observation(parent, subject))
-        for subject in primary.SUBJECTS[2:]
+    expiry = 10**9
+    parent = put(
+        "scope",
+        replace(primary.SCOPE, expires=clock.utc_stamp(expiry))
+        if carry == "run"
+        else primary.SCOPE,
     )
+    prior_runs: dict[d.VersionRef, str] = {}
+    carried: list[Link] = []
     decisions: list[d.VersionRef] = []
     observed: list[Evidence] = []
     previous = original = effect = None
+
+    def copy(name: str, pin: d.VersionRef) -> d.VersionRef:
+        old = db.check_current(pin).record
+        assert isinstance(old, d.PremiseCheckpoint | d.Observation)
+        current = put(name, replace(old, parent=parent), pin if same_family else None)
+        carried.append(Link(current, pin, old, prior_runs[old.parent]))
+        return current
+
+    def change_assignment(count: int) -> bool:
+        """Switch after count original events. Replay the prefix only at final use."""
+        nonlocal parent, generation, run
+        if not carry or count not in carry_after:
+            return False
+        prior_runs[parent] = run
+        run = primary.RUN
+        if carry == "scope":
+            generation += 1
+            parent = put("scope", primary.SCOPE, parent)
+        else:
+            if carry == "run":
+                assert isinstance(db.clock, clock.ManualClock)
+                db.clock.set(expiry)
+            parent = put("renewed", primary.SCOPE)
+        if count != carry_after[-1]:
+            return False
+        for index, row in enumerate(observed):
+            new_probe = copy(f"carried-probe-{index}", row.probe)
+            decisions[index] = copy(f"carried-answer-{index}", row.decision)
+            old_body = carried[-1].body
+            assert isinstance(old_body, d.PremiseCheckpoint)
+            observed[index] = replace(
+                row,
+                probe=new_probe,
+                decision=decisions[index],
+                checkpoint=premise.checkpoint_digest(replace(old_body, parent=parent)),
+            )
+        return True
+
     sentences = (
         "The caller holds the lock through the write.",
         "The destination belongs to the selected scope.",
@@ -131,6 +183,9 @@ def exchange(
                 coverage=d.Coverage(1, 1, body.expected, body.actual),
             ),
         )
+        if change_assignment(2 * len(observed) + 1):
+            probe = copy(f"split-probe-{i}", probe)
+            body = replace(body, parent=parent)
         if revise and i == 0:
             assert previous
             next_event = primary.event("revised", body, project=tenant_project)
@@ -180,6 +235,7 @@ def exchange(
             )
         )
 
+        change_assignment(2 * len(observed))
     if effect is None:
         effect = put("effect", primary.observation(parent, "artifact"))
     if late_probe == "effect":
@@ -187,38 +243,12 @@ def exchange(
         record = db.check_current(first.probe).record
         assert isinstance(record, d.Observation)
         observed[0] = replace(first, probe=put("last-probe", record))
-    carried: list[Link] = []
-    if carry:
-        old_run, run = run, primary.RUN
-        if carry == "scope":
-            generation = 2
-        parent = put("renewed", primary.SCOPE)
-        measurements = tuple(
-            put("current-" + name, primary.observation(parent, name))
-            for name in primary.SUBJECTS[2:]
-        )
-
-        def copy(name: str, pin: d.VersionRef) -> d.VersionRef:
-            old = db.check_current(pin).record
-            assert isinstance(old, d.PremiseCheckpoint | d.Observation)
-            current = put(name, replace(old, parent=parent))
-            carried.append(Link(current, pin, old, old_run))
-            return current
-
-        for index, row in enumerate(observed):
-            new_probe = copy(f"carried-probe-{index}", row.probe)
-            decisions[index] = copy(f"carried-answer-{index}", row.decision)
-            current_body = carried[-1].body
-            assert isinstance(current_body, d.PremiseCheckpoint)
-            observed[index] = replace(
-                row,
-                probe=new_probe,
-                decision=decisions[index],
-                checkpoint=premise.checkpoint_digest(
-                    replace(current_body, parent=parent)
-                ),
-            )
+    if change_assignment(7):
         effect = copy("carried-effect", effect)
+    measurements = tuple(
+        put(subject, primary.observation(parent, subject))
+        for subject in primary.SUBJECTS[2:]
+    )
     sweep = put("sweep", primary.observation(parent, "ownership"))
     selected = tuple(decisions)
     offered = tuple(selected[i] for i in submitted)
@@ -342,8 +372,9 @@ def decide(
     call = item.call
     links = item.carried
     if item.previous and item.original:
-        if links:
-            prior_answer = next(link for link in links if link.original.revision > 1)
+        if prior_answer := next(
+            (link for link in links if link.original.revision > 1), None
+        ):
             revised, run = prior_answer.original, prior_answer.run
         else:
             revised = next(p for p in item.selected if p.revision > 1)
@@ -429,11 +460,15 @@ def test_late_answers_cannot_be_repaired_by_a_later_report(tmp_path: Path) -> No
     assert decide(item) == Decision("hold", "late", "inspect_effects")
 
 
-def test_missing_three_precedes_the_changed_claim_dependency(tmp_path: Path) -> None:
-    item = exchange(tmp_path, submitted=(0, 1))
+@pytest.mark.parametrize("boundary", ["handoff", "acceptance"])
+def test_missing_three_precedes_the_changed_claim_dependency(
+    tmp_path: Path, boundary: str
+) -> None:
+    item = exchange(tmp_path, submitted=(0, 1), boundary=boundary)
     result = primary.read(item.trail, item.request)
     assert result.unmet[:2] == ("missing_three", "unbound_claim")
-    assert decide(item).reason == "missing_three"
+    assert item.call.check().reason == "missing_three"
+    assert decide(item).reason == "missing-three"
 
 
 @pytest.mark.parametrize(
@@ -1135,7 +1170,17 @@ def test_recorded_order_survives_renewal(
         )
         item = replace(item, carried=(probe, changed, *others))
     if fault == "missing":
-        item = replace(item, carried=item.carried[:-1])
+        # The receiver knows the effect was carried. An unlinked fresh effect
+        # and a stripped link are otherwise indistinguishable in the new scope.
+        inventory = item.carried
+        omitted = replace(item, carried=inventory[:-1])
+
+        def complete(step: challenges.Exchange) -> bool:
+            return step.links == inventory
+
+        assert decide(item, verify=complete).verdict == "allow"
+        assert decide(omitted, verify=complete).reason == "authority"
+        return
     if fault == "reordered":
         item = replace(
             item, carried=(replace(probe, original=others[0].original), first, *others)
@@ -1264,3 +1309,195 @@ def test_a_carried_answer_from_a_different_run_is_refused(tmp_path: Path) -> Non
     )
     assert item.call.check().verdict == "allow"
     assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "probe",
+        "answer",
+        "effect",
+        "scope",
+        "failed",
+        "changed",
+        "success",
+        "new-answer",
+        "renewal-withdrawn",
+        "revised-overwritten",
+    ],
+)
+def test_a_carried_record_cannot_outlive_a_withdrawal_or_unrelated_head(
+    tmp_path: Path, attack: str
+) -> None:
+    item = exchange(tmp_path, carry="run", revise=attack == "revised-overwritten")
+    db = item.trail.db
+    probe, answer, *_, effect = item.carried
+    scope = probe.body.parent
+    assert db.check_current(scope).invalidation == "expired"
+    assert decide(item) == Decision("allow")
+    if attack in ("probe", "answer", "effect"):
+        pin = {"probe": probe, "answer": answer, "effect": effect}[attack].original
+        db.invalidate(
+            pin.ref,
+            "changed_input" if attack == "answer" else "intervening_change",
+            expected_revision=pin.revision,
+            event_id=digest("withdraw-original")[:32],
+            sequence=pin.revision + 1,
+            provenance=primary.RECORDER,
+        )
+        assert db.check_current(pin).record is None
+    elif attack in ("scope", "renewal-withdrawn"):
+        target = scope
+        if attack == "renewal-withdrawn":
+            target = db.append(
+                primary.event("scope", primary.SCOPE, generation=2), expected_revision=1
+            ).version
+            assert db.check_current(scope).version == target
+        withdraw(db, target)
+        assert db.check_current(scope).invalidation == "revoked"
+    else:
+        source = answer if attack in ("new-answer", "revised-overwritten") else probe
+        record = replace(source.body, parent=item.trail.scope)
+        if attack in ("failed", "changed"):
+            assert isinstance(record, d.Observation)
+            if attack == "failed":
+                record = replace(
+                    record, outcome=d.ObservationStatus.FAILED, gaps=("failed",)
+                )
+            else:
+                record = replace(
+                    record,
+                    coverage=replace(record.coverage, result=digest("changed result")),
+                )
+        version = source.original
+        change = primary.event("other-result", record)
+        later = db.append(
+            replace(
+                change,
+                sequence=version.revision + 1,
+                ref=replace(change.ref, record_id=version.ref.record_id),
+            ),
+            expected_revision=version.revision,
+        ).version
+        assert db.check_current(version).version == later != source.current
+    assert item.call.check().verdict == "allow"
+    result = decide(item)
+    assert (result.verdict, result.remedy) == ("hold", "inspect_effects")
+    if attack == "failed":
+        assert result.reason == "failed"
+    elif attack in ("scope", "renewal-withdrawn", "probe", "answer", "effect"):
+        assert result.reason == "revoked"
+
+
+def test_active_scope_does_not_explain_a_carried_read(tmp_path: Path) -> None:
+    item = exchange(tmp_path, carry="active")
+    assert item.trail.db.check_current(item.carried[0].body.parent).status == "current"
+    assert decide(item).verdict == "hold"
+
+
+@pytest.mark.parametrize(
+    "carry,after",
+    [("scope", (2,)), ("run", (2,)), ("scope", (2, 4)), ("scope", (1,)), ("run", (6,))],
+)
+def test_an_exchange_can_start_on_prior_assignments(
+    tmp_path: Path, carry: str, after: tuple[int, ...]
+) -> None:
+    item = exchange(tmp_path, carry=carry, carry_after=after)
+    db = item.trail.db
+    scopes = {link.body.parent for link in item.carried}
+    assert len(scopes) == len(after)
+    assert len(item.carried) == after[-1] and item.trail.effect not in {
+        link.current for link in item.carried
+    }
+    assert all(
+        v.invalidation == ("expired" if carry == "run" else "superseded")
+        for v in db.check_many(tuple(scopes))
+    )
+    assert item.call.check().verdict == "allow"
+    with patch.object(db, "check_many", wraps=db.check_many) as snapshot:
+        result = decide(item)
+    assert result == Decision("allow")
+    assert snapshot.call_count == 2
+    pins = snapshot.call_args.args[0]
+    assert scopes | {link.original for link in item.carried} <= set(pins)
+    assert len(pins) == len(set(pins))
+
+
+@pytest.mark.parametrize("revise", [False, True])
+def test_same_family_carry_uses_only_the_named_newest_version(
+    tmp_path: Path, revise: bool
+) -> None:
+    item = exchange(tmp_path, carry="scope", same_family=True, revise=revise)
+    db = item.trail.db
+    views = db.check_many(tuple(link.original for link in item.carried))
+    assert tuple(v.version for v in views) == tuple(
+        link.current for link in item.carried
+    )
+    if item.previous:
+        assert db.check_current(item.previous).version == item.selected[0]
+    assert decide(item) == Decision("allow")
+
+
+def test_gap_in_the_original_scope_survives_the_last_snapshot(tmp_path: Path) -> None:
+    item = exchange(tmp_path, carry="run")
+    scope = item.carried[0].body.parent
+    db = item.trail.db
+    read = db.check_many
+
+    def incomplete(pins: tuple[d.VersionRef, ...], **kwargs: Any) -> tuple[d.View, ...]:
+        values = list(read(pins, **kwargs))
+        if scope in pins:
+            values[pins.index(scope)] = d.View("gap", gaps=("extent",))
+        return tuple(values)
+
+    with patch.object(db, "check_many", side_effect=incomplete):
+        result = decide(item)
+    assert result == Decision("hold", "extent", d.GAP_REMEDIES["extent"])
+
+
+def test_revision_history_must_project_the_named_answer(revised: Exchange) -> None:
+    assert revised.previous
+    db = revised.trail.db
+    read = db.check_many
+
+    def newer(pins: tuple[d.VersionRef, ...], **kwargs: Any) -> tuple[d.View, ...]:
+        values = list(read(pins, **kwargs))
+        if revised.previous in pins:
+            i = pins.index(revised.previous)
+            head = values[i].version
+            assert head and head == revised.selected[0]
+            values[i] = replace(
+                values[i], version=replace(head, event_id=digest("unrelated")[:32])
+            )
+        return tuple(values)
+
+    with patch.object(db, "check_many", side_effect=newer):
+        result = decide(revised)
+    assert result.verdict == "hold" and result.remedy == "inspect_effects"
+
+
+def test_original_probe_order_survives_re_recording(tmp_path: Path) -> None:
+    item = exchange(tmp_path, carry="scope", late_probe="answer")
+    probe, answer, *_ = item.carried
+    assert (
+        probe.original.position > answer.original.position
+        and probe.current.position < answer.current.position
+    )
+    assert decide(item) == Decision("hold", "late", "inspect_effects")
+
+
+def test_a_current_record_has_at_most_one_origin(tmp_path: Path) -> None:
+    item = exchange(tmp_path, carry="scope", carry_after=(2,))
+    assert decide(item) == Decision("allow")
+    assert (
+        decide(replace(item, carried=(*item.carried, item.carried[0]))).verdict
+        == "hold"
+    )
+
+
+def test_an_observation_cannot_pose_as_an_ended_assignment(tmp_path: Path) -> None:
+    item = exchange(tmp_path, carry="scope", same_family=True)
+    assert decide(item) == Decision("allow")
+    probe, answer, *others = item.carried
+    changed = replace(answer, body=replace(answer.body, parent=probe.original))
+    assert decide(replace(item, carried=(probe, changed, *others))).verdict == "hold"

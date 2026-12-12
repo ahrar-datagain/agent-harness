@@ -181,8 +181,6 @@ def batch(root: Path, cases: tuple[matrix.CaseInput, ...]) -> Iterator[matrix.Ou
                 )
                 if result.verdict == "allow":
                     result = exercise.decide(item)
-                if result.reason == "missing_three":
-                    result = result._replace(reason="missing-three")
             case "routine":
                 result = exercise.routine(step["kind"])
             case "stop":
