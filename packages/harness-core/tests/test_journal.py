@@ -815,3 +815,127 @@ def test_tail_completes_short_reads(
     batch = journal.read_tail(tmp_path, "s-1")
     assert batch.bytes_read == len(raw)
     assert [entry.text for entry in batch.entries] == ["hello", "hello"]
+
+
+def test_read_extent_exact_line_and_verified_spill(tmp_path: Path) -> None:
+    jw, _ = writer(tmp_path)
+    root = tmp_path / "journal"
+    start = 0
+    for text in ("first", "a" * journal.LINE_MAX, "last"):
+        done = jw.append(
+            session="s-1",
+            kind="system",
+            provider="harness",
+            text=text,
+            source="decision",
+        )
+        entry = journal.read_extent(root, "s-1", done.day, start, done.end_offset)
+        assert entry.offset == start and entry.day == done.day
+        assert entry.session == "s-1" and entry.text == text and entry.attachments == ()
+        assert (entry.spill is not None) == done.spilled
+        if entry.spill is not None:
+            (spill,) = (root / "s-1" / "spill").iterdir()
+            data = spill.read_bytes()
+            assert entry.spill.sha256 == hashlib.sha256(data).hexdigest()
+            spill.write_bytes(data[:-2] + b"!\n")
+            with pytest.raises(HarnessError) as caught:
+                journal.read_extent(root, "s-1", done.day, start, done.end_offset)
+            assert caught.value.code == "journal_spill_mismatch"
+        start = done.end_offset
+
+
+@pytest.mark.parametrize(
+    "damage", ["eof", "no-newline", "two", "skip", "prefix", "noncanonical", "session"]
+)
+def test_read_extent_rejects_bad_framing(tmp_path: Path, damage: str) -> None:
+    root = tmp_path / "journal"
+    folder = root / "s-1"
+    folder.mkdir(parents=True, mode=0o700)
+    root.chmod(0o700)
+    path = folder / "2025-01-01.jsonl"
+    raw = journal.CONFORMANCE_VECTORS[0][2]
+    start = 0
+    if damage == "no-newline":
+        raw = raw[:-1]
+    elif damage == "two":
+        raw += raw
+    elif damage == "skip":
+        raw = b"{}\n"
+    elif damage == "prefix":
+        raw = b"x" + raw
+        start = 1
+    elif damage == "noncanonical":
+        raw = b" " + raw
+    elif damage == "session":
+        raw = raw.replace(b"s-1", b"s-2")
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    with pytest.raises(HarnessError) as caught:
+        journal.read_extent(
+            root, "s-1", "2025-01-01", start, len(raw) + int(damage == "eof")
+        )
+    assert caught.value.code == "journal_extent_invalid"
+
+
+@pytest.mark.parametrize(
+    "start,end", [(-1, 1), (1, 1), (2, 1), (0, journal.LINE_MAX + 1), (False, 1)]
+)
+def test_read_extent_requires_a_valid_location(
+    tmp_path: Path, start: int, end: int
+) -> None:
+    with pytest.raises(HarnessError) as caught:
+        journal.read_extent(tmp_path, "s-1", "2025-01-01", start, end)
+    assert caught.value.code == "journal_extent_invalid"
+    with pytest.raises(HarnessError) as caught:
+        journal.read_extent(tmp_path, "s-1", "2025-02-31", 0, 1)
+    assert caught.value.code == "journal_extent_invalid"
+
+
+@pytest.mark.parametrize("part", ["root", "session", "file", "spill"])
+@pytest.mark.parametrize("unsafe", ["wide", "symlink"])
+def test_read_extent_checks_private_paths(
+    tmp_path: Path, part: str, unsafe: str
+) -> None:
+    jw, _ = writer(tmp_path)
+    done = jw.append(
+        session="s-1",
+        kind="person",
+        provider="example",
+        text="x" * journal.LINE_MAX,
+        source="t3",
+    )
+    root = tmp_path / "journal"
+    folder = root / "s-1"
+    path = {
+        "root": root,
+        "session": folder,
+        "file": folder / f"{done.day}.jsonl",
+        "spill": folder / "spill",
+    }[part]
+    if unsafe == "wide":
+        path.chmod(0o644 if part == "file" else 0o755)
+    else:
+        moved = tmp_path / "elsewhere"
+        path.rename(moved)
+        path.symlink_to(moved)
+    with pytest.raises(HarnessError) as caught:
+        journal.read_extent(root, "s-1", done.day, 0, done.end_offset)
+    assert caught.value.code == "journal_unsafe"
+
+
+def test_read_extent_rejects_a_short_read_after_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jw, _ = writer(tmp_path)
+    done = jw.append(
+        session="s-1", kind="person", provider="example", text="one", source="t3"
+    )
+    pread = os.pread
+
+    def short(fd: int, count: int, offset: int) -> bytes:
+        return pread(fd, count - 1, offset) if not offset else b""
+
+    monkeypatch.setattr(os, "pread", short)
+    with pytest.raises(HarnessError) as caught:
+        journal.read_extent(tmp_path / "journal", "s-1", done.day, 0, done.end_offset)
+    assert caught.value.code == "journal_extent_invalid"

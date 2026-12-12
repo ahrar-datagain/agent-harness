@@ -38,7 +38,8 @@ import os
 import re
 import stat
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal, cast
 
@@ -52,6 +53,7 @@ from harness_core.clock import (
 )
 from harness_core.errors import HarnessError, os_error
 from harness_core.files import (
+    DIR_MODE,
     FILE_MODE,
     atomic_write,
     ensure_private_dir,
@@ -76,6 +78,7 @@ __all__ = [
     "SpillRef",
     "encode_line",
     "load_spill",
+    "read_extent",
     "read_since",
     "read_tail",
     "text_sha256",
@@ -657,14 +660,39 @@ def _day_files(session_dir: Path) -> list[tuple[str, Path]]:
     return sorted(days)
 
 
-def _open_read(path: Path, *, private: bool = False) -> tuple[int, int]:
-    """A read descriptor and the size, refusing symlinks, non-regular and foreign files."""
+def _open_read(
+    path: Path, *, private: bool = False, root: Path | None = None
+) -> tuple[int, int]:
+    """Open and check the file. With root, also pin each private directory from there to the leaf."""
+    flags = os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK
     try:
-        fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
+        if root is None:
+            fd = os.open(path, flags)
+        else:
+            with ExitStack() as stack:
+                parent = None
+                for directory in (root, *path.parent.relative_to(root).parts):
+                    parent = os.open(directory, flags | os.O_DIRECTORY, dir_fd=parent)
+                    stack.callback(os.close, parent)
+                    info = os.fstat(parent)
+                    if (
+                        info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) != DIR_MODE
+                    ):
+                        raise HarnessError(
+                            "journal_unsafe",
+                            paths=[path],
+                            detail={"reason": "directory"},
+                        )
+                fd = os.open(path.name, flags, dir_fd=parent)
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise HarnessError(
-                "journal_unsafe", paths=[path], detail={"reason": "symlink"}
+                "journal_unsafe",
+                paths=[path],
+                detail={
+                    "reason": "symlink" if exc.errno == errno.ELOOP else "directory"
+                },
             ) from None
         raise os_error("journal", exc, paths=[path]) from None
     try:
@@ -679,7 +707,7 @@ def _open_read(path: Path, *, private: bool = False) -> tuple[int, int]:
             )
         if private and (info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != FILE_MODE):
             raise HarnessError(
-                "journal_unsafe", paths=[path], detail={"reason": "spill_permissions"}
+                "journal_unsafe", paths=[path], detail={"reason": "permissions"}
             )
     except BaseException:
         os.close(fd)
@@ -696,6 +724,62 @@ def _read_window(fd: int, start: int, length: int) -> bytes:
             break
         buffer.extend(chunk)
     return bytes(buffer)
+
+
+def read_extent(
+    journal_dir: str | os.PathLike[str], session: str, day: str, offset: int, end: int
+) -> Entry:
+    """Verify one canonical line at [offset, end) without scanning other lines or days.
+
+    A spilled entry has its full text and attachments and retains the original spill reference.
+    Bad bounds, framing or encoding raise journal_extent_invalid. File and spill errors keep their codes.
+    """
+    if (
+        type(offset) is not int
+        or type(end) is not int
+        or not 0 <= offset < end
+        or end - offset > LINE_MAX
+        or type(day) is not str
+        or not _DAY_RE.fullmatch(day)
+    ):
+        raise HarnessError("journal_extent_invalid")
+    try:
+        dt.date.fromisoformat(day)
+    except ValueError:
+        raise HarnessError("journal_extent_invalid") from None
+    root = Path(os.path.abspath(journal_dir))
+    path = root / safe_name(session, what="session") / f"{day}.jsonl"
+    fd, size = _open_read(path, private=True, root=root)
+    try:
+        if end > size or (offset and os.pread(fd, 1, offset - 1) != b"\n"):
+            raise HarnessError("journal_extent_invalid")
+        raw = _read_window(fd, offset, end - offset)
+    except OSError as exc:
+        raise os_error("journal", exc, paths=[path]) from None
+    finally:
+        os.close(fd)
+    if len(raw) != end - offset or not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+        raise HarnessError("journal_extent_invalid")
+    tally = _Tally()
+    entries = _lines(raw, day, offset, tally, session)
+    if tally.result().total or len(entries) != 1:
+        raise HarnessError("journal_extent_invalid")
+    entry = entries[0]
+    full = load_spill(root, entry)
+    if full.text is None or full.attachments is None:
+        raise HarnessError("journal_extent_invalid")
+    canonical = encode_line(
+        at=full.at,
+        kind=full.kind,
+        provider=full.provider,
+        session=session,
+        text=full.text,
+        source=full.source,
+        attachments=full.attachments,
+    )
+    if raw != (stub_for(canonical) if len(canonical) > LINE_MAX else canonical):
+        raise HarnessError("journal_extent_invalid")
+    return replace(full, spill=entry.spill) if entry.spill is not None else full
 
 
 def read_since(
@@ -842,14 +926,15 @@ def load_spill(journal_dir: str | os.PathLike[str], entry: Entry) -> Entry:
     entry that is not a stub is returned as it is."""
     if entry.spill is None:
         return entry
+    root = Path(os.path.abspath(journal_dir))
     path = (
-        Path(os.path.abspath(journal_dir))
+        root
         / safe_name(entry.session, what="session")
         / "spill"
         / f"{entry.spill.sha256}.json"
     )
     try:
-        fd, size = _open_read(path, private=True)
+        fd, size = _open_read(path, private=True, root=root)
     except HarnessError as exc:
         if exc.code == "journal_not_found":
             raise HarnessError("journal_spill_missing", paths=[path]) from None
