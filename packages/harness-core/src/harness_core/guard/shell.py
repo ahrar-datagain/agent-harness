@@ -6,8 +6,44 @@ from collections.abc import Iterator
 from pathlib import Path
 
 
+class Unreadable(ValueError):
+    """This input is incomplete or cannot be interpreted as a literal command."""
+
+
+_ESCAPE = re.compile(
+    r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}"
+)
+_CHARS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _ansi_escape(text: str, pos: int) -> tuple[str, int]:
+    if pos == len(text):
+        raise Unreadable
+    match = _ESCAPE.match(text, pos)
+    if not match:
+        char = text[pos]
+        if char in "\\'\"?":
+            return char, pos + 1
+        return _CHARS.get(char, "\\" + char), pos + 1
+    code = match.group()
+    value = int(code[1:], 16) if code[0] in "xuU" else int(code, 8) % 256
+    if not value or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+        raise Unreadable
+    return chr(value), match.end()
+
+
 def _scan(
-    text: str, pos: int = 0, end: str = ""
+    text: str, pos: int = 0, end: str = "", *, array: bool = False
 ) -> tuple[list[tuple[list[str], str]], int]:
     """Keep operator positions separate from quoted words. Skip here-document data."""
     commands: list[tuple[list[str], str]] = []
@@ -22,7 +58,7 @@ def _scan(
             return
         if redirect in ("<<", "<<-"):
             docs.append((word, redirect == "<<-"))
-        elif not redirect:
+        elif not redirect and not array:
             args.append(word)
         word = redirect = ""
         started = False
@@ -30,9 +66,21 @@ def _scan(
     while pos < len(text):
         c = text[pos]
         pos += 1
-        if c == "\\" and quote != "'":
+        if quote == "$'":
+            if c == "'":
+                quote = ""
+            elif c == "\\":
+                escaped, pos = _ansi_escape(text, pos)
+                word += escaped
+            else:
+                word += c
+        elif not quote and c == "$" and text.startswith("'", pos):
+            quote = "$'"
+            pos += 1
+            started = True
+        elif c == "\\" and quote != "'":
             if pos == len(text):
-                raise ValueError
+                raise Unreadable
             escaped = text[pos]
             pos += 1
             if escaped != "\n":
@@ -56,6 +104,17 @@ def _scan(
             started = True
         elif quote:
             word += c
+        elif c == "(" and re.fullmatch(r"[a-zA-Z_]\w*\+?=", word):
+            # Array elements are data, but substitutions in them still execute.
+            children, pos = _scan(text, pos, ")", array=True)
+            commands.extend(children)
+            word += "()"
+        elif c in "<>" and text.startswith("(", pos):
+            # A process substitution runs in its own cwd and supplies one path.
+            children, pos = _scan(text, pos + 1, ")")
+            commands.extend([([], "("), *children, ([], ")")])
+            word += c + "()"
+            started = True
         elif c == "#" and not started:
             pos = text.find("\n", pos)
             if pos < 0:
@@ -84,10 +143,10 @@ def _scan(
                         if (line.lstrip("\t") if strip else line) == marker:
                             break
                         if stop == len(text):
-                            raise ValueError
+                            raise Unreadable
                 docs.clear()
             if c == "(" and end == ")":
-                nested, pos = _scan(text, pos, ")")
+                nested, pos = _scan(text, pos, ")", array=array)
                 commands.extend([([], "("), *nested, ([], ")")])
                 continue
             if c in "|&" and text.startswith(c, pos):
@@ -98,9 +157,9 @@ def _scan(
         else:
             started = True
             word += c
-    if end or quote or docs:
-        raise ValueError
     finish()
+    if end or quote or docs:
+        raise Unreadable
     if args:
         commands.append((args, ";"))
     return commands, pos
@@ -120,6 +179,8 @@ def _git(args: list[str], cwd: Path | None) -> tuple[Path | None, list[str]]:
         arg = args[i]
         i += 1
         if arg.startswith("-C"):
+            if arg == "-C" and i == len(args):
+                raise Unreadable
             cwd = directory(cwd, arg[2:] or args[i])
             i += len(arg) == 2
         elif arg in ("-c", "--config-env", "--namespace"):

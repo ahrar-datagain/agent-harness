@@ -227,6 +227,16 @@ exit 0"""
     )
 
 
-def test_parse_failure_is_visible_to_status(tmp_path: Path) -> None:
-    assert not shell(launcher.command(tmp_path), "git add '", tmp_path)
-    assert (tmp_path / "fault").is_dir()
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add '",
+        "git add \\",
+        "git add $(echo",
+        "git add . <<EOF",
+        "git add .; git -C",
+    ],
+)
+def test_unreadable_line_is_not_a_broken_guard(tmp_path: Path, command: str) -> None:
+    assert not shell(launcher.command(tmp_path), command, tmp_path)
+    assert not (tmp_path / "fault").exists()

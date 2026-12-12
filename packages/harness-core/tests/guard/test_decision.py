@@ -143,6 +143,19 @@ def shared(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             )
         ],
         ("stash", 'git commit -m "fix: stop using `git stash`"'),
+        ("commit", r"git commit -m $'it\'s done' -- ."),
+        ("add", r"git add $'\x2e'"),
+        ("add", r"git add $'\056'"),
+        ("add", r"git add $'\u002e'"),
+        ("add", r"printf $'it\'s done\n'; git add ."),
+        ("add", "cat <(git add .)"),
+        ("add", "tee >(git add .)"),
+        ("add", "cat < <(git add .)"),
+        ("add", "cat <(echo ok) <(cd src && git add .)"),
+        ("add", "cat <(cd /tmp); git add ."),
+        ("add", "cmds=(git status); git add ."),
+        ("add", 'cmds=("$(git add .)")'),
+        ("add", "cmds=(<(git add .))"),
         ("reset", "git reset --hard"),
         ("reset", "git reset HEAD --hard"),
         *[
@@ -214,6 +227,19 @@ def test_refuse(shared: Path, rule: str, command: str) -> None:
         "git add -nA",
         "git commit -n -m 'git add -A'",
         "git commit -m 'git reset --hard'",
+        r"git commit -m $'it\'s done' -- src/a.py",
+        r"git commit -m $'it\'s $(git add .)' -- src/a.py",
+        "cmds=(git add .)",
+        "cmds+=(git add .)",
+        "declare -a cmds=(git reset --hard)",
+        "cmds=(git status)",
+        "cmds=(git stash); git status",
+        "git add <(git status)",
+        "git add -A -- <(git status)",
+        "cat <(git add -- a)",
+        "echo '>(git add .)'",
+        'echo "<(git add .)"',
+        "cat <(cd /tmp && git add .)",
         "git commit -m-a -- a",
         "git commit --message='-a'",
         "git commit -m .",
@@ -266,6 +292,16 @@ def test_refuse(shared: Path, rule: str, command: str) -> None:
 )
 def test_pass(shared: Path, command: str) -> None:
     assert decide(command, str(shared)) is None
+
+
+def test_arrays_are_data_and_quotes_preserve_literals(shared: Path) -> None:
+    from harness_core.guard.shell import calls
+
+    assert not list(calls("cmds=(git status)", shared))
+    line = r"git commit -m $'it\'s done\n\\' -- src/a.py"
+    assert list(calls(line, shared)) == [
+        (shared, ["commit", "-m", "it's done\n\\", "--", "src/a.py"], False)
+    ]
 
 
 def test_temporary(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

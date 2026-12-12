@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from .shell import calls, directory
+from .shell import Unreadable, calls, directory
 
 RULES = ("add", "commit", "reset", "checkout", "restore", "clean", "stash", "push")
 
@@ -308,7 +308,10 @@ def decide(
                     continue
                 if not allowed or not allowed(hit):
                     return hit
-    except ValueError, IndexError, OSError, RecursionError, subprocess.TimeoutExpired:
+    except Unreadable, RecursionError:
+        # A single incomplete or deeply nested line says nothing about hook health.
+        return None
+    except ValueError, IndexError, OSError, subprocess.TimeoutExpired:
         if strict:
             raise  # The launcher records a value-free fault before letting the command pass.
     return None

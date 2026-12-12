@@ -148,7 +148,8 @@ empty slot for reuse. Otherwise removal deletes the registration receipt.
   personal agent home outside version control. Review broken JSON, edited
   entries or interrupted writes by hand. Keep any staging folder until
   you have compared the files. Retry the original command after review.
-- A failure lets the shell call pass. When possible the guard leaves a
+- A line the guard cannot parse passes without a warning. If the guard
+  itself fails, the call still passes and the guard tries to leave a
   marker for status without saving the command. Correct the reported
   problem and repeat the add step to check the launcher and clear it.
 
