@@ -15,17 +15,15 @@ from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from threading import Barrier
-from typing import TYPE_CHECKING, Any, get_args
+from typing import Any, get_args
 from unittest.mock import patch
 
 import pytest
 
 from harness_core import clock, journal, leak, matrix, paths
 from harness_core import decisions as d
+from harness_core.checks import assignment as a
 from harness_core.errors import HarnessError
-
-if TYPE_CHECKING:
-    from harness_core.checks import assignment as a
 
 
 def digest(name: str) -> str:
@@ -128,7 +126,11 @@ def observation(
         d.RecordRef(key, "observation", digest(role)),
         key.input_digest[:32],
         sequence,
-        ORIGIN,
+        replace(
+            ORIGIN,
+            source="recorder",
+            role="lead" if phase == "reserved" else "recorder",
+        ),
         body,
     )
 
@@ -988,6 +990,266 @@ def next_event(req: a.Request, pin: d.VersionRef, name: str) -> a.Request:
         expected_revision=pin.revision,
         sequence=pin.revision + 1,
     )
+
+
+def test_scope_difference() -> None:
+    scope = leadership().body
+    assert isinstance(scope, d.Scope)
+    overlap = replace(scope, targets=(ACME, EXAMPLE), exclusions=(ACME, OTHER))
+    assert type(overlap.effective) is frozenset
+    assert overlap.effective == {EXAMPLE}
+    assert scope.effective == {ACME}
+    assert "effective" not in overlap.to_dict()
+
+
+@pytest.mark.parametrize("exclude", ["current", "successor", "unrelated"])
+def test_excluded_leadership(tmp_path: Path, exclude: str) -> None:
+    def grant(actor: str, generation: int, which: str) -> d.Event:
+        event = leadership(actor, generation)
+        assert isinstance(event.body, d.Scope)
+        excluded = ACME if which == exclude else EXAMPLE
+        return replace(event, body=replace(event.body, exclusions=(excluded,)))
+
+    s = store(tmp_path)
+    parent = s.append(grant(LEAD, 1, "current"), expected_revision=0).version
+    req = replace(request(parent), leadership=s.check_current(parent))
+    proof = Verifier()
+    planning = a.check_leadership(
+        req.leadership,
+        req.routes,
+        req.claims,
+        environment=VENUE,
+        actor=LEAD,
+        action="verify",
+    )
+    preflight = a.check_assignment(req, verifier=proof)
+    reservation = a.reserve_assignment(s, req, verifier=proof)
+    successor = grant(OTHER, 2, "successor")
+    handover = replace(
+        req,
+        operation="transfer",
+        destination=OTHER,
+        expected_revision=1,
+        event_id=successor.event_id,
+        sequence=successor.sequence,
+    )
+    before = len(proof.calls)
+    transfer = a.transfer_leadership(s, handover, successor, verifier=proof)
+    print(
+        exclude,
+        planning.verdict,
+        preflight.verdict,
+        "launch",
+        reservation.launch,
+        "transfer",
+        transfer.verdict,
+    )
+    if exclude == "current":
+        for result in (planning, preflight, reservation):
+            held(result)
+        assert not proof.calls and slot(s).status == "missing"
+    else:
+        assert planning.verdict == preflight.verdict == "allow" and reservation.launch
+    if exclude == "unrelated":
+        assert transfer.receipt and transfer.verdict == "allow"
+    else:
+        held(transfer)
+        assert not transfer.receipt and len(proof.calls) == before
+        assert s.check_current(parent).status == "current"
+
+
+def test_file_slot_cannot_authorize_send_or_replacement(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    source = replace(ORIGIN, source="file", role="writer")
+    confirmed = s.append(
+        replace(observation(parent, phase="confirmed"), provenance=source),
+        expected_revision=0,
+    ).version
+    follow = replace(next_event(req, confirmed, "follow"), operation="follow_up")
+    send = a.check_current_assignment(s, follow, confirmed, verifier=Verifier())
+    closed = s.append(
+        replace(observation(parent, phase="released", sequence=2), provenance=source),
+        expected_revision=1,
+    ).version
+    move = replace(
+        next_event(req, closed, "replace"), operation="replace", destination=OTHER
+    )
+    again = a.reserve_assignment(s, move, verifier=Verifier())
+    print("file confirmation", send.verdict, "file release launch", again.launch)
+    held(send)
+    held(again)
+    assert not again.receipt and slot(s).version == closed
+
+
+@pytest.mark.parametrize("phase", ["reserved", "unresolved", "confirmed", "released"])
+def test_nonrecorder_role_cannot_change_occupancy(tmp_path: Path, phase: str) -> None:
+    s, parent = setup_store(tmp_path)
+    bad = replace(
+        ORIGIN, source="recorder", role="recorder" if phase == "reserved" else "lead"
+    )
+    pin = s.append(
+        replace(observation(parent, phase=phase), provenance=bad), expected_revision=0
+    ).version
+    req = next_event(request(parent), pin, "next")
+    if phase == "released":
+        outcome = a.reserve_assignment(
+            s, replace(req, operation="replace"), verifier=Verifier()
+        )
+    else:
+        outcome = a.reconcile_assignment(
+            s, req, evidence(pin, "terminated"), verifier=Verifier()
+        )
+    held(outcome)
+    assert not outcome.receipt and slot(s).version == pin
+
+
+@pytest.mark.parametrize("operation", ["follow_up", "steer"])
+def test_send_grant_binds_exact_slot(tmp_path: Path, operation: str) -> None:
+    s, parent = setup_store(tmp_path)
+    pin = s.append(observation(parent, phase="confirmed"), expected_revision=0).version
+    req = replace(next_event(request(parent), pin, "send"), operation=operation)
+    proof = Verifier()
+    assert a.check_current_assignment(s, req, pin, verifier=proof).verdict == "allow"
+    for other in (
+        replace(pin, event_id="e" * 32),
+        replace(pin, position=pin.position + 1),
+        replace(
+            pin, ref=replace(pin.ref, key=replace(pin.ref.key, input_digest=OTHER))
+        ),
+    ):
+        held(a.check_current_assignment(s, req, other, verifier=proof))
+    assert len({call[4] for call in proof.calls}) == 4
+    intent = a.assignment_intent(req, slot=pin)
+    assert isinstance(intent, a.AssignmentIntent)
+    assert proof.calls[0] == (parent, LEAD, "lead", "send", intent.target, RUN)
+    assert a.check_assignment(req, verifier=proof, slot=pin).verdict == "allow"
+    for missing in (None, parent, replace(pin, revision=2)):
+        held(a.check_assignment(req, verifier=proof, slot=missing))
+    assert len(proof.calls) == 5
+
+
+def test_all_file_snapshot_and_untrusted_launch(tmp_path: Path) -> None:
+    s, parent = setup_store(tmp_path)
+    req = request(parent)
+    result = a.reserve_assignment(s, req, verifier=Verifier())
+    assert result.receipt
+    pin = result.receipt.version
+    lead, occupied = s.check_many((parent, pin))
+    file_source = replace(ORIGIN, source="file")
+    for leader, worker in (
+        (
+            replace(lead, provenance=file_source),
+            replace(occupied, provenance=file_source),
+        ),
+        (lead, replace(occupied, provenance=file_source)),
+        (lead, replace(occupied, provenance=None)),
+    ):
+        with patch.object(s, "check_many", return_value=(leader, worker)):
+            held(
+                a.check_current_assignment(
+                    s, req, pin, verifier=Verifier(), receipt=result.receipt
+                )
+            )
+
+
+@pytest.mark.parametrize("role", ["writer", "watcher", "reviewer"])
+def test_shared_slot(tmp_path: Path, role: d.Role) -> None:
+    s, parent = setup_store(tmp_path)
+    event = observation(
+        parent, phase="confirmed", role=role, unit=UNIT if role == "writer" else GROUP
+    )
+    pin = s.append(event, expected_revision=0).version
+    view = s.check_current(pin)
+
+    def check(v: d.View, version: d.VersionRef = pin) -> a.Result:
+        return a.check_slot(
+            v,
+            version,
+            leadership=parent,
+            unit=UNIT,
+            group=GROUP,
+            role=role,
+            destination=DEST,
+            environment=VENUE,
+            release_id=RELEASE,
+        )
+
+    assert check(view) == a.Result("allow")
+    assert isinstance(view.record, d.Observation) and view.record.assignment
+    for bad in (
+        replace(view, status="invalidated"),
+        d.View("held"),
+        d.View("missing"),
+        replace(view, status="gap", gaps=("busy",)),
+        replace(view, provenance=None),
+        replace(view, provenance=replace(ORIGIN, source="file", role="recorder")),
+        replace(view, provenance=replace(ORIGIN, source="recorder", role="writer")),
+    ):
+        held(check(bad))
+    for fault in (
+        replace(view.record, parent=replace(parent, position=999)),
+        replace(view.record, release_id=OTHER),
+        replace(view.record, runtime=OTHER),
+        replace(
+            view.record, assignment=replace(view.record.assignment, destination=OTHER)
+        ),
+        replace(
+            view.record, assignment=replace(view.record.assignment, phase="released")
+        ),
+    ):
+        held(check(replace(view, record=fault)))
+    held(check(view, replace(pin, position=999)))
+    other = replace(pin, ref=replace(pin.ref, key=replace(pin.ref.key, unit=OTHER)))
+    held(check(replace(view, version=other), other))
+
+
+def test_leadership_target_and_claims(tmp_path: Path) -> None:
+    _, parent = setup_store(tmp_path)
+    req = request(parent)
+    c = req.claims
+
+    def target(
+        claims: a.Claims = c,
+        routes: a.RouteConfig = req.routes,
+        release: str = RELEASE,
+        environment: str = VENUE,
+    ) -> str:
+        value = a.leadership_target(
+            routes, claims, environment=environment, release_id=release
+        )
+        assert isinstance(value, str) and len(value) == 64
+        return value
+
+    def route(**changes: object) -> a.RouteConfig:
+        return a.RouteConfig.from_dict(
+            {"version": 1, "bindings": [dict(binding(parent), **changes)]}
+        )
+
+    changes = (
+        c,
+        replace(c, revision=2),
+        replace(c, group=OTHER),
+        request(parent, unit=OTHER).claims,
+        replace(c, resources=(replace(c.resources[0], ref=OTHER),)),
+    )
+    digests = {a.claims_digest(claims) for claims in changes}
+    assert all(isinstance(value, str) for value in digests) and len(digests) == len(
+        changes
+    )
+    targets = [target(claims) for claims in changes]
+    targets.extend(
+        [
+            target(release=OTHER),
+            target(routes=route(source_digest=OTHER)),
+            target(routes=route(environment=OTHER), environment=OTHER),
+            target(routes=route(leadership=replace(parent, position=99).to_dict())),
+        ]
+    )
+    assert len(set(targets)) == len(targets)
+    invalid = a.claims_digest(replace(c, resources=()))
+    assert isinstance(invalid, a.Result)
+    held(invalid)
 
 
 def test_timeout_and_reconciliation(tmp_path: Path) -> None:

@@ -380,6 +380,11 @@ class Scope(Fact):
         if self.parent is not None:
             require(self.parent.ref.kind == "scope")
 
+    @property
+    def effective(self) -> frozenset[str]:
+        """Targets still covered after applying explicit exclusions."""
+        return frozenset(self.targets).difference(self.exclusions)
+
     def narrows(self, parent: Self) -> bool:
         return (
             self.workflow == parent.workflow

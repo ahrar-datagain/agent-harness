@@ -2,7 +2,8 @@
 
 The adapter supplies authenticated caller/claim facts. Its GrantVerifier must
 resolve the exact target against live policy, including role eligibility and
-the approved release. A file receipt is advisory. Only a fresh reservation
+the approved release. The store does not prove sources. Independently
+verifying advisory data stays outside this unit. Only a fresh reservation
 may reach a dispatch adapter, which rechecks the pins and consumes the event
 idempotently at the effect. Never retry a possibly delivered launch.
 """
@@ -124,6 +125,12 @@ class Claims:
     resources: tuple[Resource, ...]
 
 
+def _family(unit: str, group: str, role: d.Role) -> d.Family:
+    return d.Family(
+        unit if role == "writer" else group, "assign", "observation", _digest(role)
+    )
+
+
 @dataclass(frozen=True)
 class Request:
     """The trusted adapter prepares the matching leadership view with the route.
@@ -154,8 +161,7 @@ class Request:
 
     @property
     def family(self) -> d.Family:
-        unit = self.unit if self.role == "writer" else self.claims.group
-        return d.Family(unit, "assign", "observation", _digest(self.role))
+        return _family(self.unit, self.claims.group, self.role)
 
 
 @dataclass(frozen=True)
@@ -207,7 +213,7 @@ class AssignmentIntent:
     target: str
 
 
-def _claims_digest(claims: Claims) -> str | Result:
+def _claim_fields(claims: Claims) -> tuple[object, ...] | Result:
     if (
         type(claims) is not Claims
         or not claims.resources
@@ -232,26 +238,72 @@ def _claims_digest(claims: Claims) -> str | Result:
         map(_opaque, (claims.tenant, claims.project, claims.unit, claims.group))
     ):
         return _hold("invalid")
-    return refs.hexdigest()
+    return (
+        claims.tenant,
+        claims.project,
+        claims.unit,
+        claims.group,
+        claims.revision,
+        refs.hexdigest(),
+    )
+
+
+def _target(terms: tuple[object, ...]) -> str:
+    return _digest(json.dumps(terms, sort_keys=True, separators=(",", ":")))
+
+
+def claims_digest(claims: Claims) -> str | Result:
+    """Bind the owner, unit, group, revision and complete ordered resource batch."""
+    fields = _claim_fields(claims)
+    return fields if isinstance(fields, Result) else _target(fields)
+
+
+def _route_fields(route: _Binding, environment: str) -> tuple[object, ...]:
+    return (
+        environment,
+        route.leadership.ref.key.scope_revision,
+        route.lead,
+        route.deputy,
+        route.source_digest,
+        route.leadership.to_dict(),
+    )
+
+
+def leadership_target(
+    routes: RouteConfig, claims: Claims, *, environment: str, release_id: str
+) -> str | Result:
+    """Derive the designated lead's verify target before a worker slot exists."""
+    digest = claims_digest(claims)
+    if isinstance(digest, Result):
+        return digest
+    if not _opaque(environment) or not _opaque(release_id):
+        return _hold("invalid")
+    route = routes.lookup(claims.tenant, environment, claims.project)
+    if route is None:
+        return _hold("venue", "verify_route")
+    return _target(
+        ("leadership", digest, *_route_fields(route, environment), release_id)
+    )
 
 
 def check_claims(claims: Claims) -> Result:
     """Check selected claim ownership locally. Freshness needs independent authority."""
-    checked = _claims_digest(claims)
+    checked = _claim_fields(claims)
     return checked if isinstance(checked, Result) else Result("allow")
 
 
 def assignment_intent(
     req: Request,
     *,
+    slot: d.VersionRef | None = None,
     evidence: Reconciliation | None = None,
     successor: d.Event | None = None,
 ) -> AssignmentIntent | Result:
     """Derive the same authority target at grant issuance and at use."""
     claims = req.claims
-    refs = _claims_digest(claims)
-    if isinstance(refs, Result):
-        return refs
+    fields = _claim_fields(claims)
+    if isinstance(fields, Result):
+        return fields
     if req.unit != claims.unit:
         return _hold("claims", "resolve_claims")
     if (
@@ -304,6 +356,16 @@ def assignment_intent(
         action = "send"
     elif req.operation == "transfer":
         action = "transfer"
+    if (slot is not None) != (action == "send"):
+        return _hold("stale")
+    if slot is not None and (
+        slot.revision != req.expected_revision
+        or slot.ref.family != req.family
+        or slot.ref.key.scope_revision != req.generation
+        or (slot.ref.key.tenant, slot.ref.key.project)
+        != (claims.tenant, claims.project)
+    ):
+        return _hold("stale")
     if (successor is not None) != (action == "transfer"):
         return _hold("transfer")
     if successor is not None:
@@ -312,7 +374,7 @@ def assignment_intent(
         if (
             not isinstance(scope, d.Scope)
             or scope.role != "lead"
-            or claims.project not in scope.targets
+            or claims.project not in scope.effective
             or scope.actor != req.destination
             or scope.lead != req.destination
             or successor.provenance.source not in ("person", "policy")
@@ -333,18 +395,8 @@ def assignment_intent(
     # The authority resolves this complete intent, including evidence and any
     # handover terms. A delivery ID can change on retry. The logical input cannot.
     intent = (
-        claims.tenant,
-        claims.project,
-        claims.unit,
-        claims.group,
-        claims.revision,
-        refs,
-        req.environment,
-        req.generation,
-        route.lead,
-        route.deputy,
-        route.source_digest,
-        pin.to_dict(),
+        *fields,
+        *_route_fields(route, req.environment),
         req.actor,
         req.actor_role,
         req.run,
@@ -357,18 +409,21 @@ def assignment_intent(
         asdict(evidence) if evidence else None,
         successor.to_dict() if successor else None,
     )
-    target = _digest(json.dumps(intent, sort_keys=True, separators=(",", ":")))
-    return AssignmentIntent(route, action, target)
+    # Preserve the input used for existing reservation and reconciliation replays.
+    return AssignmentIntent(
+        route, action, _target((*intent, slot.to_dict()) if slot else intent)
+    )
 
 
 def _authorize(
     req: Request,
     verifier: d.GrantVerifier | None,
     *,
+    slot: d.VersionRef | None = None,
     evidence: Reconciliation | None = None,
     successor: d.Event | None = None,
 ) -> AssignmentIntent | Result:
-    intent = assignment_intent(req, evidence=evidence, successor=successor)
+    intent = assignment_intent(req, slot=slot, evidence=evidence, successor=successor)
     if isinstance(intent, Result):
         return intent
     try:
@@ -391,10 +446,14 @@ def _authorize(
 
 
 def check_assignment(
-    req: Request, *, verifier: d.GrantVerifier | None, successor: d.Event | None = None
+    req: Request,
+    *,
+    verifier: d.GrantVerifier | None,
+    slot: d.VersionRef | None = None,
+    successor: d.Event | None = None,
 ) -> Result:
     """Preflight routing only. This never grants a dispatch or changes the slot."""
-    checked = _authorize(req, verifier, successor=successor)
+    checked = _authorize(req, verifier, slot=slot, successor=successor)
     return checked if isinstance(checked, Result) else Result("allow")
 
 
@@ -406,7 +465,7 @@ def _scope(view: d.View, route: _Binding, action: d.Action) -> Result | None:
         view.version != route.leadership
         or not isinstance(scope, d.Scope)
         or scope.role != "lead"
-        or route.leadership.ref.key.project not in scope.targets
+        or route.leadership.ref.key.project not in scope.effective
         or scope.lead != route.lead
         or scope.actor != route.lead
         or not view.provenance
@@ -445,21 +504,31 @@ def check_leadership(
     return _scope(view, route, action) or Result("allow")
 
 
-def _slot(view: d.View, req: Request) -> d.Assignment | None:
+def _slot(
+    view: d.View, family: d.Family, role: d.Role, leadership: d.VersionRef
+) -> d.Assignment | None:
+    """Validate occupancy even for retained attempts awaiting reconciliation."""
+    owner = leadership.ref.key.tenant, leadership.ref.key.project
+    source = view.provenance
     record = view.record
     if (
         not view.version
-        or view.version.ref.family != req.family
-        or (view.version.ref.key.tenant, view.version.ref.key.project)
-        != (req.claims.tenant, req.claims.project)
+        or view.version.ref.family != family
+        or (view.version.ref.key.tenant, view.version.ref.key.project) != owner
         or not isinstance(record, d.Observation)
         or record.subject != "assignment"
         or record.parent.ref.key.scope_revision != view.version.ref.key.scope_revision
-        or (record.parent.ref.key.tenant, record.parent.ref.key.project)
-        != (req.claims.tenant, req.claims.project)
+        or (record.parent.ref.key.tenant, record.parent.ref.key.project) != owner
         or not record.assignment
-        or record.assignment.role != req.role
-        or record.role != req.role
+        or record.assignment.role != role
+        or record.role != role
+        or source is None
+        or source.source != "recorder"
+        or (
+            source.role not in ("lead", "deputy")
+            if record.assignment.phase == "reserved"
+            else source.role != "recorder"
+        )
     ):
         return None
     if record.assignment.phase == "unresolved":
@@ -476,6 +545,67 @@ def _slot(view: d.View, req: Request) -> d.Assignment | None:
     ):
         return None
     return record.assignment
+
+
+def _current_slot(
+    view: d.View,
+    version: d.VersionRef,
+    *,
+    leadership: d.VersionRef,
+    family: d.Family,
+    role: d.Role,
+    destination: str,
+    environment: str,
+    release_id: str,
+    phase: Literal["reserved", "confirmed"],
+) -> Result:
+    if problem := _problem(view):
+        return problem
+    slot = _slot(view, family, role, leadership)
+    if (
+        not slot
+        or view.version != version
+        or not isinstance(view.record, d.Observation)
+        or view.record.parent != leadership
+        or slot.destination != destination
+        or view.record.runtime != environment
+        or view.record.release_id != release_id
+        or slot.phase != phase
+    ):
+        return _hold("stale", "reconcile_assignment")
+    return Result("allow")
+
+
+def check_slot(
+    view: d.View,
+    version: d.VersionRef,
+    *,
+    leadership: d.VersionRef,
+    unit: str,
+    group: str,
+    role: d.Role,
+    destination: str,
+    environment: str,
+    release_id: str,
+) -> Result:
+    """Check a confirmed assignment on the caller's verified leadership snapshot."""
+    if (
+        role not in ("writer", "watcher", "reviewer")
+        or not _opaque(unit)
+        or not _opaque(group)
+    ):
+        return _hold("invalid")
+    return _current_slot(
+        view,
+        version,
+        leadership=leadership,
+        family=_family(unit, group, role),
+        role=role,
+        destination=destination,
+        environment=environment,
+        release_id=release_id,
+        phase="confirmed",
+    )
 
 
 def _persist(
@@ -571,7 +701,7 @@ def reserve_assignment(
     else:
         if problem := _problem(view):
             return problem
-        slot = _slot(view, req)
+        slot = _slot(view, family, req.role, route.leadership)
         if (
             not slot
             or not view.version
@@ -635,7 +765,7 @@ def reconcile_assignment(
     view = store.read_family(family.unit, family.action, family.kind, family.record_id)
     if view.gaps:
         return _hold(view.gaps[0], d.GAP_REMEDIES[view.gaps[0]])
-    slot = _slot(view, req)
+    slot = _slot(view, family, req.role, auth.binding.leadership)
     if not slot or not view.version or not isinstance(view.record, d.Observation):
         return _hold("missing")
     pin = auth.binding.leadership
@@ -722,7 +852,8 @@ def check_current_assignment(
         "follow_up",
     ):
         return _hold("operation")
-    auth = _authorize(req, verifier)
+    launch = req.operation in ("launch", "replace")
+    auth = _authorize(req, verifier, slot=None if launch else version)
     if isinstance(auth, Result):
         return auth
     parent = auth.binding.leadership
@@ -732,33 +863,28 @@ def check_current_assignment(
     ) != (store.tenant, store.project):
         return _hold("claims")
     lead, view = store.check_many((parent, version))
-    launch = req.operation in ("launch", "replace")
-    if problem := _scope(
-        lead, auth.binding, "assign" if launch else "send"
-    ) or _problem(view):
+    if problem := _scope(lead, auth.binding, auth.action):
         return problem
-    slot = _slot(view, req)
-    if (
-        not slot
-        or view.version != version
-        or not isinstance(view.record, d.Observation)
-        or view.record.parent != parent
-        or slot.destination != req.destination
-        or view.record.runtime != req.environment
-        or view.record.release_id != req.release_id
-        or slot.phase != ("reserved" if launch else "confirmed")
-    ):
-        return _hold("stale", "reconcile_assignment")
-    if launch and (receipt is None or receipt.version != version or receipt.replayed):
+    checked = _current_slot(
+        view,
+        version,
+        leadership=parent,
+        family=req.family,
+        role=req.role,
+        destination=req.destination,
+        environment=req.environment,
+        release_id=req.release_id,
+        phase="reserved" if launch else "confirmed",
+    )
+    if checked.verdict == "hold" or not launch:
+        return checked
+    if receipt is None or receipt.version != version or receipt.replayed:
         return _hold("duplicate-effect", "reconcile_assignment")
     if (
-        launch
-        and (
-            version.ref.key.input_digest != auth.target
-            or version.event_id != req.event_id
-            or req.observed_at != view.record.observed_at
-        )
-        or (not launch and req.expected_revision != version.revision)
+        version.ref.key.input_digest != auth.target
+        or version.event_id != req.event_id
+        or not isinstance(view.record, d.Observation)
+        or req.observed_at != view.record.observed_at
     ):
         return _hold("stale")
     return Result("allow")
