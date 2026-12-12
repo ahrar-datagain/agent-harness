@@ -67,6 +67,10 @@ REVIEW_CURRENT = (
     "Current time: &#49;6&colon;40 UTC.",
     "Current time: 16.40.03 UTC.",
     "Status (UTC): 16.40",
+    "Status (UTC) is 16.40",
+    "The example passed, and status (UTC) is 16:40.",
+    "CI run 18 finished and the time (UTC) is 16:40.",
+    "A build finished, and the time (UTC) is 16.40.",
     "The operation required 01:45 of wall time, now (UTC) it is 16:40.",
     "Le déploiement s’est achevé à 16:40 UTC d’après le compte rendu, now (UTC) is 17:50.",
     "## Example\n    label\nCurrent time: 16&#58;40 UTC.",
@@ -82,6 +86,10 @@ REVIEW_HISTORY = (
 )
 REVIEW_OTHER = (
     "The operation required 01:45 of wall time.",
+    "The board's status (UTC) at 01:25 showed pending.",
+    "The last update time (UTC) was 16.40.",
+    "The scheduled time (UTC) is 16.40.",
+    "For example, the time (UTC) is 16.40.",
     "The operation required 01:45:02 of CPU time.",
     "A note <!-- internal marker\nnow 16:40 UTC -->\nEnd of note.",
     "## Example\n    Current time: 16:40 UTC.",
@@ -272,6 +280,8 @@ def test_labelled_corpus() -> None:
             ],
         )
     assert not misses and not false_holds
+    for claim in REVIEW_CURRENT:
+        assert pub.check_author_time(claim, legacy=True).action == "report"
 
 
 @pytest.mark.parametrize("difference", [0, 60, 94])

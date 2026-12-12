@@ -278,6 +278,10 @@ _TIME = re.compile(
     re.I,
 )
 _CURRENT = re.compile(
+    # A new zoned status clause can follow a past event. Keep bare "status"
+    # and "time" contextual for possessives, schedules and past-tense records.
+    r"(?:^|,|\band\b)\s*(?:the\s+)?(?:time|status)\s*"
+    r"(?:\(UTC\)|\[UTC\]|\(GMT\)|\[GMT\])\s*(?:is\b|:)[\W_]*$|"
     r"\b(?:right now|now|as of|at present|currently|current time|local time|"
     r"time check|hook clock|by the clock|it['’]s|it is)\b"
     r"(?:[\W_]+(?:here|is|at|was|utc|local|in|the|clock))*[\W_]*$",
