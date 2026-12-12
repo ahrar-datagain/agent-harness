@@ -1934,7 +1934,11 @@ def test_other_examined_roles_use_their_own_binding(
             RELEASE,
             approved=body,
         )
-        r.allowed.add((r.leadership, LEAD, role, "verify", r.store.project, LEAD_RUN))
+        target = assignment.leadership_target(
+            r.routes, request.claims, environment=ENV, release_id=RELEASE
+        )
+        assert isinstance(target, str)
+        r.allowed.add((r.leadership, LEAD, role, "verify", target, LEAD_RUN))
         r.allowed.add((pin, LEAD, role, action, READ, LEAD_RUN))
         slot = r.leadership
     else:
