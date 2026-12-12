@@ -156,6 +156,12 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
     force = bool(
         flags & {"-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d"}
     )
+    if (
+        "--mirror" in flags
+        or (force or "--prune" in flags)
+        and flags & {"--all", "--branches"}
+    ):
+        return True
     if "--prune" in flags and any(
         spec.removeprefix("+").rpartition(":")[2] in ("*", "refs/*", "refs/heads/*")
         for spec in args[1:]
@@ -163,8 +169,6 @@ def _push(flags: set[str], args: list[str], cwd: Path) -> bool:
         return True
     if not force and not any(s.startswith(("+", ":")) for s in args[1:]):
         return False
-    if "--mirror" in flags or force and flags & {"--all", "--branches"}:
-        return True
     if len(args) < 2 and "--tags" in flags:
         return False
     remote = args[0] if args else "origin"

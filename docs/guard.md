@@ -88,7 +88,7 @@ The examples below explain decisions. Do not run the refused commands.
 | `reset`, `restore`, `checkout` | `reset --hard`, a broad checkout or restore, forced checkout or switch, including `switch --discard-changes` | Review `git diff HEAD` first. Restore a specific file only when you own its changes. |
 | `clean` | Forced clean without a specific path | Preview with `git clean -nd` and choose only your paths. |
 | `stash` | Everything except `list`, `show` and `create`. The stash is shared even across linked worktrees. | Inspect a committed file with `git show HEAD:src/a.py` or unpack `git archive HEAD` into a new empty folder. |
-| `push` | Forcing or deleting `main`, `master` or the branch identified by the remote’s local symbolic HEAD, including forced matching branches and pruning with an all-branches wildcard | Push to a new topic branch. The guard checks local references without contacting the remote. |
+| `push` | Forcing or deleting `main`, `master` or the branch identified by the remote’s local symbolic HEAD, including forced matching branches and pruning with an all-branches wildcard, `--all` or `--branches` | Push to a new topic branch. The guard checks local references without contacting the remote. |
 
 Named paths and folders pass, including `git add -A -- src/a.py`,
 `git checkout -f -- src/a.py` and `git clean -f -- build/example`.

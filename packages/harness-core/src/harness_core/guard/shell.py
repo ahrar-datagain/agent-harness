@@ -223,9 +223,17 @@ def _unwrap(args: list[str], cwd: Path | None) -> tuple[list[str], Path | None]:
         arg = args[i]
         if arg.startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
             return [], None
-        if arg in ("!", "if", "then", "do", "else", "{") or re.match(
-            r"[a-zA-Z_]\w*=", arg
-        ):
+        if arg in (
+            "!",
+            "if",
+            "elif",
+            "while",
+            "until",
+            "then",
+            "do",
+            "else",
+            "{",
+        ) or re.match(r"[a-zA-Z_]\w*=", arg):
             i += 1
             continue
         name = os.path.basename(arg)
