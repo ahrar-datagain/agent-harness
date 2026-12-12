@@ -163,8 +163,42 @@ LIST_CURRENT = (
     "-     Now 16:40 UTC.\n- Now 16:41 UTC.",
     "Paragraph\n2.     Now 16:40 UTC.",
 )
+ILLUSTRATIONS = (
+    "Example header text: current time: 16:40.",
+    "Example header: current time: 16:40.",
+    "**Sample message header:** Current time: 16&colon;40 UTC.",
+    "Example output — current time (UTC) is 16.40.",
+    "For example, the time right now (UTC) is 16:40.",
+    "Sample status line: status (UTC) is 16:40.",
+    "An illustrative header: current time: 16:40.",
+    "For example, status at 12:11.",
+    "Sample output: now (UTC) it is 12:11.",
+    "Here is an example: current time is 12:11.",
+    "As an example, the time (UTC) is 12:11.",
+    "Example header text: current time is sixteen forty.",
+    "Example: 16:40 UTC. Sample header text: now 17:20 UTC.",
+)
+NEW_TOPIC = (
+    "Example header text: current time: 16:40, and now it is 17:20.",
+    "Example header text: current time: 16:40. Current time: 17:20.",
+    "Example header text: current time: 16:40\nCurrent time: 17:20.",
+    "Sample status line: status (UTC) is 16:40, status 17:20 UTC.",
+    "The example changed, and the time right now (UTC) is 16:40.",
+    "I checked the example, and the time (UTC) is 16:40.",
+    "I checked the example, current time: 12:11.",
+    "I checked the sample, the time (UTC) is 12:11.",
+    "Sample status line: ready, 17:20 UTC.",
+    "Example header text: current time: 16:40, 17:20 UTC.",
+    "Example header text: ready, current time: 16:40.",
+    "Example header text: ready, status 16:40.",
+    "The sample was revised, now 16:40.",
+    "The example passed and status 16:40 UTC.",
+    "At 12:11 UTC+02:30, the job finished, status 14:18 UTC.",
+    "Example: 12:11 and current time is sixteen forty.",
+)
 CURRENT = (
-    OFFSET_CURRENT
+    NEW_TOPIC
+    + OFFSET_CURRENT
     + DURATION_CURRENT
     + LIST_CURRENT
     + REVIEW_CURRENT
@@ -253,7 +287,8 @@ HISTORY = (
     )
 )
 OTHER = (
-    DURATIONS
+    ILLUSTRATIONS
+    + DURATIONS
     + LIST_CODE
     + REVIEW_OTHER
     + (
@@ -333,6 +368,7 @@ def test_labelled_corpus() -> None:
         ("offsets", OFFSET_CURRENT, OFFSET_HISTORY),
         ("durations", DURATION_CURRENT, DURATIONS),
         ("lists", LIST_CURRENT, LIST_CODE),
+        ("examples", NEW_TOPIC, ILLUSTRATIONS),
     ]:
         print(
             label,
@@ -351,7 +387,9 @@ def test_labelled_corpus() -> None:
             ],
         )
     assert not misses and not false_holds
-    for claim in REVIEW_CURRENT + OFFSET_CURRENT + DURATION_CURRENT + LIST_CURRENT:
+    for claim in (
+        NEW_TOPIC + REVIEW_CURRENT + OFFSET_CURRENT + DURATION_CURRENT + LIST_CURRENT
+    ):
         assert pub.check_author_time(claim, legacy=True).action == "report"
 
 

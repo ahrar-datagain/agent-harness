@@ -286,11 +286,11 @@ _TIME = re.compile(
 _CURRENT = re.compile(
     # A new zoned status clause can follow a past event. Keep bare "status"
     # and "time" contextual for possessives, schedules and past-tense records.
-    r"(?:^|,|\band\b)\s*(?:the\s+)?(?:time|status)\s*"
+    r"(?:^|(?<=[,:])|(?<=\band))\s*(?:the\s+)?(?:time|status)\s*"
     r"(?:\(UTC\)|\[UTC\]|\(GMT\)|\[GMT\])\s*(?:is\b|:)[\W_]*$|"
     r"\b(?:right now|now|as of|at present|currently|current time|local time|"
     r"time check|hook clock|by the clock|it['’]s|it is)\b"
-    r"(?:[\W_]+(?:here|is|at|was|utc|local|in|the|clock))*[\W_]*$",
+    r"(?:[\W_]+(?:here|it|is|at|was|utc|gmt|local|in|the|clock))*[\W_]*$",
     re.I,
 )
 # Decimal numbers and number words need explicit clock context.
@@ -304,13 +304,22 @@ _SPOKEN = re.compile(
     r"(?: UTC)?\s*$",
     re.I,
 )
-_EXAMPLE = re.compile(r"\b(?:example|sample)(?: header)?[\W_]*$", re.I)
+# An example label must introduce this cue or value directly. A verb,
+# conjunction or earlier value ends its scope, even within a single clause.
+_EXAMPLE = re.compile(
+    r"(?:^[\W_]*+(?:\d+[.)]\s+)?(?:an?\s+)?|\b(?:for|as an|here is an|this is an)\s+)"
+    r"(?:examples?|sample|illustrative)\b"
+    r"(?:[\s_-]++(?:message|header|text|output|line|format|label|status|template)\b)*+"
+    r"[\W_]*+(?:(?:the\s+)?(?:status|time)\b(?:\s+at)?[\W_]*+)?$",
+    re.I,
+)
+_TOPIC = re.compile(r"(?:,|\band\b)\s*(?:the\s+)?(?:time|status)[\W_]*$", re.I)
 _BY_CLOCK = re.compile(
     r"^[\W_]*(?:[A-Za-z]{2,6}[\W_]+)?(?:by (?:(?:the|my) )?(?:hook )?clock|hook clock)\b",
     re.I,
 )
 _NONCURRENT = re.compile(
-    r"\b(?:elapsed|took|duration|runtime|line|column|sample|examples?|e\.g|"
+    r"\b(?:elapsed|took|duration|runtime|(?:line|column)(?=\s*[:#]?\s*$)|e\.g|"
     r"scheduled?|deadline|tomorrow|due|next check|will start|will run|"
     r"yesterday|past|prior|previous|earlier|last night|history|according to|"
     r"board(?:['’]s| (?:says|said|shows|records|reads))|ticket|audit entry|timeline|log|receipt|ledger|trace|recorded|"
@@ -359,7 +368,8 @@ _EVENT = re.compile(r" \[event ([0-9a-f]{32})\]")
 def _typed(clause: str, *, quoted: bool) -> bool:
     # Each gap is examined at most twice. A source qualifying an earlier event
     # never grants permission to an unrelated timestamp later in the paragraph.
-    if _SPOKEN.search(clause):
+    spoken = _SPOKEN.search(clause)
+    if spoken and not _EXAMPLE.search(clause[: spoken.start()]):
         return True
     clause = _OFFSET.sub(r"\1", clause)
     tokens = list(_TIME.finditer(clause))
@@ -371,10 +381,17 @@ def _typed(clause: str, *, quoted: bool) -> bool:
         after = clause[token.end() : end]
         last = token.end()
         current = _CURRENT.search(before)
-        if _BY_CLOCK.match(after) or (
-            current and not _EXAMPLE.search(before[: current.start()])
-        ):
+        if _BY_CLOCK.match(after):
             return True
+        if _EXAMPLE.search(before[: current.start()] if current else before):
+            contextual = False
+            continue
+        if current:
+            return True
+        if topic := _TOPIC.search(before):
+            # A past event may precede a fresh label. Keep the label's own
+            # following context (e.g. "was green") available to _AFTER.
+            before = topic[0]
         if token.lastgroup == "dot" and not (
             _DOT_LABEL.search(before) or re.match(r"\s+(?:UTC|GMT)\b", after, re.I)
         ):
