@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, Never, Self, cast, overri
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import BinaryIO
     from zoneinfo import ZoneInfo
 
     from harness_core.clock import Clock
@@ -460,6 +461,32 @@ def _entry(stamp: PublicationStamp, zone: str, body: bytes) -> bytes:
     return (start + stamp.header() + "\n").encode() + body + newline + end.encode()
 
 
+_FRAME = re.compile(rb"<!-- publication ([0-9a-f]{32}) \S+ \S+ ([0-9]+) -->\n")
+
+
+def _skip_entry(reader: BinaryIO, frame: re.Match[bytes], eof: int) -> int:
+    """A competing entry's body is opaque. Check its boundaries before skipping it."""
+    import io
+
+    from harness_core.errors import HarnessError
+
+    header = reader.readline(io.DEFAULT_BUFFER_SIZE)
+    try:
+        size = int(frame[2])
+    except ValueError:
+        raise HarnessError("board_conflict") from None
+    end = reader.tell() + size
+    if not header.endswith(b" [event " + frame[1] + b"]\n") or not size or end > eof:
+        raise HarnessError("board_conflict")
+    reader.seek(end - 1)
+    if reader.read(1) != b"\n" and reader.read(1) != b"\n":
+        raise HarnessError("board_conflict")
+    trailer = b"<!-- end " + frame[1] + b" -->\n"
+    if reader.read(len(trailer)) != trailer:
+        raise HarnessError("board_conflict")
+    return reader.tell()
+
+
 def _previous(
     fd: int, offset: int, eof: int, event_id: str, zone: str, body: bytes
 ) -> PublicationStamp | None:
@@ -500,6 +527,12 @@ def _previous(
                 if os.pread(fd, len(block), offset) != block:
                     raise HarnessError("board_conflict")
                 found = stamp
+                offset += len(block)
+                reader.seek(offset)
+                continue
+            if start and (frame := _FRAME.fullmatch(part)):
+                offset = _skip_entry(reader, frame, eof)
+                continue
             offset += len(part)
             start = part.endswith(b"\n")
     return found

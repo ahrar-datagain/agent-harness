@@ -343,3 +343,51 @@ def test_interrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pub, "append_board", stop)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(BODY.encode())))
     assert pub.board_main(["append", str(tmp_path / "example"), "--zone", "UTC"]) == 130
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+@pytest.mark.parametrize("suffix", ["", "\r\n"])
+def test_board_retry_skips_marker_examples(
+    tmp_path: Path, sibling: bool, suffix: str
+) -> None:
+    path = tmp_path / "example"
+    source = Counted(0)
+    example = f"Example 😀\r\n```\n<!-- publication {ID} example -->\n```" + suffix
+    if sibling:
+        pub.append_board(
+            path, example, zone="UTC", event_id="b" * 32, expected_offset=0
+        )
+
+    def retry() -> pub.PublicationStamp:
+        return pub.append_board(
+            path,
+            "new" if sibling else example,
+            zone="UTC",
+            event_id=ID,
+            expected_offset=0,
+            clock=source,
+        )
+
+    first = retry()
+    pub.append_board(path, example, zone="UTC")
+    before = path.read_bytes()
+    assert retry() == first
+    assert path.read_bytes() == before and source.reads == 1
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_board_retry_still_rejects_duplicate_boundary(
+    tmp_path: Path, partial: bool
+) -> None:
+    path = tmp_path / "example"
+
+    def retry() -> pub.PublicationStamp:
+        return pub.append_board(path, BODY, zone="UTC", event_id=ID, expected_offset=0)
+
+    retry()
+    block = path.read_bytes()
+    duplicate = block + (block[:-4] if partial else block)
+    path.write_bytes(duplicate)
+    with pytest.raises(HarnessError, match="board_conflict"):
+        retry()
+    assert path.read_bytes() == duplicate
