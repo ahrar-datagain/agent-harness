@@ -2115,9 +2115,9 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
     )
     priv_ref = d.RecordRef(priv_key, "scope", digest("priv-scope"))
 
-    mismatches: list[tuple[str, str, bool, str, bool, str]] = []
-    for src, issuer_role, same_actor, holder_role in product(
-        sources, roles, (False, True), roles
+    mismatches: list[tuple[str, str, bool, str, bool, str | None, str]] = []
+    for src, issuer_role, same_actor, holder_role, has_parent in product(
+        sources, roles, (False, True), roles, (False, True)
     ):
         issuer_actor = holder_actor if same_actor else other_actor
         origin = d.Provenance(
@@ -2128,7 +2128,7 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             cast(Any, issuer_role),
             digest("run"),
         )
-        parent = parent_ref if src == "delegation" else None
+        parent = parent_ref if has_parent else None
         body = dataclasses.replace(
             SCOPE,
             actor=holder_actor,
@@ -2136,34 +2136,54 @@ def test_scope_grant_authority_matrix(tmp_path: Path) -> None:
             lead=lead_actor,
             parent=parent,
         )
-        if src == "person":
-            expected = issuer_role == "person" and (
-                not same_actor or holder_role == "person"
-            )
-        elif src == "policy":
-            expected = issuer_role in ("person", "admin") and (
-                not same_actor or issuer_role == holder_role == "person"
-            )
-        elif src == "delegation":
-            # Holder authority is checked in DecisionStore._check, where the
-            # parent record is read; Event.validate alone cannot know the holder.
-            expected = True
-        else:
+        if src in ("file", "recorder"):
             # Files and recorders cannot grant permissions; what a file or tool
             # says about permissions is an Observation(subject="source").
-            expected = False
+            expected_code: str | None = "decision_authority"
+        elif has_parent != (src == "delegation"):
+            expected_code = "decision_invalid"
+        elif src == "person":
+            allowed = issuer_role == "person" and (
+                not same_actor or holder_role == "person"
+            )
+            expected_code = None if allowed else "decision_authority"
+        elif src == "policy":
+            allowed = issuer_role in ("person", "admin") and (
+                not same_actor or issuer_role == holder_role == "person"
+            )
+            expected_code = None if allowed else "decision_authority"
+        else:
+            # Delegation with a parent: holder authority is checked in
+            # DecisionStore._check, where the parent record is read.
+            expected_code = None
 
         try:
             ev = d.Event(child_ref, digest("ev")[:32], 1, origin, body)
         except HarnessError as exc:
-            if expected or exc.code != "decision_authority":
+            if expected_code is None or exc.code != expected_code:
                 mismatches.append(
-                    (src, issuer_role, same_actor, holder_role, expected, exc.code)
+                    (
+                        src,
+                        issuer_role,
+                        same_actor,
+                        holder_role,
+                        has_parent,
+                        expected_code,
+                        exc.code,
+                    )
                 )
         else:
-            if not expected:
+            if expected_code is not None:
                 mismatches.append(
-                    (src, issuer_role, same_actor, holder_role, expected, "allowed")
+                    (
+                        src,
+                        issuer_role,
+                        same_actor,
+                        holder_role,
+                        has_parent,
+                        expected_code,
+                        "allowed",
+                    )
                 )
             else:
                 assert dm.decode(dm.encode(ev)) == ev
@@ -2940,3 +2960,277 @@ def test_hand_written_valid_delegation_chain_rebuilds_cleanly(tmp_path: Path) ->
     assert not report.gaps and report.through == 3
     assert s.check_current(mid).status == "current"
     assert s.check_current(leaf).status == "current"
+
+
+_PARENT_MISMATCH_CASES: list[
+    tuple[
+        str,
+        Literal["delegation", "person", "policy"],
+        d.Role,
+        str,
+        d.Role,
+        str,
+        bool,
+        d.Role,
+        str,
+    ]
+] = [
+    # Delegation without a parent: would bypass both root authority and holder checks.
+    (
+        "delegation-no-parent-writer",
+        "delegation",
+        "writer",
+        "writer",
+        "writer",
+        "writer",
+        False,
+        "lead",
+        "lead",
+    ),
+    (
+        "delegation-no-parent-lead",
+        "delegation",
+        "lead",
+        "lead",
+        "lead",
+        "lead",
+        False,
+        "lead",
+        "lead",
+    ),
+    (
+        "delegation-no-parent-person",
+        "delegation",
+        "person",
+        "owner",
+        "person",
+        "owner",
+        False,
+        "person",
+        "owner",
+    ),
+    # Person with a parent: root grants may never carry a parent pin.
+    (
+        "person-with-parent-person",
+        "person",
+        "person",
+        "owner",
+        "person",
+        "other-person",
+        True,
+        "person",
+        "owner",
+    ),
+    (
+        "person-with-parent-writer",
+        "person",
+        "person",
+        "owner",
+        "writer",
+        "writer",
+        True,
+        "lead",
+        "lead",
+    ),
+    (
+        "person-with-parent-lead",
+        "person",
+        "person",
+        "owner",
+        "lead",
+        "lead",
+        True,
+        "lead",
+        "lead",
+    ),
+    # Policy with a parent: root policy grants may never carry a parent pin.
+    (
+        "policy-with-parent-person",
+        "policy",
+        "person",
+        "owner",
+        "person",
+        "other-person",
+        True,
+        "person",
+        "owner",
+    ),
+    (
+        "policy-with-parent-admin",
+        "policy",
+        "admin",
+        "admin",
+        "admin",
+        "other-admin",
+        True,
+        "admin",
+        "admin",
+    ),
+    (
+        "policy-with-parent-writer",
+        "policy",
+        "admin",
+        "admin",
+        "writer",
+        "writer",
+        True,
+        "lead",
+        "lead",
+    ),
+    (
+        "policy-with-parent-lead",
+        "policy",
+        "admin",
+        "admin",
+        "lead",
+        "lead",
+        True,
+        "lead",
+        "lead",
+    ),
+]
+
+
+def _parent_mismatch_base(
+    s: d.DecisionStore,
+    *,
+    base_role: d.Role,
+    base_actor_key: str,
+) -> tuple[d.VersionRef, dict[str, str], str]:
+    lead = digest("lead-actor")
+    actors = {
+        "owner": digest("owner"),
+        "other-person": digest("other-person"),
+        "admin": digest("admin-actor"),
+        "other-admin": digest("other-admin"),
+        "lead": lead,
+        "writer": digest("writer-actor"),
+    }
+    target = digest("target")
+    base_origin = d.Provenance(
+        "person", SOURCE, digest("good"), actors["owner"], "person", digest("run")
+    )
+    base_body = dataclasses.replace(
+        SCOPE,
+        actor=actors[base_actor_key],
+        role=base_role,
+        lead=lead,
+        allowed=("edit", "read"),
+        targets=(target,),
+        conditions=(),
+        exclusions=(),
+    )
+    base = s.append(
+        event("base", body=base_body, origin=base_origin), expected_revision=0
+    ).version
+    return base, actors, target
+
+
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "origin_source",
+        "origin_role",
+        "origin_actor_key",
+        "holder_role",
+        "holder_actor_key",
+        "with_parent",
+        "base_role",
+        "base_actor_key",
+    ),
+    _PARENT_MISMATCH_CASES,
+    ids=[row[0] for row in _PARENT_MISMATCH_CASES],
+)
+def test_parent_source_mismatch_cannot_be_recorded(
+    tmp_path: Path,
+    case_name: str,
+    origin_source: Literal["delegation", "person", "policy"],
+    origin_role: d.Role,
+    origin_actor_key: str,
+    holder_role: d.Role,
+    holder_actor_key: str,
+    with_parent: bool,
+    base_role: d.Role,
+    base_actor_key: str,
+) -> None:
+    s = store(tmp_path)
+    base, actors, target = _parent_mismatch_base(
+        s, base_role=base_role, base_actor_key=base_actor_key
+    )
+    key = d.DecisionKey(TENANT, ACME, digest("unit"), "edit", 1, digest(case_name))
+    ref = d.RecordRef(key, "scope", digest(case_name))
+    bad_body = dataclasses.replace(
+        SCOPE,
+        actor=actors[holder_actor_key],
+        role=holder_role,
+        lead=actors["lead"],
+        allowed=("edit",),
+        targets=(target,),
+        conditions=(),
+        exclusions=(),
+        parent=base if with_parent else None,
+    )
+    bad_origin = d.Provenance(
+        origin_source,
+        SOURCE,
+        digest("src-" + case_name),
+        actors[origin_actor_key],
+        origin_role,
+        digest("run"),
+    )
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        ev = d.Event(ref, digest(f"id-{case_name}")[:32], 1, bad_origin, bad_body)
+        s.append(ev, expected_revision=0)
+    assert s.read(ref).status == "missing"
+
+
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "origin_source",
+        "origin_role",
+        "origin_actor_key",
+        "holder_role",
+        "holder_actor_key",
+        "with_parent",
+        "base_role",
+        "base_actor_key",
+    ),
+    _PARENT_MISMATCH_CASES,
+    ids=[row[0] for row in _PARENT_MISMATCH_CASES],
+)
+def test_parent_source_mismatch_does_not_survive_rebuild(
+    tmp_path: Path,
+    case_name: str,
+    origin_source: Literal["delegation", "person", "policy"],
+    origin_role: d.Role,
+    origin_actor_key: str,
+    holder_role: d.Role,
+    holder_actor_key: str,
+    with_parent: bool,
+    base_role: d.Role,
+    base_actor_key: str,
+) -> None:
+    s = store(tmp_path)
+    base, actors, target = _parent_mismatch_base(
+        s, base_role=base_role, base_actor_key=base_actor_key
+    )
+    tampered = _hand_write_scope_line(
+        s,
+        name=case_name,
+        action="edit",
+        allowed=("edit",),
+        origin_source=origin_source,
+        origin_role=origin_role,
+        origin_actor=actors[origin_actor_key],
+        holder_role=holder_role,
+        holder_actor=actors[holder_actor_key],
+        lead=actors["lead"],
+        targets=(target,),
+        parent=base if with_parent else None,
+    )
+    report = s.rebuild()
+    assert "incomplete_history" in report.gaps
+    assert report.through == 1
+    assert s.read(tampered.ref).status != "current"
+    assert s.check_current(tampered).status != "current"
