@@ -41,6 +41,7 @@ __all__ = [
     "exclusive_lock",
     "open_private_append",
     "read_state",
+    "shared_lock",
     "sweep_stale_temps",
     "update_state",
 ]
@@ -368,21 +369,20 @@ def _flock(
     deadline: float | None,
     *,
     block: bool,
+    mode: int = fcntl.LOCK_EX,
 ) -> None:
-    """Take an exclusive flock on ``fd``: in the kernel without a limit when ``block``; otherwise polling every 1 to 5
+    """Take the requested flock on ``fd``: in the kernel without a limit when ``block``; otherwise polling every 1 to 5
     ms, with jitter, until ``deadline`` (``None``: no limit). ``state_lock_busy`` reports the wait since ``start``."""
     if block:
         try:
-            fcntl.flock(
-                fd, fcntl.LOCK_EX
-            )  # an interrupted wait is retried by Python itself
+            fcntl.flock(fd, mode)  # an interrupted wait is retried by Python itself
         except OSError as exc:
             raise _lock_failed(lock_path, exc) from None
         return
     delay = 0.001
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
             return
         except BlockingIOError:
             now = time.monotonic()
@@ -440,6 +440,26 @@ def exclusive_lock(
     **Fork.** A child forked without exec starts with no held locks. If it was forked inside the ``with`` block it
     shares the parent's open lock description, so the lock stays held until both have closed it or one unlocks it;
     the child's own `exclusive_lock` on that file waits (or is busy), it is not refused as re-entry."""
+    with _lock(lock_path, timeout_s, fcntl.LOCK_EX):
+        yield
+
+
+@contextlib.contextmanager
+def shared_lock(
+    lock_path: str | os.PathLike[str], *, timeout_s: float | None = 5.0
+) -> Generator[None]:
+    """Admit concurrent readers with the same budget and no re-entry as exclusive_lock.
+
+    Each reader takes the turnstile exclusively, so a writer there can drain existing readers.
+    """
+    with _lock(lock_path, timeout_s, fcntl.LOCK_SH):
+        yield
+
+
+@contextlib.contextmanager
+def _lock(
+    lock_path: str | os.PathLike[str], timeout_s: float | None, mode: int
+) -> Generator[None]:
     fd, info = _open_lock_file(lock_path)
     try:
         key = (info.st_dev, info.st_ino, threading.get_ident())
@@ -451,7 +471,7 @@ def exclusive_lock(
         turn, _ = _open_lock_file(f"{os.fspath(lock_path)}.turn")
         try:
             _flock(turn, lock_path, start, deadline, block=False)
-            _flock(fd, lock_path, start, deadline, block=timeout_s is None)
+            _flock(fd, lock_path, start, deadline, block=timeout_s is None, mode=mode)
         finally:
             os.close(turn)  # releases the turnstile, whether the lock was taken or not
         with _held_guard:

@@ -9,6 +9,7 @@ A line, in this key order (compact separators)::
      "sha256":"<hex of the text's UTF-8>","attachments":[{"path":..,"sha256":..,"media_type":..}],
      "source":"UserPromptSubmit|transcript|t3"}
 
+Only under the decisions root, a decision line's text is canonical JSON of an allowlisted decision record, never chat.
 **Why no line is torn.** Each line is one ``write(2)`` on an ``O_APPEND`` descriptor. POSIX moves the offset to the
 end with "no intervening file modification" before the write; Linux (ext4, XFS, btrfs, tmpfs) and HFS+ hold the
 inode's exclusive lock for the whole write, so one write lands contiguous whatever its size. ``PIPE_BUF`` is a pipe
@@ -83,10 +84,10 @@ PAGE_BYTES: Final = 4 * 1024 * 1024
 """The default page of `read_since`."""
 
 type Kind = Literal["person", "agent", "system"]
-type Source = Literal["UserPromptSubmit", "transcript", "t3"]
+type Source = Literal["UserPromptSubmit", "transcript", "t3", "decision"]
 
 _KINDS: Final = frozenset({"person", "agent", "system"})
-_SOURCES: Final = frozenset({"UserPromptSubmit", "transcript", "t3"})
+_SOURCES: Final = frozenset({"UserPromptSubmit", "transcript", "t3", "decision"})
 _PROVIDER_RE: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
 _SHA_RE: Final = re.compile(r"[0-9a-f]{64}")
 _MEDIA_RE: Final = re.compile(

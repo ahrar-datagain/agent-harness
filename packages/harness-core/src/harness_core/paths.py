@@ -192,6 +192,14 @@ class HarnessPaths:
         return self.checkpoints_dir / safe_name(session, what="session")
 
     @property
+    def decisions_dir(self) -> Path:
+        return self.state / "decisions"
+
+    @property
+    def skills_dir(self) -> Path:
+        return self.state / "skills"
+
+    @property
     def triggers_dir(self) -> Path:
         return self.state / "triggers"
 
