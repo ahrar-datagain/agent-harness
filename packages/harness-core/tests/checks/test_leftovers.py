@@ -1340,7 +1340,7 @@ def test_a_later_green_cannot_erase_a_failure(
     ) == ("complete", "hold", reason)
     fixed = deepcopy(data)
     if same_invocation:
-        fixed["suite"]["attempts"][0][1] = "passed"
+        fixed["suite"].update(attempts=fixed["suite"]["attempts"][1:], ran=2)
     else:
         fixed["prior_suites"][0] = {
             "invocation": "earlier",
