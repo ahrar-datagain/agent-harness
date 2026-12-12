@@ -657,9 +657,12 @@ class DecisionStore:
             if isinstance(body, Scope):
                 require(body.expires > now, "decision_conflict")
                 if body.parent:
-                    parent = index.revision(body.parent).event.body
+                    # Every delegation edge is checked here, including on rebuild.
+                    parent = index.revision(body.parent).event
                     require(
-                        isinstance(parent, Scope) and body.narrows(parent),
+                        parent.provenance.source in ("person", "policy", "delegation")
+                        and isinstance(parent.body, Scope)
+                        and body.narrows(parent.body),
                         "decision_authority",
                     )
         return prior

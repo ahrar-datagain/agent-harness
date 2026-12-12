@@ -217,6 +217,87 @@ def test_diamond_and_pinned_ancestors(tmp_path: Path) -> None:
         s.append(event("later", body=claim(left)), expected_revision=0)
 
 
+def _delegation(name: str, parent: d.VersionRef) -> d.Event:
+    return event(
+        name,
+        body=dataclasses.replace(SCOPE, parent=parent),
+        origin=dataclasses.replace(ORIGIN, source="delegation"),
+    )
+
+
+@pytest.mark.parametrize("source", ["file", "recorder"])
+def test_advisory_scope_cannot_delegate(tmp_path: Path, source: str) -> None:
+    s = store(tmp_path)
+    root = event(origin=dataclasses.replace(ORIGIN, source=source, role="writer"))
+    parent = s.append(root, expected_revision=0).version
+    assert s.check_current(parent).record == SCOPE
+    child = _delegation("child", parent)
+    marker = s.root / "commit.json"
+    before = marker.read_bytes(), day_file(s).read_bytes()
+    with pytest.raises(HarnessError, match="decision_authority"):
+        s.append(child, expected_revision=0)
+    assert (marker.read_bytes(), day_file(s).read_bytes()) == before
+    assert s.read(child.ref).status == "missing"
+
+
+@pytest.mark.parametrize("source", ["person", "policy"])
+def test_delegation_chain_tracks_its_root(tmp_path: Path, source: str) -> None:
+    s = store(tmp_path)
+    root = event(origin=dataclasses.replace(ORIGIN, source=source))
+    parent = s.append(root, expected_revision=0).version
+    child = s.append(_delegation("child", parent), expected_revision=0).version
+    leaf = _delegation("leaf", child)
+    receipt = s.append(leaf, expected_revision=0)
+    replay = dataclasses.replace(receipt, replayed=True)
+    report = s.rebuild()
+    assert report.through == 3 and not report.gaps
+    assert s.append(leaf, expected_revision=0) == replay
+    assert s.check_current(receipt.version).status == "current"
+    revoke(s, parent)
+    assert s.append(leaf, expected_revision=0) == replay
+    assert s.check_current(receipt.version).status == "invalidated"
+    with pytest.raises(HarnessError, match="decision_conflict"):
+        s.append(_delegation("later", receipt.version), expected_revision=0)
+    report = s.rebuild()
+    assert report.through == 4 and not report.gaps
+    assert s.check_current(receipt.version).status == "invalidated"
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=("complete", "preparing"))
+def test_legacy_delegation_stops_at_forbidden_edge(
+    tmp_path: Path, pending: bool
+) -> None:
+    from unittest.mock import patch
+
+    s = store(tmp_path)
+    root = event(origin=dataclasses.replace(ORIGIN, source="file", role="writer"))
+    parent = s.append(root, expected_revision=0).version
+    path = day_file(s)
+    prefix = path.stat().st_size
+    child = _delegation("child", parent)
+    # Model the old writer admitting a new child family. Keep real journal bytes,
+    # intent, receipts and projections. All recovery runs with the actual checks.
+    with patch.object(s, "_check", return_value=None):
+        if pending:
+            _interrupt_after_line(s, child, 0)
+        else:
+            s.append(child, expected_revision=0)
+    history = path.read_bytes()
+    assert history.count(b"\n") == 2
+    if pending:
+        with pytest.raises(HarnessError, match="decision_gap"):
+            s.append(child, expected_revision=0)
+        assert s.read(child.ref).gaps == ("dirty_preparing",)
+    report = s.rebuild()
+    assert report.gaps == ("incomplete_history",) and report.through == 1
+    assert report.cursor.offset(path.stem) == prefix
+    assert s.check_current(parent).gaps == ("incomplete_history",)
+    assert s.read(child.ref).status != "current"
+    with pytest.raises(HarnessError, match="decision_gap"):
+        s.append(child, expected_revision=0)
+    assert path.read_bytes() == history
+
+
 def test_scope_and_expiry(tmp_path: Path) -> None:
     now = clock.ManualClock(0)
     s = store(tmp_path, now=now)
