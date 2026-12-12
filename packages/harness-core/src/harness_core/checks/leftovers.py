@@ -31,23 +31,31 @@ Category = Literal[
 Publication = Literal["local-only", "required"]
 PathState = Digest | Literal["absent"] | None
 Failure = Literal["failed", "error", "xpass"]
-WorkReason = Literal[
+# Assignments can carry quality issues through release. Unfinished changes
+# may only be handed over. A live worker needs an exit or an approved keep.
+ReleaseWork = Literal[
     "open-low",
     "open-medium",
     "open-high",
     "open-critical",
-    "unresolved",
-    "owned-change",
-    "generated",
-    "owned-process",
     "outstanding-check",
-    "unpushed",
-    "second-unpushed",
     "missing-pass",
-    "skip",
     "dead-reference",
     Failure,
 ]
+HandoffWork = Literal[
+    ReleaseWork,
+    "unresolved",
+    "owned-change",
+    "generated",
+    "unpushed",
+    "second-unpushed",
+]
+WorkReason = Literal[HandoffWork, "owned-process"]
+_ASSIGNABLE = {
+    "disposition": frozenset(get_args(HandoffWork)),
+    "release": frozenset(get_args(ReleaseWork)),
+}
 OpenReason = Literal[
     WorkReason,
     "stale-finding",
@@ -65,7 +73,7 @@ OpenReason = Literal[
     "ownership-conflict",
     "invalid-keep",
     "expired-keep",
-    "invalid-process",
+    "skip",
     "invalid-start",
     "invalid-assignment",
 ]
@@ -202,8 +210,7 @@ class Change(Fact):
 class Instance(Fact):
     namespace: Digest | None
     boot: Positive | None
-    # Retain malformed boolean numbers for an explicit invalid-process result.
-    pid: int | bool | None
+    pid: Positive
     start_ticks: Count | None
 
 
@@ -944,9 +951,7 @@ def _instances(
     for process in data.processes:
         if report.owned(process.item, process.owner):
             owned.append(process)
-        elif (
-            process.item in report.preserved and type(process.instance.pid) is not bool
-        ):
+        elif process.item in report.preserved:
             preserved.add(process.instance)
     instances = _unique(tuple(p.instance for p in owned), "unknown-process")
     _require(instances.isdisjoint(preserved), "ownership-conflict")
@@ -958,18 +963,15 @@ def _keep_index(
     rows: tuple[Keep, ...],
     instances: set[Instance],
     preserved: set[Instance],
-) -> tuple[dict[Instance, Keep], list[str]]:
+) -> tuple[dict[Instance, Keep], list[Keep]]:
     keeps: dict[Instance, Keep] = {}
-    orphaned: list[str] = []
+    orphaned: list[Keep] = []
     for keep in rows:
-        # True and 1 compare equal in Python. Never join them as identities.
-        typed = type(keep.instance.pid) is not bool
-        if typed and keep.instance in instances:
+        if keep.instance in instances:
             _require(keep.instance not in keeps, "invalid-keep")
             keeps[keep.instance] = keep
-        elif not (typed and keep.instance in preserved):
-            if keep.owner is None or keep.owner == writer:
-                orphaned.append(keep.selector)
+        elif keep.instance not in preserved and keep.owner in (None, writer):
+            orphaned.append(keep)
     return keeps, orphaned
 
 
@@ -984,16 +986,11 @@ def _live_index(
             capture.complete and None not in key and key not in captures,
             "unknown-process",
         )
-        relevant = tuple(
-            i for i in capture.live if type(i.pid) is bool or i not in preserved
-        )
+        relevant = tuple(i for i in capture.live if i not in preserved)
         captures[key] = _unique(relevant, "unknown-process")
         _require(
             all(
-                (i.namespace, i.boot) == key
-                and type(i.pid) is int
-                and i.pid > 0
-                and i.start_ticks is not None
+                (i.namespace, i.boot) == key and i.start_ticks is not None
                 for i in relevant
             ),
             "unknown-process",
@@ -1004,13 +1001,10 @@ def _live_index(
 
 def _identity(report: _Report, p: Process) -> bool:
     ident = p.instance
-    bad = ident.pid is not None and (type(ident.pid) is not int or ident.pid <= 0)
-    missing = None in (ident.pid, ident.namespace, ident.boot, ident.start_ticks)
-    if bad:
-        report.add(p.item, "invalid-process")
+    missing = None in (ident.namespace, ident.boot, ident.start_ticks)
     if missing:
         report.add(p.item, "unknown-process")
-    return not (bad or missing)
+    return not missing
 
 
 def _attribution(report: _Report, p: Process) -> bool:
@@ -1026,11 +1020,7 @@ def _consistent(p: Process, seen: bool | None) -> bool:
 
 
 def _finished(p: Process, seen: bool | None) -> bool:
-    terminal = (
-        p.terminal is not None
-        and type(p.terminal.pid) is int
-        and p.terminal == p.instance
-    )
+    terminal = p.terminal == p.instance
     natural = p.terminal is None and p.event is None and seen is False
     return p.live or terminal or natural
 
@@ -1047,8 +1037,6 @@ def _authorized_keep(p: Process, keep: Keep) -> bool:
         and p.event not in ("refused", "error")
         and keep.approval == "policy"
         and keep.owner == p.owner.actor
-        and type(keep.instance.pid) is int
-        and keep.instance == p.instance
         and keep.reason is not None
         and keep.durable_location is not None
         and keep.expires is not None
@@ -1086,12 +1074,14 @@ def _worker(report: _Report, p: Process, seen: bool | None, keep: Keep | None) -
 
 def _keeps(
     report: _Report,
-    orphaned: list[str],
+    orphaned: list[Keep],
     matched: list[tuple[Process, Keep, bool]],
     now: Stamp,
 ) -> None:
-    for selector in orphaned:
-        report.add(selector, "invalid-keep")
+    for keep in orphaned:
+        report.add(keep.selector, "invalid-keep")
+        if _expired(keep, now):
+            report.add(keep.selector, "expired-keep")
     for p, keep, verified in matched:
         _keep(report, p, keep, now, verified)
 
@@ -1106,10 +1096,8 @@ def _processes(report: _Report, data: Capture, now: Stamp) -> None:
     for p in owned:
         ident = p.instance
         live = captures.get((ident.namespace, ident.boot))
-        typed = type(ident.pid) is int
-        seen = ident in live if live is not None and typed else None
-        if typed:
-            observed.discard(ident)
+        seen = ident in live if live is not None else None
+        observed.discard(ident)
         keep = keeps.get(ident)
         verified = _worker(report, p, seen, keep)
         if keep is not None:
@@ -1300,12 +1288,20 @@ def _suite_refusal(
     suite: Suite,
     outcome: coverage.CoverageOutcome,
     failed: set[tuple[str, Failure]],
+    skipped: set[str],
 ) -> None:
     if outcome.status != "complete":
         reason = outcome.reason or "unproven"
-        report.refusal(suite.binding.invocation, reason, blocker=suite.required_gate)
-        for case in sorted({case for case, _ in failed}):
-            report.refusal(case, reason, blocker=suite.required_gate)
+        # A mixed-skip summary describes the same defect as its skipped
+        # cases. Keep the diagnostic and count each affected case once.
+        if reason == "mixed-skip" and skipped:
+            report.issues.add(reason)
+        else:
+            report.refusal(
+                suite.binding.invocation, reason, blocker=suite.required_gate
+            )
+            for case in sorted({case for case, _ in failed}):
+                report.refusal(case, reason, blocker=suite.required_gate)
 
 
 def _suite_history(
@@ -1340,14 +1336,13 @@ def _skips(
     skipped: set[str],
     expired: set[str],
 ) -> None:
-    if expired:
-        report.issues.add("expired-waiver")
+    unexcused = skipped
     if outcome.status == "complete":
-        for case in sorted((skipped - outcome.waived) | expired):
-            report.add(case, "skip", blocker=suite.required_gate)
-    else:
-        for case in sorted(skipped):
-            report.refusal(case, "skip", blocker=suite.required_gate)
+        for case in sorted(expired):
+            report.refusal(case, "expired-waiver", blocker=suite.required_gate)
+        unexcused = (skipped - outcome.waived) | expired
+    for case in sorted(unexcused):
+        report.add(case, "skip", blocker=suite.required_gate)
 
 
 def _exceptions(
@@ -1379,10 +1374,10 @@ def _suite(
     expired = {w.case_id for w in outcome.waivers if w.expires <= now}
     if outcome.status == "complete":
         report.eligible.update(outcome.expected)
-    _skips(report, suite, outcome, skipped, expired)
-    _suite_refusal(report, suite, outcome, failed)
+    _suite_refusal(report, suite, outcome, failed, skipped)
     _suite_history(report, suite, outcome, now)
     _case_failures(report, suite, outcome, failed)
+    _skips(report, suite, outcome, skipped, expired)
     _exceptions(report, outcome, expired)
     _required_passes(report, suite, outcome, passed)
 
@@ -1394,13 +1389,11 @@ def _checks(report: _Report, now: Stamp) -> None:
         _suite(report, suite, outcome, now)
 
 
-def _unambiguous(
-    report: _Report, row: Assignment, accepted: dict[str, Assignment]
-) -> bool:
+def _unambiguous(report: _Report, row: Assignment, counts: Counter[str]) -> bool:
     return (
         report.eligible[row.item] == 1
         and row.item not in report.preserved
-        and row.item not in accepted
+        and counts[row.item] == 1
     )
 
 
@@ -1416,33 +1409,24 @@ def _authorized(inv: Inventory, row: Assignment, now: Stamp) -> bool:
     )
 
 
-def _accepted(
-    report: _Report, data: Capture, now: Stamp
-) -> dict[str, Assignment] | None:
+def _assignments(report: _Report, data: Capture, now: Stamp) -> dict[str, Assignment]:
     accepted: dict[str, Assignment] = {}
-    invalid = False
+    counts = Counter(row.item for row in data.assignments)
     for row in data.assignments:
-        distinct = _unambiguous(report, row, accepted)
+        distinct = _unambiguous(report, row, counts)
         authorized = _authorized(report.inventory, row, now)
         if distinct and authorized:
             accepted[row.item] = row
-        else:
-            invalid = True
     for issue in report.open:
         if (
             issue.owner
             and issue.item in accepted
             and accepted[issue.item].owner != issue.owner
         ):
-            invalid = True
-    return None if invalid else accepted
-
-
-def _assignments(report: _Report, data: Capture, now: Stamp) -> dict[str, Assignment]:
-    accepted = _accepted(report, data, now)
-    if accepted is None:
-        report.add(data.generation, "invalid-assignment")
-        return {}
+            del accepted[issue.item]
+    for item in counts:
+        if item not in accepted:
+            report.add(item, "invalid-assignment")
     return accepted
 
 
@@ -1465,8 +1449,17 @@ def _finish(report: _Report, data: Capture, now: Stamp) -> LeftoversResult:
             ),
             None,
         )
-    if hold is None and req.purpose == "release":
-        hold = next((issue for issue in report.open if issue.blocker), None)
+    if hold is None and req.purpose in _ASSIGNABLE:
+        permitted = _ASSIGNABLE[req.purpose]
+        hold = next(
+            (
+                issue
+                for issue in report.open
+                if (issue.blocker and req.purpose == "release")
+                or (not issue.blocker and issue.reason not in permitted)
+            ),
+            None,
+        )
     if hold is None and req.purpose == "clean" and report.open:
         hold = report.open[0]
     verdict: Literal["allow", "hold", "report"] = "allow"

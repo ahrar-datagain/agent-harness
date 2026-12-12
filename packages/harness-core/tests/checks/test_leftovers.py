@@ -206,7 +206,7 @@ def record_finding(s: Setup, spec: Data) -> d.VersionRef:
         digest("anchor"),
         1,
         "checks",
-        (digest("reviewer"),),
+        (digest(spec.get("reviewer", "reviewer")),),
         spec.get("verified", "anchored"),
         digest(spec.get("verified_tree", "tree"))[:40],
         _id(spec.get("waiver")),
@@ -225,6 +225,8 @@ def record_finding(s: Setup, spec: Data) -> d.VersionRef:
         else None,
         finding,
     )
+    if spec.get("ordinary"):
+        claim = replace(claim, assertion_kind="status", finding=None)
     provenance = d.Provenance(
         spec.get("source", "recorder"),
         digest("review"),
@@ -373,7 +375,7 @@ def _instance(row: Data) -> l.Instance:
     return l.Instance(
         _id(row.get("namespace")),
         row.get("boot"),
-        row.get("pid"),
+        row["pid"],
         row.get("start_ticks"),
     )
 
@@ -504,6 +506,8 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         reports.append(data["suite"])
     runs = tuple(zip(trial.runs, reports, strict=True))
     pins = (trial.claim,) if trial.claim else ()
+    decision = data.get("finding", {})
+    reviews = () if decision.get("ordinary") else pins
     keeps: list[Data] = [data["keep"]] if "keep" in data else []
     keeps.extend(data.get("other_keeps", ()))
     counts = {
@@ -515,7 +519,7 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         "processes": len(processes),
         "keeps": len(keeps),
         "decisions": len(pins),
-        "findings": int("finding" in data),
+        "findings": len(reviews),
         "checks": len(reports) + len(data.get("checks", ())),
     }
 
@@ -569,9 +573,9 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
                 pin,
                 (s.result.scope,),
                 (d.Evidence(digest("anchor"), "anchor"),),
-                digest("observer"),
-                1,
-                (digest("reviewer"),),
+                digest(decision.get("expected_recorder", "observer")),
+                1 if reviews else None,
+                (digest(decision.get("reviewer", "reviewer")),) if reviews else (),
             )
             for pin in pins
         ),
@@ -638,7 +642,7 @@ def _receipts(trial: Trial) -> tuple[l.Request, l.Snapshot, _Authority]:
         ),
         data.get("keep_capture") != "malformed",
         pins,
-        tuple(l.Review(pin, _id(data["finding"].get("declined_by"))) for pin in pins),
+        tuple(l.Review(pin, _id(decision.get("declined_by"))) for pin in reviews),
         data.get("finding_capture", True) is not None,
         tuple(
             l.Check(digest(str(i)), state)
@@ -1436,7 +1440,7 @@ def test_optional_exception_is_visible_and_rechecked_at_handoff(
     trial = handoff(data)
     result = allowed(trial)
     trial.setup.clock.advance(1)
-    expired = require_hold(trial, "skip")
+    expired = require_hold(trial, "expired-waiver")
     assert "expired-waiver" in expired.issues
     assert result.exceptions == {digest("second")} and "skip" not in result.issues
 
@@ -1764,7 +1768,8 @@ def test_process_number_must_be_an_integer_even_when_equal(handoff: Handoffs) ->
     bad["process"]["pid"] = True
     assert valid == bad and type(bad["process"]["pid"]) is bool
     allowed(handoff(valid))
-    require_hold(handoff(bad), "invalid-process")
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        _receipts(handoff(bad))
 
 
 def test_final_read_cannot_reuse_a_slot_replaced_after_verification(
@@ -1978,9 +1983,9 @@ def test_rvb_shared_host_preserves_only_other_work(handoff: Handoffs) -> None:
     [
         ({"session": None}, "unknown-owner"),
         ({"scope": "conflict"}, "ownership-conflict"),
-        ({"pid": None}, "unknown-process"),
+        ({"boot": None}, "unknown-process"),
         ({"start_ticks": None}, "unknown-process"),
-        ({"pid": True}, "invalid-process"),
+        ({"namespace": None}, "unknown-process"),
     ],
 )
 def test_rvb_only_owned_processes_need_worker_evidence(
@@ -2213,12 +2218,10 @@ def test_rvb_generated_output_has_one_assignable_identity(handoff: Handoffs) -> 
 def test_rvb_skip_and_refusal_are_both_outstanding(handoff: Handoffs) -> None:
     data = sample("07.r.skip")
     trial = handoff(data)
-    (run,) = trial.runs
     result = require_hold(trial, "skip")
-    assert result.outstanding == (
-        l.OpenItem(digest("second"), "skip", True),
-        l.OpenItem(run.binding.invocation, "mixed-skip", True),
-    )
+    assert result.outstanding == (l.OpenItem(digest("second"), "skip", True),)
+    assert result.coverage_results[0][1].reason == "mixed-skip"
+    assert result.escalated == {digest("second")} and "mixed-skip" in result.issues
     data["suite"]["attempts"][1][1] = "passed"
     assert not allowed(handoff(data)).outstanding
 
@@ -2239,10 +2242,10 @@ def test_rvb_refused_optional_skip_has_no_exception_proof(
     checked = c.verify_coverage(
         run.binding, run.outcome, verifier=run.authority, clock=trial.setup.clock
     )
-    answer = require_hold(trial, "skip")
+    answer = require_hold(trial, reason)
     assert answer.outstanding == (
-        l.OpenItem(digest("second"), "skip", True),
         l.OpenItem(run.binding.invocation, reason, True),
+        l.OpenItem(digest("second"), "skip", True),
     )
     assert not (checked.waived or checked.waivers or checked.empty_partitions)
     assert answer.coverage_results == ((run.binding, checked),)
@@ -2256,7 +2259,10 @@ def test_partial_lists_an_invalid_assignment_without_accepting_it(
     data["follow_up"]["accepted"] = False
     result, _ = receive(handoff(data))
     expect(result, "report", None)
-    assert l.OpenItem(digest("current"), "invalid-assignment") in result.outstanding
+    assert (
+        l.OpenItem(_finding_id(data["finding"]), "invalid-assignment")
+        in result.outstanding
+    )
     assert result.follow_up is None and result.escalated == {
         _finding_id(data["finding"])
     }
@@ -2265,18 +2271,26 @@ def test_partial_lists_an_invalid_assignment_without_accepting_it(
 
 # Expected rows are independent of the production policy. Read both closed
 # vocabularies so a new reason cannot silently inherit a disposition.
-WORK = frozenset(
+RELEASE_WORK = frozenset(
     """
-    open-low open-medium open-high open-critical unresolved owned-change generated
-    owned-process outstanding-check unpushed second-unpushed missing-pass failed error xpass skip dead-reference
+    open-low open-medium open-high open-critical dead-reference
+    outstanding-check missing-pass failed error xpass
 """.split()
 )
+HANDOFF_WORK = RELEASE_WORK | {
+    "owned-change",
+    "generated",
+    "unresolved",
+    "unpushed",
+    "second-unpushed",
+}
+WORK = HANDOFF_WORK | {"owned-process"}
 EVIDENCE = frozenset(
     """
     stale-finding unanchored pending-finding disputed decline-authority
     unknown-owner unknown-baseline unknown-commit unknown-upstream unknown-process
     unknown-paths missing-repository ownership-conflict invalid-keep
-    expired-keep invalid-process invalid-start invalid-assignment
+    expired-keep skip invalid-start invalid-assignment
 """.split()
 )
 REFUSALS = frozenset(
@@ -2350,7 +2364,8 @@ def test_every_disposition_reason_with_and_without_escalation(
         if purpose in ("disposition", "release") and work:
             if blocker and purpose == "disposition":
                 verdict = "report"
-            if assigned and not blocker:
+            permitted = HANDOFF_WORK if purpose == "disposition" else RELEASE_WORK
+            if assigned and not blocker and reason in permitted:
                 verdict = "allow"
         observed = (
             answer.verdict,
@@ -2375,7 +2390,7 @@ def test_every_disposition_reason_with_and_without_escalation(
     _count(
         "refusals" if refused else "local reasons",
         len(reasons) * 4,
-        176 if refused else 140,
+        176 if refused else 136,
     )
 
 
@@ -2589,14 +2604,14 @@ def test_observed_absence_is_a_distinct_receipt_state() -> None:
         l.Change.from_dict({**wire, "current": "unobserved"})
 
 
-@pytest.mark.parametrize("reason", ["unverified", "attempt-sequence", "skip"])
+@pytest.mark.parametrize("reason", ["unverified", "attempt-sequence", "expired-waiver"])
 def test_required_gate_refusals_hold_disposition(
     handoff: Handoffs, reason: str
 ) -> None:
     data = sample("07.r.skip")
     data["purpose"] = "disposition"
     suite = data["suite"]
-    if reason == "skip":
+    if reason == "expired-waiver":
         suite.update(
             required=["first"], optional=["second"], alternate="first", expires=11
         )
@@ -2812,7 +2827,7 @@ def test_handoff_in_practice(handoff: Handoffs, purpose: str, name: str) -> None
     result = _reader(handoff(data), tick=name == "skip")
     reasons = {
         "failure": "failed",
-        "skip": "skip",
+        "skip": "expired-waiver",
         "move": "owned-change",
         "reference": "dead-reference",
         "low": "open-low",
@@ -2820,7 +2835,7 @@ def test_handoff_in_practice(handoff: Handoffs, purpose: str, name: str) -> None
     }
     clean = name not in reasons
     hold = purpose != "partial" and (
-        name == "move" or (purpose == "clean" and not clean)
+        name in ("move", "skip") or (purpose == "clean" and not clean)
     )
     verdict = "report" if purpose == "partial" else "hold" if hold else "allow"
     assert (result.verdict, result.reason, result.clean, result.release_cleared) == (
@@ -2832,12 +2847,18 @@ def test_handoff_in_practice(handoff: Handoffs, purpose: str, name: str) -> None
     assert bool(result.keeps) == (name == "keep")
     assert len(result.assignments) == int("follow_up" in data)
     assert [row.reason for row in result.outstanding] == (
-        [] if clean or name == "keep" else [reasons[name]]
+        []
+        if clean or name == "keep"
+        else ["expired-waiver", "skip"]
+        if name == "skip"
+        else [reasons[name]]
     )
     if name == "skip":
         assert "expired-waiver" in result.issues and not result.exceptions
         assert result.coverage_results[0][1].status == "complete"
-    assert getattr(result, "hold_kind", None) == ("work" if hold else None)
+    assert result.hold_kind == (
+        ("integrity" if name == "skip" else "work") if hold else None
+    )
     print(
         "everyday",
         name,
@@ -3169,8 +3190,10 @@ def test_compare_process_records(handoff: Handoffs) -> None:
         l.Process, "event", "stop kept refused sweep run-start run-stop error none"
     )
     identities = {
-        (missing, bad): l.Instance(PRIMARY, 1, 0 if bad else 3, None if missing else 0)
-        for missing, bad in product(_BITS, repeat=2)
+        None: _IDENT,
+        "namespace": replace(_IDENT, namespace=None),
+        "boot": replace(_IDENT, boot=None),
+        "start": replace(_IDENT, start_ticks=None),
     }
     keeps = {
         i: l.Keep("command", _ALT, i, _SELF, _ALT, _ITEM, _LATER, "policy")
@@ -3181,10 +3204,9 @@ def test_compare_process_records(handoff: Handoffs) -> None:
     for (
         owner,
         who,
-    ), missing, bad, session, call, conflict, live, event, end in product(
+    ), missing, session, call, conflict, live, event, end in product(
         _owners(),
-        _BITS,
-        _BITS,
+        identities,
         _BITS,
         _BITS,
         _BITS,
@@ -3192,7 +3214,7 @@ def test_compare_process_records(handoff: Handoffs) -> None:
         events,
         ("none", "same", "other"),
     ):
-        ident = identities[missing, bad]
+        ident = identities[missing]
         terminal = {"none": None, "same": ident, "other": other}[end]
         p = l.Process(
             _ITEM,
@@ -3212,8 +3234,6 @@ def test_compare_process_records(handoff: Handoffs) -> None:
             wanted: set[str] = set()
             kept = False
             if who == "writer":
-                if bad:
-                    wanted.add("invalid-process")
                 if missing or (seen is not None and seen != live):
                     wanted.add("unknown-process")
                 if conflict:
@@ -3322,8 +3342,12 @@ def test_compare_keeps(handoff: Handoffs) -> None:
                 or owner != _SELF
             ):
                 wanted.add("invalid-keep")
-            if expiry and expiry <= _NOW:
-                wanted.add("expired-keep")
+        if (
+            expiry
+            and expiry <= _NOW
+            and (present or (target == "unmatched" and owner != _OTHER))
+        ):
+            wanted.add("expired-keep")
         for inv in contexts:
             r = _Report(inv)
             try:
@@ -3353,17 +3377,22 @@ def test_compare_instances_and_live_capture(handoff: Handoffs) -> None:
     for inv, pid, space, boot, start in product(
         contexts, (None, -1, True, 1), _BITS, _BITS, _BITS
     ):
-        ident = l.Instance(
-            PRIMARY if space else None, 1 if boot else None, pid, 0 if start else None
+        wire = dict(
+            _IDENT.to_dict(),
+            namespace=PRIMARY if space else None,
+            boot=1 if boot else None,
+            pid=pid,
+            start_ticks=0 if start else None,
         )
-        r = _Report(inv)
-        valid = vars(l)["_identity"](r, replace(_WORKER, instance=ident))
-        wanted: set[str] = set()
-        if pid is True or pid == -1:
-            wanted.add("invalid-process")
-        if pid is None or not all((space, boot, start)):
-            wanted.add("unknown-process")
-        assert r.issues == wanted and valid == (not wanted)
+        if type(pid) is int and pid > 0:
+            ident = l.Instance.from_dict(wire)
+            r = _Report(inv)
+            valid = vars(l)["_identity"](r, replace(_WORKER, instance=ident))
+            wanted = set[str]() if all((space, boot, start)) else {"unknown-process"}
+            assert r.issues == wanted and valid == (not wanted)
+        else:
+            with pytest.raises(HarnessError, match="decision_invalid"):
+                l.Instance.from_dict(wire)
         n += 1
     _count("instance", n, 64)
     n = 0
@@ -3375,9 +3404,10 @@ def test_compare_instances_and_live_capture(handoff: Handoffs) -> None:
         _BITS,
         ("empty", "writer", "prior", "orphan", "repeat", "bad", "wrong"),
     ):
-        i = {"bad": replace(_IDENT, pid=True), "wrong": replace(_IDENT, boot=2)}.get(
-            member, _IDENT
-        )
+        i = {
+            "bad": replace(_IDENT, start_ticks=None),
+            "wrong": replace(_IDENT, boot=2),
+        }.get(member, _IDENT)
         rows = () if member == "empty" else (i,) * (2 if member == "repeat" else 1)
         capture = l.LiveCapture(
             PRIMARY if space else None, 1 if boot else None, full, rows
@@ -3563,24 +3593,42 @@ def test_compare_review_join(handoff: Handoffs) -> None:
     assert view.provenance and isinstance(view.record, d.Claim) and view.record.finding
     contexts = _contexts(trial)
     n = 0
-    for same, recorder, run, deps, proof, kind, round_ok, reviewers, anchor in product(
-        _BITS, repeat=9
-    ):
+    for (
+        same,
+        recorder,
+        run,
+        deps,
+        proof,
+        kind,
+        round_ok,
+        reviewers,
+        anchor,
+        self_recorded,
+        self_reviewed,
+    ) in product(_BITS, repeat=11):
+        actor = _SELF if self_recorded else digest("observer")
+        finding = replace(
+            view.record.finding,
+            reviewers=(_SELF, _ALT) if self_reviewed else view.record.finding.reviewers,
+        )
         evidence = (d.Evidence(digest("anchor") if anchor else _ITEM, "anchor"),)
         expected = replace(
             contexts[0].decisions[0],
-            recorder=digest("observer") if recorder else _SELF,
+            recorder=actor if recorder else _OTHER,
             round=1 if round_ok else 2,
             dependencies=view.record.dependencies if deps else (),
-            reviewers=view.record.finding.reviewers if reviewers else (_OTHER,),
+            reviewers=finding.reviewers if reviewers else (_OTHER,),
             evidence=evidence if proof else (),
         )
         record = replace(
             view.record,
             assertion_kind="finding" if kind else "status",
+            finding=finding,
             evidence=evidence,
         )
-        source = replace(view.provenance, run=trial.setup.run if run else _ALT)
+        source = replace(
+            view.provenance, actor=actor, run=trial.setup.run if run else _ALT
+        )
         observed = replace(view, record=record, provenance=source)
         for inv in contexts:
             error = None
@@ -3599,15 +3647,15 @@ def test_compare_review_join(handoff: Handoffs) -> None:
                 "unbound"
                 if not same
                 else "wrong-source"
-                if not (recorder and run)
+                if self_recorded or not (recorder and run)
                 else "unbound"
                 if not (deps and proof)
                 else "stale-finding"
-                if not all((kind, round_ok, reviewers, anchor))
+                if self_reviewed or not all((kind, round_ok, reviewers, anchor))
                 else None
             )
             n += 1
-    _count("decision join", n, 1024)
+    _count("decision join", n, 4096)
 
 
 def test_compare_claims(handoff: Handoffs) -> None:
@@ -3762,7 +3810,7 @@ def test_compare_coexisting_obligations(handoff: Handoffs) -> None:
                 integrity
                 or unassigned
                 or (purpose == "clean" and not clean)
-                or (purpose == "release" and blocked)
+                or (purpose == "release" and (assigned or blocked))
             ):
                 verdict = "hold"
             elif blocked:
@@ -3900,6 +3948,8 @@ def test_compare_suite_records(handoff: Handoffs) -> None:
                     not complete and history == "waived"
                 ):
                     common.add((key, "skip"))
+                if complete and history == "expired":
+                    common.add((key, "expired-waiver"))
             if not complete:
                 assert reason
                 common.update((key, reason) for key in (binding.invocation, *failures))
@@ -3935,15 +3985,16 @@ def test_compare_suite_records(handoff: Handoffs) -> None:
                         or start != _NOW
                         or duplicate
                         or reason == "retry-hidden"
+                        or "skipped" in (a, b)
+                        or "expired" in (a, b)
                     )
                     # Each acceptance combination sees the same adjudicated
                     # rows. Finalization rejects all credit for refused cases.
                     for cut in cuts:
-                        result = vars(l)["_accepted"](r, cut, _NOW)
-                        if complete or not cut.assignments:
-                            assert tuple(result.values()) == cut.assignments
-                        else:
-                            assert result is None
+                        result = vars(l)["_assignments"](r, cut, _NOW)
+                        assert tuple(result.values()) == (
+                            cut.assignments if complete else ()
+                        )
                         n += 1
     _count("suite", n, 604800)
 
@@ -3998,7 +4049,9 @@ def test_commit_and_binding_duplicates_refuse_the_whole_cut(handoff: Handoffs) -
         assert not result.request
 
 
-def test_bad_row_invalidates_the_entire_assignment_set(handoff: Handoffs) -> None:
+def test_bad_row_names_only_its_item_and_keeps_other_assignments(
+    handoff: Handoffs,
+) -> None:
     trial = handoff(
         {"purpose": "partial", "generated": ["one", "two"], "follow_up": _follow("one")}
     )
@@ -4011,9 +4064,11 @@ def test_bad_row_invalidates_the_entire_assignment_set(handoff: Handoffs) -> Non
             trial.setup.store, req, auth.sealed, verifier=auth, coverage_verifier=auth
         )
         assert result.verdict == "report" and result.assignments == (
-            pair if accepted else ()
+            pair if accepted else (row,)
         )
-        assert ("invalid-assignment" in result.issues) != accepted
+        assert [
+            o.item for o in result.outstanding if o.reason == "invalid-assignment"
+        ] == ([] if accepted else [digest("two")])
 
 
 def test_integrity_precedence_is_by_section_across_records(handoff: Handoffs) -> None:
@@ -4036,13 +4091,13 @@ def test_integrity_precedence_is_by_section_across_records(handoff: Handoffs) ->
 
 def test_process_evidence_precedes_keep_problems(handoff: Handoffs) -> None:
     process = sample("07.r.owned-process")["process"]
-    process.update(pid=0)
+    process.update(start_ticks=None)
     keep = sample("07.g.valid-keep")["keep"]
     answer = _reader(
         handoff({"purpose": "disposition", "process": process, "keep": keep})
     )
-    assert {"invalid-process", "invalid-keep"} <= answer.issues
-    assert answer.reason == "invalid-process"
+    assert {"unknown-process", "invalid-keep"} <= answer.issues
+    assert answer.reason == "unknown-process"
 
 
 def test_release_needs_an_owner_for_each_distinct_open_case(handoff: Handoffs) -> None:
@@ -4090,4 +4145,609 @@ def test_release_needs_an_owner_for_each_distinct_open_case(handoff: Handoffs) -
         assert result.outstanding == (
             l.OpenItem(first.item, "failed"),
             l.OpenItem(second.item, "missing-pass"),
+        )
+
+
+@pytest.mark.parametrize("purpose", ["disposition", "release"])
+@pytest.mark.parametrize(
+    "reason", ["owned-change", "generated", "owned-process", "unresolved"]
+)
+def test_acceptance_cannot_finish_the_work(
+    handoff: Handoffs, purpose: str, reason: str
+) -> None:
+    data: Data = {"purpose": purpose, "repositories": [PUBLISHED]}
+    if reason == "owned-process":
+        data["process"] = sample("07.r.owned-process")["process"]
+        item = str(_instance(data["process"]))
+    elif reason == "unresolved":
+        data["finding"] = {
+            "severity": "LOW",
+            "status": "open",
+            "ordinary": True,
+            "claim_status": "refuted",
+            "disposition": "open",
+        }
+        item = "finding"
+    else:
+        data["paths"] = [
+            {
+                "path": "file",
+                "repo": "primary",
+                "owner": "writer",
+                "baseline": "v1",
+                "current": "v2",
+                "generated": reason == "generated",
+            }
+        ]
+        item = "primary:file"
+    before = _reader(handoff(data))
+    assert (before.verdict, before.reason, before.hold_kind) == ("hold", reason, "work")
+    data["follow_up"] = _follow(item)
+    after = _reader(handoff(data))
+    hold = purpose == "release" or reason == "owned-process"
+    assert (after.verdict, after.reason, after.hold_kind) == (
+        ("hold", reason, "work") if hold else ("allow", None, None)
+    )
+    assert not after.clean and not after.release_cleared and not after.keeps
+    assert len(after.assignments) == 1 and after.outstanding == before.outstanding
+
+
+@pytest.mark.parametrize("bad", [True, False, None, 0, -1, 1.0, "1"])
+def test_pid_must_be_positive_at_both_boundaries(bad: Any) -> None:
+    good = replace(_IDENT, pid=1)
+    assert l.Instance.from_dict(good.to_dict()) == good
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        replace(good, pid=bad)
+    with pytest.raises(HarnessError, match="decision_invalid"):
+        l.Instance.from_dict({**good.to_dict(), "pid": bad})
+
+
+@pytest.mark.parametrize("other", ["keep", "terminal", "parallel", "live"])
+def test_boolean_pid_cannot_join_a_real_instance(handoff: Handoffs, other: str) -> None:
+    data = sample("07.g.valid-keep" if other == "keep" else "07.g.resolved")
+    process = data["process"]
+    process.update(pid=1)
+    if other == "keep":
+        data["keep"].update(pid=1)
+    if other == "parallel":
+        data["replacement"] = {
+            **process,
+            "owner": "parallel",
+            "live": True,
+            "terminal": False,
+        }
+    if other == "live":
+        data["process_capture"] = {
+            "namespace": process["namespace"],
+            "boot": process["boot"],
+            "complete": True,
+            "live": [process],
+        }
+    trial = handoff(data)
+    req, snap, auth = _receipts(trial)
+    target = snap.capture.processes[0].instance
+    assert type(target.pid) is int
+    # A bypassed constructor may compare equal to the sealed receipt.
+    object.__setattr__(target, "pid", True)
+    result = l.check_leftovers(
+        trial.setup.store, req, snap, verifier=auth, coverage_verifier=auth
+    )
+    assert (result.verdict, result.reason, result.hold_kind, result.request) == (
+        "hold",
+        "decision_invalid",
+        "integrity",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("which", "reason"), [("recorder", "wrong-source"), ("reviewer", "stale-finding")]
+)
+def test_matched_review_roles_must_exclude_the_writer(
+    handoff: Handoffs, which: str, reason: str
+) -> None:
+    data = sample("07.g.resolved")
+    assert _reader(handoff(data)).clean
+    if which == "recorder":
+        data["finding"].update(actor="writer", expected_recorder="writer")
+    else:
+        data["finding"].update(reviewer="writer")
+    trial = handoff(data)
+    _, _, auth = _receipts(trial)
+    expected = auth.inventory.decisions[0]
+    view = trial.setup.store.check_current(expected.pin)
+    assert view.provenance and isinstance(view.record, d.Claim) and view.record.finding
+    assert view.provenance.actor == expected.recorder
+    assert view.record.finding.reviewers == expected.reviewers
+    assert _SELF in (expected.recorder, *expected.reviewers)
+    result = _reader(trial)
+    assert (result.verdict, result.reason, result.hold_kind) == (
+        "hold",
+        reason,
+        "integrity",
+    )
+
+
+@pytest.mark.parametrize("owner", ["writer", None, "other"])
+@pytest.mark.parametrize("expires", [5, 10, 11])
+def test_orphan_keep_retains_its_own_expiry(
+    handoff: Handoffs, owner: str | None, expires: int
+) -> None:
+    keep = sample("07.g.valid-keep")["keep"]
+    keep.update(owner=owner, expires=expires)
+    result = _reader(handoff({"purpose": "disposition", "keep": keep}))
+    reasons = (
+        []
+        if owner == "other"
+        else ["invalid-keep"] + (["expired-keep"] if expires <= 10 else [])
+    )
+    assert result.outstanding == tuple(
+        l.OpenItem(digest(keep["selector"]), reason) for reason in reasons
+    )
+    assert result.issues == set(reasons)
+    assert (result.verdict, result.hold_kind) == (
+        ("hold", "integrity") if reasons else ("allow", None)
+    )
+
+
+@pytest.mark.parametrize("fault", ["expired", "repeated", "different-owner"])
+def test_invalid_assignment_preserves_independent_credit(
+    handoff: Handoffs, fault: str
+) -> None:
+    data = sample("07.g.authorized-assignment")
+    data.update(generated=["one", "two"])
+    trial = handoff(data)
+    req, snap, auth = _receipts(trial)
+    (bad,) = snap.capture.assignments
+    first = replace(bad, item=digest("one"))
+    last = replace(bad, item=digest("two"))
+    invalid = {
+        "expired": (replace(bad, expires=_NOW),),
+        "repeated": (bad, bad),
+        "different-owner": (replace(bad, owner=_OTHER),),
+    }[fault]
+    for rows in [(first, *invalid, last), (*invalid, last, first)]:
+        auth.sealed = replace(snap, capture=replace(snap.capture, assignments=rows))
+        result = l.check_leftovers(
+            trial.setup.store, req, auth.sealed, verifier=auth, coverage_verifier=auth
+        )
+        assert (result.verdict, result.reason, result.hold_kind) == (
+            "hold",
+            "invalid-assignment",
+            "integrity",
+        )
+        assert set(result.assignments) == {first, last}
+        assert [
+            o.item for o in result.outstanding if o.reason == "invalid-assignment"
+        ] == [bad.item]
+
+
+@pytest.mark.parametrize("tick", [False, True])
+def test_expired_optional_waiver_holds_on_either_clock(
+    handoff: Handoffs, tick: bool
+) -> None:
+    data = sample("07.r.skip")
+    data.update(
+        purpose="release", repositories=[PUBLISHED], follow_up=_follow("second")
+    )
+    data["suite"].update(
+        required_gate=False,
+        required=["first"],
+        optional=["second"],
+        alternate="first",
+        expires=11 if tick else 5,
+    )
+    result = _reader(handoff(data), tick=tick)
+    assert (
+        result.verdict,
+        result.reason,
+        result.hold_kind,
+        result.release_cleared,
+    ) == ("hold", "expired-waiver", "integrity", False)
+    assert [o.reason for o in result.outstanding][:2] == ["expired-waiver", "skip"]
+    assert not result.exceptions and {"expired-waiver", "skip"} <= result.issues
+
+
+def test_failure_precedes_a_skip_expiring_during_the_read(handoff: Handoffs) -> None:
+    trial = handoff(
+        {
+            "purpose": "clean",
+            "suite": {
+                "required": ["first", "alternate"],
+                "optional": ["second"],
+                "attempts": [
+                    ["first", "failed"],
+                    ["alternate", "passed"],
+                    ["second", "skipped"],
+                ],
+                "alternate": "alternate",
+                "expires": 11,
+                "exit": 1,
+            },
+        }
+    )
+    result = _reader(trial, tick=True)
+    assert result.coverage_results[0][1].status == "complete"
+    assert [o.reason for o in result.outstanding] == [
+        "failed",
+        "expired-waiver",
+        "skip",
+    ]
+    assert (result.reason, result.hold_kind) == ("expired-waiver", "integrity")
+
+
+def test_ancestry_visits_shared_parents_once_and_stops_at_cycles(
+    handoff: Handoffs,
+) -> None:
+    trial = handoff({"purpose": "clean"})
+    _, snap, auth = _receipts(trial)
+    owner = l.Owner("prior", None)
+    for parents in ((), (_ITEM,)):
+        record = l.Commit(_OTHER, _ITEM, owner, parents)
+        report = _Report(auth.inventory)
+        index = Mock()
+        index.get.side_effect = (record, record, None)
+        vars(l)["_ancestry"](
+            report, snap.capture.repositories[0], index, set(), [_ITEM, _ITEM]
+        )
+        assert index.get.call_count == (2 if parents else 1)
+        assert report.issues == ({"unknown-commit"} if parents else set[str]())
+
+
+def test_each_worker_check_contributes_to_keep_or_assignment(handoff: Handoffs) -> None:
+    inv = _contexts(handoff({"purpose": "clean"}))[0]
+    for conflict, tag, missing, seen, live, ended in product(
+        _BITS,
+        ("session", "call", "both", "neither"),
+        _BITS,
+        (None, True, False),
+        _BITS,
+        ("none", "event", "same", "other"),
+    ):
+        r = _Report(inv)
+        instance = replace(_IDENT, start_ticks=None) if missing else _IDENT
+        terminal = (
+            instance
+            if ended == "same"
+            else replace(instance, start_ticks=7)
+            if ended == "other"
+            else None
+        )
+        worker = replace(
+            _WORKER,
+            instance=instance,
+            scope_conflict=conflict,
+            session=_SELF if tag in ("session", "both") else None,
+            call=_OTHER if tag in ("call", "both") else None,
+            live=live,
+            terminal=terminal,
+            event="stop" if ended == "event" else None,
+        )
+        verified = vars(l)["_worker"](r, worker, seen, None)
+        known = not missing and not conflict and tag != "neither"
+        consistent = (seen is None or seen == live) and (not live or terminal is None)
+        finished = live or ended == "same" or (seen is False and ended == "none")
+        assert verified is (known and consistent and finished)
+        assert r.eligible[_ITEM] == int(known)
+        assert ("unknown-process" in r.issues) == (
+            missing or not consistent or not finished
+        )
+        assert ("unknown-owner" in r.issues) == (tag == "neither")
+        assert ("owned-process" in r.issues) == live
+
+
+def test_scope_and_route_conditions_are_independent(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.g.resolved"))
+    req, snap, auth = _receipts(trial)
+    store = trial.setup.store
+    inv = auth.inventory
+    check = vars(l)["_authenticate"]
+    assert check(store, req, snap, auth)[0] == inv
+
+    def refused(
+        view: Any = store,
+        request: Any = req,
+        receipt: Any = snap,
+        verifier: Any = auth,
+        reason: str = "authority",
+    ) -> None:
+        with patch.object(
+            verifier, "verify_snapshot", wraps=verifier.verify_snapshot
+        ) as verified:
+            with pytest.raises(_Refusal) as failure:
+                check(view, request, receipt, verifier)
+            assert failure.value.reason == reason
+            if verifier.answer is True and verifier.grants is auth.grants:
+                verified.assert_not_called()
+
+    refused(request=None, reason="unbound")
+    refused(receipt=None, reason="unbound")
+    refused(receipt=replace(snap, capture=cast(Any, None)), reason="unbound")
+    refused(verifier=replace(auth, inventory=cast(Any, None)), reason="unbound")
+    refused(verifier=replace(auth, claims=cast(Any, None)))
+    refused(verifier=replace(auth, routes=cast(Any, None)))
+    for attr in ("tenant", "project", "unit"):
+        refused(verifier=replace(auth, claims=replace(auth.claims, **{attr: _ALT})))
+    refused(view=Mock(tenant=_ALT, project=store.project))
+    refused(view=Mock(tenant=store.tenant, project=_ALT))
+    for role in ("writer", "reviewer", "watcher"):
+        policy = replace(inv, approved=replace(inv.approved, role=cast(Any, role)))
+        assert check(store, req, snap, replace(auth, inventory=policy))[0] == policy
+    for grant in (
+        replace(inv.approved, actor=req.lead),
+        replace(inv.approved, lead=_OTHER),
+        replace(inv.approved, role="lead"),
+        replace(inv.approved, allowed=("assign",)),
+    ):
+        refused(verifier=replace(auth, inventory=replace(inv, approved=grant)))
+    for other in (
+        replace(req, verifying_run=req.run),
+        replace(req, slot=req.scope),
+        replace(
+            req,
+            scope=replace(req.scope, ref=replace(req.scope.ref, kind="observation")),
+        ),
+        replace(req, environment=_OTHER),
+        replace(req, leadership=req.scope),
+    ):
+        refused(
+            request=other, verifier=replace(auth, inventory=replace(inv, request=other))
+        )
+    other = replace(req, lead=_OTHER)
+    refused(
+        request=other,
+        verifier=replace(
+            auth,
+            inventory=replace(
+                inv, request=other, approved=replace(inv.approved, lead=_OTHER)
+            ),
+        ),
+    )
+    refused(request=replace(req, artifact=_OTHER))
+    refused(verifier=replace(auth, answer=1))
+    refused(verifier=replace(auth, grants=Mock(verify=Mock(return_value=1))))
+    for attr, value in (("slot", req.scope), ("run", _OTHER), ("scope", req.slot)):
+        baseline = replace(inv.baseline, **{attr: value})
+        with pytest.raises(_Refusal):
+            vars(l)["_scope_baseline"](
+                replace(inv, baseline=baseline),
+                replace(snap.capture, baseline=baseline),
+            )
+    with pytest.raises(_Refusal):
+        vars(l)["_scope_baseline"](inv, replace(snap.capture, baseline=None))
+    with pytest.raises(_Refusal):
+        vars(l)["_repositories"](
+            inv, replace(snap.capture, repositories=()), auth.claims
+        )
+    with pytest.raises(_Refusal):
+        proofs = tuple(replace(proof, count=1) for proof in inv.proofs)
+        vars(l)["_proofs"](proofs, proofs, dict.fromkeys(CATEGORIES, 0))
+    policy = replace(inv, decisions=(replace(inv.decisions[0], round=None),))
+    vars(l)["_decision_inventory"](policy, replace(snap.capture, findings=()))
+    for repos in ((), (replace(inv.repositories[0], source="tool"),)):
+        with pytest.raises(_Refusal):
+            vars(l)["_repositories"](
+                replace(inv, repositories=repos),
+                replace(
+                    snap.capture,
+                    repositories=snap.capture.repositories if repos else (),
+                ),
+                auth.claims,
+            )
+    for capture in (
+        replace(snap.capture, findings=()),
+        replace(snap.capture, findings_complete=False),
+    ):
+        with pytest.raises(_Refusal):
+            vars(l)["_decision_inventory"](inv, capture)
+
+
+def test_pinned_view_conditions_are_independent(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.g.resolved"))
+    req, _, auth = _receipts(trial)
+    inv = auth.inventory
+    parent = inv.approved.parent
+    assert trial.claim and parent
+    scoped = (req.leadership, req.slot, req.scope, trial.claim, parent)
+    frozen = dict(zip(scoped, trial.setup.store.check_many(scoped), strict=True))
+    slot = frozen[req.slot]
+    assert isinstance(slot.record, d.Observation) and slot.provenance
+    extra = replace(
+        req.slot, ref=replace(req.slot.ref, key=req.scope.ref.key, record_id=_ITEM)
+    )
+    record = replace(
+        slot.record, subject="read", assignment=None, observed_at=_NOW, parent=req.scope
+    )
+    origin = replace(slot.provenance, source="recorder", role="recorder", run=req.run)
+    obs = replace(slot, record=record, provenance=origin, version=extra)
+    frozen[extra] = obs
+    inv = replace(inv, observations=(extra,))
+    store = Mock()
+    read = vars(l)["_views"]
+
+    def fetch(pins: tuple[d.VersionRef, ...]) -> tuple[d.View, ...]:
+        return tuple(frozen[pin] for pin in pins)
+
+    store.check_many.side_effect = fetch
+
+    def verify() -> Any:
+        return read(store, inv, auth.routes, auth.claims)
+
+    assert verify()[extra] == obs
+
+    def before_read(policy: l.Inventory) -> None:
+        store.check_many.reset_mock()
+        with pytest.raises(_Refusal) as failure:
+            read(store, policy, auth.routes, auth.claims)
+        assert failure.value.reason == "unbound"
+        store.check_many.assert_not_called()
+
+    dec = inv.decisions[0]
+    for pin in (req.scope, req.slot):
+        before_read(replace(inv, observations=(pin,)))
+    for attr, value in (
+        ("unit", _ALT),
+        ("action", "assign"),
+        ("scope_revision", 99),
+        ("tenant", _ALT),
+        ("project", _ALT),
+    ):
+
+        def move(pin: d.VersionRef) -> d.VersionRef:
+            key = replace(pin.ref.key, **{attr: value})
+            return replace(pin, ref=replace(pin.ref, key=key))
+
+        before_read(replace(inv, observations=(move(extra),)))
+        before_read(replace(inv, decisions=(replace(dec, pin=move(dec.pin)),)))
+    for changed in (
+        replace(dec, pin=replace(dec.pin, ref=replace(dec.pin.ref, kind="scope"))),
+        replace(dec, dependencies=()),
+        replace(dec, dependencies=(req.scope, replace(req.scope, revision=99))),
+        replace(dec, dependencies=(req.scope, dec.pin)),
+    ):
+        before_read(replace(inv, decisions=(changed,)))
+    for pin in (req.scope, parent):
+        source = frozen[pin].provenance
+        assert source
+        for label in ("person", "policy", "delegation"):
+            positive = replace(
+                frozen[pin], provenance=replace(source, source=cast(Any, label))
+            )
+            with patch.dict(frozen, {pin: positive}):
+                assert verify()[pin] == positive
+
+    def refuse(pin: d.VersionRef, view: d.View) -> None:
+        with patch.dict(frozen, {pin: view}), pytest.raises(_Refusal) as failure:
+            verify()
+        assert failure.value.reason == "unbound"
+
+    for altered in (
+        replace(record, parent=parent),
+        replace(record, release_id=_OTHER),
+        replace(record, runtime=_ALT),
+        replace(record, observed_at=_LATER),
+        replace(record, outcome=d.ObservationStatus.FAILED, gaps=("failed",)),
+    ):
+        refuse(extra, replace(obs, record=altered))
+    for provenance in (
+        replace(origin, source="policy"),
+        replace(origin, role="writer"),
+        replace(origin, run=_ALT),
+    ):
+        refuse(extra, replace(obs, provenance=provenance))
+    scope = frozen[req.scope]
+    assert scope.provenance and isinstance(scope.record, d.Scope)
+    for view in (
+        replace(scope, record=replace(scope.record, actor=_OTHER)),
+        replace(scope, provenance=replace(scope.provenance, run=_ALT)),
+        replace(scope, provenance=origin),
+        replace(scope, invalidation=_OTHER),
+        replace(scope, gaps=cast(Any, [])),
+        replace(scope, sequence=0),
+        replace(scope, sequence=True),
+        replace(scope, version=parent),
+        replace(scope, record=None),
+        replace(scope, provenance=None),
+        replace(scope, record=record),
+    ):
+        refuse(req.scope, view)
+    refuse(trial.claim, replace(frozen[trial.claim], record=record))
+    root = frozen[parent]
+    assert isinstance(root.record, d.Scope)
+    refuse(parent, replace(root, provenance=origin))
+    refuse(parent, replace(root, record=replace(root.record, workflow=_ALT)))
+    for batch in (list(frozen.values()), (), (*frozen.values(), slot)):
+        store.check_many.side_effect = None
+        store.check_many.return_value = batch
+        with pytest.raises(_Refusal) as failure:
+            verify()
+        assert failure.value.reason == "incomplete"
+
+
+def test_headers_require_the_exact_suite_and_binding(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.g.resolved"))
+    req, snap, auth = _receipts(trial)
+    (pair,) = snap.suites
+    binding, answer = pair
+
+    def read(raw: Any, request: l.Request, reason: str) -> None:
+        receipt = replace(snap, suites=(raw,))
+        policy = replace(auth.inventory, request=request)
+        try:
+            vars(l)["_suites"](_Report(policy), receipt, auth, trial.setup.clock)
+        except _Refusal as exc:
+            assert exc.reason == reason
+        else:
+            pytest.fail("accepted inconsistent suite binding")
+
+    for row in (list(pair), (*pair, answer), (None, answer), (binding, None)):
+        read(row, req, "unproven")
+    for other in (
+        replace(req, scope=req.leadership),
+        replace(req, run=_ALT),
+        replace(req, release_id=_ALT),
+        replace(req, environment=_ALT),
+    ):
+        read(pair, other, "binding-mismatch")
+
+
+def test_decision_shape_and_source_are_independent(handoff: Handoffs) -> None:
+    trial = handoff(sample("07.g.resolved"))
+    assert trial.claim
+    _, snapshot, auth = _receipts(trial)
+    inv = auth.inventory
+    view = trial.setup.store.check_current(trial.claim)
+    assert view.provenance and isinstance(view.record, d.Claim)
+
+    def reject(policy: l.Inventory, damaged: d.View, reason: str) -> None:
+        with pytest.raises(_Refusal) as failure:
+            vars(l)["_decisions"](
+                _Report(policy), snapshot.capture, {trial.claim: damaged}
+            )
+        assert failure.value.reason == reason
+
+    reject(inv, replace(view, record=None), "unbound")
+    reject(inv, replace(view, provenance=None), "unbound")
+    for source in (
+        replace(view.provenance, source="policy"),
+        replace(view.provenance, role="watcher"),
+    ):
+        reject(inv, replace(view, provenance=source), "wrong-source")
+    record = replace(view.record, finding=None)
+    ordinary = replace(inv, decisions=(replace(inv.decisions[0], round=None),))
+    reject(ordinary, replace(view, record=record), "unknown-findings")
+    reject(
+        inv,
+        replace(view, record=replace(record, assertion_kind="status")),
+        "unknown-findings",
+    )
+
+
+def test_assignment_owner_must_be_named_and_independent(handoff: Handoffs) -> None:
+    for owner in (None, "writer", "reviewer"):
+        data: Data = {
+            "purpose": "disposition",
+            "generated": ["one"],
+            "follow_up": {**_follow("one"), "owner": owner},
+        }
+        out = _reader(handoff(data))
+        assert (out.verdict, out.reason) == (
+            ("allow", None) if owner == "reviewer" else ("hold", "invalid-assignment")
+        )
+
+
+def test_require_complete_disclosure_policy(handoff: Handoffs) -> None:
+    from harness_core import leak
+
+    trial = handoff({"purpose": "clean"})
+    for policy in (
+        Mock(classes=leak.STRICT, has_denylist=True),
+        leak.Ruleset.local(),
+        leak.Ruleset.local(leak.Denylist.parse(""), classes=frozenset({"denylist"})),
+    ):
+        with patch.object(trial.setup.store, "rules", policy):
+            answer = _reader(trial)
+        assert (
+            answer.reason == "decision_policy_missing"
+            and answer.hold_kind == "integrity"
         )
