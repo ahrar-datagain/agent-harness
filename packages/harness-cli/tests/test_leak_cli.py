@@ -1,9 +1,12 @@
 """Black-box checks in disposable Git repositories. No network or global config."""
 
+import errno
 import os
+import select
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -451,16 +454,40 @@ def _terminal(repo: Repo, identifier: str, answer: bytes) -> tuple[int, str]:
             stderr=slave,
             start_new_session=True,
         ) as proc:
-            os.write(master, answer + b"\n")
             try:
-                code = proc.wait(timeout=45)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.write(master, answer + b"\n")
+                # Drain while the command prints. A full terminal can block
+                # it before the prompt. Only the child should hold the slave.
+                os.close(slave)
+                slave = -1
+                deadline = time.monotonic() + 45
+                output = bytearray()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if (
+                        remaining <= 0
+                        or not select.select([master], [], [], remaining)[0]
+                    ):
+                        raise subprocess.TimeoutExpired(proc.args, 45)
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError as exc:
+                        if exc.errno == errno.EIO:  # Linux signals PTY EOF this way.
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
                 raise
-            return code, os.read(master, 8192).decode()
+            return code, output.decode()
     finally:
-        os.close(slave)
+        if slave >= 0:
+            os.close(slave)
         os.close(master)
 
 
@@ -1098,7 +1125,10 @@ def test_batch_approval_and_removal_are_atomic(repo: Repo) -> None:
         repo.cli("protect", ok=3)
         return
     repo.cli("protect")
-    files = [f"{i:02}.pdf" for i in range(30)]
+    # Make the transcript longer than a single 8 KiB read with 30 IDs.
+    folder = Path("example" * 19) / ("sample" * 22)
+    (repo.root / folder).mkdir(parents=True)
+    files = [str(folder / f"{i:02}.pdf") for i in range(30)]
     for name in files:
         (repo.root / name).write_text("%PDF-1.6\n%%EOF\n")
     repo.git("add", "--", *files)
@@ -1112,7 +1142,9 @@ def test_batch_approval_and_removal_are_atomic(repo: Repo) -> None:
     batch = " ".join(ids)
     code, error = _terminal(repo, batch + " " + unknown, b"yes")
     assert code == 2 and unknown in error
-    assert _terminal(repo, batch, b"no")[0] == 3
+    code, declined = _terminal(repo, batch, b"no")
+    assert code == 3 and "No approval was recorded." in declined
+    assert declined.count("binary.not_allowed") == 30
     assert "Approved " not in repo.cli("status")
     code, prompt = _terminal(repo, batch, b"yes")
     assert code == 0 and prompt.count("Type yes") == 1
