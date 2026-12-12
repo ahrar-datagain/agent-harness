@@ -632,6 +632,27 @@ def test_atomic_write_leaves_another_writers_temp(
     assert target.exists() == after_publish
 
 
+def test_write_all_retries_only_the_unwritten_suffix() -> None:
+    with mock.patch.object(os, "write", side_effect=[2, 2, 1]) as write:
+        files.write_all(-1, b"")
+        write.assert_not_called()
+        files.write_all(-1, b"abcde")
+    assert write.call_args_list == [
+        mock.call(-1, b"abcde"),
+        mock.call(-1, b"cde"),
+        mock.call(-1, b"e"),
+    ]
+    assert "write_all" in files.__all__
+
+
+def test_write_all_stops_on_zero_progress() -> None:
+    with mock.patch.object(os, "write", side_effect=[1, 0]) as write:
+        with pytest.raises(OSError) as caught:
+            files.write_all(-1, b"abc")
+    assert caught.value.errno == errno.EIO
+    assert write.call_args_list == [mock.call(-1, b"abc"), mock.call(-1, b"bc")]
+
+
 def test_zero_write_stops_with_io_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

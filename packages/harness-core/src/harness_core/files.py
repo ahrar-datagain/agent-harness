@@ -9,7 +9,7 @@
   dies, so there is never a stale lock to clean.
 - `update_state`: read-modify-write of a small JSON file under `exclusive_lock`, written through `atomic_write`.
 
-Every failure is a value-free `HarnessError`.
+Path-based operations report value-free `HarnessError` failures. The descriptor helper `write_all` raises `OSError`.
 """
 
 import contextlib
@@ -46,6 +46,7 @@ __all__ = [
     "shared_lock",
     "sweep_stale_temps",
     "update_state",
+    "write_all",
 ]
 
 type JSON = None | bool | int | float | str | list[JSON] | dict[str, JSON]
@@ -226,7 +227,12 @@ def _sync(fd: int) -> None:
     os.fsync(fd)
 
 
-def _write_all(fd: int, data: bytes) -> None:
+def write_all(fd: int, data: bytes) -> None:
+    """Write all bytes to a caller-owned descriptor, retrying short writes.
+
+    A zero-byte write raises OSError(EIO). Other write errors propagate. The
+    caller handles locking and closing, since completion can take several writes.
+    """
     view = memoryview(data)
     while view:
         written = os.write(fd, view)
@@ -279,7 +285,7 @@ def atomic_write(
         )
         owns_temp = True
         os.fchmod(fd, mode)
-        _write_all(fd, data)
+        write_all(fd, data)
         if durable:
             _sync(fd)
         closing, fd = fd, -1
