@@ -3,6 +3,7 @@
 import os
 import re
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from harness_core import files, paths
@@ -77,27 +78,46 @@ def publish(
     remove: bool,
     write: bool,
 ) -> None:
+    if plan.manual or write and plan.state not in ("missing", "older", "remove"):
+        raise HarnessError("rules_unsafe")
+    publish_bytes(
+        path,
+        plan.before,
+        plan.after,
+        plan.info,
+        write=write,
+        recheck=lambda: _same(path, plan, team, root, remove),
+    )
+
+
+def publish_bytes(
+    path: Path,
+    before: bytes | None,
+    after: bytes | None,
+    info: os.stat_result | None,
+    *,
+    write: bool,
+    recheck: Callable[[], None],
+) -> None:
+    """Revalidate ownership and content both before staging and just before publication."""
     config = paths.resolve()
     lock = config.ensure_state_dir(config.state / "rules") / "update.lock"
     folder = staging(path)
-    name = digest(plan.before) + "." + digest(plan.after)
+    name = digest(before) + "." + digest(after)
     with files.exclusive_lock(lock), tree.directory(path.parent, owned=True) as parent:
-        if plan.manual or write and plan.state not in ("missing", "older", "remove"):
-            raise HarnessError("rules_unsafe")
         if os.path.lexists(folder):
             _clean(parent, folder, path)
         if not write:
             return
-        _same(path, plan, team, root, remove)
+        recheck()
         os.mkdir(folder.name, 0o700, dir_fd=parent)
         with tree.directory(folder, owned=True) as stage:
-            info = plan.info
-            if plan.after is not None:
+            if after is not None:
                 fd = os.open(
                     name, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=stage
                 )
                 try:
-                    files.write_all(fd, plan.after)
+                    files.write_all(fd, after)
                     if info and os.fstat(fd).st_gid != info.st_gid:
                         os.fchown(fd, -1, info.st_gid)
                     os.fchmod(fd, stat.S_IMODE(info.st_mode) if info else 0o600)
@@ -105,14 +125,14 @@ def publish(
                 finally:
                     os.close(fd)
                 os.fsync(stage)
-            _same(path, plan, team, root, remove)
-            if plan.after is None:
+            recheck()
+            if after is None:
                 swap.move_at(parent, path.name, stage, name)
             else:
                 swap.move_at(stage, name, parent, path.name, exchange=info is not None)
             old, saved = _contents(stage, name)
             if (
-                saved != plan.before
+                saved != before
                 or info
                 and (
                     not old
@@ -122,11 +142,11 @@ def publish(
                 )
             ):
                 # An editor won after the last check. Do not discard its save.
-                if _contents(parent, path.name)[1] == plan.after:
+                if _contents(parent, path.name)[1] == after:
                     swap.move_at(
-                        stage, name, parent, path.name, exchange=plan.after is not None
+                        stage, name, parent, path.name, exchange=after is not None
                     )
                 raise HarnessError("rules_changed")
-            if _contents(parent, path.name)[1] != plan.after:
+            if _contents(parent, path.name)[1] != after:
                 raise HarnessError("rules_changed")
         _clean(parent, folder, path)
