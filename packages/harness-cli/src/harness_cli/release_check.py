@@ -389,11 +389,18 @@ def history(
     }
     locations: dict[str, set[str]] = {}
     for item in review.filter(proof.matches):
-        if item.commit and item.path in fields and item.hit.is_denylist:
-            continue
+        location = item.hit.render()
+        if item.commit and item.path in fields:
+            if item.hit.is_denylist:
+                continue
+            if item.hit.pattern_id == "person.email":
+                location = (
+                    "Set your Git email to a GitHub noreply address and rewrite the unpublished commits. "
+                    + location
+                )
         blob = leak.BlobRef(item.hit.path, item.source)
         commit = by_blob.get(blob, item.source)
-        locations.setdefault(item.hit.render(), set()).add(commit[:12])
+        locations.setdefault(location, set()).add(commit[:12])
     return [
         f"{location} in {', '.join(sorted(commits))}"
         for location, commits in locations.items()

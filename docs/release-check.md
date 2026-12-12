@@ -20,6 +20,8 @@ command with `uv run` and rerun it with `--accept`. The digest covers both
 commits, the case changes and the exact new pairs. Approval cannot clear a
 failing case, a mismatched inventory pin or a leak. A private name in a commit
 message or file still holds the release even if you approved it as an author.
+If Git recorded a personal address, set your Git email to a GitHub noreply
+address and rewrite the unpublished commits before checking again.
 
 The check scans outgoing history, the exported files and all built wheels.
 It verifies the skills and runs the matrix against a temporary installation.
