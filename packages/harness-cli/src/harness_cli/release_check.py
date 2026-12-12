@@ -2,14 +2,12 @@
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 import tomllib
 from collections.abc import Generator, Iterator, Sequence
@@ -23,6 +21,7 @@ from harness_core import leak, matrix, rules, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
+from harness_core.leak.repository import export as export
 from harness_core.leak.review import Review
 
 from . import private_list
@@ -319,15 +318,6 @@ def catalog(root: Path) -> dict[str, bytes]:
         )
         data["pin"] = pin[1] if pin else b""
     return data
-
-
-def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
-    root.mkdir()
-    raw = repo.run("archive", "--format=tar", commit, "--", *map(str, paths))
-    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-        if any(not (entry.isdir() or entry.isfile()) for entry in archive):
-            raise HarnessError("release_nonregular")
-        archive.extractall(root, filter="data")
 
 
 def new_identities(

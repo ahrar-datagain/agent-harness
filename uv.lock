@@ -99,6 +99,12 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.4,<7" }]
 name = "harness-evidence"
 version = "0.0.0"
 source = { editable = "packages/evidence" }
+dependencies = [
+    { name = "harness-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 
 [[package]]
 name = "harness-guardd"

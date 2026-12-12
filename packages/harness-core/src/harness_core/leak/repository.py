@@ -4,9 +4,13 @@ import os
 import re
 import signal
 import subprocess
+import tarfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from harness_core.errors import HarnessError
 
 from .model import BlobRef, LeakError
 
@@ -363,3 +367,24 @@ class Selection:
                 self.gitlinks.append(path)
             elif fields[n] != "000000":
                 change.after.append(BlobRef(path, oid(fields[-2])))
+
+
+def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
+    """Extract the requested Git objects with bounded memory and no checkout edits."""
+    root.mkdir(mode=0o700)
+    # Git writes to a private file. Check its exit before consuming any members.
+    with NamedTemporaryFile(dir=root.parent) as source:
+        repo.run(
+            "archive",
+            "--format=tar",
+            "--output=" + source.name,
+            commit,
+            "--",
+            *map(str, paths),
+        )
+        with tarfile.TarFile(name=source.name, stream=True) as archive:
+            for entry in archive:
+                if not (entry.isdir() or entry.isfile()):
+                    raise HarnessError("release_nonregular")
+                # A child directory must remain writable for subsequent members.
+                archive.extract(entry, root, set_attrs=entry.isfile(), filter="data")
