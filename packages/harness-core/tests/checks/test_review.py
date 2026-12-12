@@ -973,10 +973,298 @@ def renewed(v: Visit) -> Visit:
     return replace(v, current=rebound, follow=update)
 
 
-def test_renewal_between_dispatch_and_answer(graph: Graph) -> None:
+def _with_leadership(t: Day, req: assignment.Request) -> Day:
+    leadership = req.leadership.version
+    assert leadership
+    request = replace(t.context.request, routes=req.routes)
+    target = assignment.leadership_target(
+        request.routes,
+        request.claims,
+        environment=request.environment,
+        release_id=request.release_id,
+    )
+    assert isinstance(target, str)
+    t.context.verifier.grants.add(
+        (leadership, grants.LEAD, "lead", "verify", target, grants.LEAD_RUN)
+    )
+    return replace(
+        t, context=replace(t.context, request=request, leadership=leadership)
+    )
+
+
+def _rebind_after_grant_withdrawal(v: Visit) -> tuple[Visit, d.VersionRef, Day]:
+    t = v.day
+    old_lead = t.context.leadership
+    parent = t.db.check_current(old_lead).record
+    assert isinstance(parent, d.Scope)
+    t.db.invalidate(
+        old_lead.ref,
+        "revoked",
+        expected_revision=old_lead.revision,
+        event_id=digest("revoke-lead")[:32],
+        sequence=2,
+        provenance=grants.PERSON,
+    )
+    event = grants.grant_event(
+        t.db, "lead", parent, generation=2, sequence=3, unit=t.db.project
+    )
+    new = t.db.append(event, expected_revision=2).version
+    req = proposal(t.db, "observer")
+    assert req.leadership.version == new
+    rebound = change(t, req, v.current, "confirmed")
+    update = replace(
+        slots.next_event(req, rebound, "fresh-revoked"), operation="follow_up"
+    )
+    v.authority.permit_assignment(update, slot=rebound)
+    return (
+        replace(v, current=rebound, follow=update),
+        old_lead,
+        _with_leadership(t, req),
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clean",
+        "withdrawn_reissued",
+        "released_reconfirmed",
+        "unresolved_reconfirmed",
+    ],
+)
+def test_renewal_between_dispatch_and_answer(graph: Graph, case: str) -> None:
+    if case == "clean":
+        with day(graph) as t:
+            v = visit(t, flows=())
+            old_lead = t.context.leadership
+            rv = renewed(v)
+            db = t.db
+            with (
+                patch.object(db, "check_many", wraps=db.check_many) as snapshots,
+                patch.object(db, "read_family", wraps=db.read_family) as families,
+                patch.object(db, "append", wraps=db.append) as writes,
+            ):
+                rec = reviewed(rv)
+            assert rec.target.assignment == v.current
+            assert (snapshots.call_count, families.call_count, writes.call_count) == (
+                1,
+                0,
+                0,
+            )
+            t2 = _with_leadership(t, rv.follow)
+            plan = release_of(t2, group_of(rec))
+            out_plain = decide(t2, plan)
+            assert out_plain.verdict == "allow" and out_plain.proof is not None
+            assert out_plain.proof.history == ()
+            out_hist = decide(t2, replace(plan, history=(old_lead, v.current)))
+            assert out_hist.verdict == "allow" and out_hist.proof is not None
+            assert len(out_hist.proof.history) == 2
+        return
+
+    if case == "withdrawn_reissued":
+        # R2-01: grant withdrawn and reissued in the same family must hold revoked in one snapshot.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            revoked_v, _, _ = _rebind_after_grant_withdrawal(v)
+            db = t.db
+            with (
+                patch.object(db, "check_many", wraps=db.check_many) as snapshots,
+                patch.object(db, "read_family", wraps=db.read_family) as families,
+                patch.object(db, "append", wraps=db.append) as writes,
+            ):
+                out = revoked_v.choice()
+            assert out.verdict == "hold" and out.reason == "revoked"
+            assert (snapshots.call_count, families.call_count, writes.call_count) == (
+                1,
+                0,
+                0,
+            )
+        return
+
+    if case == "released_reconfirmed":
+        # M-05: slot released then re-confirmed under a clean renewal must hold slot.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            closed = change(t, proposal(t.db, "observer"), v.current, "terminated")
+            parent = t.db.check_current(t.context.leadership).record
+            assert isinstance(parent, d.Scope)
+            renew_ev = grants.grant_event(
+                t.db, "lead", parent, generation=2, sequence=2, unit=t.db.project
+            )
+            t.db.append(renew_ev, expected_revision=1)
+            rebound_closed = change(t, proposal(t.db, "observer"), closed, "terminated")
+            reconfirmed = confirm(t.db, "observer", released=rebound_closed)
+            assert reconfirmed.ref.key.scope_revision > v.current.ref.key.scope_revision
+            req = proposal(t.db, "observer")
+            update = replace(
+                slots.next_event(req, reconfirmed, "m05-after-release"),
+                operation="follow_up",
+            )
+            v.authority.permit_assignment(update, slot=reconfirmed)
+            out = replace(v, current=reconfirmed, follow=update).choice()
+            assert out.verdict == "hold" and out.reason == "slot"
+        return
+
+    # M-05: intervening unresolved slot after a confirmed dispatch under a clean renewal must hold slot.
     with day(graph) as t:
-        v = visit(t)
-        assert reviewed(renewed(v)).target.assignment == v.current
+        v = visit(t, flows=())
+        cur_view = t.db.check_current(v.current)
+        assert (
+            isinstance(cur_view.record, d.Observation)
+            and cur_view.provenance is not None
+            and cur_view.sequence is not None
+        )
+        unresolved_body = replace(
+            cur_view.record,
+            outcome=d.ObservationStatus.DEGRADED,
+            coverage=d.Coverage(1, 0),
+            gaps=("unknown_capability",),
+            assignment=d.Assignment("reviewer", "unresolved", digest("observer")),
+        )
+        unresolved_ev = d.Event(
+            v.current.ref,
+            digest("m05-intervening-unresolved")[:32],
+            cur_view.sequence + 1,
+            cur_view.provenance,
+            unresolved_body,
+        )
+        unresolved_pin = t.db.append(
+            unresolved_ev, expected_revision=v.current.revision
+        ).version
+        parent = t.db.check_current(t.context.leadership).record
+        assert isinstance(parent, d.Scope)
+        renew_ev = grants.grant_event(
+            t.db, "lead", parent, generation=2, sequence=2, unit=t.db.project
+        )
+        t.db.append(renew_ev, expected_revision=1)
+        req2 = proposal(t.db, "observer")
+        reconfirmed = change(t, req2, unresolved_pin, "confirmed")
+        update = replace(
+            slots.next_event(req2, reconfirmed, "m05-after-unresolved"),
+            operation="follow_up",
+        )
+        v.authority.permit_assignment(update, slot=reconfirmed)
+        out = replace(v, current=reconfirmed, follow=update).choice()
+        assert out.verdict == "hold" and out.reason == "slot"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "post_accept_revoked",
+        "renewed_then_revoked",
+        "forged_released_slot",
+        "forged_other_reviewer",
+        "clean_renewal_and_replacement",
+    ],
+)
+def test_release_rechecks_historical_round_grants_and_slots(
+    graph: Graph, case: str
+) -> None:
+    if case == "post_accept_revoked":
+        # R2-01 after accept: grant withdrawn and reissued before release must hold revoked.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            rec = reviewed(v)
+            old_lead = t.context.leadership
+            parent = t.db.check_current(old_lead).record
+            assert isinstance(parent, d.Scope)
+            t.db.invalidate(
+                old_lead.ref,
+                "revoked",
+                expected_revision=old_lead.revision,
+                event_id=digest("revoke-post-accept")[:32],
+                sequence=2,
+                provenance=grants.PERSON,
+            )
+            reissued = grants.grant_event(
+                t.db, "lead", parent, generation=2, sequence=3, unit=t.db.project
+            )
+            t.db.append(reissued, expected_revision=2)
+            req2 = proposal(t.db, "observer")
+            t2 = _with_leadership(t, req2)
+            assert decide(t2, release_of(t2, group_of(rec))).reason == "revoked"
+            # Control: a fresh round dispatched under the reissued grant ships.
+            fresh = reviewed(
+                visit(
+                    t2,
+                    group="fresh-after-revoke",
+                    actor="other",
+                    unit="two",
+                    flows=(),
+                )
+            )
+            assert decide(t2, release_of(t2, group_of(fresh))).verdict == "allow"
+        return
+
+    if case == "renewed_then_revoked":
+        # Clean renewal accepted, then the renewed grant is later withdrawn and reissued.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            rv = renewed(v)
+            rec = reviewed(rv)
+            lead2 = rv.follow.leadership.version
+            assert lead2 is not None
+            parent = t.db.check_current(lead2).record
+            assert isinstance(parent, d.Scope)
+            t.db.invalidate(
+                lead2.ref,
+                "revoked",
+                expected_revision=lead2.revision,
+                event_id=digest("revoke-renewed-lead")[:32],
+                sequence=3,
+                provenance=grants.PERSON,
+            )
+            reissued = grants.grant_event(
+                t.db, "lead", parent, generation=3, sequence=4, unit=t.db.project
+            )
+            t.db.append(reissued, expected_revision=3)
+            req3 = proposal(t.db, "observer")
+            t3 = _with_leadership(t, req3)
+            assert decide(t3, release_of(t3, group_of(rec))).reason == "revoked"
+        return
+
+    if case == "forged_released_slot":
+        # Forged Review pointing target.assignment to a released slot must hold slot.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            rec = reviewed(v)
+            closed = change(t, proposal(t.db, "observer"), v.current, "terminated")
+            forged = replace(rec, target=replace(rec.target, assignment=closed))
+            assert decide(t, release_of(t, group_of(forged))).reason == "slot"
+        return
+
+    if case == "forged_other_reviewer":
+        # Forged Review pointing target.assignment to another confirmed reviewer's slot must hold slot.
+        with day(graph) as t:
+            v = visit(t, flows=())
+            rec = reviewed(v)
+            closed = change(t, proposal(t.db, "observer"), v.current, "terminated")
+            other_slot = confirm(t.db, "other", released=closed)
+            forged = replace(rec, target=replace(rec.target, assignment=other_slot))
+            assert decide(t, release_of(t, group_of(forged))).reason == "slot"
+        return
+
+    # Control: clean renewal accepted, then reviewer replaced after acceptance must still ship.
+    with day(graph) as t:
+        v1 = visit(t, finding="HIGH", flows=())
+        rv1 = renewed(v1)
+        r1 = reviewed(rv1)
+        t2 = _with_leadership(t, rv1.follow)
+        ended = change(t2, proposal(t2.db, "observer"), rv1.current, "terminated")
+        other_slot = confirm(t2.db, "other", released=ended)
+        r2 = reviewed(
+            visit(
+                t2,
+                pin=other_slot,
+                actor="other",
+                prior=r1.findings,
+                count=1,
+                state="fixed",
+                flows=(),
+            )
+        )
+        assert decide(t2, release_of(t2, group_of(r1, r2))).verdict == "allow"
 
 
 def test_three_groups_and_shared_workflow(graph: Graph) -> None:

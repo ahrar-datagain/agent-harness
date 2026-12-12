@@ -6,7 +6,7 @@ The adapter rechecks the digest at dispatch and consumes the effect once.
 """
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import wraps
 from hashlib import sha256
 from typing import Literal
@@ -232,6 +232,153 @@ def reserve(
     )
 
 
+def _dispatch_grant(
+    fate: d.PinFate,
+    target: brief.Target,
+    reviewer: str,
+    tenant: str,
+    project: str,
+) -> tuple[d.VersionRef, d.PinFate]:
+    """Verify the original confirmed dispatch slot and return its parent grant proof."""
+    slot_pin = fate.pin
+    ev = fate.original
+    body = ev.body
+    _need(
+        ev.ref == slot_pin.ref
+        and ev.event_id == slot_pin.event_id
+        and ev.parents == tuple(p.pin for p in fate.parents)
+        and (slot_pin.ref.key.tenant, slot_pin.ref.key.project) == (tenant, project)
+        and slot_pin.ref.family
+        == d.Family(target.group, "assign", "observation", _digest("reviewer"))
+        and isinstance(body, d.Observation)
+        and body.subject == "assignment"
+        and body.assignment is not None
+        and body.assignment.role == "reviewer"
+        and body.role == "reviewer"
+        and body.assignment.phase == "confirmed"
+        and body.assignment.destination == reviewer
+        and body.runtime == target.environment
+        and body.release_id == target.release
+        and body.outcome is d.ObservationStatus.OK
+        and not body.gaps
+        and body.coverage == d.Coverage(1, 1)
+        and ev.provenance.source == "recorder"
+        and ev.provenance.role == "recorder"
+        and body.parent.ref.key.scope_revision == slot_pin.ref.key.scope_revision
+        and len(fate.parents) == 1
+        and fate.parents[0].pin == body.parent,
+        "slot",
+    )
+    assert isinstance(body, d.Observation)
+    orig_lead = body.parent
+    orig_lead_fate = fate.parents[0]
+    lead_ev = orig_lead_fate.original
+    lead_body = lead_ev.body
+    _need(
+        lead_ev.ref == orig_lead.ref
+        and lead_ev.event_id == orig_lead.event_id
+        and lead_ev.parents == tuple(p.pin for p in orig_lead_fate.parents)
+        and (orig_lead.ref.key.tenant, orig_lead.ref.key.project) == (tenant, project)
+        and orig_lead.ref.family
+        == d.Family(project, "assign", "scope", _digest("lead"))
+        and isinstance(lead_body, d.Scope)
+        and lead_body.role == "lead"
+        and lead_body.actor == lead_body.lead
+        and project in lead_body.effective
+        and lead_ev.provenance.source in ("person", "policy"),
+        "authority",
+    )
+    return orig_lead, orig_lead_fate
+
+
+def _check_slot_and_grant(
+    db: d.DecisionStore,
+    follow: assignment.Request,
+    current: d.VersionRef,
+    t: brief.Target,
+    grants: d.GrantVerifier,
+) -> Decision | None:
+    """Verify today's grant/slot and any renewal link in one store snapshot."""
+    _need(
+        (follow.claims.tenant, follow.claims.project) == (db.tenant, db.project),
+        "claims",
+    )
+    intent = assignment.assignment_intent(follow, slot=current)
+    if isinstance(intent, assignment.Result):
+        return Decision("hold", intent.reason, remedy=intent.remedy)
+    preflight = assignment.check_assignment(follow, verifier=grants, slot=current)
+    if preflight.verdict != "allow":
+        return Decision("hold", preflight.reason, remedy=preflight.remedy)
+    lead_pin = intent.binding.leadership
+    pins = (
+        (lead_pin, current)
+        if current == t.assignment
+        else (lead_pin, current, t.assignment)
+    )
+    views = db.check_many(pins)
+    _need(len(views) == len(pins), "unavailable")
+    lead_view, current_view = views[0], views[1]
+    lead_check = assignment.check_leadership(
+        lead_view,
+        follow.routes,
+        follow.claims,
+        environment=follow.environment,
+        actor=intent.binding.lead,
+        action=intent.action,
+    )
+    if lead_check.verdict != "allow":
+        return Decision("hold", lead_check.reason, remedy=lead_check.remedy)
+    slot_check = assignment.check_slot(
+        current_view,
+        current,
+        leadership=lead_pin,
+        unit=follow.unit,
+        group=follow.claims.group,
+        role=follow.role,
+        destination=follow.destination,
+        environment=follow.environment,
+        release_id=follow.release_id,
+    )
+    if slot_check.verdict != "allow":
+        return Decision("hold", slot_check.reason, remedy=slot_check.remedy)
+    _need(
+        lead_view.fate is not None
+        and lead_view.fate.pin == lead_pin
+        and lead_view.fate.interruption is None,
+        "revoked",
+    )
+    _need(
+        current_view.fate is not None
+        and current_view.fate.pin == current
+        and current_view.fate.interruption is None,
+        "slot",
+    )
+    if current != t.assignment:
+        dispatch_view = views[2]
+        if dispatch_view.gaps:
+            reason = dispatch_view.gaps[0]
+            return Decision("hold", reason, remedy=d.GAP_REMEDIES[reason])
+        fate = dispatch_view.fate
+        _need(
+            fate is not None
+            and fate.pin == t.assignment
+            and dispatch_view.version == current
+            and fate.first is not None,
+            "slot",
+        )
+        assert fate is not None
+        orig_lead, orig_lead_fate = _dispatch_grant(
+            fate, t, follow.destination, db.tenant, db.project
+        )
+        _need(
+            orig_lead.ref.family == lead_pin.ref.family and orig_lead != lead_pin,
+            "slot",
+        )
+        _need(claims.scope_ended(orig_lead, orig_lead_fate), "revoked")
+        _need(fate.interruption is None, "slot")
+    return None
+
+
 @_guard
 def accept(
     db: d.DecisionStore,
@@ -257,16 +404,11 @@ def accept(
     _need(
         t.environment == follow.environment and t.release == follow.release_id, "slot"
     )
-    if current != t.assignment:
-        _need(
-            current.ref.key.scope_revision > t.assignment.ref.key.scope_revision, "slot"
-        )
     _need(
         follow.operation == "follow_up"
         and current.ref.family == t.assignment.ref.family,
         "slot",
     )
-    _need(current.revision >= t.assignment.revision, "slot")
     _need(request.operation == "return" and t.mode == "review", "stale")
     _need(p.candidate and request.selected == p.candidate.execution, "stale")
     checked = brief.check_brief(
@@ -304,9 +446,8 @@ def accept(
         group=t.group,
         impact_maps=p.impact_maps,
     )
-    slot = assignment.check_current_assignment(db, follow, current, verifier=grants)
-    if slot.verdict != "allow":
-        return Decision("hold", slot.reason, remedy=slot.remedy)
+    if held := _check_slot_and_grant(db, follow, current, t, grants):
+        return held
     writers = {w.key: w.unit for w in m.writers}
     contributions: dict[Form, set[str]] = {}
     for c in m.paths:
@@ -486,6 +627,17 @@ def release(
         for u in row.uses
         if u.source.record in reviews
     }
+    deps = tuple(dict.fromkeys((*r.dependencies, *parents)))
+    dep_set = set(deps)
+    hist_set = set(r.history)
+    round_slots = tuple(
+        dict.fromkeys(
+            record.target.assignment for group in r.groups for record in group.reviews
+        )
+    )
+    extra_slots = tuple(
+        slot for slot in round_slots if slot not in dep_set and slot not in hist_set
+    )
     result = claims.check_claims(
         db,
         request,
@@ -494,19 +646,45 @@ def release(
         verifier=_Authority(r, verify, reviews),
         resolver=resolver,
         grant_verifier=grants,
-        dependencies=tuple(dict.fromkeys((*r.dependencies, *parents))),
-        history=r.history,
+        dependencies=deps,
+        history=(*r.history, *extra_slots),
     )
     if result.verdict != "allow" or not result.proof:
         return Decision("hold", result.reason or "claims", remedy=result.remedy)
-    for view in result.dependencies:
-        if view.version in parents:
-            owner = view.record
+    dep_views = dict(zip(deps, result.dependencies, strict=True))
+    slot_views = {
+        **dep_views,
+        **dict(zip(r.history, result.history[: len(r.history)], strict=True)),
+        **dict(zip(extra_slots, result.history[len(r.history) :], strict=True)),
+    }
+    for pin in parents:
+        owner = dep_views[pin].record
+        _need(
+            isinstance(owner, d.Scope)
+            and owner.role == "lead"
+            and owner.actor == request.actor,
+            "authority",
+        )
+    for group in r.groups:
+        for record in group.reviews:
+            view = slot_views[record.target.assignment]
+            if view.gaps:
+                reason = view.gaps[0]
+                return Decision("hold", reason, remedy=d.GAP_REMEDIES[reason])
+            fate = view.fate
+            _need(fate is not None and fate.pin == record.target.assignment, "slot")
+            assert fate is not None
+            orig_lead, orig_lead_fate = _dispatch_grant(
+                fate, record.target, record.reviewer, db.tenant, db.project
+            )
             _need(
-                isinstance(owner, d.Scope)
-                and owner.role == "lead"
-                and owner.actor == request.actor,
-                "authority",
+                (
+                    orig_lead_fate.first is None
+                    and not orig_lead_fate.expired
+                    and orig_lead_fate.interruption is None
+                )
+                or claims.scope_ended(orig_lead, orig_lead_fate),
+                "revoked",
             )
     if r.waivers:
         now = clock.read_ns(clock=db.clock)
@@ -517,6 +695,11 @@ def release(
     )
     owners = {(u, a.item): a for u, _, s in r.sweeps for a in s.assignments}
     opened = ((u, i, owners[u, i.item]) for u, _, s in r.sweeps for i in s.outstanding)
+    proof = (
+        replace(result, history=result.history[: len(r.history)])
+        if extra_slots
+        else result
+    )
     return Decision(
         "allow",
         reviewers=shipping_reviewers,
@@ -525,5 +708,5 @@ def release(
         exceptions=frozenset((u, e) for u, _, s in r.sweeps for e in s.exceptions),
         waived=r.waivers,
         walk="clean" if r.required else "no walk required",
-        proof=result,
+        proof=proof,
     )
