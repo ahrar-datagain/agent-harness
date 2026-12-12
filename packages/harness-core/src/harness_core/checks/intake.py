@@ -9,8 +9,7 @@ of the handoff, and selects current run evidence after context loss.
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache
-from typing import Literal, get_args, get_type_hints
+from typing import Literal
 
 from harness_core import decisions as d
 from harness_core import skills
@@ -46,13 +45,6 @@ class FormalHandoff(Fact):
     unresolved: tuple[d.VersionRef, ...]
 
 
-@cache
-def _binding_values(name: str) -> tuple[object, ...]:
-    return get_args(
-        get_type_hints(d.PremiseCheckpoint if name == "phase" else d.Observation)[name]
-    )
-
-
 @dataclass(frozen=True)
 class IntakeRequest(Fact):
     """Receiver requirements are independent of any offered formal section.
@@ -73,25 +65,18 @@ class IntakeRequest(Fact):
     workflow: Digest
     release_id: Digest
     runtime: Digest
-    venue: str
-    mode: str
+    venue: d.Venue
+    mode: d.Mode
     home: Count
     skill: Count
     required: tuple[str, ...]
     observations: tuple[d.VersionRef, ...]
     effect: d.VersionRef | None
     formal: FormalHandoff | None
-    checkpoint_phase: str | None = None
+    checkpoint_phase: d.Phase | None = None
 
     def validate(self) -> None:
-        if (
-            self.scope.ref.kind != "scope"
-            or self.venue not in _binding_values("venue")
-            or self.mode not in _binding_values("mode")
-            or self.checkpoint_phase is not None
-            and self.checkpoint_phase not in _binding_values("phase")
-            or not set(self.required).issubset(SUBJECTS)
-        ):
+        if self.scope.ref.kind != "scope" or not set(self.required).issubset(SUBJECTS):
             raise HarnessError("intake_invalid")
 
     @property
@@ -146,7 +131,12 @@ class CorrectionCandidate(Fact):
 class Change:
     change: d.VersionRef | None = None
     candidate: CorrectionCandidate | None = None
-    verdict: Literal["report"] = "report"
+    verdict: Literal["report", "hold"] = "report"
+    reason: str | None = None
+
+
+def _reason(error: Exception) -> str:
+    return error.code if isinstance(error, HarnessError) else "unavailable"
 
 
 def identify_change(
@@ -161,29 +151,31 @@ def identify_change(
     Pass the original current view for a relay. The original pinned reference,
     never a transport delivery ID, is the durable deduplication key for 4E.
     """
-    if (
-        origin not in {"person", "relay"}
-        or resolve_original is None
-        or view.status != "current"
-        or view.gaps
-        or view.version is None
-        or not isinstance(view.record, d.Scope)
-        or view.version.ref.kind != "scope"
-        or view.provenance is None
-        or view.provenance.source != "person"
-        or view.provenance.role != "person"
-    ):
-        return Change()
     try:
-        original = resolve_original(view.version, view.provenance)
-    except Exception:
-        return Change()
-    if original != view.version:
-        return Change()
-    return Change(
-        view.version,
-        CorrectionCandidate(view.version, invariant) if invariant is not None else None,
-    )
+        if view.version is None:
+            return Change()
+        # Validate a supplied invariant through the same Fact codec as the wire.
+        candidate = (
+            CorrectionCandidate(view.version, invariant)
+            if invariant is not None
+            else None
+        )
+        if (
+            origin not in {"person", "relay"}
+            or resolve_original is None
+            or view.status != "current"
+            or view.gaps
+            or not isinstance(view.record, d.Scope)
+            or view.version.ref.kind != "scope"
+            or view.provenance is None
+            or view.provenance.source != "person"
+            or view.provenance.role != "person"
+            or resolve_original(view.version, view.provenance) != view.version
+        ):
+            return Change()
+        return Change(view.version, candidate)
+    except Exception as exc:
+        return Change(verdict="hold", reason=_reason(exc))
 
 
 @dataclass(frozen=True)
@@ -208,6 +200,7 @@ class IntakeResult:
 @dataclass
 class _Findings:
     problems: dict[str, str] = field(default_factory=dict[str, str])
+    owned: set[d.VersionRef] = field(default_factory=set[d.VersionRef])
     readiness: dict[str, d.ObservationStatus] = field(
         default_factory=lambda: dict.fromkeys(SUBJECTS, d.ObservationStatus.UNMEASURED)
     )
@@ -233,13 +226,15 @@ def _same_scope(request: IntakeRequest, refs: Sequence[d.VersionRef]) -> bool:
     return True
 
 
-def _wrong_scope(request: IntakeRequest) -> IntakeResult:
+def _failure(
+    request: IntakeRequest, reason: str, remedy: str = "refresh_evidence"
+) -> IntakeResult:
     return IntakeResult(
         request.scope.ref.key.action,
         "hold",
-        ("wrong-scope",),
+        (reason,),
         (),
-        "select_scope",
+        remedy,
         _Findings().readiness,
     )
 
@@ -258,9 +253,12 @@ def _checked_records(
         if view.gaps:
             for reason in view.gaps:
                 findings.hold(reason, d.GAP_REMEDIES[reason])
-        elif view.status != "current":
+            continue
+        if view.status != "current":
             findings.hold(view.status)
-        elif (
+            if view.status != "held" or not isinstance(view.record, d.Claim):
+                continue
+        if (
             view.version != ref
             or view.record is None
             or view.record.kind != ref.ref.kind
@@ -270,8 +268,20 @@ def _checked_records(
             findings.hold("unbound_record")
         elif view.provenance.run != request.run:
             findings.hold("wrong_run")
-        elif isinstance(view.record, d.Claim) and not claim_supports(view):
-            findings.hold("unbound_claim")
+        elif isinstance(view.record, d.Claim):
+            # A bound open item can name its owner even while it cannot support action.
+            task = view.record
+            if (
+                view.provenance.source in _CLAIM_SOURCES
+                and request.scope in task.dependencies
+                and task.disposition in {"open", "pending", "disputed"}
+                and task.next_owner
+            ):
+                findings.owned.add(ref)
+            if claim_supports(view):
+                records[ref] = task
+            elif view.status == "current":
+                findings.hold("unbound_claim")
         elif (
             isinstance(view.record, d.Scope)
             and view.provenance.source not in {"person", "policy", "delegation"}
@@ -430,16 +440,9 @@ def _handoff(
         or not effect.position < form.sweep.position < form.claim.position
     ):
         findings.hold("unbound_claim")
-    for item in form.unresolved:
-        task = records.get(item)
-        if (
-            not isinstance(task, d.Claim)
-            or request.scope not in task.dependencies
-            or task.disposition not in {"open", "pending", "disputed"}
-            or not task.next_owner
-        ):
-            findings.hold("missing_owner", "identify_next_owner")
     if form.unresolved:
+        if not findings.owned.issuperset(form.unresolved):
+            findings.hold("missing_owner", "identify_next_owner")
         findings.hold("unresolved", "resolve_open_claims")
 
 
@@ -452,13 +455,26 @@ def evaluate_intake(
     change: Change = Change(),
 ) -> IntakeResult:
     """Pure projection of the ordered batch and the caller's independent grant check."""
+    try:
+        return _evaluate(request, views, presence, verified, change)
+    except Exception as exc:
+        return _failure(request, _reason(exc))
+
+
+def _evaluate(
+    request: IntakeRequest,
+    views: Sequence[d.View],
+    presence: skills.Report,
+    verified: bool,
+    change: Change,
+) -> IntakeResult:
     action = request.scope.ref.key.action
     findings = _Findings()
     if request.boundary == "progress":
         return IntakeResult(action, "allow", (), (), None, findings.readiness)
     refs = request.versions()
     if not _same_scope(request, refs):
-        return _wrong_scope(request)
+        return _failure(request, "wrong-scope", "select_scope")
     records = _checked_records(request, refs, views, findings)
     scope = records.get(request.scope)
     lead = None
@@ -468,14 +484,15 @@ def evaluate_intake(
         or scope.role != request.role
         or scope.workflow != request.workflow
         or scope.policy_version != request.policy_version
-        or request.target not in scope.targets
-        or request.target in scope.exclusions
+        or request.target not in scope.effective
         or action not in scope.allowed
     ):
         findings.hold("wrong-scope", "select_scope")
     else:
         lead = scope.lead
 
+    if request.boundary == "changed" and change.verdict == "hold":
+        return _failure(request, change.reason or "unavailable", "verify_original")
     if request.boundary != "changed" or not lead or change.change != request.scope:
         change = Change()
         if request.boundary == "changed" and request.protected:
@@ -539,17 +556,18 @@ def read_intake(
     invariant: str | None = None,
 ) -> IntakeResult:
     """One verifier call at most, outside any lock, then one nonempty snapshot."""
-    if request.boundary == "progress":
-        return evaluate_intake(request, (), presence)
-    key = request.scope.ref.key
-    refs = request.versions()
-    if (store.tenant, store.project) != (key.tenant, key.project) or not _same_scope(
-        request, refs
-    ):
-        return _wrong_scope(request)
-    verified = False
-    if request.protected and verifier is not None:
-        try:
+    try:
+        if request.boundary == "progress":
+            return evaluate_intake(request, (), presence)
+        key = request.scope.ref.key
+        refs = request.versions()
+        if (store.tenant, store.project) != (
+            key.tenant,
+            key.project,
+        ) or not _same_scope(request, refs):
+            return _failure(request, "wrong-scope", "select_scope")
+        verified = False
+        if request.protected and verifier is not None:
             verified = verifier.verify(
                 request.scope,
                 actor=request.actor,
@@ -558,15 +576,21 @@ def read_intake(
                 target=intake_target(request),
                 run=request.run,
             )
-        except Exception:
-            verified = False
-    views = store.check_many(refs)
-    change = Change()
-    if request.boundary == "changed" and views and views[0].version == request.scope:
-        change = identify_change(
-            views[0],
-            origin=origin,
-            resolve_original=resolve_original,
-            invariant=invariant,
+        views = store.check_many(refs)
+        change = Change()
+        if (
+            request.boundary == "changed"
+            and views
+            and views[0].version == request.scope
+        ):
+            change = identify_change(
+                views[0],
+                origin=origin,
+                resolve_original=resolve_original,
+                invariant=invariant,
+            )
+        return evaluate_intake(
+            request, views, presence, verified=verified, change=change
         )
-    return evaluate_intake(request, views, presence, verified=verified, change=change)
+    except Exception as exc:
+        return _failure(request, _reason(exc))

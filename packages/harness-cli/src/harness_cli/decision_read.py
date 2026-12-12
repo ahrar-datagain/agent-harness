@@ -6,6 +6,7 @@ There is no authority provider at this file-only boundary.
 """
 
 import argparse
+import datetime as dt
 import json
 import sys
 from collections.abc import Sequence
@@ -13,8 +14,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Never, cast
 
+from harness_core import clock, leak, paths, publication, skills
 from harness_core import decisions as d
-from harness_core import leak, paths, publication, skills
 from harness_core.checks import intake
 from harness_core.errors import HarnessError, value_free_main
 
@@ -134,7 +135,9 @@ def _request(args: argparse.Namespace) -> intake.IntakeRequest:
     )
 
 
-def _read(args: argparse.Namespace, denylist: leak.Denylist) -> intake.IntakeResult:
+def _read(
+    args: argparse.Namespace, denylist: leak.Denylist, tz: dt.tzinfo
+) -> intake.IntakeResult:
     request = _request(args)
     locations = paths.resolve(state_dir=args.state_dir)
     key = request.scope.ref.key
@@ -143,6 +146,7 @@ def _read(args: argparse.Namespace, denylist: leak.Denylist) -> intake.IntakeRes
         key.tenant,
         key.project,
         denylist=denylist,
+        tz=tz,
         stamp_codec=publication.PublicationStamp,
     )
     if request.boundary == "progress":
@@ -177,8 +181,23 @@ def _main(argv: Sequence[str]) -> int:
         )
         return 1
     try:
-        result = _read(args, denylist)
-        stamp = publication.publication_stamp(zone=args.zone, event_id=args.event_id)
+        try:
+            tz = clock.zone(args.zone)
+        except HarnessError:
+            if args.zone is not None:
+                raise
+            tz = None
+        # UTC permits a read on a misconfigured host. It cannot certify publication.
+        result = _read(args, denylist, tz or dt.UTC)
+        if tz is None:
+            unavailable = publication.PublicationStamp(
+                args.event_id, "unavailable", None
+            )
+            stamp = publication.PublicationStamp.from_dict(unavailable.to_dict())
+        else:
+            stamp = publication.publication_stamp(
+                zone=args.zone, event_id=args.event_id
+            )
         if stamp.clock_status != "ok" and args.boundary != "progress":
             result = replace(
                 result,

@@ -347,3 +347,84 @@ def test_publication_identifies_only_the_verified_release(
         assert payload["release_id"] == expected
         if expected is None:
             assert "unverifiable_release" in payload["unmet"]
+
+
+@pytest.mark.parametrize(
+    ("boundary", "explicit", "expected"),
+    [
+        ("progress", True, 0),
+        ("handoff", True, 3),
+        ("resume", True, 0),
+        ("progress", False, 0),
+        ("handoff", False, 3),
+        ("resume", False, 3),
+    ],
+)
+def test_broken_host_zone(
+    call: Invocation,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+    explicit: bool,
+    expected: int,
+) -> None:
+    monkeypatch.setenv("TZ", "Invalid/BrokenZone")
+    if not explicit:
+        i = call.args.index("--zone")
+        del call.args[i : i + 2]
+    with patch.object(leak, "scan_text", wraps=leak.scan_text) as scan:
+        assert call.execute(boundary) == expected
+        out, err = capsys.readouterr()
+        assert not err and "BrokenZone" not in out
+        scan.assert_called_once()
+        assert scan.call_args.args[1] == out.encode()
+    result = json.loads(out)
+    stamp = publication.PublicationStamp.from_dict(result["publication"])
+    assert stamp.event_id == IDENT
+    if explicit:
+        assert (
+            stamp.clock_status == "ok"
+            and stamp.published_at
+            and stamp.published_at.tz == "UTC"
+        )
+        assert "clock" not in result["unmet"]
+    else:
+        assert stamp.clock_status == "unavailable" and stamp.published_at is None
+        if boundary != "progress":
+            assert "clock" in result["unmet"]
+    if expected == 3:
+        assert result["verdict"] == "hold"
+    else:
+        assert result["verdict"] == ("allow" if boundary == "progress" else "report")
+
+
+def test_zone_fallback_preserves_input_errors(
+    call: Invocation,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    i = call.args.index("--zone")
+    call.args[i + 1] = "Invalid/BrokenZone"
+    assert call.execute("progress") == 1
+    assert "clock_zone_unknown" in failure(capsys, call)
+    monkeypatch.setenv("TZ", "Invalid/BrokenZone")
+    del call.args[i : i + 2]
+    call.args[call.args.index("--event-id") + 1] = "private detail"
+    assert call.execute("progress") == 1
+    assert "publication_invalid" in failure(capsys, call)
+
+
+def test_store_and_publication_share_explicit_zone(
+    call: Invocation,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "UTC")
+    zone = "Etc/GMT+2"
+    call.args[call.args.index("--zone") + 1] = zone
+    with patch.object(d, "DecisionStore", wraps=d.DecisionStore) as store:
+        assert call.execute("resume") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["publication"]["published_at"]["tz"] == zone
+    store.assert_called_once()
+    assert store.call_args.kwargs.get("tz") == clock.zone(zone)

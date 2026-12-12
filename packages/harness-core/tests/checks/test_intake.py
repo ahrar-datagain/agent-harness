@@ -4,13 +4,14 @@ import datetime as dt
 import hashlib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
-from unittest.mock import Mock, patch
+from typing import TYPE_CHECKING, Literal, get_args, get_type_hints
+from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
 
 from harness_core import clock, leak, matrix, paths, skills
 from harness_core import decisions as d
+from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
     from harness_core.checks import intake
@@ -114,6 +115,7 @@ class History:
     sweep: d.VersionRef
     measurements: tuple[d.VersionRef, ...]
     claim: d.VersionRef
+    unresolved: tuple[d.VersionRef, ...] = ()
 
     def request(self) -> intake.IntakeRequest:
         from harness_core.checks import intake
@@ -142,7 +144,7 @@ class History:
                 claim=self.claim,
                 decisions=self.decisions,
                 sweep=self.sweep,
-                unresolved=(),
+                unresolved=self.unresolved,
             ),
         )
 
@@ -155,6 +157,7 @@ def history(
     project: str = ACME,
     entry: str = "current",
     file_sourced: bool = False,
+    unresolved: Literal["gap", "unproven"] | None = None,
 ) -> History:
     """All producers start their own sequences at one. Only the stream orders them."""
     db = store(root, project)
@@ -223,6 +226,20 @@ def history(
     if effect is None:
         effect = add("edit", observation(scope, "artifact"))
     sweep = add("sweep", observation(scope, "ownership"))
+    tasks: tuple[d.VersionRef, ...] = ()
+    if unresolved:
+        task = d.Claim(
+            digest("pending work"),
+            "status",
+            unresolved,
+            "written",
+            ("read",),
+            (),
+            (scope,),
+            "open",
+            LEAD,
+        )
+        tasks = (add("pending", task),)
     claim = add(
         "claim",
         d.Claim(
@@ -232,12 +249,12 @@ def history(
             "checked",
             ("read",),
             (d.Evidence(digest("artifact"), "outcome"),),
-            (scope, *challenges, effect, sweep),
+            (scope, *challenges, effect, sweep, *tasks),
             "pending",
             None,
         ),
     )
-    return History(db, scope, tuple(challenges), effect, sweep, measured, claim)
+    return History(db, scope, tuple(challenges), effect, sweep, measured, claim, tasks)
 
 
 @pytest.fixture(scope="module")
@@ -396,7 +413,8 @@ def test_protected_use_requires_independent_authority(
         assert result.verdict == "allow" and result.advisory
     else:
         held(result)
-        assert "authority" in result.unmet and "private detail" not in repr(result)
+        reason = "unavailable" if answer == "error" else "authority"
+        assert result.unmet == (reason,) and "private detail" not in repr(result)
 
 
 def test_one_batch_and_no_partial_success(sample: History) -> None:
@@ -1104,3 +1122,134 @@ def test_intake_target_binds_every_request_field(sample: History) -> None:
         intake.IntakeRequest.from_dict(request.to_dict())
     )
     assert len({target, *map(intake.intake_target, variants)}) == len(variants) + 1
+
+
+@pytest.mark.parametrize("status", ["gap", "unproven"])
+def test_held_owner_is_diagnostic_only(
+    tmp_path: Path, status: Literal["gap", "unproven"]
+) -> None:
+    from harness_core.checks import intake
+
+    h = history(tmp_path, unresolved=status)
+    request = h.request()
+    views = list(h.db.check_many(request.versions()))
+    index = request.versions().index(h.unresolved[0])
+    task = views[index]
+    claim = task.record
+    assert (
+        task.status == "held"
+        and isinstance(claim, d.Claim)
+        and claim.next_owner == LEAD
+    )
+    result = read(h, request)
+    held(result)
+    assert set(result.unmet) == {"held", "unresolved"}
+    for invalid in (
+        replace(task, status="gap", gaps=("busy",)),
+        replace(task, version=h.claim),
+        replace(task, provenance=replace(RECORDER, run=digest("prior"))),
+        replace(task, provenance=replace(RECORDER, source="file")),
+        replace(task, record=replace(claim, dependencies=(h.effect,))),
+        replace(task, record=replace(claim, status="withdrawn", next_owner=None)),
+    ):
+        views[index] = invalid
+        result = intake.evaluate_intake(request, views, presence(), verified=True)
+        held(result)
+        assert {"unresolved", "missing_owner"} <= set(result.unmet)
+
+
+def test_binding_types_use_store_contract(sample: History) -> None:
+    from harness_core.checks import intake
+
+    wire = sample.request().to_dict()
+    hints = get_type_hints(intake.IntakeRequest)
+    for name, binding in (
+        ("venue", d.Venue),
+        ("mode", d.Mode),
+        ("checkpoint_phase", d.Phase | None),
+    ):
+        with pytest.raises(HarnessError):
+            intake.IntakeRequest.from_dict({**wire, name: "invalid"})
+        assert hints[name] == binding
+
+
+@pytest.mark.parametrize("where", ["store", "projection", "verifier"])
+@pytest.mark.parametrize("reason", ["decision_conflict", "unavailable"])
+def test_check_errors_hold_without_details(
+    sample: History, where: str, reason: str
+) -> None:
+    from harness_core.checks import intake
+
+    error = (
+        RuntimeError("private detail")
+        if reason == "unavailable"
+        else HarnessError(reason)
+    )
+    request = sample.request()
+    if where == "store":
+        with patch.object(sample.db, "check_many", side_effect=error):
+            result = read(sample, request)
+    elif where == "verifier":
+        authority = verifier()
+        authority.verify.side_effect = error
+        result = intake.read_intake(sample.db, request, presence(), verifier=authority)
+    else:
+        views = sample.db.check_many(request.versions())
+        report = Mock(spec=skills.Report)
+        type(report).rows = PropertyMock(side_effect=error)
+        result = intake.evaluate_intake(request, views, report, verified=True)
+    held(result)
+    assert result.unmet == (reason,)
+    assert result.change is result.candidate is None
+    assert "private detail" not in repr(result)
+
+
+def test_empty_batch_and_interrupt(sample: History) -> None:
+    with patch.object(sample.db, "check_many", return_value=()) as batch:
+        result = read(sample, sample.request())
+        held(result)
+        assert "incomplete_batch" in result.unmet
+        batch.assert_called_once()
+    with (
+        patch.object(sample.db, "check_many", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        read(sample, sample.request())
+
+
+@pytest.mark.parametrize(
+    "reason", ["decision_invalid", "decision_conflict", "unavailable"]
+)
+def test_change_error_cannot_release_an_identity(sample: History, reason: str) -> None:
+    from harness_core.checks import intake
+
+    view = sample.db.check_current(sample.scope)
+    invariant = digest("rule")
+    lookup = Mock(return_value=sample.scope)
+    if reason == "decision_invalid":
+        invariant = "private detail"
+    elif reason == "decision_conflict":
+        lookup.side_effect = HarnessError(reason)
+    else:
+        lookup.side_effect = RuntimeError("private detail")
+    change = intake.identify_change(
+        view, origin="person", resolve_original=lookup, invariant=invariant
+    )
+    assert change.verdict == "hold" and change.reason == reason
+    assert change.change is change.candidate is None
+    request = replace(
+        sample.request(), boundary="changed", required=(), formal=None, effect=None
+    )
+    result = intake.read_intake(
+        sample.db,
+        request,
+        presence(),
+        origin="person",
+        resolve_original=lookup,
+        invariant=invariant,
+    )
+    held(result)
+    assert reason in result.unmet and "private detail" not in repr(result)
+    assert result.change is result.candidate is None
+    if reason == "decision_invalid":
+        lookup.assert_not_called()
