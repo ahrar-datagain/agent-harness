@@ -2071,7 +2071,10 @@ def test_nul_text_in_a_message_is_not_a_text_attachment(profile: str) -> None:
 
 
 @pytest.mark.parametrize("item", ["token", "home", "private-network", "thread"])
-def test_product_keeps_protected_classes(item: str) -> None:
+def test_product_keeps_protected_classes(
+    item: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOGNAME", "synthetic")
     trial = example()
     trial.profile = "product"
     sentinel = {
@@ -2083,6 +2086,9 @@ def test_product_keeps_protected_classes(item: str) -> None:
     trial.packet["context"] = [sentinel]
     result = refused(trial, "brief_private")
     assert sentinel not in repr(result)
+    if item == "home":
+        trial.packet["context"] = ["/ho" + "me/example-colleague/afile"]
+        accepted(trial, "strict-only")
 
 
 # Adapter from the original red recipes to the typed receiver interface.
