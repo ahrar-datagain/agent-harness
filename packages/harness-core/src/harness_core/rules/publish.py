@@ -1,0 +1,132 @@
+"""Serialize writers and exchange a complete file with a privately staged one."""
+
+import os
+import re
+import stat
+from pathlib import Path
+
+from harness_core import files, paths
+from harness_core.errors import HarnessError
+from harness_core.skills import swap, tree
+
+from . import Plan, Team, digest, inspect, source
+
+
+def staging(path: Path) -> Path:
+    return path.with_name(f".agent-harness-{path.name}.tmp")
+
+
+def _contents(fd: int, name: str) -> tuple[os.stat_result | None, bytes | None]:
+    try:
+        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None, None
+    with os.fdopen(file, "rb") as stream:
+        info = os.fstat(file)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != os.geteuid()
+        ):
+            raise HarnessError("rules_unsafe")
+        return info, stream.read()
+
+
+def _clean(parent: int, folder: Path, path: Path) -> None:
+    """The staged name records both byte digests, never a user's path or prose."""
+    with tree.directory(folder, owned=True) as stage:
+        info = os.fstat(stage)
+        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
+            raise HarnessError("rules_stage")
+        names = os.listdir(stage)
+        if names:
+            name = names[0]
+            if len(names) != 1 or not re.fullmatch(
+                r"(?:-|[a-f0-9]{64})\.(?:-|[a-f0-9]{64})", name
+            ):
+                raise HarnessError("rules_stage")
+            before, after = name.split(".")
+            live = digest(_contents(parent, path.name)[1])
+            saved = digest(_contents(stage, name)[1])
+            if not (live == before or live == after and saved == before):
+                raise HarnessError("rules_stage")
+            os.unlink(name, dir_fd=stage)
+            os.fsync(stage)
+    os.rmdir(folder.name, dir_fd=parent)
+    os.fsync(parent)
+
+
+def _same(
+    path: Path, plan: Plan, team: Team | None, root: Path | None, remove: bool
+) -> None:
+    if team and (not root or source(root) != team):
+        raise HarnessError("rules_changed")
+    fresh = inspect(path, team, remove=remove)
+    if fresh != plan or (
+        plan.info and fresh.info and tree.key(plan.info) != tree.key(fresh.info)
+    ):
+        raise HarnessError("rules_changed")
+
+
+def publish(
+    path: Path,
+    plan: Plan,
+    root: Path | None,
+    team: Team | None,
+    *,
+    remove: bool,
+    write: bool,
+) -> None:
+    config = paths.resolve()
+    lock = config.ensure_state_dir(config.state / "rules") / "update.lock"
+    folder = staging(path)
+    name = digest(plan.before) + "." + digest(plan.after)
+    with files.exclusive_lock(lock), tree.directory(path.parent, owned=True) as parent:
+        if plan.manual or write and plan.state not in ("missing", "older", "remove"):
+            raise HarnessError("rules_unsafe")
+        if os.path.lexists(folder):
+            _clean(parent, folder, path)
+        if not write:
+            return
+        _same(path, plan, team, root, remove)
+        os.mkdir(folder.name, 0o700, dir_fd=parent)
+        with tree.directory(folder, owned=True) as stage:
+            info = plan.info
+            if plan.after is not None:
+                fd = os.open(
+                    name, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=stage
+                )
+                try:
+                    files.write_all(fd, plan.after)
+                    if info and os.fstat(fd).st_gid != info.st_gid:
+                        os.fchown(fd, -1, info.st_gid)
+                    os.fchmod(fd, stat.S_IMODE(info.st_mode) if info else 0o600)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.fsync(stage)
+            _same(path, plan, team, root, remove)
+            if plan.after is None:
+                swap.move_at(parent, path.name, stage, name)
+            else:
+                swap.move_at(stage, name, parent, path.name, exchange=info is not None)
+            old, saved = _contents(stage, name)
+            if (
+                saved != plan.before
+                or info
+                and (
+                    not old
+                    or not os.path.samestat(info, old)
+                    or old.st_mode != info.st_mode
+                    or old.st_gid != info.st_gid
+                )
+            ):
+                # An editor won after the last check. Do not discard its save.
+                if _contents(parent, path.name)[1] == plan.after:
+                    swap.move_at(
+                        stage, name, parent, path.name, exchange=plan.after is not None
+                    )
+                raise HarnessError("rules_changed")
+            if _contents(parent, path.name)[1] != plan.after:
+                raise HarnessError("rules_changed")
+        _clean(parent, folder, path)

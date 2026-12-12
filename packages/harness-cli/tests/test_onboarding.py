@@ -50,6 +50,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         if key.startswith(("XDG_", "GIT_")) or key in (
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
+            "T3CODE_HOME",
         ):
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(base))
@@ -863,3 +864,21 @@ def test_damaged_receipt(
     assert advice in capsys.readouterr().out
     assert harness_cli.main(["onboard"]) == 3
     assert advice in capsys.readouterr().out
+
+
+def test_protection_note(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from importlib import util
+
+    agent(home, "claude")
+    original = util.find_spec
+
+    def available(name: str, package: str | None = None) -> object:
+        return object() if name == "harness_cli.leak" else original(name, package)
+
+    monkeypatch.setattr(util, "find_spec", available)
+    for command, code in (("doctor", 3), ("onboard", 0)):
+        data = report(capsys, command, code)
+        note = check(data, "checkout.protect")
+        assert note["note"] and json.dumps(data).count("harness leak protect") == 1

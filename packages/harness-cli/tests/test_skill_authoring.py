@@ -20,7 +20,12 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"):
+    for variable in (
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "T3CODE_HOME",
+        "GEMINI_CLI_HOME",
+    ):
         monkeypatch.delenv(variable, raising=False)
     folder = tmp_path / "checkout"
     shutil.copytree(ROOT / "skills/centaur", folder / "skills/centaur")

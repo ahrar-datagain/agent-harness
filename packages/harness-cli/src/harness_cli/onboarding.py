@@ -11,6 +11,7 @@ import json
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from importlib import util
 from importlib.metadata import version
 from pathlib import Path
 
@@ -19,8 +20,9 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
+from . import rules
 from . import skills as authoring
-from .discovery import InvalidAgentHome, discover
+from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
 
 VALIDATE = "Run uv run harness skills validate for details."
@@ -58,6 +60,8 @@ class Links:
 class Inspection:
     checks: list[Check] = field(default_factory=list[Check])
     links: Links | None = None
+    root: Path | None = None
+    agents: list[Agent] = field(default_factory=list[Agent])
     failed: bool = False
 
     def status(self) -> int:
@@ -178,7 +182,7 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
     verified = None
     root = None
     try:
-        root = authoring.checkout(None)
+        root = result.root = authoring.checkout(None)
         result.checks.append(
             Check("checkout", "checkout.found", "ok", "Found the harness checkout.")
         )
@@ -206,9 +210,21 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
                     VALIDATE,
                 )
             )
+    if util.find_spec("harness_cli.leak") is not None:
+        result.checks.append(
+            Check(
+                "checkout",
+                "checkout.protect",
+                "you",
+                "To check commits and pushes,",
+                "run harness leak protect in your project.",
+                True,
+            )
+        )
     try:
         config = paths.resolve()
-        homes = discover(config.home)
+        result.agents = locations(config.home)
+        homes = skill_homes(result.agents)
     except InvalidAgentHome as error:
         result.failed = True
         result.checks.extend(
@@ -341,7 +357,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         print(
             "Check this checkout, agents, skill links and T3 Code."
             if command == "doctor"
-            else "Link validated skills to existing agents, then check the result."
+            else "Link validated skills and update previously accepted team rules."
         )
         return 0
     if args and args != ["--json"]:
@@ -351,6 +367,10 @@ def run(command: str, argv: Sequence[str]) -> int:
     result = inspect()
     if command == "onboard":
         result = onboard(result, changes)
+    if result.root and result.agents:
+        checks = rules.checks(result.root, result.agents, command, changes)
+        result.checks.extend(checks)
+        result.failed |= any(c.code == "rules.failed" for c in checks)
     status = result.status()
     if argv:
         print(

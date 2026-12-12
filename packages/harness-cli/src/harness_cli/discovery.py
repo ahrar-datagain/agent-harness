@@ -1,7 +1,8 @@
-"""Find existing agent skill directories without reading agent settings."""
+"""Find agent homes without reading agent settings."""
 
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 from harness_core import skills
 from harness_core.errors import HarnessError
@@ -14,7 +15,11 @@ class InvalidAgentHome(HarnessError):
 
 
 def agent_home(home: Path, variable: str) -> Path:
-    default = {"CLAUDE_CONFIG_DIR": ".claude", "CODEX_HOME": ".codex"}[variable]
+    default = {
+        "CLAUDE_CONFIG_DIR": ".claude",
+        "CODEX_HOME": ".codex",
+        "T3CODE_HOME": ".t3",
+    }[variable]
     path = Path(os.environ.get(variable) or home / default)
     if path.parts and path.parts[0] == "~":
         return home.joinpath(*path.parts[1:])
@@ -23,22 +28,45 @@ def agent_home(home: Path, variable: str) -> Path:
     return path
 
 
-def discover(home: Path) -> list[skills.Home]:
-    agents: list[skills.Home] = []
+class Agent(NamedTuple):
+    provider: str
+    instructions: Path
+    skills_dir: Path
+
+
+def locations(home: Path) -> list[Agent]:
+    """Codex shares its skills directory, but instructions belong to its own home."""
     claude = agent_home(home, "CLAUDE_CONFIG_DIR")
-    if claude.is_dir():
-        agents.append(skills.Home("Claude Code", claude / "skills"))
     codex = agent_home(home, "CODEX_HOME")
-    shared = home / ".agents/skills"
-    if codex.is_dir() or shared.is_dir():
-        agents.append(skills.Home("Codex", shared))
     gemini = home / ".gemini"
-    if gemini.is_dir():
-        agents.append(skills.Home("Antigravity", gemini / "config/skills"))
-    profiles = home / ".t3/userdata/providers/antigravity"
+    agents = [
+        Agent("Claude Code", claude / "CLAUDE.md", claude / "skills"),
+        Agent("Codex", codex / "AGENTS.md", home / ".agents/skills"),
+        Agent("Antigravity", gemini / "GEMINI.md", gemini / "config/skills"),
+    ]
+    profiles = agent_home(home, "T3CODE_HOME") / "userdata/providers/antigravity"
     if profiles.is_dir():
         for i, folder in enumerate(
             sorted(p for p in profiles.iterdir() if p.is_dir()), 1
         ):
-            agents.append(skills.Home(f"T3 Antigravity {i}", folder / "config/skills"))
+            agents.append(
+                Agent(
+                    f"T3 Antigravity {i}",
+                    folder / "GEMINI.md",
+                    folder / "config/skills",
+                )
+            )
     return agents
+
+
+def skill_homes(agents: list[Agent]) -> list[skills.Home]:
+    return [
+        skills.Home(a.provider, a.skills_dir)
+        for a in agents
+        if a.instructions.parent.is_dir()
+        or (a.provider == "Codex" and a.skills_dir.is_dir())
+    ]
+
+
+def discover(home: Path) -> list[skills.Home]:
+    return skill_homes(locations(home))
