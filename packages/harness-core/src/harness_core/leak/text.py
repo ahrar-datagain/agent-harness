@@ -5,15 +5,15 @@ so for a literal entry they see exactly the same characters and refuse exactly t
 
 Terms:
 
-- **fold**: NFC, then casefold, then keep only alphanumeric characters. An entry's normal form is ``fold(entry)``;
+- **fold**: drop invisible formatting, then NFKC, then casefold, then keep only alphanumeric characters. An entry's normal form is ``fold(entry)``;
   every separator-joined spelling of it (``a-b``, ``a_b``, ``a.b``, ``aB``, ``a b``) folds to the same key.
 - **glued stream**: a text's lines, each folded (whitespace removed too), joined with ``\\n``.
 - **join**: what lies between two neighbouring glued characters in the original line. A match may only cross joins
   that are empty (a camelCase or digit boundary, or one word) or exactly one separator from ``-``, ``_``, ``.``,
-  ``/`` and space (`JOIN_SEPARATORS`). So ``a-b``, ``a_b``, ``a.b``, ``a/b``, ``a b`` and ``aB`` join two words, while
+  ``/``, colon, at sign, tab and space (`JOIN_SEPARATORS`). So ``a-b``, ``a_b``, ``a.b``, ``a/b``, ``a b`` and ``aB`` join two words, while
   quotes, commas, brackets or two separators in a row (``"a", "b"``, ``a, b``, ``a__b``) never do.
-- **substring rule**: a match that crosses no space may start and end anywhere (a name glued into a longer word).
-- **n-gram rule**: a match that crosses a space must start at a token start and end at a token end.
+- **substring rule**: a match that crosses no space or tab may start and end anywhere (a name glued into a longer word).
+- **n-gram rule**: a match that crosses a space or tab must start at a token start and end at a token end.
 - **token**: camelCase parts, digit runs and runs of other letters (`TOKEN_RE`).
 """
 
@@ -62,8 +62,59 @@ _BOMS: Final = (
 )
 
 
+_NON_ASCII: Final = re.compile(r"[^\x00-\x7f]")
+# Default-ignorable marks, fillers and reserved ranges outside category Cf.
+_IGNORABLE: Final = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0"
+    r"\ufff0-\ufff8\U000e0000-\U000e0fff]"
+)
+
+
+def _ignored(c: str) -> bool:
+    return unicodedata.category(c) == "Cf" or _IGNORABLE.fullmatch(c) is not None
+
+
+def _normalize(text: str) -> str:
+    """One literal normalization for loading, sealing, candidate search and verification."""
+    if text.isascii():
+        return text
+    clean = _NON_ASCII.sub(lambda m: "" if _ignored(m[0]) else m[0], text)
+    return unicodedata.normalize("NFKC", clean)
+
+
+def _source_columns(raw: str, normalized: str) -> Iterator[tuple[int, int]]:
+    """Map normalized characters to half-open source columns in linear time.
+
+    Both sides have the same decomposition. One source character can supply
+    several output characters and one composed character can consume several.
+    Keep a combining sequence together even if its marks were reordered.
+    """
+    if raw == normalized:
+        for i in range(len(raw)):
+            yield i, i + 1
+        return
+    units: list[int] = []
+    ends: dict[int, int] = {}
+    base = 0
+    for i, c in enumerate(raw):
+        if not c.isascii() and _ignored(c):
+            continue
+        for atom in unicodedata.normalize("NFKD", c):
+            if unicodedata.combining(atom) and units:
+                ends[base] = i + 1
+            else:
+                base = i
+            units.append(base)
+    pos = 0
+    for c in normalized:
+        start = units[pos]
+        pos += len(unicodedata.normalize("NFKD", c))
+        last = units[pos - 1]
+        yield start, ends.get(last, last + 1)
+
+
 def fold(text: str) -> str:
-    """The normal form of a piece of text: NFC, casefolded, alphanumerics only."""
+    """The normal form of a piece of text: NFKC, casefolded, alphanumerics only."""
     if text.isascii():
         return (
             text.lower()
@@ -71,7 +122,7 @@ def fold(text: str) -> str:
             .translate(None, _ASCII_DROP_ALL)
             .decode("ascii")
         )
-    return _DROP_ALL.sub("", unicodedata.normalize("NFC", text).casefold())
+    return _DROP_ALL.sub("", _normalize(text).casefold())
 
 
 def glue(text: str) -> str:
@@ -83,12 +134,12 @@ def glue(text: str) -> str:
             .translate(None, _ASCII_DROP_LINES)
             .decode("ascii")
         )
-    return _DROP_LINES.sub("", unicodedata.normalize("NFC", text).casefold())
+    return _DROP_LINES.sub("", _normalize(text).casefold())
 
 
 def token_count(text: str) -> int:
     """How many tokens a text has (S10's ``<subtoken count>``)."""
-    return sum(1 for _ in TOKEN_RE.finditer(unicodedata.normalize("NFC", text)))
+    return sum(1 for _ in TOKEN_RE.finditer(_normalize(text)))
 
 
 def _fold_char(c: str) -> str:
@@ -97,7 +148,7 @@ def _fold_char(c: str) -> str:
     return "".join(x for x in c.casefold() if x.isalnum())
 
 
-JOIN_SEPARATORS: Final = frozenset("-_./ ")
+JOIN_SEPARATORS: Final = frozenset("-_./:@ \t")
 """The only characters that may join two words of a deny-list match, one at a time."""
 
 
@@ -105,13 +156,14 @@ JOIN_SEPARATORS: Final = frozenset("-_./ ")
 class GluedLine:
     """One line's glued characters, with where each came from: built only for lines that hold a candidate match.
 
-    ``cols[k]`` is the column (0-based, in the line's NFC form) of glued character ``k``. ``bad[k]`` counts the joins
-    before glued characters 1..k that no match may cross; ``spaces[k]`` counts those that are a space. ``starts`` are
+    ``cols[k]`` and the exclusive stop give original columns of glued character ``k``. ``bad[k]`` counts the joins
+    before glued characters 1..k that no match may cross; ``spaces[k]`` counts those that are a space or tab. ``starts`` are
     the glued indices where a token starts; ``ends`` the glued indices (exclusive) where a token ends.
     """
 
     text: str
     cols: tuple[int, ...]
+    stops: tuple[int, ...]
     bad: tuple[int, ...]
     spaces: tuple[int, ...]
     starts: frozenset[int]
@@ -119,8 +171,8 @@ class GluedLine:
 
     @classmethod
     def build(cls, line: str) -> Self:
-        if not line.isascii():
-            line = unicodedata.normalize("NFC", line)
+        raw = line
+        line = _normalize(raw)
         first: set[int] = set()
         last: set[int] = set()
         for m in TOKEN_RE.finditer(line):
@@ -128,12 +180,15 @@ class GluedLine:
             last.add(m.end() - 1)
         chars: list[str] = []
         cols: list[int] = []
+        stops: list[int] = []
         bad: list[int] = []
         spaces: list[int] = []
         starts: set[int] = set()
         ends: set[int] = set()
         gap: list[str] = []
+        columns = _source_columns(raw, line)
         for i, c in enumerate(line):
+            start, stop = next(columns)
             f = _fold_char(c)
             if not f:
                 gap.append(c)
@@ -150,15 +205,17 @@ class GluedLine:
                         len(joined) == 1 and joined in JOIN_SEPARATORS
                     )
                     bad.append(bad[-1] + (0 if crossable else 1))
-                    spaces.append(spaces[-1] + (1 if joined == " " else 0))
+                    spaces.append(spaces[-1] + (1 if joined in (" ", "\t") else 0))
                 chars.append(x)
-                cols.append(i)
+                cols.append(start)
+                stops.append(stop)
             gap = []
             if i in last:
                 ends.add(len(chars))
         return cls(
             "".join(chars),
             tuple(cols),
+            tuple(stops),
             tuple(bad),
             tuple(spaces),
             frozenset(starts),
@@ -166,7 +223,7 @@ class GluedLine:
         )
 
     def allows(self, a: int, b: int, *, substring: bool) -> bool:
-        """Whether glued span ``[a, b)`` counts as a match. It may cross only crossable joins. Crossing a space, it
+        """Whether glued span ``[a, b)`` counts as a match. It may cross only crossable joins. Crossing a space or tab, it
         must start at a token start and end at a token end (the n-gram rule); otherwise it may lie anywhere (the
         substring rule) when ``substring`` is on, and must be whole tokens when it is off (CI's unchanged blobs)."""
         if b > len(self.text) or a >= b:

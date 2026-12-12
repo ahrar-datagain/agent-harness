@@ -147,7 +147,12 @@ _PLACEHOLDER_WORDS: Final = frozenset(
 
 def _placeholder(value: str) -> bool:
     v = value.strip()
-    if not v or v[0] in "<$%{*":
+    if (
+        not v
+        or v == "%s"
+        or (v.startswith("${") and v.endswith("}"))
+        or (v.startswith("<") and v.endswith(">"))
+    ):
         return True
     low = v.lower()
     return low in _PLACEHOLDER_WORDS or set(low) <= set("x*.-_")
@@ -193,8 +198,8 @@ _PREFIXED: Final = re.compile(
     r"_(?:live|test|sess|verify|mcp|mcr)[_-]?(?P<tail>[A-Za-z0-9_-]{12,128})"
 )
 _PREFIX_REVERSED: Final = re.compile(r"[a-z]{2,8}")
-_HEX_KEY: Final = re.compile(r"[0-9a-f]{32,}")
-_CAMEL_WORDS: Final = re.compile(r"(?:[A-Z][a-z]+|[0-9]+)+")
+_HEX_KEY: Final = re.compile(r"[0-9a-fA-F]{24,128}")
+_CAMEL_WORDS: Final = re.compile(r"(?:[A-Z][a-z]++|[0-9]++)++")
 _ANTHROPIC: Final = re.compile(r"s[k]-ant-[A-Za-z0-9_-]{20,255}")
 _OPENAI: Final = re.compile(
     r"s[k]-(?:proj-[A-Za-z0-9_-]{20,255}|[A-Za-z0-9_-]{40,255})"
@@ -214,15 +219,21 @@ _GENERIC: Final = re.compile(
     r"|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key"
     r"|token|secret|password|passwd|pwd)"
     r"[\"']?[ \t]{0,8}(?::=|=>|:|=)[ \t]{0,8}"
-    r"(?P<q>[\"']?)(?P<v>[A-Za-z0-9/_+=.\-]{16,4096})"
+    r"""(?:(?P<q>["'])(?P<quoted>(?:(?!(?P=q))[\x20-\x7e]){16,4096})(?P=q)"""
+    r"|(?P<bare>[A-Za-z0-9/_+=.\-]{16,4096}))"
+)
+_BEARER: Final = re.compile(
+    r"""(?i)authorization["']?[ \t]{0,8}:[ \t]{0,8}["']?bearer[ \t]{1,8}"""
+    r"(?P<v>[A-Za-z0-9._~+/\-=]{16,4096})"
 )
 _SCHEME_SEP: Final = re.compile("://")
 _SCHEME_REVERSED: Final = re.compile(
-    r"(?:lqsergtsop|sergtsop|lqsym|bdairam|ssider|sider|vrs\+bdognom|bdognom"
-    r"|spqma|pqma|lqssm|revreslqs)",
+    r"(?:[a-z0-9._-]{1,64}\+)?"
+    r"(?:lqsergtsop|sergtsop|lqsym|bdairam|ssider|sider|bdognom"
+    r"|spqma|pqma|lqssm|revreslqs|sptth|ptth)",
     re.IGNORECASE,
 )
-_USERINFO: Final = re.compile(r"(?P<u>[^/\s:@]{1,256}):(?P<p>[^/\s@]{1,1024})@")
+_USERINFO: Final = re.compile(r"[^/\s:@]{0,256}:(?P<p>[^/\s@]{1,1024})@")
 _ATTRIBUTE_PATH: Final = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+"
 )
@@ -241,13 +252,12 @@ def _brave_ok(_text: str, m: re.Match[str]) -> bool:
 
 
 def _generic_ok(text: str, m: re.Match[str]) -> bool:
-    value = m.group("v")
-    quote = m.group("q")
+    value = m.group("quoted") or m.group("bare")
     after = text[m.end() : m.end() + 1]
-    if quote and after != quote:
-        return False  # a sentence or an expression, not one quoted literal
-    if not quote and (after in ("(", "[") or _ATTRIBUTE_PATH.fullmatch(value)):
+    if not m.group("q") and (after in ("(", "[") or _ATTRIBUTE_PATH.fullmatch(value)):
         return False  # a call, an index or an attribute path
+    if _placeholder(value):
+        return False
     low = value.lower()
     if any(word in low for word in ("example", "placeholder", "changeme", "your")):
         return False
@@ -256,11 +266,16 @@ def _generic_ok(text: str, m: re.Match[str]) -> bool:
     return has_digit and has_alpha and _entropy(value) >= 3.0
 
 
+def _bearer_ok(_text: str, m: re.Match[str]) -> bool:
+    value = m.group("v")
+    return not _placeholder(value) and _entropy(value) >= 3.0
+
+
 def _find_prefixed(text: str) -> Iterator[Span]:
     """A vendor-prefixed live or test key: ``<2-8 lowercase>_live_<random>`` (also ``_test``,
     ``_sess``, ``_verify``, ``_mcp``, ``_mcr``). Anchored on the literal kind; the prefix is
-    read backwards. The tail must look random (mixed case with a digit, or 32 or more hex
-    digits; 3.5 bits a character; few underscores), so a snake_case identifier is not a key.
+    read backwards. The tail must look random (mixed case with a digit, or 24 or more hex
+    digits, which have a smaller alphabet and need a separate check), so a snake_case identifier is not a key.
     Vendor rules with a known prefix come first and win at the same place."""
     for m in _PREFIXED.finditer(text):
         i = m.start()
@@ -271,7 +286,12 @@ def _find_prefixed(text: str) -> Iterator[Span]:
         if start > 0 and _word_char(text[start - 1]):
             continue
         tail = m.group("tail")
-        if tail.count("_") * 8 > len(tail) or _entropy(tail) < 3.5:
+        if tail.count("_") * 8 > len(tail):
+            continue
+        if _HEX_KEY.fullmatch(tail.replace("_", "").replace("-", "")):
+            yield (start, m.end(), "token.prefixed")
+            continue
+        if _entropy(tail) < 3.5:
             continue
         mixed_case = (
             any(c.isdigit() for c in tail)
@@ -280,7 +300,7 @@ def _find_prefixed(text: str) -> Iterator[Span]:
         )
         if _CAMEL_WORDS.fullmatch(tail):
             continue  # unit_test_HttpClient2Retry: an identifier, not a key
-        if mixed_case or _HEX_KEY.fullmatch(tail.replace("_", "").replace("-", "")):
+        if mixed_case:
             yield (start, m.end(), "token.prefixed")
 
 
@@ -288,7 +308,7 @@ def _find_dsn(text: str) -> Iterator[Span]:
     """``scheme://user:password@``, anchored on ``://``; the scheme is read backwards."""
     for m in _SCHEME_SEP.finditer(text):
         i = m.start()
-        scheme = _SCHEME_REVERSED.match(text[max(0, i - 16) : i][::-1])
+        scheme = _SCHEME_REVERSED.match(text[max(0, i - 80) : i][::-1])
         if scheme is None:
             continue
         start = i - scheme.end()
@@ -319,10 +339,10 @@ def _network_literal(text: str, end: int, address: str) -> bool:
     if m is None:
         return False
     try:
-        ipaddress.ip_network(f"{address}/{m.group(1)}", strict=True)
+        network = ipaddress.ip_network(f"{address}/{m.group(1)}", strict=True)
     except ValueError:
         return False
-    return True
+    return network.num_addresses > 1
 
 
 def _ipv4_class(octets: tuple[int, int, int, int]) -> str | None:
@@ -365,7 +385,7 @@ def _find_ipv4(text: str) -> Iterator[Span]:
         ):
             continue
         if cls == "public":
-            line_start = text.rfind("\n", 0, start) + 1
+            line_start = text.rfind("\n", max(0, start - 512), start) + 1
             prefix = text[max(line_start, start - 512) : start]
             if not (
                 prefix.endswith("://")
@@ -418,6 +438,15 @@ def _find_ipv6(text: str) -> Iterator[Span]:
             and text[start - 1] in _IPV6_CHARS
         ):
             start -= 1
+        # A label can end in hex letters. Preserve an actual preceding
+        # address group, including documentation prefixes and mapped forms.
+        if (
+            not m[0].startswith(":")
+            and start < m.start()
+            and text[m.start() - 1] == ":"
+            and (start == m.start() - 1 or (start > 0 and _word_char(text[start - 1])))
+        ):
+            start = m.start()
         end = m.end()
         while end < len(text) and end - start < _IPV6_MAX and text[end] in _IPV6_CHARS:
             end += 1
@@ -457,7 +486,7 @@ def _find_tailnet_host(text: str) -> Iterator[Span]:
 
 _NAME: Final = r"(?P<name>[^/\s\"'`<>$:;,|(){}\[\]\\*?]{1,255})"
 _HOME_LINUX: Final = re.compile(r"/hom[e]/" + _NAME)
-_HOME_MAC: Final = re.compile(r"/User[s]/" + _NAME)
+_HOME_MAC: Final = re.compile(r"/(?i:User[s])/" + _NAME)
 _WINDOWS_HOME: Final = re.compile(r"Users\\{1,2}(?P<name>[^\\/\s\"'<>$%:;,|*?]{1,255})")
 _DRIVE_BEFORE: Final = re.compile(r"\\{1,2}:[A-Za-z](?![A-Za-z0-9_])")
 _HOME_ALLOWED: Final = frozenset(("example", "runner"))
@@ -471,6 +500,8 @@ _UID_RUNTIME: Final = re.compile(r"/run/user/\d{1,10}(?!\w)")
 
 def _path_start_ok(text: str, start: int) -> bool:
     """An absolute path starts the token: not inside a URL path or after ~, $ or a word."""
+    if start >= 7 and text[start - 7 : start].lower() == "file://":
+        return start == 7 or not _word_char(text[start - 8])
     return start == 0 or not (_word_char(text[start - 1]) or text[start - 1] in ".~$/")
 
 
@@ -593,9 +624,15 @@ VALUE_RULES: Final = (
     _rule("token.google", _GOOGLE),
     _rule("token.brave", _BRAVE, _brave_ok),
     _rule("token.pem", _PEM, word_start=False),
-    ValueRule(("token.prefixed",), _find_prefixed, (_PREFIXED, _PREFIX_REVERSED)),
+    ValueRule(
+        ("token.prefixed",),
+        _find_prefixed,
+        (_PREFIXED, _PREFIX_REVERSED, _HEX_KEY),
+        (_CAMEL_WORDS,),
+    ),
     ValueRule(("token.dsn",), _find_dsn, (_SCHEME_SEP, _SCHEME_REVERSED, _USERINFO)),
     _rule("token.generic", _GENERIC, _generic_ok, word_start=False),
+    _rule("token.generic", _BEARER, _bearer_ok),
     ValueRule(
         ("addr.ipv4_private", "addr.ipv4_tailnet", "addr.ipv4_target"),
         _find_ipv4,

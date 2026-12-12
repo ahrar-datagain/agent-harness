@@ -243,6 +243,7 @@ def scan_git(
         with _CatFile(repo) as cat:
             for sha in todo:
                 refs_here = by_sha[sha]
+                full = rs.mode == "local" or any(r.changed for r in refs_here)
                 content = Sink()
                 found = cat.request(sha)
                 if found is None:
@@ -255,9 +256,8 @@ def scan_git(
                 else:
                     read, finish = cat.body(found[1])
                     first = read_upto(read, SEGMENT_BYTES)
-                    substring = any(r.changed for r in refs_here)
                     kind = sc.content(
-                        content, "", first, read, substring=substring, run=None
+                        content, "", first, read, substring=full, run=None
                     )
                     finish(0)
                 for ref in refs_here:
@@ -271,7 +271,7 @@ def scan_git(
                         if not rs.binary_allowed(ref.path):
                             sink.add("", 0, 0, "binary.not_allowed")
                     sc.emit(ref.path, sink)
-                if kind == "text" and not content.items:
+                if full and kind == "text" and not content.items:
                     clean.append(sha)
             for oid, is_tag in [(c, False) for c in commits] + [
                 (t, True) for t in tags

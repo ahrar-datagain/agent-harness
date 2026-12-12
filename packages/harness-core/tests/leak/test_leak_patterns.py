@@ -81,7 +81,7 @@ def red_values() -> list[tuple[str, str]]:
         ("token.google", "AI" + "za" + rnd(35)),
         ("token.brave", "BS" + "A" + mixed(27)),
         ("token.pem", "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----"),
-        ("token.generic", 'api_key = "' + mixed(32) + '"'),
+        ("token.generic", f'api_key = "{mixed(32)}"'),
         ("token.generic", "PASSWORD=" + mixed(24)),
         ("token.dsn", "postgres" + "://app:" + mixed(18) + "@db.internal/x"),
         ("addr.ipv4_private", f"10.{octet()}.{octet()}.{octet()}"),
@@ -310,3 +310,52 @@ def test_every_builtin_span_regex_is_bounded_below_the_window_overlap() -> None:
     for rule in VALUE_RULES:
         for rx in rule.regexes:
             assert _max_width(rx) <= MAX_BUILTIN_WIDTH, rule.classes
+
+
+def additional_forms() -> list[tuple[str, str, int]]:
+    name = word()
+    value = mixed(24)
+    punctuated = value[:8] + "!@" + value[8:]
+    host = "@localhost"
+    v6 = "fd" + f"7a:115c:a1e0::{hexgroup()}"
+    prefix = "zz" + "_live_"
+    digits = "0123456789abcdef"
+    return [
+        ("addr.ipv4_tailnet", f"100.64.{octet()}.{octet()}/32", 1),
+        ("addr.ipv4_private", f"192.168.{octet()}.{octet()}/32", 1),
+        ("addr.ipv6_private", v6 + "/128", 1),
+        ("addr.ipv6_private", "host:" + v6, 6),
+        ("addr.ipv6_private", "node:" + v6, 6),
+        ("path.home", f"file://{U}/{name}/x", 8),
+        ("path.home", f"file://{H}/{name}/x", 8),
+        ("path.uid_runtime", "file://" + "/run/user/" + str(octet()) + "/bus", 8),
+        ("path.home", f"{U.lower()}/{name}/x", 1),
+        ("token.dsn", "postgresql+asyncpg://app:" + value + host, 1),
+        ("token.dsn", "https://app:" + value + host, 1),
+        ("token.dsn", "redis://:" + value + host, 1),
+        ("token.dsn", "postgres://app:%21" + value + host, 1),
+        ("token.dsn", "postgres://app:$" + value + host, 1),
+        ("token.generic", "Authorization: " + "Bearer " + value, 1),
+        ("token.generic", f'PASSWORD="{punctuated}"', 1),
+        ("token.generic", f"password='{punctuated}'", 1),
+        ("token.prefixed", prefix + (digits.upper() * 2), 1),
+        ("token.prefixed", prefix + digits + digits[:8], 1),
+        ("token.prefixed", prefix + hexgroup(24), 1),
+    ]
+
+
+@pytest.mark.parametrize("case", range(len(additional_forms())))
+def test_additional_forms_in_active_profiles(case: int) -> None:
+    cls, value, col = additional_forms()[case]
+    for classes in (STRICT, PRODUCT):
+        hits = found(Ruleset.local(classes=classes), value)
+        assert ((1, col, cls) in hits) == (cls in classes), cls
+
+
+def test_placeholder_and_address_boundaries() -> None:
+    rs = Ruleset.local()
+    for placeholder in ("%s", "<password>", "$" + "{DB_PASSWORD}"):
+        assert not found(rs, "redis://:" + placeholder + "@localhost")
+    assert not found(rs, "Authorization: " + "Bearer " + "$" + "{API_TOKEN}")
+    assert not found(rs, "https://example.com" + U.lower() + "/" + word())
+    assert not found(rs, "2001:db8:" + "fd" + "12::1")

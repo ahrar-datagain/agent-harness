@@ -180,7 +180,7 @@ def test_sealed_format(tmp_path: Path) -> None:
     sealed_text = plain.seal(s)
     lines = sealed_text.splitlines()
     header = re.fullmatch(
-        r"# agent-harness leak-denylist\.sealed v1 salt-id=([0-9a-f]{16}) q=(\d+) entries=3 regex-local-only=1",
+        r"# agent-harness leak-denylist\.sealed v2 salt-id=([0-9a-f]{16}) q=(\d+) entries=3 regex-local-only=1",
         lines[0],
     )
     assert header is not None and header.group(1) == s.id and int(header.group(2)) == 6
@@ -283,7 +283,7 @@ def test_regex_only_list() -> None:
         ("", "leak_sealed_bad_line"),
         ("hmac-sha256:" + "0" * 64 + ":1:5:00000000\n", "leak_sealed_bad_line"),
         (
-            "# agent-harness leak-denylist.sealed v1 salt-id="
+            "# agent-harness leak-denylist.sealed v2 salt-id="
             + "0" * 16
             + " q=3 entries=2 regex-local-only=0\n"
             "hmac-sha256:" + "1" * 64 + ":1:5:00000000\n",
@@ -366,3 +366,67 @@ def test_ruleset_hash_changes_with_the_list_and_the_classes() -> None:
             Denylist.parse(a + "\n"), classes=STRICT - {"person.email"}
         ).hash
     )
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "\u200b",
+        "\u200d",
+        "\ufeff",
+        "\u00ad",
+        "\u2060",
+        "\ufe0f",
+        ":",
+        "@",
+        "\t",
+        "wide",
+    ],
+)
+@pytest.mark.parametrize("sealed", [False, True])
+def test_literal_folding_and_original_positions(gap: str, sealed: bool) -> None:
+    a, b = word(), word()
+    wide = "".join(chr(ord(c) + 0xFEE0) for c in a)
+    plain = Denylist.parse(f"{a} {b}")
+    s = salt()
+    rs = (
+        Ruleset.ci(SealedDenylist.parse(plain.seal(s)), s)
+        if sealed
+        else Ruleset.local(plain)
+    )
+    value = wide + b if gap == "wide" else a + gap + b
+    prefix = "x "
+    assert deny_positions(rs, prefix + value) == {(1, 3)}
+    prefix = "\u200d\u2122e\u0301 "
+    spans = rs.spans(prefix + value)
+    assert [
+        (start, end) for start, end, pid in spans if pid.startswith("denylist:")
+    ] == [(len(prefix), len(prefix) + len(value))]
+    assert not deny_positions(rs, a + ":\u200b@" + b)
+    assert not deny_positions(rs, "x" + a + "\t" + b)
+
+
+def test_compatibility_fold_when_sealing_and_overlapping_offsets() -> None:
+    a = word()
+    wide = "".join(chr(ord(c) + 0xFEE0) for c in a)
+    plain = Denylist.parse(wide + "\n" + a + "é\n")
+    s = salt()
+    text = "é " + a + "e\u0301"
+    for rs in (
+        Ruleset.local(plain),
+        Ruleset.ci(SealedDenylist.parse(plain.seal(s)), s),
+    ):
+        assert sorted((start, end) for start, end, _ in rs.spans(text)) == [
+            (2, 2 + len(a)),
+            (2, len(text)),
+        ]
+
+
+def test_new_seals_require_v2_and_old_seals_require_plaintext() -> None:
+    plain = Denylist.parse(word())
+    sealed = plain.seal(salt())
+    stale = sealed.replace(" v2 ", " v1 ", 1)
+    with pytest.raises(LeakError) as err:
+        SealedDenylist.parse(stale)
+    assert err.value.code == "leak_sealed_reseal_from_plaintext"
+    assert sealed.startswith("# agent-harness leak-denylist.sealed v2 ")

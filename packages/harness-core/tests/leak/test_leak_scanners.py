@@ -6,6 +6,7 @@ import io
 import os
 import random
 import secrets
+import signal
 import stat
 import string
 import tarfile
@@ -382,3 +383,108 @@ def test_archive_in_a_tree_is_binary_and_scanned(tmp_path: Path) -> None:
         ("dist/a.zip", "binary.not_allowed"),
         ("dist/a.zip!x.txt", "token.github"),
     }
+
+
+@pytest.mark.parametrize("kind", ["home", "literal"])
+def test_pointer_redacts_raw_key_and_all_descendants(kind: str) -> None:
+    import json
+
+    from harness_core.leak import Salt, SealedDenylist
+
+    first, last = word(), word()
+    name = word()
+    key = "/" + f"Users/{name}/x" if kind == "home" else f"{first}/{last}"
+    plain = Denylist.parse(f"{first} {last}\n")
+    salt = Salt(secrets.token_bytes(32))
+    doc = {"ok~/": {key: [{"child": token()}]}}
+    for rs in (
+        Ruleset.local(plain),
+        Ruleset.ci(SealedDenylist.parse(plain.seal(salt)), salt),
+    ):
+        for result in (scan_fields(rs, doc), scan_json_text(rs, json.dumps(doc))):
+            shown = repr(result) + "".join(h.render() for h in result.hits)
+            safe = all(part not in shown for part in (name, first, last))
+            assert safe, "a raw pointer component was disclosed"
+            assert {h.path for h in result.hits} == {
+                "fields/ok~0~1/<redacted>#key",
+                "fields/ok~0~1/<redacted>/0/child",
+            }
+
+
+@pytest.mark.parametrize("kind", ["gzip", "zip", "tar", "nested"])
+def test_opaque_members_are_refused(kind: str) -> None:
+    data = b"\0\x01" + secrets.token_bytes(32)
+    members = {"data.bin": data}
+    payload = {
+        "gzip": gzip.compress(data),
+        "zip": zip_bytes(members),
+        "tar": tar_bytes(members),
+        "nested": zip_bytes({"inner.tar": tar_bytes(members)}),
+    }[kind]
+    result = scan_archive(Ruleset.local(), payload, path="bundle")
+    suffix = {"gzip": "", "nested": "!inner.tar!data.bin"}.get(kind, "!data.bin")
+    assert ids(result) == {("bundle" + suffix, 0, 0, "scan.unsupported")}
+
+
+def test_member_allowance_is_specific_and_still_scans_strings() -> None:
+    rs = Ruleset.local(allow_binary=AllowBinary.parse("assets/*.png icons\n"))
+    data = b"\0" + token().encode()
+    archive = zip_bytes({"assets/x.png": data, "other.png": data})
+    assert ids(scan_archive(rs, archive, path="bundle")) == {
+        ("bundle!assets/x.png", 0, 2, "token.github"),
+        ("bundle!other.png", 0, 2, "token.github"),
+        ("bundle!other.png", 0, 0, "scan.unsupported"),
+    }
+
+
+def test_default_depth_guard_stops_deep_zip() -> None:
+    data = b"ok"
+    for _ in range(1000):
+        data = zip_bytes({"z": data})
+    result = scan_archive(Ruleset.local(), data, path="z")
+    assert {h.pattern_id for h in result.hits} == {"scan.archive_bomb"}
+
+
+def test_depth_guard_at_limit_over_and_repeated_subtree(tmp_path: Path) -> None:
+    rs = Ruleset.local()
+    with pytest.raises(LeakError):
+        ArchiveLimits(max_depth=0)
+    limits = ArchiveLimits(max_depth=3, memory_bytes=1, spill_dir=tmp_path)
+    leaf = zip_bytes({"t": b"ok"})
+    middle = gzip.compress(leaf)
+    parent = tar_bytes({"m.gz": middle})
+    at = scan_archive(rs, parent, path="p", limits=limits)
+    assert at.ok and at.stat("archive_depth") == at.stat("archive_depth_limit") == 3
+    for members in (
+        {"p": parent},
+        {"m": middle, "p": parent},
+        {"p": parent, "m": middle},
+    ):
+        over = scan_archive(rs, zip_bytes(members), path="z", limits=limits)
+        assert {h.pattern_id for h in over.hits} == {"scan.archive_bomb"}
+        assert over.stat("archive_depth") == 4
+        assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", ["link", "fifo"])
+def test_archive_input_refuses_special_files(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "input"
+    if kind == "link":
+        target = tmp_path / "archive"
+        target.write_bytes(zip_bytes({"data": b"ok"}))
+        source.symlink_to(target)
+    else:
+        os.mkfifo(source)
+
+    def fail_if_blocked(*_: object) -> None:
+        pytest.fail("reader blocked on a special file")
+
+    saved = signal.signal(signal.SIGALRM, fail_if_blocked)
+    try:
+        signal.alarm(3)
+        with pytest.raises(LeakError) as err:
+            scan_archive(Ruleset.local(), source, path="bundle")
+        assert err.value.code == "leak_input_unreadable"
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, saved)

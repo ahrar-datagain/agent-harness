@@ -7,7 +7,7 @@ Plaintext, ``~/.config/agent-harness/leak-denylist.txt`` (never committed)::
 
 Sealed, ``leak-denylist.sealed`` (S10, with its header line)::
 
-    # agent-harness leak-denylist.sealed v1 salt-id=<16 hex> q=<n> entries=<n> regex-local-only=<n>
+    # agent-harness leak-denylist.sealed v2 salt-id=<16 hex> q=<n> entries=<n> regex-local-only=<n>
     hmac-sha256:<64 hex>:<token count>:<char length>:<8 hex prefix fingerprint>
 
 - Each entry line is ``HMAC-SHA256(salt, utf8(normal form))``, the normal form being `text.fold` of the entry.
@@ -38,7 +38,7 @@ SALT_MIN_BYTES: Final = 16
 _PREFIX_LABEL: Final = b"agent-harness/leak/prefix/v1"
 _SALT_ID_LABEL: Final = b"agent-harness/leak/salt-id/v1\0"
 _HEADER_RE: Final = re.compile(
-    r"# agent-harness leak-denylist\.sealed v1 salt-id=(?P<salt>[0-9a-f]{16}) q=(?P<q>\d{1,6})"
+    r"# agent-harness leak-denylist\.sealed v2 salt-id=(?P<salt>[0-9a-f]{16}) q=(?P<q>\d{1,6})"
     r" entries=(?P<n>\d{1,9}) regex-local-only=(?P<m>\d{1,9})"
 )
 _LINE_RE: Final = re.compile(
@@ -187,14 +187,14 @@ class Denylist:
         return self._regexes
 
     def seal(self, salt: Salt) -> str:
-        """The sealed form, for CI (module docstring)."""
+        """The v2 sealed form for CI. Entries are normalized with NFKC."""
         q = min((len(normal) for _, normal, _ in self._literals), default=0)
         lines = sorted(
             f"hmac-sha256:{salt.entry_mac(normal)}:{tokens}:{len(normal)}:{salt.prefix_fp(normal[:q])}"
             for _, normal, tokens in self._literals
         )
         header = (
-            f"# agent-harness leak-denylist.sealed v1 salt-id={salt.id} q={q} entries={len(lines)}"
+            f"# agent-harness leak-denylist.sealed v2 salt-id={salt.id} q={q} entries={len(lines)}"
             f" regex-local-only={len(self._regexes)}"
         )
         return "\n".join([header, *lines]) + "\n"
@@ -232,6 +232,9 @@ class SealedDenylist:
         ]
         if not rows:
             raise LeakError("leak_sealed_bad_line", rule="S10", detail={"line": 1})
+        if rows[0][1].startswith("# agent-harness leak-denylist.sealed v1 "):
+            # An opaque v1 MAC cannot be upgraded from NFC to NFKC.
+            raise LeakError("leak_sealed_reseal_from_plaintext", rule="S10")
         header = _HEADER_RE.fullmatch(rows[0][1])
         if header is None:
             raise LeakError(

@@ -20,8 +20,10 @@ from harness_core.leak import (
     BlobRef,
     Denylist,
     Ruleset,
+    Salt,
     ScanCache,
     ScanResult,
+    SealedDenylist,
     scan_git,
     scan_identity,
 )
@@ -159,12 +161,19 @@ def test_missing_object_is_a_finding(repo: Repo) -> None:
 
 
 @pytest.mark.parametrize("n", [1, 1000])
+@pytest.mark.parametrize("sealed", [False, True])
 def test_one_process_and_two_statements_at_1_and_1000(
-    repo: Repo, tmp_path: Path, popen_count: list[int], n: int
+    repo: Repo, tmp_path: Path, popen_count: list[int], n: int, sealed: bool
 ) -> None:
     shas = repo.blobs([f"clean file {i} {word()}\n".encode() for i in range(n)])
     blobs = [BlobRef(f"f/{i}.txt", sha) for i, sha in enumerate(shas)]
-    rs = Ruleset.local(Denylist.parse(word() + "\n"))
+    plain = Denylist.parse(word() + "\n")
+    salt = Salt(secrets.token_bytes(32))
+    rs = (
+        Ruleset.ci(SealedDenylist.parse(plain.seal(salt)), salt)
+        if sealed
+        else Ruleset.local(plain)
+    )
     with ScanCache.open(tmp_path / "seen.sqlite") as cache:
         statements: list[str] = []
         cache.connection.set_trace_callback(statements.append)
@@ -316,8 +325,6 @@ def test_bad_object_ids_are_refused(repo: Repo) -> None:
 
 
 def test_ci_windows_only_for_changed_blobs(repo: Repo) -> None:
-    from harness_core.leak import Salt, SealedDenylist
-
     a, b = word(6), word(6)
     salt = Salt(secrets.token_bytes(32))
     ci = Ruleset.ci(SealedDenylist.parse(Denylist.parse(a + b + "\n").seal(salt)), salt)
@@ -328,3 +335,71 @@ def test_ci_windows_only_for_changed_blobs(repo: Repo) -> None:
     changed = scan_git(ci, repo.root, blobs=[BlobRef("new.txt", glued, changed=True)])
     assert unchanged.ok
     assert {(h.path, h.line, h.col) for h in changed.hits} == {("new.txt", 1, 4)}
+
+
+def test_ci_cache_requires_full_scan_across_reopens(repo: Repo, tmp_path: Path) -> None:
+    name = word(12)
+    salt = Salt(secrets.token_bytes(32))
+    ci = Ruleset.ci(SealedDenylist.parse(Denylist.parse(name).seal(salt)), salt)
+    dirty, clean = repo.blobs([f"x{name}x\n".encode(), b"ok\n"])
+    partial = [BlobRef("old", dirty, changed=False)]
+    full = [BlobRef("new", dirty), BlobRef("ok", clean)]
+    expected = scan_git(ci, repo.root, blobs=full)
+    assert ids(expected) == {("new", 1, 2, "denylist:S1")}
+    path = tmp_path / "seen.sqlite"
+    with ScanCache.open(path) as cache:
+        assert scan_git(ci, repo.root, blobs=partial, cache=cache).ok
+    with ScanCache.open(path) as cache:
+        assert scan_git(ci, repo.root, blobs=full, cache=cache) == expected
+        assert cache.unseen([dirty, clean], ci.hash) == [dirty]
+        both = scan_git(ci, repo.root, blobs=partial + full, cache=cache)
+        assert {h.path for h in both.hits} == {"new", "old"}
+
+
+def test_cache_narrows_existing_mode(tmp_path: Path) -> None:
+    path = tmp_path / "seen.sqlite"
+    path.touch()
+    path.chmod(0o644)
+    with ScanCache.open(path):
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "kind", ["hardlink", "fifo", "symlink", "wide_parent", "linked_parent", "changed"]
+)
+def test_cache_rejects_unsafe_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from harness_core.leak import LeakError
+
+    folder = tmp_path / "state"
+    folder.mkdir(mode=0o700)
+    path = folder / "seen.sqlite"
+    other = tmp_path / "other"
+    other.touch(mode=0o600)
+    if kind == "hardlink":
+        path.hardlink_to(other)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "symlink":
+        path.symlink_to(other)
+    elif kind == "wide_parent":
+        folder.chmod(0o755)
+    elif kind == "linked_parent":
+        (tmp_path / "link").symlink_to(folder)
+        path = tmp_path / "link" / path.name
+    elif kind == "changed":
+        connect = sqlite3.connect
+
+        def replace_at_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            other.replace(path)
+            return connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", replace_at_connect)
+    with pytest.raises(LeakError) as err, ScanCache.open(path):
+        pass
+    assert err.value.code == "leak_cache_unavailable"
+    if kind == "changed":
+        assert path.stat().st_size == 0
+    else:
+        assert other.stat().st_size == 0

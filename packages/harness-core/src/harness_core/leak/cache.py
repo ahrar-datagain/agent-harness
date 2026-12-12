@@ -1,6 +1,6 @@
 """The scan cache (G.2): ``seen.sqlite``, keyed by ``(blob_sha, ruleset_hash)``.
 
-A row means "this blob is text and its content had no hit under this ruleset". Only such blobs are recorded: a blob
+A row certifies a full clean text scan, including substrings. Partial CI scans never write rows. A blob
 with a hit, a binary or an archive is never recorded, so it is read again every time. Path rules and the binary rule
 depend on the path, not the blob, so the scanners apply them on every run, without the cache.
 
@@ -19,10 +19,14 @@ only means a re-scan. The caller creates the private parent directory (``files.e
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Final, Self, final
+
+from harness_core import files
+from harness_core.errors import HarnessError
 
 from .model import LeakError
 
@@ -42,6 +46,17 @@ RECORD: Final = "INSERT OR IGNORE INTO seen SELECT value, ?1 FROM json_each(?2)"
 PRUNE: Final = "DELETE FROM seen WHERE ruleset_hash != ?1"
 
 
+def _private_parent(path: Path) -> os.stat_result:
+    info = path.parent.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != files.DIR_MODE
+    ):
+        raise OSError("unsafe_parent")
+    return info
+
+
 @final
 class ScanCache:
     __slots__ = ("_conn",)
@@ -53,19 +68,36 @@ class ScanCache:
     def open(cls, path: Path) -> Self:
         """Open (creating 0600 if absent) the cache at ``path``. A missing parent, a symlink or a corrupt file is
         ``leak_cache_unavailable``: the caller may scan without the cache, loudly. The cache never invents a pass."""
+        conn = None
         try:
-            fd = os.open(
-                path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
-            )
-            os.close(fd)
-            conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S, isolation_level=None)
-        except OSError, sqlite3.Error:
-            raise LeakError("leak_cache_unavailable", rule="G.2") from None
-        try:
+            path = path.absolute()
+            parent = _private_parent(path)
+            # SQLite opens by name. Keep the validated descriptor until
+            # after connect and check both identities before executing SQL.
+            fd = files.open_private_append(path)
+            try:
+                conn = sqlite3.connect(
+                    path.as_uri() + "?mode=rw",
+                    uri=True,
+                    timeout=BUSY_TIMEOUT_S,
+                    isolation_level=None,
+                )
+                opened = os.fstat(fd)
+                if (
+                    not os.path.samestat(parent, _private_parent(path))
+                    or not os.path.samestat(opened, path.lstat())
+                    or opened.st_nlink != 1
+                    or opened.st_uid != os.geteuid()
+                    or stat.S_IMODE(opened.st_mode) != files.FILE_MODE
+                ):
+                    raise OSError("cache_changed")
+            finally:
+                os.close(fd)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(_SCHEMA)
-        except sqlite3.Error:
-            conn.close()
+        except OSError, sqlite3.Error, HarnessError:
+            if conn is not None:
+                conn.close()
             raise LeakError("leak_cache_unavailable", rule="G.2") from None
         return cls(conn)
 

@@ -73,6 +73,8 @@ def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -
         + " "
         + "fd12:" * 300
         + " "
+        + digit_tail()
+        + " "
         + "/" * 500
         + "\n"
     )
@@ -111,3 +113,42 @@ def test_automaton_finds_exactly_what_a_naive_search_finds() -> None:
         if data[i : i + len(p)] == p
     }
     assert set(Automaton(patterns).find(data)) == expected
+
+
+def digit_tail() -> str:
+    return "aa" + "_live_" + (string.digits * 3)[:24] + "aB"
+
+
+def test_prefixed_digit_run_is_bounded() -> None:
+    # Exercise both the hex path and the mixed-case identifier check.
+    for suffix in ("", "Z"):
+        assert timed(Ruleset.local(), digit_tail() + suffix + "\n") < 0.5
+
+
+@pytest.mark.parametrize("prefix", ["", "é"])
+def test_dense_literal_offsets_do_not_rescan_the_line(prefix: str) -> None:
+    import sys
+    from types import FrameType
+
+    needle = word(8)
+    rs = Ruleset.local(Denylist.parse(needle))
+    piece = prefix + needle
+    count = 20_000
+    text = piece * count
+    calls = 0
+
+    def track(frame: FrameType, event: str, arg: object) -> None:
+        nonlocal calls
+        if event == "c_call" and frame.f_code.co_name == "_local_literals":
+            if getattr(arg, "__name__", "") in ("isascii", "decode"):
+                calls += 1
+
+    saved = sys.getprofile()
+    try:
+        sys.setprofile(track)
+        spans = rs.spans(text)
+    finally:
+        sys.setprofile(saved)
+    assert len(spans) == count
+    assert spans[-1][:2] == (len(text) - len(needle), len(text))
+    assert calls <= 1

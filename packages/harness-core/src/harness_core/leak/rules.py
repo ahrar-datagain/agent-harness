@@ -33,7 +33,8 @@ from .denylist import Denylist, Salt, SealedDenylist
 from .model import LeakError
 from .text import GluedLine, glue, newline_offsets
 
-ENGINE_VERSION: Final = "1"
+# Earlier versions cached partial CI scans as full scans. Never reuse those rows.
+ENGINE_VERSION: Final = "2"
 _NEWLINE_BYTES: Final = re.compile(rb"\n")
 
 type Mode = Literal["local", "ci"]
@@ -238,33 +239,37 @@ class Ruleset:
             return []
         g_newlines = [m.start() for m in _NEWLINE_BYTES.finditer(data)]
         t_newlines = newline_offsets(text)
-        lines: dict[int, tuple[GluedLine, int, bytes]] = {}
         out: list[Span] = []
+        # The DFA emits nondecreasing ends. Starts can move backwards for
+        # overlapping literals. Advance by ends and subtract the character
+        # length, so no match needs another pass over a UTF-8 prefix.
+        k = gs = ts = byte_pos = char_pos = 0
+        ascii_line = True
+        line: GluedLine | None = None
         for end, n in found:
-            start = end - automaton.lengths[n]
-            k = bisect.bisect_left(g_newlines, start)
-            entry = lines.get(k)
-            if entry is None:
+            while k < len(g_newlines) and g_newlines[k] < end:
+                k += 1
+                line = None
+            if line is None:
                 gs, ge = _line_bounds(g_newlines, k, len(data))
                 ts, te = _line_bounds(t_newlines, k, len(text))
                 line = GluedLine.build(text[ts:te])
-                gbytes = data[gs:ge]
-                if line.text.encode("utf-8", "surrogatepass") != gbytes:
+                if line.text.encode("utf-8", "surrogatepass") != data[gs:ge]:
                     raise LeakError("leak_internal_glue_mismatch", rule="G.1")
-                entry = (line, ts, gbytes)
-                lines[k] = entry
-            line, ts, gbytes = entry
-            gs = _line_bounds(g_newlines, k, len(data))[0]
-            off = start - gs
-            a = (
-                off
-                if gbytes.isascii()
-                else len(gbytes[:off].decode("utf-8", "surrogatepass"))
-            )
-            b = a + self._local_lengths[n]
+                ascii_line = line.text.isascii()
+                byte_pos, char_pos = gs, 0
+            if ascii_line:
+                b = end - gs
+            else:
+                while byte_pos < end:
+                    if data[byte_pos] & 0xC0 != 0x80:
+                        char_pos += 1
+                    byte_pos += 1
+                b = char_pos
+            a = b - self._local_lengths[n]
             if line.allows(a, b, substring=True):
                 out.append(
-                    (ts + line.cols[a], ts + line.cols[b - 1] + 1, self._local_ids[n])
+                    (ts + line.cols[a], ts + line.stops[b - 1], self._local_ids[n])
                 )
         return out
 
@@ -323,7 +328,7 @@ class Ruleset:
                     pid = self._ci_macs.get(h.hexdigest())
                     macs[piece] = pid
                 if pid is not None:
-                    out.append((ts + line.cols[a], ts + line.cols[b - 1] + 1, pid))
+                    out.append((ts + line.cols[a], ts + line.stops[b - 1], pid))
         return out
 
     def __repr__(self) -> str:

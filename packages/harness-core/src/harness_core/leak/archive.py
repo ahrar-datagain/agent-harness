@@ -1,4 +1,4 @@
-"""Archives: tar (plain or compressed), zip, and single compressed streams (gzip, bzip2, xz, zstd), nested to any depth,
+"""Archives: tar (plain or compressed), zip, and single compressed streams (gzip, bzip2, xz, zstd), nested within a depth budget,
 read without extracting anything to the file system.
 
 What is scanned: every member's path (path rules and text rules) and content (text, binary strings, or a nested
@@ -11,7 +11,7 @@ ancestors (``scan.archive_cycle``, zip and gzip quines), and an expansion past t
 
 Nested archives are processed from an explicit work stack (no recursion). Each is materialised once (zip needs random
 access): in memory up to `ArchiveLimits.memory_bytes`, beyond that in a 0600 file inside a 0700 directory made for this
-scan and deleted when it ends. Identical nested archives are scanned once.
+scan and deleted when it ends. Identical siblings are scanned once. A deeper copy must still meet the depth limit.
 """
 
 import bz2
@@ -46,6 +46,12 @@ HEADROOM: Final = 10
 MAX_EXPANDED_BYTES: Final = MEASURED_MAX_EXPANDED_BYTES * HEADROOM
 """4.4 GB: total bytes one archive (all nesting levels together) may expand to before it is refused as a bomb."""
 
+# A source release tarball inside a distribution zip measured two archive
+# levels (a compressed tar is streamed as one). Use the same 10x headroom
+# to bound ancestor sets and member paths even for tiny nested archives.
+MEASURED_MAX_DEPTH: Final = 2
+MAX_DEPTH: Final = MEASURED_MAX_DEPTH * HEADROOM
+
 MAX_RATIO: Final = MEASURED_MAX_RATIO * HEADROOM
 """117x: expansion over the archive's own size, judged once the expansion passes `RATIO_FLOOR_BYTES`."""
 
@@ -71,11 +77,14 @@ class ArchiveLimits:
     max_ratio: float = MAX_RATIO
     ratio_floor_bytes: int = RATIO_FLOOR_BYTES
     spill_dir: Path | None = None
+    max_depth: int = MAX_DEPTH
 
     def __post_init__(self) -> None:
         if (
             min(self.memory_bytes, self.max_expanded_bytes, self.ratio_floor_bytes) <= 0
             or self.max_ratio <= 0
+            or type(self.max_depth) is not int
+            or self.max_depth < 1
         ):
             raise LeakError("leak_archive_limits_invalid", rule="G.2")
 
@@ -158,6 +167,8 @@ class Host(Protocol):
         run: ArchiveRun | None,
     ) -> str: ...
 
+    def binary_allowed(self, path: str) -> bool: ...
+
     def path_name(
         self, sink: Sink, suffix: str, name: str, *, substring: bool
     ) -> None: ...
@@ -202,8 +213,9 @@ class ArchiveRun:
         self._top_size = 1
         self._substring = substring
         self.expanded = 0
+        self.depth = 1
         self._stack: list[_Item] = []
-        self._seen: set[str] = set()
+        self._seen: dict[str, int] = {}
         self._spill_dir: str | None = None
         self._open: list[BinaryIO] = []
         self._current: frozenset[str] = frozenset()
@@ -272,13 +284,19 @@ class ArchiveRun:
         read: Reader,
         ancestors: frozenset[str],
     ) -> None:
+        depth = len(ancestors) + 1
+        self.depth = max(self.depth, depth)
+        if depth > self._limits.max_depth:
+            sink.add(suffix, 0, 0, "scan.archive_bomb")
+            return
         source, sha, _ = self.materialise(first, read)
         if sha in ancestors:
             sink.add(suffix, 0, 0, "scan.archive_cycle")
             return
-        if sha in self._seen:
-            return  # an identical archive was already scanned in this run
-        self._seen.add(sha)
+        # A previous shallower copy cannot certify this copy's descendants.
+        if self._seen.get(sha, 0) >= depth:
+            return
+        self._seen[sha] = depth
         self._stack.append(
             _Item(source, suffix, ancestors | {sha}, source.read(SEGMENT_BYTES))
         )
@@ -310,7 +328,7 @@ class ArchiveRun:
         refusal, never a pass. Spill files and the spill directory are removed whatever happens."""
         try:
             source, sha = start()
-            self._seen.add(sha)
+            self._seen[sha] = 1
             head = source.read(SEGMENT_BYTES)
             source.seek(0)
             self._stack.append(_Item(source, suffix, frozenset((sha,)), head))
@@ -348,13 +366,22 @@ class ArchiveRun:
             sink.add(item.suffix, 0, 0, "scan.unreadable")
 
     def _member(
-        self, sink: Sink, suffix: str, read: Reader, ancestors: frozenset[str]
+        self,
+        sink: Sink,
+        suffix: str,
+        read: Reader,
+        ancestors: frozenset[str],
+        name: str | None = None,
     ) -> None:
         first = read_upto(read, SEGMENT_BYTES)
         self._current = ancestors
-        self._host.content(
+        kind = self._host.content(
             sink, suffix, first, read, substring=self._substring, run=self
         )
+        # Only a real member path can grant an allowance. A wrapper's
+        # name or a gzip metadata label cannot authorize its payload.
+        if kind == "binary" and (name is None or not self._host.binary_allowed(name)):
+            sink.add(suffix, 0, 0, "scan.unsupported")
 
     def nested(self, sink: Sink, suffix: str, first: bytes, read: Reader) -> None:
         """Called by the host when a member's content is itself an archive: queue it under the current ancestors."""
@@ -388,7 +415,11 @@ class ArchiveRun:
                 try:
                     with zf.open(info) as stream:
                         self._member(
-                            sink, member, self.counted(stream.read), item.ancestors
+                            sink,
+                            member,
+                            self.counted(stream.read),
+                            item.ancestors,
+                            info.filename,
                         )
                 except ArchiveBomb:
                     raise
@@ -419,7 +450,13 @@ class ArchiveRun:
                 extracted = tf.extractfile(header)
                 if extracted is None:
                     continue
-                self._member(sink, member, self.counted(extracted.read), item.ancestors)
+                self._member(
+                    sink,
+                    member,
+                    self.counted(extracted.read),
+                    item.ancestors,
+                    header.name,
+                )
             for key, value in tf.pax_headers.items():
                 host.field(sink, f"{item.suffix}#pax", f"{key}={value}", substring=True)
 
