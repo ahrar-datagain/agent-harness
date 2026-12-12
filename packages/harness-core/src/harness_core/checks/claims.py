@@ -155,6 +155,7 @@ class Execution(Fact):
 
 @dataclass(frozen=True, kw_only=True)
 class Recording(Fact):
+    original_scope: d.VersionRef
     original: Execution
     current: Execution
     pin: d.VersionRef
@@ -1015,9 +1016,10 @@ def _reading(
         # Re-authenticate the original observation separately. Only its
         # assignment may have ended. It cannot provide today's authority.
         original = views[recording.pin]
-        _ended((recording.pin,), views, now, frozenset())
+        _ended((recording.pin, recording.original_scope), views, now, frozenset())
         _require(
             type(original.record) is d.Observation
+            and original.record.parent == recording.original_scope
             and original.record.subject in _SUBJECTS[key.stage]
             and original.record.runtime == recording.original.runtime
             and original.record.observed_at == item.observed_at
@@ -1032,7 +1034,9 @@ def _reading(
             and lineage.issuer not in ("freshness", "leftovers")
             and recording.reread is True
             and recording.standing is True
-            and recording.original == recording.current
+            and replace(recording.original, run=recording.current.run)
+            == recording.current
+            and recording.current.run == use.origin.run
             and recording.original.revision == key.revision
             and recording.original.environment == use.environment
             and recording.pin != item.source.pin
@@ -1047,6 +1051,7 @@ def _reading(
         type(body) is d.Observation
         and body.subject in _SUBJECTS[key.stage]
         and body.parent == use.origin.scope
+        and (recording is None or body.runtime == recording.current.runtime)
         and body.observed_at == item.observed_at
         and body.coverage.result == item.source.record
         and type(origin) is d.Provenance
@@ -1598,7 +1603,12 @@ def _check(
             *(u.origin.scope for r in request.plan for u in r.uses),
             *(u.source.pin for r in request.plan for u in r.uses),
             *(p for group in index.pins.values() for p in group),
-            *(r.lineage.recording.pin for r in batch.records if r.lineage.recording),
+            *(
+                pin
+                for r in batch.records
+                if (recording := r.lineage.recording)
+                for pin in (recording.pin, recording.original_scope)
+            ),
         )
     )
     _require(set(history).isdisjoint(required_pins), "history-overlap")

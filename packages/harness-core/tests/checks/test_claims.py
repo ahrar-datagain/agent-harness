@@ -757,18 +757,37 @@ def prepare(step: Facts, receiver: Receiver, stack: ExitStack) -> Call:
         if "original" in data:
             rec = data["recording"]
             prior = execution(data["original"])
+            prior_scope = add(
+                "prior" + name,
+                replace(primary.SCOPE, targets=targets, expires=clock.utc_stamp(10**9)),
+                primary.ORIGIN,
+            )
             old = replace(
                 primary.observation(
-                    scope_pin, "review" if stage == "reviewed" else "test"
+                    prior_scope, "review" if stage == "reviewed" else "test"
                 ),
-                coverage=d.Coverage(1, 1, result=measurement),
+                coverage=d.Coverage(
+                    1, 1, result=data.get("prior_content", measurement)
+                ),
                 runtime=prior.runtime,
                 observed_at=timestamp,
             )
             source = add(
                 "original" + name, old, replace(primary.RECORDER, run=prior.run)
             )
+            if data.get("renewed"):
+                db.append(
+                    primary.event(
+                        label + "prior" + name,
+                        replace(primary.SCOPE, targets=targets),
+                        project=db.project,
+                        generation=2,
+                    ),
+                    expected_revision=1,
+                )
+            producer = replace(primary.RECORDER, run=rec["run"])
             recording = c.Recording(
+                original_scope=prior_scope,
                 original=prior,
                 current=execution(rec),
                 pin=source,
@@ -802,7 +821,12 @@ def prepare(step: Facts, receiver: Receiver, stack: ExitStack) -> Call:
                 observation = replace(
                     observation, outcome=d.ObservationStatus.FAILED, gaps=("failed",)
                 )
-            selected = add("measurement" + name, observation)
+            if recording:
+                observation = replace(
+                    observation,
+                    runtime=data.get("new_runtime", recording.current.runtime),
+                )
+            selected = add("measurement" + name, observation, producer)
         else:
             selected = scope_pin
         assert measurement is not None
@@ -2217,13 +2241,7 @@ def test_unusable_audit_history_holds(tmp_path: Path, damage: str, reason: str) 
     )
 
 
-@pytest.mark.parametrize("producer", ["coverage", "calibration", "review", "journey"])
-@pytest.mark.parametrize(
-    "change", ["revision", "tree", "environment", "runtime", "source", "original"]
-)
-def test_recorder_can_rebind_an_intact_result_without_a_rerun(
-    producer: str, change: str
-) -> None:
+def carried_result(producer: str = "review") -> Facts:
     stage = "reviewed" if producer == "review" else "checked"
     original = {
         "producer": producer,
@@ -2235,10 +2253,11 @@ def test_recorder_can_rebind_an_intact_result_without_a_rerun(
     }
     current = {
         **original,
+        "run": digest("new-run"),
         "reread": True,
         "standing": True,
         "issuer": "recorder",
-        "expires_ns": 100,
+        "expires_ns": 3 * 10**9,
     }
     step: Facts = {
         "boundary": "release",
@@ -2254,15 +2273,31 @@ def test_recorder_can_rebind_an_intact_result_without_a_rerun(
             }
         },
     }
-    assert current["run"] == original["run"]
-    assert compare(deepcopy(step), Receiver(after_resolution_ns=10)).decision == ALLOW
+    return step
+
+
+@pytest.mark.parametrize("producer", ["coverage", "calibration", "review", "journey"])
+@pytest.mark.parametrize(
+    "change", ["revision", "tree", "environment", "runtime", "source", "original"]
+)
+def test_recorder_can_rebind_an_intact_result_without_a_rerun(
+    producer: str, change: str
+) -> None:
+    step = carried_result(producer)
+    receipt = step["sources"]["receipt"]
+    current = receipt["recording"]
+    assert current["run"] != receipt["original"]["run"]
+    assert (
+        compare(deepcopy(step), Receiver(after_resolution_ns=2 * 10**9)).decision
+        == ALLOW
+    )
     if change == "source":
         current["reread"] = False
     elif change == "original":
         current["standing"] = False
     else:
         current[change] = digest("different")
-    actual = compare(step, Receiver(after_resolution_ns=10))
+    actual = compare(step, Receiver(after_resolution_ns=2 * 10**9))
     assert actual.decision == ("hold", "wrong-proof", "invalid")
     assert not actual.proof
 
@@ -3206,7 +3241,7 @@ def test_partition_local_row_refusals() -> None:
     # Issued refusals always keep their producer's status, reason and remedy.
     tree = ast.parse(Path(c.__file__).read_text())
     functions = {f.name: f for f in tree.body if isinstance(f, ast.FunctionDef)}
-    todo, seen = ["_row"], set()
+    todo, seen = ["_row"], set[str]()
     reasons: set[str] = set()
     while todo:
         fn = todo.pop()
@@ -3239,4 +3274,48 @@ def test_partition_local_row_refusals() -> None:
         "review-as-live",
     }
     assert reasons == missing | holds
-    assert c._MISSING_PROOF == missing
+    assert c._MISSING_PROOF == missing  # pyright: ignore[reportPrivateUsage] -- partition internal refusal reasons
+
+
+@pytest.mark.parametrize("renewed", [False, True])
+def test_carried_reading_retains_its_separate_assignment(renewed: bool) -> None:
+    step = carried_result()
+    step["sources"]["receipt"]["renewed"] = renewed
+    with prepared(step, Receiver(after_resolution_ns=2 * 10**9)) as call:
+        (item,) = call.batch.records
+        recording = item.lineage.recording
+        assert recording
+        original = call.db.check_current(recording.pin).record
+        assert (
+            isinstance(original, d.Observation) and original.parent != item.source.pin
+        )
+        with patch.object(call.db, "check_many", wraps=call.db.check_many) as snapshots:
+            actual = call.check()
+        prior = call.db.check_current(original.parent)
+        assert c.scope_ended(original.parent, prior)
+        assert (prior.version != original.parent) == renewed
+        assert actual.verdict == "allow" and actual.proof
+        (decision,) = actual.decisions
+        assert decision.proof and recording.pin in decision.proof.dependencies
+        final = snapshots.call_args.args[0]
+        assert (
+            original.parent in final
+            and recording.pin in final
+            and item.source.pin in final
+        )
+        assert prior.version
+        grants.withdraw(call.db, prior.version)
+        revoked = call.check()
+        assert (
+            revoked.verdict == "hold"
+            and not revoked.proof
+            and revoked.reason == "stale"
+        )
+
+
+@pytest.mark.parametrize("damage", ["new_runtime", "prior_content"])
+def test_carried_observations_must_match_the_recording(damage: str) -> None:
+    step = carried_result()
+    step["sources"]["receipt"][damage] = digest("other")
+    answer = decision(step, Receiver(after_resolution_ns=2 * 10**9))
+    assert answer.decision == ("hold", "wrong-proof", "invalid") and not answer.proof
