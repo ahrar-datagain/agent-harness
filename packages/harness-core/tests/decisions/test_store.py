@@ -619,7 +619,8 @@ def _worker() -> None:
     s = store(Path(root))
     scope = s.read(event().ref).version
     assert scope is not None
-    a = event("observed", body=observation(scope), sequence=int(num) + 1)
+    name = f"distinct-{num}" if mode == "distinct" else "observed"
+    a = event(name, body=observation(scope), sequence=int(num) + 1)
     if mode == "mutant":
         # Bypass both the CAS and the uniqueness collision. Giving each
         # contender its own revision must let a second writer win.
@@ -699,6 +700,41 @@ def test_processes_one_revision(
         assert wins == 1 and out.count("error code=decision_conflict") == writers - 1
         report = s.verify()
         assert report.through == 2 and not report.problems
+
+
+@pytest.mark.parametrize("writers", [2, 10], ids=["pair", "ten_processes"])
+def test_processes_distinct_families(
+    tmp_path: Path, fs_type: str, writers: int
+) -> None:
+    import select
+
+    s = store(tmp_path)
+    scope = s.append(event(), expected_revision=0).version
+    children: list[subprocess.Popen[bytes]] = []
+    try:
+        for i in range(writers):
+            children.append(_start(tmp_path, "distinct", i))
+        for child in children:
+            assert child.stdout and select.select([child.stdout], [], [], 12)[0]
+            assert child.stdout.readline() == b"ready\n"
+        for child in children:
+            assert child.stdin
+            child.stdin.write(b"x")
+            child.stdin.flush()
+        out = [child.communicate(timeout=15)[0].decode().strip() for child in children]
+        assert all(child.returncode == 0 for child in children)
+    finally:
+        for child in children:
+            _reap(child)
+    assert out.count("won") == writers, out
+    families = tuple(
+        event(f"distinct-{i}", body=observation(scope), sequence=i + 1).ref.family
+        for i in range(writers)
+    )
+    views = s.check_many(families)
+    assert all(v.status == "current" for v in views)
+    report = s.verify()
+    assert report.through == writers + 1 and not report.problems
 
 
 if __name__ == "__main__":

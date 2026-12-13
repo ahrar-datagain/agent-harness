@@ -121,6 +121,10 @@ PinClass = Literal[
     "failed",
 ]
 
+# "released" is the ordinary end of an assignment. Its legacy PinCause
+# projection ("withdrawn") is the cautious side so readers that inspect only
+# the three legacy causes stop rather than pass; a reader that should accept
+# an ordinary end asks PinFate.witness / PinFate.witnesses.
 CAUSE: MappingProxyType[PinClass, PinCause] = MappingProxyType(
     {
         "repeat": "replaced",
@@ -152,7 +156,14 @@ def classify(
     origin: Provenance | None = None,
     prior: Event | None = None,
 ) -> PinClass:
-    """One admission rule. Only the recorder's run and a single parent may move."""
+    """One admission rule.
+
+    A "repeat" is a record carried word for word under a new parent: only the
+    recorder's run and that single parent may differ. An observation measured
+    again with a later observed_at, a publication observation (whose event_id
+    must change), or a Claim with a different parent is "changed", never
+    "repeat" or "same".
+    """
     if isinstance(body, Withdrawal):
         return "withdrawal"
     if isinstance(body, Observation):
@@ -210,6 +221,15 @@ class PinFate:
 
     First and worst describe later revisions only. Parents follow the original
     event in pin order and share subgraphs. Expiry is the original scope's own.
+    "released" is the ordinary end of an assignment; its legacy PinCause
+    ("withdrawn") is the cautious side, and a reader that should accept an
+    ordinary end asks witness() / witnesses. Bounded reads check the sealed
+    class and decoding requirement on every row they decode; rows that a
+    bounded read does not decode (including an interior row shadowed in the
+    index by a later row of the same sealed profile and class) are taken as
+    stored, and only verify() proves them. A named zone's publication stamp is
+    certified as it was validated when admitted; later changes of zone data
+    show up when that row is decoded or verified.
     """
 
     pin: VersionRef

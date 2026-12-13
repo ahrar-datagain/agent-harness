@@ -144,6 +144,7 @@ def check_files(root: Path, *, bootstrap: bool = False) -> bool:
 
 def ready(store: Store) -> bool:
     """A private unpublished bootstrap contains no committed decisions."""
+    supported()
     if not store.exists():
         return False
     root = store.root

@@ -383,6 +383,28 @@ def resolve(
                 fact.expires = earlier(fact.expires, parent.expires)
             # Reapply today's parent and issuer rules at the original publication time.
             contract.check_authority(event, row.at, parents)
+        minimum = required_profile(
+            event,
+            (known[pin.position].row for pin in pins),
+            store.codec,
+        )
+        require(row.requirement >= minimum, "decision_classification")
+        base = contract.classify(event.body)
+        require(
+            row.tag in contract.CAUSE
+            and contract.signal(event.body) == contract.CAUSE[row.tag]
+            and (
+                row.tag == base
+                if base != "changed" or row.rev == 1
+                else row.tag
+                in (
+                    ("same", "changed")
+                    if isinstance(event.body, model.Claim)
+                    else ("repeat", "same", "changed")
+                )
+            ),
+            "decision_classification",
+        )
     except HarnessError as exc:
         fact.issue = exc.code
     except ValueError, TypeError, KeyError, OverflowError, RecursionError:
@@ -402,17 +424,13 @@ def profile(row: Row) -> int:
 def required_profile(
     event: Event, parents: Iterable[Row], codec: model.PublicationCodec | None
 ) -> int:
-    """Only stable standard stamps can be certified without invoking a reader."""
+    """Certify standard PublicationStamp records at admission; opaque codecs stay unproved."""
     need = max((profile(r) for r in parents), default=database.PLAIN)
     if isinstance(event.body, model.Observation) and event.body.publication is not None:
         stamp = event.body.publication
         if (
             codec is not publication.PublicationStamp
             or type(stamp) is not publication.PublicationStamp
-            or stamp.published_at
-            and stamp.published_at.tz not in ("UTC", "unknown")
-            or stamp.historical_at
-            and stamp.historical_at.tz != "UTC"
         ):
             return database.UNPROVED
         need = max(need, database.STAMP)
@@ -452,11 +470,16 @@ def _interval(
         or first.row.p > head
     ):
         raise HarnessError("decision_gap")
-    if first.issue or first.event is None:
+    if first.issue or first.event is None or fact.event is None:
         return first.version
     try:
         contract.check_order(
             first.event, fact.version, int(row.seq), row.op == "invalidate"
+        )
+        require(
+            contract.classify(first.event.body, first.event.provenance, fact.event)
+            == first.row.tag,
+            "decision_classification",
         )
     except HarnessError:
         return first.version
@@ -573,7 +596,14 @@ class Snapshot:
             "families": canonical(roots),
         }
         hi = 0
-        for key, p, hi, *raw in db.execute(SNAPSHOT, params):
+        try:
+            rows = db.execute(SNAPSHOT, params)
+        except sqlite3.OperationalError:
+            meta = db.execute("SELECT fmt FROM meta WHERE id=1").fetchone()
+            if meta is not None and meta[0] != FORMAT:
+                raise database.StorageError("decision_format") from None
+            raise
+        for key, p, hi, *raw in rows:
             if key == "+":
                 pinned.add(p)
             elif key is not None and key.startswith("!"):
@@ -583,7 +613,9 @@ class Snapshot:
             elif raw[0] is not None:
                 require(raw[0] == p and p <= hi, "decision_gap")
                 data[p] = tuple(raw)
-        require(heads.keys() == roots.keys(), "decision_gap")
+        if heads.keys() != roots.keys():
+            database.boundary(db, store.root.name)
+            raise HarnessError("decision_gap")
         facts: dict[int, Fact] = {}
         for p in sorted(data):
             try:
@@ -605,7 +637,8 @@ class Snapshot:
         ):
             allowed = -1
         elif markers and store.codec is publication.PublicationStamp:
-            # Standard-profile stamps depend only on UTC or a fixed offset.
+            # Standard publication stamps require zone data at admission; later
+            # zone-data drift appears when a row is decoded or verified.
             try:
                 clock.zone("UTC")
             except HarnessError:

@@ -1,7 +1,8 @@
 """Advisory decisions over a single transactional history per tenant and project.
 
-Reads verify selected facts and rely on append-only storage for the rest,
-so use verify() to detect outside damage such as missing intermediate rows.
+Bounded reads verify selected facts (including their sealed class and decoding
+requirement against the decoded record); rows that a bounded read does not
+decode are taken as stored, and only verify() proves them.
 """
 
 import os
