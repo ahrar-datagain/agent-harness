@@ -4,9 +4,15 @@ The lead is the top-level session. A change of model leaves the role unchanged.
 Only the lead may push with the owner's authorization. Delegates return the
 commit and verification results to the lead. Keep project review rules in force.
 
-Use the [role benchmark](../benchmarks/README.md) to compare a lead or a
-specialist against the current choice on matching tasks. The lead runs at
-max and is never delegated.
+When benchmark results inform a role choice, the lead checks current public
+results directly on the web at decision time. Match the task, model version,
+agent software, effort and metric. Date and link the sources. Say where
+evidence is missing or results use different conditions. Keep private details
+out of searches. Project model restrictions and independent review still apply.
+
+Run [controlled comparisons](../benchmarks/README.md) with agents or model
+quota only when the owner explicitly requests a trial. The lead runs at max
+and is never delegated.
 For each child, choose a capability class for the role and an effort tier for the work.
 Record the tier and the reason in both the child's title and the ticket.
 For example: `Trace duplicate payments (max: risk of charging twice)`.

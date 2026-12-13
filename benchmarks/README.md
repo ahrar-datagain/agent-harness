@@ -5,6 +5,10 @@ one brief at a time and scores evidence from controlled runs. It makes no
 model calls, consumes no provider quota and never changes the model preset.
 Keep the plan, role assignments, source snapshots and answers outside Git.
 
+For role selection, follow the [lead's current evidence check](../team/rules.md)
+first. A request to compare published scores does not authorize running
+candidates. Use the trial procedure below only on an explicit trial request.
+
 ## What to compare
 
 The starter set has 20 tasks. The four tasks in each row are a calibration
