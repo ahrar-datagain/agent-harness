@@ -14,6 +14,8 @@ from harness_core import terminal
 from harness_core.errors import HarnessError
 
 from .test_leak_cli import Repo
+from .test_rules import home as home
+from .test_rules import snapshot
 
 TENANT = hashlib.sha256(b"group").hexdigest()
 PROJECT = hashlib.sha256(b"product").hexdigest()
@@ -184,8 +186,9 @@ def test_same_project_different_consent(
         open_project()
 
 
+@pytest.mark.parametrize("relative", [False, True])
 def test_linked_directory_and_copied_pointer(
-    checkout: Repo, monkeypatch: pytest.MonkeyPatch
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, relative: bool
 ) -> None:
     configure(checkout)
     primary = enroll()
@@ -195,9 +198,12 @@ def test_linked_directory_and_copied_pointer(
     part.mkdir(parents=True)
     sibling = checkout.home / "linked"
     sibling.mkdir()
-    pointer = f"gitdir: {part}\n"
+    pointer = f"gitdir: {os.path.relpath(part, sibling) if relative else part}\n"
     (sibling / ".git").write_text(pointer)
-    (part / "gitdir").write_text(str(sibling / ".git") + "\n")
+    backlink = sibling / ".git"
+    (part / "gitdir").write_text(
+        (os.path.relpath(backlink, part) if relative else str(backlink)) + "\n"
+    )
     (part / "commondir").write_text("../..\n")
     (part / "HEAD").write_text(checkout.git("rev-parse", "HEAD") + "\n")
     checkout.git("-C", str(sibling), "read-tree", "HEAD")
@@ -529,3 +535,195 @@ def test_checkout_crlf_uses_one_pinned_attribute_batch(
         assert not run.called
         assert project.checkout_crlf(repo, head, targets + others) == frozenset(targets)
         assert run.call_count == 2
+
+
+def test_absorbed_submodule_is_its_own_project(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(checkout)
+    parent = enroll()
+    child = checkout.root / "component"
+    checkout.git("init", "-q", str(child))
+    marker = child / MARKER
+    marker.parent.mkdir()
+    marker.write_text(CONFIG)
+    checkout.git("-C", str(child), "add", "--", MARKER)
+    checkout.git(
+        "-C",
+        str(child),
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example" + "@example.com",
+        "commit",
+        "-qm",
+        "inside",
+    )
+    checkout.add(
+        ".gitmodules", '[submodule "component"]\npath = component\nurl = ../component\n'
+    )
+    checkout.git("add", "--", "component")
+    checkout.commit()
+    checkout.git("submodule", "absorbgitdirs", "--", "component")
+    assert (child / ".git").is_file()
+    assert checkout.git(
+        "-C", str(child), "rev-parse", "--show-superproject-working-tree"
+    ) == str(checkout.root)
+    monkeypatch.chdir(child)
+    assert main(["project", "propose"]) == 0
+    with pytest.raises(HarnessError, match="project_unapproved"):
+        open_project()
+    own = enroll()
+    assert own.common_id != parent.common_id
+    assert own.worktree_id != parent.worktree_id
+    assert own.store.root == parent.store.root
+    sibling = child.with_name("copied")
+    sibling.mkdir()
+    (sibling / ".git").write_bytes((child / ".git").read_bytes())
+    monkeypatch.chdir(sibling)
+    with pytest.raises(HarnessError):
+        open_project(approve=True)
+
+
+def test_separate_git_dir_is_not_a_submodule(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = checkout.home / "checkout"
+    checkout.git(
+        "init", "-q", "--separate-git-dir", str(checkout.home / "objects"), str(place)
+    )
+    monkeypatch.chdir(place)
+    with pytest.raises(HarnessError, match="project_conflict"):
+        open_project()
+
+
+@pytest.mark.parametrize("kind", ["default", "xdg", "ancestor"])
+def test_config_aliases_share_the_existing_private_record(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    configure(checkout)
+    real = checkout.home / "physical"
+    real.mkdir()
+    if kind == "ancestor":
+        real = real / "nested"
+        real.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(real))
+    (real / "agent-harness").mkdir(mode=0o700)
+    original_list = real / "agent-harness" / "leak-denylist.txt"
+    original_list.write_text("unrelatedterm\n")
+    current = enroll()
+    alias = checkout.home / ".config"
+    alias.symlink_to(real.parent if kind == "ancestor" else real)
+    if kind == "default":
+        monkeypatch.delenv("XDG_CONFIG_HOME")
+    else:
+        monkeypatch.setenv(
+            "XDG_CONFIG_HOME", str(alias / "nested" if kind == "ancestor" else alias)
+        )
+    opened = open_project()
+    assert opened.generation == current.generation and opened.paths == current.paths
+    assert opened.denylist.literal_count == 1
+    selected = (
+        alias
+        / ("nested" if kind == "ancestor" else ".")
+        / "agent-harness"
+        / original_list.name
+    )
+    assert main(["decision", "verify", "--denylist", str(selected)]) == 0
+    assert main(["project", "off"]) == 0
+
+
+def test_private_application_directory_cannot_be_a_link(checkout: Repo) -> None:
+    configure(checkout)
+    original = enroll()
+    base = original.paths.config
+    saved = base.rename(base.with_name("saved"))
+    base.symlink_to(saved)
+    with pytest.raises(HarnessError):
+        open_project()
+
+
+@pytest.mark.parametrize("selection", ["dotdot", "alias", "leaf", "retarget"])
+def test_external_parent_resolution(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, selection: str
+) -> None:
+    checkout.add("readme", "example")
+    checkout.commit()
+    root = checkout.root.parent
+    actual = root / "private"
+    actual.mkdir()
+    inside = actual / "here"
+    inside.mkdir()
+    alias = root / "short"
+    alias.symlink_to(inside)
+    source = actual / "project.toml"
+    source.write_text(CONFIG)
+    linked = actual / "linked.toml"
+    linked.symlink_to(source)
+    parts = {
+        "dotdot": "../private/project.toml",
+        "alias": "../short/../project.toml",
+        "leaf": "../private/linked.toml",
+        "retarget": "../short/../project.toml",
+    }
+    if selection == "retarget":
+
+        def retarget(prompt: str) -> str:
+            alias.unlink()
+            alias.symlink_to(actual)
+            (root / "project.toml").write_text(CONFIG)
+            return "y"
+
+        monkeypatch.setattr("builtins.input", retarget)
+    result = main(["project", "propose", "--external", parts[selection]])
+    if selection in ("leaf", "retarget"):
+        assert result == 1
+        with pytest.raises(HarnessError, match="project_missing"):
+            open_project(approve=True)
+    else:
+        assert result == 0
+        assert enroll().project == PROJECT
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_preexisting_home_keeps_its_registrations(
+    home: Path,
+    linked: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from harness_cli import private_list
+    from harness_core import paths
+
+    monkeypatch.setenv("PATH", str(home) + os.pathsep + os.defpath)
+    fake = home / "claude"
+    fake.write_text("#!/bin/sh\nexit 1\n")
+    fake.chmod(0o700)
+    agent = home / ".claude"
+    agent.mkdir()
+    folder = home / "physical" if linked else home / ".config"
+    folder.mkdir()
+    if linked:
+        (home / ".config").symlink_to(folder)
+    config = folder / "agent-harness"
+    config.mkdir(mode=0o700)
+    private = config / "leak-denylist.txt"
+    private.write_text("unrelatedterm\n")
+    with patch("builtins.input", side_effect=AssertionError):
+        assert main(["guard", "add"]) == 0
+        assert main(["rules", "add"]) == 0
+        assert main(["skills", "install"]) == 0
+        skill = agent / "skills" / "example"
+        tracked = [agent / "settings.json", agent / "CLAUDE.md", private]
+        original = [snapshot(p) for p in tracked]
+        target = skill.readlink()
+        capsys.readouterr()
+        assert main(["guard", "status"]) == 0
+        assert "Guard registered" in capsys.readouterr().out
+        assert main(["rules", "status"]) == 0
+        assert main(["skills", "install", "--dry-run"]) == 0
+        assert "already installed" in capsys.readouterr().out
+        assert skill.readlink() == target
+        assert private_list.read(required=True)[0].literal_count == 1
+        assert paths.resolve().leak_denylist == private
+        assert [snapshot(p) for p in tracked] == original

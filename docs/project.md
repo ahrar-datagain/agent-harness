@@ -17,7 +17,7 @@ A private suite leaves the shared command list empty. Choose the actual command 
 
 If your team already has a tenant identifier, pass its approved 64 lowercase hexadecimal characters with `--tenant`. New identifiers are random. Repeating the proposal preserves existing identifiers and unrelated settings. Review the entire preview for private information. At **Save for review?** press Enter to leave the checkout alone or type **y** to save. The command never stages or commits anything. Review and commit `.agent-harness/project.toml` with the team. A saved draft cannot enable recording.
 
-For a team that keeps the descriptor outside Git, use `harness project propose --external FILE` with the approved TOML file. Confirm the preview to save that exact descriptor in your private configuration for this checkout. Repeat on each independent checkout. Avoid keeping competing copies in Git and private configuration.
+For a team that keeps the descriptor outside Git, use `harness project propose --external FILE` with the approved TOML file. Confirm the preview to save that exact descriptor in your private configuration for this checkout. Repeat on each independent checkout. Relative paths and links to parent directories work. The descriptor itself must be a regular file with one link. Avoid keeping competing copies in Git and private configuration.
 
 ## Approve on this machine
 
@@ -25,7 +25,7 @@ Run `harness check approve` yourself in a normal terminal. On an unfamiliar chec
 
 Review the selected local suite, collection, privacy choice and end date before approving. Collection can execute project code. A terminal opened by an agent, piped input, a declined prompt or end of input cannot authorize a change. If the optional private-name list is absent, decide whether to use built-in checks alone. Restore any previously required list if it goes missing.
 
-Independent checkouts with the same IDs can access the same history under the same local profile after approval. Each has its own consent and results. Linked worktrees share consent for identical settings but keep separate results. Another user or machine has a separate history. Confirm again after moving or replacing the main checkout. A nested repository uses its own settings.
+Independent checkouts with the same IDs can access the same history under the same local profile after approval. Each has its own consent and results. Linked worktrees share consent for identical settings but keep separate results. Another user or machine has a separate history. Confirm again after moving or replacing the main checkout. A nested repository, including a checked-out Git submodule, uses its own settings. Run the command inside the submodule to select it.
 
 A conflict between accepted IDs, or a staged or edited project file, stops recording. Resolve the file with the team once and use the accepted version. If the project itself changed, turn off the old local enrollment before joining the newly agreed project. Older records stay separate.
 

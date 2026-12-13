@@ -319,7 +319,11 @@ def resolve(
     environ: Mapping[str, str] = os.environ if env is None else env
     kind = current_platform(platform)
     home = _home(environ).resolve()
-    config = _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")) / APP
+    # The user selects this base. Keep the application tree beneath it
+    # unresolved so private file checks can still reject links inside it.
+    config = (
+        _required(_xdg(environ, "XDG_CONFIG_HOME", home / ".config")).resolve() / APP
+    )
     if state_dir is not None:
         state = _state_override(state_dir, home)
     else:

@@ -91,6 +91,14 @@ class _Policy:
         )
 
 
+def _physical_parent(path: Path) -> Path:
+    """Resolve the caller-selected directories without following the last name."""
+    try:
+        return path.parent.resolve(strict=True) / path.name
+    except OSError, RuntimeError:
+        raise HarnessError("project_invalid") from None
+
+
 def _policy(project: Project, explicit: Path | None = None) -> _Policy:
     state = registration.load(project.repo)
     strict = project.repo.strict() or bool(state and state.strict)
@@ -303,7 +311,7 @@ def _administration(
             and selected == locations
             and (
                 args.denylist is None
-                or args.denylist.absolute() == locations.leak_denylist
+                or _physical_parent(args.denylist) == locations.leak_denylist
             ),
             "project_conflict",
         )
@@ -551,10 +559,12 @@ def _proposal(
     if policy.builtin_only:
         print("No private-name list found. Only built-in privacy checks are available.")
     previous = project.descriptor(policy.rules, "propose") if project.marker else None
+    source = None
     supplied = None
     if external is not None:
         require(not project.marker or project.external, "project_conflict")
-        supplied = regular(external)
+        source = _physical_parent(external)
+        supplied = regular(source)
         if supplied is None:
             raise HarnessError("project_invalid")
         raw = supplied.raw
@@ -608,7 +618,12 @@ def _proposal(
         require(locations == paths.resolve(), "project_changed")
         _recheck(project, policy, "propose")
         if external is not None:
-            require(regular(external) == supplied, "project_changed")
+            require(
+                source is not None
+                and _physical_parent(external) == source
+                and regular(source) == supplied,
+                "project_changed",
+            )
         describe(raw, policy.rules)
 
     recheck()
