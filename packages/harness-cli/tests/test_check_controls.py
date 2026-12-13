@@ -268,7 +268,10 @@ def test_expiry_between_admission_and_finish_preserves_the_earlier_date(
     assert prior and prior.result
     stamp = status.when(prior.result.finished)
     capsys.readouterr()
-    moment = then + 90 * day - 500_000_000
+    # Keep launch comfortably inside the grant. Move past expiry only once
+    # the real child has run, independently of how long admission took.
+    expires = clock.parse_utc_stamp(plan.expires)
+    moment = expires - day
 
     def fixed(self: object) -> int:
         return moment
@@ -286,7 +289,7 @@ def test_expiry_between_admission_and_finish_preserves_the_earlier_date(
         with patch.object(clock.SystemClock, "now_ns", elapsed):
             measured = actual(*args, **kwargs)
         assert measured.code == 0 and not measured.gap
-        moment += 600_000_000
+        moment = expires + 1_000_000
         from dataclasses import replace
 
         return replace(measured, finished=clock.utc_stamp(moment))

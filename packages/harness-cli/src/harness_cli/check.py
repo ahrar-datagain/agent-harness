@@ -307,6 +307,7 @@ def approve(options: argparse.Namespace) -> int:
     report = None
     omitted_count = 0
     unreadable: list[str] = []
+    folders: set[str] = set()
     if selected:
         _confirm("Collection runs project code in a clean copy. Collect now?")
         with _scratch(p) as root:
@@ -403,6 +404,15 @@ def approve(options: argparse.Namespace) -> int:
                         passthrough=names,
                     )
             full = inventory.report
+            # A failing conftest may identify its collection directory. Only
+            # accept directories evidenced by the same committed manifest.
+            if full and any(path not in snap.files for path in full.error_files):
+                folders = {
+                    str(parent)
+                    for filename in snap.files
+                    for parent in Path(filename).parents
+                    if parent != Path(".")
+                }
             if (
                 inventory.gap
                 or not full
@@ -410,7 +420,8 @@ def approve(options: argparse.Namespace) -> int:
                 or inventory.status not in (0, 1, 2)
                 or (inventory.status and not full.error_files)
                 or not all(
-                    path in snap.files and _excluded_file(path, controls)
+                    (path in snap.files or path in folders)
+                    and _excluded_file(path, controls)
                     for path in full.error_files
                 )
                 or not set(report.selected) <= set(full.discovered)
@@ -431,11 +442,18 @@ def approve(options: argparse.Namespace) -> int:
                 )
             if unreadable:
                 display = status.visible(p, unreadable)
+                counts = Counter(
+                    "folder" if path in folders else "file" for path in unreadable
+                )
+                labels = " and ".join(
+                    f"{n} {kind}{'s' if n != 1 else ''}"
+                    for kind, n in sorted(counts.items())
+                )
                 print(
                     status.screened(
                         p,
                         [
-                            f"{len(unreadable)} file{'s' if len(unreadable) != 1 else ''} could not be read as tests.",
+                            f"{labels} could not be read as tests.",
                             *(v or "private file" for v in display),
                         ],
                     )

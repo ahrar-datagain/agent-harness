@@ -297,9 +297,11 @@ _missing_source = False
 
 def _project_path(path: str) -> str | None:
     actual = os.path.realpath(path)
-    if actual.startswith(_environment):
+    if actual.startswith(_environment) or actual + os.sep in _environment:
         return None
     for top in _worktrees:
+        if actual + os.sep == top:
+            return ""
         if actual.startswith(top):
             return actual[len(top) :]
     return None
@@ -324,12 +326,17 @@ def _installed(project: str | None) -> tuple[set[str], set[str]]:
             continue
         raw = dist.read_text("direct_url.json")
         if raw:
-            location: str = json.loads(raw).get("url", "")
+            details = json.loads(raw)
+            location: str = details.get("url", "")
             url = urlsplit(location)
+            # A local project can be one member of a workspace. A downloaded
+            # archive stored in the checkout does not establish ownership.
             if (
                 url.scheme == "file"
-                and not url.netloc
-                and os.path.realpath(unquote(url.path)) + os.sep in _worktrees
+                and url.netloc in ("", "localhost")
+                and "dir_info" in details
+                and os.path.isabs(url.path)
+                and _project_path(unquote(url.path)) is not None
             ):
                 owned.add(_distribution(name))
     if not owned and not project:
@@ -510,15 +517,18 @@ def _executed(event: str, args: tuple[Any, ...]) -> None:
         code = args[0]
         _seen.add(code.co_filename)
         if code.co_name == "<module>":
-            # The executing filename need not match the import name. Inspect
-            # the active loader's module argument while it is still registered.
+            # Direct exec_module calls can omit sys.modules registration.
+            # Match the active loader to avoid attributing unrelated nested execs.
             frame = inspect.currentframe()
             while frame:
                 if frame.f_code.co_name == "exec_module":
                     module = frame.f_locals.get("module")
                     spec = getattr(module, "__spec__", None)
                     name = getattr(spec, "name", None)
-                    if type(name) is str and sys.modules.get(name) is module:
+                    if type(name) is str and (
+                        sys.modules.get(name) is module
+                        or getattr(spec, "origin", None) == code.co_filename
+                    ):
                         _module(name, module)
                         folder = _provided(name)
                         if (
@@ -599,6 +609,23 @@ def _fingerprint(path: str) -> str:
     return value
 
 
+def _implementation_files(function: Any) -> set[str]:
+    """Include every project wrapper and the hook beneath it exactly once."""
+    seen: set[int] = set()
+    files: set[str] = set()
+    while function is not None:
+        if id(function) in seen:
+            raise Unsupported("check_plugin")
+        seen.add(id(function))
+        code = getattr(function, "__code__", None)
+        if code is not None and os.path.isabs(code.co_filename):
+            origin = os.path.realpath(code.co_filename)
+            if origin.startswith(_copy):
+                files.add(origin)
+        function = getattr(function, "__wrapped__", None)
+    return files
+
+
 def _inventory(manager: Any) -> tuple[Plugin, ...]:
     """Collect every hook implementation, including class and instance plugins."""
     from importlib import metadata
@@ -662,11 +689,7 @@ def _inventory(manager: Any) -> tuple[Plugin, ...]:
             for impl in caller.get_hookimpls():
                 if impl.plugin is not plugin:
                     continue
-                code = getattr(impl.function, "__code__", None)
-                if code is None or not os.path.isabs(code.co_filename):
-                    continue
-                origin = os.path.realpath(code.co_filename)
-                if origin != path and origin.startswith(_copy):
+                for origin in _implementation_files(impl.function) - {path}:
                     key = origin[len(_copy) :]
                     objects[True, key, ""].append(
                         (identity, _fingerprint(origin), (caller.name,))

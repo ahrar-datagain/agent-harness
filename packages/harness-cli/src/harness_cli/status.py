@@ -189,18 +189,32 @@ def _counts(reading: receipts.Reading) -> str:
     )
     if not m.attempts:
         parts.append("No tests ran. Check the selection.")
-    elif reading.accepted:
-        observed = reading.plan.kinds.count("python")
+    elif reading.accepted or reading.successful:
+        observed_cases = {
+            case
+            for case, kind in zip(reading.plan.cases, reading.plan.kinds, strict=True)
+            if kind == "python"
+        }
+        observed = len(observed_cases)
+        passed = old["passed"]
         if observed == total:
-            parts.append(f"{total} of {total}{qualifier} passed.")
+            parts.append(f"{passed} of {total}{qualifier} passed.")
         elif not observed:
             parts.append(
-                f"{total} of {total}{qualifier} reported passed without observation."
+                f"{passed} of {total}{qualifier} reported passed without observation."
             )
         else:
-            parts.append(
-                f"{observed} of {observed}{' approved' if reading.extra else ''} observed tests passed. {total - observed} reported passed without observation."
+            confirmed = sum(
+                a.outcome == "passed" and a.case_id in observed_cases
+                for a in m.attempts
             )
+            parts.append(
+                f"{confirmed} of {observed}{' approved' if reading.extra else ''} observed tests passed."
+            )
+            if passed > confirmed:
+                parts.append(
+                    f"{passed - confirmed} reported passed without observation."
+                )
     elif old["failed"] or old["error"]:
         parts.append(f"{old['failed'] + old['error']} of {total}{qualifier} failed.")
     elif old["xpass"]:

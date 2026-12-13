@@ -8,6 +8,18 @@ from typing import Any
 import pytest
 
 
+def test_unreadable_wrapped_hook_cycle_is_refused() -> None:
+    from harness_evidence import pytest_events
+
+    def hook() -> None:
+        pass
+
+    wrapped: Any = hook
+    wrapped.__wrapped__ = wrapped
+    with pytest.raises(pytest_events.Unsupported, match="check_plugin"):
+        pytest_events._implementation_files(wrapped)
+
+
 def events(tmp_path: Path, body: str, *options: str, collect: bool = False) -> Any:
     (tmp_path / "test_example.py").write_text("import pytest\n" + body)
     argv = (
