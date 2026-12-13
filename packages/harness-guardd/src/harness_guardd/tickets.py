@@ -11,14 +11,15 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 from urllib.parse import urlsplit
 
 from harness_core import leak, paths, project
 from harness_core.errors import HarnessError
 from harness_host.accounts.proc import http_request
 from harness_host.accounts.sources.usage_cache import read_key
-from harness_tickets.cli import PAGES, unique
+from harness_host.accounts.sources.usage_doc import MAX_DOCUMENT_BYTES
+from harness_tickets.cli import ISSUE, PAGES, unique
 from harness_tickets.contract import Document, Problem, features, plan
 
 _HINTS = {
@@ -43,7 +44,31 @@ _HINTS = {
     "action_pending": "The service accepted a job. Completion has not been confirmed.",
     "preview_unavailable": "This project is absent or not visible. Review the preset with tk init. No project was created.",
     "request_too_large": "Reduce the service batch size or the submitted text before retrying.",
+    "outcome_unknown": "The service could not confirm the result. Check it first. Retry an unchanged write with the same request ID.",
+    "human_required": "This transition needs a person in the ticket dashboard.",
+    "condition_failed": "Read the available transitions and satisfy their conditions.",
+    "request_changed": "This request ID already belongs to a different operation. Reconcile the original before starting a new one.",
+    "mapping_required": "Existing issues need a mapping. Review the project before applying.",
+    "response_too_large": "Request a smaller page or review the response budget. For a write, verify the result before retrying with the same request ID.",
+    "bad_cursor": "Refresh the list from its first page.",
+    "client_ref_exists": "An issue already uses this reference. Check it before retrying.",
+    "partial_rejection": "Earlier pages were saved. Reconcile them, then send only the unconfirmed rows in smaller pages with a new request ID.",
 }
+_REFUSALS = {
+    (403, "human_required"): "human_required",
+    (409, "transition_unavailable"): "condition_failed",
+    (409, "idempotency_in_progress"): "server_busy",
+    (409, "mapping_required"): "mapping_required",
+    (409, "client_ref_exists"): "client_ref_exists",
+    (422, "idempotency_key_reused"): "request_changed",
+    (422, "leak_detected"): "private_data",
+    (422, "bad_cursor"): "bad_cursor",
+    (422, "feature_unavailable"): "feature_unavailable",
+}
+# A contract-sized page of 200 comments at the 256 KiB text allowance
+# measured 52,447,226 bytes. Two times that leaves room for metadata
+# and escaping, while limiting memory held by a faulty service response.
+PAGE_BYTES = 2 * 52_447_226
 _STATUS = {
     401: "key_refused",
     403: "access_denied",
@@ -71,6 +96,7 @@ def settings(loc: paths.HarnessPaths) -> Document:
         "token_prefixes",
         "host_label",
         "batch_size",
+        "response_bytes",
     }:
         raise Problem("invalid_settings")
     for field in ("base_url", "workspace", "agent_header"):
@@ -82,10 +108,9 @@ def settings(loc: paths.HarnessPaths) -> Document:
     ):
         raise Problem("invalid_settings")
     prefixes: list[Any] = data.get("token_prefixes", [])
-    if "batch_size" in data and (
-        type(data["batch_size"]) is not int or data["batch_size"] < 1
-    ):
-        raise Problem("invalid_settings")
+    for field in ("batch_size", "response_bytes"):
+        if field in data and (type(data[field]) is not int or data[field] < 1):
+            raise Problem("invalid_settings")
     if type(prefixes) is not list or not all(type(p) is str and p for p in prefixes):
         raise Problem("invalid_settings")
     return data
@@ -120,8 +145,12 @@ def actor(settings: Document) -> str:
     return result
 
 
+def invalid_number(_: str) -> Never:
+    raise Problem("invalid_response")
+
+
 class Service:
-    def __init__(self, url: str):
+    def __init__(self, url: str, response_bytes: int = PAGE_BYTES):
         origin = urlsplit(url)
         if (
             not origin.hostname
@@ -144,6 +173,7 @@ class Service:
         self.port = origin.port or (443 if self.tls else 80)
         self.headers: dict[str, str] = {"Accept": "application/json"}
         self.deadline = time.monotonic() + 90
+        self.response_bytes = response_bytes
 
     def send(
         self,
@@ -155,6 +185,11 @@ class Service:
     ) -> Document:
         payload = None if body is None else json.dumps(body, allow_nan=False).encode()
         extra = {} if payload is None else {"Content-Type": "application/json"}
+        budget = (
+            MAX_DOCUMENT_BYTES
+            if route in ("/capabilities", "/whoami")
+            else self.response_bytes
+        )
         response = http_request(
             self.host,
             self.port,
@@ -164,11 +199,24 @@ class Service:
             body=payload,
             deadline=self.deadline,
             tls=self.tls,
-            max_bytes=None,
+            max_bytes=budget,
         )
         status = response.status
+        if response.error == "oversize":
+            raise Problem("response_too_large")
         if status is None:
             raise Problem("unreachable")
+        if len(response.body) * 5 >= budget * 4:
+            print(
+                json.dumps(
+                    {
+                        "notice": "tickets_near_response_limit",
+                        "bytes": len(response.body),
+                        "budget": budget,
+                    }
+                ),
+                file=sys.stderr,
+            )
         if status == 404 and route == "/capabilities":
             raise Problem("server_unavailable", status=status)
         if status == 202:
@@ -176,16 +224,34 @@ class Service:
         if status not in (200, 201):
             retry = response.retry_after or ""
             delay = int(retry) if retry.isascii() and retry.isdecimal() else None
-            raise Problem(
-                _STATUS.get(status, "request_refused"), status=status, retry=delay
+            reason = (
+                "outcome_unknown"
+                if status >= 500
+                else _STATUS.get(status, "request_refused")
             )
+            try:
+                body_error: Document = json.loads(
+                    response.body, object_pairs_hook=unique
+                )
+                code = body_error.get("code")
+                if type(code) is str:
+                    reason = _REFUSALS.get((status, code), reason)
+            except ValueError, AttributeError, RecursionError:
+                pass  # The HTTP status still determines retry safety.
+            raise Problem(reason, status=status, retry=delay)
         try:
-            data: Document = json.loads(response.body, object_pairs_hook=unique)
+            data: Document = json.loads(
+                response.body, object_pairs_hook=unique, parse_constant=invalid_number
+            )
             if type(data) is not dict:
                 raise Problem("invalid_response")
             credential = self.headers.get("Authorization")
-            if credential and credential.removeprefix("Bearer ") in json.dumps(data):
-                raise Problem("invalid_response")
+            if credential:
+                secret = credential.removeprefix("Bearer ")
+                if secret.encode() in response.body or any(
+                    secret in part for part in json.JSONEncoder().iterencode(data)
+                ):
+                    raise Problem("invalid_response")
         except ValueError, RecursionError:
             raise Problem("invalid_response") from None
         if response.replayed:
@@ -218,17 +284,60 @@ def create_pages(
             replays += int(answer.get("replayed") is True)
         except Problem as exc:
             exc.completed = len(results)
+            exc.confirmed = [
+                row["key"]
+                for row in results
+                if type(row.get("key")) is str and re.fullmatch(ISSUE, row["key"])
+            ]
+            if exc.completed and exc.status == 413:
+                exc.code = "partial_rejection"
             raise
     return {"issues": results, "replayed_pages": replays}
 
 
 def execute(job: Document) -> Document:
     if job["action"] == "probe":
-        offered = features(Service(job["origin"]).send("/capabilities"))
+        try:
+            target = Service(job["origin"])
+        except ValueError, TypeError:
+            raise Problem("invalid_input") from None
+        offered = features(target.send("/capabilities"))
         return {"contract": "1", "features": sorted(offered), "authenticated": False}
     loc = paths.resolve()
     cfg = settings(loc)
-    service = Service(cfg["base_url"])
+    tag = actor(cfg)
+    op = None if job["action"] == "doctor" else plan(job)
+    headers = {cfg["agent_header"]: tag}
+    if op is not None:
+        # Project/issue identifiers and cursors have a defined wire format.
+        # Apply the private text policy to labels and content, not protocol words.
+        if loc.leak_denylist.is_symlink():
+            raise Problem("invalid_settings")
+        private = (
+            leak.Denylist.load(loc.leak_denylist)
+            if loc.leak_denylist.exists()
+            else None
+        )
+        rules = leak.Ruleset.local(private)
+        if op.method != "GET":
+            headers["Idempotency-Key"] = str(uuid.UUID(job["request_id"]))
+        if op.match:
+            headers["If-Match"] = op.match
+        text: Document = {"agent": tag}
+        if op.body is not None:
+            text["input"] = op.body
+        if job.get("name"):
+            text["name"] = job["name"]
+        if (
+            not leak.scan_fields(rules, text).ok
+            or not leak.scan_fields(leak.Ruleset.local(), job.get("cursor", "")).ok
+            or any(
+                p in json.dumps(text, ensure_ascii=False)
+                for p in cfg.get("token_prefixes", [])
+            )
+        ):
+            raise Problem("private_data")
+    service = Service(cfg["base_url"], cfg.get("response_bytes", PAGE_BYTES))
     offered = features(service.send("/capabilities"))
     key_path = Path(cfg.get("key_file", loc.tickets_key)).expanduser()
     if not key_path.is_absolute() or key_path.resolve() != key_path:
@@ -238,13 +347,17 @@ def execute(job: Document) -> Document:
         raise Problem("key_unavailable")
     service.headers["Authorization"] = key.authorization()
     who = service.send("/whoami")
-    workspace: Document = who.get("workspace", {})
+    if any(
+        type(who.get(field)) is not dict for field in ("workspace", "tickets", "key")
+    ):
+        raise Problem("invalid_response")
+    workspace: Document = who["workspace"]
     if cfg["workspace"] not in (workspace.get("id"), workspace.get("subdomain")):
         raise Problem("workspace_mismatch")
     if who.get("key", {}).get("personal") is not True:
         raise Problem("personal_key_required")
     available = features(who.get("tickets", {})).intersection(offered)
-    if job["action"] == "doctor":
+    if op is None:
         if not available:
             raise Problem("feature_unavailable")
         return {
@@ -253,31 +366,11 @@ def execute(job: Document) -> Document:
             "key_isolation": "advisory",
             "features": sorted(available),
         }
-    op = plan(job)
     required = set(op.features)
     if op.method != "GET":
         required.update(("idempotency", "leak_check", "agent.identity"))
     if not required <= available:
         raise Problem("feature_unavailable")
-    tag = actor(cfg)
-    # Check every field and the actual outgoing route. No service key is
-    # supplied by the caller or included in the material sent for screening.
-    private = (
-        leak.Denylist.load(loc.leak_denylist)
-        if loc.leak_denylist.exists() or loc.leak_denylist.is_symlink()
-        else None
-    )
-    rules = leak.Ruleset.local(private)
-    outgoing: Document = {"job": job, "agent": tag}
-    if not leak.scan_fields(rules, outgoing).ok or any(
-        p in json.dumps(outgoing) for p in cfg.get("token_prefixes", [])
-    ):
-        raise Problem("private_data")
-    headers = {cfg["agent_header"]: tag}
-    if op.method != "GET":
-        headers["Idempotency-Key"] = str(uuid.UUID(job["request_id"]))
-    if op.match:
-        headers["If-Match"] = op.match
     if job["action"] == "create" and op.body and "issues" in op.body:
         # Contract 1 defaults to 500 issues per transaction. Deployments can
         # tune it. This is a page size, never a ceiling on the number submitted.
@@ -289,6 +382,16 @@ def execute(job: Document) -> Document:
             raise Problem("preview_unavailable", status=404) from None
         raise
     if op.expects not in reply:
+        raise Problem("invalid_response")
+    if op.expects == "version":
+        if type(reply["version"]) is not int or reply["version"] < 0:
+            raise Problem("invalid_response")
+        if not job["apply"] and reply.get("dry_run") is not True:
+            raise Problem("invalid_response")
+    elif op.expects == "transitions":
+        if type(reply[op.expects]) is not list:
+            raise Problem("invalid_response")
+    elif job["action"] not in PAGES and type(reply[op.expects]) is not dict:
         raise Problem("invalid_response")
     if job["action"] in PAGES:
         if (
@@ -317,6 +420,11 @@ def main() -> int:
             error["retry_after_seconds"] = exc.retry
         if exc.completed is not None:
             error["confirmed_issues"] = exc.completed
+            if exc.confirmed:
+                print(json.dumps({"confirmed_keys": exc.confirmed}))
+        if exc.code == "invalid_input":
+            print(json.dumps(error), file=sys.stderr)
+            return 2
     except (
         OSError,
         ValueError,

@@ -104,7 +104,7 @@ def http_request(
     connect_s: float = CONNECT_S,
     total_s: float = TOTAL_S,
     tls: bool = False,
-    max_bytes: int | None = MAX_DOCUMENT_BYTES,
+    max_bytes: int = MAX_DOCUMENT_BYTES,
 ) -> HttpResult:
     """One HTTP request with a connect limit and a total deadline checked on every read. Errors are reported by type
     name only, so no header value can reach a message."""
@@ -119,6 +119,10 @@ def http_request(
         if conn.sock is not None:
             conn.sock.settimeout(max(0.1, end - time.monotonic()))
         response = conn.getresponse()
+        # Discarded error details never need the larger budget of a result page.
+        limit = (
+            min(MAX_DOCUMENT_BYTES, max_bytes) if response.status >= 300 else max_bytes
+        )
         parts: list[bytes] = []
         size = 0
         while True:
@@ -131,7 +135,7 @@ def http_request(
             if not piece:
                 break
             size += len(piece)
-            if max_bytes is not None and size > max_bytes:
+            if size > limit:
                 return HttpResult(None, b"", "oversize")
             parts.append(piece)
         return HttpResult(

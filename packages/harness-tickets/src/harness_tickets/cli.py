@@ -65,6 +65,9 @@ def parser() -> Parser:
             )
         if name in PAGES:
             cmd.add_argument("--cursor", help="the previous page's next value")
+            cmd.add_argument(
+                "--page-size", type=int, default=200, help="1 to 200 rows per request"
+            )
         if name == "init":
             cmd.add_argument("--name")
             cmd.add_argument("--preset", default="lanes@1")
@@ -81,6 +84,11 @@ def parser() -> Parser:
             )
         if name == "move":
             cmd.add_argument("transition")
+            cmd.add_argument(
+                "--details",
+                action="store_true",
+                help="read comment and fields as one JSON object from stdin",
+            )
         if name == "link":
             cmd.add_argument("relation")
             cmd.add_argument("to", metavar="ISSUE")
@@ -108,6 +116,10 @@ def request(argv: Sequence[str]) -> dict[str, Any]:
         raise Usage
     data = vars(parser().parse_args(argv))
     name = data["action"]
+    if any(isinstance(v, str) and not v.strip() for v in data.values()):
+        raise Usage
+    if name in PAGES and not 1 <= data["page_size"] <= 200:
+        raise Usage
     if "key" in data:
         pattern = PROJECT if name in PROJECT_COMMANDS else ISSUE
         if not re.fullmatch(pattern, data["key"]):
@@ -122,7 +134,7 @@ def request(argv: Sequence[str]) -> dict[str, Any]:
         raise Usage
     if name in WRITES:
         data["request_id"] = str(data["request_id"] or uuid.uuid4())
-    if name in ("setup", "create", "edit", "comment"):
+    if name in ("setup", "create", "edit", "comment") or data.get("details"):
         if sys.stdin.isatty():
             raise Usage
         raw = sys.stdin.read()
@@ -141,6 +153,16 @@ def request(argv: Sequence[str]) -> dict[str, Any]:
             if name == "create" and (
                 "project" in doc or "issues" in doc and set(doc) != {"issues"}
             ):
+                raise Usage
+            if name == "create" and "issues" in doc:
+                issues: list[Any] = doc["issues"]
+                if (
+                    type(issues) is not list
+                    or not issues
+                    or any(type(row) is not dict or "project" in row for row in issues)
+                ):
+                    raise Usage
+            if name == "move" and set(doc) - {"comment", "fields"}:
                 raise Usage
             if name == "setup" and (
                 not isinstance(doc.get("project"), dict)

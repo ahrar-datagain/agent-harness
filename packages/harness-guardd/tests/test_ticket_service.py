@@ -428,7 +428,7 @@ def test_protocol_names_and_user_values_are_checked_separately(
         (502, "unknown", "outcome_unknown"),
         (500, "unknown", "outcome_unknown"),
         (409, "idempotency_in_progress", "server_busy"),
-        (409, "condition_failed", "condition_failed"),
+        (409, "transition_unavailable", "condition_failed"),
         (403, "human_required", "human_required"),
         (422, "idempotency_key_reused", "request_changed"),
     ],

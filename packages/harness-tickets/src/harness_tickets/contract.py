@@ -20,6 +20,7 @@ class Problem(ValueError):
     ):
         self.code, self.status, self.retry = code, status, retry
         self.completed: int | None = None
+        self.confirmed: list[str] = []
 
 
 @dataclass(frozen=True, repr=False)
@@ -35,7 +36,9 @@ class Operation:
 def features(document: Document) -> frozenset[str]:
     if document.get("contract") != "1":
         raise Problem("unsupported_contract")
-    values: list[Any] = document.get("features", [])
+    if "features" not in document:
+        raise Problem("invalid_response")
+    values: list[Any] = document["features"]
     if type(values) is not list or not all(type(v) is str for v in values):
         raise Problem("invalid_response")
     return frozenset(values)
@@ -53,7 +56,10 @@ def plan(job: Document) -> Operation:
     if action in PAGES:
         # The service contract accepts keyset pages of 1..200. Pass next back
         # unchanged, so the caller can resume without repeating an earlier page.
-        query["limit"] = "200"
+        size = job.get("page_size", 200)
+        if type(size) is not int or not 1 <= size <= 200:
+            raise Problem("invalid_input")
+        query["limit"] = str(size)
         if job.get("cursor") is not None:
             query["cursor"] = job["cursor"]
     if action == "projects":
@@ -74,9 +80,9 @@ def plan(job: Document) -> Operation:
             ("presets",),
         )
     if action in ("list", "mine"):
-        query["tql"] = f"project = {key}"
+        query["tql"] = f'project = "{key}"'
         if action == "mine":
-            query["tql"] += " AND assignee = currentUser()"
+            query["tql"] += " AND assignee.person = currentUser()"
         return Operation("/issues?" + urlencode(query), "issues", ("issues", "tql"))
     issue = "/issues/" + key
     if action == "view":
@@ -98,8 +104,12 @@ def plan(job: Document) -> Operation:
     if action == "setup":
         if type(job.get("apply")) is not bool or body["project"]["key"] != key:
             raise Problem("invalid_input")
+        if "$schema" in body and type(body["$schema"]) is not str:
+            raise Problem("invalid_input")
+        # The service's optional editor hint is not part of the stored config.
+        # Omit it from the request entirely. All actual fields are screened.
         request = {
-            "config": body,
+            "config": {k: v for k, v in body.items() if k != "$schema"},
             "dry_run": not job["apply"],
             "create_if_missing": version == 0,
             "expected_version": version,
@@ -146,12 +156,14 @@ def plan(job: Document) -> Operation:
         )
     match = f'"v{version}"'
     if action == "move":
+        if set(body) - {"comment", "fields"}:
+            raise Problem("invalid_input")
         return Operation(
             issue + "/transitions",
             "issue",
             ("transitions", "if_match"),
             "POST",
-            {"transition": job["transition"]},
+            {"transition": job["transition"], **body},
             match,
         )
     return Operation(issue, "issue", ("issues", "if_match"), "PATCH", body, match)
