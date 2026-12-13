@@ -101,3 +101,133 @@ def test_zero_workers_do_not_split_the_run(
         original = list(args)
         pytest_load_initial_conftests(args)
         assert args == original
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="Requires the native libproc group listing"
+)
+@pytest.mark.parametrize("sleeper", [False, True])
+def test_native_group_before_and_after_wait(
+    sleeper: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Compare the real kernel readings while the parent still owns the leader."""
+    import os
+    import select
+    import signal
+    import subprocess
+    import time
+    from contextlib import suppress
+
+    listing = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listpgrppids
+    listing.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    listing.restype = ctypes.c_int
+    group = getattr(run, "_mac_group")
+    code = """import os,subprocess,sys,signal
+signal.alarm(15)
+other=0
+if sys.argv[1]=='yes':
+    other=subprocess.Popen([sys.executable,'-c','import time;time.sleep(15)'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).pid
+print(other,flush=True)
+sys.stdin.buffer.read(1)
+os._exit(0)
+"""
+    leader = subprocess.Popen(
+        [sys.executable, "-c", code, "yes" if sleeper else "no"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    other = 0
+
+    def read(stage: str) -> set[int] | None:
+        ctypes.set_errno(0)
+        size = listing(leader.pid, None, 0)
+        sizing_error = ctypes.get_errno()
+        # The fixture owns exactly one or two processes. Also query with
+        # storage when sizing reports zero, so both modes are observable.
+        pids = (ctypes.c_int * max(3, size + 1))()
+        ctypes.set_errno(0)
+        count = listing(leader.pid, pids, ctypes.sizeof(pids))
+        error = ctypes.get_errno()
+        found = set(pids[: max(0, count)])
+        try:
+            actual: set[int] | None = group(leader.pid)
+        except OSError:
+            actual = None
+        with capsys.disabled():
+            print(
+                "native group",
+                stage,
+                "sleeper",
+                sleeper,
+                "size/errno",
+                size,
+                sizing_error,
+                "count/errno",
+                count,
+                error,
+                "leader",
+                leader.pid in found,
+                "member",
+                bool(other and other in found),
+                "reader",
+                len(actual) if actual is not None else "unavailable",
+                flush=True,
+            )
+        return actual
+
+    assert leader.stdin and leader.stdout
+    try:
+        assert select.select([leader.stdout], [], [], 5)[0]
+        other = int(leader.stdout.readline())
+        live = read("live")
+        # A kernel exit notification does not consume wait status. The
+        # leader's PID cannot be reused until we reap it ourselves.
+        queue = getattr(select, "kqueue")
+        event = getattr(select, "kevent")
+        with queue() as events:
+            on_exit = event(
+                leader.pid,
+                filter=getattr(select, "KQ_FILTER_PROC"),
+                flags=getattr(select, "KQ_EV_ADD") | getattr(select, "KQ_EV_ONESHOT"),
+                fflags=getattr(select, "KQ_NOTE_EXIT"),
+            )
+            events.control([on_exit], 0, 1)
+            leader.stdin.close()
+            assert events.control(None, 1, 5)
+        exited = read("exited-unreaped")
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)
+            result = 0
+        except OSError as exc:
+            result = exc.errno
+        with capsys.disabled():
+            print(
+                "native group signal errno",
+                result,
+                "waitid",
+                hasattr(os, "waitid"),
+                flush=True,
+            )
+        assert leader.wait(timeout=5) == 0
+        until = time.monotonic() + 3
+        while sleeper and time.monotonic() < until:
+            try:
+                if not group(leader.pid):
+                    break
+            except OSError:
+                break
+            time.sleep(0.02)
+        empty = read("after-wait")
+        expected = {leader.pid, other} if sleeper else {leader.pid}
+        assert live == expected
+        assert exited == expected
+        assert empty == set()
+    finally:
+        if leader.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(leader.pid, signal.SIGKILL)
+            leader.wait(timeout=5)
+        leader.stdin.close()
+        leader.stdout.close()
