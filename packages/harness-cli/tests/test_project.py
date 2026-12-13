@@ -256,3 +256,80 @@ def test_proposal_preserves_the_accepted_pair_on_another_line(
         assert main(["project", "propose"]) == 0
         data = tomllib.loads(file.read_text())
         assert (data["id"], data["tenant"]) == (PROJECT, TENANT)
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "[gates]\nlocal = [] # review\n",
+        "gates.local = [ # keep this too\n] # review\n",
+        'gates = { "local" = [  ], second = [] } # review\n',
+    ],
+)
+def test_explicit_suite_edit_preserves_the_document(
+    checkout: Repo, layout: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = CONFIG.partition("[gates]")[0] + "# local = []\n"
+    rest = '\n[other]\nlocal = []\nvalue = "kept" # unrelated\n'
+    before = prefix + layout + rest
+    file = configure(checkout, before)
+    original = checkout.git("write-tree")
+    switch = ["project", "propose", "--suite", "pytest"]
+    with patch("builtins.input", return_value="n"):
+        assert main(switch) == 3
+    diff = capsys.readouterr().out
+    assert "--- " + MARKER in diff and "+++ " + MARKER in diff
+    assert '"python -m pytest -q"' in diff
+    assert file.read_text() == before
+    assert main(switch) == 0
+    after = file.read_text()
+    assert after.replace('"python -m pytest -q"', "") == before
+    assert checkout.git("write-tree") == original
+    assert "Saved for review." in capsys.readouterr().out
+    with pytest.raises(HarnessError, match="project_uncommitted"):
+        open_project(approve=True)
+    checkout.git("add", "--", MARKER)
+    checkout.commit()
+    assert main(switch) == 0
+    assert file.read_text() == after
+    assert main(["project", "propose", "--suite", "private"]) == 0
+    assert file.read_text() == before
+
+
+def test_switch_after_private_approval(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    suggest(checkout)
+    assert main(["project", "propose", "--suite", "private"]) == 0
+    checkout.git("add", "--", MARKER)
+    checkout.commit()
+
+    def answer(prompt: str) -> str:
+        return "python -m pytest -q" if "Private command" in prompt else "y"
+
+    with patch("builtins.input", side_effect=answer):
+        assert main(["check", "approve"]) == 0
+    assert "harness project propose --suite pytest" in capsys.readouterr().out
+    assert main(["project", "propose", "--suite", "pytest"]) == 0
+    assert "+local = " in capsys.readouterr().out
+    checkout.git("add", "--", MARKER)
+    checkout.commit()
+    with pytest.raises(HarnessError, match="project_recipe_changed"):
+        open_project()
+
+
+@pytest.mark.parametrize("agent", [True, False])
+def test_approval_explains_terminal_refusal(checkout: Repo, agent: bool) -> None:
+    configure(checkout)
+    if agent:
+        checkout.env["CLAUDECODE"] = "never-echo"
+    _, out = checkout.call(
+        [sys.executable, "-m", "harness_cli", "check", "approve"], ok=2, data=b"y\n"
+    )
+    assert (
+        "This terminal was started by an agent"
+        if agent
+        else "without pipes or redirection"
+    ) in out
+    assert "No approval saved." in out and "never-echo" not in out
+    assert not paths.resolve().decisions_dir.exists()

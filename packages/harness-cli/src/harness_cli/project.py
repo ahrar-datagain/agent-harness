@@ -49,6 +49,7 @@ _MESSAGES = {
     "project_conflict": "Project settings conflict. Confirm the agreed project file and checkout before continuing.",
     "project_changed": "Project settings or local consent changed. Review them and try again.",
     "project_invalid": "Project settings are invalid or unsafe. Review the project file and local setup.",
+    "project_line_endings": "Could not confirm the project file's line endings. Check the Git attributes and line-ending settings.",
     "project_uncommitted": "Commit the agreed project file and resolve local changes before using it.",
     "project_no_repository": "Open a Git working folder and try again.",
     "leak_denylist_missing": "The enrolled private-name list is missing. Restore it and try again.",
@@ -265,7 +266,9 @@ def _administration(
     """Verification can inspect a stopped history. Intake still needs consent."""
     require(type(args) is Administration and args.operation in ("verify", "read"))
     try:
-        current = resolve_project(locations, purpose="inspect")
+        current = resolve_project(
+            locations, purpose="verify" if args.operation == "verify" else "inspect"
+        )
     except HarnessError as exc:
         if exc.code != "project_no_repository":
             raise
@@ -336,7 +339,9 @@ def open_project(
         desc = current.descriptor(policy.rules, purpose)
         local = current.enrollment
         if approve:
-            require(terminal.person_present(), "project_declined")
+            if reason := terminal.refusal():
+                print(reason)
+                raise HarnessError("project_declined")
             if not local or not local.enabled:
                 print(
                     "Join the same project or Start a separate project. Choose separate for a fork."
@@ -470,6 +475,41 @@ def _new(project: Project, tenant: str | None, suite: str | None) -> bytes:
     ).encode()
 
 
+def _change_suite(desc: Descriptor, suite: str) -> bytes:
+    """Edit just the local array, preserving the rest of the user's TOML."""
+    if (suite == "pytest") == bool(desc.argv):
+        return desc.raw
+    raw = desc.raw
+    # Ask the TOML reader which array is gates.local. Number each array by
+    # its byte position in a throwaway parse. No dependency on table layout,
+    # key quoting or the presence of other arrays named local.
+    tagged = re.sub(rb"=[ \t]*\[", lambda m: m[0] + str(m.end()).encode() + b",", raw)
+    start = tomllib.loads(tagged.decode())["gates"]["local"][0]
+    require(type(start) is int)
+    if suite == "pytest":
+        changed = raw[:start] + f'"{PYTEST}"'.encode() + raw[start:]
+    else:
+        # The validated array contains exactly one audited command. A hash
+        # or closing bracket can only be in a comment or end the array.
+        pieces: list[bytes] = []
+        for match in re.compile(rb"#[^\r\n]*|\]|[^#\]\r\n]+|[\r\n]+").finditer(
+            raw, start
+        ):
+            part = match[0]
+            if part == b"]":
+                break
+            if not part.startswith(b"#") and part.strip():
+                part = part.replace(part.strip(), b"")
+            pieces.append(part)
+        else:
+            raise HarnessError("project_invalid")
+        changed = raw[:start] + b"".join(pieces) + raw[match.start() :]
+    expected = tomllib.loads(raw.decode())
+    expected["gates"]["local"] = [PYTEST] if suite == "pytest" else []
+    require(tomllib.loads(changed.decode()) == expected)
+    return changed
+
+
 def _separate(desc: Descriptor) -> bytes:
     before = tomllib.loads(desc.raw.decode())
     raw = desc.raw
@@ -520,6 +560,8 @@ def _proposal(
         raw = supplied.raw
     elif previous:
         raw = _separate(previous) if separate else previous.raw
+        if suite is not None:
+            raw = _change_suite(previous, suite)
     else:
         raw = _new(project, tenant, suite)
     descriptor = describe(raw, policy.rules)

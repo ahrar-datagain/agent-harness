@@ -11,6 +11,8 @@ harness project propose --suite pytest
 harness project propose --suite private
 ```
 
+To switch an existing setup, use the same commands. Review the difference, save it, commit the shared file and approve the new suite. The proposal keeps the original IDs, comments and other settings.
+
 A private suite leaves the shared command list empty. Choose the actual command locally during approval. Only its exit is reported. The shared recipe accepts the exact direct pytest command. Keep executable paths, arguments and environment settings out of the shared file.
 
 If your team already has a tenant identifier, pass its approved 64 lowercase hexadecimal characters with `--tenant`. New identifiers are random. Repeating the proposal preserves existing identifiers and unrelated settings. Review the entire preview for private information. At **Save for review?** press Enter to leave the checkout alone or type **y** to save. The command never stages or commits anything. Review and commit `.agent-harness/project.toml` with the team. A saved draft cannot enable recording.
@@ -35,7 +37,7 @@ Local approval helps prevent mistakes. It cannot prove who was at the terminal o
 
 ## Check the records
 
-Run `harness decision verify` in an enrolled checkout to inspect its local history. This also works after `harness project off`. Verification reports problems and leaves the records untouched. Exit 3 means at least one record needs attention. This operation never approves or runs tests.
+Run `harness decision verify` in an enrolled checkout to inspect its local history. After `harness project off`, verification uses the retained local project even if you have switched branches or edited the project file. Verification reports problems and leaves the records untouched. Exit 3 means at least one record needs attention. This operation never approves or runs tests.
 
 For offline administration or before first enrollment, supply the complete selection.
 

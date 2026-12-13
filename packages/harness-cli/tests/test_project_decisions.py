@@ -161,3 +161,30 @@ def test_explicit_missing_list_cannot_become_builtin_only(
     assert json.loads(capsys.readouterr().out)["examined"] == 1
     assert main(["decision", "verify", *bound]) == 1
     assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_stopped_verification_follows_the_kept_history(
+    bound: list[str],
+    call: Invocation,
+    committed: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from harness_core.leak.repository import Repository
+
+    local = enroll()
+    assert main(["project", "off"]) == 0
+    repo = Repository.current()
+    marker = repo.root / ".agent-harness/project.toml"
+    marker.write_text(marker.read_text().replace(local.project, "b" * 64))
+    if committed:
+        repo.run("add", "--", ".agent-harness/project.toml")
+        repo.run("commit", "-qm", "different project")
+    capsys.readouterr()
+    for selection in ([], bound):
+        assert main(["decision", "verify", *selection]) == 0
+        assert json.loads(capsys.readouterr().out)["examined"] == 1
+    bound[3] = "b" * 64
+    assert main(["decision", "verify", *bound]) == 1
+    assert call.execute("progress") == 1
+    assert not capsys.readouterr().out

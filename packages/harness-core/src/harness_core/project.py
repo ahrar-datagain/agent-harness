@@ -6,7 +6,7 @@ import os
 import re
 import stat
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -21,7 +21,7 @@ MARKER = ".agent-harness/project.toml"
 SCHEMA = "agent-harness/project/1"
 PYTEST = "python -m pytest -q"
 _HEX = re.compile("[0-9a-f]{64}")
-type Purpose = Literal["use", "approve", "propose", "off", "inspect"]
+type Purpose = Literal["use", "approve", "propose", "off", "inspect", "verify"]
 
 
 def require(condition: bool, code: str = "project_invalid") -> None:
@@ -55,6 +55,7 @@ class Snapshot:
     info: os.stat_result = field(compare=False)
     raw: bytes
     key: tuple[int, ...]
+    committed: bytes | None = None
 
 
 def regular(path: Path, *, private: bool = False) -> Snapshot | None:
@@ -147,6 +148,11 @@ class Project:
         if self.marker is None:
             raise HarnessError("project_missing")
         desc = describe(self.marker.raw, rules)
+        if self.marker.committed is not None:
+            # Consent follows the committed recipe across checkout EOL settings.
+            desc = replace(
+                desc, digest=hashlib.sha256(self.marker.committed).hexdigest()
+            )
         local = self.enrollment
         if local and (local.tenant, local.project) != (desc.tenant, desc.project):
             # A stopped checkout may explicitly join a newly agreed project.
@@ -214,10 +220,86 @@ def _checkout() -> tuple[Repository, str, str]:
     return repo, common, here
 
 
-def local_git(repo: Repository, *args: str, missing: bool = False) -> bytes:
+def local_git(
+    repo: Repository, *args: str, missing: bool = False, data: bytes = b""
+) -> bytes:
     return repo.run(
-        "--no-optional-locks", "-c", "core.fsmonitor=false", *args, missing=missing
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        *args,
+        missing=missing,
+        data=data,
     )
+
+
+def checkout_crlf(
+    repo: Repository, commit: str, names: tuple[str, ...]
+) -> frozenset[str]:
+    """Paths eligible for Git's built-in LF to CRLF conversion.
+
+    Ask about the pinned tree, never run a project's clean or smudge command.
+    Callers still have to match the complete converted bytes to the exact blob.
+    """
+    if not names:
+        return frozenset()
+    try:
+        config = local_git(
+            repo,
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^core\.(autocrlf|eol)$",
+            missing=True,
+        )
+        settings = {
+            key: value.lower() if sep else b"true"
+            for row in config.split(b"\0")
+            if row
+            for key, sep, value in [row.partition(b"\n")]
+        }
+        auto = settings.get(b"core.autocrlf", b"false")
+        enabled = auto in (b"true", b"yes", b"on", b"1")
+        text_crlf = enabled or (
+            auto in (b"false", b"no", b"off", b"0", b"")
+            and settings.get(b"core.eol") == b"crlf"
+        )
+        attrs = ("text", "eol", "crlf", "filter", "ident", "working-tree-encoding")
+        result = local_git(
+            repo,
+            "check-attr",
+            "--source=" + oid(commit),
+            "-z",
+            "--stdin",
+            *attrs,
+            data=b"".join(os.fsencode(name) + b"\0" for name in names),
+        )
+        rows = iter(result.split(b"\0"))
+        eligible: set[str] = set()
+        for name in names:
+            values: list[bytes] = []
+            for attr in attrs:
+                require(
+                    next(rows) == os.fsencode(name) and next(rows) == attr.encode(),
+                    "project_line_endings",
+                )
+                values.append(next(rows))
+            text, eol, legacy, *other = values
+            if any(value not in (b"unset", b"unspecified") for value in other):
+                continue
+            if text == b"unspecified":
+                text = legacy
+            if text not in (b"set", b"auto", b"unspecified"):
+                continue
+            if eol == b"crlf" or (
+                eol in (b"unset", b"unspecified")
+                and (enabled if text == b"unspecified" else text_crlf)
+            ):
+                eligible.add(name)
+        require(next(rows) == b"" and next(rows, None) is None, "project_line_endings")
+        return frozenset(eligible)
+    except leak.LeakError, StopIteration, ValueError:
+        raise HarnessError("project_line_endings") from None
 
 
 def _head(repo: Repository) -> str | None:
@@ -267,23 +349,32 @@ def _marker(repo: Repository, head: str | None, draft: bool) -> Snapshot | None:
             raise HarnessError("project_uncommitted")
         info, raw = actual.info, actual.raw
         mode = b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
-        # Compare actual bytes without asking Git to apply working-tree filters,
-        # ignore index flags, or trust cached mtimes.
-        blob = (
-            hashlib.new(
-                "sha1" if len(head or "") == 40 else "sha256",
-                b"blob %d\0" % len(raw) + raw,
-            )
-            .hexdigest()
-            .encode()
-        )
+        assert head is not None
+        blob = entry.partition(b"\t")[0].split()[-1]
         suffix = b"\t" + MARKER.encode() + b"\0"
         require(
             entry == mode + b" blob " + blob + suffix
             and index == mode + b" " + blob + b" 0" + suffix,
             "project_uncommitted",
         )
-        require(local_git(repo, "cat-file", "blob", blob.decode()) == raw)
+        expected = local_git(repo, "cat-file", "blob", oid(blob.decode("ascii")))
+        algorithm = "sha1" if len(head) == 40 else "sha256"
+        require(
+            hashlib.new(algorithm, b"blob %d\0" % len(expected) + expected)
+            .hexdigest()
+            .encode()
+            == blob
+        )
+        if expected != raw:
+            lf = expected.replace(b"\r\n", b"\n")
+            require(raw.replace(b"\r\n", b"\n") == lf, "project_uncommitted")
+            require(
+                lf == expected
+                and raw == lf.replace(b"\n", b"\r\n")
+                and MARKER in checkout_crlf(repo, head, (MARKER,)),
+                "project_line_endings",
+            )
+            actual = replace(actual, committed=expected)
     require(_stage(repo) == index and _head(repo) == head, "project_changed")
     return actual
 
@@ -291,16 +382,20 @@ def _marker(repo: Repository, head: str | None, draft: bool) -> Snapshot | None:
 def resolve_project(locations: HarnessPaths, *, purpose: Purpose = "use") -> Project:
     """Resolve the nearest Git root once. A draft can only be used for proposal."""
     try:
-        require(purpose in ("use", "approve", "propose", "off", "inspect"))
+        require(purpose in ("use", "approve", "propose", "off", "inspect", "verify"))
         repo, common, here = _checkout()
         enrollment = _enrollment(locations.project_enrollment(common), common)
-        if purpose == "off":
+        if purpose == "off" or (
+            purpose == "verify" and enrollment and not enrollment.enabled
+        ):
             return Project(repo, common, here, enrollment)
         head = _head(repo)
         marker = _marker(repo, head, purpose == "propose")
         external = regular(locations.project_descriptor(common), private=True)
         if marker and external:
-            require(marker.raw == external.raw, "project_conflict")
+            require(
+                (marker.committed or marker.raw) == external.raw, "project_conflict"
+            )
         require(_checkout() == (repo, common, here), "project_changed")
         return Project(
             repo, common, here, enrollment, head, marker or external, bool(external)

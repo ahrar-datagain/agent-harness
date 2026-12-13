@@ -445,3 +445,87 @@ def test_case_insensitive_checkout_spelling(
     assert current.worktree_id == original.worktree_id
     with current.writing():
         pass
+
+
+@pytest.mark.parametrize("conversion", ["autocrlf", "attribute"])
+def test_clean_checkout_line_endings(checkout: Repo, conversion: str) -> None:
+    if conversion == "autocrlf":
+        checkout.git("config", "core.autocrlf", "true")
+    else:
+        checkout.add(".gitattributes", MARKER + " text eol=crlf\n")
+    marker = configure(checkout)
+    approved = enroll()
+    marker.unlink()
+    checkout.git("checkout-index", "-u", "--", MARKER)
+    assert marker.read_bytes() == CONFIG.replace("\n", "\r\n").encode()
+    assert not checkout.git("status", "--porcelain")
+    assert open_project().descriptor_digest == approved.descriptor_digest
+    marker.write_bytes(marker.read_bytes() + b"# edited\r\n")
+    with pytest.raises(HarnessError, match="project_uncommitted"):
+        open_project()
+
+
+def test_line_endings_without_policy_or_with_a_filter(checkout: Repo) -> None:
+    marker = configure(checkout)
+    marker.write_bytes(CONFIG.replace("\n", "\r\n").encode())
+    with pytest.raises(HarnessError, match="project_line_endings"):
+        open_project(approve=True)
+    checkout.add(".gitattributes", MARKER + " text eol=crlf filter=example\n")
+    checkout.commit()
+    checkout.git("config", "filter.example.smudge", "touch ran; cat")
+    with pytest.raises(HarnessError, match="project_line_endings"):
+        open_project(approve=True)
+    assert not (checkout.root / "ran").exists()
+
+
+def test_committed_recipe_change_needs_new_consent(checkout: Repo) -> None:
+    configure(checkout)
+    initial = enroll()
+    configure(checkout, CONFIG.replace('"python -m pytest -q"', ""))
+    with pytest.raises(HarnessError, match="project_recipe_changed"):
+        open_project()
+    assert enroll().generation != initial.generation
+
+
+@pytest.mark.parametrize("subject", ["enrollment", "external", "folder"])
+def test_rejects_nonprivate_project_data(checkout: Repo, subject: str) -> None:
+    checkout.add("readme", "example")
+    checkout.commit()
+    source = checkout.home / "approved.toml"
+    source.write_text(CONFIG)
+    assert main(["project", "propose", "--external", str(source)]) == 0
+    project = enroll()
+    record = project.paths.project_enrollment(project.common_id)
+    target = {
+        "enrollment": record,
+        "external": project.paths.project_descriptor(project.common_id),
+        "folder": record.parent,
+    }[subject]
+    target.chmod(0o755 if subject == "folder" else 0o644)
+    with pytest.raises(HarnessError, match="project_invalid"):
+        open_project()
+
+
+@pytest.mark.parametrize("count", [1, 1000])
+def test_checkout_crlf_uses_one_pinned_attribute_batch(
+    checkout: Repo, count: int
+) -> None:
+    from harness_core import project
+    from harness_core.leak.repository import Repository
+
+    checkout.add(
+        ".gitattributes",
+        "*.txt text eol=crlf\n*.data -text\n*.src text eol=lf\n*.md filter=sample\n",
+    )
+    checkout.commit()
+    head = checkout.git("rev-parse", "HEAD")
+    (checkout.root / ".gitattributes").write_text("* -text\n")
+    checkout.git("config", "core.autocrlf", "true")
+    repo = Repository.current()
+    targets = tuple(f"case {i}.txt" for i in range(count))
+    others = ("x.data", "x.src", "x.md")
+    with patch.object(project, "local_git", wraps=project.local_git) as run:
+        assert project.checkout_crlf(repo, head, ()) == frozenset()
+        assert not run.called
+        assert project.checkout_crlf(repo, head, targets + others) == frozenset(targets)
+        assert run.call_count == 2
