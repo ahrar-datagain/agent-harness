@@ -258,3 +258,54 @@ os._exit(0)
             leader.wait(timeout=5)
         leader.stdin.close()
         leader.stdout.close()
+
+
+@pytest.mark.parametrize("case", ["exited", "live", "unknown", "timeout"])
+def test_group_signal_requires_a_possible_live_target(case: str) -> None:
+    """Replay the native readings while a real group leader has wait status."""
+    import errno
+    import os
+    import time
+    from unittest.mock import patch
+
+    calls = 0
+
+    def members(pid: int) -> set[int]:
+        nonlocal calls
+        calls += 1
+        if case == "unknown":
+            raise OSError
+        if calls == 1:
+            return {pid, pid + 1} if case == "live" else {pid}
+        return set()
+
+    original = os.killpg
+
+    def signal_group(pid: int, sig: int) -> None:
+        if case == "timeout":
+            original(pid, sig)
+        else:
+            raise PermissionError(errno.EPERM, "group")
+
+    from tempfile import TemporaryDirectory
+
+    with (
+        TemporaryDirectory() as work,
+        patch.object(sys, "platform", "darwin"),
+        patch.object(run, "_continuous", side_effect=time.monotonic),
+        patch.object(run, "_mac_group", side_effect=members),
+        patch.object(os, "killpg", side_effect=signal_group) as sent,
+    ):
+        waiting = case == "timeout"
+        result = run.run_suite(
+            (sys.executable, "-c", "import time;time.sleep(3)" if waiting else "pass"),
+            Path(work),
+            timeout=0.25 if waiting else 10,
+        )
+    if case == "exited":
+        assert result.cleaned and not result.remaining and result.code == 0
+        sent.assert_not_called()
+    elif case == "timeout":
+        assert result.status == 124 and sent.call_count == 1
+    else:
+        assert not result.cleaned and sent.call_count == 1

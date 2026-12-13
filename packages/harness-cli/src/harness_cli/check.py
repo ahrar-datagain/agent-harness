@@ -146,7 +146,34 @@ def _settings(
             lines.append("Review every missing test before replacing the list.")
         if report.controls != earlier.controls:
             lines.append("Selection or retry settings changed.")
+    folders = ["."]
+    for (_, reason), shown in zip(
+        report.roots, status.visible(p, [r[0] for r in report.roots]), strict=True
+    ):
+        title = label(shown)
+        source = {
+            "person": "you selected it",
+            "pytest": "pytest pythonpath",
+            "build": "installed build of this project",
+            "path": f"this environment imports from {title}",
+            "editable": f"this environment imports from {title}",
+        }[reason]
+        folders.append(f"{title} ({source})")
+    lines.insert(0, "Imports from the copy: " + ", ".join(folders))
+    if report.unclear:
+        shown_names = status.visible(p, [v for pair in report.unclear for v in pair])
+        for i in range(0, len(shown_names), 2):
+            title = label(shown_names[i])
+            package = label(shown_names[i + 1])
+            lines.extend(
+                [
+                    f"Ownership of {package} is uncertain. Use harness check approve --source {shlex.quote(title)} to take it from the copy.",
+                    f"Without that option, the installed package keeps the name {package}.",
+                ]
+            )
     print(status.screened(p, lines))
+    if report.unclear:
+        _confirm("Keep the installed packages for these names?")
 
 
 def _exceptions(
@@ -234,14 +261,14 @@ def approve(options: argparse.Namespace) -> int:
         + (", ".join(names) if names else "none. Use --env NAME to select one."),
     ]
     if selected:
-        safe_roots = status.visible(p, roots)
         lines.append(
             "Pytest starts at the copied project root. Settings in parent folders are excluded."
         )
-        lines.append(
-            "Import from the copy first: "
-            + ", ".join([".", *(r or "private source folder" for r in safe_roots)])
-        )
+        if sources:
+            lines.append(
+                "Requested source folders: "
+                + ", ".join(v or "private" for v in status.visible(p, sources))
+            )
     elif runner.direct(argv):
         lines.append(
             "This command will be reported by its result only. For test counts, set the project's suite to pytest with harness project propose --suite pytest."
@@ -260,6 +287,7 @@ def approve(options: argparse.Namespace) -> int:
                     root,
                     timeout=budget,
                     collect=True,
+                    diagnostics=True,
                     checkout=p.repo.root,
                     roots=roots,
                     passthrough=names,
@@ -270,7 +298,7 @@ def approve(options: argparse.Namespace) -> int:
                 report
                 and report.external
                 and (
-                    report.external in roots
+                    report.external in roots.candidates
                     or any(
                         name.startswith(report.external + "/") for name in snap.files
                     )
@@ -330,6 +358,7 @@ def approve(options: argparse.Namespace) -> int:
                         timeout=budget,
                         collect=True,
                         full_collection=True,
+                        diagnostics=True,
                         checkout=p.repo.root,
                         roots=roots,
                         passthrough=names,

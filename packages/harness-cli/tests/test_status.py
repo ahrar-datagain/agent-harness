@@ -146,10 +146,14 @@ def test_working_import_gets_its_own_warning(
 ) -> None:
     (checkout.root / "src").mkdir()
     checkout.add("src/example_source.py", "answer=41\n")
-    approval(
-        checkout,
+    from .test_project_resolution import configure
+
+    checkout.add(
+        "test_demo.py",
         "def test_main():\n    import example_source\n    assert example_source.answer in (41,42)\n",
     )
+    configure(checkout)
+    assert main(["check", "approve", "--source", "src"]) == 0
     assert main(["check"]) == 0
     assert "1 of 1 passed." in capsys.readouterr().out
     checkout.add(

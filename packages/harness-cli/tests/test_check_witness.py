@@ -216,10 +216,7 @@ def test_copy_beats_an_early_editable_finder(
     (site,) = (env / "lib").glob("python*/site-packages")
     (checkout.root / "src/example").mkdir(parents=True)
     checkout.add("src/example/__init__.py", "answer=42\n")
-    other = checkout.home / "older"
-    other.mkdir()
-    module = other / "__init__.py"
-    module.write_text("answer=42\n")
+    module = checkout.root / "src/example/__init__.py"
     (site / "finder.py").write_text(f"""import sys,importlib.util
 class Finder:
     def find_spec(self,name,*args):
@@ -234,6 +231,7 @@ sys.meta_path.insert(0,Finder())
     assert main(["check"]) == 0
     checkout.add("src/example/__init__.py", "answer=0\n")
     checkout.commit()
+    module.write_text("answer=42\n")
     capsys.readouterr()
     assert main(["check"]) == 1
     assert "1 of 1 failed." in capsys.readouterr().out
@@ -249,7 +247,7 @@ def test_source_layout_and_an_older_install(
         "test_demo.py", "import sample\ndef test_checked():assert sample.answer==42\n"
     )
     configure(checkout)
-    options = ["--source", folder] if folder == "custom" else []
+    options = ["--source", folder]
     assert main(["check", "approve", *options]) == 0
     assert folder in capsys.readouterr().out
     assert main(["check"]) == 0
@@ -339,7 +337,11 @@ def test_both():
     checkout.call(argv)
     before: dict[str, str] = json.loads(output.read_text())
     output.unlink()
-    seen = run_suite(argv, checkout.root, timeout=20, roots=("src",))
+    from harness_evidence.workspace import SourceRoots
+
+    seen = run_suite(
+        argv, checkout.root, timeout=20, roots=SourceRoots(explicit=("src",))
+    )
     after: dict[str, str] = json.loads(output.read_text())
     assert seen.code == 0 and seen.gap is None
     assert before["shared.dependency"] == str(site / "shared" / "dependency.py")

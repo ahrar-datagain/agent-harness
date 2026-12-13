@@ -93,6 +93,27 @@ def test_correct():assert example.answer==42
         "editable" if edit else "wheel",
         flush=True,
     )
+    public = child(
+        base,
+        program,
+        "-c",
+        """import importlib.metadata as md, importlib.util as u,sys,json
+from pathlib import Path
+from urllib.parse import unquote,urlparse
+spec=u.find_spec('example')
+project=Path(sys.argv[1]).resolve()
+source=project/sys.argv[2]
+orig=Path(spec.origin).resolve()
+url=json.loads(md.distribution('example').read_text('direct_url.json'))
+print('source on path',any(Path(p).resolve()==source for p in sys.path),
+    'resolved in project',orig.is_relative_to(project),
+    'distribution matches', 'example' in md.packages_distributions().get('example', []),
+    'install origin matches',Path(unquote(urlparse(url['url']).path)).resolve()==project)
+""",
+        str(project),
+        layout or ".",
+    )
+    print("public evidence", public.strip(), flush=True)
     linked = base / "linked"
     git(project, "worktree", "add", "--detach", "-q", str(linked), "HEAD")
     for number, root in enumerate((project, linked, linked)):
@@ -114,6 +135,12 @@ def test_correct():assert example.answer==42
                 )
             print("copy", number, "exit", result.status, "gap", result.gap, flush=True)
             assert result.code == int(number == 2) and result.report and not result.gap
+            reason = dict(result.report.roots).get(layout, "root")
+            print("copy source evidence", reason, flush=True)
+            if layout:
+                assert reason in (("path", "editable") if edit else ("build",))
+            else:
+                assert not result.report.roots
             assert result.report.attempts[0].outcome == (
                 "failed" if number == 2 else "passed"
             )

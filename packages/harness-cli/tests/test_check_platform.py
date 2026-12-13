@@ -116,21 +116,17 @@ def test_unavailable_group_listing_preserves_observed_tests(
     assert out.count("Clean-up could not be verified.") == 2
 
 
-def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
+def terminal_command(checkout: Repo, *args: str) -> tuple[int, bytes]:
     import errno
     import select
     import time
 
-    from .test_project_resolution import configure
-
-    checkout.add("test_demo.py", "def test_ready(): pass\n")
-    configure(checkout)
     master, slave = os.openpty()
     proc = None
     data = bytearray()
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "harness_cli", "check", "approve"],
+            [sys.executable, "-m", "harness_cli", *args],
             env=checkout.env,
             cwd=checkout.root,
             stdin=slave,
@@ -140,7 +136,7 @@ def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
         )
         os.close(slave)
         slave = -1
-        os.write(master, b"y\ny\ny\ny\n")
+        os.write(master, b"y\n" * 8)
         end = time.monotonic() + 45
         while True:
             left = end - time.monotonic()
@@ -154,8 +150,7 @@ def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
             if not block:
                 break
             data.extend(block)
-        assert proc.wait(timeout=5) == 0 and b"Approved locally." in data
-        assert b"Collect now?" in data and b"1 test found." in data
+        return proc.wait(timeout=5), bytes(data)
     finally:
         if proc and proc.poll() is None:
             with suppress(ProcessLookupError):
@@ -164,6 +159,16 @@ def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
         if slave >= 0:
             os.close(slave)
         os.close(master)
+
+
+def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
+    from .test_project_resolution import configure
+
+    checkout.add("test_demo.py", "def test_ready(): pass\n")
+    configure(checkout)
+    rc, data = terminal_command(checkout, "check", "approve")
+    assert rc == 0 and b"Approved locally." in data
+    assert b"Collect now?" in data and b"1 test found." in data
     _, out = checkout.call([sys.executable, "-m", "harness_cli", "check"])
     assert "1 of 1 passed." in out
 

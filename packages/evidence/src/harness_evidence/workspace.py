@@ -6,7 +6,7 @@ import stat
 import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -29,6 +29,8 @@ class Snapshot:
     working: str | None
     dirty: bool | None
     declared: tuple[str, ...] = ()
+    distribution: str | None = None
+    related: str | None = field(default=None, repr=False)
 
 
 def _rev(repo: Repository, value: str) -> str:
@@ -201,8 +203,18 @@ def snapshot(repo: Repository) -> Snapshot:
     except OSError, ValueError, HarnessError:
         # A concurrent workspace can be unknown even for a verifiable commit.
         working, dirty = None, None
+    declared, distribution = _declared_roots(repo, files)
+    related = repo.common.parent if repo.common.name == ".git" else repo.root
     return Snapshot(
-        commit, root, digest, files, working, dirty, _declared_roots(repo, files)
+        commit,
+        root,
+        digest,
+        files,
+        working,
+        dirty,
+        declared,
+        distribution,
+        str(related) if related != repo.root else None,
     )
 
 
@@ -211,13 +223,17 @@ class Changes:
     created: int = 0
 
 
-def _declared_roots(repo: Repository, files: dict[str, Entry]) -> tuple[str, ...]:
+def _declared_roots(
+    repo: Repository, files: dict[str, Entry]
+) -> tuple[tuple[str, ...], str | None]:
     """Only plain root declarations in the pinned project metadata."""
     if "pyproject.toml" not in files:
-        return ()
+        return (), None
     raw = repo.run("cat-file", "blob", files["pyproject.toml"][1])
     try:
-        tool: Any = tomllib.loads(raw.decode("utf-8")).get("tool", {})
+        doc = tomllib.loads(raw.decode("utf-8"))
+        tool: Any = doc.get("tool", {})
+        name = doc.get("project", {}).get("name") or tool.get("poetry", {}).get("name")
         setup = tool.get("setuptools", {})
         locations: list[Any] = [
             setup.get("package-dir", {}).get(""),
@@ -240,7 +256,7 @@ def _declared_roots(repo: Repository, files: dict[str, Entry]) -> tuple[str, ...
             if isinstance(path, str):
                 locations.append(str(Path(path).parent))
     except ValueError, TypeError, AttributeError:
-        return ()
+        return (), None
     return tuple(
         sorted(
             {
@@ -251,11 +267,21 @@ def _declared_roots(repo: Repository, files: dict[str, Entry]) -> tuple[str, ...
                 and tree.valid_path(s.rstrip("/"))
             }
         )
-    )
+    ), name if type(name) is str else None
 
 
-def source_roots(pinned: Snapshot, extra: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """The selected source layout is shown to the person during approval."""
+@dataclass(frozen=True)
+class SourceRoots:
+    """Candidates are places to look for evidence, never automatic path additions."""
+
+    candidates: tuple[str, ...] = ()
+    explicit: tuple[str, ...] = ()
+    distribution: str | None = None
+    related: str | None = field(default=None, repr=False)
+
+
+def source_roots(pinned: Snapshot, extra: tuple[str, ...] = ()) -> SourceRoots:
+    """Find Python folders to inspect. The project interpreter decides what resolves."""
     roots: set[str] = set()
     supplied = set(extra)
     if len(supplied) != len(extra) or any(not tree.valid_path(s) for s in supplied):
@@ -263,7 +289,9 @@ def source_roots(pinned: Snapshot, extra: tuple[str, ...] = ()) -> tuple[str, ..
     candidates = supplied.union(pinned.declared)
     for name in pinned.files:
         parts = name.split("/")
-        if candidates and name.endswith(".py"):
+        if not name.endswith(".py"):
+            continue
+        if candidates:
             roots.update(str(p) for p in Path(name).parents if str(p) in candidates)
         if parts[0] in ("src", "lib") and len(parts) > 1:
             roots.add(parts[0])
@@ -271,7 +299,7 @@ def source_roots(pinned: Snapshot, extra: tuple[str, ...] = ()) -> tuple[str, ..
             roots.add("/".join(parts[:3]))
     if not supplied <= roots:
         raise HarnessError("check_source")
-    return tuple(sorted(roots))
+    return SourceRoots(tuple(sorted(roots)), extra, pinned.distribution, pinned.related)
 
 
 def _created(root: Path, pinned: Snapshot, names: set[str]) -> int:

@@ -94,6 +94,9 @@ class Report:
     kinds: tuple[str, ...] = ()
     external: str | None = None
     outside_call: bool = False
+    roots: tuple[tuple[str, str], ...] = ()
+    unclear: tuple[tuple[str, str], ...] = ()
+    missing_source: bool = False
 
 
 _stream: BinaryIO
@@ -261,41 +264,197 @@ _outside: set[str] = set()
 
 
 def _provided(name: str) -> str | None:
+    if name.partition(".")[0] in sys.stdlib_module_names:
+        return None
     if name in _modules_in_copy:
         return _modules_in_copy[name]
     return _packages.get(name.partition(".")[0])
 
 
-def _map_sources() -> None:
-    """Resolve each directory prefix once against actual import roots."""
-    roots: dict[tuple[str, ...], str] = {(): "."}
-    for path in json.loads(os.environ.pop("HARNESS_SOURCES", "[]")):
-        roots[tuple(path.split("/"))] = path
+_worktrees: tuple[str, ...] = ()
+_environment: tuple[str, ...] = ()
+_roots: dict[str, str] = {}
+_undecided: list[tuple[str, str]] = []
+_installed_names: set[str] = set()
+_missing_source = False
+
+
+def _project_path(path: str) -> str | None:
+    actual = os.path.realpath(path)
+    if actual.startswith(_environment):
+        return None
+    for top in _worktrees:
+        if actual.startswith(top):
+            return actual[len(top) :]
+    return None
+
+
+def _distribution(name: str) -> str:
+    return re.sub("[-_.]+", "-", name).lower()
+
+
+def _installed(project: str | None) -> tuple[set[str], set[str]]:
+    """One public metadata inventory. A wheel and an editable can supply different hints."""
+    from importlib import metadata
+    from urllib.parse import unquote, urlsplit
+
+    owned: set[str] = set()
+    for dist in metadata.distributions():
+        name = dist.name
+        if not name:
+            continue
+        if project and _distribution(name) == _distribution(project):
+            owned.add(_distribution(name))
+            continue
+        raw = dist.read_text("direct_url.json")
+        if raw:
+            location: str = json.loads(raw).get("url", "")
+            url = urlsplit(location)
+            if (
+                url.scheme == "file"
+                and not url.netloc
+                and os.path.realpath(unquote(url.path)) + os.sep in _worktrees
+            ):
+                owned.add(_distribution(name))
+    if not owned and not project:
+        return set(), set()
+    mapping = metadata.packages_distributions()
+    return {
+        name
+        for name, distributions in mapping.items()
+        if any(_distribution(d) in owned for d in distributions)
+    }, set(mapping)
+
+
+def _path_position() -> int:
+    # The interpreter supplies its own standard-library paths. A guessed
+    # installation prefix misses framework builds and virtual environments.
+    import sysconfig
+
+    system = {
+        os.path.realpath(s)
+        for s in (
+            sysconfig.get_path("stdlib"),
+            sysconfig.get_path("platstdlib"),
+            sysconfig.get_config_var("DESTSHARED"),
+        )
+        if s
+    }
+    indices = [i for i, p in enumerate(sys.path) if os.path.realpath(p) in system]
+    return max(indices) + 1 if indices else len(sys.path)
+
+
+def _map_sources(config: Any) -> None:
+    """Discover the active paths before installing the copy's finder."""
+    import importlib.util
+    import sysconfig
+
+    global _worktrees, _environment, _missing_source
+    spec = json.loads(os.environ.pop("HARNESS_SOURCES"))
+    _worktrees = tuple(
+        dict.fromkeys(
+            os.path.realpath(p) + os.sep
+            for p in (_checkout, spec["related"])
+            if p and os.path.realpath(p) + os.sep != _copy
+        )
+    )
+    _environment = tuple(
+        os.path.realpath(p) + os.sep
+        for p in (
+            sys.prefix,
+            sysconfig.get_path("purelib"),
+            sysconfig.get_path("platlib"),
+        )
+        if p
+    )
+    candidates = set(spec["candidates"])
+    project = spec["distribution"]
+    # Directory inventory is shared by candidate discovery and the origin map.
+    directories: dict[str, list[str]] = {}
+    names: dict[str, list[str]] = defaultdict(list)
 
     def failed(error: OSError) -> None:
         raise error
 
-    for folder, _, files in os.walk(_copy, onerror=failed):
-        relative = os.path.relpath(folder, _copy)
+    for directory, subdirs, files in os.walk(_copy, onerror=failed):
+        relative = os.path.relpath(directory, _copy)
+        modules = [f[:-3] for f in files if f.endswith(".py") and f[:-3].isidentifier()]
+        directories[relative] = modules
+        if relative in candidates:
+            for name in (*modules, *subdirs):
+                if (
+                    name.isidentifier()
+                    and name not in ("__init__", "__pycache__")
+                    and name not in sys.stdlib_module_names
+                ):
+                    names[name].append(relative)
+
+    def add(folder: str, reason: str) -> None:
+        if folder in directories and folder != ".":
+            _roots.setdefault(folder, reason)
+
+    for path in config.getini("pythonpath"):
+        add(os.path.relpath(os.path.realpath(path), _copy), "pytest")
+    for folder in spec["explicit"]:
+        add(folder, "person")
+    for path in sys.path:
+        relative = _project_path(path)
+        if relative:
+            add(relative, "path")
+
+    owned, known = _installed(project)
+    _installed_names.update(owned)
+    ambiguous: set[tuple[str, str]] = set()
+    unresolved = (ImportError, ValueError, AttributeError)
+    for name in sorted(names):
+        try:
+            found = importlib.util.find_spec(name)
+        except unresolved:
+            continue
+        if found is None:
+            continue
+        locations = list(found.submodule_search_locations or ())
+        if not locations and found.origin:
+            locations.append(found.origin)
+        for location in locations:
+            relative = _project_path(location)
+            if relative:
+                add(os.path.dirname(relative), "editable")
+            elif os.path.isabs(location) and not os.path.realpath(location).startswith(
+                _copy
+            ):
+                if name in owned:
+                    for folder in names[name]:
+                        add(folder, "build")
+                elif not project or name not in known:
+                    ambiguous.update((folder, name) for folder in names[name])
+    _undecided.extend(
+        sorted((folder, name) for folder, name in ambiguous if folder not in _roots)
+    )
+    paths = [os.path.join(_copy, p) for p in _roots]
+    # Keep real pytest settings in the runner's declared order, including
+    # versions that insert these paths themselves before loading our plugin.
+    position = _path_position()
+    sys.path[position:position] = [p for p in paths if p not in sys.path]
+    roots: dict[tuple[str, ...], str] = {(): "."}
+    roots.update({tuple(p.split(os.sep)): p for p in _roots})
+    for relative, modules in directories.items():
         parts = () if relative == "." else tuple(relative.split(os.sep))
         for cut in range(len(parts) + 1):
             base = roots.get(parts[:cut])
             if base is None or not all(p.isidentifier() for p in parts[cut:]):
                 continue
             prefix = ".".join(parts[cut:])
-            if prefix and "__init__.py" in files:
+            if prefix and "__init__" in modules:
                 _modules_in_copy[prefix] = base
                 if len(parts) - cut == 1:
                     _packages[prefix] = base
             if prefix:
                 prefix += "."
-            for filename in files:
-                if (
-                    filename.endswith(".py")
-                    and filename != "__init__.py"
-                    and filename[:-3].isidentifier()
-                ):
-                    _modules_in_copy[prefix + filename[:-3]] = base
+            for module in modules:
+                if module != "__init__":
+                    _modules_in_copy[prefix + module] = base
+    _missing_source = bool(owned and not any(_provided(n) for n in owned))
 
 
 class _ProjectFinder:
@@ -314,11 +473,18 @@ class _ProjectFinder:
 
 
 def _module(name: str, module: Any) -> None:
+    global _missing_source
     namespace: dict[str, Any] = getattr(module, "__dict__", {})
     filename = namespace.get("__file__")
     if type(filename) is str:
         _seen.add(filename)
         folder = _provided(name)
+        if (
+            folder is None
+            and name in _installed_names
+            and not os.path.realpath(filename).startswith(_copy)
+        ):
+            _missing_source = True
         if folder is not None and not os.path.realpath(filename).startswith(_copy):
             _outside.add(folder)
 
@@ -359,10 +525,10 @@ def _origins() -> tuple[int, int, str]:
         path = os.path.realpath(name)
         if path.startswith(_copy):
             copied.add(path[len(_copy) :])
-        elif _checkout and path.startswith(_checkout) and not path.startswith(site):
+        elif path.startswith(_worktrees) and not path.startswith(site + _environment):
             working.add(path[len(_checkout) :])
     proof = hashlib.sha256(
-        json.dumps([sorted(copied), sorted(working)]).encode()
+        json.dumps([sorted(copied), sorted(working), list(_roots.items())]).encode()
     ).hexdigest()
     return len(copied), len(working), proof
 
@@ -371,10 +537,15 @@ if __name__.startswith("_local_check_"):
     _copy = os.path.realpath(os.getcwd()) + os.sep
     location = os.environ.pop("HARNESS_CHECKOUT", "")
     _checkout = os.path.realpath(location) + os.sep if location else ""
-    _map_sources()
-    _modules()
-    sys.meta_path.insert(0, _ProjectFinder())
+    import pytest
+
     sys.addaudithook(_executed)
+
+    @pytest.hookimpl(tryfirst=True, specname="pytest_load_initial_conftests")
+    def pytest_resolve_imports(early_config: Any) -> None:
+        _map_sources(early_config)
+        _modules()
+        sys.meta_path.insert(0, _ProjectFinder())
 
 
 def pytest_sessionstart(session: Any) -> None:
@@ -439,10 +610,16 @@ def pytest_sessionstart(session: Any) -> None:
                 fingerprint.update(chunk)
             sources.append(fingerprint.hexdigest())
     retry = any("rerun" in key or "retry" in key for key in settings + plugins)
+    controls_input: list[object] = [
+        settings,
+        inactive,
+        sorted(plugins),
+        sorted(sources),
+    ]
+    if _undecided:
+        controls_input.append(_undecided)
     controls = hashlib.sha256(
-        json.dumps(
-            [settings, inactive, sorted(plugins), sorted(sources)], default=str
-        ).encode()
+        json.dumps(controls_input, default=str).encode()
     ).hexdigest()
     _emit(
         "begin",
@@ -633,7 +810,15 @@ def pytest_runtest_logreport(report: Any) -> None:
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     outside_call = any(row != [0, 0] for row in _counters.values())
     _release()
-    _emit("origins", *_origins(), min(_outside, default=None), outside_call)
+    _emit(
+        "origins",
+        *_origins(),
+        min(_outside, default=None),
+        outside_call,
+        list(_roots.items()),
+        _undecided,
+        _missing_source,
+    )
     _emit("end", _count, _hash.hexdigest(), int(exitstatus))
     _stream.close()
 
@@ -646,6 +831,15 @@ def _require(ok: bool) -> None:
 def _strings(value: Any) -> tuple[str, ...]:
     _require(type(value) is list and all(type(v) is str for v in value))
     return tuple(value)
+
+
+def _pairs(value: Any) -> tuple[tuple[str, str], ...]:
+    _require(type(value) is list)
+    result: list[tuple[str, str]] = []
+    for row in value:
+        left, right = _strings(row)
+        result.append((left, right))
+    return tuple(result)
 
 
 def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
@@ -680,6 +874,9 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
     origin: tuple[int, int, str] | None = None
     outside: str | None = None
     outside_call = False
+    layouts: tuple[tuple[str, str], ...] = ()
+    unclear: tuple[tuple[str, str], ...] = ()
+    missing_source = False
     for count, raw in enumerate(source, 1):
         event: list[Any] = json.loads(raw)
         _require(type(event) is list and bool(event))
@@ -721,11 +918,26 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
                 tuple(kinds),
                 outside,
                 outside_call,
+                layouts,
+                unclear,
+                missing_source,
             )
         digest.update(raw)
         _require(origin is None)
         if name == "origins":
-            copied, working, proof, outside, outside_call = values
+            (
+                copied,
+                working,
+                proof,
+                outside,
+                outside_call,
+                layers,
+                choices,
+                missing_source,
+            ) = values
+            layouts = _pairs(layers)
+            unclear = _pairs(choices)
+            _require(type(missing_source) is bool)
             _require(type(outside_call) is bool)
             _require(outside is None or type(outside) is str)
             _require(

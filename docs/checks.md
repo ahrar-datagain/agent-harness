@@ -54,7 +54,13 @@ For direct pytest, the copied project is the root. Settings or test helpers in f
 
 A committed filter such as `-m 'not slow'`, `-k`, `--ignore` or `--deselect` shows how many cases it leaves out. Approve only the selection you intend to run. Checking an ignore rule may require an extra collection that loads the omitted tests. A later change of filter or loss of a required test prevents a pass.
 
-The copy's root and available source folders come first in the import path. This lets a project with an editable installation test its committed sources. The observer checks loaded modules and executed code. A project import from a working folder, another checkout or a stale installation removes the pass line. The selected interpreter can still use its installed dependencies. The check looks for ordinary source folders such as `src` and `lib` and reads plain package locations from committed settings. For other layouts, name a folder in the commit with `harness check approve --source DIR`. Repeat the option for more folders. A project that builds native code in place, or runs tests across multiple workers, should use the private result-only mode.
+The normal project root stays available. A folder called `src`, `lib` or `packages/*/src` can be a package, a namespace or a source folder. The check uses these folders and plain package locations in committed settings to look for evidence. Their names alone never change how Python starts. A qualified import such as `from src.logging import LEVEL` works alongside the standard library's `logging`.
+
+During approval, “Imports from the copy” lists the folders in use and why. The observer uses the project's own pytest `pythonpath` setting, folders you select with `harness check approve --source DIR`, and the copied sources corresponding to an editable install or an installed build of this project. The tool adds project folders after the standard library and before installed packages. A folder placed on the path by the project's own test code remains that code's choice.
+
+If a name could belong to the project or an installed package, approval shows both choices. Confirm to keep the installed package, or run approval again with `--source DIR` to choose the copy. Repeat that option for more folders. A change to the set of uncertain names requires review. If the project has an installed build with no matching source folder, or code was loaded from the working folder, review the import and choose its folder in the commit. A project that builds native code in place or runs tests across workers should use private result-only mode.
+
+If pytest stops before its first report, read the diagnostic in the terminal and check the import folders and settings. A personal terminal shows pytest's own output during collection and execution. An agent cannot approve a suite. During a check its output follows the same screening as redirected output. No diagnostic text goes into the receipt.
 
 ### Which test bodies were observed?
 
@@ -64,7 +70,7 @@ On Python 3.11 and earlier the count comes from pytest because observing every c
 
 Ordinary source changes, added tests, a dependency update, a rebase or a different shell do not by themselves require fresh approval. Reapprove a changed command, approved setting names, selection rules, retry controls or collection plugins. Restore an unintended change instead. Review removed tests before accepting a smaller list. A tool update leaves earlier readable results dated and labelled. The current build does not silently judge them again.
 
-The test result and clean-up are separate. Native Mac process listing, file behavior, and sleep and wake still need a Mac workflow run. A missing process-list observation is reported as “Clean-up could not be verified.” On macOS, the check covers members of the command's process group. A process that deliberately leaves that group can escape that observation. Linux also checks children adopted by the recorder where supported.
+The test result and clean-up are separate. A missing process-list observation is reported as “Clean-up could not be verified.” On macOS, verified cleanup means the first listing identified the group leader and a successful final listing found no group member left after the leader was collected. A process that deliberately leaves that group can escape that observation. Linux also checks children adopted by the recorder where supported.
 
 ## Repeat the observer check
 

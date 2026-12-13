@@ -762,6 +762,7 @@ class Recorder:
         approval = self._permission(scope)
         plan = approval.plan
         rev, seq, _ = _counter(previous)
+        layout = workspace.source_roots(snap, approval.sources)
         inputs = Input(
             approval.pin,
             secrets.token_hex(32),
@@ -775,7 +776,7 @@ class Recorder:
             run.adapter_version(),
             judge_version(),
             run.runtime(approval.argv),
-            digest(workspace.source_roots(snap, approval.sources)),
+            digest(layout.candidates, layout.explicit, layout.distribution),
             self._now(),
         )
         origin = _origin(plan, inputs)
@@ -873,6 +874,8 @@ class Recorder:
             gap = "check_pytest_version"
         if r and r.external is not None:
             gap = "check_external_import"
+        if r and r.missing_source:
+            gap = "check_unmapped_install"
         if r and r.working:
             gap = "check_working_import"
         token = self.archives.case

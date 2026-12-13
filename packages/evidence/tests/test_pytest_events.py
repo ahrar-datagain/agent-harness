@@ -95,7 +95,7 @@ def test_editable_import_observed_in_real_environment(
 
     from harness_core.leak.repository import Repository, git
     from harness_evidence.run import run_suite
-    from harness_evidence.workspace import export_verified, snapshot
+    from harness_evidence.workspace import export_verified, snapshot, source_roots
 
     working = tmp_path / "source"
     working.mkdir()
@@ -151,7 +151,7 @@ def test_editable_import_observed_in_real_environment(
                 dest,
                 timeout=20,
                 checkout=working,
-                roots=("src",),
+                roots=source_roots(snapshot(repo)),
             )
         assert r.code == 0 and r.report is not None
         if forced:
@@ -187,7 +187,7 @@ def test_corrupt_frames_never_read_as_a_complete_run(defect: str) -> None:
         ["phase", "a", "setup", "passed"],
         ["phase", "a", "call", "passed"],
         ["phase", "a", "teardown", "passed"],
-        ["origins", 1, 0, "e" * 64, None, False],
+        ["origins", 1, 0, "e" * 64, None, False, [], [], False],
     ]
 
     def message(broken: bool) -> bytes:

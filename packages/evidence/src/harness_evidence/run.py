@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import BinaryIO
@@ -24,6 +24,7 @@ from harness_core import clock, terminal
 from harness_core.errors import HarnessError
 
 from . import pytest_events as events
+from .workspace import SourceRoots
 
 type Boundary = Callable[[], contextlib.AbstractContextManager[None]]
 
@@ -190,7 +191,7 @@ def _ownership() -> Generator[set[int] | None]:
 
 
 def _mac_group(pgid: int) -> set[int]:
-    """libproc returns a PID count, including zombies. Zero can also mean error."""
+    """The first call sizes the buffer. The second counts PIDs, including an unreaped leader."""
     lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
     listing = lib.proc_listpgrppids
     listing.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
@@ -221,19 +222,23 @@ def _members(leader: int, existing: set[int] | None) -> set[int]:
 
 
 def _reap(
-    child: subprocess.Popen[bytes], existing: set[int] | None
+    child: subprocess.Popen[bytes], existing: set[int] | None, *, exited: bool
 ) -> tuple[int, bool, int, int]:
     # Hold the leader through the signal. Once reaped, only observe the old
     # group. Never send another group signal to a reusable numeric ID.
     verified = True
+    lone_exit = False
     seen: set[int] = set()
     try:
         members = _members(child.pid, existing)
         verified = child.pid in members
+        # macOS still lists a waitable leader but can return EPERM when
+        # signaling a group containing only that already exited process.
+        lone_exit = sys.platform == "darwin" and exited and members == {child.pid}
         seen.update(members - {child.pid})
     except OSError, ValueError, AttributeError:
         verified = False
-    if child.returncode is None:
+    if child.returncode is None and not lone_exit:
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -365,7 +370,7 @@ def run_suite(
     before: Boundary = contextlib.nullcontext,
     checkout: Path | None = None,
     passthrough: tuple[str, ...] = (),
-    roots: tuple[str, ...] = (),
+    roots: SourceRoots = SourceRoots(),
     diagnostics: bool = False,
     exit_only: bool = False,
     full_collection: bool = False,
@@ -394,13 +399,15 @@ def run_suite(
             if observed:
                 # The child needs this pure module only, not the harness environment.
                 name = "_local_check_" + nonce
-                shutil.copyfile(events.__file__, home / (name + ".py"))
+                private = home / "observer"
+                private.mkdir(mode=0o700)
+                shutil.copyfile(events.__file__, private / (name + ".py"))
                 env.update(
-                    PYTHONPATH=os.pathsep.join(
-                        str(p) for p in (home, root, *(root / r for r in roots))
-                    ),
+                    # Keep project paths out of interpreter startup. Only this
+                    # randomly named observer can be found before the standard library.
+                    PYTHONPATH=str(private),
                     HARNESS_CHECKOUT=str(checkout) if checkout else "",
-                    HARNESS_SOURCES=json.dumps(roots),
+                    HARNESS_SOURCES=json.dumps(asdict(roots)),
                     HARNESS_EVENTS_NONCE=nonce,
                     HARNESS_EVENTS_FD=str(write_fd),
                 )
@@ -430,11 +437,16 @@ def run_suite(
             output: int | None = subprocess.DEVNULL
             if diagnostics:
                 if observed:
-                    output = None if attached else subprocess.PIPE
+                    output = (
+                        None
+                        if attached
+                        else (subprocess.DEVNULL if collect else subprocess.PIPE)
+                    )
                 elif attached and not passthrough:
                     output = None
             outputs: dict[int, _Output] = {}
             child: subprocess.Popen[bytes] | None = None
+            exited = False
             termination: tuple[int, bool, int, int] | None = None
             try:
                 with before():
@@ -471,9 +483,10 @@ def run_suite(
                             target = cleanup.enter_context(open(os.devnull, "wb"))
                         outputs[pipe.fileno()] = _Output(pipe.fileno(), target, values)
                 cause = _wait(child, read_fd, frames, start, timeout, stop, outputs)
+                exited = cause == "exit" and child.returncode is None
             finally:
                 if child is not None:
-                    termination = _reap(child, prior)
+                    termination = _reap(child, prior, exited=exited)
                     for sink in outputs.values():
                         while sink.transfer(final=True):
                             pass
@@ -507,6 +520,7 @@ def run_suite(
             with contextlib.suppress(BlockingIOError):
                 while block := os.read(read_fd, 65536):
                     frames.write(block)
+            empty = frames.tell() == 0
             frames.seek(0)
             try:
                 report = events.read(frames, nonce, collect=collect)
@@ -516,6 +530,8 @@ def run_suite(
                     gap = "check_outside_call"
                 if report.working:
                     gap = "check_working_import"
+                elif report.missing_source:
+                    gap = "check_unmapped_install"
                 elif report.external is not None:
                     gap = "check_external_import"
                 elif not report.copied and report.attempts:
@@ -523,7 +539,7 @@ def run_suite(
             except events.Unsupported as exc:
                 gap = exc.code
             except ValueError, TypeError, KeyError, IndexError, UnicodeError:
-                gap = "check_incomplete"
+                gap = "check_startup" if empty else "check_incomplete"
         return Execution(
             clock.utc_stamp(when),
             clock.utc_stamp(finished),
