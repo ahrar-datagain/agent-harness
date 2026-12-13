@@ -40,7 +40,7 @@ Coverage incomplete. Run the skipped test and check again.
 
 `Exit 0` above belongs to the test program. **`harness check` returns 3 in this example.** It returns 0 for a saved pass, a confirmed reported-only success or a successful saved result-only command. It returns 3 when the program succeeds but the check is incomplete or unsaved, 2 for usage or a refused launch, and the original nonzero program exit otherwise. The harness counts cases and attempts separately. It checks the original list, discovery, filters, retry settings and the program's actual exit. A missing, filtered, skipped or repeated required case cannot silently pass. A renamed test appears as one removed case and one new case.
 
-New tests run immediately. They are reported separately until a person approves the updated list. For example, “2 of 2 approved tests passed. 1 new test skipped, not yet in the approved list.” The whole suite remains unverified in that example. No approval or exception is inferred. A new failure still appears with its own count and the real exit.
+New tests run immediately. They are reported separately until a person approves the updated list. For example, “2 of 2 approved tests passed. 1 new test skipped, not yet in the approved list.” The whole suite remains unverified in that example and `harness check` returns 3. A new expected failure also returns 3 even when pytest exits 0. Only a saved result with all approved and all new tests passing can return 0 for a counted suite. No approval or exception is inferred. A new failure still appears with its own count and the real exit.
 
 For other commands, “Exit 0. Test count unknown.” means the command started in a copy of the commit and returned zero. The recorder cannot establish which code the program loaded or how many tests ran. A timeout returns 124. Signal termination returns 128 plus the signal number. The record distinguishes both from a program that returned the same number.
 
@@ -48,11 +48,11 @@ For other commands, “Exit 0. Test count unknown.” means the command started 
 
 The command uses a new private copy of the commit. Uncommitted edits are excluded. Both the original and final file checks compare tracked paths, modes, identities and contents. Newly created files are counted separately outside the committed ignore rules. A tracked symbolic link, submodule or archive transformation prevents a verified launch.
 
-The observer was tested on Linux with Python 3.11.18, 3.12.3 and 3.13.18, each running pytest 8.3.4, 9.0.3, 9.1.1 and 9.2.0. A tested patch release qualifies its minor series. Other stable patches in 8.3, 9.0, 9.1 and 9.2 are accepted on that basis. Other series, including 8.4, are untested. Approval warns outside the supported series and coverage remains unknown.
+The observer was tested on Linux with Python 3.11.18, 3.12.3 and 3.13.18, each running pytest 8.3.4, 9.0.3, 9.1.1 and 9.2.0. The main test suite also runs on Python 3.15 with pytest 9.2. Approval identifies a Python series outside those exercised. A tested patch release qualifies its minor series. Other stable patches in 8.3, 9.0, 9.1 and 9.2 are accepted on that basis. Other series, including 8.4, are untested. Approval warns outside the supported series and coverage remains unknown.
 
 For direct pytest, the copied project is the root. Settings or test helpers in folders above it are excluded. This can change the list compared with running pytest directly in a nested checkout. Review the displayed settings and test list. The approval screen shows explicit selection settings, including a choice that happens to match a runner default. A change to a reporting flag such as `-q` needs no new approval. If pytest does not recognize a selection or retry setting, approval marks it “declared but not in effect”. Activating it later changes the approved settings.
 
-A committed filter such as `-m 'not slow'`, `-k`, `--ignore` or `--deselect` shows how many cases it leaves out. Approve only the selection you intend to run. Checking an ignore rule may require an extra collection that loads the omitted tests. A later change of filter or loss of a required test prevents a pass.
+A committed filter such as `-m 'not slow'`, `-k`, `--ignore` or `--deselect` shows how many cases it leaves out. Approve only the selection you intend to run. Checking an ignore rule may require an extra collection that loads the omitted tests. A file that pytest cannot read as tests is shown with the exclusions and needs confirmation. Only an explicitly ignored file can be accepted this way. A later change of filter or loss of a required test prevents a pass. If a marker or keyword filter leaves out additional cases, the command says how many more and returns 3 on a successful pytest exit.
 
 The normal project root stays available. A folder called `src`, `lib` or `packages/*/src` can be a package, a namespace or a source folder. The check uses these folders and plain package locations in committed settings to look for evidence. Their names alone never change how Python starts. A qualified import such as `from src.logging import LEVEL` works alongside the standard library's `logging`.
 
@@ -62,13 +62,19 @@ If a name could belong to the project or an installed package, approval shows bo
 
 If pytest stops before its first report, read the diagnostic in the terminal and check the import folders and settings. A personal terminal shows pytest's own output during collection and execution. An agent cannot approve a suite. During a check its output follows the same screening as redirected output. No diagnostic text goes into the receipt.
 
+### What the hook review covers
+
+Pytest lets project files and installed plugins control collection, execution and reporting through hooks. Approval lists the project files, hook names, and installed plugins with their versions. The harness takes this inventory when collection finishes and checks it again at session end. A plugin that appears during execution is a gap even if it is later removed.
+
+Changing a file containing a hook requires approval again, including an edit to a fixture in that file. Keep hooks in a small file apart from frequently changing fixtures. Adding a fixture-only file does not require approval. Adding, removing or upgrading an installed pytest plugin with hooks changes the suite. An approval from before hook review needs a fresh review with `harness check approve`. An implementation without an identifiable file cannot support a verified check.
+
 ### Which test bodies were observed?
 
-On Python 3.12 and later, an observed pass requires the test function to start once and return normally. A hidden retry, a rewritten report or an unfinished call takes that sentence away. Doctests, property tests and items without an observable Python function need separate confirmation. A mixed run can say “2 of 2 observed tests passed. 1 reported passed without observation.” A change from observed to reported-only needs a new review.
+On Python 3.12 and later, an observed pass requires the test function to start once and return normally. An observed body must be defined in its own test file. An imported function or an external decorator that hides the original function is reported only. Move the test definition into its test file or use `functools.wraps` so the original can be identified. Recursive calls within the same attempt are allowed. A second outer call, a passing report with no matching call, or an unfinished call takes the observed pass away. Doctests, property tests and items without an observable Python function need separate confirmation. A mixed run can say “2 of 2 observed tests passed. 1 reported passed without observation.” A change from observed to reported-only needs a new review.
 
 On Python 3.11 and earlier the count comes from pytest because observing every call added about 40% to a computation-heavy 1,000-test run. On these versions a hook that turns a failure into a reported pass cannot be detected. The approved list, file comparison, module origins and exit checks still apply.
 
-Ordinary source changes, added tests, a dependency update, a rebase or a different shell do not by themselves require fresh approval. Reapprove a changed command, approved setting names, selection rules, retry controls or collection plugins. Restore an unintended change instead. Review removed tests before accepting a smaller list. A tool update leaves earlier readable results dated and labelled. The current build does not silently judge them again.
+Ordinary source changes, added tests, a dependency update, a rebase or a different shell do not by themselves require fresh approval. Reapprove a changed command, approved setting names, selection rules, retry controls or plugins with hooks. Restore an unintended change instead. Review removed tests before accepting a smaller list. A tool update leaves earlier readable results dated and labelled. The current build does not silently judge them again.
 
 The test result and clean-up are separate. A missing process-list observation is reported as “Clean-up could not be verified.” On macOS, verified cleanup means the first listing identified the group leader and a successful final listing found no group member left after the leader was collected. A process that deliberately leaves that group can escape that observation. Linux also checks children adopted by the recorder where supported.
 
@@ -86,7 +92,9 @@ The harness keeps its own interpreter. The project uses the selected Python. Eac
 
 ## Limits and removal
 
-This helps catch mistakes. A project can hide a new test before discovery. It cannot make a missing approved test count as passed just by leaving it out of discovery. Changing the test itself so it always passes is invisible to the observer. Code that forges the runner's events can also defeat it. Run only offline code you trust. This command is not a sandbox.
+The check catches missing or filtered approved cases, skips, expected failures, repeated attempts and incomplete observation. It compares the commit, files, source origins, settings, hook files and plugins, and requires a complete saved report. A recorded result for another commit stays dated.
+
+Review the commit itself for changes to a test body, a fixture or a module-level statement that replaces the code under test or patches the runner. Code in the test process can forge the observer’s events. Native code and tests hidden before they were ever approved are also outside this guarantee. Run only offline code you trust. The command provides no sandbox.
 
 Status reads local evidence only. It never runs tests or contacts a deployed system. An unfinished run, changed files, an unreadable record, an expired approval and missing review or live evidence are distinct. If a save fails, the last saved result keeps its original date. Use `harness decision verify` to inspect the local history.
 

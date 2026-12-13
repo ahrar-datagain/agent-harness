@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, cast
 
-from harness_core import clock
+from harness_core import clock, leak
 from harness_core import decisions as d
 from harness_core.checks import brief, claims, review
 from harness_core.checks import coverage as c
@@ -39,6 +39,15 @@ class ExceptionCase(Fact):
 
 
 @dataclass(frozen=True)
+class PluginPin(Fact):
+    key: Digest
+    content: Digest
+    local: bool
+    distribution: str = field(compare=False)
+    version: str = field(compare=False)
+
+
+@dataclass(frozen=True)
 class Plan(Fact):
     """The human's selection. Never populated from a later test result."""
 
@@ -59,6 +68,8 @@ class Plan(Fact):
     exceptions: tuple[ExceptionCase, ...]
     excluded: tuple[Digest, ...] = ()
     kinds: tuple[str, ...] = ()
+    hook_files: tuple[PluginPin, ...] | None = None
+    approved_commit: str | None = None
 
     @property
     def recorder(self) -> str:
@@ -181,6 +192,7 @@ class Measurement(Fact):
     origins: Digest | None
     kinds: tuple[str, ...]
     issued: Digest | None = None
+    hook_files: tuple[PluginPin, ...] | None = None
 
     def observation_gap(self, plan: Plan) -> str | None:
         if self.report_exit is None:
@@ -262,6 +274,18 @@ class Reading:
         )
 
     @property
+    def successful(self) -> bool:
+        """A shell chain needs the complete suite, including every addition."""
+        return (
+            self.accepted
+            and self.outcome is not None
+            and self.result is not None
+            and self.outcome.verdict == "allow"
+            and self.outcome.status == "complete"
+            and all(a.outcome == "passed" for a in self.result.attempts)
+        )
+
+    @property
     def approved_pass(self) -> bool:
         return "python" in self.plan.kinds and self.accepted
 
@@ -286,7 +310,9 @@ class Reading:
         ):
             return False
         if (
-            m.controls != self.plan.controls
+            self.plan.hook_files is None
+            or m.hook_files != self.plan.hook_files
+            or m.controls != self.plan.controls
             or m.report_exit != m.code
             or not m.copied
             or not self.plan.cases
@@ -584,6 +610,42 @@ class Recorder:
             raise HarnessError("check_store")
         return self.archives.load(head.provenance.source_digest, Plan)
 
+    def hook_key(self, name: str, *, local: bool = True) -> str:
+        return self.archives.case(
+            ("project-hook/" if local else "installed-hook/") + name
+        )
+
+    def _hook_files(
+        self, report: Report | None, names: tuple[str, ...]
+    ) -> tuple[PluginPin, ...] | None:
+        if report is None:
+            return None
+        values = tuple(v for v in run.variables(names).values() if v)
+        pins: list[PluginPin] = []
+        for item in report.inventory:
+            # Paths are always keyed. Only public, screened package labels
+            # can accompany a digest in the historical reader.
+            label = version = ""
+            if (
+                not item.local
+                and item.version
+                and item.name.isprintable()
+                and item.version.isprintable()
+                and not any(v in item.name or v in item.version for v in values)
+                and leak.scan_fields(self.store.rules, [item.name, item.version]).ok
+            ):
+                label, version = item.name, item.version
+            pins.append(
+                PluginPin(
+                    self.hook_key(item.name, local=item.local),
+                    digest(item.digest, item.version, item.hooks),
+                    item.local,
+                    label,
+                    version,
+                )
+            )
+        return tuple(pins)
+
     def approve(
         self,
         argv: tuple[str, ...],
@@ -664,6 +726,8 @@ class Recorder:
             exceptions_signed,
             tuple(map(token, report.deselected)) if report else (),
             report.kinds if report else (),
+            self._hook_files(report, names),
+            snap.commit if report else None,
         )
         proof = self.archives.save(plan)
         key = self._ref(self.scope, generation + 1, proof)
@@ -827,6 +891,9 @@ class Recorder:
         else:
             v = self.store.check_current(pin)
         _readable(v)
+        if prior is not None:
+            with self.archives.optional_reference():
+                self.archives.remember(start.pin, prior)
         require(
             v.status == "current"
             and v.version == pin
@@ -842,10 +909,6 @@ class Recorder:
             and run.adapter_version() == start.inputs.adapter,
             "check_runtime",
         )
-
-        if prior is not None:
-            with self.archives.optional_reference():
-                self.archives.remember(start.pin, prior)
 
     def _end(self, admission: d.VersionRef) -> d.Family:
         return d.Family(
@@ -870,6 +933,8 @@ class Recorder:
             gap = "check_runtime"
         if not i.admitted_at <= execution.started <= execution.finished <= self._now():
             gap = "check_clock"
+        if r and r.changed_plugins:
+            gap = "check_changed_plugins"
         if r and not tested(r.version):
             gap = "check_pytest_version"
         if r and r.external is not None:
@@ -940,6 +1005,7 @@ class Recorder:
             r.copied if r else 0,
             r.origins if r else None,
             r.kinds if r else (),
+            hook_files=self._hook_files(r, start.approval.names),
         )
         if not measurement.gap and (problem := measurement.observation_gap(plan)):
             measurement = replace(measurement, gap=problem)

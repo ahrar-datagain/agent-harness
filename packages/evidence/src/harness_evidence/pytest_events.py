@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
 import shlex
 import sys
 from collections import defaultdict
-from collections.abc import Generator
-from dataclasses import dataclass
-from typing import Any, BinaryIO
+from collections.abc import Generator, Mapping
+from dataclasses import astuple, dataclass
+from typing import Any, BinaryIO, cast
 
 TESTED_PYTEST = ("8.3.4", "9.0.3", "9.1.1", "9.2.0")
+PYTEST_SERIES = tuple(dict.fromkeys(v.rsplit(".", 1)[0] for v in TESTED_PYTEST))
+TESTED_PYTHON = ("3.11", "3.12", "3.13", "3.15")
 
 
 def tested(version: str) -> bool:
     match = re.fullmatch(r"([0-9]+\.[0-9]+)\.[0-9]+", version)
-    return bool(match and any(v.rsplit(".", 1)[0] == match[1] for v in TESTED_PYTEST))
+    return bool(match and match[1] in PYTEST_SERIES)
 
 
 class Unsupported(ValueError):
@@ -75,6 +78,15 @@ class Attempt:
 
 
 @dataclass(frozen=True)
+class Plugin:
+    local: bool
+    name: str
+    version: str
+    digest: str
+    hooks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Report:
     version: str
     controls: str
@@ -97,6 +109,10 @@ class Report:
     roots: tuple[tuple[str, str], ...] = ()
     unclear: tuple[tuple[str, str], ...] = ()
     missing_source: bool = False
+    error_files: tuple[str, ...] = ()
+    inventory: tuple[Plugin, ...] = ()
+    changed_plugins: bool = False
+    python: str = f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
 _stream: BinaryIO
@@ -494,13 +510,25 @@ def _executed(event: str, args: tuple[Any, ...]) -> None:
         code = args[0]
         _seen.add(code.co_filename)
         if code.co_name == "<module>":
-            # Imports place the module in sys.modules before executing its code.
-            # Catch a project module even if the caller removes it afterwards.
-            name = os.path.basename(code.co_filename).partition(".")[0]
-            if name == "__init__":
-                name = os.path.basename(os.path.dirname(code.co_filename))
-            if name in _modules_in_copy:
-                _module(name, sys.modules.get(name))
+            # The executing filename need not match the import name. Inspect
+            # the active loader's module argument while it is still registered.
+            frame = inspect.currentframe()
+            while frame:
+                if frame.f_code.co_name == "exec_module":
+                    module = frame.f_locals.get("module")
+                    spec = getattr(module, "__spec__", None)
+                    name = getattr(spec, "name", None)
+                    if type(name) is str and sys.modules.get(name) is module:
+                        _module(name, module)
+                        folder = _provided(name)
+                        if (
+                            folder is not None
+                            and os.path.isabs(code.co_filename)
+                            and not os.path.realpath(code.co_filename).startswith(_copy)
+                        ):
+                            _outside.add(folder)
+                    break
+                frame = frame.f_back
 
 
 def _modules() -> None:
@@ -548,6 +576,119 @@ if __name__.startswith("_local_check_"):
         sys.meta_path.insert(0, _ProjectFinder())
 
 
+_UNREADABLE_PLUGIN = (Unsupported, OSError)
+_source_cache: dict[str, tuple[tuple[int, ...], str]] = {}
+_at_collection: tuple[Plugin, ...] | None = None
+_late_registration = False
+
+
+def _fingerprint(path: str) -> str:
+    file = os.stat(path)
+    key = (file.st_dev, file.st_ino, file.st_size, file.st_mtime_ns, file.st_ctime_ns)
+    previous = _source_cache.get(path)
+    if previous is not None:
+        if previous[0] != key:
+            raise OSError
+        return previous[1]
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(65536):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    _source_cache[path] = (key, value)
+    return value
+
+
+def _inventory(manager: Any) -> tuple[Plugin, ...]:
+    """Collect every hook implementation, including class and instance plugins."""
+    from importlib import metadata
+    from types import ModuleType
+
+    installs = {
+        id(obj): (dist.project_name, dist.version)
+        for obj, dist in manager.list_plugin_distinfo()
+    }
+    distributions: Mapping[str, list[str]] | None = None
+    objects: dict[tuple[bool, str, str], list[tuple[str, str, tuple[str, ...]]]] = (
+        defaultdict(list)
+    )
+    for _, plugin in manager.list_name_plugin():
+        if plugin is None or plugin is sys.modules[__name__]:
+            continue
+        if isinstance(plugin, ModuleType):
+            owner = plugin
+            identity = plugin.__name__
+        else:
+            cls = plugin if isinstance(plugin, type) else type(plugin)
+            owner = sys.modules.get(cls.__module__)
+            identity = cls.__module__ + "." + cls.__qualname__
+        source = getattr(owner, "__file__", None)
+        if not source or not owner:
+            raise Unsupported("check_plugin")
+        path = os.path.realpath(source)
+        local = path.startswith(_copy)
+        if not local and owner.__name__.partition(".")[0] in ("_pytest", "pluggy"):
+            continue
+        callers = manager.get_hookcallers(plugin) or ()
+        hooks = tuple(sorted(h.name for h in callers))
+        if not hooks:
+            continue
+        version = ""
+        if local:
+            label = path[len(_copy) :]
+            # pytest may derive the module name from the temporary directory.
+            identity = (
+                label
+                if isinstance(plugin, ModuleType)
+                else type(plugin).__qualname__
+                if not isinstance(plugin, type)
+                else plugin.__qualname__
+            )
+        else:
+            distinfo = installs.get(id(plugin)) or installs.get(id(owner))
+            if distinfo:
+                label, version = distinfo
+            else:
+                if distributions is None:
+                    distributions = metadata.packages_distributions()
+                names = distributions.get(owner.__name__.partition(".")[0], [])
+                label = names[0] if len(names) == 1 else owner.__name__
+                if len(names) == 1:
+                    version = metadata.version(label)
+        objects[local, label, version].append((identity, _fingerprint(path), hooks))
+        # A registered module can re-export an implementation. Bind the
+        # defining project file too, even if the import statement is unchanged.
+        for caller in callers:
+            for impl in caller.get_hookimpls():
+                if impl.plugin is not plugin:
+                    continue
+                code = getattr(impl.function, "__code__", None)
+                if code is None or not os.path.isabs(code.co_filename):
+                    continue
+                origin = os.path.realpath(code.co_filename)
+                if origin != path and origin.startswith(_copy):
+                    key = origin[len(_copy) :]
+                    objects[True, key, ""].append(
+                        (identity, _fingerprint(origin), (caller.name,))
+                    )
+    return tuple(
+        Plugin(
+            local,
+            label,
+            version,
+            hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest(),
+            tuple(sorted({name for _, _, hooks in rows for name in hooks})),
+        )
+        for (local, label, version), rows in sorted(objects.items())
+    )
+
+
+def pytest_plugin_registered(plugin: Any, plugin_name: str, manager: Any) -> None:
+    global _late_registration
+    if _at_collection is not None:
+        _late_registration = True
+
+
 def pytest_sessionstart(session: Any) -> None:
     global _stream
     import pytest
@@ -555,81 +696,18 @@ def pytest_sessionstart(session: Any) -> None:
     fd = int(os.environ.pop("HARNESS_EVENTS_FD"))
     os.set_inheritable(fd, False)
     _stream = os.fdopen(fd, "wb")
-    config = session.config
-    settings, inactive = _settings(config)
-    manager = config.pluginmanager
-    plugins: list[str] = []
-    sources: list[str] = []
-    for name, plugin in manager.list_name_plugin():
-        if plugin is None or plugin is sys.modules[__name__]:
-            continue
-        module = getattr(plugin, "__name__", type(plugin).__module__)
-        if module.startswith("_pytest.") or module.startswith("pluggy."):
-            continue
-        hooks = manager.get_hookcallers(plugin) or ()
-        relevant = any(
-            hook.name
-            not in (
-                "pytest_runtest_logreport",
-                "pytest_runtest_logstart",
-                "pytest_runtest_logfinish",
-            )
-            and hook.name.startswith(
-                (
-                    "pytest_collect",
-                    "pytest_generate",
-                    "pytest_ignore",
-                    "pytest_runtest",
-                    "pytest_pycollect",
-                    "pytest_make_parametrize",
-                    "pytest_item",
-                )
-            )
-            for hook in hooks
-        )
-        if not relevant:
-            continue
-        owner = (
-            plugin
-            if hasattr(plugin, "__file__")
-            else sys.modules.get(type(plugin).__module__)
-        )
-        path = getattr(owner, "__file__", None)
-        if not path:
-            sources.append("unknown")
-            continue
-        label = (
-            "conftest"
-            if os.path.basename(path) == "conftest.py"
-            else (name if owner is plugin and not name.isdecimal() else module)
-        )
-        plugins.append(label)
-        with open(path, "rb") as source:
-            fingerprint = hashlib.sha256()
-            while chunk := source.read(65536):
-                fingerprint.update(chunk)
-            sources.append(fingerprint.hexdigest())
-    retry = any("rerun" in key or "retry" in key for key in settings + plugins)
-    controls_input: list[object] = [
-        settings,
-        inactive,
-        sorted(plugins),
-        sorted(sources),
-    ]
-    if _undecided:
-        controls_input.append(_undecided)
-    controls = hashlib.sha256(
-        json.dumps(controls_input, default=str).encode()
+    settings, inactive = _settings(session.config)
+    base = hashlib.sha256(
+        json.dumps([settings, inactive, _undecided], default=str).encode()
     ).hexdigest()
     _emit(
         "begin",
         os.environ.pop("HARNESS_EVENTS_NONCE"),
         pytest.__version__,
-        controls,
+        f"{sys.version_info.major}.{sys.version_info.minor}",
+        base,
         settings + [f"{key} (declared but not in effect)" for key in inactive],
-        sorted(plugins),
-        retry,
-        "unknown" in sources,
+        any("rerun" in key or "retry" in key for key in settings),
     )
 
 
@@ -655,19 +733,36 @@ _collected: dict[str, str] = {}
 _calling: int | None = None
 
 
+def _outer_call(code: Any) -> bool:
+    if _calling is not None and _calling != id(code):
+        return False
+    # Inspect the actual depth at each local event. When an exception
+    # unwinds a call there is no return event to decrement a depth counter.
+    current = inspect.currentframe()
+    callback = current.f_back if current else None
+    target = callback.f_back if callback else None
+    del current
+    if target is None or target.f_code is not code:
+        return False
+    parent = target.f_back
+    while parent is not None:
+        if parent.f_code is code:
+            return False
+        parent = parent.f_back
+    return True
+
+
 def _start(code: Any, offset: int) -> None:
-    if _calling is None or _calling == id(code):
+    if _outer_call(code):
         _counters[id(code)][0] += 1
 
 
 def _returned(code: Any, offset: int, result: object) -> None:
-    if _calling is None or _calling == id(code):
+    if _outer_call(code):
         _counters[id(code)][1] += 1
 
 
 def _kind(item: Any) -> str:
-    import inspect
-
     if getattr(sys, "monitoring", None) is None:
         return "legacy-python"
     if type(item).__name__ == "DoctestItem":
@@ -683,6 +778,13 @@ def _kind(item: Any) -> str:
         code = None
     if code is None:
         return "other"
+    path = getattr(item, "path", None)
+    if (
+        not path
+        or not os.path.realpath(path).startswith(_copy)
+        or os.path.realpath(code.co_filename) != os.path.realpath(path)
+    ):
+        return "foreign-function"
     _targets[item.nodeid] = code
     return "python"
 
@@ -781,16 +883,38 @@ if __name__.startswith("_local_check_"):
     def pytest_unconfigure(config: Any) -> None:
         _release()
 
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_collection_finish(session: Any) -> Generator[None, Any, Any]:
+        global _at_collection
+        result = yield
+        for item in session.items:
+            _emit("in", item.nodeid, _collected_kind(item))
+        try:
+            _at_collection = _inventory(session.config.pluginmanager)
+        except _UNREADABLE_PLUGIN:
+            _emit("plugin-error")
+        else:
+            _emit("ready", [astuple(item) for item in _at_collection])
+        return result
 
-def pytest_collection_finish(session: Any) -> None:
-    for item in session.items:
-        _emit("in", item.nodeid, _collected_kind(item))
-    _emit("ready")
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_sessionfinish(
+        session: Any, exitstatus: int
+    ) -> Generator[None, Any, Any]:
+        result = yield
+        try:
+            changed = _late_registration or _at_collection != _inventory(
+                session.config.pluginmanager
+            )
+        except _UNREADABLE_PLUGIN:
+            changed = True
+        _finish(exitstatus, changed)
+        return result
 
 
 def pytest_collectreport(report: Any) -> None:
     if report.failed:
-        _emit("collection_error")
+        _emit("collection_error", report.nodeid.partition("::")[0])
 
 
 def pytest_runtest_logreport(report: Any) -> None:
@@ -807,7 +931,7 @@ def pytest_runtest_logreport(report: Any) -> None:
     _emit("phase", report.nodeid, report.when, outcome)
 
 
-def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
+def _finish(exitstatus: int, changed: bool) -> None:
     outside_call = any(row != [0, 0] for row in _counters.values())
     _release()
     _emit(
@@ -818,6 +942,7 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         list(_roots.items()),
         _undecided,
         _missing_source,
+        changed,
     )
     _emit("end", _count, _hash.hexdigest(), int(exitstatus))
     _stream.close()
@@ -848,19 +973,21 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
     header = json.loads(first)
     if header == ["unsupported", nonce, "check_workers"]:
         raise Unsupported("check_workers")
-    kind, token, version, controls, settings, plugins, retry, unknown = header
-    if kind == "begin" and token == nonce and unknown is True:
-        raise Unsupported("check_plugin")
+    kind, token, version, python, base, settings, retry = header
+    inventory: tuple[Plugin, ...] = ()
+    changed_plugins = False
+    controls = ""
     _require(
         kind == "begin"
         and token == nonce
         and type(version) is str
-        and type(controls) is str
+        and type(base) is str
+        and type(python) is str
+        and re.fullmatch(r"[0-9]+\.[0-9]+", python) is not None
         and type(retry) is bool
-        and unknown is False
     )
     digest = hashlib.sha256(first)
-    errors = 0
+    error_files: list[str] = []
     ready = False
     discovered: list[str] = []
     xfails: list[str] = []
@@ -905,13 +1032,13 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
                 version,
                 controls,
                 _strings(settings),
-                _strings(plugins),
+                tuple(p.name for p in inventory),
                 tuple(discovered),
                 tuple(selected),
                 tuple(dropped),
                 tuple(xfails),
                 tuple(attempts),
-                errors,
+                len(error_files),
                 status,
                 retry,
                 *origin,
@@ -921,6 +1048,10 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
                 layouts,
                 unclear,
                 missing_source,
+                tuple(error_files),
+                inventory,
+                changed_plugins,
+                python,
             )
         digest.update(raw)
         _require(origin is None)
@@ -934,7 +1065,9 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
                 layers,
                 choices,
                 missing_source,
+                changed_plugins,
             ) = values
+            _require(type(changed_plugins) is bool)
             layouts = _pairs(layers)
             unclear = _pairs(choices)
             _require(type(missing_source) is bool)
@@ -950,12 +1083,36 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
                 and len(proof) == 64
             )
             origin = (copied, working, proof)
+        elif name == "plugin-error":
+            raise Unsupported("check_plugin")
         elif name == "ready":
-            _require(not ready and not values)
+            _require(not ready and len(values) == 1 and type(values[0]) is list)
+            pins: list[Plugin] = []
+            for local, label, release, fingerprint, functions in cast(
+                list[Any], values[0]
+            ):
+                _require(
+                    type(local) is bool
+                    and type(label) is str
+                    and type(release) is str
+                    and type(fingerprint) is str
+                    and len(fingerprint) == 64
+                )
+                pins.append(
+                    Plugin(local, label, release, fingerprint, _strings(functions))
+                )
+            inventory = tuple(pins)
+            controls = hashlib.sha256(
+                json.dumps(["hooks/1", base, values[0]]).encode()
+            ).hexdigest()
+            retry = retry or any(
+                ("rerun" in p.name or "retry" in p.name) and not p.local
+                for p in inventory
+            )
             ready = True
         elif name == "collection_error":
-            _require(not values)
-            errors += 1
+            (filename,) = _strings(values)
+            error_files.append(filename)
         elif name in ("in", "out", "case"):
             _require(not ready and type(values[0]) is str and bool(values[0]))
             if name == "case":
@@ -967,7 +1124,15 @@ def read(source: BinaryIO, nonce: str, *, collect: bool = False) -> Report:
             elif name == "in":
                 case, mode = values
                 _require(
-                    mode in ("python", "legacy-python", "doctest", "property", "other")
+                    mode
+                    in (
+                        "python",
+                        "legacy-python",
+                        "doctest",
+                        "property",
+                        "other",
+                        "foreign-function",
+                    )
                 )
                 selected.append(case)
                 kinds.append(mode)

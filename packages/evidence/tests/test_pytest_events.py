@@ -180,14 +180,14 @@ def test_corrupt_frames_never_read_as_a_complete_run(defect: str) -> None:
     from harness_evidence.pytest_events import read
 
     data: list[list[object]] = [
-        ["begin", "example", "9.2.0", "1" * 64, [], [], False, False],
+        ["begin", "example", "9.2.0", "3.15", "1" * 64, [], False],
         ["case", "a", False],
         ["in", "a", "python"],
-        ["ready"],
+        ["ready", []],
         ["phase", "a", "setup", "passed"],
         ["phase", "a", "call", "passed"],
         ["phase", "a", "teardown", "passed"],
-        ["origins", 1, 0, "e" * 64, None, False, [], [], False],
+        ["origins", 1, 0, "e" * 64, None, False, [], [], False, False],
     ]
 
     def message(broken: bool) -> bytes:

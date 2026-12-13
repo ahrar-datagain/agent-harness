@@ -71,13 +71,17 @@ def pytest_configure(config):
     ordinary = lines()
     assert ordinary == ([1, 2], [3])
     print("plain", version, "async and coverage", ordinary, flush=True)
+    selected = ""
     for collect in (True, False):
         seen = run_suite(argv, root, timeout=25, collect=collect)
         assert not seen.gap and seen.report and seen.code == 0
         if collect:
             assert len(seen.report.selected) == 1
+            selected = seen.report.controls
+            assert {"pytest-cov", "pytest-asyncio"} <= set(seen.report.plugins)
         else:
             assert lines() == ordinary and len(seen.report.attempts) == 1
+            assert selected == seen.report.controls
             assert seen.report.attempts[0].outcome == "passed"
             attempt = seen.report.attempts[0]
             if version == "3.11":

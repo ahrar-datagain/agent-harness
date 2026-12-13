@@ -221,6 +221,12 @@ class Archives:
                 # The initial local format has a cleanup flag only. A missing
                 # count must not turn into a reported count of zero.
                 document.update(left_count=0, remaining=0, cleanup=False)
+            # Old signed records can still be displayed. Missing inventories
+            # cannot be treated as an approval of an empty hook list.
+            if cls.__name__ == "Plan" and "hook_files" not in document:
+                document.update(hook_files=None, approved_commit=None)
+            elif cls.__name__ == "Measurement" and "hook_files" not in document:
+                document.update(hook_files=None)
             return cls.from_dict(document)
         except ValueError, TypeError, HarnessError, RecursionError:
             raise HarnessError("check_shape") from None

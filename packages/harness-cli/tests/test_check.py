@@ -76,11 +76,11 @@ def test_misleading_success(
     ("extra", "words", "exitcode"),
     [
         ("def test_new(): pass", "1 new test passed", 0),
-        ("@pytest.mark.skip\ndef test_new(): pass", "1 new test skipped", 0),
+        ("@pytest.mark.skip\ndef test_new(): pass", "1 new test skipped", 3),
         (
             "@pytest.mark.xfail\ndef test_new(): assert False",
             "1 new test failed as expected",
-            0,
+            3,
         ),
         ("def test_new(): assert False", "1 new test failed", 1),
     ],
@@ -101,7 +101,7 @@ def test_new_tests_never_silently_change_approval(
     assert main(["status"]) == 0
     out = capsys.readouterr().out
     assert out.count(words) == 2 and "3 of 3" not in out
-    if not exitcode:
+    if exitcode in (0, 3):
         assert out.count("2 of 2 approved tests passed.") == 2
         if "mark" in extra:
             assert "Whole suite not verified." in out
@@ -173,6 +173,13 @@ def test_week_of_edits(
 
     from harness_core import clock
 
+    from .test_check_hooks import install_plugin
+    from .test_check_imports import runtime
+
+    runtime(checkout)
+    install_plugin(checkout, "1.0")
+    monkeypatch.setenv("PATH", checkout.env["PATH"])
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
     approvals = 0
 
     def answer(prompt: str) -> str:
@@ -230,12 +237,21 @@ def test_week_of_edits(
     monkeypatch.setattr(clock.SystemClock, "now_ns", day_eight)
     assert main(["check"]) == 0
     assert "2 of 2 approved tests passed." in capsys.readouterr().out
+    assert approvals == 1
+    install_plugin(checkout, "1.1")
+    assert main(["check"]) == 3
+    changed = capsys.readouterr().out
+    assert "example-reporter" in changed and "1.0 to 1.1" in changed
+    monkeypatch.setenv("PATH", checkout.env["PATH"])
+    assert main(["check", "approve"]) == 0
+    assert main(["check"]) == 0
+    assert "3 of 3 passed." in capsys.readouterr().out
     checkout.add("pytest.ini", "[pytest]\naddopts = -k one\n")
     checkout.commit()
     assert main(["check"]) == 3
     out = capsys.readouterr().out
-    assert "The suite changed." in out and "2 of 2" not in out
-    assert approvals == 1
+    assert "The suite changed." in out and "3 of 3" not in out
+    assert approvals == 2
 
 
 def test_output_only_options_are_observations(

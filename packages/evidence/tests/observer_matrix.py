@@ -81,9 +81,28 @@ def exercise(base: Path, version: str) -> None:
                 del os.environ[name]
         git(project, "init", "-q", "--template=")
         (project / "tests").mkdir()
-        (project / "tests" / "test_example.py").write_text(
-            "def test_one(): pass\ndef test_two(): pass\n"
+        nested = project / "tests" / "sub"
+        nested.mkdir()
+        (project / "conftest.py").write_text("""pytest_plugins=['root_plugin']
+class Result:
+    def pytest_runtest_logreport(self,report): pass
+def pytest_configure(config):
+    config.pluginmanager.register(Result(),'project-result')
+""")
+        (project / "root_plugin.py").write_text(
+            "from helper_hook import pytest_fixture_setup\n"
         )
+        (project / "helper_hook.py").write_text(
+            "def pytest_fixture_setup(fixturedef,request):pass\n"
+        )
+        (project / "module_plugin.py").write_text(
+            "def pytest_runtest_makereport(item,call):pass\n"
+        )
+        (nested / "conftest.py").write_text("def pytest_pyfunc_call(pyfuncitem):pass\n")
+        (nested / "test_example.py").write_text("""pytest_plugins=['module_plugin']
+def test_one(): pass
+def test_two(): pass
+""")
         (project / "pytest.ini").write_text("[pytest]\ntestpaths = tests\nreruns = 2\n")
 
         def commit(*names: str) -> None:
@@ -99,7 +118,14 @@ def exercise(base: Path, version: str) -> None:
                 "fixture",
             )
 
-        commit("tests", "pytest.ini")
+        commit(
+            "tests",
+            "pytest.ini",
+            "conftest.py",
+            "root_plugin.py",
+            "module_plugin.py",
+            "helper_hook.py",
+        )
         command("project", "propose", "--suite", "pytest")
         commit(".agent-harness/project.toml")
         approvals = 0
@@ -133,6 +159,18 @@ def exercise(base: Path, version: str) -> None:
                     or "reruns (declared but not in effect)" not in choices
                 ):
                     raise RuntimeError("unexpected settings")
+                for item in (
+                    "tests/sub/conftest.py",
+                    "pytest_pyfunc_call",
+                    "pytest_fixture_setup",
+                    "pytest_runtest_makereport",
+                    "pytest_runtest_logreport",
+                    "root_plugin.py",
+                    "helper_hook.py",
+                    "module_plugin.py",
+                ):
+                    if item not in choices:
+                        raise RuntimeError("missing project hook")
                 approvals += 1
             sentence = (
                 "2 of 2 reported passed without observation."

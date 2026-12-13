@@ -123,7 +123,13 @@ def test_paths():
     print("import positions extensions", positions(sysconfig.get_config_var('DESTSHARED')), flush=True)
     print("import positions src", positions(str(Path('src').resolve())), flush=True)
     assert queue.Queue and logging.getLogger() and tiny_example.answer==42
-    assert paths.index(sysconfig.get_path('stdlib')) < paths.index(str(Path('src').resolve())) < paths.index(sysconfig.get_path('purelib'))
+    library=paths.index(str(Path(sysconfig.get_path('stdlib')).resolve()))
+    project=paths.index(str(Path('src').resolve()))
+    packages=paths.index(str(Path(sysconfig.get_path('purelib')).resolve()))
+    assert library < project < packages
+    for folder in (sysconfig.get_path('platstdlib'), sysconfig.get_config_var('DESTSHARED')):
+        if folder and str(Path(folder).resolve()) in paths:
+            assert paths.index(str(Path(folder).resolve())) < project
 """)
     commit(repo)
     snap = snapshot(repo)

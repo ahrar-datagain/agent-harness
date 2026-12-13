@@ -526,6 +526,8 @@ def run_suite(
                 report = events.read(frames, nonce, collect=collect)
                 if report.exit != code:
                     gap = "check_exit"
+                if report.changed_plugins:
+                    gap = "check_changed_plugins"
                 if report.outside_call:
                     gap = "check_outside_call"
                 if report.working:

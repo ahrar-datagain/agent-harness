@@ -39,6 +39,7 @@ _PROBLEMS = {
     "check_pytest_version": "This pytest version is outside the tested set. Coverage unknown.",
     "check_dirty": "Review a clean commit before approving these checks. If Git reports a clean checkout, check line endings.",
     "check_workers": "This check cannot observe multiple workers. Choose the private result-only mode or run with one process.",
+    "check_changed_plugins": "The pytest plugins changed during the run. Coverage unknown.",
     "check_plugin": "The check cannot identify a test plugin. Use a known plugin or choose result-only mode.",
     "check_inventory": "No complete test list was collected. Review the selection and try again.",
     "check_exception": "Review the selected case, alternate test and expiry.",
@@ -169,7 +170,11 @@ def _counts(reading: receipts.Reading) -> str:
     parts: list[str] = []
     if m.errors:
         parts.append(f"{m.errors} collection error{'s' if m.errors != 1 else ''}.")
-    if m.controls != reading.plan.controls:
+    if (
+        m.controls != reading.plan.controls
+        and reading.plan.hook_files is not None
+        and m.hook_files == reading.plan.hook_files
+    ):
         parts.append(
             "The suite changed. Review the changes before accepting a new baseline."
         )
@@ -179,7 +184,9 @@ def _counts(reading: receipts.Reading) -> str:
             if "retry-hidden" in outcome.issues
             else "Repeated test attempts. Coverage incomplete."
         )
-    qualifier = " approved tests" if reading.extra else ""
+    qualifier = (
+        (" approved test" if total == 1 else " approved tests") if reading.extra else ""
+    )
     if not m.attempts:
         parts.append("No tests ran. Check the selection.")
     elif reading.accepted:
@@ -192,7 +199,7 @@ def _counts(reading: receipts.Reading) -> str:
             )
         else:
             parts.append(
-                f"{observed} of {observed} observed tests passed. {total - observed} reported passed without observation."
+                f"{observed} of {observed}{' approved' if reading.extra else ''} observed tests passed. {total - observed} reported passed without observation."
             )
     elif old["failed"] or old["error"]:
         parts.append(f"{old['failed'] + old['error']} of {total}{qualifier} failed.")
@@ -201,7 +208,9 @@ def _counts(reading: receipts.Reading) -> str:
     elif old["passed"] < total:
         parts.append(f"{old['passed']} of {total}{qualifier} passed.")
     elif reading.extra:
-        parts.append(f"{old['passed']} approved tests recorded as passing.")
+        parts.append(
+            f"{old['passed']} approved test{'s' if old['passed'] != 1 else ''} recorded as passing."
+        )
     if old["xpass"]:
         parts.append(
             f"{old['xpass']} unexpected pass{'es' if old['xpass'] != 1 else ''}."
@@ -222,6 +231,11 @@ def _counts(reading: receipts.Reading) -> str:
             )
     if omitted:
         parts.append(f"{omitted} deselected.")
+    extra_dropped = len(m.deselected) - omitted
+    if extra_dropped and m.controls == reading.plan.controls:
+        parts.append(
+            f"{extra_dropped} more test{'s' if extra_dropped != 1 else ''} left out than at approval."
+        )
     if missing:
         parts.append(f"{missing} missing.")
     parts.extend(_extra(new))
@@ -273,12 +287,87 @@ def _earlier(reading: receipts.Reading, m: receipts.Measurement) -> str:
     return " ".join(details)
 
 
-def render_local(reading: receipts.Reading, *, status: bool = False) -> str:
+def hook_message(
+    p: OpenProject,
+    book: receipts.Recorder,
+    reading: receipts.Reading,
+    current: workspace.Snapshot | None,
+) -> str | None:
+    plan = reading.plan
+    m = reading.result
+    if (
+        not m
+        or reading.earlier
+        or reading.previous_finish
+        or reading.clock_reversed
+        or m.hook_files is None
+    ):
+        return None
+    if plan.hook_files is None:
+        return "The suite changed. Review the project hooks with harness check approve."
+    if plan.hook_files == m.hook_files:
+        return None
+    old = {item.key: item for item in plan.hook_files}
+    new = {item.key: item for item in m.hook_files}
+    labels: list[str] = []
+    need: set[str] = set()
+    for key in old.keys() | new.keys():
+        before = old.get(key)
+        after = new.get(key)
+        if before and after and before.content == after.content:
+            continue
+        pin = after or before
+        assert pin
+        if pin.local:
+            need.add(key)
+            continue
+        if pin.distribution:
+            versions = " to ".join(
+                x.version for x in (before, after) if x and x.version
+            )
+            labels.append(f"{pin.distribution} {versions}".strip())
+        else:
+            labels.append("private plugin")
+    # Resolve relative names only on a change, at most one Git listing for
+    # each of the measured and approved commits. Never trust a child path.
+    for commit in dict.fromkeys((m.inputs.commit, plan.approved_commit)):
+        if not need or not commit:
+            break
+        try:
+            files = (
+                current.files
+                if current and current.commit == commit
+                else workspace.manifest(p.repo, commit)[1]
+            )
+        except HarnessError, OSError, ValueError:
+            continue
+        for path in files:
+            if not need:
+                break
+            key = book.hook_key(path)
+            if key in need:
+                need.remove(key)
+                labels.append(path)
+    if need:
+        labels.append(f"{len(need)} unavailable")
+    shown = visible(p, sorted(labels))
+    return (
+        "The suite changed. Review the project hooks with harness check approve. Changed hooks in "
+        + ", ".join(name or "private file" for name in shown)
+        + "."
+    )
+
+
+def render_local(
+    reading: receipts.Reading, *, status: bool = False, hook_message: str | None = None
+) -> str:
     m = reading.result
     if m is None:
         return "No finish recorded for the last check."
     historical = reading.earlier or reading.clock_reversed or reading.previous_finish
     words = _earlier(reading, m) if historical else _counts(reading)
+    if hook_message:
+        words = hook_message + " " + words
     if not historical and (not status or reading.outcome is None or m.status != 0):
         if reading.outcome is None and not m.gap and m.cause == "exit":
             words = f"Exit {m.status}. Test count unknown."
@@ -423,7 +512,11 @@ def read_latest(p: OpenProject, *, files: bool) -> list[str]:
         )
         lines.append(
             f"Checked   {title} on {then} at {when(m.finished)}. "
-            + render_local(reading, status=True)
+            + render_local(
+                reading,
+                status=True,
+                hook_message=hook_message(p, book, reading, current),
+            )
         )
         if current and (change := drift(current, reading, then)):
             lines.append(change)

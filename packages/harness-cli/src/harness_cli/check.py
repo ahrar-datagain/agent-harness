@@ -1,6 +1,7 @@
 """Collect an approved inventory or record one direct, offline command."""
 
 import argparse
+import fnmatch
 import re
 import shlex
 import sys
@@ -14,9 +15,9 @@ from typing import Never
 
 from harness_core import clock, files, terminal
 from harness_core.errors import HarnessError
-from harness_evidence import receipts, workspace
+from harness_evidence import pytest_events, receipts, workspace
 from harness_evidence import run as runner
-from harness_evidence.pytest_events import TESTED_PYTEST, Report, tested
+from harness_evidence.pytest_events import PYTEST_SERIES, Report, tested
 
 from . import status
 from .project import OpenProject, open_project
@@ -113,6 +114,14 @@ def _settings(
         return s or "private"
 
     cases = status.visible(p, report.selected)
+    plugins: list[str] = []
+    for item, title in zip(
+        report.inventory, status.visible(p, report.plugins), strict=True
+    ):
+        name = label(title)
+        release = " " + label(item.version) if item.version else ""
+        hooks = ", ".join(label(v) for v in status.visible(p, item.hooks))
+        plugins.append(f"{name}{release} ({hooks})")
     lines = [
         f"pytest {report.version}.",
         "Selection settings and filters: "
@@ -120,13 +129,15 @@ def _settings(
             ", ".join(label(v) for v in status.visible(p, report.settings))
             or "defaults"
         ),
-        "Collection and execution plugins: "
-        + (
-            ", ".join(label(v) for v in status.visible(p, report.plugins))
-            or "built-ins"
-        ),
+        "Collection and execution plugins: " + (", ".join(plugins) or "built-ins"),
     ]
-    lines.extend(f"{i}. {label(case)}" for i, case in enumerate(cases, 1))
+    for i, (case, kind) in enumerate(zip(cases, report.kinds, strict=True), 1):
+        suffix = (
+            " (reported only, definition outside this file)"
+            if kind == "foreign-function"
+            else ""
+        )
+        lines.append(f"{i}. {label(case)}{suffix}")
     try:
         earlier = book.previous()
     except HarnessError as exc:
@@ -145,7 +156,7 @@ def _settings(
         if old - new:
             lines.append("Review every missing test before replacing the list.")
         if report.controls != earlier.controls:
-            lines.append("Selection or retry settings changed.")
+            lines.append("Selection, retry settings or hooks changed.")
     folders = ["."]
     for (_, reason), shown in zip(
         report.roots, status.visible(p, [r[0] for r in report.roots]), strict=True
@@ -233,6 +244,23 @@ def _scratch(p: OpenProject) -> Generator[Path]:
         yield parent / "source"
 
 
+def _excluded_file(name: str, settings: list[str]) -> bool:
+    for setting in settings:
+        args = iter(shlex.split(setting.partition("=")[2]))
+        for arg in args:
+            option, sep, value = arg.partition("=")
+            if option not in ("--ignore", "--ignore-glob"):
+                continue
+            path = (value if sep else next(args, "")).removeprefix("./").rstrip("/")
+            if path and (
+                fnmatch.fnmatchcase(name, path)
+                if option == "--ignore-glob"
+                else name == path or name.startswith(path + "/")
+            ):
+                return True
+    return False
+
+
 def approve(options: argparse.Namespace) -> int:
     p = open_project(approve=True)
     snap = workspace.snapshot(p.repo)
@@ -278,6 +306,7 @@ def approve(options: argparse.Namespace) -> int:
     print(status.screened(p, lines))
     report = None
     omitted_count = 0
+    unreadable: list[str] = []
     if selected:
         _confirm("Collection runs project code in a clean copy. Collect now?")
         with _scratch(p) as root:
@@ -328,8 +357,14 @@ def approve(options: argparse.Namespace) -> int:
         if not tested(report.version):
             print(
                 "This runner is outside the tested pytest versions ("
-                + ", ".join(TESTED_PYTEST)
+                + ", ".join(PYTEST_SERIES)
                 + "). Coverage cannot be confirmed."
+            )
+        if report.python not in pytest_events.TESTED_PYTHON:
+            print(
+                "This project is outside the tested Python series ("
+                + ", ".join(pytest_events.TESTED_PYTHON)
+                + "). Check your interpreter before relying on these results."
             )
         _settings(p, report, names, book)
         kinds = Counter(report.kinds)
@@ -340,7 +375,11 @@ def approve(options: argparse.Namespace) -> int:
                     "On Python 3.11 or earlier, observing test bodies can slow a run by about 40%. These results are reported by pytest alone."
                 )
             for kind, n in sorted(kinds.items()):
-                if kind != "legacy-python":
+                if kind == "foreign-function":
+                    print(
+                        f"{n} reported only. The function is defined elsewhere. Define it in its own test file or use functools.wraps on the decorator."
+                    )
+                elif kind != "legacy-python":
                     print(
                         f"{n} test{'s' if n != 1 else ''} of a kind this tool cannot observe: {kind}. These are reported by pytest alone."
                     )
@@ -366,23 +405,41 @@ def approve(options: argparse.Namespace) -> int:
             full = inventory.report
             if (
                 inventory.gap
-                or inventory.status
                 or not full
-                or full.errors
+                or inventory.cause != "exit"
+                or inventory.status not in (0, 1, 2)
+                or (inventory.status and not full.error_files)
+                or not all(
+                    path in snap.files and _excluded_file(path, controls)
+                    for path in full.error_files
+                )
                 or not set(report.selected) <= set(full.discovered)
             ):
                 raise HarnessError("check_inventory")
             omitted_count = len(set(full.discovered).difference(report.selected))
-        if omitted_count:
+            unreadable = sorted(set(full.error_files))
+        if omitted_count or unreadable:
             if not any(
                 choice.startswith(("-m", "-k", "--ignore", "--deselect"))
                 for option in controls
                 for choice in shlex.split(option.partition("=")[2])
             ):
                 raise HarnessError("check_inventory")
-            print(
-                f"{omitted_count} test{'s' if omitted_count != 1 else ''} left out by the selection settings above."
-            )
+            if omitted_count:
+                print(
+                    f"{omitted_count} test{'s' if omitted_count != 1 else ''} left out by the selection settings above."
+                )
+            if unreadable:
+                display = status.visible(p, unreadable)
+                print(
+                    status.screened(
+                        p,
+                        [
+                            f"{len(unreadable)} file{'s' if len(unreadable) != 1 else ''} could not be read as tests.",
+                            *(v or "private file" for v in display),
+                        ],
+                    )
+                )
             _confirm("Approve only the selected tests?")
     if options.optional:
         print(
@@ -394,7 +451,7 @@ def approve(options: argparse.Namespace) -> int:
         retry = "Retry settings detected." if report.retry else "No retries."
         optional = len(exceptions)
         omitted = (
-            ("No optional tests." if omitted_count else "No exclusions.")
+            ("No optional tests." if omitted_count or unreadable else "No exclusions.")
             if not optional
             else "1 excluded when its substitute passes."
             if optional == 1
@@ -506,7 +563,9 @@ def _execute(p: OpenProject) -> int:
             saved = True
             lines = [
                 f"Recorded {status.when(result.finished)}. "
-                + status.render_local(reading)
+                + status.render_local(
+                    reading, hook_message=status.hook_message(p, book, reading, current)
+                )
             ]
             change = (
                 status.drift(current, reading, then)
@@ -522,14 +581,20 @@ def _execute(p: OpenProject) -> int:
             output = status.screened(p, lines)
         print(output)
         accepted = (
-            reading.accepted
+            reading.successful
             if direct
             else result.gap is None and result.cause == "exit"
         )
     except Exception as exc:
         if not saved:
             print("Result not saved. Earlier records keep their original dates.")
-        if isinstance(exc, HarnessError):
+        if (
+            saved
+            and isinstance(exc, HarnessError)
+            and exc.code in ("project_private", "check_private", "decision_private")
+        ):
+            print("Result saved. Private data prevented display.")
+        elif isinstance(exc, HarnessError):
             if (
                 exc.code == "decision_conflict"
                 and clock.read_ns()
@@ -554,7 +619,7 @@ def run(argv: Sequence[str]) -> int:
         if list(argv) in (["-h"], ["--help"]):
             print(_USAGE)
             print(
-                "Exit 0 for a saved pass or successful result-only command, 3 if the command succeeded but the check is incomplete or unsaved, 2 if it did not start. Other command exits are preserved."
+                "Exit 0 for a saved pass including all new tests or a successful result-only command, 3 if the command succeeded but the check is incomplete or unsaved, 2 if it did not start. Other command exits are preserved.\nRedirected pytest output masks --env values of five characters or more. Shorter values are visible."
             )
             return 0
         if argv[0] != "approve":

@@ -309,3 +309,53 @@ def test_group_signal_requires_a_possible_live_target(case: str) -> None:
         assert result.status == 124 and sent.call_count == 1
     else:
         assert not result.cleaned and sent.call_count == 1
+
+
+def test_expiry_before_the_final_check_still_recovers_the_prior_finish(
+    tmp_path: Path,
+) -> None:
+    from harness_core.errors import HarnessError
+
+    book = recorder(tmp_path)
+    approve(book)
+    first = book.begin(SNAP)
+    book.current(first)
+    finished = book.finish(first, execution(report("passed", "passed")))
+    second = book.begin(SNAP)
+    book.store.clock.set(100 * 10**9)
+    with pytest.raises(HarnessError, match="project_unapproved"):
+        book.current(second)
+    dated = book.latest()
+    assert dated.dated and dated.unfinished and dated.previous_finish
+    assert dated.result == finished.result and not dated.accepted
+
+
+def test_inactive_monitor_cannot_certify_even_a_matching_pair(tmp_path: Path) -> None:
+    book = recorder(tmp_path)
+    approve(book)
+    observed = report("passed", "passed")
+    test = replace(observed.attempts[0], active=False)
+    assert test.starts == test.returns == 1
+    reading = book.finish(
+        book.begin(SNAP),
+        execution(replace(observed, attempts=(test, observed.attempts[1]))),
+    )
+    assert not reading.accepted
+    assert reading.result.gap == "check_unreturned"
+    assert book.latest() == reading
+
+
+def test_only_start_registration_removed_before_observed_return(tmp_path: Path) -> None:
+    (tmp_path / "test_example.py").write_text("""import sys
+def test_one():
+    m=sys.monitoring
+    for tool in range(6):
+        if m.get_tool(tool) and m.get_local_events(tool,test_one.__code__) & m.events.PY_START:
+            m.set_local_events(tool,test_one.__code__,m.events.PY_RETURN)
+""")
+    observed = run.run_suite(
+        (sys.executable, "-m", "pytest", "-q"), tmp_path, timeout=20
+    )
+    assert observed.report and observed.code == 0
+    (attempt,) = observed.report.attempts
+    assert attempt.starts == attempt.returns == 1 and not attempt.active
