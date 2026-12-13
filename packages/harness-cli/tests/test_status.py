@@ -193,3 +193,47 @@ def test_help_can_be_read_before_enrollment(
 ) -> None:
     assert main([cmd, "--help"]) == 0
     assert "usage: harness " + cmd in capsys.readouterr().out
+
+
+def test_off_and_missing_approval_are_different(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import decisions
+
+    from .test_project_resolution import configure
+
+    configure(checkout)
+    assert main(["status"]) == 0
+    assert "Local approval is missing or ended." in capsys.readouterr().out
+    checkout.add("test_demo.py", "def test_example(): pass\n")
+    checkout.commit()
+    assert main(["check", "approve"]) == 0
+    assert main(["project", "off"]) == 0
+    capsys.readouterr()
+    with patch.object(
+        decisions.DecisionStore, "read_family", side_effect=AssertionError
+    ):
+        assert main(["status"]) == 0
+    assert capsys.readouterr().out.strip() == (
+        "Local checks are off here. Earlier records are kept. "
+        "Run harness decision verify to inspect the history or harness check approve to turn checks on again."
+    )
+
+
+def test_expired_is_not_an_explicit_off(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import clock
+
+    checkout.add("run.py", "pass\n")
+    assert command(checkout, "python run.py") == 0
+    assert main(["check"]) == 0
+    capsys.readouterr()
+    later = clock.read_ns() + 8 * 86400 * 10**9
+    with patch.object(clock.SystemClock, "now_ns", return_value=later):
+        assert main(["check"]) != 0
+        assert main(["status"]) == 0
+    output = capsys.readouterr().out
+    assert "Local approval is missing or ended." in output
+    assert "The earlier approval has ended." in output
+    assert "Local checks are off here." not in output

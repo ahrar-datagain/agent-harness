@@ -166,3 +166,30 @@ def test_person_can_approve_in_a_real_terminal(checkout: Repo) -> None:
         os.close(master)
     _, out = checkout.call([sys.executable, "-m", "harness_cli", "check"])
     assert "1 of 1 passed." in out
+
+
+@pytest.mark.parametrize("collect", [True, False])
+def test_observer_uses_supported_ini_access(checkout: Repo, collect: bool) -> None:
+    from harness_evidence.run import run_suite
+
+    # pytest_sessionstart runs outside some of the per-test warning contexts.
+    # Set the filter in configure, before the observer starts taking readings.
+    (checkout.root / "pytest.ini").write_text(
+        "[pytest]\naddopts = -ra\ntestpaths = tests\nxfail_strict = true\n"
+    )
+    (checkout.root / "tests").mkdir()
+    (checkout.root / "tests" / "test_example.py").write_text("def test_one(): pass\n")
+    (checkout.root / "conftest.py").write_text(
+        "import warnings\n"
+        "def pytest_configure(config):\n"
+        "    warnings.filterwarnings('error', module=r'^_local_check_')\n"
+    )
+    observed = run_suite(
+        (sys.executable, "-m", "pytest", "-q"),
+        checkout.root,
+        timeout=30,
+        collect=collect,
+    )
+    assert observed.code == 0 and observed.gap is None
+    assert observed.report and len(observed.report.selected) == 1
+    assert len(observed.report.attempts) == (0 if collect else 1)

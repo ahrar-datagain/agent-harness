@@ -336,3 +336,36 @@ def test_scoped_skip_and_expiry(tmp_path: Path) -> None:
     b.store.clock.set(50 * 10**9)
     with pytest.raises(HarnessError):
         b.latest()
+
+
+@pytest.mark.parametrize(
+    ("actual", "reason", "positive"),
+    [
+        ("skipped", None, False),
+        ("passed", None, True),
+        ("failed", "failed", False),
+        ("xpass", "xpass", False),
+    ],
+)
+def test_use_an_optional_exception_only_for_a_skip(
+    tmp_path: Path, actual: str, reason: str | None, positive: bool
+) -> None:
+    book = recorder(tmp_path)
+    plan = replace(report("passed", "passed"), attempts=())
+    approval = book.approve(
+        ARGV,
+        SNAP,
+        plan,
+        timeout=60,
+        expires=EXPIRES,
+        exceptions=(
+            ("example_1", "example_0", "alternate", clock.utc_stamp(50 * 10**9)),
+        ),
+    )
+    signed = approval.plan.inventory
+    saved = book.finish(book.begin(SNAP), execution(report("passed", actual)))
+    assert saved.outcome.reason == reason
+    assert saved.approved_pass == positive
+    assert saved.result.approved_inventory == signed == book.previous().inventory
+    assert bool(saved.outcome.waivers) == (actual == "skipped")
+    assert book.latest() == saved

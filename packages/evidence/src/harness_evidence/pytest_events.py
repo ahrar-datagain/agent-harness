@@ -93,14 +93,21 @@ def _settings(config: Any) -> list[str]:
         "norecursedirs",
         "collect_imported_tests",
         "strict_xfail",
-        "xfail_strict",
         "empty_parameter_set_mark",
     ):
-        if key in config.inicfg:
-            result.append(f"{key}={config.inicfg[key]}")
+        try:
+            value = config.getini(key)
+        except ValueError:
+            # Older runners registered the alias only. A setting absent
+            # from that runner's schema cannot supply a value.
+            if key != "strict_xfail":
+                continue
+            value = config.getini("xfail_strict")
+        if value:
+            result.append(f"{key}={value}")
     # Include opaque options too. A plugin can introduce its own selection flags.
     for source, value in (
-        ("options", config.inicfg.get("addopts")),
+        ("options", config.getini("addopts")),
         ("environment", os.environ.get("PYTEST_ADDOPTS")),
     ):
         if value:

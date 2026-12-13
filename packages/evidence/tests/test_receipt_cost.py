@@ -1,97 +1,97 @@
-"""Actual SQL and immutable artifact reads are bounded independently of case count."""
+"""Trace complete SQL templates and private reads on the selected store."""
 
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from harness_core.project import regular
+from harness_evidence import artifacts
+
 from .test_receipts import SNAP, approve, execution, recorder, report
 
+type Trace = tuple[tuple[str, ...], tuple[str, ...]]
 
-@pytest.mark.parametrize("cases", [1, 1000])
-def test_statement_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: int
-) -> None:
-    b = recorder(tmp_path)
+
+def measure(root: Path, *, cases: int, history: int) -> Trace:
+    b = recorder(root)
     approve(b, cases)
+    observation = execution(report(*(["passed"] * cases)))
+    for _ in range(history):
+        assert b.finish(b.begin(SNAP), observation).approved_pass
+
     connect = sqlite3.connect
     calls: list[str] = []
-
-    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        connection = connect(*args, **kwargs)
-        connection.set_trace_callback(lambda sql: calls.append(sql.split(" ", 1)[0]))
-        return connection
-
-    monkeypatch.setattr(sqlite3, "connect", traced)
-    started = b.begin(SNAP)
-    b.current(started)
-    done = b.finish(started, execution(report(*(["passed"] * cases))))
-    assert done.approved_pass
-    assert (len(calls), calls.count("PRAGMA")) == (52, 32)
-    calls.clear()
-    assert b.latest() == done
-    assert (len(calls), calls.count("PRAGMA")) == (18, 16)
-
-
-@pytest.mark.parametrize("runs", [1, 1000])
-def test_one_history_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: int
-) -> None:
-    import time
-
-    from harness_evidence import artifacts
-
-    b = recorder(tmp_path)
-    approve(b)
-    e = execution(report("passed", "passed"))
-    for _ in range(runs):
-        assert b.finish(b.begin(SNAP), e).approved_pass
-    connect = sqlite3.connect
-    calls: list[str] = []
+    executed: list[str] = []
     opened: list[str] = []
 
-    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        connection = connect(*args, **kwargs)
-        connection.set_trace_callback(lambda sql: calls.append(sql.split(" ", 1)[0]))
-        return connection
+    class Recording(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            calls.append(sql)
+            return super().execute(sql, parameters)
 
-    from harness_core.project import regular as original
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = connect(*args, factory=Recording, **kwargs)
+        connection.set_trace_callback(lambda sql: executed.append(sql.split()[0]))
+        return connection
 
     def counted(path: Path, *, private: bool = False) -> Any:
         opened.append(path.name)
-        return original(path, private=private)
+        return regular(path, private=private)
 
-    monkeypatch.setattr(sqlite3, "connect", traced)
-    monkeypatch.setattr(artifacts, "regular", counted)
-    start = time.monotonic()
-    fresh = recorder(tmp_path)
-    admission = fresh.begin(SNAP)
-    fresh.current(admission)
-    assert fresh.finish(admission, e).approved_pass
-    assert (len(calls), calls.count("PRAGMA")) == (52, 32)
-    print(
-        "history",
-        runs,
-        "check statements",
-        len(calls),
-        "private reads",
-        len(opened),
-        "ms",
-        round((time.monotonic() - start) * 1000, 2),
-    )
-    calls.clear()
-    opened.clear()
-    start = time.monotonic()
-    assert recorder(tmp_path).latest().approved_pass
-    assert (len(calls), calls.count("PRAGMA"), len(opened)) == (18, 16, 3)
-    print(
-        "history",
-        runs,
-        "status statements",
-        len(calls),
-        "private reads",
-        len(opened),
-        "ms",
-        round((time.monotonic() - start) * 1000, 2),
-    )
+    def record(label: str, start: float, expected: int, reads: int) -> tuple[str, ...]:
+        # Compare actual execution too. An unexpected cursor, trigger or
+        # implicit transaction must not disappear from the template count.
+        assert [s.split()[0] for s in calls] == executed
+        data = len(calls) - executed.count("PRAGMA")
+        assert (data, len(opened)) == (expected, reads)
+        print(
+            "cases",
+            cases,
+            "history",
+            history,
+            label,
+            "statements",
+            len(calls),
+            "data",
+            data,
+            "private reads",
+            len(opened),
+            "ms",
+            round((time.monotonic() - start) * 1000, 2),
+        )
+        return tuple(calls)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", traced)
+        patch.setattr(artifacts, "regular", counted)
+        start = time.monotonic()
+        fresh = recorder(root)
+        admission = fresh.begin(SNAP)
+        fresh.current(admission)
+        done = fresh.finish(admission, observation)
+        assert done.approved_pass
+        check = record("check", start, 20, 4)
+        calls.clear()
+        executed.clear()
+        opened.clear()
+        start = time.monotonic()
+        assert recorder(root).latest() == done
+        status = record("status", start, 2, 3)
+    return check, status
+
+
+@pytest.mark.parametrize("scale", ["cases", "history"])
+def test_statement_count(tmp_path: Path, scale: str) -> None:
+    def sample(size: int) -> Trace:
+        return measure(
+            tmp_path / str(size),
+            cases=size if scale == "cases" else 1,
+            history=size if scale == "history" else 0,
+        )
+
+    # Fixed connection checks belong to the store. Retain every one in the
+    # ordered comparison here, without freezing that store's setup protocol.
+    assert sample(1) == sample(1000)

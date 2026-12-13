@@ -66,7 +66,9 @@ class Plan(Fact):
     def suite(self) -> str:
         return digest(self.unit, "local")
 
-    def selection(self, observed: tuple[str, ...] = ()) -> c.Inventory:
+    def selection(
+        self, observed: tuple[str, ...] = (), *, skipped: frozenset[str] | None = None
+    ) -> c.Inventory:
         # Keep absences in the expected set. Only the original floor can grant
         # an exception. Extra cases live for this invocation alone.
         additions = sorted(set(observed).difference(self.cases))
@@ -81,6 +83,9 @@ class Plan(Fact):
                 approval=digest("approval", self.generation, w.to_dict()),
             )
             for w in self.exceptions
+            # The signed plan retains each permission. An actual run may
+            # present an exception to coverage only for a matching skip.
+            if skipped is None or w.case in skipped
         )
         return c.Inventory(
             suite=self.suite,
@@ -88,7 +93,7 @@ class Plan(Fact):
             partitions=(
                 c.Partition(shard=self.suite, cases=(*self.cases, *additions)),
             ),
-            optional=tuple(w.case_id for w in waivers),
+            optional=tuple(w.case for w in self.exceptions),
             expected_failures=self.xfails,
             waivers=waivers,
         )
@@ -426,7 +431,10 @@ def _origin(plan: Plan, inputs: Input) -> d.Provenance:
 def _judge(plan: Plan, m: Measurement, now: clock.Clock) -> c.CoverageOutcome | None:
     inputs = m.inputs
     require(plan.inventory == m.approved_inventory)
-    inventory = plan.selection(m.discovered)
+    inventory = plan.selection(
+        m.discovered,
+        skipped=frozenset(a.case_id for a in m.attempts if a.outcome == "skipped"),
+    )
     require(c.inventory_digest(inventory) == m.run_inventory)
     if plan.controls is None or m.report_exit is None:
         return None
@@ -770,7 +778,12 @@ class Recorder:
             gap = "check_working_import"
         token = self.archives.case
         found = tuple(map(token, r.discovered)) if r else ()
-        inventory = c.inventory_digest(plan.selection(found))
+        skipped: frozenset[str] = (
+            frozenset(token(a.case) for a in r.attempts if a.outcome == "skipped")
+            if r
+            else frozenset()
+        )
+        inventory = c.inventory_digest(plan.selection(found, skipped=skipped))
         return Measurement(
             i,
             plan.inventory,

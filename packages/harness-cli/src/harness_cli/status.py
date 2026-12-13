@@ -4,8 +4,9 @@ import sys
 from collections import Counter
 from collections.abc import Sequence
 
-from harness_core import clock, leak
+from harness_core import clock, leak, paths
 from harness_core.errors import HarnessError
+from harness_core.project import resolve_project
 from harness_evidence import receipts, workspace
 from harness_evidence import run as runner
 
@@ -351,7 +352,19 @@ def run(argv: Sequence[str]) -> int:
         print("usage: harness status [--files]", file=sys.stderr)
         return 2
     try:
-        project = open_project()
+        try:
+            project = open_project()
+        except HarnessError as exc:
+            if exc.code == "project_unapproved":
+                # Inspect only the current enrollment. Turning checks off
+                # does not authorize even a read of the previous history.
+                local = resolve_project(paths.resolve(), purpose="off").enrollment
+                if local is not None and not local.enabled:
+                    print(
+                        "Local checks are off here. Earlier records are kept. Run harness decision verify to inspect the history or harness check approve to turn checks on again."
+                    )
+                    return 0
+            raise
         result = screened(project, read_latest(project, files=bool(argv)))
         with project.writing():
             print(result)

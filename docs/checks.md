@@ -44,7 +44,7 @@ For other commands, “Exit 0. Test count unknown.” means the command started 
 
 The command uses a new private copy of the commit. Uncommitted edits are excluded. Both the original and final file checks compare tracked paths, modes, identities and contents. Newly created files are counted separately outside the committed ignore rules. A tracked symbolic link, submodule or archive transformation prevents a verified launch.
 
-For direct pytest, the copy's root and available source folders come first in the import path. This lets a project with an editable installation test its committed sources. The observer checks loaded modules and executed code. A project import from the working folder removes the pass line. The selected interpreter can still use its installed dependencies.
+The observer has been tested with pytest 9.2.0. Earlier versions are unverified. For direct pytest, the copy's root and available source folders come first in the import path. This lets a project with an editable installation test its committed sources. The observer checks loaded modules and executed code. A project import from the working folder removes the pass line. The selected interpreter can still use its installed dependencies.
 
 Ordinary source changes, added tests, a dependency update, a rebase or a different shell do not by themselves require fresh approval. Reapprove a changed command, approved setting names, selection rules, retry controls or collection plugins. Restore an unintended change instead. Review removed tests before accepting a smaller list. A tool update leaves earlier readable results dated and labelled. The current build does not silently judge them again.
 
@@ -56,4 +56,4 @@ This helps catch mistakes. A project can hide a new test before discovery. It ca
 
 Status reads local evidence only. It never runs tests or contacts a deployed system. An unfinished run, changed files, an unreadable record, an expired approval and missing review or live evidence are distinct. If a save fails, the last saved result keeps its original date. Use `harness decision verify` to inspect the local history.
 
-Use `harness project off` to review and confirm removal of local consent. Earlier records keep their dates. Normal test commands, shared rules, private-name checks and Git protection remain available.
+Use `harness project off` to review and confirm removal of local consent. Status then says that checks are off here. Earlier records keep their dates. Inspect the history with `harness decision verify` or turn checks back on with `harness check approve`. Normal test commands, shared rules, private-name checks and Git protection remain available.
