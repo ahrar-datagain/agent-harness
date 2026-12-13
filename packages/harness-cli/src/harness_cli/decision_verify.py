@@ -18,7 +18,19 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, "error code=decision_usage see=harness-decision-verify-help\n")
 
 
+_GENERATION = (
+    "Long intervals across different decision meanings need revalidation, "
+    "so use the matching reader until revalidation is available."
+)
+
+
 def _next_step(reason: str) -> str:
+    if reason == "decision_sqlite_version":
+        return "Use SQLite 3.51.3 or later."
+    if reason == "decision_format":
+        return (
+            "This history needs its matching reader. No format conversion is available."
+        )
     if reason == "missing_history_index":
         return "The required decision history index is missing. Reconcile this store before use."
     if reason == "incomplete_history":
@@ -40,7 +52,7 @@ def _main(argv: Sequence[str]) -> int:
         description=(
             "Normal reads verify selected facts and rely on append-only history for the rest, "
             "so use verify to detect damage elsewhere, including missing intermediate records. "
-            "Exit 3 if any record needs attention."
+            "Exit 3 if any record needs attention. " + _GENERATION
         ),
     )
     check.add_argument("--state-dir")
@@ -64,7 +76,7 @@ def _main(argv: Sequence[str]) -> int:
             parser.error("incomplete selection")
         raise
     report = store.verify()
-    data = {
+    data: dict[str, object] = {
         "examined": report.examined,
         "through": report.through,
         "pages": report.pages,
@@ -72,6 +84,8 @@ def _main(argv: Sequence[str]) -> int:
             dict(asdict(p), next_step=_next_step(p.reason)) for p in report.problems
         ],
     }
+    if report.other_meaning:
+        data["notice"] = _GENERATION
     output = json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n"
     if (
         not store.rules.has_denylist

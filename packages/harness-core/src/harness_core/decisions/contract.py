@@ -67,6 +67,8 @@ GapReason = Literal[
     "missing_validity_entry",
     "missing_marker",
     "missing_history_index",
+    "decision_format",
+    "decision_sqlite_version",
     "extent",
     "incomplete_history",
     "unreadable",
@@ -79,6 +81,62 @@ ViewStatus = Literal["missing", "gap", "current", "held", "invalidated"]
 PinCause = Literal["replaced", "failed", "withdrawn"]
 
 
+Invalidation = Literal[
+    "revoked",
+    "superseded",
+    "wrong_owner",
+    "missing_identity",
+    "failed_condition",
+    "wider_scope",
+    "expired",
+    "changed_input",
+    "contrary_observation",
+    "new_constraint",
+    "reader_rejection",
+    "wrong_scope",
+    "missing_artifact",
+    "unknown_capability",
+    "failed_producer",
+    "intervening_change",
+    "stale_observation",
+    "stale_dependency",
+    "wrong_revision",
+    "open_blocker",
+    "skipped_case",
+    "invalid_proof",
+    "withdrawn",
+    "failed",
+]
+
+PinClass = Literal[
+    "repeat",
+    "same",
+    "changed",
+    "released",
+    "release_failed",
+    "reserved",
+    "unresolved",
+    "withdrawal",
+    "retracted",
+    "failed",
+]
+
+CAUSE: MappingProxyType[PinClass, PinCause] = MappingProxyType(
+    {
+        "repeat": "replaced",
+        "same": "replaced",
+        "changed": "replaced",
+        "released": "withdrawn",
+        "release_failed": "withdrawn",
+        "reserved": "failed",
+        "unresolved": "failed",
+        "withdrawal": "withdrawn",
+        "retracted": "withdrawn",
+        "failed": "failed",
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class PinChange:
     version: VersionRef
@@ -89,23 +147,52 @@ class PinChange:
         require(self.cause in get_args(PinCause))
 
 
-def signal(body: Record | Withdrawal) -> PinCause:
-    """A later event's effect on positive evidence, independent of the clock."""
+def classify(
+    body: Record | Withdrawal,
+    origin: Provenance | None = None,
+    prior: Event | None = None,
+) -> PinClass:
+    """One admission rule. Only the recorder's run and a single parent may move."""
     if isinstance(body, Withdrawal):
-        return "withdrawn"
+        return "withdrawal"
     if isinstance(body, Observation):
         if body.assignment:
-            if body.assignment.phase == "released":
-                return "withdrawn"
-            if body.assignment.phase != "confirmed":
-                return "failed"
+            phase = body.assignment.phase
+            if phase == "released":
+                return (
+                    "released"
+                    if body.outcome == ObservationStatus.OK
+                    else "release_failed"
+                )
+            if phase in ("reserved", "unresolved"):
+                return phase
         if body.outcome != ObservationStatus.OK:
             return "failed"
     elif isinstance(body, Claim) and body.status != "supported":
-        return "withdrawn" if body.status == "withdrawn" else "failed"
+        return "retracted" if body.status == "withdrawn" else "failed"
     elif isinstance(body, PremiseCheckpoint) and body.action_taken != "proceed":
-        return "withdrawn" if body.action_taken == "withdraw" else "failed"
-    return "replaced"
+        return "retracted" if body.action_taken == "withdraw" else "failed"
+    if (
+        prior is None
+        or origin is None
+        or type(prior.body) is not type(body)
+        or replace(prior.provenance, run=origin.run) != origin
+    ):
+        return "changed"
+    # Wire equality also covers all nested fields of the publication protocol.
+    before, after = prior.body.to_dict(), body.to_dict()
+    if before == after:
+        return "same"
+    if isinstance(body, (Observation, PremiseCheckpoint, Scope)):
+        before["parent"] = after["parent"]
+        if before == after:
+            return "repeat"
+    return "changed"
+
+
+def signal(body: Record | Withdrawal) -> PinCause:
+    """The original record has no predecessor in its own open interval."""
+    return CAUSE[classify(body)]
 
 
 def strongest(changes: Iterable[PinChange | None]) -> PinChange | None:
@@ -133,6 +220,12 @@ class PinFate:
     parents: tuple[PinFate, ...] = field(repr=False, compare=False)
     dependency: PinChange | None
     interruption: PinChange | None
+    witnesses: tuple[tuple[PinClass, PinChange], ...] = ()
+
+    def witness(self, kind: PinClass) -> PinChange | None:
+        """Latest event of this class strictly after the pin through the read tip."""
+        require(kind in CAUSE)
+        return next((change for tag, change in self.witnesses if tag == kind), None)
 
     @property
     def scope_ended(self) -> bool:
@@ -146,19 +239,40 @@ class PinFate:
 
 @dataclass(frozen=True)
 class View:
+    """A head projection with optional history for an exact pin.
+
+    Missing, current and held normally have no invalidation. A withdrawn
+    head has no body and uses its recorded kind-specific reason (which can
+    itself be expired or superseded), or withdrawn if only the envelope is
+    readable. Otherwise stale_dependency means a parent changed, ahead of
+    expired for a clock expiry. A mismatched reference can be superseded.
+    For an exact older pin, failed or withdrawn records the adverse interval
+    even after reissue. Use the bound fate for its witnesses. A gap always
+    holds, even if a withdrawal reason survived. Unproved identifies the
+    blocking version only when its identity is trustworthy.
+    """
+
     status: ViewStatus
     record: Record | None = None
     version: VersionRef | None = None
     sequence: int | None = None
     provenance: Provenance | None = None
-    invalidation: str | None = None
+    invalidation: Invalidation | None = None
     gaps: tuple[GapReason, ...] = ()
     trust: Literal["advisory"] = "advisory"
     # Equality compares the head projection, as for a family-only request.
     # Consumers of historical evidence must check the bound pin separately.
     fate: PinFate | None = field(default=None, repr=False, compare=False)
+    unproved: VersionRef | None = None
 
     def __post_init__(self) -> None:
+        require(
+            self.invalidation is None
+            or (
+                type(self.invalidation) is str
+                and self.invalidation in get_args(Invalidation)
+            )
+        )
         require(type(self.status) is str and self.status in get_args(ViewStatus))
         require(
             all(type(reason) is str and reason in GAP_REMEDIES for reason in self.gaps)
@@ -221,6 +335,8 @@ GAP_REMEDIES = MappingProxyType(
         "missing_validity_entry": "rebuild",
         "missing_marker": "reconcile_history",
         "missing_history_index": "reconcile_history",
+        "decision_format": "use_compatible_store",
+        "decision_sqlite_version": "use_sqlite_3_51_3_or_later",
         "extent": "reconcile_history",
         "incomplete_history": "reconcile_history",
         "unreadable": "investigate",
@@ -304,7 +420,9 @@ def check_authority(event: Event, now: str, parents: Iterable[Event]) -> None:
             )
 
 
-def invalidation(retired: int | None, expires: str | None, now: str) -> str | None:
+def invalidation(
+    retired: int | None, expires: str | None, now: str
+) -> Invalidation | None:
     """A changed dependency takes precedence over expiry, in any traversal order."""
     if retired is not None:
         return "stale_dependency"
@@ -317,12 +435,12 @@ def as_view(
     event: Event,
     v: VersionRef,
     requested: RecordRef | VersionRef | None,
-    reason: str | None,
+    reason: Invalidation | None,
     gaps: tuple[GapReason, ...] = (),
 ) -> View:
     body = event.body
     if isinstance(body, Withdrawal):
-        reason = body.reason
+        reason = cast(Invalidation, body.reason)
         current: Record | None = None
     else:
         current = body
@@ -416,14 +534,14 @@ class Store(ABC):
         require(ok, "decision_private")
         return size
 
-    def _exists(self) -> bool:
+    def exists(self) -> bool:
         return all(
             safe_dir(path)
             for path in (self.paths.state, self.paths.decisions_dir, self.root)
         )
 
     def _init(self) -> None:
-        existed = self._exists()
+        existed = self.exists()
         files.ensure_private_dir(self.root, base=self.paths.state)
         if not existed:
             for path in (self.root.parent, self.paths.state, self.paths.state.parent):

@@ -45,9 +45,8 @@ class DecisionStore(contract.Store):
         # can briefly hold an exclusive SQLite lock. Respect zero as a poll.
         try:
             deadline = time.monotonic() + timeout_s
-            if not self._exists():
+            if not database.ready(self):
                 return (View("missing"),) * len(requests)
-            database.check_files(self.root)
             with database.connection(
                 self.root / "history",
                 write=False,
@@ -73,11 +72,7 @@ class DecisionStore(contract.Store):
                 else "unreadable"
             )
         except HarnessError as exc:
-            gap = _gap(
-                "missing_history_index"
-                if exc.code == "missing_history_index"
-                else "incomplete_history"
-            )
+            gap = _gap(database.failure(exc))
         except _FAILURES:
             gap = _gap("incomplete_history")
         return (gap,) * len(requests)
@@ -97,7 +92,7 @@ class DecisionStore(contract.Store):
         checks = contract.comparisons(preconditions)
         proposal = Proposal.make(event, expected_revision, checks, raw.encode())
         try:
-            if not self._exists() or not (self.root / "initialized").exists():
+            if not self.exists() or not (self.root / "initialized").exists():
                 self._init()
                 with files.exclusive_lock(self.root / "lock"):
                     database.initialize(self.root)
@@ -136,10 +131,23 @@ class DecisionStore(contract.Store):
             existing = proposal.delivery(db, self.root.name)
             if existing is not None:
                 return existing, True
-            snapshot.recheck(db)
+            snapshot.recheck(db, proposal)
             now = clock.utc_stamp(clock.read_ns(clock=self.clock))
             self._compare(snapshot, proposal, now)
-            row = proposal.row(self.root.name, hi + 1, tip, now)
+            prior = snapshot.head(family)
+            required = history.required_profile(
+                event,
+                (snapshot.facts[p.position].row for p in event.parents),
+                self.codec,
+            )
+            row = proposal.row(
+                self.root.name,
+                hi + 1,
+                tip,
+                now,
+                prior.event if prior else None,
+                required,
+            )
             if not hi:
                 for directory in (
                     self.root,
@@ -168,8 +176,14 @@ class DecisionStore(contract.Store):
             contract.compare_revision(check.revision, head.row.rev if head else 0)
             require(
                 not head
-                or isinstance(check, Unchanged)
-                or not (head.issue or head.invalid(now)),
+                or (
+                    head.event is not None
+                    and (
+                        head.issue in (None, history.INHERITED)
+                        if isinstance(check, Unchanged)
+                        else not (head.issue or head.invalid(now))
+                    )
+                ),
                 "decision_conflict",
             )
         # A terminal operation needs the sealed envelope only. It also permits

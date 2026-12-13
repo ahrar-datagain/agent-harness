@@ -80,3 +80,35 @@ def test_verify_explains_the_read_boundary_and_missing_index(
     (problem,) = json.loads(capsys.readouterr().out)["problems"]
     assert problem["reason"] == "missing_history_index"
     assert "index is missing" in problem["next_step"]
+
+
+def test_other_meaning_needs_revalidation(
+    call: Invocation,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core.decisions import model
+
+    assert main(["decision", "verify", "--help"]) == 0
+    assert "revalidation" in capsys.readouterr().out
+    monkeypatch.setattr(model, "MEANING", model.MEANING + 1)
+    assert (
+        main(
+            [
+                "decision",
+                "verify",
+                "--state-dir",
+                str(call.state),
+                "--tenant",
+                digest("tenant"),
+                "--project",
+                digest("acme"),
+                "--denylist",
+                str(call.denylist),
+            ]
+        )
+        == 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert not result["problems"]
+    assert "revalidation" in result["notice"] and "matching reader" in result["notice"]

@@ -1,5 +1,6 @@
 """One private local database per stream. No path opens a missing history as new."""
 
+import json
 import os
 import sqlite3
 import stat
@@ -10,36 +11,19 @@ from pathlib import Path
 from harness_core import files
 from harness_core.errors import HarnessError
 
-from .contract import READ_BUDGET
-from .model import SCHEMA, require
+from .contract import CAUSE, READ_BUDGET, GapReason, Store
+from .model import require
 from .storage import ZERO, sync
 
-FORMAT = 1
-
-# Every published file has this index. The same expression must be used for
-# seeks. Guard extraction so one malformed body stays a local failure.
-SIGNAL = f"""CASE
- WHEN op='invalidate' THEN 'withdrawn'
- WHEN codec!='{SCHEMA}' OR meaning<=0 OR NOT json_valid(CAST(body AS TEXT)) THEN 'unknown'
- WHEN json_extract(CAST(body AS TEXT),'$.schema') IS NOT codec THEN 'unknown'
- WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='scope' THEN 'replaced'
- WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='observation' THEN CASE
-   WHEN json_extract(CAST(body AS TEXT),'$.body.assignment.phase')='released' THEN 'withdrawn'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.assignment.phase') IN ('reserved','unresolved') THEN 'failed'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.outcome')='ok' THEN 'replaced'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.outcome') IN ('failed','degraded','unmeasured') THEN 'failed'
-   ELSE 'unknown' END
- WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='claim' THEN CASE
-   WHEN json_extract(CAST(body AS TEXT),'$.body.status')='withdrawn' THEN 'withdrawn'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.status')='supported' THEN 'replaced'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.status') IN ('refuted','unproven','gap') THEN 'failed'
-   ELSE 'unknown' END
- WHEN json_extract(CAST(body AS TEXT),'$.ref.kind')='premise' THEN CASE
-   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken')='withdraw' THEN 'withdrawn'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken')='proceed' THEN 'replaced'
-   WHEN json_extract(CAST(body AS TEXT),'$.body.action_taken') IN ('hold','investigate','revise') THEN 'failed'
-   ELSE 'unknown' END
- ELSE 'unknown' END"""
+FORMAT = 2
+# These are properties of the physical format, not the current build.
+# Only sealed metadata is routed by SQL. No payload interpretation here.
+VALIDATED_MEANING = 4
+VALIDATED_CODEC = "agent-harness/decision/1"
+PLAIN, STAMP, UNPROVED = range(3)
+PROFILE = f"""CASE WHEN codec='{VALIDATED_CODEC}' AND meaning={VALIDATED_MEANING}
+                  THEN requirement ELSE {UNPROVED} END"""
+TAGS = ",".join(f"'{tag}'" for tag in CAUSE)
 DDL = f"""
 CREATE TABLE meta(
  id INTEGER PRIMARY KEY CHECK(id=1), stream TEXT NOT NULL, fmt INTEGER NOT NULL,
@@ -52,18 +36,28 @@ CREATE TABLE ev(
  codec TEXT NOT NULL, meaning INTEGER NOT NULL, build TEXT NOT NULL,
  ref BLOB NOT NULL, seq TEXT NOT NULL, checks BLOB NOT NULL,
  pins TEXT NOT NULL, h TEXT NOT NULL, prev TEXT NOT NULL, seal TEXT NOT NULL,
- body BLOB NOT NULL, UNIQUE(f,rev)
+ body BLOB NOT NULL, tag TEXT NOT NULL CHECK(tag IN ({TAGS})),
+ requirement INTEGER NOT NULL CHECK(requirement IN (0,1,2)), UNIQUE(f,rev)
 ) STRICT;
 CREATE TABLE edge(
  child INTEGER NOT NULL, ordinal INTEGER NOT NULL, parent INTEGER NOT NULL,
  PRIMARY KEY(child,ordinal), CHECK(parent>0 AND parent<child)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX impact ON edge(parent,child);
-CREATE INDEX pin_changes ON ev(f,({SIGNAL}),rev DESC);
+CREATE INDEX pin_changes ON ev(f,({PROFILE}),tag,rev DESC);
 """
-BOUNDARY = """SELECT stream,fmt,hi,tip,
+# Compare the actual persisted DDL, including directions and any extra
+# objects, inside the snapshot and again under writer admission. The DDL
+# above uses SQLite's normalized CREATE spelling and no embedded semicolons.
+_SCHEMA = json.dumps(
+    sorted(stmt.strip() for stmt in DDL.split(";") if stmt.strip()),
+    separators=(",", ":"),
+).replace("'", "''")
+BOUNDARY = f"""SELECT stream,fmt,hi,tip,
  coalesce((SELECT p FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),0),
- coalesce((SELECT seal FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),:zero)
+ coalesce((SELECT seal FROM ev WHERE p>0 ORDER BY p DESC LIMIT 1),:zero),
+ (SELECT json_group_array(sql ORDER BY sql) FROM sqlite_schema WHERE sql IS NOT NULL)='{_SCHEMA}',
+ NOT EXISTS (SELECT 1 FROM edge WHERE child>meta.hi) AND NOT EXISTS (SELECT 1 FROM edge WHERE child<=0)
  FROM meta WHERE id=1"""
 SIDE_FILES = {"history-wal", "history-shm"}
 LIVE = {"history", *SIDE_FILES, "initialized", "lock", "lock.turn"}
@@ -75,8 +69,20 @@ class StorageError(HarnessError):
 
     def __str__(self) -> str:
         if self.code == "decision_sqlite_version":
-            return "Writing decisions requires SQLite 3.51.3 or later."
+            return "Decisions require SQLite 3.51.3 or later."
+        if self.code == "decision_format":
+            return "This decision history requires format 2. Open it with its original reader."
         return "This decision is too large for SQLite. Cite the source by digest."
+
+
+def failure(exc: HarnessError) -> GapReason:
+    if exc.code in (
+        "decision_format",
+        "decision_sqlite_version",
+        "missing_history_index",
+    ):
+        return exc.code
+    return "incomplete_history"
 
 
 def supported() -> None:
@@ -116,7 +122,9 @@ def check_files(root: Path, *, bootstrap: bool = False) -> bool:
                 entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 # The last connection can close while the side files are inspected.
-                if name in SIDE_FILES:
+                if name in SIDE_FILES or (
+                    not created and name in STAGING | {"starting"}
+                ):
                     continue
                 raise
             require(
@@ -134,13 +142,38 @@ def check_files(root: Path, *, bootstrap: bool = False) -> bool:
         os.close(fd)
 
 
+def ready(store: Store) -> bool:
+    """A private unpublished bootstrap contains no committed decisions."""
+    if not store.exists():
+        return False
+    root = store.root
+    if check_files(root, bootstrap=True):
+        return True
+    if not (root / "history").exists():
+        return False
+    # A writer may have published the staged database since the directory
+    # read. Do not treat a populated file with a lost marker as absent.
+    with connection(root / "history", write=False, bootstrap=True) as db:
+        if check_files(root, bootstrap=True):
+            return True
+        empty = boundary(db, root.name) == (0, ZERO)
+        if check_files(root, bootstrap=True):
+            return True
+        require(empty, "decision_gap")
+    return False
+
+
 @contextmanager
 def connection(
-    path: Path, *, write: bool, initial: bool = False, timeout_s: float = READ_BUDGET
+    path: Path,
+    *,
+    write: bool,
+    initial: bool = False,
+    bootstrap: bool = False,
+    timeout_s: float = READ_BUDGET,
 ) -> Generator[sqlite3.Connection]:
     """The calling thread owns one handle for this operation. No pool across fork."""
-    if write:
-        supported()
+    supported()
     mode = "rw" if write else "ro"
     pid = os.getpid()
     identity = path.stat(follow_symlinks=False)
@@ -166,10 +199,11 @@ def connection(
             "decision_gap",
         )
         if not initial:
-            check_files(path.parent, bootstrap=write)
+            check_files(path.parent, bootstrap=write or bootstrap)
+            if db.execute("PRAGMA user_version").fetchone() != (FORMAT,):
+                raise StorageError("decision_format")
             require(
-                db.execute("PRAGMA index_info(pin_changes)").fetchall()
-                == [(0, 1, "f"), (1, -2, None), (2, 2, "rev")],
+                db.execute("PRAGMA index_info(pin_changes)").fetchone() is not None,
                 "missing_history_index",
             )
         require(
@@ -191,8 +225,10 @@ def boundary(db: sqlite3.Connection, stream: str) -> tuple[int, str]:
     row = db.execute(BOUNDARY, {"zero": ZERO}).fetchone()
     if row is None:
         raise HarnessError("decision_gap")
+    if row[1] != FORMAT:
+        raise StorageError("decision_format")
     require(
-        row[:2] == (stream, FORMAT) and row[2:4] == row[4:],
+        row[0] == stream and row[2:4] == row[4:6] and row[6] and row[7],
         "decision_gap",
     )
     return row[2], row[3]
@@ -222,6 +258,7 @@ def initialize(root: Path) -> None:
         empty_file(stage)
         with connection(stage, write=True, initial=True) as db:
             db.executescript(DDL)
+            db.execute(f"PRAGMA user_version={FORMAT}")
             db.execute(
                 "INSERT INTO meta(id,stream,fmt,hi,tip) VALUES(1,?,?,0,?)",
                 (root.name, FORMAT, ZERO),

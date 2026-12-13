@@ -4675,7 +4675,7 @@ def test_pinned_view_conditions_are_independent(handoff: Handoffs) -> None:
         replace(scope, record=replace(scope.record, actor=_OTHER)),
         replace(scope, provenance=replace(scope.provenance, run=_ALT)),
         replace(scope, provenance=origin),
-        replace(scope, invalidation=_OTHER),
+        replace(scope, invalidation="revoked"),
         replace(scope, gaps=cast(Any, [])),
         replace(scope, sequence=0),
         replace(scope, sequence=True),

@@ -183,7 +183,18 @@ from test_store import event,claim,store
 s=store(Path(sys.argv[1]))
 mode=sys.argv[2]
 v=s.read(event().ref).version
-if mode=='generation':
+if mode.startswith("bootstrap-"):
+    from harness_core.decisions import database
+    real=database.sync
+    def pause(path,*,directory=False):
+        real(path,directory=directory)
+        cut=mode.removeprefix("bootstrap-")
+        if path.name==cut or (cut=="history" and path==s.root and (s.root/cut).exists()):
+            print("paused",flush=True)
+            input()
+    database.sync=pause
+    s.append(event(),expected_revision=0)
+elif mode=='generation':
     model.MEANING+=1
     history.BUILD='b'*64
     schema=model.SCHEMA
@@ -377,7 +388,11 @@ def test_new_reader_rechecks_old_delegation(
     from .test_store import SCOPE
 
     s = stream(tmp_path)
-    root = s.append(event(), expected_revision=0).version
+    # The earlier writer records both its own root and its delegation.
+    # An older reader cannot use a root written under a newer meaning.
+    with monkeypatch.context() as old:
+        old.setattr(model, "MEANING", model.MEANING - 1)
+        root = s.append(event(), expected_revision=0).version
     unsafe = event(
         "old",
         body=replace(SCOPE, parent=root),
@@ -633,3 +648,14 @@ def test_last_close_can_unlink_only_a_side_file(
         assert seen
         vanished = links == 0 and name in {"history-wal", "history-shm"}
         assert result.status == ("current" if vanished else "gap")
+
+
+@pytest.mark.parametrize("cut", ["starting", "initial", "history", "initialized"])
+def test_crash_in_first_creation_is_not_history_loss(tmp_path: Path, cut: str) -> None:
+    db = stream(tmp_path)
+    with worker(tmp_path, "bootstrap-" + cut):
+        assert db.read(event().ref, timeout_s=0).status == "missing"
+        assert not db.verify().problems
+    assert db.read(event().ref).status == "missing"
+    assert not db.verify().problems
+    assert db.append(event(), expected_revision=0).version.position == 1

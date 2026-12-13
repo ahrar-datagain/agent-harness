@@ -213,15 +213,25 @@ def test_cannot_infer_clean_replacement_with_incomplete_proof(
 ) -> None:
     db = store(tmp_path)
     grant = db.append(event(), expected_revision=0).version
-    body = observation(grant)
-    pins = [
-        db.append(
-            event("reading", body=body, sequence=i), expected_revision=i - 1
-        ).version
-        for i in range(1, 7)
-    ]
+    # Give the selected middle witness its own class, independently of
+    # what an outside edit later does to the body bytes.
+    reading = observation(grant)
+    pins: list[d.VersionRef] = []
+    for i in range(1, 7):
+        sample = (
+            replace(reading, outcome=d.ObservationStatus.FAILED, gaps=("failed",))
+            if damage == "middle" and i == 4
+            else reading
+        )
+        pins.append(
+            db.append(
+                event("reading", body=sample, sequence=i), expected_revision=i - 1
+            ).version
+        )
     original = pins[0]
-    assert db.check_current(original).invalidation == "superseded"
+    assert db.check_current(original).invalidation == (
+        "failed" if damage == "middle" else "superseded"
+    )
     with database.connection(db.root / "history", write=True) as conn:
         if damage == "edge":
             conn.execute("DELETE FROM edge WHERE child=?", (pins[1].position,))
@@ -366,11 +376,12 @@ def test_signal_partition_and_index_agree_on_every_state(tmp_path: Path) -> None
     )
     with database.connection(db.root / "history", write=False) as conn:
         assert conn.execute("PRAGMA trusted_schema").fetchone() == (0,)
-        actual = dict(
-            conn.execute(
-                f"SELECT eid,({database.SIGNAL}) FROM ev INDEXED BY pin_changes"
+        actual = {
+            eid: contract.CAUSE[tag]
+            for eid, tag in conn.execute(
+                "SELECT eid,tag FROM ev INDEXED BY pin_changes"
             )
-        )
+        }
     assert actual == {item.event_id: why for item, why in rows}
     assert [contract.signal(item.body) for item, _ in rows] == [why for _, why in rows]
     assert not db.verify().problems
@@ -483,6 +494,8 @@ def test_one_query_seeks_the_change_index(tmp_path: Path) -> None:
             )
         ]
     seeks = [step for step in plan if "pin_changes" in step]
-    assert len(seeks) >= 3 and all(
-        "SEARCH" in step and "rev>?" in step for step in seeks
+    # One parameterized seek per class/profile combination.
+    assert seeks and all("SEARCH" in step for step in seeks)
+    assert any(
+        "tag=?" in step and "rev>?" in step and "rev<?" in step for step in seeks
     )
