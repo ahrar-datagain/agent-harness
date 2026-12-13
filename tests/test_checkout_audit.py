@@ -87,6 +87,7 @@ def test_compare_commits_and_equivalent_patches(checkout: Path) -> None:
     side = command("commit-tree", "HEAD^{tree}", "-p", base, "-m", "separate")
     command("update-ref", "refs/heads/another", side)
     result = audit()
+    assert result["cached_remotes"][result["upstreams"]["refs/heads/trunk"]] == peer
     assert result["comparison"] == {
         "ahead": 2,
         "behind": 1,
@@ -102,6 +103,12 @@ def test_compare_commits_and_equivalent_patches(checkout: Path) -> None:
         "missing_tracking_target"
     ]
     assert audit("--all")["comparison"] is None
+
+    # Reachable on a different remote branch still means absent on the target.
+    command("update-ref", "refs/remotes/example/other", extra)
+    split = audit()
+    assert split["absent_from_cached_remotes"] == [side]
+    assert split["comparison"] == result["comparison"]
 
 
 def test_unborn_detached_and_missing_history(checkout: Path) -> None:

@@ -187,7 +187,7 @@ def compare(raw: str) -> dict[str, Any]:
     report.update(
         limits=limits,
         after=current,
-        requires_attention=bool(current["findings"]),
+        requires_attention=bool(current["findings"]) or not limits,
         unbudgeted=[k for k in METRICS if k not in limits],
     )
     if "before" in doc:
@@ -210,6 +210,13 @@ def compare(raw: str) -> dict[str, Any]:
                 report["requires_attention"] = True
             deltas.append(diff)
         report["change_from_before"] = deltas
+    report["verdict"] = (
+        "measurement_only"
+        if not limits
+        else "review"
+        if report["requires_attention"]
+        else "within_supplied_limits"
+    )
     return report
 
 

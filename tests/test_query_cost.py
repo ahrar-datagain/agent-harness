@@ -115,6 +115,15 @@ def test_alternate_engine_and_operator_measurements() -> None:
     assert outcome(doc)["after"]["findings"][0]["reasons"] == ["pages_over_budget"]
 
 
+def test_missing_budgets_cannot_certify_cost() -> None:
+    doc = example()
+    doc.pop("limits")
+    result = outcome(doc)
+    assert result["requires_attention"] and result["verdict"] == "measurement_only"
+    assert "estimate_factor" in result["unbudgeted"]
+    assert result["after"]["samples"][1]["estimate_factor"] > 200
+
+
 @pytest.mark.parametrize("value", [-1, False, "1", float("inf"), float("nan"), None])
 def test_bad_measures_are_never_zero(value: object) -> None:
     raw = example()

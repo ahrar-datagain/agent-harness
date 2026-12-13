@@ -41,14 +41,14 @@
         "sha256": "698a88d84aa435216753a39c7b6fca9f266a3340c9e3c3a774c797136696346f"
       },
       {
-        "bytes": 2922,
+        "bytes": 3498,
         "path": "references/git.md",
-        "sha256": "e4810b4dc06a67ddc3ba080c939d2bd51ec7d704e3405f5d31026e52c1ea8bd2"
+        "sha256": "128d58594e649523e6bcf50c9f6f2df9cd66afbb4f0dbd7ab917f091475f5af2"
       },
       {
-        "bytes": 9741,
+        "bytes": 9815,
         "path": "scripts/audit.py",
-        "sha256": "4b8baf874f4806eb8b29ff6234a336cdf93adc4c6fd2feb388e860607c0623d2"
+        "sha256": "2b9aecbdd18a0defb8011d3bf79c1c8c5390035683757456691e5a032dda47f3"
       }
     ],
     "council": [
@@ -97,9 +97,9 @@
         "sha256": "e6851055e18145fa31fb526014f2cb3d482d343e0c667b66fe9eeee5dcaeae97"
       },
       {
-        "bytes": 3202,
+        "bytes": 3345,
         "path": "references/measurements.md",
-        "sha256": "9e0f231197975d6a20a7a46f4fa77f19e3d5444427b597df23a40a9e8640a89f"
+        "sha256": "f899bd9cd632c6e204e6508f2a0daa1dfa1fcae9f70c90b19b2bb0584bccf734"
       },
       {
         "bytes": 657,
@@ -107,9 +107,9 @@
         "sha256": "944a3a2348f1bdba7562ba273ff9e3a83f82b6d8568e89f74c327333b6e3d65e"
       },
       {
-        "bytes": 8850,
+        "bytes": 9045,
         "path": "scripts/compare.py",
-        "sha256": "f7540e6b1bb1fcd8f2813a6e628c64d45984fab5d20d4a27880068f028b3a519"
+        "sha256": "133cd74524092bd195577c2c44e49c519a18f993f1b1e50331b6ded7401f20f4"
       }
     ],
     "release-status": [
@@ -156,9 +156,9 @@
         "sha256": "227cde23c8b982237728f8e9c4d9c45e793e849b07d190717ec66ce60ebec243"
       },
       {
-        "bytes": 12249,
+        "bytes": 13156,
         "path": "scripts/report.py",
-        "sha256": "e7431953ca08af8899c8bb26b183f2cb822e6f3f680f1093a804098aa20bf30a"
+        "sha256": "96f5896ec33db7e24af12fbcd078b45a05d37b65314339c75d219086d2be2a55"
       }
     ],
     "stakeholder-brief": [

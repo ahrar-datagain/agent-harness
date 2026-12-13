@@ -129,16 +129,19 @@ def summarize(value: object, charts: dict[str, dict[str, int]]) -> Coverage:
     return Coverage(len(seen), dict(outcomes), assessed, dict(friction), True)
 
 
+def bar(label: str, proportion: float, value: str) -> str:
+    return (
+        f'<div class="bar"><dt>{escape(label)}</dt>'
+        f'<dd><span aria-hidden="true"><i style="width:{proportion:.3%}"></i></span>'
+        f"<b>{escape(value)}</b></dd></div>"
+    )
+
+
 def chart(name: str, values: dict[str, int]) -> str:
     if not values:
         raise ValueError("a chart needs at least one count")
     largest = max(1, max(values.values()))
-    bars = "".join(
-        f'<div class="bar"><dt>{escape(label)}</dt>'
-        f'<dd><span aria-hidden="true"><i style="width:{n / largest:.3%}"></i></span>'
-        f"<b>{n:,}</b></dd></div>"
-        for label, n in values.items()
-    )
+    bars = "".join(bar(label, n / largest, f"{n:,}") for label, n in values.items())
     return f'<section class="chart"><h3>{escape(name)}</h3><dl>{bars}</dl></section>'
 
 
@@ -167,7 +170,7 @@ def action(entry: object) -> str:
 REPORT_FIELDS = "scope summary sessions stats charts keep actions limits comparison"
 
 
-def comparison(value: object, current: Coverage) -> str:
+def comparison(value: object, current: Coverage) -> tuple[str, set[str]]:
     config = fields(value, "earlier comparable basis track")
     prior = fields(config.get("earlier"), REPORT_FIELDS)
     earlier = summarize(prior.get("sessions"), {})
@@ -207,18 +210,26 @@ def comparison(value: object, current: Coverage) -> str:
             )
             direction = "Lower" if after < before else "Higher"
             conclusion = f"{direction} by {magnitude} percentage points."
+        if comparable and verified and before is not None and after is not None:
+            earlier_bar = bar(
+                f"Earlier · {counts[0]}", float(before), f"{float(before):.1%}"
+            )
+            later_bar = bar(f"Now · {counts[1]}", float(after), f"{float(after):.1%}")
+            evidence = f"<dl>{earlier_bar}{later_bar}</dl>"
+        else:
+            evidence = f"<p>Earlier {counts[0]}, now {counts[1]} assessed sessions.</p>"
         results.append(
-            f"{skill} — {issue}. Earlier {counts[0]}, now {counts[1]} assessed sessions. {conclusion}"
+            f'<article class="chart"><h3>{escape(issue)} ({escape(skill)})</h3>'
+            f"{evidence}<p>{conclusion}</p></article>"
         )
-    return (
+    panel = (
         "<section><h2>Changes since the last review</h2>"
         f"<p>Earlier review covered {escape(text(prior.get('scope')))}</p>"
         f"<p>{escape(text(config.get('basis')))}</p>"
-        + "<ul>"
-        + "".join(f"<li>{escape(line)}</li>" for line in results)
-        + "</ul>"
-        + '<p class="caption">Observed changes alone cannot establish what caused them.</p></section>'
+        f"{''.join(results)}"
+        '<p class="caption">Shares use assessed sessions. Observed changes alone cannot establish what caused them.</p></section>'
     )
+    return panel, {issue for _, issue in seen}
 
 
 def render(raw: str) -> str:
@@ -261,6 +272,15 @@ def render(raw: str) -> str:
         f"<header><h1>{summary}</h1><p>{scope}</p></header>",
         f'<dl class="stats">{tiles}</dl>',
     ]
+    if "comparison" in doc:
+        panel, tracked = comparison(doc["comparison"], coverage)
+        sections.append(panel)
+        if coverage.affected:
+            rest = {k: n for k, n in coverage.affected.items() if k not in tracked}
+            if rest:
+                charts["Friction by session"] = rest
+            else:
+                charts.pop("Friction by session")
     if charts:
         plots = "".join(chart(k, v) for k, v in charts.items())
         sections.append(
@@ -268,8 +288,6 @@ def render(raw: str) -> str:
             '<p class="caption">Bars are relative to the largest count in each chart.</p>'
             f'<div class="charts">{plots}</div></section>'
         )
-    if "comparison" in doc:
-        sections.append(comparison(doc["comparison"], coverage))
     sections.append(points("What to keep", doc.get("keep", [])))
     actions = items(doc.get("actions", []))
     if actions:

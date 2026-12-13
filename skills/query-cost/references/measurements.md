@@ -44,7 +44,9 @@ python3 -I -B scripts/compare.py < references/sample.json
   the smaller). Only supplied budgets are checked. Inspect unbudgeted
   metrics. Before/after deltas are after minus before. Omit a speedup
   claim when either result is unverified.
-- Exit 2 indicates invalid input. Exit 3 flags a current result, growth in
-  calls, an estimate issue, missing evidence or a withheld comparison.
+- Exit 2 indicates invalid input. Exit 3 flags a current issue, growth in
+  calls, missing evidence, a withheld comparison or no supplied budgets.
+  Without budgets the verdict is `measurement_only`. Inspect the findings
+  even then. Never supply an arbitrary threshold to clear a review.
   Exit 0 means the supplied checks found no such issue. It cannot certify
   the data source, representativeness or scalability.

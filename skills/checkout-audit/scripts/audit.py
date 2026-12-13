@@ -165,7 +165,9 @@ def inspect_checkout(
             upstreams[os.fsdecode(name)] = os.fsdecode(upstream)
     branches = {k: v for k, v in tips.items() if k.startswith("refs/heads/")}
     remotes = {k: v for k, v in tips.items() if k.startswith("refs/remotes/")}
-    target = against if against is not None else upstreams.get(f"refs/heads/{branch}")
+    target = against
+    if target is None and branch != "(detached)":
+        target = upstreams.get(f"refs/heads/{branch}")
     registered: list[dict[str, object]] = []
     local = set(branches.values())
     for block in worktrees.split(b"\0\0"):
@@ -213,6 +215,7 @@ def inspect_checkout(
         "head": head if head != "(initial)" else None,
         "branches": branches,
         "upstreams": upstreams,
+        "cached_remotes": remotes,
         "target": target,
         "cached_tip": remotes.get(target) if target else None,
         "registered_worktrees": registered,

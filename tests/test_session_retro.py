@@ -150,10 +150,10 @@ def comparison_example() -> dict[str, Any]:
 def test_compare_successive_reports_preserves_denominators() -> None:
     doc = comparison_example()
     output = REPORT["render"](json.dumps(doc))
-    assert (
-        "Earlier 2 of 4, now 1 of 5" in output
-        and "Lower by 30.0 percentage points" in output
-    )
+    assert "Earlier · 2 of 4" in output and "Now · 1 of 5" in output
+    assert "Lower by 30.0 percentage points" in output
+    assert "width:50.000%" in output and "width:20.000%" in output
+    assert "width:100.000%" not in output
     assert "1 of 6" not in output
     doc["sessions"] = [{"id": f"S{i}", "friction": []} for i in range(1, 6)] + [
         {"id": "S6"}
@@ -170,7 +170,9 @@ def test_missing_evidence_and_unmatched_scopes_withhold_the_change() -> None:
     doc = comparison_example()
     comp = doc["comparison"]
     comp["comparable"] = False
-    assert "Different conditions. Change withheld" in REPORT["render"](json.dumps(doc))
+    withheld = REPORT["render"](json.dumps(doc))
+    assert "Different conditions. Change withheld" in withheld
+    assert 'class="bar"' not in withheld
     comp["comparable"] = True
     comp["track"][0]["use_verified"] = False
     assert "Skill use unverified. Change withheld" in REPORT["render"](json.dumps(doc))

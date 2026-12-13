@@ -50,6 +50,15 @@ network behavior, defer missing-object reads.
   path. Recheck exact contents and owners before any separately authorized
   operation.
 
+The report lists local `branches`, configured `upstreams` and
+`cached_remotes` together. Compare their pinned tips before examining
+individual differences. `comparison` covers the current checkout against
+the selected target. `absent_from_cached_remotes` covers commits reachable
+from local branches and registered worktree tips, excluding commits reachable
+from any cached remote. This set can differ from the commits missing on
+the intended branch. Tags, reflog-only objects and stash contents require
+separate evidence when relevant. The helper counts stash entries only.
+
 **Example.** A rebased commit has a patch match. A local merge and two
 untracked drafts have no matching evidence. Report the patch as a possible
 equivalent and preserve the other three items. If the remote is unavailable,
