@@ -8,16 +8,17 @@ from typing import Any
 import pytest
 
 
-def test_unreadable_wrapped_hook_cycle_is_refused() -> None:
-    from harness_evidence import pytest_events
+def test_unreadable_wrapped_hook_cycle_is_refused(tmp_path: Path) -> None:
+    from harness_evidence.run import run_suite
 
-    def hook() -> None:
-        pass
-
-    wrapped: Any = hook
-    wrapped.__wrapped__ = wrapped
-    with pytest.raises(pytest_events.Unsupported, match="check_plugin"):
-        pytest_events._implementation_files(wrapped)
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_pyfunc_call(pyfuncitem): pass\n"
+        "def pytest_collection_finish(session):\n"
+        "    pytest_pyfunc_call.__wrapped__ = pytest_pyfunc_call\n"
+    )
+    (tmp_path / "test_demo.py").write_text("def test_example(): pass\n")
+    result = run_suite((sys.executable, "-m", "pytest", "-q"), tmp_path, timeout=20)
+    assert result.gap == "check_plugin" and result.report is None
 
 
 def events(tmp_path: Path, body: str, *options: str, collect: bool = False) -> Any:
