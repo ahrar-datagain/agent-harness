@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -103,7 +104,31 @@ def _settings(config: Any) -> list[str]:
         ("environment", os.environ.get("PYTEST_ADDOPTS")),
     ):
         if value:
-            result.append(f"{source}={value}")
+            tokens = shlex.split(value) if type(value) is str else list(value)
+            selection: list[str] = []
+            # Options that change only terminal presentation need no new consent.
+            for arg in tokens:
+                if arg in {
+                    "--disable-warnings",
+                    "--showlocals",
+                    "--quiet",
+                    "--verbose",
+                    "--no-header",
+                    "--no-summary",
+                    "--show-capture=no",
+                }:
+                    continue
+                if arg.startswith(
+                    ("--color=", "--tb=", "--durations=", "--verbosity=", "-r")
+                ) or (
+                    arg.startswith("-")
+                    and len(arg) > 1
+                    and not set(arg[1:]) - {"q", "v"}
+                ):
+                    continue
+                selection.append(arg)
+            if selection:
+                result.append(f"{source}={shlex.join(selection)}")
     return result
 
 

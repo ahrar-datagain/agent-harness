@@ -1,0 +1,354 @@
+"""Ordinary commands through the installed dispatcher and the project opener."""
+
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from harness_cli import main
+
+from .test_leak_cli import Repo
+from .test_project_resolution import CONFIG, configure
+from .test_project_resolution import checkout as checkout
+
+TWO = "def test_one(): pass\ndef test_two(): pass\n"
+PRIVATE = CONFIG.replace('"python -m pytest -q"', "")
+
+
+def approval(repo: Repo, contents: str = TWO) -> None:
+    repo.add("test_demo.py", contents)
+    configure(repo)
+    assert main(["check", "approve"]) == 0
+
+
+def command(repo: Repo, argv: str, *options: str) -> int:
+    configure(repo, PRIVATE)
+
+    def answer(question: str) -> str:
+        return argv if "Private command" in question else "y"
+
+    with patch("builtins.input", side_effect=answer):
+        return main(["check", "approve", *options])
+
+
+@pytest.mark.parametrize(
+    ("updated", "message"),
+    [
+        (
+            """import pytest
+def test_one():pass
+@pytest.mark.skip
+def test_two():pass
+""",
+            "1 of 2 passed. 1 skipped. Exit 0.",
+        ),
+        (
+            """import pytest
+def test_one():pass
+@pytest.mark.xfail(strict=False)
+def test_two():pass
+""",
+            "1 of 2 passed as planned. 1 unexpected pass.",
+        ),
+        ("def test_one():pass\n", "1 of 2 passed. 1 missing."),
+        ("def test_one():pass\ndef test_other():pass\n", "1 missing."),
+    ],
+    ids=["required-skip", "unexpected-pass", "deleted", "rename"],
+)
+def test_misleading_success(
+    checkout: Repo, capsys: pytest.CaptureFixture[str], updated: str, message: str
+) -> None:
+    approval(checkout)
+    checkout.add("test_demo.py", updated)
+    checkout.commit()
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert message in out and "2 of 2 passed" not in out
+    assert main(["status"]) == 0
+    dated = capsys.readouterr().out
+    assert "2 of 2 passed" not in dated and "Last recorded" in dated
+
+
+@pytest.mark.parametrize(
+    ("extra", "words", "exitcode"),
+    [
+        ("def test_new(): pass", "1 new test passed", 0),
+        ("@pytest.mark.skip\ndef test_new(): pass", "1 new test skipped", 0),
+        (
+            "@pytest.mark.xfail\ndef test_new(): assert False",
+            "1 new test failed as expected",
+            0,
+        ),
+        ("def test_new(): assert False", "1 new test failed", 1),
+    ],
+    ids=["pass", "skip", "xfail", "failure"],
+)
+def test_new_tests_never_silently_change_approval(
+    checkout: Repo,
+    capsys: pytest.CaptureFixture[str],
+    extra: str,
+    words: str,
+    exitcode: int,
+) -> None:
+    approval(checkout)
+    checkout.add("test_more.py", "import pytest\n" + extra + "\n")
+    checkout.commit()
+    capsys.readouterr()
+    assert main(["check"]) == exitcode
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert out.count(words) == 2 and "3 of 3" not in out
+    if not exitcode:
+        assert out.count("2 of 2 approved tests passed.") == 2
+        if "mark" in extra:
+            assert "Whole suite not verified." in out
+    else:
+        assert "Exit 1." in out and "approved tests passed" not in out
+
+
+def test_private_command_receives_only_named_variables(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EXAMPLE_SETTING", "local")
+    monkeypatch.setenv("UNKNOWN_SETTING", "other")
+    checkout.add(
+        "task.py",
+        "import os\nassert 'UNKNOWN_SETTING' not in os.environ\nassert os.environ['EXAMPLE_SETTING']=='changed-at-launch'\nprint(os.environ['EXAMPLE_SETTING'])\n",
+    )
+    assert command(checkout, "python task.py", "--env", "EXAMPLE_SETTING") == 0
+    preview = capsys.readouterr().out
+    assert (
+        "EXAMPLE_SETTING" in preview
+        and "harness project propose --suite pytest" not in preview
+    )
+    monkeypatch.setenv("EXAMPLE_SETTING", "changed-at-launch")
+    assert main(["check"]) == 0
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "Started the command in a copy of" in out
+    assert (
+        out.count("Exit 0. Test count unknown.") == 2 and "changed-at-launch" not in out
+    )
+    monkeypatch.delenv("EXAMPLE_SETTING")
+    assert main(["check"]) != 0
+    assert "approved environment variable is missing" in capsys.readouterr().out
+    assert all(
+        b"changed-at-launch" not in f.read_bytes()
+        for f in checkout.home.rglob("*")
+        if f.is_file()
+    )
+
+
+def test_unapproved_or_unsafe_recipe(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["check"]) != 0
+    assert "harness project propose" in capsys.readouterr().out
+    configure(checkout)
+    assert main(["check"]) != 0
+    assert "harness check approve" in capsys.readouterr().out
+    with patch("builtins.input", return_value="n"):
+        assert main(["check", "approve"]) != 0
+    assert "No approval saved." in capsys.readouterr().out
+
+
+def test_redirection_is_not_consent(checkout: Repo) -> None:
+    configure(checkout)
+    result, text = checkout.call(
+        [sys.executable, "-m", "harness_cli", "check", "approve"],
+        ok=None,
+        data=b"y\n" * 5,
+    )
+    assert result != 0 and "No approval saved." in text
+    assert not list(checkout.home.rglob("history"))
+
+
+def test_week_of_edits(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    approvals = 0
+
+    def answer(prompt: str) -> str:
+        nonlocal approvals
+        if prompt.startswith("Record this suite"):
+            approvals += 1
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    checkout.add("requirements.lock", "example==1.0\n")
+    approval(checkout)
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    assert "2 of 2 passed" in capsys.readouterr().out
+    for name, value in (
+        ("app.py", "x=1"),
+        ("test_more.py", "def test_three(): pass"),
+        ("requirements.lock", "example==1.1"),
+        ("app.py", "x=2"),
+    ):
+        if name == "requirements.lock":
+            monkeypatch.setattr(
+                "harness_evidence.receipts.judge_version", lambda: "4" * 64
+            )
+            assert main(["status"]) == 0
+            old_summary = capsys.readouterr().out
+            assert (
+                "earlier version" in old_summary and "2 recorded passes" in old_summary
+            )
+        checkout.add(name, value + "\n")
+        checkout.commit()
+        assert main(["check"]) == 0
+        assert "2 of 2" in capsys.readouterr().out
+    # Reapply the same final change to a fresh parent in this synthetic Git history.
+    old = checkout.git("rev-parse", "HEAD")
+    before = checkout.git("rev-parse", "HEAD^")
+    base = checkout.git(
+        "commit-tree", "HEAD~1^{tree}", "-p", before, "-m", "new parent"
+    )
+    rebased = checkout.git("commit-tree", "HEAD^{tree}", "-p", base, "-m", "reapplied")
+    checkout.git("update-ref", "HEAD", rebased, old)
+    assert checkout.git("rev-parse", "HEAD^{tree}") == checkout.git(
+        "rev-parse", old + "^{tree}"
+    )
+    monkeypatch.setenv(
+        "PATH",
+        str(Path(checkout.git("--exec-path")).parent) + os.pathsep + "/usr/bin:/bin",
+    )
+    assert main(["check"]) == 0
+    assert "2 of 2 approved tests passed." in capsys.readouterr().out
+    checkout.add("pytest.ini", "[pytest]\naddopts = -k one\n")
+    checkout.commit()
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert "The suite changed." in out and "2 of 2" not in out
+    assert approvals == 1
+
+
+def test_output_only_options_are_observations(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    approval(checkout)
+    checkout.add("pytest.ini", "[pytest]\naddopts = -q -ra --color=no\n")
+    checkout.commit()
+    assert main(["check"]) == 0
+    assert "2 of 2 passed." in capsys.readouterr().out
+
+
+def test_prelaunch_recording_failure_keeps_authorized_command(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import decisions
+    from harness_core.errors import HarnessError
+
+    checkout.add("task.py", "raise SystemExit(4)\n")
+    assert command(checkout, "python task.py") == 0
+    with patch.object(
+        decisions.DecisionStore, "append", side_effect=HarnessError("state_lock_busy")
+    ):
+        assert main(["check"]) == 4
+    out = capsys.readouterr().out
+    assert "Result not saved." in out and "Recorded " not in out
+
+
+def test_changed_environment_selection_and_positive_neighbor(
+    checkout: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approval(checkout)
+    capsys.readouterr()
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k one")
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert "The suite changed." in out and "2 of 2" not in out
+    monkeypatch.delenv("PYTEST_ADDOPTS")
+    assert main(["check"]) == 0
+    assert "2 of 2 passed" in capsys.readouterr().out
+
+
+def test_commit_stays_pinned_after_environment_switch(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local = checkout.home / "tools"
+    local.mkdir()
+    program = local / "app"
+    program.symlink_to(sys.executable)
+    checkout.add("task.py", "pass\n")
+    assert command(checkout, f"{program} task.py") == 0
+    capsys.readouterr()
+    program.unlink()
+    assert main(["check"]) != 0
+    assert "The approved executable is missing." in capsys.readouterr().out
+
+
+def test_discovery_cannot_hide_a_required_case(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    approval(checkout)
+    checkout.add(
+        "conftest.py", "def pytest_collection_modifyitems(items):\n    items.pop()\n"
+    )
+    checkout.commit()
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert "2 of 2 passed" not in out
+    assert "Coverage unknown." in out or "The suite changed." in out
+
+
+def test_same_settings_repeated_then_person_adds_cases(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    approval(checkout)
+    checkout.add("additions.py", "def extra(): pass\n")
+    checkout.add("test_extra.py", "def test_more(): pass\n")
+    checkout.commit()
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("2 of 2 approved tests passed.") == 2
+    assert main(["check", "approve"]) == 0
+    assert "1 added and 0 missing." in capsys.readouterr().out
+    assert main(["check"]) == 0
+    assert "3 of 3 passed." in capsys.readouterr().out
+
+
+def test_before_discovery_can_hide_only_unapproved_cases(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checkout.add(
+        "conftest.py",
+        "import os\ndef pytest_ignore_collect(collection_path, config):\n    if collection_path.name == os.getenv('EXAMPLE_OMIT'):\n        return True\n    return None\n",
+    )
+    checkout.add("test_left.py", "def test_left(): pass\n")
+    checkout.add("test_right.py", "def test_right(): pass\n")
+    configure(checkout)
+    monkeypatch.setenv("EXAMPLE_OMIT", "unused")
+    assert main(["check", "approve", "--env", "EXAMPLE_OMIT"]) == 0
+    checkout.add("test_extra.py", "def test_hidden(): assert False\n")
+    checkout.commit()
+    capsys.readouterr()
+    monkeypatch.setenv("EXAMPLE_OMIT", "test_extra.py")
+    assert main(["check"]) == 0
+    assert "2 of 2 passed." in capsys.readouterr().out
+    monkeypatch.setenv("EXAMPLE_OMIT", "test_right.py")
+    assert main(["check"]) == 1
+    out = capsys.readouterr().out
+    assert "1 missing." in out and "1 new test failed" in out and "2 of 2" not in out
+
+
+def test_private_selection_stays_exit_only_even_for_pytest(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checkout.add("test_demo.py", TWO)
+    assert command(checkout, "python -m pytest -q") == 0
+    out = capsys.readouterr().out
+    assert (
+        "For test counts, set the project's suite to pytest with harness project propose --suite pytest."
+        in out
+    )
+    assert "tests found" not in out
+    assert main(["check"]) == 0
+    assert "Exit 0. Test count unknown." in capsys.readouterr().out

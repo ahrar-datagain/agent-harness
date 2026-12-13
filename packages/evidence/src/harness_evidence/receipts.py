@@ -147,6 +147,8 @@ class Measurement(Fact):
     status: int
     cause: Literal["exit", "signal", "timeout", "cancelled"]
     cleanup: bool
+    left_count: Count
+    remaining: Count
     gap: str | None
     created: Count
     version: str | None
@@ -192,6 +194,12 @@ class Start:
     inputs: Input
 
 
+class UnreadableFormat(HarnessError):
+    def __init__(self, stamp: str) -> None:
+        super().__init__("check_shape")
+        self.stamp = stamp
+
+
 @dataclass(frozen=True)
 class Reading:
     plan: Plan
@@ -199,6 +207,7 @@ class Reading:
     outcome: c.CoverageOutcome | None
     digest: str
     dated: bool = False
+    earlier: bool = False
 
     @property
     def unfinished(self) -> bool:
@@ -216,10 +225,10 @@ class Reading:
         m = self.result
         o = self.outcome
         if (
-            not m
+            self.earlier
+            or not m
             or not o
             or m.gap
-            or not m.cleanup
             or m.code
             or m.status
             or m.errors
@@ -519,7 +528,7 @@ class Recorder:
     ) -> Approval:
         require(snap.dirty is False, "check_dirty")
         pinned = run.resolve(argv)
-        require(run.direct(pinned) == (report is not None), "check_inventory")
+        require(report is None or run.direct(pinned), "check_inventory")
         if report is not None:
             require(
                 report.exit == 0
@@ -646,6 +655,10 @@ class Recorder:
         run.variables(names)
         return Approval(view.version, plan, argv, names)
 
+    def permission(self) -> Approval:
+        """A read-only authorization for a command whose admission could not be saved."""
+        return self._permission(self._head(self.scope))
+
     def begin(self, snap: workspace.Snapshot) -> Start:
         # Only a definite failed comparison can be admitted again. No child
         # has been created and no event was published by the losing call.
@@ -768,6 +781,8 @@ class Recorder:
             execution.status,
             cast(Literal["exit", "signal", "timeout", "cancelled"], execution.cause),
             execution.cleaned,
+            execution.left_count,
+            execution.remaining,
             gap,
             created,
             r.version if r else None,
@@ -810,7 +825,7 @@ class Recorder:
             gaps = ("cancelled",)
         elif m.code:
             gaps = ("failed",)
-        elif m.gap or not m.cleanup:
+        elif m.gap:
             gaps = ("unverifiable",)
         elif answer is None:
             gaps = ("unmeasured",)
@@ -917,8 +932,18 @@ class Recorder:
             or not isinstance(fate.original.body, d.Scope)
         ):
             raise HarnessError("check_unverified")
-        plan = self._plan(grant, fate.original.body, fate.original.provenance)
         dated = claims.scope_ended(grant, authority)
+        try:
+            plan = self._plan(grant, fate.original.body, fate.original.provenance)
+        except HarnessError as exc:
+            if (
+                exc.code == "check_shape"
+                and terminal.status == "current"
+                and isinstance(terminal.record, d.Observation)
+                and terminal.record.parent == grant
+            ):
+                raise UnreadableFormat(terminal.record.observed_at) from None
+            raise
         require(
             dated
             or (
@@ -944,7 +969,17 @@ class Recorder:
             and pin.revision == terminal.sequence == 1
         )
         tag = body.coverage.result
-        m = self.archives.load(tag, Measurement)
+        require(
+            body.parent == grant
+            and body.subject == "gate"
+            and body.observed_at <= self._now()
+        )
+        try:
+            m = self.archives.load(tag, Measurement)
+        except HarnessError as exc:
+            if exc.code == "check_shape":
+                raise UnreadableFormat(body.observed_at) from None
+            raise
         i = m.inputs
         require(
             i.grant == grant
@@ -956,10 +991,15 @@ class Recorder:
             and head.provenance == terminal.provenance == _origin(plan, i)
             and head.record.observed_at == i.admitted_at
             and head.record.coverage.inventory == plan.inventory
-            and m.finished <= self._now()
-            and i.judge == judge_version()
-            and i.adapter == run.adapter_version()
+            and m.finished == body.observed_at
+            and m.approved_inventory == head.record.coverage.inventory
+            and m.run_inventory == body.coverage.inventory
+            and i.runtime == body.runtime
+            and body.gate is not None
+            and body.gate.exit == m.code
         )
+        if i.judge != judge_version() or i.adapter != run.adapter_version():
+            return Reading(plan, m, None, tag, dated, earlier=True)
         outcome = _judge(plan, m, self.store.clock)
         require(body == self._terminal(plan, m, outcome, tag))
         return Reading(plan, m, outcome, tag, dated)

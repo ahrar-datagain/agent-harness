@@ -17,6 +17,8 @@ _COMMANDS = {
     "decision": ("harness_cli.decision_verify", "run"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
+    "check": ("harness_cli.check", "run"),
+    "status": ("harness_cli.status", "run"),
 }
 
 

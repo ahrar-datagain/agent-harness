@@ -283,6 +283,10 @@ def test_failure_at_publication(tmp_path: Path, reason: str) -> None:
         e = replace(e, report=replace(e.report, copied=0))
     if reason == "cleanup":
         e = replace(e, cleaned=False)
+        saved = book.finish(started, e)
+        assert saved.approved_pass and not saved.result.cleanup
+        assert book.latest() == saved
+        return
     if reason == "expired":
         book.store.clock.set(100 * 10**9)
         with pytest.raises(HarnessError):

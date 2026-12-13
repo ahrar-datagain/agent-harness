@@ -89,7 +89,7 @@ class Archives:
         return tuple(argv), tuple(names)
 
     def _encoded(self, value: Fact) -> tuple[bytes, str]:
-        doc = value.to_dict()
+        doc = {"shape": 1, "meaning": 1, "facts": value.to_dict()}
         raw = canonical(doc).encode()
         require(
             leak.scan_fields(self.store.rules, json.loads(raw)).ok, "project_private"
@@ -146,6 +146,26 @@ class Archives:
         data = regular(self.path(tag), private=True)
         if data is None or self._tag(cls.__name__ + "/1", data.raw) != tag:
             raise HarnessError("check_artifact")
-        value = cls.from_dict(json.loads(data.raw))
-        require(canonical(value.to_dict()).encode() == data.raw)
-        return value
+        try:
+            document = json.loads(data.raw)
+            require(canonical(document).encode() == data.raw, "check_shape")
+            if "shape" in document:
+                require(
+                    set(document) == {"shape", "meaning", "facts"}
+                    and type(document["shape"]) is int
+                    and type(document["meaning"]) is int
+                    and document["shape"] == document["meaning"] == 1,
+                    "check_shape",
+                )
+                document = document["facts"]
+            elif (
+                cls.__name__ == "Measurement"
+                and "left_count" not in document
+                and "remaining" not in document
+            ):
+                # The initial local format has a cleanup flag only. A missing
+                # count must not turn into a reported count of zero.
+                document.update(left_count=0, remaining=0, cleanup=False)
+            return cls.from_dict(document)
+        except ValueError, TypeError, HarnessError, RecursionError:
+            raise HarnessError("check_shape") from None

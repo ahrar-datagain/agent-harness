@@ -38,6 +38,8 @@ class Execution:
     runtime: str
     report: events.Report | None
     gap: str | None
+    left_count: int = 0
+    remaining: int = 0
 
 
 def resolve(argv: tuple[str, ...]) -> tuple[str, ...]:
@@ -186,37 +188,72 @@ def _ownership() -> Generator[set[int] | None]:
             raise HarnessError("check_ownership")
 
 
+def _mac_group(pgid: int) -> set[int]:
+    """libproc returns a PID count, including zombies. Zero can also mean error."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    listing = lib.proc_listpgrppids
+    listing.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    listing.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    capacity = listing(pgid, None, 0)
+    if capacity <= 0 or ctypes.get_errno():
+        raise OSError
+    while True:
+        pids = (ctypes.c_int * capacity)()
+        ctypes.set_errno(0)
+        count = listing(pgid, pids, ctypes.sizeof(pids))
+        if count < 0 or ctypes.get_errno():
+            raise OSError
+        if count < capacity:
+            return set(pids[:count])
+        capacity *= 2
+
+
+def _members(leader: int, existing: set[int] | None) -> set[int]:
+    if existing is not None:
+        return _children() - existing
+    if sys.platform == "darwin":
+        return _mac_group(leader)
+    raise OSError
+
+
 def _reap(
     child: subprocess.Popen[bytes], existing: set[int] | None
-) -> tuple[int, bool]:
-    # Keep the leader unreaped until its group has been signalled, so the ID cannot be reused.
-    clean = True
+) -> tuple[int, bool, int, int]:
+    # Hold the leader through the signal. Once reaped, only observe the old
+    # group. Never send another group signal to a reusable numeric ID.
+    verified = True
+    seen: set[int] = set()
+    try:
+        members = _members(child.pid, existing)
+        verified = child.pid in members
+        seen.update(members - {child.pid})
+    except OSError, ValueError, AttributeError:
+        verified = False
     if child.returncode is None:
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         except OSError:
-            clean = False
+            verified = False
             child.kill()
     code = child.wait(timeout=5)
-    if existing is None:
-        # A session alone cannot prove that a detached descendant is gone.
-        return code, False
     until = time.monotonic() + 5
-    while time.monotonic() < until:
+    while True:
         try:
-            adopted = _children() - existing
-            if not adopted:
-                return code, clean
-            for pid in adopted:
-                if os.waitpid(pid, os.WNOHANG) == (0, 0):
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(pid, signal.SIGKILL)
-        except OSError, ValueError:
-            return code, False
+            left = _members(child.pid, existing)
+            seen.update(left)
+            if not left or time.monotonic() >= until:
+                return code, verified, len(seen), len(left)
+            if existing is not None:
+                for pid in left:
+                    if os.waitpid(pid, os.WNOHANG) == (0, 0):
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
+        except OSError, ValueError, AttributeError:
+            return code, False, len(seen), 0
         time.sleep(0.01)
-    return code, False
 
 
 def _wait(
@@ -263,11 +300,12 @@ def run_suite(
     passthrough: tuple[str, ...] = (),
     roots: tuple[str, ...] = (),
     diagnostics: bool = False,
+    exit_only: bool = False,
 ) -> Execution:
     if not math.isfinite(timeout) or timeout <= 0:
         raise HarnessError("check_timeout")
     argv = resolve(argv)
-    observed = direct(argv)
+    observed = not exit_only and direct(argv)
     if collect and not observed:
         raise HarnessError("check_command")
     identity = runtime(argv)
@@ -313,7 +351,7 @@ def run_suite(
                 else subprocess.DEVNULL
             )
             child: subprocess.Popen[bytes] | None = None
-            termination: tuple[int, bool] | None = None
+            termination: tuple[int, bool, int, int] | None = None
             try:
                 with before():
                     if stop:
@@ -337,7 +375,7 @@ def run_suite(
                     termination = _reap(child, prior)
         if termination is None:
             raise HarnessError("check_start")
-        code, clean = termination
+        code, clean, left_count, remaining = termination
         end, current = _elapsed()
         finished = clock.read_ns()
         gap = None
@@ -386,4 +424,6 @@ def run_suite(
             identity,
             report,
             gap,
+            left_count,
+            remaining,
         )
