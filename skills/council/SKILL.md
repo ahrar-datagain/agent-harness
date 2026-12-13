@@ -1,72 +1,73 @@
 ---
 name: "council"
-description: "Use only when the user says 'council' to request three independent reviews from different AI providers."
+description: "Use only when the user explicitly requests a council, such as 'run council on this diff'. Skip ordinary reviews, quoted requests and questions about the skill."
 ---
 
 # Council
 
-Each round costs three reviews. Use it only on request, especially for
-payments, isolation between clients, schema or data changes, sign-in,
-security and releases.
+Get independent reviews from three providers. Each round costs three
+reviews. Reserve it for an explicit council request, often on payments,
+client isolation, permissions, schema changes or releases. Ignore mentions
+in examples, exclusions and past discussions.
 
-## Prepare
+## Before launch
 
-Answer open pull request comments, fix known issues and run the relevant
-checks. Give reviewers the updated work. Skip fixes to code the user wants
-to discard while exploring alternatives.
+Identify the question, target and stopping point. Clarify an ambiguous
+target before spending quota. “Council on this diff” means review and
+report. Repairs, publishing, replying, pushing and merging each require
+corresponding authority. Another skill cannot expand it.
 
-Choose one strong model from each of three different providers, all at high
-reasoning effort. Use members named by the user or project. Otherwise choose
-each provider's latest flagship. If a member is unavailable or fewer than
-three providers are available, report the gap before proceeding. Never
-substitute silently or count two models from one provider as two votes.
+Inspect open comments, known issues and relevant checks. Answer comments
+and fix known problems first where authorized. For a read-only review or
+work the user might discard, leave the original intact and note open issues.
 
 ## Brief and launch
 
-Give each delegate a read-only brief with the request, the diff or files and
-how to check the facts. Leave out your diagnosis and put any suspicion
-forward as a claim to test, asking for CONFIRMED, REFUTED or UNPROVEN with
-evidence.
+Choose one strong model from each of three different providers at high
+reasoning effort. Honor project restrictions and named members. Otherwise
+use each provider's latest eligible flagship. If a member or capability
+is unavailable, stop before launch and report the gap. Never substitute
+silently or count two models from one provider as independent votes.
 
-For code reviews, ask each delegate for a score out of 10. Ask them to flag
-redundant or low-value tests. When the author shows verification for a
-narrow fix, UI polish or an unusual edge case, reviewers should not deduct
-points solely for a missing permanent test.
+Give each member the same read-only brief, target revision and verification
+steps. Leave out your diagnosis and the other votes. Ask for **CONFIRMED**,
+**REFUTED** or **UNPROVEN** with evidence for each concern. Prohibit nested
+reviews. For code, request a score out of 10 and flag redundant tests.
+For verified narrow fixes, UI polish or unusual edge cases, a missing
+optional test alone need not lower the score. Preserve required tests.
 
-Keep secrets and private names out of delegate tasks and pull request text.
-Run the repository's leak check on both before sending them.
+Keep secrets and private names out of briefs and pull request text. Run
+the repository's leak check on both before sending. Start the three reviews
+in parallel using the [T3 Code instructions](references/hosts/t3-code.md)
+or the host's own delegation tools.
 
-Start one independent review per member in parallel. In T3 Code, follow the
-[T3 Code instructions](references/hosts/t3-code.md). Elsewhere, use the
-agent's own subagent tools.
+## Resolve findings
 
-## Check and repeat
+Use `centaur` to verify findings as they arrive. If unavailable, disclose
+the gap and check the evidence directly. Track accepted, disputed and
+unverified claims with reasons. Never edit a checkout while a member is
+reviewing it. For a user-designated nonblocking review, continue independent
+work. Treat late feedback as advisory and omit its score.
 
-Use `centaur` to check findings against the code as they arrive. Decide what
-to fix while the others work. Leave the checkout untouched while any delegate
-is reviewing it. If the user marks a review as nonblocking, move on without
-waiting and treat a late result as feedback only. Omit its score.
+For review alone, report and stop. For authorized repairs, make the smallest
+complete fix and repeat the failing check. Decline unrelated suggestions.
+Never add helpers or tests just to lift a score.
 
-Fix confirmed issues within scope. Never add tests or extract helpers just
-to satisfy optional remarks or raise a score.
-
-After fixes, return to the same delegates in the same threads with only the
-fix diff and earlier findings. Where the host requires fresh review tasks,
-use the same members and pass them that update.
-
-Each full pass counts as one round. Stop when reviewers are satisfied or
-after three rounds. If disagreement remains after round three, show the user
-both views and let them decide.
+After material fixes, send the same members only the fix diff, earlier
+findings and new revision. Reuse threads where supported. Follow the
+host's fresh-task rule where required. Stop when satisfied, when only
+optional suggestions remain or after three rounds total.
 
 ## Report
 
-Summarize findings, disagreements and next steps. For code reviews, include
-a **Council review** section with the round count and a table with one row
-per delegate and one column per round. Write `no score` for a missing score.
+Give the verdict, revision, evidence, remaining risks and next step. Show
+both sides of material disagreements. Identify missing responses and any
+fixes awaiting review. Never infer agreement from silence. For code, include
+**Council review**, the round count and a table with one row per member
+and one column per round. Write `no score` when absent.
 
-When authorized to edit the pull request, update the description before its
-closing model and harness line, or append the section if that line is absent.
-Do not post a comment. Without a pull request or permission to edit it,
-put the results in the final reply only.
+Only when authorized, update the pull request description before its closing
+model and harness line, or append the section. Otherwise include results
+in the reply. Never post the table as a comment.
 
 Adapted from the tstack `council` skill under the [MIT license](LICENSE).

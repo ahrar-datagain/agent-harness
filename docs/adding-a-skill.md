@@ -6,6 +6,28 @@ first. Keep project-specific skills in their own repository.
 Follow [Set up](../CONTRIBUTING.md#set-up). Once validation passes, run the
 commands here from the folder containing `skills/`. You'll need a [supported agent](#try-it-in-your-agent).
 
+## Start with work you already do
+
+Pick a task you have repeated and a result you would accept again.
+Review the successful steps yourself. You can ask the built-in skill
+creator to draft them from that example. Keep the decisions you want to
+make yourself explicit. Remove personal data before sharing a draft.
+
+- Give the skill one job. Try saying the request aloud. Put the key
+  words first in the description and name a nearby request to exclude.
+  A costly action needs a clear request, even when its name appears in
+  a pasted document.
+- Name the inputs, the result, what proves success and where to stop.
+  If a missing decision affects the result, ask only for that decision.
+  State what to do when a required tool or permission is missing.
+- Look for an existing skill first. Reuse it for a shared step and name
+  the dependency. Keep the main instructions short. Link to examples
+  or host details only where needed. Use a script for repeatable work
+  such as checking counts or producing a file.
+- Keep personal choices such as reviewer preferences in your own agent
+  instructions. Keep local tooling and private values out of the shared
+  folder. Read inherited licenses and preserve required attribution.
+
 ## Create a branch
 
 Start on an up-to-date `main`. Use a branch to keep your work separate
@@ -71,7 +93,7 @@ with a request you know it handles. To go back, remove only the new
 ## Create the skill
 
 ```sh
-uv run harness skills new release-notes --description "Use when asked to turn a list of changes into release notes."
+uv run harness skills new release-notes --description "Use to draft release notes from a change list. Skip code review and publication."
 ```
 
 Expect `Added release-notes` and a new `skills/release-notes/SKILL.md`.
@@ -90,12 +112,13 @@ template with the text below and save it.
 ```markdown
 ---
 name: "release-notes"
-description: "Use when asked to turn a list of changes into release notes."
+description: "Use to draft release notes from a change list. Skip code review and publication."
 ---
 
 # Release notes
 
-Use this skill when someone wants release notes from a list of changes.
+Draft a short note for readers. A request to review the code or publish a
+release is outside this skill.
 
 1. If no changes were supplied, ask for the list and stop.
 2. Keep only changes a user would notice. If none remain, say so and stop.
@@ -103,7 +126,7 @@ Use this skill when someone wants release notes from a list of changes.
    Describe the effect on the user in plain words.
 
 Check each bullet against the list. Leave out dates, versions and claims
-that the list does not support.
+that the list does not support. Return the draft in chat and stop.
 ```
 
 The checker rejects invalid YAML in the header between the `---` lines.
@@ -235,6 +258,13 @@ should be no test helper, date or version. In a second fresh conversation,
 select the skill again and send just “Draft release notes.” It should ask
 for the changes. If either trial fails, edit the instructions, update the
 manifest and retry in a fresh conversation.
+
+Then try “Turn these changes into release notes” without selecting the
+skill. Try “Review the code that generates release notes” separately.
+Only the first should produce a draft. Check the actual result and any
+side effects. See [the three shipped workflows](skill-checks.md) for
+further examples. Revisit the instructions after real misses and trim
+workarounds that are no longer needed.
 
 ## Submit the change
 

@@ -1,15 +1,18 @@
 # agent-harness
 
 Share instructions that work across coding agents. Each **skill** is a folder
-with a `SKILL.md` file. It tells an agent when to use the skill, what to do
-and how to check the result. For example, [centaur](skills/centaur/SKILL.md)
-asks the agent to check its assumptions against evidence before acting.
-Ask for [council](skills/council/SKILL.md) to get three independent
-reviews from different AI providers.
-Use [session-retro](skills/session-retro/SKILL.md) to turn selected chats
-or an existing usage report into a private retrospective. For example,
-“Use session-retro on this conversation. Where did we lose time, and
-what should I put in the next brief?”
+with a `SKILL.md` file that tells the agent when to act, what to do and how to
+check the result.
+
+| Skill | Try saying | What to expect |
+| --- | --- | --- |
+| [Centaur](skills/centaur/SKILL.md) | “Check whether this fix actually reached the running app.” | Check the evidence before acting or reporting. Also applies throughout other tasks. |
+| [Council](skills/council/SKILL.md) | “Run council on this diff. Report only.” | Three independent providers review one target. Only a direct request for council starts it. |
+| [Session Retro](skills/session-retro/SKILL.md) | “Session retro on this chat. What should I change in the next brief?” | A private recommendation with evidence and a reusable prompt. |
+
+Council uses Centaur to check findings. It needs three eligible providers
+and consumes review quota. Session Retro can also produce a private HTML
+report with Python 3.10 or later. See [examples and boundaries](docs/skill-checks.md).
 
 Installing skills links their folders and leaves your agent settings alone.
 You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).

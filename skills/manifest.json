@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 7313,
+        "bytes": 5606,
         "path": "SKILL.md",
-        "sha256": "bd695ed4eaa3f5151888509d25883f9aff512ec596b4f7a61a55598942ce18e2"
+        "sha256": "218d2e07969bbb744a2ab69d05d512ea3085af99740f5757e056209266deaf86"
       },
       {
         "bytes": 6212,
@@ -19,14 +19,14 @@
         "sha256": "7e7890e50a644c71257064394ac6edcbebd7b87f151302a39eeca173bcaef9be"
       },
       {
-        "bytes": 8976,
+        "bytes": 9795,
         "path": "references/hands-free.md",
-        "sha256": "142f686eeec0ae5fd9c091787520615cfc5e6479f4d5302644fcc1d4beea0566"
+        "sha256": "2c938409d8310a415fbf8297b918035c708d0610270ee040a3725e66469184db"
       },
       {
-        "bytes": 8372,
+        "bytes": 8739,
         "path": "references/lead-playbook.md",
-        "sha256": "6878468199f4bb36289400f97bd52e5ab15937ace4f63333b554aa0212ebb3e1"
+        "sha256": "9ecc7d7bfc9d8f9d33806b908b7a587b9f2778462e082379c0ed1c2095751f68"
       }
     ],
     "council": [
@@ -36,21 +36,21 @@
         "sha256": "8095f9a9f97d074131f6a2ce09b952d12c18b36f09f4e5df0517c4e64e82c851"
       },
       {
-        "bytes": 3136,
+        "bytes": 3551,
         "path": "SKILL.md",
-        "sha256": "65c911d235d8019969f23035f031b1cce27af18fae3200a6facac964720868e6"
+        "sha256": "b1e552c2039f8589900b5e5e0744f725dd60bf5b1a52af475eaafac00d3a5607"
       },
       {
-        "bytes": 549,
+        "bytes": 867,
         "path": "references/hosts/t3-code.md",
-        "sha256": "cff7d50ac3a8cc8752aec55a84aed38231d422fafd4d0ed55d6bc125b3b8a1ba"
+        "sha256": "0f2216dd1a26b2a2be866125765ca523ba4e639520803b85d8058f1a2ee581cc"
       }
     ],
     "session-retro": [
       {
-        "bytes": 4406,
+        "bytes": 3666,
         "path": "SKILL.md",
-        "sha256": "a53912d4f534c0d7ef7ccf3f7442b0879b78452aaf53b305e4cb56f0e8fcfb90"
+        "sha256": "dfdf8c2b8b294607d71ec51597cc3c266819eeeb96ebbd32b2e8b84d5a80fdea"
       },
       {
         "bytes": 3069,
@@ -63,9 +63,9 @@
         "sha256": "ffb5fe76d04b44b91341013e1e52f8d474ec0c7ae4cf6e695e6940d74d7a5b9c"
       },
       {
-        "bytes": 2690,
+        "bytes": 3626,
         "path": "references/next-brief.md",
-        "sha256": "dcdcc75f9d94392f087df46e8e2482df76d755fed11434f47bc626652f8d8271"
+        "sha256": "05511e280ee721e40f64cf97bac900c6df9beae002a09c3478310ccd27aad8d4"
       },
       {
         "bytes": 3039,

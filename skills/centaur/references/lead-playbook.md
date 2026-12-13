@@ -58,4 +58,11 @@ Use only the fields needed at that decision. Keep private details with the autho
 - **Review loop** — follow the project's stop rule, remap before coding again and preserve all requirements. A split changes sequencing only.
 - **Repeated correction despite a written rule** — move the check to the action that creates the error. Prefer generated facts over reminders. Record a scoped proposed rule and regression case. Only the authorized policy owner can adopt a new standing rule.
 
+For a recurring miss, compare one failed request with one that went well.
+Find the instruction, missing input or tool behavior that changed the
+result. If authorized to revise the skill, replace the misleading step,
+replay both cases and keep the simpler wording that works. Personal
+preferences belong in the user's instructions. Keep the shared workflow
+portable.
+
 Use [hands-free decisions](hands-free.md) to decide what needs the owner's attention. Keep the full record local and send the shortest update that lets the recipient make the next decision.

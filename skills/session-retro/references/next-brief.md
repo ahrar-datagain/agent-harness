@@ -49,7 +49,7 @@ the dependency order into the next brief.
 
 Track changes reopened because a consumer or a decision was missed.
 
-## A recurring chore is a candidate for a skill
+## A recurring chore might already have a solution
 
 For recurring branch updates or schema changes, identify what can be checked
 without making changes. Separate the proposal from the act of publishing it.
@@ -58,6 +58,25 @@ without making changes. Separate the proposal from the act of publishing it.
 > migration checker to identify conflicts and describe the intended dependency
 > order. List the checks that must run again after an update.
 
-Suggest a reusable checklist if the same decisions recur. Turn it into a
-skill only when requested. A past approval for a write, cleanup or release
-does not automatically apply to another one.
+Check whether an existing skill or project rule already covers the work.
+If so, find the missed step. Suggest a focused correction and a way to
+replay the failure. A past approval for a write, cleanup or release does
+not automatically apply to another one.
+
+## Capture a successful workflow
+
+When a user asks what to turn into a skill, look for a repeated task
+with a verified example. Include checks and handoffs as candidates.
+Ask what the person wants to keep doing themselves only if that boundary
+is unclear. Separate the constant steps from personal preferences.
+
+Tailor the prompt to the example. This one captures a readiness check.
+
+> Turn the readiness check we just used into a reusable skill. Trigger
+> on “check release readiness” for a named change. Compare its revision,
+> required checks and unresolved reviews. Report what is missing and
+> stop before publishing. A request to summarize release notes should
+> leave it idle. Try it on a ready change and a stale one.
+
+Keep the proposal in the report. Creating or editing a skill requires a
+separate instruction, which may be part of the original request.

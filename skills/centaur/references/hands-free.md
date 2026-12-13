@@ -16,6 +16,22 @@ Read the request as a whole, its author, earlier grants, later restrictions, and
 
 Read the existing decision before asking. Under a standing instruction to decide, settle in-scope choices yourself. A read-only answer can be complete. Deliver it without turning it into an unsolicited request to build. If the task explicitly asks for a report file, that permission covers the report. An unclear request supports investigation while you check earlier rulings. Ask only if the requested result actually requires the disputed step.
 
+### Resolve an unclear request
+
+First inspect the available facts. What is the target, what should stay
+unchanged and what observation will count as done? Check the environment,
+constraints and whether the action can be reversed.
+
+If different answers would change the work, use the host's question control
+when available. Group the few decisions that matter, lead with a recommended
+option and explain the consequence. Keep optional preferences separate.
+For example, “Does ready mean a reviewed patch or a deployed change?
+I recommend stopping at review because the release window is undecided.”
+
+Pause only the dependent action. Continue safe discovery. Restate the chosen
+scope briefly when the answer arrives and proceed. Never ask again for an
+answer already given or treat a recommended option as approval.
+
 ## Before planning
 
 Write the intended outcome in the terms of the person who needs it. Compare the requirements with the current design. A demo, today's rows and the current code can all omit a valid case.
