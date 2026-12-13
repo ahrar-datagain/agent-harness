@@ -58,15 +58,17 @@ tool output from the report. Keep useful details by describing behavior.
   could show whether it helped. Rank by impact and recurrence.
 - Give a paste-ready prompt, checklist or proposed rule for the highest
   priority change. Match it to the actual host and current project rules.
-  For instance, if reviewers repeatedly catch unfinished error states,
-  try “Before requesting review, exercise success, failure and cancellation.
-  Show that each leaves the control usable again.” Track repeat findings.
+  When turning a recurring problem into a brief, use the relevant
+  [worked examples](references/next-brief.md). Skip advice that the
+  team already follows unless the evidence shows where the practice broke.
 - Separate immediate fixes from larger experiments. If evidence is too
   thin, say which observation would settle the question. Never turn a
   report into automatic changes to rules, tools, schedules or repositories.
 
 Return a short private write-up in chat by default. For an HTML report
 or dashboard, use the [offline report guide](references/report.md).
+Prepare the input from the evidence yourself. Never ask the user to
+convert their conversations into the renderer's format.
 Before delivery, reconcile the totals, check each recommendation against
 its source, remove identifying details and verify the file if you made one.
 Keep the result local unless the user asks to share it.

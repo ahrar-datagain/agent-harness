@@ -48,19 +48,24 @@
     ],
     "session-retro": [
       {
-        "bytes": 4299,
+        "bytes": 4406,
         "path": "SKILL.md",
-        "sha256": "8818749f4a100fc9df6f24b1d9b29ccb5b401413b6b015c8e17892f98465c64a"
+        "sha256": "a53912d4f534c0d7ef7ccf3f7442b0879b78452aaf53b305e4cb56f0e8fcfb90"
       },
       {
         "bytes": 3069,
         "path": "assets/report.css",
-        "sha256": "fcc4e1ebc1e8d8435d74e5e81cfe8e5d8dced519a7519f435cec10b764375c41"
+        "sha256": "389e7659f841d92522c689e14b764c75564fcbd04f97d5f07bc89b24833cbcad"
       },
       {
         "bytes": 1720,
         "path": "references/hosts/t3-code.md",
         "sha256": "ffb5fe76d04b44b91341013e1e52f8d474ec0c7ae4cf6e695e6940d74d7a5b9c"
+      },
+      {
+        "bytes": 2690,
+        "path": "references/next-brief.md",
+        "sha256": "dcdcc75f9d94392f087df46e8e2482df76d755fed11434f47bc626652f8d8271"
       },
       {
         "bytes": 3039,
