@@ -15,11 +15,19 @@ from .project import OpenProject, open_project, project_message
 _PROBLEMS = {
     "check_link": "This repository tracks a symbolic link. No verified copy could be made.",
     "check_submodule": "This repository tracks a submodule. No verified copy could be made.",
-    "check_attributes": "Git attributes changed or omitted files during export. No verified copy could be made.",
+    "check_attributes": "Git attributes changed or omitted files during export. Check line endings and substitutions. No verified copy could be made.",
     "check_changed": "The checked copy changed during the run. Coverage unknown.",
     "check_pointer": "The commit contains a file pointer whose contents are unavailable.",
     "check_race": "The files or the recorded run changed during this read. Try again.",
     "check_unmerged": "File comparison incomplete.",
+    "check_outside_call": "A test body ran outside its recorded attempt. Coverage incomplete.",
+    "check_kind": "Test observation changed. Review the suite before accepting that change.",
+    "check_repeated": "A test body started more than once. Review the hidden retry.",
+    "check_uncalled": "A test reported as passing did not start under observation.",
+    "check_unreturned": "A test reported as passing did not return under observation.",
+    "check_source": "Choose a committed Python source folder inside the project with --source DIR.",
+    "check_install": "This installation loads project code outside the copy. Approve with --source DIR for the source folder inside the project, or choose result-only mode.",
+    "check_external_import": "Project code was loaded outside the checked copy. Review the source folder with harness check approve --source DIR.",
     "check_working_import": "Code was loaded from the working folder, not from the checked copy.",
     "check_unobserved_import": "Could not confirm that code from the checked copy ran.",
     "check_clock": "This machine could not confirm the timing of the run.",
@@ -27,7 +35,9 @@ _PROBLEMS = {
     "check_exit": "The report disagrees with the command exit. Coverage unknown.",
     "check_incomplete": "The test report ended early. Coverage unknown.",
     "check_pytest_version": "This pytest version is outside the tested set. Coverage unknown.",
-    "check_dirty": "Review a clean commit before approving these checks.",
+    "check_dirty": "Review a clean commit before approving these checks. If Git reports a clean checkout, check line endings.",
+    "check_workers": "This check cannot observe multiple workers. Choose the private result-only mode or run with one process.",
+    "check_plugin": "The check cannot identify a test plugin. Use a known plugin or choose result-only mode.",
     "check_inventory": "No complete test list was collected. Review the selection and try again.",
     "check_exception": "Review the selected case, alternate test and expiry.",
     "check_env_name": "Choose a distinct application variable. The runner reserves its own settings.",
@@ -42,6 +52,7 @@ _PROBLEMS = {
 }
 _UNPROVED = "This result cannot support a claim. Check the source or run again."
 _UNAVAILABLE = "Records unavailable. Try harness decision verify."
+RECOVERY_WARNING = "The previous finish reference could not be maintained. Earlier results may be unavailable after expiry."
 
 
 def problem(error: HarnessError) -> str:
@@ -128,7 +139,8 @@ def _extra(rows: Counter[str]) -> list[str]:
             values.append(f"{n} new test{'s' if n != 1 else ''} {word}.")
     if values:
         values[-1] = values[-1][:-1] + ", not yet in the approved list."
-        values.append("Run harness check approve to add them.")
+        if not rows["failed"] and not rows["error"]:
+            values.append("Run harness check approve to add them.")
     return values
 
 
@@ -165,23 +177,47 @@ def _counts(reading: receipts.Reading) -> str:
             if "retry-hidden" in outcome.issues
             else "Repeated test attempts. Coverage incomplete."
         )
+    qualifier = " approved tests" if reading.extra else ""
     if not m.attempts:
         parts.append("No tests ran. Check the selection.")
-    elif reading.approved_pass:
-        qualifier = " approved tests" if reading.extra else ""
-        parts.append(f"{total} of {total}{qualifier} passed.")
-    elif old["xpass"]:
-        parts.append(
-            f"{old['passed']} of {total} passed as planned. {old['xpass']} unexpected pass{'es' if old['xpass'] != 1 else ''}."
-        )
+    elif reading.accepted:
+        observed = reading.plan.kinds.count("python")
+        if observed == total:
+            parts.append(f"{total} of {total}{qualifier} passed.")
+        elif not observed:
+            parts.append(
+                f"{total} of {total}{qualifier} reported passed without observation."
+            )
+        else:
+            parts.append(
+                f"{observed} of {observed} observed tests passed. {total - observed} reported passed without observation."
+            )
     elif old["failed"] or old["error"]:
-        parts.append(f"{old['failed'] + old['error']} of {total} failed.")
+        parts.append(f"{old['failed'] + old['error']} of {total}{qualifier} failed.")
+    elif old["xpass"]:
+        parts.append(f"{old['passed']} of {total}{qualifier} passed as planned.")
     elif old["passed"] < total:
-        parts.append(f"{old['passed']} of {total} passed.")
+        parts.append(f"{old['passed']} of {total}{qualifier} passed.")
+    elif reading.extra:
+        parts.append(f"{old['passed']} approved tests recorded as passing.")
+    if old["xpass"]:
+        parts.append(
+            f"{old['xpass']} unexpected pass{'es' if old['xpass'] != 1 else ''}."
+        )
     if old["skipped"]:
         parts.append(f"{old['skipped']} skipped.")
     if old["xfail"]:
-        parts.append(f"{old['xfail']} failed as expected.")
+        expected = set(reading.plan.xfails)
+        unmarked = floor - expected
+        unexpected = sum(
+            a.outcome == "xfail" and a.case_id in unmarked for a in m.attempts
+        )
+        if old["xfail"] > unexpected:
+            parts.append(f"{old['xfail'] - unexpected} failed as expected.")
+        if unexpected:
+            parts.append(
+                f"{unexpected} failed as expected, not expected at approval. Review the mark."
+            )
     if omitted:
         parts.append(f"{omitted} deselected.")
     if missing:
@@ -223,12 +259,15 @@ def _earlier(reading: receipts.Reading, m: receipts.Measurement) -> str:
         details.append("Test count unknown.")
     if m.gap:
         details.append(_PROBLEMS.get(m.gap, _UNPROVED))
-    details.extend(
-        [
-            f"Exit {m.status}.",
-            "Recorded by an earlier version. This version has not judged it again.",
-        ]
-    )
+    details.append(f"Exit {m.status}.")
+    if reading.earlier:
+        details.append(
+            "Recorded by an earlier version. This version has not judged it again."
+        )
+    if reading.clock_reversed:
+        details.append(
+            "The local clock is earlier than the recorded finish. Check the time before relying on this result."
+        )
     return " ".join(details)
 
 
@@ -236,8 +275,9 @@ def render_local(reading: receipts.Reading, *, status: bool = False) -> str:
     m = reading.result
     if m is None:
         return "No finish recorded for the last check."
-    words = _earlier(reading, m) if reading.earlier else _counts(reading)
-    if not reading.earlier and (not status or reading.outcome is None):
+    historical = reading.earlier or reading.clock_reversed or reading.previous_finish
+    words = _earlier(reading, m) if historical else _counts(reading)
+    if not historical and (not status or reading.outcome is None or m.status != 0):
         if reading.outcome is None and not m.gap and m.cause == "exit":
             words = f"Exit {m.status}. Test count unknown."
         else:
@@ -283,10 +323,21 @@ def render_local(reading: receipts.Reading, *, status: bool = False) -> str:
                 if status
                 else "Coverage incomplete. Run the skipped test and check again."
             )
+        elif outcome.reason == "all-skipped":
+            hints.append("Coverage incomplete. All tests were skipped.")
+        elif outcome.reason in ("invalid-waiver", "expired-waiver"):
+            hints.append("Coverage incomplete. The skip exception did not apply.")
         elif outcome.reason == "xpass":
             hints.append("Review the expected failure.")
         elif set(reading.plan.cases).difference(m.discovered):
             hints.append("Restore the missing test or ask for a suite review.")
+        elif (
+            outcome.verdict != "allow"
+            and not m.code
+            and not reading.approved_pass
+            and "Coverage incomplete." not in words
+        ):
+            hints.append("Coverage incomplete. Review the test selection and result.")
     return (" " if status else "\n").join([words, *hints])
 
 
@@ -325,26 +376,46 @@ def read_latest(p: OpenProject, *, files: bool) -> list[str]:
         return [
             f"Last recorded at {when(exc.stamp)}. This version cannot read this record format. Coverage unknown."
         ]
-    current = workspace.snapshot(p.repo)
     stamp = when(clock.utc_stamp(clock.read_ns()))
-    here = short(p, current.commit)
-    state = {
-        None: "File comparison incomplete.",
-        True: "Uncommitted files are excluded.",
-        False: "Tracked files match. No new files seen.",
-    }[current.dirty]
-    lines = [f"Here at {stamp}", f"Written   {here}. {state}"]
-    if reading is None:
+    try:
+        current = workspace.snapshot(p.repo)
+    except HarnessError as exc:
+        current = None
+        written = problem(exc)
+    else:
+        state = {
+            None: "File comparison incomplete.",
+            True: "Uncommitted files are excluded.",
+            False: "Tracked files match. No new files seen.",
+        }[current.dirty]
+        written = f"{short(p, current.commit)}. {state}"
+    lines = [f"Here at {stamp}", f"Written   {written}"]
+    plan = reading.plan if reading and not reading.dated else book.previous()
+    if (
+        reading is None
+        and plan
+        and clock.read_ns() >= clock.parse_utc_stamp(plan.expires)
+    ):
+        lines.append(
+            "Checked   No recorded check here. The approval has ended. Run harness check approve."
+        )
+    elif reading is None:
         lines.append(
             "Checked   No recorded check here. Run harness check to record one."
         )
     elif reading.result is None:
         lines.append("Checked   No finish recorded for the last check.")
+        if reading.dated:
+            lines.append("The earlier approval has ended.")
     else:
+        if reading.previous_finish:
+            lines.append("Checked   No finish recorded for the last check.")
         m = reading.result
         then = short(p, m.inputs.commit)
         title = (
-            "Last recorded"
+            "Previous finish"
+            if reading.previous_finish
+            else "Last recorded"
             if reading.plan.controls
             else "Last command started in a copy"
         )
@@ -352,10 +423,10 @@ def read_latest(p: OpenProject, *, files: bool) -> list[str]:
             f"Checked   {title} on {then} at {when(m.finished)}. "
             + render_local(reading, status=True)
         )
-        if change := drift(current, reading, then):
+        if current and (change := drift(current, reading, then)):
             lines.append(change)
         try:
-            argv, _ = book.archives.command(reading.plan.command)
+            argv, _, _ = book.archives.command(reading.plan.command)
             if runner.runtime(argv) != m.inputs.runtime:
                 lines.append(_PROBLEMS["check_runtime"])
         except HarnessError, OSError, ValueError:
@@ -363,9 +434,10 @@ def read_latest(p: OpenProject, *, files: bool) -> list[str]:
         lines.append("Source    Local terminal. No verified agent link.")
         if files:
             lines.extend(_files(p, m))
-    plan = reading.plan if reading and not reading.dated else book.previous()
     if plan and plan.generation == p.generation and (notice := renewal(plan.expires)):
         lines.append(notice)
+    if book.archives.recovery_warning:
+        lines.append(RECOVERY_WARNING)
     lines.extend(["Reviewed  No evidence here.", "Live      No current reading."])
     return lines
 
@@ -381,7 +453,13 @@ def run(argv: Sequence[str]) -> int:
         try:
             project = open_project()
         except HarnessError as exc:
-            if exc.code == "project_unapproved":
+            if exc.code in (
+                "project_unapproved",
+                "project_uncommitted",
+                "project_missing",
+                "project_conflict",
+                "project_invalid",
+            ):
                 # Inspect only the current enrollment. Turning checks off
                 # does not authorize even a read of the previous history.
                 local = resolve_project(paths.resolve(), purpose="off").enrollment

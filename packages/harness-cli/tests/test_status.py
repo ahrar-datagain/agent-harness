@@ -158,7 +158,7 @@ def test_working_import_gets_its_own_warning(
     )
     checkout.commit()
     (checkout.root / "src" / "example_source.py").write_text("answer=42\n")
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     assert main(["status"]) == 0
     out = capsys.readouterr().out
     assert (
@@ -292,7 +292,7 @@ def test_visible_optional_period_and_dated_history(
     if custom is not None:
         args.extend(["--optional-days", str(custom)])
     assert main(args) == 0
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     read = recorder(open_project()).latest()
     assert read is not None
     end = read.plan.exceptions[0].expires
@@ -318,7 +318,7 @@ def test_visible_optional_period_and_dated_history(
     if days == 3:
         assert "The earlier approval has ended." in old
     else:
-        assert main(["check"]) == 0
+        assert main(["check"]) == 3
         assert "Coverage incomplete" in capsys.readouterr().out
 
 

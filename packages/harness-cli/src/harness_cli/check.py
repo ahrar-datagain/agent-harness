@@ -1,8 +1,10 @@
 """Collect an approved inventory or record one direct, offline command."""
 
 import argparse
+import re
 import shlex
 import sys
+from collections import Counter
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -14,13 +16,13 @@ from harness_core import clock, files, terminal
 from harness_core.errors import HarnessError
 from harness_evidence import receipts, workspace
 from harness_evidence import run as runner
-from harness_evidence.pytest_events import TESTED_PYTEST, Report
+from harness_evidence.pytest_events import TESTED_PYTEST, Report, tested
 
 from . import status
 from .project import OpenProject, open_project
 
 DAY = 86400 * 10**9
-_USAGE = "usage: harness check [approve [--env NAME] [--timeout SECONDS] [--days DAYS] [--optional CASE=ALTERNATE] [--optional-days DAYS]]"
+_USAGE = "usage: harness check [approve [--env NAME] [--source DIR] [--timeout SECONDS] [--days DAYS] [--optional CASE=ALTERNATE] [--optional-days DAYS]]"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -30,6 +32,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _options(argv: Sequence[str]) -> argparse.Namespace:
     parser = _Parser(prog="harness check approve", allow_abbrev=False)
+    parser.add_argument("--source", action="append", default=[], metavar="DIR")
     parser.add_argument("--env", action="append", default=[], metavar="NAME")
     parser.add_argument(
         "--optional", action="append", default=[], metavar="CASE=ALTERNATE"
@@ -99,9 +102,17 @@ def _settings(
     secrets = tuple(v for v in runner.variables(names).values() if v)
 
     def label(s: str) -> str:
-        return "private" if not s or any(v in s for v in secrets) else s
+        fixed, _, parameters = s.partition("[")
+        for value in secrets:
+            if value in parameters or (
+                value in fixed
+                if len(value) >= 5
+                else re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", fixed)
+            ):
+                return "private"
+        return s or "private"
 
-    cases = status.visible(p, report.discovered)
+    cases = status.visible(p, report.selected)
     lines = [
         f"pytest {report.version}.",
         "Selection settings and filters: "
@@ -116,9 +127,17 @@ def _settings(
         ),
     ]
     lines.extend(f"{i}. {label(case)}" for i, case in enumerate(cases, 1))
-    earlier = book.previous()
+    try:
+        earlier = book.previous()
+    except HarnessError as exc:
+        if exc.code not in ("check_key", "check_artifact", "check_shape"):
+            raise
+        earlier = None
+        lines.append(
+            "The earlier test list could not be read. Review the full list before approving."
+        )
     if earlier and earlier.controls:
-        new = set(map(book.archives.case, report.discovered))
+        new = set(map(book.archives.case, report.selected))
         old = set(earlier.cases)
         lines.append(
             f"Compared with the earlier approval, {len(new - old)} added and {len(old - new)} missing."
@@ -134,24 +153,35 @@ def _exceptions(
     report: Report | None, specs: Sequence[str], expires: str
 ) -> tuple[tuple[str, str, str, str], ...]:
     result: list[tuple[str, str, str, str]] = []
+    pairs: dict[int, int] = {}
     for spec in specs:
         left, _, right = spec.partition("=")
         if report is None or not left.isdecimal() or not right.isdecimal():
             raise HarnessError("check_exception")
-        index, alternate = int(left), int(right)
+        try:
+            index, alternate = int(left), int(right)
+        except ValueError:
+            raise HarnessError("check_exception") from None
         if (
             not (
-                1 <= index <= len(report.discovered)
-                and 1 <= alternate <= len(report.discovered)
+                1 <= index <= len(report.selected)
+                and 1 <= alternate <= len(report.selected)
             )
             or index == alternate
+            or index in pairs
         ):
             raise HarnessError("check_exception")
+        pairs[index] = alternate
+    if pairs.keys() & set(pairs.values()):
+        raise HarnessError("check_exception")
+    if report is None:
+        return ()
+    for index, alternate in pairs.items():
         reason = _ask(f"Why may case {index} be skipped if case {alternate} passes? ")
         result.append(
             (
-                report.discovered[index - 1],
-                report.discovered[alternate - 1],
+                report.selected[index - 1],
+                report.selected[alternate - 1],
                 reason,
                 expires,
             )
@@ -186,7 +216,10 @@ def approve(options: argparse.Namespace) -> int:
     selected = bool(p.argv) and runner.direct(argv)
     names = tuple(options.env)
     runner.variables(names)
-    roots = workspace.source_roots(snap)
+    sources = tuple(options.source)
+    if sources and not selected:
+        raise HarnessError("check_source")
+    roots = workspace.source_roots(snap, sources)
     budget = int(options.timeout)
     expires = clock.utc_stamp(options.now + int(options.days) * DAY)
     optional_end = clock.utc_stamp(options.now + int(options.optional_days) * DAY)
@@ -217,6 +250,7 @@ def approve(options: argparse.Namespace) -> int:
         lines.append("Only the command exit can be recorded. Test count unknown.")
     print(status.screened(p, lines))
     report = None
+    omitted_count = 0
     if selected:
         _confirm("Collection runs project code in a clean copy. Collect now?")
         with _scratch(p) as root:
@@ -231,6 +265,28 @@ def approve(options: argparse.Namespace) -> int:
                     passthrough=names,
                 )
         report = trial.report
+        if trial.gap in ("check_working_import", "check_external_import"):
+            if (
+                report
+                and report.external
+                and (
+                    report.external in roots
+                    or any(
+                        name.startswith(report.external + "/") for name in snap.files
+                    )
+                )
+            ):
+                root_hint = status.visible(p, (report.external,))[0]
+                if root_hint:
+                    print(
+                        status.screened(
+                            p,
+                            [
+                                f"The copied source folder {root_hint} did not supply the installed module."
+                            ],
+                        )
+                    )
+            raise HarnessError("check_install")
         if trial.gap:
             raise HarnessError(trial.gap)
         if (
@@ -241,25 +297,83 @@ def approve(options: argparse.Namespace) -> int:
             or report.errors
         ):
             raise HarnessError("check_inventory")
-        if report.version not in TESTED_PYTEST:
+        if not tested(report.version):
             print(
                 "This runner is outside the tested pytest versions ("
                 + ", ".join(TESTED_PYTEST)
                 + "). Coverage cannot be confirmed."
             )
         _settings(p, report, names, book)
-        if report.deselected:
-            raise HarnessError("check_inventory")
-        count = len(report.discovered)
-        retry = "Retry settings detected." if report.retry else "No retries."
-        print(
-            f"{count} test{'s' if count != 1 else ''} found. {count - len(options.optional)} required. No exclusions. {retry}"
-        )
+        kinds = Counter(report.kinds)
+        kinds.pop("python", None)
+        if kinds:
+            if "legacy-python" in kinds:
+                print(
+                    "On Python 3.11 or earlier, observing test bodies can slow a run by about 40%. These results are reported by pytest alone."
+                )
+            for kind, n in sorted(kinds.items()):
+                if kind != "legacy-python":
+                    print(
+                        f"{n} test{'s' if n != 1 else ''} of a kind this tool cannot observe: {kind}. These are reported by pytest alone."
+                    )
+            _confirm("Accept these reported results without body observation?")
+        omitted_count = len(report.deselected)
+        controls = [
+            v for v in report.settings if v.startswith(("options=", "command="))
+        ]
+        if any("--ignore" in option for option in controls):
+            with _scratch(p) as root:
+                with workspace.export_verified(p.repo, root, snap):
+                    inventory = runner.run_suite(
+                        argv,
+                        root,
+                        timeout=budget,
+                        collect=True,
+                        full_collection=True,
+                        checkout=p.repo.root,
+                        roots=roots,
+                        passthrough=names,
+                    )
+            full = inventory.report
+            if (
+                inventory.gap
+                or inventory.status
+                or not full
+                or full.errors
+                or not set(report.selected) <= set(full.discovered)
+            ):
+                raise HarnessError("check_inventory")
+            omitted_count = len(set(full.discovered).difference(report.selected))
+        if omitted_count:
+            if not any(
+                choice.startswith(("-m", "-k", "--ignore", "--deselect"))
+                for option in controls
+                for choice in shlex.split(option.partition("=")[2])
+            ):
+                raise HarnessError("check_inventory")
+            print(
+                f"{omitted_count} test{'s' if omitted_count != 1 else ''} left out by the selection settings above."
+            )
+            _confirm("Approve only the selected tests?")
     if options.optional:
         print(
             f"Skip exceptions end on {status.when(optional_end)}. Those tests are required again afterwards."
         )
     exceptions = _exceptions(report, options.optional, optional_end)
+    if report:
+        count = len(report.selected)
+        retry = "Retry settings detected." if report.retry else "No retries."
+        optional = len(exceptions)
+        omitted = (
+            ("No optional tests." if omitted_count else "No exclusions.")
+            if not optional
+            else "1 excluded when its substitute passes."
+            if optional == 1
+            else f"{optional} excluded when their substitutes pass."
+        )
+        print(
+            f"{count} test{'s' if count != 1 else ''} found. {count - optional} required. {omitted} {retry}"
+        )
     if not p.confirm_privacy():
         raise HarnessError("project_declined")
     _confirm(f"Record this suite here through {status.when(expires)}?")
@@ -274,6 +388,7 @@ def approve(options: argparse.Namespace) -> int:
             timeout=budget,
             expires=expires,
             names=names,
+            sources=sources,
             exceptions=exceptions,
         )
     print("Approved locally. Run harness check when ready.")
@@ -300,7 +415,7 @@ def _execute(p: OpenProject) -> int:
                             "state_lock_busy",
                             "file_no_space",
                             "file_io_error",
-                            "decision_sqlite_version",
+                            "decision_gap",
                         ):
                             raise
                         approval = book.permission()
@@ -334,7 +449,7 @@ def _execute(p: OpenProject) -> int:
                     timeout=approval.plan.timeout,
                     before=before,
                     checkout=p.repo.root,
-                    roots=workspace.source_roots(snap),
+                    roots=workspace.source_roots(snap, approval.sources),
                     passthrough=approval.names,
                     diagnostics=True,
                     exit_only=not direct,
@@ -347,7 +462,7 @@ def _execute(p: OpenProject) -> int:
         print(
             f"Exit {result.status}. Result not saved. Earlier records keep their original dates."
         )
-        return result.status
+        return result.status or 3
     if not direct:
         print(f"Started the command in a copy of {then}.")
     try:
@@ -355,6 +470,7 @@ def _execute(p: OpenProject) -> int:
     except OSError, ValueError, HarnessError:
         current = None
     saved = False
+    accepted = False
     try:
         with p.writing():
             reading = book.finish(admission, result, created=changes.created)
@@ -370,16 +486,36 @@ def _execute(p: OpenProject) -> int:
             )
             if change:
                 lines.append(change)
+            if book.archives.recovered:
+                lines.append(
+                    "A damaged recovery marker was set aside. Earlier records were kept."
+                )
             output = status.screened(p, lines)
         print(output)
+        accepted = (
+            reading.accepted
+            if direct
+            else result.gap is None and result.cause == "exit"
+        )
     except Exception as exc:
         if not saved:
             print("Result not saved. Earlier records keep their original dates.")
         if isinstance(exc, HarnessError):
-            print(status.problem(exc))
+            if (
+                exc.code == "decision_conflict"
+                and clock.read_ns()
+                >= clock.parse_utc_stamp(admission.approval.plan.expires)
+            ):
+                print(
+                    "The approval ended during this run. Renew with harness check approve."
+                )
+            else:
+                print(status.problem(exc))
         elif saved:
             print("Result saved. Use harness status to read it.")
-    return result.status
+    if book.archives.recovery_warning:
+        print(status.RECOVERY_WARNING)
+    return result.status or (0 if accepted else 3)
 
 
 def run(argv: Sequence[str]) -> int:
@@ -388,6 +524,9 @@ def run(argv: Sequence[str]) -> int:
             return _execute(open_project())
         if list(argv) in (["-h"], ["--help"]):
             print(_USAGE)
+            print(
+                "Exit 0 for a saved pass or successful result-only command, 3 if the command succeeded but the check is incomplete or unsaved, 2 if it did not start. Other command exits are preserved."
+            )
             return 0
         if argv[0] != "approve":
             raise HarnessError("check_usage")

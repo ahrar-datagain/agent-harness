@@ -43,7 +43,16 @@ def report(
         else tuple(f"example_{i}" for i in range(len(results)))
     )
     attempts = tuple(
-        events.Attempt(k, 1, outcome, True, ("passed", outcome, "passed"))
+        events.Attempt(
+            k,
+            1,
+            outcome,
+            True,
+            ("passed", outcome, "passed"),
+            1,
+            int(outcome == "passed"),
+            True,
+        )
         for k, outcome in zip(names, results, strict=True)
     )
     return events.Report(
@@ -62,6 +71,7 @@ def report(
         1,
         0,
         "e" * 64,
+        ("python",) * len(names),
     )
 
 

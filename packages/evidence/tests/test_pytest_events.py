@@ -182,12 +182,12 @@ def test_corrupt_frames_never_read_as_a_complete_run(defect: str) -> None:
     data: list[list[object]] = [
         ["begin", "example", "9.2.0", "1" * 64, [], [], False, False],
         ["case", "a", False],
-        ["in", "a"],
+        ["in", "a", "python"],
         ["ready"],
         ["phase", "a", "setup", "passed"],
         ["phase", "a", "call", "passed"],
         ["phase", "a", "teardown", "passed"],
-        ["origins", 1, 0, "e" * 64],
+        ["origins", 1, 0, "e" * 64, None, False],
     ]
 
     def message(broken: bool) -> bytes:
@@ -249,3 +249,34 @@ def test_presentation_flags_do_not_change_selected_settings(tmp_path: Path) -> N
     assert r.settings == ()
     changed = events(tmp_path, BOTH, "--import-mode=prepend", collect=True)
     assert changed.settings and changed.controls != r.controls
+
+
+def test_declared_but_unregistered_option_is_visible_and_pinned(tmp_path: Path) -> None:
+    config = tmp_path / "pyproject.toml"
+    config.write_text("[tool.pytest.ini_options]\nreruns = 2\n")
+    first = events(tmp_path, BOTH, collect=True)
+    assert "reruns (declared but not in effect)" in first.settings
+    assert not first.retry
+    config.write_text("[tool.pytest.ini_options]\nreruns = 3\n")
+    second = events(tmp_path, BOTH, collect=True)
+    assert first.controls != second.controls
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_addoption(parser):parser.addini('reruns','retry setting')\n"
+    )
+    active = events(tmp_path, BOTH, collect=True)
+    assert active.controls != second.controls and active.retry
+    assert "reruns=3" in active.settings
+
+
+def test_newer_pytest_settings_on_an_earlier_runner(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\nstrict_xfail=true\nstrict_parametrization_ids=true\nstrict=true\n"
+    )
+    result = events(tmp_path, BOTH, collect=True)
+    if result.version.startswith("8.3."):
+        assert all(
+            f"{name} (declared but not in effect)" in result.settings
+            for name in ("strict_xfail", "strict_parametrization_ids", "strict")
+        )
+    else:
+        assert "strict_xfail=True" in result.settings

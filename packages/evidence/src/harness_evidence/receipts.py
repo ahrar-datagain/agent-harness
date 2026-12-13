@@ -18,7 +18,7 @@ from harness_core.errors import HarnessError
 
 from . import run, workspace
 from .artifacts import Archives, digest, require
-from .pytest_events import TESTED_PYTEST, Report
+from .pytest_events import Report, tested
 
 
 def judge_version() -> str:
@@ -57,6 +57,8 @@ class Plan(Fact):
     cases: tuple[Digest, ...]
     xfails: tuple[Digest, ...]
     exceptions: tuple[ExceptionCase, ...]
+    excluded: tuple[Digest, ...] = ()
+    kinds: tuple[str, ...] = ()
 
     @property
     def recorder(self) -> str:
@@ -144,6 +146,9 @@ class Case(Fact):
     outcome: c.Disposition
     called: bool
     phases: tuple[str, ...]
+    starts: Count
+    returns: Count
+    active: bool
 
 
 @dataclass(frozen=True)
@@ -174,7 +179,28 @@ class Measurement(Fact):
     report_exit: int | None
     copied: Count
     origins: Digest | None
+    kinds: tuple[str, ...]
     issued: Digest | None = None
+
+    def observation_gap(self, plan: Plan) -> str | None:
+        if self.report_exit is None:
+            return None
+        if len(self.selected) != len(self.kinds) or len(plan.cases) != len(plan.kinds):
+            return "check_kind"
+        kinds = dict(zip(self.selected, self.kinds, strict=True))
+        for case, kind in zip(plan.cases, plan.kinds, strict=True):
+            if case in kinds and kinds[case] != kind:
+                return "check_kind"
+        for attempt in self.attempts:
+            if attempt.outcome != "passed" or kinds.get(attempt.case_id) != "python":
+                continue
+            if attempt.starts > 1:
+                return "check_repeated"
+            if not attempt.starts:
+                return "check_uncalled"
+            if attempt.returns != 1 or not attempt.active:
+                return "check_unreturned"
+        return None
 
     def gate(self, plan: Plan) -> d.Gate:
         count = sum(row.outcome != "skipped" for row in self.attempts)
@@ -197,6 +223,7 @@ class Approval:
     plan: Plan
     argv: tuple[str, ...] = field(repr=False)
     names: tuple[str, ...] = field(repr=False)
+    sources: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)
@@ -204,6 +231,7 @@ class Start:
     approval: Approval
     pin: d.VersionRef
     inputs: Input
+    previous: d.VersionRef | None = None
 
 
 class UnreadableFormat(HarnessError):
@@ -220,10 +248,12 @@ class Reading:
     digest: str
     dated: bool = False
     earlier: bool = False
+    clock_reversed: bool = False
+    previous_finish: bool = False
 
     @property
     def unfinished(self) -> bool:
-        return self.result is None
+        return self.result is None or self.previous_finish
 
     @property
     def extra(self) -> frozenset[str]:
@@ -233,14 +263,21 @@ class Reading:
 
     @property
     def approved_pass(self) -> bool:
+        return "python" in self.plan.kinds and self.accepted
+
+    @property
+    def accepted(self) -> bool:
         """A narrow local count. Never change the grade of the complete batch."""
         m = self.result
         o = self.outcome
         if (
             self.earlier
+            or self.clock_reversed
+            or self.previous_finish
             or not m
             or not o
             or m.gap
+            or m.observation_gap(self.plan)
             or m.code
             or m.status
             or m.errors
@@ -264,6 +301,7 @@ class Reading:
             or len(m.discovered) != len(rows)
         ):
             return False
+        expected_failures = set(self.plan.xfails)
         for key in self.plan.cases:
             a = rows.get(key)
             if (
@@ -271,7 +309,7 @@ class Reading:
                 or a.outcome != "passed"
                 or not a.called
                 or a.number != 1
-                or key in self.plan.xfails
+                or key in expected_failures
             ):
                 return False
         if o.status == "complete" and o.verdict == "allow":
@@ -379,6 +417,7 @@ class Source:
             return False
         return (
             not m.gap
+            and not m.observation_gap(self.plan)
             and m.cause == "exit"
             and m.report_exit == m.code == m.status
             and m.copied > 0
@@ -554,6 +593,7 @@ class Recorder:
         timeout: int,
         expires: str,
         names: tuple[str, ...] = (),
+        sources: tuple[str, ...] = (),
         exceptions: tuple[tuple[str, str, str, str], ...] = (),
     ) -> Approval:
         require(snap.dirty is False, "check_dirty")
@@ -565,18 +605,26 @@ class Recorder:
                 and not report.errors
                 and not report.attempts
                 and bool(report.selected)
-                and not report.deselected
+                and len(report.kinds) == len(report.selected)
                 and len(report.selected) == len(set(report.selected))
-                and set(report.discovered) == set(report.selected)
-                and len(report.discovered) == len(report.selected)
+                and set(report.discovered)
+                == set((*report.selected, *report.deselected))
+                and len(report.discovered)
+                == len(report.selected) + len(report.deselected)
+                and len(set(report.discovered)) == len(report.discovered)
                 and not report.working,
                 "check_inventory",
             )
         rev, seq, generation = _counter(self._head(self.scope))
         self.archives.key(create=True)
         token = self.archives.case
-        cases = tuple(map(token, report.discovered)) if report else ()
-        xfails = tuple(map(token, report.xfails)) if report else ()
+        cases = tuple(map(token, report.selected)) if report else ()
+        selected = set(cases)
+        xfails = (
+            tuple(key for key in map(token, report.xfails) if key in selected)
+            if report
+            else ()
+        )
         owner = digest("person", self.unit, self.generation)
         approved = self._now()
         exceptions_signed = tuple(
@@ -584,19 +632,20 @@ class Recorder:
             for case, alt, reason, until in exceptions
             if reason.strip()
         )
+        optional = {w.case for w in exceptions_signed}
         require(
             len(exceptions_signed) == len(exceptions)
-            and len({w.case for w in exceptions_signed}) == len(exceptions)
+            and len(optional) == len(exceptions)
             and all(
                 w.case in cases
                 and w.alternate in cases
-                and w.case != w.alternate
+                and w.alternate not in optional
                 and approved < w.expires <= expires
                 for w in exceptions_signed
             ),
             "check_exception",
         )
-        tag = self.archives.save_command(pinned, names)
+        tag = self.archives.save_command(pinned, names, sources)
         plan = Plan(
             self.unit,
             self.generation,
@@ -613,6 +662,8 @@ class Recorder:
             cases,
             xfails,
             exceptions_signed,
+            tuple(map(token, report.deselected)) if report else (),
+            report.kinds if report else (),
         )
         proof = self.archives.save(plan)
         key = self._ref(self.scope, generation + 1, proof)
@@ -633,7 +684,7 @@ class Recorder:
         )
         event = d.Event(key, secrets.token_hex(16), seq + 1, provenance, body)
         pin = self.store.append(event, expected_revision=rev).version
-        return Approval(pin, plan, pinned, names)
+        return Approval(pin, plan, pinned, names, sources)
 
     def _plan(self, pin: d.VersionRef, body: d.Record, origin: d.Provenance) -> Plan:
         require(
@@ -677,13 +728,13 @@ class Recorder:
             and plan.approved_at <= self._now() < plan.expires,
             "project_unapproved",
         )
-        argv, names = self.archives.command(plan.command)
+        argv, names, sources = self.archives.command(plan.command)
         require(
             digest(argv[0]) == plan.executable and run.resolve(argv) == argv,
             "project_recipe_changed",
         )
         run.variables(names)
-        return Approval(view.version, plan, argv, names)
+        return Approval(view.version, plan, argv, names, sources)
 
     def permission(self) -> Approval:
         """A read-only authorization for a command whose admission could not be saved."""
@@ -724,7 +775,7 @@ class Recorder:
             run.adapter_version(),
             judge_version(),
             run.runtime(approval.argv),
-            digest(workspace.source_roots(snap)),
+            digest(workspace.source_roots(snap, approval.sources)),
             self._now(),
         )
         origin = _origin(plan, inputs)
@@ -751,11 +802,29 @@ class Recorder:
             preconditions=((self.scope, approval.pin.revision),),
         )
         require(not receipt.replayed, "check_incomplete")
-        return Start(approval, receipt.version, inputs)
+        prior = (
+            previous.version
+            if isinstance(previous.record, d.Observation)
+            and previous.record.parent == approval.pin
+            else None
+        )
+        return Start(approval, receipt.version, inputs, prior)
 
     def current(self, start: Start) -> None:
         pin = start.approval.pin
-        v = self.store.check_current(pin)
+        prior = start.previous
+        if prior is not None:
+            v, completed = self.store.check_many((pin, self._end(prior)))
+            if completed.gaps:
+                self.archives.recovery_warning = True
+                prior = None
+            elif completed.status == "missing":
+                previous = prior
+                prior = None
+                with self.archives.optional_reference():
+                    prior = self.archives.prior(previous)
+        else:
+            v = self.store.check_current(pin)
         _readable(v)
         require(
             v.status == "current"
@@ -772,6 +841,10 @@ class Recorder:
             and run.adapter_version() == start.inputs.adapter,
             "check_runtime",
         )
+
+        if prior is not None:
+            with self.archives.optional_reference():
+                self.archives.remember(start.pin, prior)
 
     def _end(self, admission: d.VersionRef) -> d.Family:
         return d.Family(
@@ -796,12 +869,26 @@ class Recorder:
             gap = "check_runtime"
         if not i.admitted_at <= execution.started <= execution.finished <= self._now():
             gap = "check_clock"
-        if r and r.version not in TESTED_PYTEST:
+        if r and not tested(r.version):
             gap = "check_pytest_version"
+        if r and r.external is not None:
+            gap = "check_external_import"
         if r and r.working:
             gap = "check_working_import"
         token = self.archives.case
-        found = tuple(map(token, r.discovered)) if r else ()
+        dropped = tuple(map(token, r.deselected)) if r else ()
+        # Only the exclusions explicitly confirmed with these same controls
+        # are outside the approved invocation. A lost required case stays visible.
+        excluded: set[str] = (
+            set(dropped).intersection(plan.excluded)
+            if r and r.controls == plan.controls
+            else set()
+        )
+        found = (
+            tuple(key for key in map(token, r.discovered) if key not in excluded)
+            if r
+            else ()
+        )
         skipped: frozenset[str] = (
             frozenset(token(a.case) for a in r.attempts if a.outcome == "skipped")
             if r
@@ -810,7 +897,7 @@ class Recorder:
         inventory = c.inventory_digest(
             plan.selection(found, skipped=skipped, finished=execution.finished)
         )
-        return Measurement(
+        measurement = Measurement(
             i,
             plan.inventory,
             inventory,
@@ -829,7 +916,7 @@ class Recorder:
             bool(r and r.retry),
             found,
             tuple(map(token, r.selected)) if r else (),
-            tuple(map(token, r.deselected)) if r else (),
+            tuple(key for key in dropped if key not in excluded),
             tuple(
                 Case(
                     token(a.case),
@@ -837,6 +924,9 @@ class Recorder:
                     cast(c.Disposition, a.outcome),
                     a.called,
                     a.phases,
+                    a.starts,
+                    a.returns,
+                    a.active,
                 )
                 for a in r.attempts
             )
@@ -846,7 +936,11 @@ class Recorder:
             r.exit if r else None,
             r.copied if r else 0,
             r.origins if r else None,
+            r.kinds if r else (),
         )
+        if not measurement.gap and (problem := measurement.observation_gap(plan)):
+            measurement = replace(measurement, gap=problem)
+        return measurement
 
     def _terminal(
         self, plan: Plan, m: Measurement, answer: c.CoverageOutcome | None, tag: str
@@ -938,6 +1032,9 @@ class Recorder:
                 require(
                     view.status == "current" and not view.gaps and view.record == body
                 )
+            if start.previous is not None:
+                with self.archives.optional_reference():
+                    self.archives.forget(start.pin)
             return Reading(plan, m, outcome, tag)
 
     def latest(self) -> Reading | None:
@@ -994,8 +1091,44 @@ class Recorder:
             )
         )
         require(dated or marker.status == "current")
+        observed = head.record
+        provenance = head.provenance
+        previous_finish = False
         if terminal.status == "missing":
-            return Reading(plan, None, None, "", dated)
+            # Never cover a current unfinished check with an earlier success.
+            # Only ordinary expiry permits a separate, explicitly dated count.
+            prior = None
+            if dated and fate.expired:
+                with self.archives.optional_reference():
+                    prior = self.archives.prior(start)
+            if prior is None:
+                return Reading(plan, None, None, "", dated)
+            require(prior.ref.family == self.slot and prior.position < start.position)
+            previous, checked, terminal = self.store.check_many(
+                (prior, grant, self._end(prior))
+            )
+            _readable(previous, checked, terminal)
+            require(
+                previous.version == start
+                and previous.fate is not None
+                and previous.fate.pin == prior
+                and checked.fate is not None
+                and checked.fate.pin == grant
+                and checked.fate.scope_ended
+                and checked.fate.expired,
+                "check_race",
+            )
+            assert previous.fate
+            original = previous.fate.original
+            if (
+                not isinstance(original.body, d.Observation)
+                or original.body.parent != grant
+            ):
+                raise HarnessError("check_unverified")
+            observed = original.body
+            provenance = original.provenance
+            start = prior
+            previous_finish = True
         pin = terminal.version
         body = terminal.record
         if (
@@ -1009,11 +1142,7 @@ class Recorder:
             and pin.revision == terminal.sequence == 1
         )
         tag = body.coverage.result
-        require(
-            body.parent == grant
-            and body.subject == "gate"
-            and body.observed_at <= self._now()
-        )
+        require(body.parent == grant and body.subject == "gate")
         try:
             m = self.archives.load(tag, Measurement)
         except HarnessError as exc:
@@ -1028,18 +1157,29 @@ class Recorder:
             and start.ref.key.input_digest
             == pin.ref.key.input_digest
             == digest(i.to_dict())
-            and head.provenance == terminal.provenance == _origin(plan, i)
-            and head.record.observed_at == i.admitted_at
-            and head.record.coverage.inventory == plan.inventory
+            and provenance == terminal.provenance == _origin(plan, i)
+            and observed.observed_at == i.admitted_at
+            and observed.coverage.inventory == plan.inventory
             and m.finished == body.observed_at
-            and m.approved_inventory == head.record.coverage.inventory
+            and m.approved_inventory == observed.coverage.inventory
             and m.run_inventory == body.coverage.inventory
             and i.runtime == body.runtime
             and body.gate is not None
             and body.gate.exit == m.code
         )
-        if i.judge != judge_version() or i.adapter != run.adapter_version():
-            return Reading(plan, m, None, tag, dated, earlier=True)
+        earlier = i.judge != judge_version() or i.adapter != run.adapter_version()
+        reversed_clock = body.observed_at > self._now()
+        if earlier or reversed_clock or previous_finish:
+            return Reading(
+                plan,
+                m,
+                None,
+                tag,
+                dated,
+                earlier=earlier,
+                clock_reversed=reversed_clock,
+                previous_finish=previous_finish,
+            )
         outcome = _judge(plan, m)
         require(body == self._terminal(plan, m, outcome, tag))
         return Reading(plan, m, outcome, tag, dated)

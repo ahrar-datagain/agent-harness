@@ -29,6 +29,8 @@ def require(condition: bool, code: str = "check_unverified") -> None:
 class Archives:
     store: d.DecisionStore
     _key: bytes | None = field(default=None, repr=False)
+    recovered: bool = field(default=False, init=False)
+    recovery_warning: bool = field(default=False, init=False)
 
     @property
     def key_path(self) -> Path:
@@ -65,9 +67,14 @@ class Archives:
             prior = regular(path, private=True)
             require(prior is not None and prior.raw == raw)
 
-    def save_command(self, argv: tuple[str, ...], names: tuple[str, ...]) -> str:
+    def save_command(
+        self,
+        argv: tuple[str, ...],
+        names: tuple[str, ...],
+        sources: tuple[str, ...] = (),
+    ) -> str:
         # Private launch configuration is never included in an evidence document.
-        raw = canonical([argv, names]).encode()
+        raw = canonical([argv, names, sources]).encode()
         require(
             leak.scan_fields(self.store.rules, list(argv[1:])).ok, "project_private"
         )
@@ -75,18 +82,24 @@ class Archives:
         self._put(self._command(tag), raw, self.store.paths.config)
         return tag
 
-    def command(self, tag: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    def command(
+        self, tag: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         data = regular(self._command(tag), private=True)
         if data is None or self._tag("command", data.raw) != tag:
             raise HarnessError("project_recipe_changed")
-        argv, names = json.loads(data.raw)
+        recipe = json.loads(data.raw)
+        if len(recipe) == 2:
+            recipe.append([])
+        argv, names, sources = recipe
         require(
             type(argv) is list
             and bool(argv)
             and type(names) is list
-            and all(type(v) is str and v for v in (*argv, *names))
+            and type(sources) is list
+            and all(type(v) is str and v for v in (*argv, *names, *sources))
         )
-        return tuple(argv), tuple(names)
+        return tuple(argv), tuple(names), tuple(sources)
 
     def _encoded(self, value: Fact) -> tuple[bytes, str]:
         doc = {"shape": 1, "meaning": 1, "facts": value.to_dict()}
@@ -96,6 +109,41 @@ class Archives:
         )
         tag = self._tag(type(value).__name__ + "/1", raw)
         return raw, tag
+
+    @contextmanager
+    def optional_reference(self) -> Generator[None]:
+        # A broken recovery hint is never authority and cannot invalidate a
+        # committed receipt. Its absence matters if expiry prevents a save.
+        try:
+            yield
+        except OSError, ValueError, HarnessError:
+            self.recovery_warning = True
+
+    def _prior_path(self, start: d.VersionRef) -> Path:
+        return self.path(digest("prior-finish", start.to_dict()))
+
+    def remember(self, start: d.VersionRef, prior: d.VersionRef) -> None:
+        # A temporary recovery reference for one admission, never an index of
+        # results. Its target must be authenticated again by the decision store.
+        raw = canonical([start.to_dict(), prior.to_dict()]).encode()
+        self._put(
+            self._prior_path(start),
+            raw + b"\n" + self._tag("prior", raw).encode(),
+            self.store.paths.state,
+        )
+
+    def prior(self, start: d.VersionRef) -> d.VersionRef | None:
+        content = regular(self._prior_path(start), private=True)
+        if content is None:
+            return None
+        raw, _, mac = content.raw.rpartition(b"\n")
+        require(hmac.compare_digest(self._tag("prior", raw).encode(), mac))
+        current, prior = json.loads(raw)
+        require(current == start.to_dict())
+        return d.VersionRef.from_dict(prior)
+
+    def forget(self, start: d.VersionRef) -> None:
+        self._prior_path(start).unlink(missing_ok=True)
 
     def save(self, value: Fact) -> str:
         raw, tag = self._encoded(value)
@@ -115,12 +163,19 @@ class Archives:
         )
         marker = folder / "pending"
         with files.exclusive_lock(folder / "publish.lock"):
+            saved = b""
             previous = regular(marker, private=True)
             if previous is not None:
-                saved, signature = previous.raw.rsplit(b"\n", 1)
-                require(
-                    hmac.compare_digest(self._tag("pending", saved).encode(), signature)
-                )
+                saved, sep, signature = previous.raw.rpartition(b"\n")
+                if not sep or not hmac.compare_digest(
+                    self._tag("pending", saved).encode(), signature
+                ):
+                    # Never act on an unauthenticated reference. Keep the original
+                    # bytes private for inspection, without blocking future saves.
+                    marker.rename(folder / ("damaged-" + secrets.token_hex(16)))
+                    self.recovered = True
+                    previous = None
+            if previous is not None:
                 ref, old = json.loads(saved)
                 prior = d.Family.from_dict(ref)
                 require(prior.action == "test" and prior.kind == "observation")

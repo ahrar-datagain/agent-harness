@@ -3,16 +3,18 @@
 import hashlib
 import os
 import stat
+import tomllib
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, cast
 
 from harness_core.errors import HarnessError
 from harness_core.leak.builtins import path_classes
 from harness_core.leak.repository import Repository, export, git, oid
-from harness_core.project import local_git
+from harness_core.project import checkout_crlf, local_git
 from harness_core.skills import tree
 
 type Entry = tuple[str, str]  # Git mode and object ID
@@ -26,6 +28,7 @@ class Snapshot:
     files: dict[str, Entry]
     working: str | None
     dirty: bool | None
+    declared: tuple[str, ...] = ()
 
 
 def _rev(repo: Repository, value: str) -> str:
@@ -107,6 +110,32 @@ def _index(repo: Repository) -> tuple[bytes, bytes]:
     )
 
 
+def _line_endings(
+    repo: Repository,
+    root: Path,
+    commit: str,
+    files: dict[str, Entry],
+    different: set[str],
+) -> bool:
+    if not different:
+        return True
+    eligible = checkout_crlf(repo, commit, tuple(sorted(different)))
+    if eligible != frozenset(different):
+        return False
+    for name in eligible:
+        raw = tree.read(root / name)
+        if b"\r\n" not in raw or b"\0" in raw:
+            return False
+        normalized = raw.replace(b"\r\n", b"\n")
+        if b"\r" in normalized or normalized.count(b"\n") != raw.count(b"\r\n"):
+            return False
+        h = hashlib.new(_algorithm(commit), f"blob {len(normalized)}\0".encode())
+        h.update(normalized)
+        if h.hexdigest() != files[name][1]:
+            return False
+    return True
+
+
 def _working(
     repo: Repository, commit: str, files: dict[str, Entry]
 ) -> tuple[str, bool]:
@@ -125,20 +154,29 @@ def _working(
     )
     changed = staged != files or bool(others)
     h = hashlib.sha256(index + b"\0" + others)
+    different: set[str] = set()
     generations: dict[Path, tuple[int, ...] | None] = {}
     for name in sorted(names):
         if name not in files and path_classes(name):
-            return "", True
+            # The index and untracked path list already bind this name. Do not
+            # open an untracked private file or skip the other comparisons.
+            changed = True
+            h.update(b"private-presence\0")
+            continue
         path = repo.root / name
         try:
             actual, key = _blob(path, _algorithm(commit), exported=False)
             generations[path] = key
-            changed |= files.get(name) != actual
+            if name not in files or files[name][0] != actual[0]:
+                changed = True
+            elif files[name] != actual:
+                different.add(name)
             h.update((" ".join(actual) + "\0").encode())
         except FileNotFoundError:
             changed = True
             generations[path] = None
             h.update(b"absent\0")
+    changed |= not _line_endings(repo, repo.root, commit, files, different)
     for path, generation in generations.items():
         try:
             with tree.directory(path.parent) as parent:
@@ -163,7 +201,9 @@ def snapshot(repo: Repository) -> Snapshot:
     except OSError, ValueError, HarnessError:
         # A concurrent workspace can be unknown even for a verifiable commit.
         working, dirty = None, None
-    return Snapshot(commit, root, digest, files, working, dirty)
+    return Snapshot(
+        commit, root, digest, files, working, dirty, _declared_roots(repo, files)
+    )
 
 
 @dataclass
@@ -171,15 +211,66 @@ class Changes:
     created: int = 0
 
 
-def source_roots(pinned: Snapshot) -> tuple[str, ...]:
+def _declared_roots(repo: Repository, files: dict[str, Entry]) -> tuple[str, ...]:
+    """Only plain root declarations in the pinned project metadata."""
+    if "pyproject.toml" not in files:
+        return ()
+    raw = repo.run("cat-file", "blob", files["pyproject.toml"][1])
+    try:
+        tool: Any = tomllib.loads(raw.decode("utf-8")).get("tool", {})
+        setup = tool.get("setuptools", {})
+        locations: list[Any] = [
+            setup.get("package-dir", {}).get(""),
+            tool.get("uv", {}).get("build-backend", {}).get("module-root"),
+        ]
+        packages = setup.get("packages", {})
+        if type(packages) is dict:
+            locations.extend(
+                cast(dict[str, Any], packages).get("find", {}).get("where", [])
+            )
+        for spec in tool.get("poetry", {}).get("packages", []):
+            locations.append(spec.get("from"))
+        for path in (
+            tool.get("hatch", {})
+            .get("build", {})
+            .get("targets", {})
+            .get("wheel", {})
+            .get("packages", [])
+        ):
+            if isinstance(path, str):
+                locations.append(str(Path(path).parent))
+    except ValueError, TypeError, AttributeError:
+        return ()
+    return tuple(
+        sorted(
+            {
+                s.strip("/")
+                for s in locations
+                if type(s) is str
+                and not s.startswith("/")
+                and tree.valid_path(s.rstrip("/"))
+            }
+        )
+    )
+
+
+def source_roots(pinned: Snapshot, extra: tuple[str, ...] = ()) -> tuple[str, ...]:
     """The selected source layout is shown to the person during approval."""
     roots: set[str] = set()
+    supplied = set(extra)
+    if len(supplied) != len(extra) or any(not tree.valid_path(s) for s in supplied):
+        raise HarnessError("check_source")
+    candidates = supplied.union(pinned.declared)
     for name in pinned.files:
         parts = name.split("/")
-        if parts[0] == "src" and len(parts) > 1:
-            roots.add("src")
+        if candidates and name.endswith(".py"):
+            roots.update(str(p) for p in Path(name).parents if str(p) in candidates)
+        if parts[0] in ("src", "lib") and len(parts) > 1:
+            roots.add(parts[0])
         elif len(parts) > 3 and parts[0] == "packages" and parts[2] == "src":
             roots.add("/".join(parts[:3]))
+    if not supplied <= roots:
+        raise HarnessError("check_source")
     return tuple(sorted(roots))
 
 
@@ -217,20 +308,43 @@ def _created(root: Path, pinned: Snapshot, names: set[str]) -> int:
         return len(names) - ignored.count(b"\0")
 
 
+def _after(root: Path) -> dict[str, os.stat_result]:
+    """Inventory newly made names without following a generated link."""
+    entries: dict[str, os.stat_result] = {}
+
+    def failed(error: OSError) -> None:
+        raise error
+
+    for directory, folders, names, fd in os.fwalk(
+        root, onerror=failed, follow_symlinks=False
+    ):
+        for name in (*folders, *names):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                entries[(Path(directory) / name).relative_to(root).as_posix()] = info
+    return entries
+
+
 def compare(
-    root: Path, pinned: Snapshot, changes: Changes | None = None
+    repo: Repository, root: Path, pinned: Snapshot, changes: Changes | None = None
 ) -> dict[str, tuple[int, ...]]:
     try:
-        entries = tree.inventory(root)
+        scan = tree.inventory if changes is None else _after
+        entries = scan(root)
         if not pinned.files.keys() <= entries.keys() or (
             changes is None and entries.keys() != pinned.files.keys()
         ):
             raise HarnessError("check_changed")
+        different: set[str] = set()
         for name, expected in pinned.files.items():
             value, stamp = _blob(root / name, _algorithm(pinned.commit), exported=True)
-            if expected != value or stamp != tree.key(entries[name]):
+            if expected[0] != value[0] or stamp != tree.key(entries[name]):
                 raise HarnessError("check_changed")
-        after = tree.inventory(root)
+            if expected != value:
+                different.add(name)
+        if not _line_endings(repo, root, pinned.commit, pinned.files, different):
+            raise HarnessError("check_changed")
+        after = scan(root)
         if entries.keys() != after.keys() or any(
             tree.key(after[k]) != tree.key(v) for k, v in entries.items()
         ):
@@ -252,14 +366,14 @@ def export_verified(
 ) -> Generator[Changes]:
     export(repo, pinned.commit, root)
     try:
-        before = compare(root, pinned)
+        before = compare(repo, root, pinned)
     except HarnessError as exc:
         if exc.code == "check_changed":
             raise HarnessError("check_attributes") from None
         raise
     changes = Changes()
     yield changes
-    if before != compare(root, pinned, changes):
+    if before != compare(repo, root, pinned, changes):
         raise HarnessError("check_changed")
 
 

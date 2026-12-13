@@ -33,7 +33,7 @@ def test_off_mid_run_cannot_publish(
             return result
 
         invoking.side_effect = after
-        assert main(["check"]) == 0
+        assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert "Result not saved." in out
     assert "Recorded " not in out
@@ -83,7 +83,7 @@ def test_no_overclaim_on_unconfirmed_clock(
     approval(checkout)
     capsys.readouterr()
     with patch("harness_evidence.run._continuous", side_effect=OSError):
-        assert main(["check"]) == 0
+        assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert "timing" in out.lower() and "2 of 2 passed" not in out
 

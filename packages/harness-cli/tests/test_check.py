@@ -64,7 +64,7 @@ def test_misleading_success(
     checkout.add("test_demo.py", updated)
     checkout.commit()
     capsys.readouterr()
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert message in out and "2 of 2 passed" not in out
     assert main(["status"]) == 0
@@ -232,7 +232,7 @@ def test_week_of_edits(
     assert "2 of 2 approved tests passed." in capsys.readouterr().out
     checkout.add("pytest.ini", "[pytest]\naddopts = -k one\n")
     checkout.commit()
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert "The suite changed." in out and "2 of 2" not in out
     assert approvals == 1
@@ -270,7 +270,7 @@ def test_changed_environment_selection_and_positive_neighbor(
     approval(checkout)
     capsys.readouterr()
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k one")
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert "The suite changed." in out and "2 of 2" not in out
     monkeypatch.delenv("PYTEST_ADDOPTS")
@@ -302,7 +302,7 @@ def test_discovery_cannot_hide_a_required_case(
     )
     checkout.commit()
     capsys.readouterr()
-    assert main(["check"]) == 0
+    assert main(["check"]) == 3
     out = capsys.readouterr().out
     assert "2 of 2 passed" not in out
     assert "Coverage unknown." in out or "The suite changed." in out
@@ -468,5 +468,5 @@ def test_approval_names_untested_pytest(
     with patch.object(run, "run_suite", side_effect=newer):
         approval(checkout)
         assert "outside the tested pytest versions" in capsys.readouterr().out
-        assert main(["check"]) == 0
+        assert main(["check"]) == 3
         assert "2 of 2 passed" not in capsys.readouterr().out

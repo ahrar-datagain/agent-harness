@@ -3,6 +3,7 @@
 import contextlib
 import ctypes
 import hashlib
+import json
 import math
 import os
 import re
@@ -19,7 +20,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import BinaryIO
 
-from harness_core import clock
+from harness_core import clock, terminal
 from harness_core.errors import HarnessError
 
 from . import pytest_events as events
@@ -196,8 +197,10 @@ def _mac_group(pgid: int) -> set[int]:
     listing.restype = ctypes.c_int
     ctypes.set_errno(0)
     capacity = listing(pgid, None, 0)
-    if capacity <= 0 or ctypes.get_errno():
+    if capacity < 0 or ctypes.get_errno():
         raise OSError
+    if capacity == 0:
+        return set()
     while True:
         pids = (ctypes.c_int * capacity)()
         ctypes.set_errno(0)
@@ -256,6 +259,63 @@ def _reap(
         time.sleep(0.01)
 
 
+class _Output:
+    """Pass through bytes immediately, retaining only an unfinished possible match."""
+
+    def __init__(self, source: int, destination: BinaryIO, values: tuple[bytes, ...]):
+        self.fd = source
+        self.destination = destination
+        self.values = values
+        self.pending = b""
+        self.closed = False
+        os.set_blocking(self.fd, False)
+
+    def transfer(self, *, final: bool = False) -> bool:
+        try:
+            block = os.read(self.fd, 65536)
+        except BlockingIOError:
+            if not final:
+                return True
+            block = b""
+        if not self.closed:
+            data = self.pending + block
+            boundary = len(data)
+            if block:
+                for value in self.values:
+                    # Only a suffix beginning with the first byte can span reads.
+                    pos = data.find(value[:1], max(0, len(data) - len(value) + 1))
+                    while 0 <= pos < boundary:
+                        if value.startswith(data[pos:]):
+                            boundary = pos
+                            break
+                        pos = data.find(value[:1], pos + 1)
+            # Never split an already complete occurrence across the boundary.
+            for value in self.values:
+                start = data.rfind(value, 0, boundary + len(value) - 1)
+                if start >= 0 and start < boundary < start + len(value):
+                    boundary = start
+            self.pending = data[boundary:]
+            outgoing = data[:boundary]
+            for value in self.values:
+                outgoing = outgoing.replace(value, b"[private]")
+            if outgoing:
+                try:
+                    try:
+                        fd = self.destination.fileno()
+                    except OSError:
+                        self.destination.write(outgoing)
+                        self.destination.flush()
+                    else:
+                        # Avoid buffering an unwritable suffix on sys.stderr and
+                        # changing the process exit during interpreter shutdown.
+                        view = memoryview(outgoing)
+                        while view:
+                            view = view[os.write(fd, view) :]
+                except OSError, ValueError:
+                    self.closed = True
+        return bool(block)
+
+
 def _wait(
     child: subprocess.Popen[bytes],
     read_fd: int,
@@ -263,10 +323,13 @@ def _wait(
     start: float,
     timeout: float,
     stop: list[int],
+    outputs: dict[int, _Output],
 ) -> str:
     with selectors.DefaultSelector() as selector:
         os.set_blocking(read_fd, False)
         selector.register(read_fd, selectors.EVENT_READ)
+        for fd in outputs:
+            selector.register(fd, selectors.EVENT_READ)
         while True:
             if stop:
                 return "cancelled"
@@ -281,7 +344,11 @@ def _wait(
                     return "exit"
             elif child.poll() is not None:
                 return "exit"
-            for _, _mask in selector.select(min(0.05, left)):
+            for key, _mask in selector.select(min(0.05, left)):
+                if key.fd in outputs:
+                    if not outputs[key.fd].transfer():
+                        selector.unregister(key.fd)
+                    continue
                 block = os.read(read_fd, 65536)
                 if not block:
                     selector.unregister(read_fd)
@@ -301,6 +368,7 @@ def run_suite(
     roots: tuple[str, ...] = (),
     diagnostics: bool = False,
     exit_only: bool = False,
+    full_collection: bool = False,
 ) -> Execution:
     if not math.isfinite(timeout) or timeout <= 0:
         raise HarnessError("check_timeout")
@@ -317,7 +385,8 @@ def run_suite(
     ):
         home = Path(raw).resolve()
         env = _env(home)
-        env.update(variables(passthrough))
+        supplied = variables(passthrough)
+        env.update(supplied)
         env["PATH"] = os.path.dirname(argv[0]) + os.pathsep + env["PATH"]
         read_fd, write_fd = os.pipe()
         cleanup.callback(os.close, read_fd)
@@ -331,6 +400,7 @@ def run_suite(
                         str(p) for p in (home, root, *(root / r for r in roots))
                     ),
                     HARNESS_CHECKOUT=str(checkout) if checkout else "",
+                    HARNESS_SOURCES=json.dumps(roots),
                     HARNESS_EVENTS_NONCE=nonce,
                     HARNESS_EVENTS_FD=str(write_fd),
                 )
@@ -347,17 +417,23 @@ def run_suite(
                     "--confcutdir=.",
                 )
                 if collect:
+                    if full_collection:
+                        env["HARNESS_FULL_COLLECTION"] = "1"
                     argv = (*argv, "--collect-only")
             stop = cleanup.enter_context(_signals())
             prior = cleanup.enter_context(_ownership())
-            output = (
-                None
-                if diagnostics
-                and not passthrough
+            attached = (
+                terminal.person_present()
                 and sys.stdout.isatty()
                 and sys.stderr.isatty()
-                else subprocess.DEVNULL
             )
+            output: int | None = subprocess.DEVNULL
+            if diagnostics:
+                if observed:
+                    output = None if attached else subprocess.PIPE
+                elif attached and not passthrough:
+                    output = None
+            outputs: dict[int, _Output] = {}
             child: subprocess.Popen[bytes] | None = None
             termination: tuple[int, bool, int, int] | None = None
             try:
@@ -377,10 +453,30 @@ def run_suite(
                         start_new_session=True,
                         pass_fds=(write_fd,) if observed else (),
                     )
-                cause = _wait(child, read_fd, frames, start, timeout, stop)
+                values = tuple(
+                    sorted(
+                        {os.fsencode(v) for v in supplied.values() if len(v) >= 5},
+                        key=len,
+                        reverse=True,
+                    )
+                )
+                for pipe, destination in (
+                    (child.stdout, sys.stdout),
+                    (child.stderr, sys.stderr),
+                ):
+                    if pipe is not None:
+                        cleanup.callback(pipe.close)
+                        target = getattr(destination, "buffer", None)
+                        if target is None:
+                            target = cleanup.enter_context(open(os.devnull, "wb"))
+                        outputs[pipe.fileno()] = _Output(pipe.fileno(), target, values)
+                cause = _wait(child, read_fd, frames, start, timeout, stop, outputs)
             finally:
                 if child is not None:
                     termination = _reap(child, prior)
+                    for sink in outputs.values():
+                        while sink.transfer(final=True):
+                            pass
         if termination is None:
             raise HarnessError("check_start")
         code, clean, left_count, remaining = termination
@@ -416,10 +512,16 @@ def run_suite(
                 report = events.read(frames, nonce, collect=collect)
                 if report.exit != code:
                     gap = "check_exit"
+                if report.outside_call:
+                    gap = "check_outside_call"
                 if report.working:
                     gap = "check_working_import"
+                elif report.external is not None:
+                    gap = "check_external_import"
                 elif not report.copied and report.attempts:
                     gap = "check_unobserved_import"
+            except events.Unsupported as exc:
+                gap = exc.code
             except ValueError, TypeError, KeyError, IndexError, UnicodeError:
                 gap = "check_incomplete"
         return Execution(

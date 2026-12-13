@@ -62,6 +62,7 @@ jobs:
           temp=$(cd "$RUNNER_TEMP" && pwd -P)
           TMPDIR="$temp" uv run --no-sync pytest \
             packages/harness-core/tests/skills \
+            packages/evidence/tests \
             packages/harness-cli/tests
 
       - name: Check setup with no agent and with one simulated agent

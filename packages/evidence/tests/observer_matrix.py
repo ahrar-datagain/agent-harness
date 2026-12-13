@@ -84,7 +84,7 @@ def exercise(base: Path, version: str) -> None:
         (project / "tests" / "test_example.py").write_text(
             "def test_one(): pass\ndef test_two(): pass\n"
         )
-        (project / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+        (project / "pytest.ini").write_text("[pytest]\ntestpaths = tests\nreruns = 2\n")
 
         def commit(*names: str) -> None:
             git(project, "add", "--", *names)
@@ -127,12 +127,19 @@ def exercise(base: Path, version: str) -> None:
                 raise RuntimeError("wrong project runtime")
             if n == 0:
                 choices = command("check", "approve")
-                if "testpaths=" not in choices or "norecursedirs=" in choices:
+                if (
+                    "testpaths=" not in choices
+                    or "norecursedirs=" in choices
+                    or "reruns (declared but not in effect)" not in choices
+                ):
                     raise RuntimeError("unexpected settings")
                 approvals += 1
-            if "2 of 2 passed." not in command(
-                "check"
-            ) or "2 of 2 passed." not in command("status"):
+            sentence = (
+                "2 of 2 reported passed without observation."
+                if version == "3.11"
+                else "2 of 2 passed."
+            )
+            if sentence not in command("check") or sentence not in command("status"):
                 raise RuntimeError("an upgrade changed an unchanged suite")
             # The harness stays on its own Python. The real observer hooks are
             # loaded by the current project interpreter via run_suite.
