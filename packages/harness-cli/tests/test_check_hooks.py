@@ -199,17 +199,32 @@ def test_local(): pass
     )
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
 def test_imported_hook_implementation_is_reviewed_even_when_import_is_unchanged(
     checkout: Repo,
+    wrapped: bool,
 ) -> None:
-    checkout.add("hook_source.py", "def pytest_pyfunc_call(pyfuncitem): pass\n")
+    prefix = ""
+    if wrapped:
+        checkout.add(
+            "decor.py",
+            "from functools import wraps\ndef trace(fn):\n"
+            "    @wraps(fn)\n    def run(pyfuncitem):return fn(pyfuncitem)\n    return run\n",
+        )
+        prefix = "from decor import trace\n@trace\n"
+    checkout.add(
+        "hook_source.py", prefix + "def pytest_pyfunc_call(pyfuncitem): pass\n"
+    )
     checkout.add("conftest.py", "from hook_source import pytest_pyfunc_call\n")
     checkout.add("test_demo.py", "def test_real(): pass\n")
-    approve_hook_project(checkout)
+    screen = approve_hook_project(checkout)
     checkout.add(
         "hook_source.py",
-        "def pytest_pyfunc_call(pyfuncitem):\n    return None\n",
+        prefix + "def pytest_pyfunc_call(pyfuncitem):\n    return None\n",
     )
     checkout.commit()
     text = check_and_read(checkout, 3)
     assert text.count("The suite changed.") == 2 and text.count("hook_source.py") >= 2
+    assert "hook_source.py" in screen
+    if wrapped:
+        assert "decor.py" in screen

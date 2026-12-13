@@ -68,6 +68,48 @@ def test_environment_inside_checkout_does_not_become_a_source(checkout: Repo) ->
     assert "Imports from the copy: .\r\n" in text
 
 
+def test_noneditable_workspace_member_uses_the_committed_source(checkout: Repo) -> None:
+    site = runtime(checkout)
+    member = checkout.root / "packages/unit"
+    (member / "src/sample_unit").mkdir(parents=True)
+    checkout.add("pyproject.toml", '[project]\nname="sample-workspace"\nversion="1"\n')
+    checkout.add(
+        "packages/unit/pyproject.toml",
+        '[build-system]\nrequires=["uv_build>=0.13.7,<0.14"]\nbuild-backend="uv_build"\n'
+        '[project]\nname="sample-unit"\nversion="1"\n',
+    )
+    module = "packages/unit/src/sample_unit/__init__.py"
+    checkout.add(module, "answer = 42\n")
+    checkout.add(
+        "test_demo.py",
+        "import sample_unit\ndef test_member(): assert sample_unit.answer == 42\n",
+    )
+    configure(checkout)
+    checkout.call(
+        [
+            "uv",
+            "--offline",
+            "--no-config",
+            "pip",
+            "install",
+            "--python",
+            str(checkout.home / "runtime/bin/python"),
+            str(member),
+        ]
+    )
+    assert (site / "sample_unit/__init__.py").is_file()
+    screen = checked(checkout)
+    checkout.add(module, "answer = 0\n")
+    checkout.commit()
+    # Plain Python still sees the installed wheel.
+    checkout.call(
+        ["python", "-c", "import sample_unit; assert sample_unit.answer == 42"]
+    )
+    rc, output = checkout.call([sys.executable, "-m", "harness_cli", "check"], ok=None)
+    assert rc == 1 and "1 of 1 failed." in output, output
+    assert "packages/unit/src" in screen
+
+
 def test_stray_initializer_does_not_cancel_editable_evidence(checkout: Repo) -> None:
     site = runtime(checkout)
     (checkout.root / "src").mkdir()

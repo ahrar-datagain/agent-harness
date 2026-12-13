@@ -18,9 +18,12 @@ from .test_project_resolution import checkout as checkout
 from .test_project_resolution import configure
 
 
-@pytest.mark.parametrize("filename", ["sub.py", "alternate.py"])
+@pytest.mark.parametrize(
+    ("filename", "registered"),
+    [("sub.py", True), ("alternate.py", True), ("alternate.py", False)],
+)
 def test_removed_submodule_from_another_directory_is_still_seen(
-    checkout: Repo, filename: str
+    checkout: Repo, filename: str, registered: bool
 ) -> None:
     (checkout.root / "src/mypkg").mkdir(parents=True)
     checkout.add("src/mypkg/__init__.py", "")
@@ -42,9 +45,9 @@ def test_original():
     name='mypkg.sub'
     spec=importlib.util.spec_from_file_location(name,{str(other)!r})
     module=importlib.util.module_from_spec(spec)
-    sys.modules[name]=module
+    if {registered}: sys.modules[name]=module
     spec.loader.exec_module(module)
-    del sys.modules[name]
+    if {registered}: del sys.modules[name]
     assert module.answer==42
 """,
     )
@@ -87,22 +90,55 @@ def test_uninstalled_module_is_not_added_silently(checkout: Repo) -> None:
     assert terminal_command(checkout, "check", "approve")[0] == 2
 
 
+@pytest.mark.parametrize("directory", [False, True])
 def test_invalid_ignored_file_requires_confirmation_but_not_its_execution(
     checkout: Repo,
+    directory: bool,
 ) -> None:
     (checkout.root / "tests").mkdir()
     checkout.add("tests/test_one.py", "def test_ok(): pass\n")
-    checkout.add("tests/test_broken_legacy.py", "def invalid(\n")
-    checkout.add(
-        "pytest.ini", "[pytest]\naddopts=--ignore=tests/test_broken_legacy.py\n"
-    )
+    target = "tests/legacy" if directory else "tests/test_broken_legacy.py"
+    if directory:
+        (checkout.root / target).mkdir()
+        checkout.add(target + "/test_old.py", "def test_legacy(): assert False\n")
+    checkout.add(target + "/conftest.py" if directory else target, "def invalid(\n")
+    checkout.add("pytest.ini", f"[pytest]\naddopts=--ignore={target}\n")
     output = approve_hook_project(checkout)
-    assert "1 file could not be read as tests" in output
     assert (
-        "tests/test_broken_legacy.py" in output
-        and "Approve only the selected tests?" in output
-    )
+        "1 folder" if directory else "1 file"
+    ) + " could not be read as tests" in output
+    assert target in output and "Approve only the selected tests?" in output
     assert "1 of 1 passed." in check_and_read(checkout, 0)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_optional_skip_preserves_the_observation_boundary(
+    checkout: Repo, mixed: bool
+) -> None:
+    checkout.add(
+        "helper.py",
+        "def test_alt(): pass\ndef test_two(): pass\n"
+        "def test_skipped():\n    import pytest\n    pytest.skip('offline')\n",
+    )
+    checkout.add(
+        "test_demo.py",
+        "from helper import test_alt\n"
+        + (
+            "def test_two(): pass\ndef test_skipped():\n    import pytest\n    pytest.skip('offline')\n"
+            if mixed
+            else "from helper import test_two, test_skipped\n"
+        ),
+    )
+    configure(checkout)
+    rc, screen = terminal_command(checkout, "check", "approve", "--optional", "3=1")
+    assert rc == 0, screen
+    text = check_and_read(checkout, 0)
+    assert text.count("1 skipped.") == 2 and text.count("1 approved skip") == 2
+    if mixed:
+        assert text.count("1 of 2 observed tests passed.") == 2
+        assert text.count("1 reported passed without observation.") == 2
+    else:
+        assert text.count("2 of 3 reported passed without observation.") == 2
 
 
 @pytest.mark.parametrize("added", [1, 2])
