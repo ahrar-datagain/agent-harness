@@ -19,6 +19,7 @@ _COMMANDS = {
     "release": ("harness_cli.release_check", "run"),
     "check": ("harness_cli.check", "run"),
     "status": ("harness_cli.status", "run"),
+    "tk": ("harness_tickets.cli", "run"),
 }
 
 

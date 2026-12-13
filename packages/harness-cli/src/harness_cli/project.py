@@ -703,8 +703,15 @@ class _Parser(argparse.ArgumentParser):
 
 
 def run(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "add":
+        from harness_tickets.cli import run as tickets
+
+        return tickets(["setup", *argv[1:]])
     parser = _Parser(prog="harness project", allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser(
+        "add", help="preview ticket project setup, or apply with --apply"
+    )
     setup = actions.add_parser(
         "propose", allow_abbrev=False, help="preview a shared check setup"
     )

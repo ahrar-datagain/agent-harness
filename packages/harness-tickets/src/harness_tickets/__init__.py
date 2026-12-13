@@ -1,1 +1,1 @@
-"""Ticket client, its command-line tool, the MCP shim and relay routing."""
+"""Commands and request types for a feature-negotiated ticket service."""

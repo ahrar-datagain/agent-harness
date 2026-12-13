@@ -63,6 +63,8 @@ For the third, [put the command on your path](docs/protect-a-repository.md) and 
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
+| Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
+| Connect to an existing ticket service. | `uv run harness tk --help` | [Ticket setup](docs/tickets.md) |
 
 ## Contribute
 

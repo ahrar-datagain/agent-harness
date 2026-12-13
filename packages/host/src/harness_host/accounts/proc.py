@@ -88,6 +88,8 @@ class HttpResult:
     status: int | None
     body: bytes
     error: str | None = None
+    retry_after: str | None = None
+    replayed: bool = False
 
 
 def http_request(
@@ -101,6 +103,8 @@ def http_request(
     deadline: float,
     connect_s: float = CONNECT_S,
     total_s: float = TOTAL_S,
+    tls: bool = False,
+    max_bytes: int | None = MAX_DOCUMENT_BYTES,
 ) -> HttpResult:
     """One HTTP request with a connect limit and a total deadline checked on every read. Errors are reported by type
     name only, so no header value can reach a message."""
@@ -108,7 +112,8 @@ def http_request(
     end = min(deadline, start + total_s)
     if end - start < 0.5:
         return HttpResult(None, b"", "no_time_left")
-    conn = http.client.HTTPConnection(host, port, timeout=min(connect_s, end - start))
+    connection = http.client.HTTPSConnection if tls else http.client.HTTPConnection
+    conn = connection(host, port, timeout=min(connect_s, end - start))
     try:
         conn.request(method, path, body=body, headers=dict(headers))
         if conn.sock is not None:
@@ -126,10 +131,15 @@ def http_request(
             if not piece:
                 break
             size += len(piece)
-            if size > MAX_DOCUMENT_BYTES:
+            if max_bytes is not None and size > max_bytes:
                 return HttpResult(None, b"", "oversize")
             parts.append(piece)
-        return HttpResult(response.status, b"".join(parts))
+        return HttpResult(
+            response.status,
+            b"".join(parts),
+            retry_after=response.getheader("Retry-After"),
+            replayed=response.getheader("Idempotent-Replay") == "true",
+        )
     except Exception as error:  # noqa: BLE001 - reported by type name only
         return HttpResult(None, b"", type(error).__name__)
     finally:

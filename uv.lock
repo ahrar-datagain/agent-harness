@@ -80,12 +80,16 @@ source = { editable = "packages/harness-cli" }
 dependencies = [
     { name = "harness-core" },
     { name = "harness-evidence" },
+    { name = "harness-guardd" },
+    { name = "harness-tickets" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "harness-core", editable = "packages/harness-core" },
     { name = "harness-evidence", editable = "packages/evidence" },
+    { name = "harness-guardd", editable = "packages/harness-guardd" },
+    { name = "harness-tickets", editable = "packages/harness-tickets" },
 ]
 
 [[package]]
@@ -114,6 +118,18 @@ requires-dist = [{ name = "harness-core", editable = "packages/harness-core" }]
 name = "harness-guardd"
 version = "0.0.0"
 source = { editable = "packages/harness-guardd" }
+dependencies = [
+    { name = "harness-core" },
+    { name = "harness-host" },
+    { name = "harness-tickets" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "harness-core", editable = "packages/harness-core" },
+    { name = "harness-host", editable = "packages/host" },
+    { name = "harness-tickets", editable = "packages/harness-tickets" },
+]
 
 [[package]]
 name = "harness-host"

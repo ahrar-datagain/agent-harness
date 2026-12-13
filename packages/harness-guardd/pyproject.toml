@@ -3,7 +3,7 @@ name = "harness-guardd"
 version = "0.0.0"
 description = "The guard daemon: guard decisions, the session registry and the outbound queue."
 requires-python = ">=3.15,<3.16"
-dependencies = []
+dependencies = ["harness-core", "harness-host", "harness-tickets"]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]
