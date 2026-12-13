@@ -20,6 +20,17 @@ Match the evidence to the exact claim. A live health reading cannot establish de
 - **A value** needs its own source field, scope and unit. Read names, identifiers, paths, counts and times from the source each time freshness matters. Explain unfamiliar terms in plain language. Render times from the original event, with zone, using the same clock reading for all displays. Keep observation and publication separate. Use elapsed time from a monotonic clock for durations.
 - **An external fact** needs a current primary source with retrieval date. A capability claim also needs the running backend, version, mode, venue and a probe in that mode. Verify the executing process separately from the file installed on disk. Check for ignored inputs and misleading error classifications.
 
+## Prove a business choice is configurable
+
+Use the real engine and an authorized private workflow (rungs 3 and 5). Record the build, role, scope, setting, expected result and observed result. Use synthetic values.
+
+1. On one build, give two customers different valid choices through the UI. Hold the relevant input constant. Run the same operation for each and compare the actual outputs with the expected difference. For a single-customer product, compare two applicable scopes or successive settings.
+2. Change one choice through the supported workflow. Verify the saved database value, reload the UI and repeat the operation. Check persistence after an authorized restart or equivalent fresh process. Never restart a shared service without permission. Confirm unrelated customers and scopes are unchanged.
+3. Try an invalid value and an unauthorized change. Verify clear refusals, no partial write and the prior behavior intact. Where overrides exist, check the default, precedence and removal of the override.
+4. Verify the audit trail and reversal where applicable. When versions matter, compare an earlier result, a pending or retried operation and a new one against the versions each should use.
+
+A direct database edit, environment change, code change or redeployment cannot prove that the user controls this choice. State any unverified step. See the [export and approval examples](examples.md).
+
 ## Calibrate the check
 
 1. Establish the intended failure. On an existing defect, reproduce it first. For a planted defect, show the clean baseline, introduce one known fault in an authorized test setting, then remove it.

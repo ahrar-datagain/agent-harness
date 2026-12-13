@@ -4,29 +4,29 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 5963,
+        "bytes": 7313,
         "path": "SKILL.md",
-        "sha256": "9b2dca4486f769942e4d422a2c27f96f4be46fe9c0bc3337f2965d125f06e6cd"
+        "sha256": "bd695ed4eaa3f5151888509d25883f9aff512ec596b4f7a61a55598942ce18e2"
       },
       {
-        "bytes": 4805,
+        "bytes": 6212,
         "path": "references/evidence-ladder.md",
-        "sha256": "ef6c0c86846ec645d7dcd7b65ba317c3ac274f222f723de7fdb840aa0309e03a"
+        "sha256": "4961c6a00e15ddbfd4d520779f8fbc6fa662002ac0bcae2eddc5240d13785c94"
       },
       {
-        "bytes": 4982,
+        "bytes": 6754,
         "path": "references/examples.md",
-        "sha256": "65cb20b169bce11f5fec4ce3b296c22cd5af262bd2741ff98e517ec7e3472d40"
+        "sha256": "7e7890e50a644c71257064394ac6edcbebd7b87f151302a39eeca173bcaef9be"
       },
       {
-        "bytes": 7678,
+        "bytes": 8976,
         "path": "references/hands-free.md",
-        "sha256": "8656c4829b33029c9bdbafc963821f097e92c8954617bc5dc145b552f0f6afa0"
+        "sha256": "142f686eeec0ae5fd9c091787520615cfc5e6479f4d5302644fcc1d4beea0566"
       },
       {
-        "bytes": 7509,
+        "bytes": 8372,
         "path": "references/lead-playbook.md",
-        "sha256": "3c6fee5bf903ab05b68a01898d4ca7735460319640ed32a06f816aec502e4529"
+        "sha256": "6878468199f4bb36289400f97bd52e5ab15937ace4f63333b554aa0212ebb3e1"
       }
     ],
     "council": [

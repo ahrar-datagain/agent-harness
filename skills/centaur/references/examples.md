@@ -58,3 +58,17 @@ These are generalized exercises. Each starts at the last point when a different 
 **Before sending.** A remembered time looks plausible and is close to the current minute. What generated the header? Proximity cannot tell. Remove the typed field. Let the publishing tool stamp the message or use its native event time.
 
 **At review.** Test an incorrect time only a minute away and an accurately quoted earlier event. The first must fail as a current stamp. The second keeps its original source and time.
+
+## J. Two customers need different export columns
+
+**Before planning.** One customer needs the date first and calls the amount “Balance”. Another needs the amount first and calls it “Total”. Find the existing format editor, stored definition and export worker. Column order and labels are business choices. The amount, its precision and permission to see it must survive every format.
+
+**While building.** Let an authorized administrator choose fields, labels and order in the editor. Validate and save the definition for that customer. Use the same definition for preview and download. If a valid field is missing, add it to the shared catalog once. A customer name in the renderer or a developer-edited file would force another code change next time.
+
+**At review.** On the same build, change “Balance” to “Due” in the UI. Reload, run a new export and open the file. If only the preview changes, the feature fails. Check the other customer's file still says “Total” and both amounts are correct. Verify a user without permission cannot change the format or expose a restricted field.
+
+## K. An approval threshold changes next month
+
+**Before planning.** A second approval is required at or above a threshold. The business owner can change the threshold and its effective date. Determine whose rule wins and which version applies to a request already submitted. The server must always enforce who may approve.
+
+**At review.** Set a future threshold through the UI. Check requests just below, exactly at and just above the boundary before and after it takes effect. Verify the actual approval steps, including a retry of an older request. Check that the audit record identifies the rule used and that a threshold change grants nobody new permissions.

@@ -11,6 +11,7 @@ The lead keeps the owner conversation. Use writers and reviewers the owner can s
 - Give the outcome, boundaries, latest decisions, approved mode, hardest case, workflow and how to find the original evidence. Identify any assumptions explicitly.
 - Specify ownership and coordination, permitted checks, test venue, reporting path and who may authorize the next step. Resolve shared work directly with the other unit and copy the lead where permitted.
 - Require an impact note **before code**. The writer waits for the lead’s approval to start that change. Include the general rule, search results for every affected path, the one existing definition, system areas, neighbors, data states, races, costs, possible counterexample and intended failing check.
+- For a business choice, include two valid configurations, the authorized role, the UI workflow, the database record and the shared code that applies it. Use the [planning questions](hands-free.md) to separate configurable behavior from guarantees the code must enforce.
 - Read the note yourself. Open the source that could overturn the design. Compare affected and unaffected roles, ownership boundaries, worst input shapes and cost as unrelated data grows. Record the approval against this scope and revision. Withhold approval if the decisive check is missing.
 
 ## Mid-run oversight without replaying conversations
@@ -20,6 +21,7 @@ Every agent tests the next consequential assumption immediately. The writer owns
 | Signal | Response |
 |---|---|
 | Routine progress within the approved design | Keep the progress record current. No extra review or repeated reading. |
+| A customer name, fixed business value or copied workflow enters the implementation | Check whether a supported difference has become a code branch. Trace the existing configuration path before accepting the change. |
 | First risky boundary, a surprising result, repeated failure, new workflow, new scope, proposed shortcut or disputed fact | Record a checkpoint before crossing the boundary. Include the pending action, factual premise, contrary case, evidence pointer and decision needed. Continue unrelated work. |
 | Missing evidence or conflict with an approval | Hold only dependent work. The lead reads the changed checkpoint and decisive source, then confirms, narrows or withdraws the approval. |
 | Restart or lost context | Recover the latest scope, decisions, open checks and ownership. Verify version and evidence freshness before resuming. |
@@ -36,6 +38,8 @@ Tell affected agents the disproved premise, source and required change. Ordinary
 4. **Reviewer** verifies the actual change and its interactions. Tag each finding by origin — latest fix, earlier miss, older code, another unit or the checks. Anchor it to the reviewed revision. For missing behavior, show where it was required and how the absence was established.
 5. **Lead and writer** verify findings in both directions. Fix and check small findings within the round. Recheck the fixes, affected paths and earlier findings. Keep a versioned review record across rounds even if the review session changes. Track unrelated issues with owners. Escalate unresolved material disagreements under project policy.
 6. **Before release** reconcile the reviewed revision, actual gate results, private walkthrough, open findings and release authority. Follow the evidence ladder for every outward claim.
+
+For configurable behavior, the **writer** reports the changed and unchanged outcomes on one build. The **reviewer** tries a different valid choice and checks for a hardcoded branch, an ignored override or a change leaking into another scope. The **lead** verifies the [configuration evidence](evidence-ladder.md) before accepting the claim. Use the existing review round.
 
 ## Short forms for the existing record
 

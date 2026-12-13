@@ -2,7 +2,14 @@
 
 You choose whether to add the team's instructions. They apply across projects in each agent home you enroll. Your personal instructions stay outside a marked block. You can remove the block later.
 
-Run these commands from the harness checkout. If you see “This repository has no team rules yet,” the checkout has no `team/agents.md`. There is nothing to add. Setup stays quiet and removal still works for an intact block.
+The [team instructions](../team/agents.md) cover configurability before
+customization. For example, an administrator can change a customer's export
+columns through the product while the same software serves every customer.
+The instructions guide the agent. They do not change any product settings.
+
+Run these commands from the harness checkout. If an older checkout reports
+“This repository has no team rules yet,” it has no `team/agents.md`. Setup
+stays quiet and removal still works for an intact block.
 
 ## Read the rules and decide
 

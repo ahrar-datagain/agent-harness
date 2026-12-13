@@ -44,6 +44,12 @@ Max is not the default for delegated work. Consider it when:
 - A HIGH finding remains open after review round three. Map the full problem before another fix attempt.
 - The first pass has not identified the root cause.
 
+## Business rules
+
+Apply the [shared engineering rule](agents.md) in the brief, the implementation
+and the review. For a variable business rule, name who changes it in the
+product and which results should change or stay the same on one build.
+
 ## Critical and core workflows
 
 Each project names its critical and core workflows. Give each workflow a card that answers four questions:

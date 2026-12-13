@@ -17,15 +17,25 @@ Ask the question that could change your **next action**. Run the check while you
 
 For consequential decisions, leave a short record in the existing plan, progress file, review or reply. Give the premise, check, source, result and action. Reuse it at handoff. Keep private reasoning and sensitive values out. A question answered after the change cannot protect that change.
 
+## Configurability before customization
+
+**Could an authorized user make the next valid change through the product on the same running version?** Ask before planning, while building and in review. Consider differences across customers, industries, organizations, roles, jurisdictions and time.
+
+Build the capability once. Give authorized users a workflow in the product UI to change business rules. Validate each choice on the server, store it in the database and apply it through shared code at the right scope. Adding a customer or changing a supported rule must require no code edit, schema migration, deployment or direct database edit.
+
+Find the existing mechanism first. If a capability is missing, extend it for reuse. Reject hardcoded customer branches, copied screens and developer-only settings for business choices. Keep authorization, tenant isolation, data integrity and calculation accuracy enforced in code. Leave implementation details fixed when there is no business choice.
+
+Use the [planning questions](references/hands-free.md) and [verification checks](references/evidence-ladder.md). A setting that saves while the workflow ignores it is a defect.
+
 ## When to interrupt
 
 | Moment | Ask before crossing it |
 |---|---|
 | Before a plan or dispatch | What outcome and scope were actually requested? Who owns this work? Which requirement would the easy version lose? Read the latest ruling, workflow, history, earlier findings and the hardest case. Account for every requested part. |
-| Before code or approval | What produces the failure? Where does the rule belong? Search for existing implementations, all callers, data states and concurrent actors. Test the most damaging assumption in the impact note. The lead checks it independently before authorizing a writer. |
+| Before code or approval | What produces the failure? Where does the rule belong? Which decisions can users change and which guarantees must always hold? Search for existing implementations, all callers, data states and concurrent actors. Test the most damaging assumption in the impact note. The lead checks it independently before authorizing a writer. |
 | Mid-run | Catch “should be”, “probably”, “already does” and equally confident guesses. Also interrupt on unexpected cost, a contradiction, a failed check, a changed scope or a workaround. Read or measure **before** the next dependent edit, instruction or verdict. Reopen earlier approvals that relied on it. |
 | Before status, acceptance or any claim of completion | What would the person relying on this actually observe? Read current state for that target, verify coverage, check the exact revision and sweep leftovers. Use a generated timestamp or omit it. |
-| Every review and recheck | What could defeat this design? Reproduce each finding, check severity both ways, find what let it through and add a check that detects it. A repeated class calls for a map of paths, states, races and cost before another patch. |
+| Every review and recheck | What could defeat this design? For variable business rules, trace a changed choice to the actual result and check an unaffected customer. Reproduce each finding, check severity both ways, find what let it through and add a check that detects it. A repeated class calls for a map of paths, states, races and cost before another patch. |
 
 ## How far to go
 
