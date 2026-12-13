@@ -43,6 +43,7 @@ class Exchange:
     original: d.PremiseCheckpoint | None = None
     carried: tuple[Link, ...] = ()
     previous_run: str | None = None
+    revised: d.VersionRef | None = None
 
 
 @patch.object(files, "_sync", skip_fixture_sync)
@@ -101,7 +102,8 @@ def exchange(
     carried: list[Link] = []
     decisions: list[d.VersionRef] = []
     observed: list[Evidence] = []
-    previous = original = effect = None
+    previous = original = effect = revised = None
+    previous_run: str | None = None
 
     def copy(name: str, pin: d.VersionRef) -> d.VersionRef:
         old = db.check_current(pin).record
@@ -190,6 +192,7 @@ def exchange(
                 verdict="REFUTED",
                 action_taken="withdraw",
             )
+            previous_run = run
             previous = put(name, original)
             if revise_last:
                 continue
@@ -218,6 +221,7 @@ def exchange(
                 ),
                 expected_revision=1,
             ).version
+            revised = decision
         else:
             decision = put(name, body)
         if i == 0 and late_probe == "answer":
@@ -370,6 +374,8 @@ def exchange(
             previous,
             original,
             tuple(carried),
+            previous_run=previous_run,
+            revised=revised,
         )
 
 
@@ -389,33 +395,33 @@ def decide(
     call = item.call
     links = item.carried
     if item.previous and item.original:
-        if prior_answer := next(
-            (
-                link
-                for link in links
-                if link.original.ref.family == item.previous.ref.family
-                and link.original.revision == item.previous.revision + 1
-            ),
-            None,
-        ):
-            revised = prior_answer.original
-            run = (
-                item.previous_run if item.previous_run is not None else prior_answer.run
-            )
-        else:
-            revised = next(
+        revised = item.revised
+        if revised is None:
+            if prior_answer := next(
                 (
-                    p
-                    for p in item.selected
-                    if p.ref.family == item.previous.ref.family
-                    and p.revision > item.previous.revision
+                    link
+                    for link in links
+                    if link.original.ref.family == item.previous.ref.family
+                    and link.original.revision == item.previous.revision + 1
                 ),
-                next(p for p in item.selected if p.revision > 1),
-            )
+                None,
+            ):
+                revised = prior_answer.original
+            else:
+                revised = next(
+                    (
+                        p
+                        for p in item.selected
+                        if p.ref.family == item.previous.ref.family
+                        and p.revision > item.previous.revision
+                    ),
+                    None,
+                )
+        if revised is not None:
             run = (
                 item.previous_run if item.previous_run is not None else item.request.run
             )
-        links += (Link(revised, item.previous, item.original, run),)
+            links += (Link(revised, item.previous, item.original, run),)
     request = (
         call.request
         if call.request.intake == item.request
@@ -1573,6 +1579,7 @@ def _carried_target_exchange(
     grant_fault: str = "",
     record_faults: tuple[str, ...] = (),
     extra_renewals: int = 0,
+    one_step: bool = True,
     revise: bool = False,
     delegated: bool = False,
     cross_clean_head: bool = False,
@@ -1743,7 +1750,7 @@ def _carried_target_exchange(
     carried: list[Link] = []
     decisions: list[d.VersionRef] = []
     observed: list[Evidence] = []
-    previous = original = effect = None
+    previous = original = effect = revised = None
     target_scope = parent
     target_original: d.VersionRef | None = None
     latest_pin: dict[d.VersionRef, d.VersionRef] = {}
@@ -1891,15 +1898,21 @@ def _carried_target_exchange(
                 claimed_run=run if wrong_original_run else None,
             )
             for r in range(extra_renewals):
+                prior_runs[parent] = run
                 parent = renew_scope(parent, label="scope")
                 if same_family:
-                    prev_head = carried[-1].current
+                    prev_head = probe
+                    prev_body = db.check_current(prev_head).record
+                    assert isinstance(prev_body, d.Observation | d.PremiseCheckpoint)
                     probe = put_event(
                         f"renew-probe-{r}",
                         replace(probe_body, parent=parent),
                         previous_pin=prev_head,
                     )
-                    carried[-1] = replace(carried[-1], current=probe)
+                    if one_step:
+                        carried.append(Link(probe, prev_head, prev_body, run))
+                    else:
+                        carried[-1] = replace(carried[-1], current=probe)
             body = replace(body, parent=parent)
         elif i == 0 and which == "answer":
             prior_runs[parent] = run
@@ -1909,6 +1922,7 @@ def _carried_target_exchange(
         if revise and i == 0:
             assert previous is not None
             decision = put_event("revised", body, previous_pin=previous, seq=2)
+            revised = decision
         else:
             decision = put_event(f"decision-{i}", body)
         decisions.append(decision)
@@ -1936,20 +1950,34 @@ def _carried_target_exchange(
                 faults=record_faults,
             )
             for r in range(extra_renewals):
+                prior_runs[parent] = run
                 parent = renew_scope(parent, label="answer-scope")
                 if same_family:
+                    prev_probe, prev_decision = new_probe, new_decision
+                    prev_probe_body = db.check_current(prev_probe).record
+                    prev_dec_body = db.check_current(prev_decision).record
+                    assert isinstance(prev_probe_body, d.Observation)
+                    assert isinstance(prev_dec_body, d.PremiseCheckpoint)
                     new_probe = put_event(
                         f"renew-probe-{r}",
                         replace(probe_body, parent=parent),
-                        previous_pin=new_probe,
+                        previous_pin=prev_probe,
                     )
                     new_decision = put_event(
                         f"renew-answer-{r}",
                         replace(body, parent=parent),
-                        previous_pin=new_decision,
+                        previous_pin=prev_decision,
                     )
-                    carried[-2] = replace(carried[-2], current=new_probe)
-                    carried[-1] = replace(carried[-1], current=new_decision)
+                    if one_step:
+                        carried.append(
+                            Link(new_probe, prev_probe, prev_probe_body, run)
+                        )
+                        carried.append(
+                            Link(new_decision, prev_decision, prev_dec_body, run)
+                        )
+                    else:
+                        carried[-2] = replace(carried[-2], current=new_probe)
+                        carried[-1] = replace(carried[-1], current=new_decision)
             decisions[0] = new_decision
             observed[0] = replace(
                 observed[0],
@@ -1993,30 +2021,38 @@ def _carried_target_exchange(
             faults=record_faults,
         )
         if same_family:
+            live_seven = [
+                pin for row in observed for pin in (row.probe, row.decision)
+            ] + [effect]
             for r in range(extra_renewals):
+                prior_runs[parent] = run
                 parent = renew_scope(parent, label="effect-scope")
-                for link_idx, link in enumerate(carried):
+                for link_idx, prev_pin in enumerate(live_seven):
+                    prev_body = db.check_current(prev_pin).record
+                    assert isinstance(prev_body, d.Observation | d.PremiseCheckpoint)
                     new_pin = put_event(
                         f"renew-all-{r}-{link_idx}",
-                        replace(link.body, parent=parent),
-                        previous_pin=link.current,
+                        replace(prev_body, parent=parent),
+                        previous_pin=prev_pin,
                     )
-                    carried[link_idx] = replace(link, current=new_pin)
+                    live_seven[link_idx] = new_pin
+                    if one_step:
+                        carried.append(Link(new_pin, prev_pin, prev_body, run))
+                    else:
+                        carried[link_idx] = replace(carried[link_idx], current=new_pin)
                 for idx in range(3):
-                    p_pin = carried[2 * idx].current
-                    a_pin = carried[2 * idx + 1].current
-                    old_b = carried[2 * idx + 1].body
+                    p_pin = live_seven[2 * idx]
+                    a_pin = live_seven[2 * idx + 1]
+                    old_b = db.check_current(a_pin).record
                     assert isinstance(old_b, d.PremiseCheckpoint)
                     decisions[idx] = a_pin
                     observed[idx] = replace(
                         observed[idx],
                         probe=p_pin,
                         decision=a_pin,
-                        checkpoint=premise.checkpoint_digest(
-                            replace(old_b, parent=parent)
-                        ),
+                        checkpoint=premise.checkpoint_digest(old_b),
                     )
-                effect = carried[-1].current
+                effect = live_seven[-1]
     else:
         effect = put_event("effect", primary.observation(parent, "artifact"))
 
@@ -2082,6 +2118,7 @@ def _carried_target_exchange(
                 previous,
                 original,
                 tuple(carried),
+                revised=revised,
             ),
             target_scope,
             target_original,
@@ -2228,21 +2265,37 @@ def test_multiple_clean_renewals_in_a_row_keep_passing(
         which="effect",
         same_family=same_family,
         extra_renewals=2,
+        one_step=True,
         revise=revise,
     )
     if same_family:
+        assert len(item.carried) == 21
         assert all(
-            link.current.revision - link.original.revision == 3 for link in item.carried
+            link.current.revision == link.original.revision + 1 for link in item.carried
         )
     assert decide(item) == Decision("allow")
 
     if same_family and not revise:
+        compact, _, _ = _carried_target_exchange(
+            tmp_path / "compact",
+            which="effect",
+            same_family=True,
+            extra_renewals=2,
+            one_step=False,
+        )
+        assert all(
+            link.current.revision - link.original.revision == 3
+            for link in compact.carried
+        )
+        assert decide(compact) == Decision("hold", "unanchored", "inspect_effects")
+
         bad, _, orig = _carried_target_exchange(
             tmp_path / "buried-fail",
             which="probe",
             same_family=True,
             record_faults=("failed",),
             extra_renewals=2,
+            one_step=False,
         )
         view = bad.trail.db.check_current(orig)
         assert view.fate and view.fate.worst and view.fate.worst.cause == "failed"
@@ -2509,6 +2562,8 @@ def _revised_disposition_exchange(
     observed: list[Evidence] = []
     previous: d.VersionRef | None = None
     original: d.PremiseCheckpoint | None = None
+    previous_run: str | None = None
+    revised: d.VersionRef | None = None
 
     for i in range(3):
         question = digest(f"counterexample-{i}")
@@ -2554,6 +2609,7 @@ def _revised_disposition_exchange(
                 verdict=verdict,
                 action_taken=action_taken,
             )
+            previous_run = run
             previous = put_rec("decision-0", original)
             head = previous
             if change == "intervening-withdrawal":
@@ -2576,6 +2632,7 @@ def _revised_disposition_exchange(
                 ),
             )
             decision = put_rec("revised", body, previous_pin=head)
+            revised = decision
         else:
             probe = put_rec(
                 f"evidence-{i}",
@@ -2696,6 +2753,8 @@ def _revised_disposition_exchange(
             previous,
             original,
             tuple(carried),
+            previous_run=previous_run,
+            revised=revised,
         )
 
 
@@ -3030,7 +3089,7 @@ def _r3_chain_exchange(
     carried: list[Link] = []
     decisions: list[d.VersionRef] = []
     observed: list[Evidence] = []
-    previous = original = effect = None
+    previous = original = effect = revised = None
     previous_run: str | None = None
     target_original: d.VersionRef | None = None
     target_scope = parent
@@ -3240,6 +3299,9 @@ def _r3_chain_exchange(
                             previous_pin=pins_now[idx],
                         )
             elif hop == "repeat":
+                prev_pins = list(pins_now)
+                prev_bodies = [replace(b, parent=parent) for b in orig_bodies]
+                prev_run = run
                 parent, parent_expiry = next_scope(
                     parent,
                     parent_expiry,
@@ -3248,14 +3310,24 @@ def _r3_chain_exchange(
                     next_run=step_run,
                 )
                 for idx in active_indices:
+                    old_pin = prev_pins[idx]
+                    if hop_start[idx] != old_pin:
+                        carried.append(
+                            Link(old_pin, hop_start[idx], hop_body[idx], hop_run[idx])
+                        )
+                    new_body = replace(orig_bodies[idx], parent=parent)
                     mid = put_rec(
                         f"{tag}-h{h_idx}-rep-{idx}",
-                        replace(orig_bodies[idx], parent=parent),
-                        previous_pin=pins_now[idx],
+                        new_body,
+                        previous_pin=old_pin,
                     )
                     if idx == target_index and not is_last_hop:
                         interior_pins.append(mid)
                     pins_now[idx] = mid
+                    carried.append(Link(mid, old_pin, prev_bodies[idx], prev_run))
+                    hop_start[idx] = mid
+                    hop_body[idx] = new_body
+                    hop_run[idx] = run
             else:
                 raise AssertionError(f"unknown hop: {hop}")
 
@@ -3330,6 +3402,7 @@ def _r3_chain_exchange(
         if which == "revised-answer" and i == 0:
             assert previous is not None
             decision = put_rec("revised", body, previous_pin=previous, seq=2)
+            revised = decision
         else:
             decision = put_rec(f"decision-{i}", body)
         decisions.append(decision)
@@ -3442,6 +3515,7 @@ def _r3_chain_exchange(
                 original,
                 links,
                 previous_run,
+                revised,
             ),
             target_scope,
             target_original,
@@ -3806,3 +3880,21 @@ def test_chain_builder_and_decide_handle_late_switches_and_revised_answers(
         tmp_path, which=which, hops=hops, change_run=change_run
     )
     assert decide(item) == Decision("allow")
+
+
+def test_revised_answer_helper_passes_incomplete_carry_links_without_guessing(
+    tmp_path: Path,
+) -> None:
+    item, _, _, _ = _r3_chain_exchange(
+        tmp_path, which="revised-answer", hops=("cross",), change_run=True
+    )
+    assert item.previous is not None and item.revised is not None
+    assert decide(item) == Decision("allow")
+    incomplete = tuple(
+        link
+        for link in item.carried
+        if link.original.ref.family != item.previous.ref.family
+    )
+    assert decide(replace(item, carried=incomplete)) == Decision(
+        "hold", "unanchored", "inspect_effects"
+    )

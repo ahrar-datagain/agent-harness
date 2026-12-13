@@ -1,8 +1,9 @@
 """Independent plain-event reference oracle for 4B carry verification.
 
-Built solely from build/4b/MAP_CARRY.md. Imports nothing from checks/challenges.py
-and never inspects PinFate or View.fate; reads only plain stored Event objects
-and calls decisions.contract.classify as the shared single-step repeat rule.
+Built solely from build/4b/MAP_CARRY.md (Revision 2b). Imports nothing from
+checks/challenges.py and never inspects PinFate or View.fate; reads only plain
+stored Event objects and calls decisions.contract.classify as the shared
+single-step repeat rule.
 """
 
 from collections.abc import Mapping, Sequence
@@ -36,13 +37,13 @@ class ReferenceVerdict:
 
 
 _TIER: dict[str, int] = {
-    "unproved": 50,
     "revoked": 40,
     "failed": 30,
     "unanchored": 20,
     "checklist-only": 15,
     "late": 10,
     "decision_order": 5,
+    "retest": 1,
 }
 
 
@@ -56,12 +57,30 @@ def _belongs(pin: d.VersionRef, parent: d.VersionRef, *, renewed: bool = False) 
     ) and (renewed or key.scope_revision == scope.scope_revision)
 
 
+def _pin_order(
+    pin: d.VersionRef,
+) -> tuple[int, str, str, str, str, int, str, str, str, int, str]:
+    k = pin.ref.key
+    return (
+        pin.position,
+        k.tenant,
+        k.project,
+        k.unit,
+        k.action,
+        k.scope_revision,
+        k.input_digest,
+        pin.ref.kind,
+        pin.ref.record_id,
+        pin.revision,
+        pin.event_id,
+    )
+
+
 def _worst(reasons: set[str]) -> ReferenceVerdict:
     if not reasons:
         return ReferenceVerdict("allow")
     top = max(reasons, key=lambda r: _TIER[r])
-    reason = "unanchored" if top == "unproved" else top
-    return ReferenceVerdict("hold", reason, "inspect_effects")
+    return ReferenceVerdict("hold", top, "inspect_effects")
 
 
 def reference_carry(
@@ -74,22 +93,28 @@ def reference_carry(
     *,
     gaps: Mapping[d.VersionRef, contract.GapReason] | None = None,
     unproved: set[d.VersionRef] | frozenset[d.VersionRef] = frozenset(),
+    live_faults: set[str] | frozenset[str] = frozenset(),
 ) -> ReferenceVerdict:
-    """Evaluate carry chains, sharing, ordering, and revisions from plain events."""
+    """Evaluate one-step carry chains, competing links, ordering, and revisions from plain events."""
     gap_map = dict(gaps) if gaps else {}
     live_pins = tuple(p for pair in sources for p in pair) + (effect,)
+    live_answers = {dec for _, dec in sources}
+    live_known = {live_scope, *live_pins}
 
-    # Pre-store self-link check (MAP_CARRY §2 row 12 / §5).
-    for link in links:
-        if link.original == link.current:
-            return ReferenceVerdict("hold", "unanchored", "inspect_effects")
-
-    # Tier 1: real store gaps on live dependencies, live scope, or history pins.
-    history_pins: list[d.VersionRef] = [link.original for link in links]
-    for link in links:
-        if link.body.parent != live_scope:
-            history_pins.append(link.body.parent)
-    for pin in (live_scope, *live_pins, *history_pins):
+    # Tier 1: genuine store gaps checked in canonical order of live + deduplicated audit pins.
+    # Well-typed inconsistent links (including self-links) never return before this check.
+    audit_pins = tuple(
+        sorted(
+            {
+                pin
+                for link in links
+                for pin in (link.original, link.body.parent)
+                if pin not in live_known
+            },
+            key=_pin_order,
+        )
+    )
+    for pin in (live_scope, *live_pins, *audit_pins):
         if pin in gap_map:
             gap = gap_map[pin]
             return ReferenceVerdict("hold", gap, contract.GAP_REMEDIES[gap])
@@ -101,13 +126,13 @@ def reference_carry(
     for rows in by_family.values():
         rows.sort(key=lambda se: se.pin.revision)
 
-    faults: set[str] = set()
+    faults: set[str] = set(live_faults)
     if len({p.position for p in live_pins}) != len(live_pins):
         faults.add("checklist-only")
 
     for pin in (live_scope, *live_pins):
         if pin in unproved:
-            faults.add("unproved")
+            faults.add("unanchored")
         ev = by_pin.get(pin)
         if ev is None:
             faults.add("unanchored")
@@ -120,8 +145,7 @@ def reference_carry(
         """Classify an ended grant directly from plain stored Scope/Withdrawal events."""
         local: set[str] = set()
         if scope_pin in unproved:
-            local.add("unproved")
-            return local
+            local.add("unanchored")
         if scope_pin.ref.kind != "scope":
             local.add("unanchored")
             return local
@@ -132,7 +156,6 @@ def reference_carry(
         if ev.provenance.source not in ("person", "policy", "delegation"):
             local.add("unanchored")
             return local
-        # Check this grant family and any delegated ancestor grant families.
         cur_pin: d.VersionRef | None = scope_pin
         seen_scopes: set[d.VersionRef] = set()
         while cur_pin is not None and cur_pin not in seen_scopes:
@@ -166,12 +189,18 @@ def reference_carry(
 
     def family_tail_info(
         pin: d.VersionRef, *, include_self: bool = True
-    ) -> tuple[d.VersionRef | None, set[str], set[contract.PinClass]]:
-        """Scan every raw event strictly after pin in its own family."""
+    ) -> tuple[
+        d.VersionRef | None,
+        d.VersionRef | None,
+        set[str],
+        set[contract.PinClass],
+    ]:
+        """Scan every raw event strictly after pin in its family (head, first successor, faults, classes)."""
         rows = by_family.get(pin.ref.family, [])
         if not rows:
-            return None, {"revoked"}, set()
+            return None, None, {"revoked"}, set()
         head_row = rows[-1]
+        first_after: d.VersionRef | None = None
         tail_faults: set[str] = set()
         classes: set[contract.PinClass] = set()
         if include_self and (self_ev := by_pin.get(pin)) is not None:
@@ -185,6 +214,8 @@ def reference_carry(
         for idx, row in enumerate(rows):
             if row.pin.revision <= pin.revision:
                 continue
+            if first_after is None:
+                first_after = row.pin
             prior_ev = rows[idx - 1].event if idx > 0 else None
             cls = contract.classify(row.event.body, row.event.provenance, prior_ev)
             classes.add(cls)
@@ -193,23 +224,17 @@ def reference_carry(
                 tail_faults.add("revoked")
             elif cause == "failed":
                 tail_faults.add("failed")
-        return head_row.pin, tail_faults, classes
+        return head_row.pin, first_after, tail_faults, classes
 
-    # Phase 1: authenticate links and split into revisions vs carries.
-    carries: dict[d.VersionRef, CarryLink] = {}
-    revisions: dict[d.VersionRef, CarryLink] = {}
-    link_auth_ok: dict[d.VersionRef, bool] = {}
-
-    for link in links:
+    # Phase 1: build one unified incoming-edge map keyed by link.current.
+    incoming: dict[d.VersionRef, list[tuple[int, CarryLink, bool]]] = {}
+    for idx, link in enumerate(links):
         pin, body = link.original, link.body
-        if pin in unproved:
-            faults.add("unproved")
         ev = by_pin.get(pin)
-        is_revision = (
-            isinstance(body, d.PremiseCheckpoint) and body.action_taken != "proceed"
-        )
         ok = (
             ev is not None
+            and pin != link.current
+            and pin not in unproved
             and body.kind == pin.ref.kind == link.current.ref.kind
             and body.parent.position < pin.position < link.current.position
             and _belongs(pin, link.current, renewed=True)
@@ -221,7 +246,6 @@ def reference_carry(
             and ev.provenance.run == link.run
             and ev.parents == (body.parent,)
         )
-        # Historical original must be invalidated (not live/current).
         if ok:
             rows = by_family.get(pin.ref.family, [])
             superseded = bool(rows) and rows[-1].pin != pin
@@ -231,213 +255,214 @@ def reference_carry(
             )
             if not (superseded or parent_ended or parent_adverse):
                 ok = False
-        if not ok:
-            faults.add("unanchored")
-        if is_revision:
-            if link.current in revisions:
-                faults.add("unanchored")
-            else:
-                revisions[link.current] = link
-        else:
-            if body.parent == live_scope:
-                faults.add("unanchored")
-            if link.current in carries:
-                faults.add("unanchored")
-            else:
-                carries[link.current] = link
-                link_auth_ok[link.current] = ok
+        incoming.setdefault(link.current, []).append((idx, link, ok))
 
-    # Phase 2: non-destructive iterative walk from every live pin.
-    used_currents: set[d.VersionRef] = set()
-    originals: dict[d.VersionRef, d.VersionRef] = {}
-    checked_edges: set[d.VersionRef] = set()
+    if any(len(entries) > 1 for entries in incoming.values()):
+        faults.add("unanchored")
+
+    def is_correction(link: CarryLink, dest: d.VersionRef, from_answer: bool) -> bool:
+        dest_ev = by_pin.get(dest)
+        dest_body = dest_ev.body if dest_ev is not None else None
+        return (
+            from_answer
+            and link.original != dest
+            and type(dest_body) is d.PremiseCheckpoint
+            and dest_body.action_taken == "proceed"
+            and type(link.body) is d.PremiseCheckpoint
+            and link.body.action_taken != "proceed"
+            and link.original not in incoming
+            and link.original.ref.family == dest.ref.family
+            and link.original.revision < dest.revision
+        )
+
+    # Phase 2: iterative connected-subgraph walk from every live pin over ALL incoming edges.
+    used_indices: set[int] = set()
+    checked_carry: set[CarryLink] = set()
+    checked_rev: set[CarryLink] = set()
+    visited: set[tuple[d.VersionRef, bool]] = set()
 
     for live in live_pins:
-        chain_links: list[CarryLink] = []
-        seen_nodes: set[d.VersionRef] = {live}
-        cur = live
-        while cur in carries:
-            link = carries[cur]
-            used_currents.add(cur)
-            chain_links.append(link)
-            nxt = link.original
-            if nxt in seen_nodes:
+        from_answer = live in live_answers
+        work: list[d.VersionRef] = [live]
+        while work:
+            cur = work.pop()
+            if (cur, from_answer) in visited:
+                continue
+            visited.add((cur, from_answer))
+            entries = incoming.get(cur, [])
+            if len(entries) > 1:
                 faults.add("unanchored")
+            for idx, link, link_ok in entries:
+                used_indices.add(idx)
+                if is_correction(link, cur, from_answer):
+                    if link not in checked_rev:
+                        checked_rev.add(link)
+                        if not link_ok:
+                            faults.add("unanchored")
+                        prev_pin = link.original
+                        if prev_pin in unproved:
+                            faults.add("unanchored")
+                        if link.body.parent != live_scope:
+                            faults.update(grant_faults(link.body.parent))
+                        _, _, tail_faults, _ = family_tail_info(
+                            prev_pin, include_self=False
+                        )
+                        faults.update(tail_faults)
+                    continue
+
+                if link not in checked_carry:
+                    checked_carry.add(link)
+                    u_pin, v_pin = link.original, link.current
+                    if not link_ok:
+                        faults.add("unanchored")
+                    if u_pin in unproved:
+                        faults.add("unanchored")
+                    if link.body.parent == live_scope:
+                        faults.add("unanchored")
+                    else:
+                        faults.update(grant_faults(link.body.parent))
+                    u_ev = by_pin.get(u_pin)
+                    v_ev = by_pin.get(v_pin)
+                    head_pin, first_after, tail_faults, classes = family_tail_info(
+                        u_pin, include_self=True
+                    )
+                    faults.update(tail_faults)
+                    if (
+                        u_ev is None
+                        or v_ev is None
+                        or isinstance(v_ev.body, d.Withdrawal)
+                        or contract.classify(v_ev.body, v_ev.provenance, u_ev)
+                        != "repeat"
+                    ):
+                        faults.add("unanchored")
+                    if u_pin.ref.family == v_pin.ref.family:
+                        v_rows = by_family.get(v_pin.ref.family, [])
+                        v_head = v_rows[-1].pin if v_rows else None
+                        if not (
+                            v_pin.revision == u_pin.revision + 1
+                            and first_after == v_pin
+                            and head_pin == v_head
+                            and "repeat" in classes
+                            and classes == {"repeat"}
+                        ):
+                            faults.add("unanchored")
+                    else:
+                        if not (
+                            v_pin.revision == 1 and head_pin == u_pin and not classes
+                        ):
+                            faults.add("unanchored")
+
+                if link.original.position < cur.position:
+                    work.append(link.original)
+                else:
+                    faults.add("unanchored")
+
+    # Dangling / unreachable links contribute structural Tier 4 unanchored only.
+    if len(used_indices) != len(links):
+        faults.add("unanchored")
+
+    # Phase 3: unique-path root resolution, original-revision anchoring, uniqueness, timing, D-13.
+    root_of: dict[tuple[d.VersionRef, bool], d.VersionRef] = {}
+    originals: dict[d.VersionRef, d.VersionRef] = {}
+    all_unique = True
+
+    for live in live_pins:
+        from_answer = live in live_answers
+        cur = live
+        trail: list[d.VersionRef] = []
+        resolved = True
+        while True:
+            key = (cur, from_answer)
+            if key in root_of:
+                cur = root_of[key]
                 break
-            seen_nodes.add(nxt)
-            cur = nxt
+            entries = incoming.get(cur, [])
+            if not entries:
+                break
+            if len(entries) > 1:
+                resolved = False
+                break
+            _, link, _ = entries[0]
+            if is_correction(link, cur, from_answer):
+                break
+            if link.original.position >= cur.position:
+                resolved = False
+                break
+            trail.append(cur)
+            cur = link.original
+        if not resolved:
+            all_unique = False
+            faults.add("unanchored")
+            continue
+        root_of[(cur, from_answer)] = cur
+        for node in trail:
+            root_of[(node, from_answer)] = cur
         originals[live] = cur
 
-        # Order chain oldest-to-newest: nodes[0] -> nodes[1] -> ... -> nodes[k] = live.
-        chain_links.reverse()
-        nodes = [link.original for link in chain_links] + [live]
-
-        # Partition into maximal contiguous same-family runs.
-        run_start = 0
-        while run_start < len(nodes):
-            fam = nodes[run_start].ref.family
-            run_end = run_start
-            while run_end + 1 < len(nodes) and nodes[run_end + 1].ref.family == fam:
-                run_end += 1
-
-            # Check every explicit edge inside this same-family run.
-            for idx in range(run_start, run_end):
-                u_pin, v_pin = nodes[idx], nodes[idx + 1]
-                edge_key = v_pin
-                if edge_key not in checked_edges:
-                    checked_edges.add(edge_key)
-                    u_ev = by_pin.get(u_pin)
-                    v_ev = by_pin.get(v_pin)
-                    if u_ev is not None and isinstance(
-                        u_ev.body, d.Observation | d.PremiseCheckpoint
-                    ):
-                        faults.update(grant_faults(u_ev.body.parent))
-                    if (
-                        u_ev is None
-                        or v_ev is None
-                        or isinstance(v_ev.body, d.Withdrawal)
-                        or not link_auth_ok.get(edge_key, False)
-                    ):
-                        faults.add("unanchored")
-                    else:
-                        if u_pin.revision >= v_pin.revision:
-                            faults.add("unanchored")
-                        if (
-                            contract.classify(v_ev.body, v_ev.provenance, u_ev)
-                            != "repeat"
-                        ):
-                            faults.add("unanchored")
-
-            # If this same-family run has >= 1 carry step, verify the whole family tail from run_start.
-            if run_end > run_start:
-                u0 = nodes[run_start]
-                um = nodes[run_end]
-                head_pin, tail_faults, classes = family_tail_info(u0)
-                faults.update(tail_faults)
-                if head_pin != um or "repeat" not in classes or classes != {"repeat"}:
-                    faults.add("unanchored")
-                # Also verify intermediate nodes' own parent grants and tails.
-                for idx in range(run_start + 1, run_end):
-                    mid_pin = nodes[idx]
-                    m_head, m_faults, m_classes = family_tail_info(mid_pin)
-                    faults.update(m_faults)
-                    if m_head != um or m_classes != {"repeat"}:
-                        faults.add("unanchored")
-
-            # If followed by a cross-family step nodes[run_end] -> nodes[run_end + 1]:
-            if run_end + 1 < len(nodes):
-                u_pin = nodes[run_end]
-                v_pin = nodes[run_end + 1]
-                edge_key = v_pin
-                if edge_key not in checked_edges:
-                    checked_edges.add(edge_key)
-                    u_ev = by_pin.get(u_pin)
-                    v_ev = by_pin.get(v_pin)
-                    if u_ev is not None and isinstance(
-                        u_ev.body, d.Observation | d.PremiseCheckpoint
-                    ):
-                        faults.update(grant_faults(u_ev.body.parent))
-                    head_pin, tail_faults, classes = family_tail_info(u_pin)
-                    faults.update(tail_faults)
-                    if head_pin != u_pin or classes:
-                        faults.add("unanchored")
-                    if (
-                        u_ev is None
-                        or v_ev is None
-                        or isinstance(v_ev.body, d.Withdrawal)
-                        or not link_auth_ok.get(edge_key, False)
-                    ):
-                        faults.add("unanchored")
-                    else:
-                        if v_pin.revision != 1:
-                            faults.add("unanchored")
-                        if (
-                            contract.classify(v_ev.body, v_ev.provenance, u_ev)
-                            != "repeat"
-                        ):
-                            faults.add("unanchored")
-
-            run_start = run_end + 1
-
-    # Dangling carry links (not reachable from any live pin).
-    if used_currents != set(carries):
-        faults.add("unanchored")
-
-    # Shared originals / meeting paths (MAP_CARRY §4).
-    if len({originals[p].position for p in live_pins}) != len(live_pins):
-        faults.add("checklist-only")
-
-    # Timing, decision order, and D-13 revision links.
-    last_answer_pos = 0
-    used_revisions: set[d.VersionRef] = set()
-    for probe_live, dec_live in sources:
-        probe_orig = originals[probe_live]
-        ans_orig = originals[dec_live]
+    if all_unique:
+        if len({originals[p].position for p in live_pins}) != len(live_pins):
+            faults.add("checklist-only")
         eff_orig = originals[effect]
-        if not (probe_orig.position < ans_orig.position < eff_orig.position):
-            faults.add("late")
-        if not (last_answer_pos < ans_orig.position):
-            faults.add("decision_order")
-        last_answer_pos = ans_orig.position
-        if ans_orig.revision == 1:
-            continue
-        rev_link = revisions.get(ans_orig)
-        if rev_link is None:
+        if eff_orig.revision != 1:
             faults.add("unanchored")
-            continue
-        used_revisions.add(ans_orig)
-        prev_pin = rev_link.original
-        prev_ev = by_pin.get(prev_pin)
-        live_dec_ev = by_pin.get(dec_live)
-        if prev_ev is not None and isinstance(prev_ev.body, d.PremiseCheckpoint):
-            if prev_ev.body.parent != live_scope:
-                faults.update(grant_faults(prev_ev.body.parent))
-        rows = by_family.get(prev_pin.ref.family, [])
-        head_pin, tail_faults, _ = family_tail_info(prev_pin, include_self=False)
-        faults.update(tail_faults)
-        ans_head = by_family.get(ans_orig.ref.family, [])
-        first_after = next(
-            (r for r in rows if r.pin.revision == prev_pin.revision + 1), None
-        )
-        if (
-            prev_ev is None
-            or live_dec_ev is None
-            or not isinstance(prev_ev.body, d.PremiseCheckpoint)
-            or not isinstance(live_dec_ev.body, d.PremiseCheckpoint)
-            or prev_pin.ref.family != ans_orig.ref.family
-            or not (prev_pin.position < probe_orig.position)
-            or not ans_head
-            or head_pin != ans_head[-1].pin
-            or first_after is None
-            or first_after.pin != ans_orig
-        ):
-            faults.add("unanchored")
-        else:
-            old, body = prev_ev.body, live_dec_ev.body
-            changed_premise = (old.premise, old.source, old.source_digest) != (
-                body.premise,
-                body.source,
-                body.source_digest,
-            )
-            valid_disp = (
-                old.verdict == "REFUTED"
-                and old.action_taken in ("withdraw", "hold", "revise")
-                and changed_premise
-            ) or (
-                old.verdict == "UNPROVEN"
-                and old.action_taken in ("hold", "withdraw")
-                and (old.counterexample == body.counterexample or changed_premise)
-            )
-            if not (
-                old.next_action == body.next_action
-                and old.phase == body.phase
-                and old.release_id == body.release_id
-                and old.actual != body.actual
-                and valid_disp
+        last_answer_pos = 0
+        for probe_live, dec_live in sources:
+            probe_orig = originals[probe_live]
+            ans_orig = originals[dec_live]
+            if probe_orig.revision != 1:
+                faults.add("unanchored")
+            if not (probe_orig.position < ans_orig.position < eff_orig.position):
+                faults.add("late")
+            if not (last_answer_pos < ans_orig.position):
+                faults.add("decision_order")
+            last_answer_pos = ans_orig.position
+            if ans_orig.revision == 1:
+                continue
+            entries = incoming.get(ans_orig, [])
+            if len(entries) != 1 or not is_correction(entries[0][1], ans_orig, True):
+                faults.add("unanchored")
+                continue
+            rev_link = entries[0][1]
+            prev_pin = rev_link.original
+            prev_ev = by_pin.get(prev_pin)
+            live_dec_ev = by_pin.get(dec_live)
+            head_pin, first_after, _, _ = family_tail_info(prev_pin, include_self=False)
+            ans_rows = by_family.get(ans_orig.ref.family, [])
+            if (
+                prev_ev is None
+                or live_dec_ev is None
+                or not isinstance(prev_ev.body, d.PremiseCheckpoint)
+                or not isinstance(live_dec_ev.body, d.PremiseCheckpoint)
+                or prev_pin.ref.family != ans_orig.ref.family
+                or not (prev_pin.position < probe_orig.position)
+                or not ans_rows
+                or head_pin != ans_rows[-1].pin
+                or first_after != ans_orig
             ):
                 faults.add("unanchored")
-
-    if used_revisions != set(revisions):
-        faults.add("unanchored")
+            else:
+                old, body = prev_ev.body, live_dec_ev.body
+                changed_premise = (old.premise, old.source, old.source_digest) != (
+                    body.premise,
+                    body.source,
+                    body.source_digest,
+                )
+                valid_disp = (
+                    old.verdict == "REFUTED"
+                    and old.action_taken in ("withdraw", "hold", "revise")
+                    and changed_premise
+                ) or (
+                    old.verdict == "UNPROVEN"
+                    and old.action_taken in ("hold", "withdraw")
+                    and (old.counterexample == body.counterexample or changed_premise)
+                )
+                if not (
+                    old.next_action == body.next_action
+                    and old.phase == body.phase
+                    and old.release_id == body.release_id
+                    and old.actual != body.actual
+                    and valid_disp
+                ):
+                    faults.add("unanchored")
 
     return _worst(faults)
