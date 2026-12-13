@@ -73,7 +73,9 @@ uv run harness project add EX --version 0 < tickets.json
 request is a dry run. Version 0 means you intend to create a new project.
 Some servers only preview existing projects. If the project is missing
 or hidden, the preview reports that limitation without creating anything.
-Confirm access and review the document before creating it.
+Confirm access and review the document before creating it. The optional top-level `$schema` editor hint
+is omitted from the wire request. Every configuration value sent to the
+service is screened.
 
 For an existing project, run `uv run harness tk project EX` for the
 configuration version and `uv run harness tk config EX` for the current
@@ -97,9 +99,16 @@ uv run harness tk history EX-12
 uv run harness tk links EX-12
 ```
 
+`mine` includes your own assignments and those of agents acting for you.
 Results are private JSON. Lists return one page and a `next` cursor.
 Pass a non-null cursor back to the same command with `--cursor`. Continue
 until `next` is null. A query stays scoped to the named project.
+Use `--page-size` for smaller pages (1 to 200). Replies over the configured
+budget are refused with `tickets_response_too_large`. Above 80% of that
+budget the worker emits a notice with the byte count. The default ticket
+page budget is twice the measured 52,447,226 bytes for 200 comments of
+256 KiB each. Set `response_bytes` in the private configuration to change
+it. Server identity, capability and error documents use at most 1 MiB.
 
 The following commands **write**. Use only a project you are allowed to
 change. Read the issue before an edit or move and supply its current version.
@@ -112,11 +121,26 @@ printf '%s\n' 'The checks passed.' | uv run harness tk comment EX-12
 uv run harness tk link EX-12 blocks EX-14
 ```
 
+When a transition requires evidence, pass `--details` to send the comment
+and fields in the same versioned operation. For example, if the project
+defines a hand-back transition, run
+
+```sh
+printf '%s\n' '{"comment":{"kind":"handback","body":"Checks passed"}}' | uv run harness tk move EX-12 hand_back --version 9 --details
+```
+
+A person-only transition must be performed by a person in the dashboard.
+The client cannot substitute an agent or override that decision.
+
 For bulk creation send `{"issues":[{"summary":"First"},{"summary":"Second"}]}`.
 Each page is one transaction. The default batch size is 500. Match a
 different server setting with `batch_size` in the private configuration.
 If a later page fails, earlier pages may have committed. The error reports
-how many issues the service already confirmed.
+how many issues the service already confirmed. Confirmed keys are returned
+when the service supplied them. After a partial HTTP 413, reconcile those
+issues and submit **only the remaining rows** in smaller pages with a new ID.
+For a lost response or a server error the outcome may be unknown. Do not
+change the page size or the input on an exact retry.
 
 Each write prints a request UUID on standard error. If the response is lost,
 retry the original request with `--request-id` and the **same UUID, input,
@@ -130,6 +154,11 @@ means the service could not confirm the requested result. Commands do not
 follow redirects or queue writes for later. Ticket descriptions, comments
 and fields go through the local leak check. Add the optional private-name
 list described in [the skills guide](adding-a-skill.md#check-for-private-names).
+The list must be a regular file. It applies to free text and write content,
+including project names. Project selectors in read-only lookups are validated
+as identifiers. The built-in rules reject email addresses in outbound text.
+Use a service-supported ID for an assignee or mention. You can also set
+`token_prefixes` to an array of local token prefixes to reject in content.
 
 This client does not provide a hosted board, an event feed, agent presence,
 checkpoints or a background relay. A server must offer those features before
