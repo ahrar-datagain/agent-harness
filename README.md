@@ -6,6 +6,10 @@ and how to check the result. For example, [centaur](skills/centaur/SKILL.md)
 asks the agent to check its assumptions against evidence before acting.
 Ask for [council](skills/council/SKILL.md) to get three independent
 reviews from different AI providers.
+Use [session-retro](skills/session-retro/SKILL.md) to turn selected chats
+or an existing usage report into a private retrospective. For example,
+“Use session-retro on this conversation. Where did we lose time, and
+what should I put in the next brief?”
 
 Installing skills links their folders and leaves your agent settings alone.
 You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).
@@ -34,7 +38,7 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Expect `ok: 2 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+Expect `ok: 3 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
 The preview lists links for detected agents. If none appear, set up an agent
 and preview again. To install all skills, run
 
