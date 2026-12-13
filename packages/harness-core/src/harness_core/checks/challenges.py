@@ -7,12 +7,13 @@ runs. Only Submission comes from the author. A verdict grants no authority.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from harness_core import decisions as d
 from harness_core import leak, skills
 from harness_core.checks import claims, intake, premise
 from harness_core.checks.premise import PremiseResult
+from harness_core.decisions import contract as _store_contract
 from harness_core.decisions.model import Digest, Fact
 from harness_core.errors import HarnessError
 
@@ -154,6 +155,25 @@ def _observation(
     )
 
 
+_PRIORITY: dict[str, int] = {
+    "unproved": 50,
+    "revoked": 40,
+    "failed": 30,
+    "unanchored": 20,
+    "checklist-only": 15,
+    "late": 10,
+    "decision_order": 5,
+}
+
+
+def _repeat(prior: d.Event, body: d.Record, origin: d.Provenance) -> bool:
+    """One shared step rule: only the recorder's run and single parent may differ.
+
+    Switch to the store's public classifier name once exposed by OM-R2.
+    """
+    return _store_contract.classify(body, origin, prior) == "repeat"
+
+
 def _adverse(*changes: d.PinChange | None) -> str | None:
     causes = {c.cause for c in changes if c is not None and c.cause != "replaced"}
     if "withdrawn" in causes:
@@ -163,13 +183,13 @@ def _adverse(*changes: d.PinChange | None) -> str | None:
     return None
 
 
-def _origin(link: Link, view: d.View) -> d.PinFate:
-    """Authenticate the exact historical event named by the link."""
+def _link_origin(link: Link, view: d.View) -> tuple[d.PinFate | None, bool]:
+    """Authenticate the exact historical event named by the link without losing fate."""
     fate = view.fate
     if fate is None or fate.pin != link.original:
-        raise _Refusal("unanchored")
+        return None, False
     original = fate.original
-    _require(
+    ok = (
         original.ref == link.original.ref
         and original.event_id == link.original.event_id
         and original.body == link.body
@@ -178,14 +198,15 @@ def _origin(link: Link, view: d.View) -> d.PinFate:
         and len(fate.parents) == 1
         and fate.parents[0].pin == link.body.parent
     )
-    return fate
+    return fate, ok
 
 
-def _ended_scope(scope: d.VersionRef, grant: d.View) -> None:
-    """Require ordinary expiry or uninterrupted renewal through 4A's shared rule."""
-    _require(not grant.gaps and grant.unproved is None)
+def _scope_fault(scope: d.VersionRef, grant: d.View) -> str | None:
+    """Classify an ended grant through 4A's shared rule without masking earlier faults."""
+    if grant.gaps or grant.unproved is not None:
+        return "unproved"
     if claims.scope_ended(scope, grant):
-        return
+        return None
     fate = grant.fate
     if scope.ref.kind == "scope" and (
         grant.record is None
@@ -196,41 +217,67 @@ def _ended_scope(scope: d.VersionRef, grant: d.View) -> None:
             and _adverse(fate.interruption) == "revoked"
         )
     ):
-        raise _Refusal("revoked")
-    raise _Refusal("unanchored")
+        return "revoked"
+    if (
+        scope.ref.kind == "scope"
+        and fate is not None
+        and fate.pin == scope
+        and isinstance(fate.original.body, d.Scope)
+        and _adverse(fate.interruption) == "failed"
+    ):
+        return "failed"
+    return "unanchored"
 
 
 def _carried(
-    link: Link, fate: d.PinFate, record: d.Record | None, observed: d.View
+    link: Link,
+    fate: d.PinFate | None,
+    observed: d.View,
+    target_body: d.Record | None,
+    target_prov: d.Provenance | None,
+    family_end: tuple[d.VersionRef, d.Record | None],
+    faults: set[str],
 ) -> None:
-    """Require clean history from the authenticated original to the named target record."""
-    pin, body = link.original, link.body
-    if not isinstance(record, d.Observation | d.PremiseCheckpoint):
-        raise _Refusal("unanchored")
-    _require(replace(body, parent=record.parent) == record)
+    """Verify one carry step (same-family or cross-family) and collect all faults."""
+    pin = link.original
+    if observed.gaps or observed.unproved is not None:
+        faults.add("unproved")
+        return
+    if fate is None:
+        faults.add("unanchored")
+        return
     if reason := _adverse(fate.interruption):
-        raise _Refusal(reason)
-    _require(observed.record is not None, "revoked")
+        faults.add(reason)
+    if observed.record is None:
+        faults.add("revoked")
+    if (
+        not isinstance(target_body, d.Observation | d.PremiseCheckpoint)
+        or target_prov is None
+        or not _repeat(fate.original, target_body, target_prov)
+    ):
+        faults.add("unanchored")
     if pin.ref.family == link.current.ref.family:
-        _require(
-            observed.version == link.current
-            and observed.record == record
+        end_pin, end_body = family_end
+        if not (
+            pin.revision < link.current.revision
+            and observed.version == end_pin
+            and observed.record == end_body
             and fate.first is not None
             and fate.worst is not None
             and fate.worst.cause == "replaced"
             and fate.witness("repeat") is not None
             and all(kind == "repeat" for kind, _ in fate.witnesses)
-        )
-    else:
-        _require(
-            link.current.revision == 1
-            and body.parent != record.parent
-            and observed.version == pin
-            and observed.record == body
-            and fate.first is None
-            and fate.worst is None
-            and not fate.witnesses
-        )
+        ):
+            faults.add("unanchored")
+    elif not (
+        link.current.revision == 1
+        and observed.version == pin
+        and observed.record == fate.original.body
+        and fate.first is None
+        and fate.worst is None
+        and not fate.witnesses
+    ):
+        faults.add("unanchored")
 
 
 def _revised(
@@ -241,12 +288,13 @@ def _revised(
     head: d.View,
     probe: d.VersionRef,
     body: d.PremiseCheckpoint,
+    faults: set[str],
 ) -> None:
     """Require this answer as the first clean successor of the authenticated earlier disposition."""
     old = previous.body
     if reason := _adverse(fate.worst, fate.dependency):
-        raise _Refusal(reason)
-    _require(
+        faults.add(reason)
+    if not (
         type(old) is d.PremiseCheckpoint
         and previous.original.ref.family == answer.ref.family
         and previous.original.position < probe.position
@@ -277,7 +325,11 @@ def _revised(
                 )
             )
         )
-    )
+    ):
+        faults.add("unanchored")
+
+
+type _LinkEntry = tuple[Link, d.PinFate | None, d.View, bool]
 
 
 def _order(
@@ -287,17 +339,28 @@ def _order(
     sender: intake.IntakeRequest,
     history: claims.Snapshot,
 ) -> None:
-    # Each pin has its own origin. Carrying a probe says nothing about when
-    # the corresponding answer or any other part of the trail was recorded.
+    # Rewrite from MAP_CARRY.md: authenticate links, walk all 7 live paths
+    # non-destructively in O(L) with memoization, verify each step through the
+    # single repeat rule, and select the highest-priority fault globally.
     pins = tuple(p for s in item.sources for p in (s.probe, s.decision)) + (effect,)
-    originals = {p: p for p in pins}
-    _require(len({p.position for p in pins}) == len(pins), "checklist-only")
-    revisions: dict[d.VersionRef, tuple[Link, d.PinFate, d.View]] = {}
-    carries: dict[d.VersionRef, tuple[Link, d.PinFate, d.View]] = {}
+    faults: set[str] = set()
+    if len({p.position for p in pins}) != len(pins):
+        faults.add("checklist-only")
+
+    revisions: dict[d.VersionRef, _LinkEntry] = {}
+    carries: dict[d.VersionRef, _LinkEntry] = {}
+
     for link in item.links:
         pin, body = link.original, link.body
         view = history[pin]
-        _require(
+        if view.gaps or view.unproved is not None:
+            faults.add("unproved")
+        if body.parent != sender.scope:
+            grant = history[body.parent]
+            if grant.gaps or grant.unproved is not None:
+                faults.add("unproved")
+        fate, auth_ok = _link_origin(link, view)
+        shape_ok = (
             body.kind == pin.ref.kind == link.current.ref.kind
             and body.parent.position < pin.position < link.current.position
             and _belongs(pin, link.current, renewed=True)
@@ -306,47 +369,121 @@ def _order(
             and not view.gaps
             and view.unproved is None
         )
-        fate = _origin(link, view)
-        if body.parent != sender.scope:
-            _ended_scope(body.parent, history[body.parent])
+        ok = auth_ok and shape_ok
+        if not ok:
+            faults.add("unanchored")
         if type(body) is d.PremiseCheckpoint and body.action_taken != "proceed":
-            _require(link.current not in revisions)
-            revisions[link.current] = (link, fate, view)
+            if link.current in revisions:
+                faults.add("unanchored")
+            else:
+                revisions[link.current] = (link, fate, view, ok)
         else:
-            _require(body.parent != sender.scope and link.current not in carries)
-            carries[link.current] = (link, fate, view)
+            if body.parent == sender.scope:
+                faults.add("unanchored")
+            if link.current in carries:
+                faults.add("unanchored")
+            else:
+                carries[link.current] = (link, fate, view, ok)
+
+    # Phase 2: iterative memoized walk from all 7 live pins (zero recursion, O(L)).
+    root_of: dict[d.VersionRef, d.VersionRef] = {}
+    checked_edges: set[d.VersionRef] = set()
+    used_currents: set[d.VersionRef] = set()
+    originals: dict[d.VersionRef, d.VersionRef] = {}
 
     for p in pins:
+        live_view = views[p]
+        trail: list[d.VersionRef] = []
         cur = p
-        cur_body = views[p].record
-        while cur in carries:
-            link, fate, view = carries.pop(cur)
-            _carried(link, fate, cur_body, view)
-            cur = link.original
-            cur_body = link.body
-        originals[p] = cur
-    _require(not carries)
+        cur_body: d.Record | None = live_view.record
+        cur_prov: d.Provenance | None = live_view.provenance
+        fam_end: tuple[d.VersionRef, d.Record | None] = (p, live_view.record)
+        seen_local: set[d.VersionRef] = {p}
+        hit_cycle = False
 
-    _require(
-        len({p.position for p in originals.values()}) == len(pins), "checklist-only"
-    )
+        while cur in carries:
+            link, fate, view, link_ok = carries[cur]
+            used_currents.add(cur)
+            trail.append(cur)
+            if cur not in checked_edges:
+                checked_edges.add(cur)
+                if not link_ok:
+                    faults.add("unanchored")
+                if link.body.parent != sender.scope:
+                    if sc_fault := _scope_fault(
+                        link.body.parent, history[link.body.parent]
+                    ):
+                        faults.add(sc_fault)
+                _carried(link, fate, view, cur_body, cur_prov, fam_end, faults)
+            nxt = link.original
+            if nxt in seen_local:
+                faults.add("unanchored")
+                hit_cycle = True
+                cur = nxt
+                break
+            seen_local.add(nxt)
+            raw_body = fate.original.body if fate is not None else link.body
+            nxt_body: d.Record | None = (
+                raw_body
+                if isinstance(raw_body, d.Observation | d.PremiseCheckpoint)
+                else None
+            )
+            nxt_prov: d.Provenance | None = (
+                fate.original.provenance if fate is not None else None
+            )
+            if nxt.ref.family != cur.ref.family:
+                fam_end = (nxt, nxt_body)
+            cur, cur_body, cur_prov = nxt, nxt_body, nxt_prov
+            if cur in root_of:
+                cur = root_of[cur]
+                break
+
+        if not hit_cycle:
+            root_of[cur] = cur
+            for node_pin in trail:
+                root_of[node_pin] = cur
+        originals[p] = cur
+
+    if used_currents != set(carries):
+        faults.add("unanchored")
+    if len({originals[p].position for p in pins}) != len(pins):
+        faults.add("checklist-only")
+
     last = 0
     for source in item.sources:
         probe, answer = originals[source.probe], originals[source.decision]
-        _require(probe.position < answer.position < originals[effect].position, "late")
-        _require(last < answer.position, "decision_order")
+        if not (probe.position < answer.position < originals[effect].position):
+            faults.add("late")
+        if not (last < answer.position):
+            faults.add("decision_order")
         last = answer.position
         if answer.revision == 1:
             continue
         if answer not in revisions:
-            raise _Refusal("unanchored")
-        previous, prior_fate, prior_view = revisions.pop(answer)
+            faults.add("unanchored")
+            continue
+        previous, prior_fate, prior_view, rev_ok = revisions.pop(answer)
+        if not rev_ok:
+            faults.add("unanchored")
+        if previous.body.parent != sender.scope:
+            if sc_fault := _scope_fault(
+                previous.body.parent, history[previous.body.parent]
+            ):
+                faults.add(sc_fault)
         head = views[answer] if answer == source.decision else history[answer]
         body = views[source.decision].record
-        if type(body) is not d.PremiseCheckpoint:
-            raise _Refusal("unanchored")
-        _revised(previous, prior_fate, prior_view, answer, head, probe, body)
-    _require(not revisions)
+        if prior_fate is None or type(body) is not d.PremiseCheckpoint:
+            faults.add("unanchored")
+        else:
+            _revised(
+                previous, prior_fate, prior_view, answer, head, probe, body, faults
+            )
+    if revisions:
+        faults.add("unanchored")
+
+    if faults:
+        top = max(faults, key=lambda r: _PRIORITY[r])
+        raise _Refusal("unanchored" if top == "unproved" else top)
 
 
 def _evaluate(
@@ -510,7 +647,7 @@ def check_challenges(
         scopes = dict.fromkeys(
             link.body.parent for link in step.links if link.body.parent != sender.scope
         )
-        audit = (*(link.original for link in step.links), *scopes)
+        audit = tuple(dict.fromkeys((*(link.original for link in step.links), *scopes)))
         result = claims.check_claims(
             store,
             request,

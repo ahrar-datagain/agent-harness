@@ -42,6 +42,7 @@ class Exchange:
     previous: d.VersionRef | None = None
     original: d.PremiseCheckpoint | None = None
     carried: tuple[Link, ...] = ()
+    previous_run: str | None = None
 
 
 @patch.object(files, "_sync", skip_fixture_sync)
@@ -389,12 +390,31 @@ def decide(
     links = item.carried
     if item.previous and item.original:
         if prior_answer := next(
-            (link for link in links if link.original.revision > 1), None
+            (
+                link
+                for link in links
+                if link.original.ref.family == item.previous.ref.family
+                and link.original.revision == item.previous.revision + 1
+            ),
+            None,
         ):
-            revised, run = prior_answer.original, prior_answer.run
+            revised = prior_answer.original
+            run = (
+                item.previous_run if item.previous_run is not None else prior_answer.run
+            )
         else:
-            revised = next(p for p in item.selected if p.revision > 1)
-            run = item.request.run
+            revised = next(
+                (
+                    p
+                    for p in item.selected
+                    if p.ref.family == item.previous.ref.family
+                    and p.revision > item.previous.revision
+                ),
+                next(p for p in item.selected if p.revision > 1),
+            )
+            run = (
+                item.previous_run if item.previous_run is not None else item.request.run
+            )
         links += (Link(revised, item.previous, item.original, run),)
     request = (
         call.request
@@ -2922,6 +2942,7 @@ def _r3_chain_exchange(
     step_clock = 0
     run = digest("r3-run-0") if change_run else primary.RUN
     base_scope = replace(primary.SCOPE, allowed=(action,))
+    sequences: dict[d.Family, int] = {}
 
     def put_rec(
         name: str,
@@ -2944,11 +2965,13 @@ def _r3_chain_exchange(
         )
         record_id = previous_pin.ref.record_id if previous_pin else digest(name)
         ref = d.RecordRef(key, record.kind, record_id)
-        sequence = (
+        proposed = (
             seq
             if seq is not None
-            else (previous_pin.revision + 1 if previous_pin is not None else g)
+            else (previous_pin.revision + 1 if previous_pin is not None else 1)
         )
+        sequence = max(proposed, sequences.get(ref.family, 0) + 1)
+        sequences[ref.family] = sequence
         base_prov = primary.ORIGIN if isinstance(record, d.Scope) else primary.RECORDER
         prov = provenance if provenance is not None else base_prov
         if run_id is not None:
@@ -3008,6 +3031,7 @@ def _r3_chain_exchange(
     decisions: list[d.VersionRef] = []
     observed: list[Evidence] = []
     previous = original = effect = None
+    previous_run: str | None = None
     target_original: d.VersionRef | None = None
     target_scope = parent
     interior_pins: list[d.VersionRef] = []
@@ -3247,12 +3271,16 @@ def _r3_chain_exchange(
                     if isinstance(old_body, d.PremiseCheckpoint)
                     else "intervening_change"
                 )
+                inv_seq = max(
+                    old_pin.revision + 1, sequences.get(old_pin.ref.family, 0) + 1
+                )
+                sequences[old_pin.ref.family] = inv_seq
                 db.invalidate(
                     old_pin.ref,
                     reason,
                     expected_revision=old_pin.revision,
                     event_id=digest(f"late-wd-{old_pin.position}")[:32],
-                    sequence=old_pin.revision + 1,
+                    sequence=inv_seq,
                     provenance=primary.RECORDER,
                 )
             else:
@@ -3287,6 +3315,7 @@ def _r3_chain_exchange(
                 verdict="REFUTED",
                 action_taken="hold",
             )
+            previous_run = run
             previous = put_rec("decision-0", original)
         probe_body = replace(
             primary.observation(parent, "evidence"),
@@ -3412,6 +3441,7 @@ def _r3_chain_exchange(
                 previous,
                 original,
                 links,
+                previous_run,
             ),
             target_scope,
             target_original,
@@ -3756,3 +3786,23 @@ def test_carry_chain_cost_stays_at_fixed_batches_across_1_2_and_20_hops(
     assert measurements[(20, 0)][2] == 20
     assert measurements[(20, 200)][2] == 20
     assert measurements[(20, 0)][3] == measurements[(20, 200)][3]
+
+
+@pytest.mark.parametrize(
+    ("which", "hops", "change_run"),
+    [
+        ("probe", ("repeat", "cross", "repeat"), False),
+        ("probe", ("cross", "repeat", "cross", "repeat"), False),
+        ("revised-answer", ("repeat", "cross"), True),
+    ],
+)
+def test_chain_builder_and_decide_handle_late_switches_and_revised_answers(
+    tmp_path: Path,
+    which: Literal["probe", "revised-answer"],
+    hops: tuple[str, ...],
+    change_run: bool,
+) -> None:
+    item, _, _, _ = _r3_chain_exchange(
+        tmp_path, which=which, hops=hops, change_run=change_run
+    )
+    assert decide(item) == Decision("allow")
