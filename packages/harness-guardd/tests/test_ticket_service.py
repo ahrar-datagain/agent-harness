@@ -58,6 +58,9 @@ class Fixture:
     status: int = 200
     replayed: bool = False
     fail_page: int = 0
+    fail_status: int = 429
+    error_code: str = "server_problem"
+    extra: str = ""
 
     def cli(self, *args: str, data: str = "", expected: int = 0) -> str:
         env = {
@@ -106,7 +109,11 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
             )
             if self.path == "/api/v1/capabilities":
                 status = fixture.public_status
-                body: Document = {"contract": "1", "features": FEATURES}
+                body: Document = {
+                    "contract": "1",
+                    "features": FEATURES,
+                    "extra": fixture.extra,
+                }
             elif self.path == "/api/v1/whoami":
                 status = fixture.user_status
                 body = {
@@ -116,13 +123,13 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
                 }
             elif self.path == "/api/v1/issues" and "issues" in fixture.requests[-1][3]:
                 page = len(fixture.requests) - 2
-                status = 429 if fixture.fail_page == page else 201
+                status = fixture.fail_status if fixture.fail_page == page else 201
                 body = {"issues": fixture.requests[-1][3]["issues"]}
             else:
                 status = fixture.status
                 body = fixture.result
             if status >= 300:
-                body = {"code": "server_problem", "error": "sensitive-detail"}
+                body = {"code": fixture.error_code, "error": "sensitive-detail"}
             self.send_response(status)
             if fixture.replayed and self.path.startswith("/api/v1/issues"):
                 self.send_header("Idempotent-Replay", "true")
@@ -250,7 +257,7 @@ def test_pages_and_query_are_scoped(service: Fixture) -> None:
     assert parse_qs(urlsplit(service.requests[-1][1]).query) == {
         "cursor": ["a+b&x"],
         "limit": ["200"],
-        "tql": ["project = EX AND assignee = currentUser()"],
+        "tql": ['project = "EX" AND assignee.person = currentUser()'],
     }
     service.result = {"issues": []}
     with pytest.raises(Problem, match="invalid_response"):
@@ -390,3 +397,162 @@ def test_redirect_and_echo_do_not_disclose_a_key(service: Fixture) -> None:
     service.public_status = 200
     service.result = {"issue": {"key": "EX-1", "description": SECRET}}
     assert "invalid_response" in service.cli("tk", "view", "EX-1", expected=3)
+
+
+def test_protocol_names_and_user_values_are_checked_separately(
+    service: Fixture,
+) -> None:
+    (service.config.parent / "leak-denylist.txt").write_text("privatevendor\norder\n")
+    service.result = {"issues": [], "next": None}
+    assert "issues" in service.cli("tk", "list", "ORDER", "--page-size", "50")
+    query = parse_qs(urlsplit(service.requests[-1][1]).query)
+    assert query == {"tql": ['project = "ORDER"'], "limit": ["50"]}
+    service.result = {"version": 1, "operations": [], "dry_run": True}
+    config: Document = {
+        "$schema": "https://privatevendor.example/schemas/project.v1.json",
+        "project": {"key": "EX", "name": "Example"},
+    }
+    service.cli("tk", "setup", "EX", "--version", "1", data=json.dumps(config))
+    assert "$schema" not in service.requests[-1][3]["config"]
+    config["project"]["name"] = "privatevendor"
+    before = len(service.requests)
+    assert "private_data" in service.cli(
+        "tk", "setup", "EX", "--version", "1", data=json.dumps(config), expected=3
+    )
+    assert len(service.requests) == before
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (502, "unknown", "outcome_unknown"),
+        (500, "unknown", "outcome_unknown"),
+        (409, "idempotency_in_progress", "server_busy"),
+        (409, "condition_failed", "condition_failed"),
+        (403, "human_required", "human_required"),
+        (422, "idempotency_key_reused", "request_changed"),
+    ],
+)
+def test_contract_errors(
+    service: Fixture, status: int, code: str, expected: str
+) -> None:
+    service.status = status
+    service.error_code = code
+    output = service.cli(
+        "tk",
+        "create",
+        "EX",
+        "--request-id",
+        REQUEST,
+        data='{"summary":"Task"}',
+        expected=3,
+    )
+    assert "tickets_" + expected in output and REQUEST in output
+    assert len(service.requests) == 3
+
+
+def test_move_carries_required_handback_and_fields(service: Fixture) -> None:
+    extra = {
+        "comment": {"kind": "handback", "body": "Checks passed"},
+        "fields": {"evidence_url": "https://example.org/run"},
+    }
+    service.cli(
+        "tk",
+        "move",
+        "EX-1",
+        "hand_back",
+        "--version",
+        "7",
+        "--details",
+        data=json.dumps(extra),
+    )
+    assert service.requests[-1][3] == {"transition": "hand_back", **extra}
+    service.cli(
+        "tk",
+        "move",
+        "EX-1",
+        "hand_back",
+        "--version",
+        "7",
+        "--details",
+        data='{"transition":"other"}',
+        expected=2,
+    )
+    assert len(service.requests) == 3
+
+
+def test_partial_rejection_protects_already_created_issues(service: Fixture) -> None:
+    service.fail_status = 413
+    service.fail_page = 2
+    with service.config.open("a") as out:
+        out.write("batch_size=1\n")
+    result = service.cli(
+        "tk",
+        "create",
+        "EX",
+        data='{"issues":[{"summary":"first"},{"summary":"second"}]}',
+        expected=3,
+    )
+    assert '"confirmed_issues": 1' in result and "unconfirmed" in result
+    assert len(service.requests) == 4
+
+
+def test_malformed_inputs_never_reach_the_service(service: Fixture) -> None:
+    service.cli("tk", "probe", "http://example.invalid", expected=2)
+    service.cli("tk", "init", "EX", "--name", "", expected=2)
+    service.cli("tk", "comment", "EX-1", "--kind", "", data="ok", expected=2)
+    service.cli("tk", "list", "EX", "--page-size", "201", expected=2)
+    service.cli("tk", "create", "EX", data='{"issues":[]}', expected=2)
+    service.cli("tk", "create", "EX", data='{"issues":[{"project":"YY"}]}', expected=2)
+    with service.config.open("a") as out:
+        out.write('host_label="no label here"\n')
+    assert "invalid_settings" in service.cli("tk", "doctor", expected=3)
+    assert not service.requests
+
+
+@pytest.mark.parametrize(
+    ("args", "key", "path"),
+    [
+        (["projects"], "projects", "/projects"),
+        (["project", "EX"], "project", "/projects/EX"),
+        (["config", "EX"], "project", "/projects/EX/config"),
+        (["history", "EX-1"], "history", "/issues/EX-1/history"),
+        (["comments", "EX-1"], "comments", "/issues/EX-1/comments"),
+        (["links", "EX-1"], "links", "/issues/EX-1/links"),
+        (["transitions", "EX-1"], "transitions", "/issues/EX-1/transitions"),
+        (["comment", "EX-1", "--kind", "note"], "comment", "/issues/EX-1/comments"),
+        (["link", "EX-1", "blocks", "EX-2"], "link", "/issues/EX-1/links"),
+    ],
+)
+def test_ticket_surface(service: Fixture, args: list[str], key: str, path: str) -> None:
+    service.result = {
+        key: [] if key.endswith("s") or key == "history" else {"key": "EX"},
+        "next": None,
+    }
+    service.cli("tk", *args, data="example")
+    method, route, headers, body = service.requests[-1]
+    assert urlsplit(route).path == "/api/v1" + path
+    if key in ("comment", "link"):
+        assert method == "POST" and "idempotency-key" in headers
+        assert body == (
+            {"kind": "note", "body": "example"}
+            if key == "comment"
+            else {"type": "blocks", "to": "EX-2"}
+        )
+    else:
+        assert method == "GET" and not body
+
+
+def test_response_budget_and_invalid_json(service: Fixture) -> None:
+    service.result = {"issue": {"key": "EX-1", "text": "0123456789"}}
+    size = len(json.dumps(service.result).encode())
+    with service.config.open("a") as out:
+        out.write(f"response_bytes={size}\n")
+    result = service.cli("tk", "view", "EX-1")
+    assert "near_response_limit" in result
+    service.result["issue"]["text"] += "x"
+    assert "response_too_large" in service.cli("tk", "view", "EX-1", expected=3)
+    service.result = {"issue": {"version": float("nan")}}
+    assert "invalid_response" in service.cli("tk", "view", "EX-1", expected=3)
+    service.extra = "x" * (1024 * 1024 + 1)
+    assert "response_too_large" in service.cli("tk", "probe", service.url, expected=3)
