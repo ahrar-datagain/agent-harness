@@ -12,6 +12,7 @@ from harness_core import clock, files, journal, markdown, matrix, publication, s
 from harness_core import decisions as d
 from harness_core.checks import challenges, intake, premise
 from harness_core.checks.challenges import Evidence, Link, Reread
+from harness_core.decisions import database
 from harness_core.errors import HarnessError
 
 from ..decisions.test_store import sql_work
@@ -2836,3 +2837,922 @@ def test_revised_answer_keeps_change_and_disposition_guards(
     )
     assert item.call.check().verdict == "allow"
     assert decide(item) == expected
+
+
+def _r3_changed_body(
+    record: d.Observation | d.PremiseCheckpoint,
+    parent: d.VersionRef,
+    label: str,
+) -> d.Observation | d.PremiseCheckpoint:
+    if isinstance(record, d.PremiseCheckpoint):
+        return replace(
+            record,
+            parent=parent,
+            premise=f"Contradicting premise recorded at {label}.",
+            actual=digest(f"contradicting-answer-{label}"),
+        )
+    if record.subject == "evidence":
+        return replace(
+            record,
+            parent=parent,
+            coverage=replace(
+                record.coverage, result=digest(f"contradicting-probe-{label}")
+            ),
+        )
+    return replace(
+        record,
+        parent=parent,
+        coverage=replace(
+            record.coverage, result=digest(f"contradicting-effect-{label}")
+        ),
+    )
+
+
+def _r3_slot_body(
+    record: d.Observation,
+    parent: d.VersionRef,
+    phase: Literal["unresolved", "reserved", "unmeasured"],
+) -> d.Observation:
+    if phase == "unmeasured":
+        return replace(
+            record,
+            parent=parent,
+            outcome=d.ObservationStatus.UNMEASURED,
+            coverage=d.Coverage(1, 0, record.coverage.inventory, None),
+            gaps=("unmeasured",),
+        )
+    if phase == "unresolved":
+        return replace(
+            record,
+            parent=parent,
+            subject="assignment",
+            assignment=d.Assignment("writer", "unresolved", digest("destination")),
+            outcome=d.ObservationStatus.FAILED,
+            coverage=d.Coverage(1, 0),
+            gaps=("failed",),
+        )
+    return replace(
+        record,
+        parent=parent,
+        subject="assignment",
+        assignment=d.Assignment("writer", "reserved", digest("destination")),
+        outcome=d.ObservationStatus.OK,
+        coverage=d.Coverage(1, 1, record.coverage.inventory, record.coverage.result),
+        gaps=(),
+    )
+
+
+@patch.object(files, "_sync", skip_fixture_sync)
+def _r3_chain_exchange(
+    root: Path,
+    *,
+    which: Literal["probe", "answer", "effect", "revised-answer"] = "probe",
+    hops: tuple[str, ...] = ("repeat",),
+    omit_mid_link: bool = False,
+    reverse_links: bool = False,
+    change_run: bool = False,
+    unrelated_records: int = 0,
+    action: d.Action = "edit",
+) -> tuple[Exchange, d.VersionRef, d.VersionRef, list[d.VersionRef]]:
+    """Build a real SQLite exchange with explicit per-hop carry histories."""
+    tenant_project = digest("acme")
+    db = primary.store(root, tenant_project)
+    generation = 1
+    scope_idx = 0
+    step_clock = 0
+    run = digest("r3-run-0") if change_run else primary.RUN
+    base_scope = replace(primary.SCOPE, allowed=(action,))
+
+    def put_rec(
+        name: str,
+        record: d.Record,
+        *,
+        previous_pin: d.VersionRef | None = None,
+        provenance: d.Provenance | None = None,
+        run_id: str | None = None,
+        gen: int | None = None,
+        seq: int | None = None,
+    ) -> d.VersionRef:
+        g = generation if gen is None else gen
+        key = d.DecisionKey(
+            primary.TENANT,
+            tenant_project,
+            primary.UNIT,
+            action,
+            g,
+            digest(f"{name}/{g}/{seq if seq is not None else 0}"),
+        )
+        record_id = previous_pin.ref.record_id if previous_pin else digest(name)
+        ref = d.RecordRef(key, record.kind, record_id)
+        sequence = (
+            seq
+            if seq is not None
+            else (previous_pin.revision + 1 if previous_pin is not None else g)
+        )
+        base_prov = primary.ORIGIN if isinstance(record, d.Scope) else primary.RECORDER
+        prov = provenance if provenance is not None else base_prov
+        if run_id is not None:
+            prov = replace(prov, run=run_id)
+        elif provenance is None:
+            prov = replace(prov, run=run)
+        ev = d.Event(ref, key.input_digest[:32], sequence, prov, record)
+        return db.append(
+            ev, expected_revision=previous_pin.revision if previous_pin else 0
+        ).version
+
+    def make_scope(
+        *, previous_pin: d.VersionRef | None = None, expire_after: bool = False
+    ) -> tuple[d.VersionRef, int | None]:
+        nonlocal generation, scope_idx, step_clock
+        scope_idx += 1
+        if previous_pin is not None:
+            generation += 1
+        expiry = step_clock + 10**9 if expire_after else None
+        body = (
+            replace(base_scope, expires=clock.utc_stamp(expiry))
+            if expiry is not None
+            else base_scope
+        )
+        pin = put_rec(f"r3-scope-{scope_idx}", body, previous_pin=previous_pin)
+        return pin, expiry
+
+    def next_scope(
+        current_scope: d.VersionRef,
+        current_expiry: int | None,
+        *,
+        fresh_family: bool,
+        expire_next: bool = False,
+        next_run: str | None = None,
+    ) -> tuple[d.VersionRef, int | None]:
+        nonlocal run, step_clock
+        if next_run is not None:
+            run = next_run
+        if fresh_family:
+            assert current_expiry is not None
+            assert isinstance(db.clock, clock.ManualClock)
+            step_clock = current_expiry
+            db.clock.set(step_clock)
+            return make_scope(previous_pin=None, expire_after=expire_next)
+        return make_scope(previous_pin=current_scope, expire_after=expire_next)
+
+    parent, parent_expiry = make_scope(expire_after=True)
+    for idx in range(unrelated_records):
+        put_rec(f"unrelated-{idx}", primary.observation(parent, "read"))
+
+    sentences = (
+        "The caller holds the lock through the write.",
+        "The destination belongs to the selected scope.",
+        "The reader verifies the whole artifact.",
+    )
+    carried: list[Link] = []
+    decisions: list[d.VersionRef] = []
+    observed: list[Evidence] = []
+    previous = original = effect = None
+    target_original: d.VersionRef | None = None
+    target_scope = parent
+    interior_pins: list[d.VersionRef] = []
+
+    def apply_hops(
+        tag: str,
+        start_pins: list[d.VersionRef],
+        target_index: int,
+    ) -> list[d.VersionRef]:
+        nonlocal parent, parent_expiry, run
+        pins_now = list(start_pins)
+        orig_bodies: list[d.Observation | d.PremiseCheckpoint] = []
+        for p in pins_now:
+            rec = db.check_current(p).record
+            assert isinstance(rec, d.Observation | d.PremiseCheckpoint)
+            orig_bodies.append(rec)
+        # Track active carry-hop anchor per pin (starts at start_pins, moves on cross-family).
+        hop_start = list(pins_now)
+        hop_body = list(orig_bodies)
+        hop_run = [run for _ in pins_now]
+        deferred_touches: list[
+            tuple[d.VersionRef, d.Observation | d.PremiseCheckpoint, str]
+        ] = []
+        # When omit_mid_link is True, leave non-target pins untouched until final scope
+        # so they emit a single clean cross-family link and isolate target_index.
+        active_indices = [target_index] if omit_mid_link else list(range(len(pins_now)))
+
+        for h_idx, hop in enumerate(hops):
+            is_last_hop = h_idx == len(hops) - 1
+            step_run = (
+                primary.RUN
+                if change_run and is_last_hop
+                else digest(f"r3-run-{h_idx + 1}")
+                if change_run
+                else None
+            )
+            if hop in ("cross", "cross-then-touch", "cross-then-withdraw"):
+                prev_pins = list(pins_now)
+                prev_bodies = [replace(b, parent=parent) for b in orig_bodies]
+                prev_run = run
+                if parent_expiry is None:
+                    parent, parent_expiry = next_scope(
+                        parent,
+                        parent_expiry,
+                        fresh_family=False,
+                        expire_next=True,
+                    )
+                parent, parent_expiry = next_scope(
+                    parent,
+                    parent_expiry,
+                    fresh_family=True,
+                    expire_next=True,
+                    next_run=step_run,
+                )
+                for idx in active_indices:
+                    old_pin = prev_pins[idx]
+                    if hop_start[idx] != old_pin:
+                        carried.append(
+                            Link(old_pin, hop_start[idx], hop_body[idx], hop_run[idx])
+                        )
+                    new_body = replace(orig_bodies[idx], parent=parent)
+                    new_pin = put_rec(f"{tag}-h{h_idx}-p{idx}", new_body)
+                    pins_now[idx] = new_pin
+                    if idx == target_index and omit_mid_link and not is_last_hop:
+                        continue
+                    carried.append(Link(new_pin, old_pin, prev_bodies[idx], prev_run))
+                    hop_start[idx] = new_pin
+                    hop_body[idx] = new_body
+                    hop_run[idx] = run
+                if hop in ("cross-then-touch", "cross-then-withdraw"):
+                    deferred_touches.append(
+                        (
+                            prev_pins[target_index],
+                            orig_bodies[target_index],
+                            "withdraw" if hop == "cross-then-withdraw" else "repeat",
+                        )
+                    )
+            elif hop == "same-parent":
+                for idx in active_indices:
+                    if idx != target_index:
+                        continue
+                    cur_pin = pins_now[idx]
+                    same_body = replace(orig_bodies[idx], parent=parent)
+                    mid = put_rec(
+                        f"{tag}-h{h_idx}-same",
+                        same_body,
+                        previous_pin=cur_pin,
+                        gen=cur_pin.ref.key.scope_revision,
+                    )
+                    interior_pins.append(mid)
+                    pins_now[idx] = mid
+                parent, parent_expiry = next_scope(
+                    parent,
+                    parent_expiry,
+                    fresh_family=False,
+                    expire_next=True,
+                    next_run=step_run,
+                )
+                for idx in active_indices:
+                    new_body = replace(orig_bodies[idx], parent=parent)
+                    pins_now[idx] = put_rec(
+                        f"{tag}-h{h_idx}-after-same-{idx}",
+                        new_body,
+                        previous_pin=pins_now[idx],
+                    )
+            elif hop in (
+                "aba",
+                "aba-then-repeat",
+                "different-recorder",
+                "unresolved",
+                "reserved",
+                "unmeasured",
+            ):
+                mid_run = digest(f"r3-run-{h_idx + 1}-mid") if change_run else None
+                parent, parent_expiry = next_scope(
+                    parent,
+                    parent_expiry,
+                    fresh_family=False,
+                    expire_next=True,
+                    next_run=mid_run,
+                )
+                for idx in active_indices:
+                    cur_pin = pins_now[idx]
+                    if idx == target_index:
+                        if hop in ("aba", "aba-then-repeat"):
+                            mid_body = _r3_changed_body(
+                                orig_bodies[idx], parent, f"h{h_idx}"
+                            )
+                            mid_prov = None
+                        elif hop == "different-recorder":
+                            mid_body = replace(orig_bodies[idx], parent=parent)
+                            mid_prov = replace(
+                                primary.RECORDER,
+                                source_id=digest(f"other-recorder-{h_idx}"),
+                                run=run,
+                            )
+                        else:
+                            orig_rec = orig_bodies[idx]
+                            assert isinstance(orig_rec, d.Observation)
+                            slot_phase: Literal[
+                                "unresolved", "reserved", "unmeasured"
+                            ] = (
+                                "unresolved"
+                                if hop == "unresolved"
+                                else "reserved"
+                                if hop == "reserved"
+                                else "unmeasured"
+                            )
+                            mid_body = _r3_slot_body(orig_rec, parent, slot_phase)
+                            mid_prov = None
+                        mid = put_rec(
+                            f"{tag}-h{h_idx}-mid-{idx}",
+                            mid_body,
+                            previous_pin=cur_pin,
+                            provenance=mid_prov,
+                        )
+                        interior_pins.append(mid)
+                        pins_now[idx] = mid
+                    else:
+                        pins_now[idx] = put_rec(
+                            f"{tag}-h{h_idx}-clean1-{idx}",
+                            replace(orig_bodies[idx], parent=parent),
+                            previous_pin=cur_pin,
+                        )
+                restore_run = (
+                    step_run
+                    if hop != "aba-then-repeat"
+                    else (digest(f"r3-run-{h_idx + 1}-rest") if change_run else None)
+                )
+                parent, parent_expiry = next_scope(
+                    parent,
+                    parent_expiry,
+                    fresh_family=False,
+                    expire_next=True,
+                    next_run=restore_run,
+                )
+                if omit_mid_link and is_last_hop and hop != "aba-then-repeat":
+                    for idx in range(len(pins_now)):
+                        if idx == target_index:
+                            continue
+                        new_body = replace(orig_bodies[idx], parent=parent)
+                        new_pin = put_rec(f"{tag}-final-other-{idx}", new_body)
+                        carried.append(
+                            Link(new_pin, hop_start[idx], hop_body[idx], hop_run[idx])
+                        )
+                        pins_now[idx] = new_pin
+                        hop_start[idx] = new_pin
+                for idx in active_indices:
+                    pins_now[idx] = put_rec(
+                        f"{tag}-h{h_idx}-restore-{idx}",
+                        replace(orig_bodies[idx], parent=parent),
+                        previous_pin=pins_now[idx],
+                    )
+                if hop == "aba-then-repeat":
+                    parent, parent_expiry = next_scope(
+                        parent,
+                        parent_expiry,
+                        fresh_family=False,
+                        expire_next=True,
+                        next_run=step_run,
+                    )
+                    for idx in active_indices:
+                        pins_now[idx] = put_rec(
+                            f"{tag}-h{h_idx}-trail-{idx}",
+                            replace(orig_bodies[idx], parent=parent),
+                            previous_pin=pins_now[idx],
+                        )
+            elif hop == "repeat":
+                parent, parent_expiry = next_scope(
+                    parent,
+                    parent_expiry,
+                    fresh_family=False,
+                    expire_next=True,
+                    next_run=step_run,
+                )
+                for idx in active_indices:
+                    mid = put_rec(
+                        f"{tag}-h{h_idx}-rep-{idx}",
+                        replace(orig_bodies[idx], parent=parent),
+                        previous_pin=pins_now[idx],
+                    )
+                    if idx == target_index and not is_last_hop:
+                        interior_pins.append(mid)
+                    pins_now[idx] = mid
+            else:
+                raise AssertionError(f"unknown hop: {hop}")
+
+        for idx, final_pin in enumerate(pins_now):
+            if hop_start[idx] != final_pin:
+                carried.append(
+                    Link(final_pin, hop_start[idx], hop_body[idx], hop_run[idx])
+                )
+        for old_pin, old_body, touch_kind in deferred_touches:
+            if touch_kind == "withdraw":
+                reason = (
+                    "changed_input"
+                    if isinstance(old_body, d.PremiseCheckpoint)
+                    else "intervening_change"
+                )
+                db.invalidate(
+                    old_pin.ref,
+                    reason,
+                    expected_revision=old_pin.revision,
+                    event_id=digest(f"late-wd-{old_pin.position}")[:32],
+                    sequence=old_pin.revision + 1,
+                    provenance=primary.RECORDER,
+                )
+            else:
+                put_rec(
+                    f"late-touch-{old_pin.position}",
+                    replace(old_body, parent=parent),
+                    previous_pin=old_pin,
+                )
+        return pins_now
+
+    for i in range(3):
+        question = digest(f"counterexample-{i}")
+        body = d.PremiseCheckpoint(
+            parent,
+            "approval",
+            action,
+            sentences[i],
+            question,
+            digest(f"expected-{i}"),
+            digest(f"source-{i}"),
+            digest(f"bytes-{i}"),
+            digest(f"observed-{i}"),
+            "CONFIRMED",
+            "proceed",
+            primary.PIN,
+        )
+        if which == "revised-answer" and i == 0:
+            original = replace(
+                body,
+                premise="A separate helper protects the write.",
+                actual=digest("unprotected"),
+                verdict="REFUTED",
+                action_taken="hold",
+            )
+            previous = put_rec("decision-0", original)
+        probe_body = replace(
+            primary.observation(parent, "evidence"),
+            coverage=d.Coverage(1, 1, body.expected, body.actual),
+        )
+        probe = put_rec(f"evidence-{i}", probe_body)
+        if i == 0 and which == "probe":
+            target_scope = parent
+            target_original = probe
+            (probe,) = apply_hops("probe", [probe], 0)
+            body = replace(body, parent=parent)
+        if which == "revised-answer" and i == 0:
+            assert previous is not None
+            decision = put_rec("revised", body, previous_pin=previous, seq=2)
+        else:
+            decision = put_rec(f"decision-{i}", body)
+        decisions.append(decision)
+        observed.append(
+            Evidence(
+                decision,
+                probe,
+                body.source,
+                body.source_digest,
+                body.actual,
+                digest("r42"),
+                question,
+                premise.checkpoint_digest(body),
+            )
+        )
+        if i == 0 and which in ("answer", "revised-answer"):
+            target_scope = parent
+            target_original = decision
+            new_probe, new_decision = apply_hops("answer", [probe, decision], 1)
+            decisions[0] = new_decision
+            observed[0] = replace(
+                observed[0],
+                probe=new_probe,
+                decision=new_decision,
+                checkpoint=premise.checkpoint_digest(replace(body, parent=parent)),
+            )
+
+    effect = put_rec("effect", primary.observation(parent, "artifact"))
+    if which == "effect":
+        target_scope = parent
+        target_original = effect
+        flat: list[d.VersionRef] = []
+        for row in observed:
+            flat.extend((row.probe, row.decision))
+        flat.append(effect)
+        updated = apply_hops("effect", flat, len(flat) - 1)
+        for idx, row in enumerate(observed):
+            new_p, new_d = updated[2 * idx], updated[2 * idx + 1]
+            cur_body = db.check_current(new_d).record
+            assert isinstance(cur_body, d.PremiseCheckpoint)
+            decisions[idx] = new_d
+            observed[idx] = replace(
+                row,
+                probe=new_p,
+                decision=new_d,
+                checkpoint=premise.checkpoint_digest(cur_body),
+            )
+        effect = updated[-1]
+
+    measurements = tuple(
+        put_rec(subject, primary.observation(parent, subject))
+        for subject in primary.SUBJECTS[2:]
+    )
+    sweep = put_rec("sweep", primary.observation(parent, "ownership"))
+    selected = tuple(decisions)
+    claim = put_rec(
+        "claim",
+        d.Claim(
+            digest("proposed"),
+            "status",
+            "supported",
+            "checked",
+            ("read",),
+            (d.Evidence(digest("artifact"), "outcome"),),
+            (parent, *selected, effect, sweep),
+            "pending",
+            None,
+        ),
+    )
+    trail = primary.History(
+        db, parent, selected, effect, sweep, measurements, claim, ()
+    )
+    step, owner = claims_fixture.checked_handoff(trail)
+    step["boundary"] = "acceptance"
+    with claims_fixture.prepared(step, owner) as call:
+        req = call.request
+        assert req.intake and req.scope and req.intake.boundary == "handoff"
+        tested = observed[1]
+        expected = db.check_current(tested.decision).record
+        assert isinstance(expected, d.PremiseCheckpoint)
+        test = replace(
+            primary.observation(req.scope, "evidence"),
+            role=req.role,
+            runtime=req.intake.runtime,
+            outcome=d.ObservationStatus.OK,
+            gaps=(),
+            coverage=d.Coverage(1, 1, expected.expected, tested.actual),
+        )
+        reopen = primary.event("reopened", test, project=tenant_project)
+        retest_pin = db.append(
+            replace(
+                reopen,
+                ref=replace(reopen.ref, key=req.scope.ref.key),
+                provenance=replace(reopen.provenance, run=req.run, source="recorder"),
+            ),
+            expected_revision=0,
+        ).version
+        links = tuple(reversed(carried)) if reverse_links else tuple(carried)
+        assert target_original is not None
+        return (
+            Exchange(
+                call,
+                trail,
+                req.intake,
+                selected,
+                tuple(observed),
+                selected[1],
+                Reread(tested, req.actor, req.run, retest_pin),
+                previous,
+                original,
+                links,
+            ),
+            target_scope,
+            target_original,
+            interior_pins,
+        )
+
+
+@pytest.mark.parametrize("which", ["probe", "answer", "effect"])
+@pytest.mark.parametrize("trailing_repeat", [False, True])
+def test_same_family_carry_rejects_intervening_content_change_restored(
+    tmp_path: Path,
+    which: Literal["probe", "answer", "effect"],
+    trailing_repeat: bool,
+) -> None:
+    hop = "aba-then-repeat" if trailing_repeat else "aba"
+    item, _, orig, _ = _r3_chain_exchange(tmp_path, which=which, hops=(hop,))
+    view = item.trail.db.check_current(orig)
+    assert view.fate is not None
+    assert view.fate.interruption is None
+    assert view.fate.worst is not None and view.fate.worst.cause == "replaced"
+    assert view.fate.witness("changed") is not None
+    assert (view.fate.witness("repeat") is not None) == trailing_repeat
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+@pytest.mark.parametrize("fault", ["same-parent", "different-recorder"])
+def test_same_family_carry_rejects_same_parent_rewrite_and_provenance_change(
+    tmp_path: Path, fault: str
+) -> None:
+    item, _, orig, _ = _r3_chain_exchange(tmp_path, which="probe", hops=(fault,))
+    view = item.trail.db.check_current(orig)
+    assert view.fate is not None and view.fate.interruption is None
+    if fault == "same-parent":
+        assert view.fate.witness("same") is not None
+        assert view.fate.witness("repeat") is not None
+    else:
+        assert view.fate.witness("changed") is not None
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+def test_same_family_carry_after_d13_correction_rejects_intervening_change(
+    tmp_path: Path,
+) -> None:
+    control, _, orig_ok, _ = _r3_chain_exchange(
+        tmp_path / "control",
+        which="revised-answer",
+        hops=("repeat",),
+        change_run=True,
+    )
+    ok_view = control.trail.db.check_current(orig_ok)
+    assert ok_view.fate is not None
+    assert ok_view.fate.witness("repeat") is not None
+    assert all(kind == "repeat" for kind, _ in ok_view.fate.witnesses)
+    assert decide(control) == Decision("allow")
+
+    bad, _, orig_bad, _ = _r3_chain_exchange(
+        tmp_path / "attack", which="revised-answer", hops=("aba",)
+    )
+    bad_view = bad.trail.db.check_current(orig_bad)
+    assert bad_view.fate is not None
+    assert bad_view.fate.witness("changed") is not None
+    assert bad.call.check().verdict == "allow"
+    assert decide(bad) == Decision("hold", "unanchored", "inspect_effects")
+
+
+def test_ordinary_restart_under_renewed_grant_carries_as_repeat(
+    tmp_path: Path,
+) -> None:
+    item, _, _, _ = _r3_chain_exchange(
+        tmp_path, which="effect", hops=("repeat", "repeat"), change_run=True
+    )
+    db = item.trail.db
+    for link in item.carried:
+        fate = db.check_current(link.original).fate
+        assert fate is not None
+        assert fate.witness("repeat") is not None
+        assert all(kind == "repeat" for kind, _ in fate.witnesses)
+        assert fate.original.provenance.run != item.request.run
+    with patch.object(db, "check_many", wraps=db.check_many) as snapshot:
+        assert decide(item) == Decision("allow")
+    assert snapshot.call_count == 2
+
+
+@pytest.mark.parametrize("phase", ["unresolved", "reserved", "unmeasured"])
+def test_unresolved_or_reserved_record_in_between_holds_as_failed(
+    tmp_path: Path, phase: Literal["unresolved", "reserved", "unmeasured"]
+) -> None:
+    item, _, orig, _ = _r3_chain_exchange(
+        tmp_path,
+        which="probe",
+        hops=(phase,),
+        action="assign" if phase in ("unresolved", "reserved") else "edit",
+    )
+    view = item.trail.db.check_current(orig)
+    assert view.fate is not None
+    expected_class: d.PinClass = "failed" if phase == "unmeasured" else phase
+    assert view.fate.witness(expected_class) is not None
+    assert view.fate.interruption is not None
+    assert view.fate.interruption.cause == "failed"
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "failed", "inspect_effects")
+
+
+def test_view_unproved_holds_in_real_store(tmp_path: Path) -> None:
+    item, _, orig, interior = _r3_chain_exchange(
+        tmp_path, which="probe", hops=("repeat", "repeat")
+    )
+    assert len(interior) == 1
+    mid = interior[0]
+    db = item.trail.db
+    with database.connection(db.root / "history", write=True) as conn:
+        conn.execute("UPDATE ev SET body=x'FF' WHERE p=?", (mid.position,))
+    broken = db.check_current(orig)
+    assert broken.status == "gap"
+    assert broken.gaps == ("incomplete_history",)
+    assert broken.unproved == mid
+    assert db.check_current(item.sources[0].probe).status == "current"
+    assert decide(item) == Decision("hold", "incomplete_history", "reconcile_history")
+
+
+@pytest.mark.parametrize("target", ["live", "history", "scope"])
+def test_synthetic_view_unproved_without_gaps_holds(
+    tmp_path: Path, target: Literal["live", "history", "scope"]
+) -> None:
+    item, old_scope, orig, _ = _r3_chain_exchange(
+        tmp_path, which="probe", hops=("repeat",)
+    )
+    assert decide(item) == Decision("allow")
+    pin = (
+        item.sources[0].probe
+        if target == "live"
+        else orig
+        if target == "history"
+        else old_scope
+    )
+    db = item.trail.db
+    read = db.check_many
+
+    def with_unproved(
+        pins: tuple[d.VersionRef, ...], **kwargs: Any
+    ) -> tuple[d.View, ...]:
+        values = list(read(pins, **kwargs))
+        if pin in pins:
+            idx = pins.index(pin)
+            values[idx] = replace(values[idx], unproved=pin)
+        return tuple(values)
+
+    with patch.object(db, "check_many", side_effect=with_unproved):
+        assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+@pytest.mark.parametrize("which", ["probe", "answer", "effect"])
+def test_cross_family_carry_rejects_intervening_change_inside_new_family(
+    tmp_path: Path, which: Literal["probe", "answer", "effect"]
+) -> None:
+    item, _, orig, _ = _r3_chain_exchange(
+        tmp_path, which=which, hops=("cross", "aba"), omit_mid_link=True
+    )
+    view = item.trail.db.check_current(orig)
+    assert view.fate is not None and not view.fate.witnesses
+    assert view.version == orig
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == Decision("hold", "unanchored", "inspect_effects")
+
+
+@pytest.mark.parametrize("which", ["probe", "answer", "effect", "revised-answer"])
+@pytest.mark.parametrize("reverse_links", [False, True])
+def test_carried_chain_cross_then_same_family_allows(
+    tmp_path: Path,
+    which: Literal["probe", "answer", "effect", "revised-answer"],
+    reverse_links: bool,
+) -> None:
+    item, _, orig, _ = _r3_chain_exchange(
+        tmp_path,
+        which=which,
+        hops=("cross", "repeat"),
+        reverse_links=reverse_links,
+        change_run=True,
+    )
+    orig_view = item.trail.db.check_current(orig)
+    assert orig_view.fate is not None and not orig_view.fate.witnesses
+    assert decide(item) == Decision("allow")
+
+
+@pytest.mark.parametrize(
+    ("hops", "expected"),
+    [
+        (("repeat", "cross"), Decision("allow")),
+        (("aba", "cross"), Decision("hold", "unanchored", "inspect_effects")),
+        (("same-parent", "cross"), Decision("hold", "unanchored", "inspect_effects")),
+        (
+            ("repeat", "cross-then-touch"),
+            Decision("hold", "unanchored", "inspect_effects"),
+        ),
+        (
+            ("repeat", "cross-then-withdraw"),
+            Decision("hold", "revoked", "inspect_effects"),
+        ),
+        (("cross", "aba"), Decision("hold", "unanchored", "inspect_effects")),
+    ],
+)
+def test_carried_chain_proves_every_hop_on_its_own_interval(
+    tmp_path: Path, hops: tuple[str, ...], expected: Decision
+) -> None:
+    item, _, _, _ = _r3_chain_exchange(tmp_path, which="probe", hops=hops)
+    assert item.call.check().verdict == "allow"
+    assert decide(item) == expected
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "dangling",
+        "duplicate-live-current",
+        "duplicate-intermediate-current",
+        "self-link-live",
+        "self-link-historical",
+    ],
+)
+def test_malformed_carry_links_are_refused_with_actionable_reason(
+    tmp_path: Path, fault: str
+) -> None:
+    base_hops = (
+        ("cross", "repeat")
+        if fault == "duplicate-intermediate-current"
+        else ("repeat",)
+    )
+    item, _, orig, _ = _r3_chain_exchange(tmp_path, which="probe", hops=base_hops)
+    db = item.trail.db
+    live_probe = item.sources[0].probe
+    live_body = db.check_current(live_probe).record
+    orig_body = db.check_current(orig).record
+    assert isinstance(live_body, d.Observation) and isinstance(orig_body, d.Observation)
+    if fault == "dangling":
+        assert isinstance(db.clock, clock.ManualClock)
+        now = db.clock.now_ns()
+        extra_scope = db.append(
+            primary.event(
+                "dangling-scope",
+                replace(primary.SCOPE, expires=clock.utc_stamp(now + 10**8)),
+                project=digest("acme"),
+            ),
+            expected_revision=0,
+        ).version
+        extra_orig_body = replace(
+            primary.observation(extra_scope, "evidence"),
+            coverage=live_body.coverage,
+        )
+        extra_orig = db.append(
+            primary.event("dangling-orig", extra_orig_body, project=digest("acme")),
+            expected_revision=0,
+        ).version
+        db.clock.set(now + 10**8)
+        extra_cur = db.append(
+            primary.event(
+                "dangling-cur",
+                replace(extra_orig_body, parent=item.trail.scope),
+                project=digest("acme"),
+            ),
+            expected_revision=0,
+        ).version
+        links = (
+            *item.carried,
+            Link(extra_cur, extra_orig, extra_orig_body, primary.RUN),
+        )
+    elif fault == "duplicate-live-current":
+        assert isinstance(db.clock, clock.ManualClock)
+        now = db.clock.now_ns()
+        extra_scope = db.append(
+            primary.event(
+                "dup-scope",
+                replace(primary.SCOPE, expires=clock.utc_stamp(now + 10**8)),
+                project=digest("acme"),
+            ),
+            expected_revision=0,
+        ).version
+        extra_orig_body = replace(
+            primary.observation(extra_scope, "evidence"),
+            coverage=live_body.coverage,
+        )
+        extra_orig = db.append(
+            primary.event("dup-orig", extra_orig_body, project=digest("acme")),
+            expected_revision=0,
+        ).version
+        db.clock.set(now + 10**8)
+        links = (
+            *item.carried,
+            Link(live_probe, extra_orig, extra_orig_body, primary.RUN),
+        )
+    elif fault == "duplicate-intermediate-current":
+        mid_link = next(link for link in item.carried if link.original == orig)
+        links = (*item.carried, mid_link)
+    elif fault == "self-link-live":
+        links = (*item.carried, Link(live_probe, live_probe, live_body, primary.RUN))
+    else:
+        links = (*item.carried, Link(orig, orig, orig_body, primary.RUN))
+    assert decide(replace(item, carried=links)) == Decision(
+        "hold", "unanchored", "inspect_effects"
+    )
+
+
+def test_carry_chain_cost_stays_at_fixed_batches_across_1_2_and_20_hops(
+    tmp_path: Path,
+) -> None:
+    measurements: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for hop_count, unrelated in ((1, 0), (2, 0), (20, 0), (20, 200)):
+        hops = ("cross",) * max(hop_count - 1, 0) + (
+            ("repeat",) if hop_count > 1 else ("cross",)
+        )
+        item, _, _, _ = _r3_chain_exchange(
+            tmp_path / f"h{hop_count}-u{unrelated}",
+            which="probe",
+            hops=hops,
+            unrelated_records=unrelated,
+        )
+        assert len(item.carried) == hop_count
+        db = item.trail.db
+        with (
+            patch.object(db, "check_many", wraps=db.check_many) as batch,
+            patch.object(
+                challenges, "_carried", wraps=getattr(challenges, "_carried")
+            ) as carried_calls,
+            sql_work() as sql,
+        ):
+            assert decide(item) == Decision("allow")
+        measurements[(hop_count, unrelated)] = (
+            batch.call_count,
+            sql["index_reads"],
+            carried_calls.call_count,
+            sum(len(call.args[0]) for call in batch.call_args_list),
+        )
+    # Fixed store batches and SQL query count across 1, 2, and 20 hops and unrelated history.
+    batches = {v[0] for v in measurements.values()}
+    queries = {v[1] for v in measurements.values()}
+    assert batches == {2}
+    assert len(queries) == 1
+    # Work in challenges.py grows strictly with link count, not unrelated history.
+    assert measurements[(1, 0)][2] == 1
+    assert measurements[(2, 0)][2] == 2
+    assert measurements[(20, 0)][2] == 20
+    assert measurements[(20, 200)][2] == 20
+    assert measurements[(20, 0)][3] == measurements[(20, 200)][3]

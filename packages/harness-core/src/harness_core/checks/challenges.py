@@ -183,6 +183,7 @@ def _origin(link: Link, view: d.View) -> d.PinFate:
 
 def _ended_scope(scope: d.VersionRef, grant: d.View) -> None:
     """Require ordinary expiry or uninterrupted renewal through 4A's shared rule."""
+    _require(not grant.gaps and grant.unproved is None)
     if claims.scope_ended(scope, grant):
         return
     fate = grant.fate
@@ -199,14 +200,14 @@ def _ended_scope(scope: d.VersionRef, grant: d.View) -> None:
     raise _Refusal("unanchored")
 
 
-def _carried(link: Link, fate: d.PinFate, current: d.View, observed: d.View) -> None:
-    """Require clean history from the authenticated original to the named current record."""
+def _carried(
+    link: Link, fate: d.PinFate, record: d.Record | None, observed: d.View
+) -> None:
+    """Require clean history from the authenticated original to the named target record."""
     pin, body = link.original, link.body
-    record = current.record
-    _require(
-        isinstance(record, d.Observation | d.PremiseCheckpoint)
-        and replace(body, parent=record.parent) == record
-    )
+    if not isinstance(record, d.Observation | d.PremiseCheckpoint):
+        raise _Refusal("unanchored")
+    _require(replace(body, parent=record.parent) == record)
     if reason := _adverse(fate.interruption):
         raise _Refusal(reason)
     _require(observed.record is not None, "revoked")
@@ -217,13 +218,18 @@ def _carried(link: Link, fate: d.PinFate, current: d.View, observed: d.View) -> 
             and fate.first is not None
             and fate.worst is not None
             and fate.worst.cause == "replaced"
+            and fate.witness("repeat") is not None
+            and all(kind == "repeat" for kind, _ in fate.witnesses)
         )
     else:
         _require(
-            observed.version == pin
+            link.current.revision == 1
+            and body.parent != record.parent
+            and observed.version == pin
             and observed.record == body
             and fate.first is None
             and fate.worst is None
+            and not fate.witnesses
         )
 
 
@@ -287,6 +293,7 @@ def _order(
     originals = {p: p for p in pins}
     _require(len({p.position for p in pins}) == len(pins), "checklist-only")
     revisions: dict[d.VersionRef, tuple[Link, d.PinFate, d.View]] = {}
+    carries: dict[d.VersionRef, tuple[Link, d.PinFate, d.View]] = {}
     for link in item.links:
         pin, body = link.original, link.body
         view = history[pin]
@@ -297,6 +304,7 @@ def _order(
             and _belongs(pin, body.parent)
             and view.status == "invalidated"
             and not view.gaps
+            and view.unproved is None
         )
         fate = _origin(link, view)
         if body.parent != sender.scope:
@@ -305,12 +313,19 @@ def _order(
             _require(link.current not in revisions)
             revisions[link.current] = (link, fate, view)
         else:
-            _require(
-                body.parent != sender.scope
-                and originals.get(link.current) == link.current
-            )
-            _carried(link, fate, views[link.current], view)
-            originals[link.current] = pin
+            _require(body.parent != sender.scope and link.current not in carries)
+            carries[link.current] = (link, fate, view)
+
+    for p in pins:
+        cur = p
+        cur_body = views[p].record
+        while cur in carries:
+            link, fate, view = carries.pop(cur)
+            _carried(link, fate, cur_body, view)
+            cur = link.original
+            cur_body = link.body
+        originals[p] = cur
+    _require(not carries)
 
     _require(
         len({p.position for p in originals.values()}) == len(pins), "checklist-only"
@@ -354,6 +369,7 @@ def _evaluate(
             and view.version == pin
             and view.status == "current"
             and not view.gaps
+            and view.unproved is None
             and view.invalidation is None
             and view.provenance is not None
         )
@@ -470,6 +486,7 @@ def check_challenges(
                 type(link) is Link
                 and type(link.current) is d.VersionRef
                 and type(link.original) is d.VersionRef
+                and link.original != link.current
                 and type(link.body) in (d.PremiseCheckpoint, d.Observation)
                 and type(link.run) is str
                 for link in step.links
