@@ -116,7 +116,9 @@ def test_unavailable_group_listing_preserves_observed_tests(
     assert out.count("Clean-up could not be verified.") == 2
 
 
-def terminal_command(checkout: Repo, *args: str) -> tuple[int, bytes]:
+def terminal_command(
+    checkout: Repo, *args: str, answers: bytes = b"y\n" * 8
+) -> tuple[int, bytes]:
     import errno
     import select
     import time
@@ -136,7 +138,7 @@ def terminal_command(checkout: Repo, *args: str) -> tuple[int, bytes]:
         )
         os.close(slave)
         slave = -1
-        os.write(master, b"y\n" * 8)
+        os.write(master, answers)
         end = time.monotonic() + 45
         while True:
             left = end - time.monotonic()
@@ -198,3 +200,58 @@ def test_observer_uses_supported_ini_access(checkout: Repo, collect: bool) -> No
     assert observed.code == 0 and observed.gap is None
     assert observed.report and len(observed.report.selected) == 1
     assert len(observed.report.attempts) == (0 if collect else 1)
+
+
+def test_approved_optional_skip_allows_a_chain_without_claiming_a_pass(
+    checkout: Repo,
+) -> None:
+    from .test_project_resolution import configure
+
+    checkout.add(
+        "test_demo.py",
+        """import os
+import pytest
+
+@pytest.mark.skipif(os.path.exists('skip-one'), reason='alternate unavailable')
+def test_one():pass
+def test_two():pass
+@pytest.mark.skipif(os.path.exists('skip-three'), reason='needs a service')
+def test_three():pass
+""",
+    )
+    configure(checkout)
+    rc, output = terminal_command(
+        checkout,
+        "check",
+        "approve",
+        "--optional",
+        "3=1",
+        answers=b"y\ny\nservice unavailable on some machines\ny\ny\n",
+    )
+    assert rc == 0 and b"Why may case 3 be skipped if case 1 passes?" in output
+    entry = [sys.executable, "-m", "harness_cli", "check"]
+    _, out = checkout.call(entry)
+    assert "3 of 3 passed. Exit 0." in out
+    checkout.add("skip-three", "")
+    checkout.commit()
+    rc, out = checkout.call(entry, ok=None)
+    assert "2 of 3 passed. 1 skipped. Exit 0." in out
+    assert "1 approved skip through " in out and "3 of 3 passed." not in out
+    assert rc == 0
+    _, saved = checkout.call([sys.executable, "-m", "harness_cli", "status"])
+    assert "2 of 3 passed. 1 skipped." in saved and "1 approved skip" in saved
+    checkout.add("test_more.py", "def test_new(): pass\n")
+    checkout.commit()
+    _, out = checkout.call(entry)
+    assert "1 new test passed" in out and "3 of 3" not in out
+    checkout.add("test_more.py", "import pytest\ndef test_new(): pytest.skip()\n")
+    checkout.commit()
+    _, out = checkout.call(entry, ok=3)
+    assert "Whole suite not verified." in out
+    checkout.add("test_more.py", "def test_new(): pass\n")
+    checkout.add("skip-one", "")
+    checkout.commit()
+    _, out = checkout.call(entry, ok=3)
+    assert "Coverage incomplete." in out and "1 approved skip" not in out
+    _, help_text = checkout.call([*entry, "--help"])
+    assert "approved skip" in help_text and "substitute" in help_text

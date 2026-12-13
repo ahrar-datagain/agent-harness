@@ -342,6 +342,7 @@ def test_scoped_skip_and_expiry(tmp_path: Path) -> None:
     )
     observed = b.finish(b.begin(SNAP), execution(report("passed", "skipped")))
     assert observed.outcome.verdict == "allow" and not observed.approved_pass
+    assert observed.successful and not observed.accepted
     assert b.latest().outcome.waived
     b.store.clock.set(50 * 10**9)
     assert b.latest().outcome == observed.outcome
@@ -377,6 +378,7 @@ def test_use_an_optional_exception_only_for_a_skip(
     saved = book.finish(book.begin(SNAP), execution(report("passed", actual)))
     assert saved.outcome.reason == reason
     assert saved.approved_pass == positive
+    assert saved.successful == (actual in ("passed", "skipped"))
     assert saved.result.approved_inventory == signed == book.previous().inventory
     assert bool(saved.outcome.waivers) == (actual == "skipped")
     assert book.latest() == saved
@@ -412,6 +414,7 @@ def test_new_skip_after_an_exception_ends_is_required(tmp_path: Path) -> None:
         )
         reading = b.finish(b.begin(SNAP), e)
         assert reading.outcome.reason == reason
+        assert reading.successful == (moment < 50)
         if moment >= 50:
             assert len(reading.outcome.required) == 2
             assert not reading.outcome.waivers

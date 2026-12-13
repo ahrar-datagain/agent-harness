@@ -275,15 +275,8 @@ class Reading:
 
     @property
     def successful(self) -> bool:
-        """A shell chain needs the complete suite, including every addition."""
-        return (
-            self.accepted
-            and self.outcome is not None
-            and self.result is not None
-            and self.outcome.verdict == "allow"
-            and self.outcome.status == "complete"
-            and all(a.outcome == "passed" for a in self.result.attempts)
-        )
+        """A shell chain needs the whole suite, with any approved skips honored."""
+        return self._satisfied(whole=True)
 
     @property
     def approved_pass(self) -> bool:
@@ -291,7 +284,10 @@ class Reading:
 
     @property
     def accepted(self) -> bool:
-        """A narrow local count. Never change the grade of the complete batch."""
+        """The displayed pass count never credits a skip."""
+        return self._satisfied(whole=False)
+
+    def _satisfied(self, *, whole: bool) -> bool:
         m = self.result
         o = self.outcome
         if (
@@ -327,18 +323,22 @@ class Reading:
             or len(m.discovered) != len(rows)
         ):
             return False
+        complete = o.status == "complete" and o.verdict == "allow"
+        approved = set(self.plan.cases)
+        if not approved.issubset(rows) or (whole and not complete):
+            return False
         expected_failures = set(self.plan.xfails)
-        for key in self.plan.cases:
-            a = rows.get(key)
-            if (
-                not a
-                or a.outcome != "passed"
-                or not a.called
-                or a.number != 1
-                or key in expected_failures
-            ):
+        for key in rows if whole else approved:
+            a = rows[key]
+            if a.number != 1:
                 return False
-        if o.status == "complete" and o.verdict == "allow":
+            # Coverage verifies the substitute, environment and expiry at
+            # finish. Only an approved case can use that exact exception.
+            if whole and a.outcome == "skipped" and key in approved and key in o.waived:
+                continue
+            if a.outcome != "passed" or not a.called or key in expected_failures:
+                return False
+        if complete:
             return True
         # A skip or expected failure outside the approved list is still a
         # whole-suite hold. This sentence can only describe the signed floor.

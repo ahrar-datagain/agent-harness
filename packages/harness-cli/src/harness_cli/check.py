@@ -619,7 +619,7 @@ def run(argv: Sequence[str]) -> int:
         if list(argv) in (["-h"], ["--help"]):
             print(_USAGE)
             print(
-                "Exit 0 for a saved pass including all new tests or a successful result-only command, 3 if the command succeeded but the check is incomplete or unsaved, 2 if it did not start. Other command exits are preserved.\nRedirected pytest output masks --env values of five characters or more. Shorter values are visible."
+                "Exit 0 for a saved result when all required and new tests pass and each optional test passes or has a current approved skip with a passing substitute. A successful saved result-only command also returns 0. Exit 3 if the command succeeded but the check is incomplete or unsaved, 2 if it did not start. Other command exits are preserved.\nRedirected pytest output masks --env values of five characters or more. Shorter values are visible."
             )
             return 0
         if argv[0] != "approve":

@@ -296,7 +296,7 @@ def test_visible_optional_period_and_dated_history(
     if custom is not None:
         args.extend(["--optional-days", str(custom)])
     assert main(args) == 0
-    assert main(["check"]) == 3
+    assert main(["check"]) == 0
     read = recorder(open_project()).latest()
     assert read is not None
     end = read.plan.exceptions[0].expires
