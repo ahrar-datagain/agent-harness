@@ -1,6 +1,12 @@
 # Roles and effort
 
-The lead runs at max and is never delegated.
+The lead is the top-level session. A change of model leaves the role unchanged.
+Only the lead may push with the owner's authorization. Delegates return the
+commit and verification results to the lead. Keep project review rules in force.
+
+Use the [role benchmark](../benchmarks/README.md) to compare a lead or a
+specialist against the current choice on matching tasks. The lead runs at
+max and is never delegated.
 For each child, choose a capability class for the role and an effort tier for the work.
 Record the tier and the reason in both the child's title and the ticket.
 For example: `Trace duplicate payments (max: risk of charging twice)`.
