@@ -1,0 +1,17 @@
+{
+  "engine": "PostgreSQL 18",
+  "operation": "one search page",
+  "mode": "warm",
+  "limits": {"estimate_factor": 10},
+  "after": {
+    "revision": "candidate",
+    "samples": [
+      {"items": 1, "calls": {"database": 6}, "correct": true, "elapsed_ms": 8,
+       "plan": [{"Plan": {"Plan Rows": 1, "Actual Rows": 1, "Actual Loops": 1,
+                 "Shared Hit Blocks": 3, "Shared Read Blocks": 1}}]},
+      {"items": 1000, "calls": {"database": 6}, "correct": true, "elapsed_ms": 35,
+       "plan": [{"Plan": {"Plan Rows": 65, "Actual Rows": 13032, "Actual Loops": 1,
+                 "Shared Hit Blocks": 401, "Shared Read Blocks": 9}}]}
+    ]
+  }
+}

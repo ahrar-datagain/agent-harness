@@ -196,7 +196,7 @@ uv run harness skills validate
 
 Expect `Changed release-notes` and a refreshed manifest. Validation checks
 without writing. Both commands should report one more skill than you
-started with. If you started with three skills, expect `ok: 4 skills`.
+started with. If you started with eight skills, expect `ok: 9 skills`.
 
 If you created a private list, confirm the checker can find it.
 
@@ -262,7 +262,7 @@ manifest and retry in a fresh conversation.
 Then try “Turn these changes into release notes” without selecting the
 skill. Try “Review the code that generates release notes” separately.
 Only the first should produce a draft. Check the actual result and any
-side effects. See [the three shipped workflows](skill-checks.md) for
+side effects. See [the shipped workflows](skill-checks.md) for
 further examples. Revisit the instructions after real misses and trim
 workarounds that are no longer needed.
 

@@ -6,13 +6,23 @@ check the result.
 
 | Skill | Try saying | What to expect |
 | --- | --- | --- |
-| [Centaur](skills/centaur/SKILL.md) | “Check whether this fix actually reached the running app.” | Check the evidence before acting or reporting. Also applies throughout other tasks. |
+| [Centaur](skills/centaur/SKILL.md) | “Trace why this customer sees the wrong result.” | Find the first divergence from a working case. Check evidence throughout a task. |
 | [Council](skills/council/SKILL.md) | “Run council on this diff. Report only.” | Three independent providers review one target. Only a direct request for council starts it. |
-| [Session Retro](skills/session-retro/SKILL.md) | “Session retro on this chat. What should I change in the next brief?” | A private recommendation with evidence and a reusable prompt. |
+| [Session Retro](skills/session-retro/SKILL.md) | “Compare these two retrospectives. Are we repeating the same mistakes?” | A private comparison with coverage, limits and a reusable prompt. |
+| [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile active work, missing changes, owners and acceptance. A draft transfers no authority. |
+| [Release Status](skills/release-status/SKILL.md) | “Did this fix reach users?” | Trace the change through source, checks, deployment and observed behavior. |
+| [Query Cost](skills/query-cost/SKILL.md) | “Does this search scale to 1,000 items?” | Compare whole-operation counts with actual work inside the query. |
+| [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
+| [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
 
 Council uses Centaur to check findings. It needs three eligible providers
-and consumes review quota. Session Retro can also produce a private HTML
-report with Python 3.10 or later. See [examples and boundaries](docs/skill-checks.md).
+and consumes review quota. Session Retro and Query Cost include optional
+offline tools for Python 3.10 or later. Checkout Audit has a manual procedure
+and an optional Git helper that uses the harness environment.
+
+Use the project's existing settings for branches, environments, budgets,
+tools and document destinations. No skill requires a particular hosting
+service. See [examples and boundaries](docs/skill-checks.md).
 
 Installing skills links their folders and leaves your agent settings alone.
 You can also turn on [optional checks and shared rules](#optional-checks-and-shared-rules).
@@ -41,7 +51,7 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Expect `ok: 3 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+Expect `ok: 8 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
 The preview lists links for detected agents. If none appear, set up an agent
 and preview again. To install all skills, run
 

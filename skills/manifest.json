@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 5606,
+        "bytes": 6499,
         "path": "SKILL.md",
-        "sha256": "218d2e07969bbb744a2ab69d05d512ea3085af99740f5757e056209266deaf86"
+        "sha256": "4f192873209e5350bfcd9ff2ce48c21f39fa18a35389ae29ca1d98e7cde97970"
       },
       {
         "bytes": 6212,
@@ -24,9 +24,31 @@
         "sha256": "2c938409d8310a415fbf8297b918035c708d0610270ee040a3725e66469184db"
       },
       {
-        "bytes": 8739,
+        "bytes": 8933,
         "path": "references/lead-playbook.md",
-        "sha256": "9ecc7d7bfc9d8f9d33806b908b7a587b9f2778462e082379c0ed1c2095751f68"
+        "sha256": "852769d57b458eac70505949fdc6944c4155aacf80735ce91c52534b1b2a3795"
+      },
+      {
+        "bytes": 4333,
+        "path": "references/workflow.md",
+        "sha256": "91d52f21dde3b24fe56cdfe805d6497cd358840377b4229c7a04a61770c70935"
+      }
+    ],
+    "checkout-audit": [
+      {
+        "bytes": 2725,
+        "path": "SKILL.md",
+        "sha256": "698a88d84aa435216753a39c7b6fca9f266a3340c9e3c3a774c797136696346f"
+      },
+      {
+        "bytes": 2922,
+        "path": "references/git.md",
+        "sha256": "e4810b4dc06a67ddc3ba080c939d2bd51ec7d704e3405f5d31026e52c1ea8bd2"
+      },
+      {
+        "bytes": 9741,
+        "path": "scripts/audit.py",
+        "sha256": "4b8baf874f4806eb8b29ff6234a336cdf93adc4c6fd2feb388e860607c0623d2"
       }
     ],
     "council": [
@@ -36,26 +58,87 @@
         "sha256": "8095f9a9f97d074131f6a2ce09b952d12c18b36f09f4e5df0517c4e64e82c851"
       },
       {
-        "bytes": 3551,
+        "bytes": 3909,
         "path": "SKILL.md",
-        "sha256": "b1e552c2039f8589900b5e5e0744f725dd60bf5b1a52af475eaafac00d3a5607"
+        "sha256": "0e2a0059f6a4a18d5c955f597e6420b1f27ecfc487170de3e9b515a3ae62ec6d"
       },
       {
         "bytes": 867,
         "path": "references/hosts/t3-code.md",
         "sha256": "0f2216dd1a26b2a2be866125765ca523ba4e639520803b85d8058f1a2ee581cc"
+      },
+      {
+        "bytes": 1805,
+        "path": "references/recurrence.md",
+        "sha256": "53aa6aa62232a70dd0ee1e897d154e1ea247242421af451a298fcc0055f33882"
+      }
+    ],
+    "lead-handoff": [
+      {
+        "bytes": 3434,
+        "path": "SKILL.md",
+        "sha256": "87a41279aa8cbe97de41ab62ac7437af159e153da1564a1effc0e8d792a8fc57"
+      },
+      {
+        "bytes": 1623,
+        "path": "references/hosts/t3-code.md",
+        "sha256": "772b5e7484b9c5f2ff674d5e49fa5dd583ae831413bdd6e0b9156f72d4ad0934"
+      },
+      {
+        "bytes": 1922,
+        "path": "references/record.md",
+        "sha256": "92e85e4b5eb886523ac850d6bf17bf892bd2641fc75905fb1106a33c77f858d5"
+      }
+    ],
+    "query-cost": [
+      {
+        "bytes": 3063,
+        "path": "SKILL.md",
+        "sha256": "e6851055e18145fa31fb526014f2cb3d482d343e0c667b66fe9eeee5dcaeae97"
+      },
+      {
+        "bytes": 3202,
+        "path": "references/measurements.md",
+        "sha256": "9e0f231197975d6a20a7a46f4fa77f19e3d5444427b597df23a40a9e8640a89f"
+      },
+      {
+        "bytes": 657,
+        "path": "references/sample.json",
+        "sha256": "944a3a2348f1bdba7562ba273ff9e3a83f82b6d8568e89f74c327333b6e3d65e"
+      },
+      {
+        "bytes": 8850,
+        "path": "scripts/compare.py",
+        "sha256": "f7540e6b1bb1fcd8f2813a6e628c64d45984fab5d20d4a27880068f028b3a519"
+      }
+    ],
+    "release-status": [
+      {
+        "bytes": 3164,
+        "path": "SKILL.md",
+        "sha256": "19480b6177d16845c1b0eb0b9e1727821b70bc8d18aa270602f587bab0c9e58a"
+      },
+      {
+        "bytes": 2320,
+        "path": "references/evidence.md",
+        "sha256": "caf7c835ac4c478f2647e2f382b9bff3b5cc1c84d8bf47ad425a4680c1562955"
       }
     ],
     "session-retro": [
       {
-        "bytes": 3666,
+        "bytes": 4031,
         "path": "SKILL.md",
-        "sha256": "dfdf8c2b8b294607d71ec51597cc3c266819eeeb96ebbd32b2e8b84d5a80fdea"
+        "sha256": "d800e1c6d6acabf4a82e3e0b26c7b3815288ccfcbe0acac2e1b7c3f7761ffcbe"
       },
       {
         "bytes": 3069,
         "path": "assets/report.css",
         "sha256": "389e7659f841d92522c689e14b764c75564fcbd04f97d5f07bc89b24833cbcad"
+      },
+      {
+        "bytes": 3211,
+        "path": "references/compare.md",
+        "sha256": "31995ac40497081c7d39fe124f6e8a15ae1a4346f61c30a159b52d597315ea61"
       },
       {
         "bytes": 1720,
@@ -68,14 +151,26 @@
         "sha256": "05511e280ee721e40f64cf97bac900c6df9beae002a09c3478310ccd27aad8d4"
       },
       {
-        "bytes": 3039,
+        "bytes": 3124,
         "path": "references/report.md",
-        "sha256": "c41eddd72cc85029f73c0196e0f80154eeafd3ee9e4bdada4e878dac6648aecd"
+        "sha256": "227cde23c8b982237728f8e9c4d9c45e793e849b07d190717ec66ce60ebec243"
       },
       {
-        "bytes": 8462,
+        "bytes": 12249,
         "path": "scripts/report.py",
-        "sha256": "f11bdd8d63f38936733c6f84649a2fdb101ee92c1ee786fe2429ee8878588df0"
+        "sha256": "e7431953ca08af8899c8bb26b183f2cb822e6f3f680f1093a804098aa20bf30a"
+      }
+    ],
+    "stakeholder-brief": [
+      {
+        "bytes": 2426,
+        "path": "SKILL.md",
+        "sha256": "c30696b5baf877b93a0b3230850648a9e8a1393db97b5883100bec62a15e3864"
+      },
+      {
+        "bytes": 1631,
+        "path": "references/examples.md",
+        "sha256": "deabddc9284f275859754fbf1e0ce206633405032b2905e0cb30a6c0dab2be5f"
       }
     ]
   }

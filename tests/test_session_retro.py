@@ -140,3 +140,69 @@ def test_private_file_no_replace_or_partial_on_invalid_data(tmp_path: Path) -> N
     with pytest.raises(FileExistsError):
         write(target, body.replace("again", "something new"))
     assert target.read_bytes() == before
+
+
+def comparison_example() -> dict[str, Any]:
+    doc = (SKILL / "references" / "compare.md").read_text(encoding="utf-8")
+    return json.loads(doc.split("```json\n", 1)[1].split("\n```", 1)[0])
+
+
+def test_compare_successive_reports_preserves_denominators() -> None:
+    doc = comparison_example()
+    output = REPORT["render"](json.dumps(doc))
+    assert (
+        "Earlier 2 of 4, now 1 of 5" in output
+        and "Lower by 30.0 percentage points" in output
+    )
+    assert "1 of 6" not in output
+    doc["sessions"] = [{"id": f"S{i}", "friction": []} for i in range(1, 6)] + [
+        {"id": "S6"}
+    ]
+    doc["sessions"][0]["friction"] = ["Owner missing", "Owner missing"]
+    assert REPORT["render"](json.dumps(doc)) == output
+    doc["sessions"][0]["friction"] = []
+    assert "Lower by 50.0" in REPORT["render"](json.dumps(doc))
+    doc["sessions"] = [{"id": "S1", "friction": ["Owner missing"]}]
+    assert "Higher by 50.0" in REPORT["render"](json.dumps(doc))
+
+
+def test_missing_evidence_and_unmatched_scopes_withhold_the_change() -> None:
+    doc = comparison_example()
+    comp = doc["comparison"]
+    comp["comparable"] = False
+    assert "Different conditions. Change withheld" in REPORT["render"](json.dumps(doc))
+    comp["comparable"] = True
+    comp["track"][0]["use_verified"] = False
+    assert "Skill use unverified. Change withheld" in REPORT["render"](json.dumps(doc))
+    comp["track"][0]["use_verified"] = True
+    unassessed: list[object] = [
+        {"total": 5},
+        {"total": 5, "friction": {"assessed": 4, "counts": {}}},
+        [{"id": "S1"}],
+    ]
+    for sessions in unassessed:
+        doc["sessions"] = sessions
+        output = REPORT["render"](json.dumps(doc))
+        assert (
+            "Missing assessment. Change withheld" in output and "now unknown" in output
+        )
+        assert "percentage points" not in output
+
+
+def test_comparison_refuses_invalid_denominators_and_escapes_text() -> None:
+    doc = comparison_example()
+    sample = doc["comparison"]["earlier"]["sessions"]["friction"]
+    sample["assessed"] = 5
+    with pytest.raises(ValueError):
+        REPORT["render"](json.dumps(doc))
+    sample["assessed"] = 1
+    with pytest.raises(ValueError):
+        REPORT["render"](json.dumps(doc))
+    sample["assessed"] = 4
+    doc["comparison"]["track"][0]["skill"] = "<test>"
+    doc["comparison"]["basis"] = "a & b"
+    output = REPORT["render"](json.dumps(doc))
+    assert "&lt;test&gt;" in output and "a &amp; b" in output and "<test>" not in output
+    doc["comparison"]["track"] *= 2
+    with pytest.raises(ValueError):
+        REPORT["render"](json.dumps(doc))

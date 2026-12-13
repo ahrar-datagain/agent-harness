@@ -12,9 +12,18 @@ from the actual request and applicable rules.
 
 When another skill needs a check, return the evidence to that workflow.
 If the host lists only names, read the matching skill's description before
-acting. Look for `session-retro` for lessons across sessions and `council`
-only for a direct council request. A mention, quotation or question about a
-skill grants no authority to run it.
+acting. Use installed skills for the specific job when requested or relevant.
+A mention, quotation or question about a skill grants no authority to run it.
+
+| Need | Related workflow |
+| --- | --- |
+| Transfer or resume unfinished work | `lead-handoff` |
+| Verify what shipped or which build is live | `release-status` |
+| Investigate database work at different sizes | `query-cost` |
+| Identify local work at risk before a sync | `checkout-audit` |
+| Draft a document for a client or colleague | `stakeholder-brief` |
+| Learn from past sessions | `session-retro` |
+| Direct request to run a council on a target | `council` |
 
 ## Check the next decision
 
@@ -57,6 +66,12 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
   constraint. Test a competing explanation. After two questions yield no
   new evidence, mark the gap **UNPROVEN** and name what would settle it.
   Explain what a retry, larger limit or disabled feature actually changes.
+- **For a business complaint**, [trace the workflow](references/workflow.md)
+  through the UI, request, service, stored relationships, effective settings
+  and history. Find the first divergence from a working case.
+- **For walkthroughs and interface reviews**, use the same [operator checks](references/workflow.md)
+  with the available Harness, Impeccable or Interface Design skill. Check
+  recovery, effort and the final result for each affected role.
 - **In every review**, reproduce each finding on the reviewed version.
   Check severity both ways, find why it escaped and add a check that detects
   it. For a repeated failure, map paths, states, races and cost before another

@@ -3,8 +3,10 @@
 You choose whether to add the team's instructions. They apply across projects in each agent home you enroll. Your personal instructions stay outside a marked block. You can remove the block later.
 
 The [team instructions](../team/agents.md) cover configurability before
-customization. For example, an administrator can change a customer's export
-columns through the product while the same software serves every customer.
+customization and [operator workflow checks](../skills/centaur/references/workflow.md).
+For example, an administrator can change a customer's export columns
+through the product. Verify the actual download and what it takes to
+produce it, including a retry after failure.
 The instructions guide the agent. They do not change any product settings.
 
 Run these commands from the harness checkout. If an older checkout reports

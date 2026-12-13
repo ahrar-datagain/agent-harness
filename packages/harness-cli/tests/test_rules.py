@@ -295,6 +295,7 @@ def test_preserve_edits(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 # Append the new version and SHA-256 here in the same commit as team/agents.md.
 TEAM_VERSIONS: dict[int, str] = {
     1: "7b08326441d4aa0a5bbb63dc3388318fb8d83a9c11eccea4ff35b0bd870ec714",
+    2: "854b59d30661b97819c5a9d025ee5e84f066776b5b7a5eec8389a0c47f81efc2",
 }
 
 

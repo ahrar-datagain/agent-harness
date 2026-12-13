@@ -1,6 +1,6 @@
 ---
 name: "session-retro"
-description: "Use for a session retro, recurring friction in coding chats, or turning an insights report into a better workflow. Skip routine status updates, code reviews and requests only to summarize a chat."
+description: "Use for a session retro, recurring friction, comparing retrospectives or checking whether a new skill helped. Skip routine status, code review and simple chat summaries."
 ---
 
 # Session Retro
@@ -41,6 +41,14 @@ account details, paths, raw prompts, private links, code or tool output.
    Separate deliberate failing tests from tool failures, revised scope from
    misunderstandings, and reviewer catches from shipped defects. Never
    invent satisfaction, time saved or unseen results.
+
+## Compare successive reviews when requested
+
+Use the [comparison guide](references/compare.md) for before-and-after
+reviews. Look for actual use of the new skill. Compare distinct affected
+sessions among those assessed for the same problem. Keep the denominators
+visible and withhold a direction when the groups or evidence do not match.
+An observed decrease alone cannot establish cause.
 
 ## Return a useful next step
 

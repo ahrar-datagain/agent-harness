@@ -6,9 +6,10 @@ import os
 import re
 import sys
 from collections import Counter
+from fractions import Fraction
 from html import escape
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 OUTCOMES = {
     "fully": "Fully met",
@@ -61,11 +62,22 @@ def labels(value: object) -> dict[str, object]:
     return unique([(text(k), v) for k, v in fields(value).items()])
 
 
-def summarize(
-    value: object, charts: dict[str, dict[str, int]]
-) -> tuple[int | None, dict[str, int]]:
+class Coverage(NamedTuple):
+    total: int | None
+    ratings: dict[str, int]
+    assessed: int
+    affected: dict[str, int]
+    per_session: bool
+
+    def rate(self, issue: str) -> Fraction | None:
+        if not self.assessed or (not self.per_session and issue not in self.affected):
+            return None
+        return Fraction(self.affected.get(issue, 0), self.assessed)
+
+
+def summarize(value: object, charts: dict[str, dict[str, int]]) -> Coverage:
     if not isinstance(value, list):
-        data = fields(value, "total outcomes")
+        data = fields(value, "total outcomes friction")
         total = count(data["total"]) if "total" in data else None
         ratings = counts(data["outcomes"]) if "outcomes" in data else {}
         if "outcomes" in data and ratings.keys() != OUTCOMES.keys():
@@ -74,12 +86,24 @@ def summarize(
             raise ValueError("missing session coverage")
         if total is not None and sum(ratings.values()) > total:
             raise ValueError("more ratings than sessions")
-        return total, ratings
+        measured = fields(data.get("friction", {}), "assessed counts")
+        assessed = count(measured.get("assessed")) if "friction" in data else 0
+        affected = counts(measured.get("counts")) if "friction" in data else {}
+        if (total is not None and assessed > total) or any(
+            n > assessed for n in affected.values()
+        ):
+            raise ValueError("friction exceeds session coverage")
+        if affected:
+            if "Friction by session" in charts:
+                raise ValueError("duplicate chart")
+            charts["Friction by session"] = affected
+        return Coverage(total, ratings, assessed, affected, False)
 
     seen: set[str] = set()
     outcomes: Counter[str] = Counter()
     goals: Counter[str] = Counter()
     friction: Counter[str] = Counter()
+    assessed = 0
     for entry in cast(list[object], value):
         row = fields(entry, "id goal outcome friction")
         label = text(row.get("id"))
@@ -93,14 +117,16 @@ def summarize(
             if outcome not in OUTCOMES:
                 raise ValueError("unknown outcome")
             outcomes[outcome] += 1
-        tags = dict.fromkeys(text(v) for v in items(row.get("friction", [])))
-        friction.update(tags.keys())
+        if "friction" in row:
+            assessed += 1
+            tags = dict.fromkeys(text(v) for v in items(row["friction"]))
+            friction.update(tags.keys())
     for name, group in (("Goals by session", goals), ("Friction by session", friction)):
         if group:
             if name in charts:
                 raise ValueError("duplicate chart")
             charts[name] = dict(group.most_common())
-    return len(seen), dict(outcomes)
+    return Coverage(len(seen), dict(outcomes), assessed, dict(friction), True)
 
 
 def chart(name: str, values: dict[str, int]) -> str:
@@ -138,16 +164,74 @@ def action(entry: object) -> str:
     )
 
 
+REPORT_FIELDS = "scope summary sessions stats charts keep actions limits comparison"
+
+
+def comparison(value: object, current: Coverage) -> str:
+    config = fields(value, "earlier comparable basis track")
+    prior = fields(config.get("earlier"), REPORT_FIELDS)
+    earlier = summarize(prior.get("sessions"), {})
+    comparable = config.get("comparable")
+    tracked = items(config.get("track"))
+    if type(comparable) is not bool or not tracked:
+        raise ValueError("comparison needs a comparability decision and tracked issues")
+    seen: set[tuple[str, str]] = set()
+    results: list[str] = []
+    for item in tracked:
+        row = fields(item, "skill issue use_verified")
+        skill, issue = text(row.get("skill")), text(row.get("issue"))
+        verified = row.get("use_verified")
+        if type(verified) is not bool or (skill, issue) in seen:
+            raise ValueError("give each skill and issue pair one use verification")
+        seen.add((skill, issue))
+        rates = [sample.rate(issue) for sample in (earlier, current)]
+        counts = [
+            f"{sample.affected.get(issue, 0):,} of {sample.assessed:,}"
+            if rate is not None
+            else "unknown"
+            for sample, rate in zip((earlier, current), rates)
+        ]
+        before, after = rates
+        if not comparable:
+            conclusion = "Different conditions. Change withheld."
+        elif before is None or after is None:
+            conclusion = "Missing assessment. Change withheld."
+        elif not verified:
+            conclusion = "Skill use unverified. Change withheld."
+        elif after == before:
+            conclusion = "Same rate."
+        else:
+            delta = abs(after - before) * 100
+            magnitude = (
+                f"{float(delta):.1f}" if delta >= Fraction(1, 10) else "less than 0.1"
+            )
+            direction = "Lower" if after < before else "Higher"
+            conclusion = f"{direction} by {magnitude} percentage points."
+        results.append(
+            f"{skill} — {issue}. Earlier {counts[0]}, now {counts[1]} assessed sessions. {conclusion}"
+        )
+    return (
+        "<section><h2>Changes since the last review</h2>"
+        f"<p>Earlier review covered {escape(text(prior.get('scope')))}</p>"
+        f"<p>{escape(text(config.get('basis')))}</p>"
+        + "<ul>"
+        + "".join(f"<li>{escape(line)}</li>" for line in results)
+        + "</ul>"
+        + '<p class="caption">Observed changes alone cannot establish what caused them.</p></section>'
+    )
+
+
 def render(raw: str) -> str:
     doc = fields(
         json.loads(raw, object_pairs_hook=unique),
-        "scope summary sessions stats charts keep actions limits",
+        REPORT_FIELDS,
     )
     scope = escape(text(doc.get("scope")))
     summary = escape(text(doc.get("summary")))
     stats = counts(doc.get("stats", {}))
     charts = {k: counts(v) for k, v in labels(doc.get("charts", {})).items()}
-    total, ratings = summarize(doc.get("sessions"), charts)
+    coverage = summarize(doc.get("sessions"), charts)
+    total, ratings = coverage.total, coverage.ratings
     rated = sum(ratings.values())
     metrics: dict[str, str] = {}
     if total is not None and not ratings:
@@ -184,6 +268,8 @@ def render(raw: str) -> str:
             '<p class="caption">Bars are relative to the largest count in each chart.</p>'
             f'<div class="charts">{plots}</div></section>'
         )
+    if "comparison" in doc:
+        sections.append(comparison(doc["comparison"], coverage))
     sections.append(points("What to keep", doc.get("keep", [])))
     actions = items(doc.get("actions", []))
     if actions:

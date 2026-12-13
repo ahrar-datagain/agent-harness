@@ -32,7 +32,8 @@ silently or count two models from one provider as independent votes.
 Give each member the same read-only brief, target revision and verification
 steps. Leave out your diagnosis and the other votes. Ask for **CONFIRMED**,
 **REFUTED** or **UNPROVEN** with evidence for each concern. Prohibit nested
-reviews. For code, request a score out of 10 and flag redundant tests.
+reviews. Ask where a demonstrated defect could have been caught.
+For code, request a score out of 10 and flag redundant tests.
 For verified narrow fixes, UI polish or unusual edge cases, a missing
 optional test alone need not lower the score. Preserve required tests.
 
@@ -49,12 +50,18 @@ unverified claims with reasons. Never edit a checkout while a member is
 reviewing it. For a user-designated nonblocking review, continue independent
 work. Treat late feedback as advisory and omit its score.
 
+After the independent pass, group duplicate findings by cause and check
+the prior review record. For repeat findings use the
+[recurrence guide](references/recurrence.md). Show the missed check and
+how to catch the case next time. Leave the history unknown if unproven.
+
 For review alone, report and stop. For authorized repairs, make the smallest
 complete fix and repeat the failing check. Decline unrelated suggestions.
 Never add helpers or tests just to lift a score.
 
-After material fixes, send the same members only the fix diff, earlier
-findings and new revision. Reuse threads where supported. Follow the
+Count a full pass as one round. After material fixes, send the same
+members only the fix diff, earlier findings and new revision.
+Reuse threads where supported. Follow the
 host's fresh-task rule where required. Stop when satisfied, when only
 optional suggestions remain or after three rounds total.
 

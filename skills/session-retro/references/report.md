@@ -47,7 +47,8 @@ aggregate object. Here only five of twelve sessions have a rating.
 - With aggregate data, omit an unknown `total`. Supply `outcomes` only for
   a complete distribution across the five labels above. If only a combined
   rate or selected categories are available, describe them in the text.
-  Never reconstruct individual sessions from totals.
+  Never reconstruct individual sessions from totals. For measured
+  friction and optional comparisons, see [compare reviews](compare.md).
 - Optional `stats` maps short labels to counts. Optional `charts` maps
   headings with units to labeled counts, such as
   `{"Tool calls": {"Searches": 7, "Edits": 3}}`. Counts are nonnegative

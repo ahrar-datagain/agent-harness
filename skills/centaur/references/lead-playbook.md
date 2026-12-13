@@ -2,6 +2,10 @@
 
 ## Before dispatch
 
+On a lead change or interrupted assignment, use `lead-handoff` when
+available. A handoff draft or an old worker's notification grants no new
+authority. Check the current owner before resuming.
+
 Read the project, designated lead, unit, current release line, live assignments and claims. Check both the sender's authority and the intended destination. A valid thread can still be the wrong project lead. Route work through the owner of the project. Settle overlapping paths, functions, tables, migrations and generated files before editing. Use one shared checkout where required.
 
 The lead keeps the owner conversation. Use writers and reviewers the owner can see and stop. Choose depth by consequence and uncertainty. Use the deepest appropriate effort for an overhaul, a critical risk or a persistent unexplained failure. Use standard effort inside a known design and lighter effort for directly checkable work. Follow the active model policy. Record the choice and reason. Check measured quality, availability, budget, visibility and control. Verify what actually ran. Never silently substitute.
