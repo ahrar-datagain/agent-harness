@@ -84,3 +84,20 @@ def test_optional_history_reference_does_not_change_authority_or_saving(
         receipt = book.finish(start, evidence)
     assert receipt == book.latest() and receipt.approved_pass
     assert book.archives.recovery_warning
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["-n", "0"], ["-n0"], ["-n=0"], ["--numprocesses=0"], ["--numprocesses", "0"]],
+)
+def test_zero_workers_do_not_split_the_run(
+    args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_evidence.pytest_events import pytest_load_initial_conftests
+
+    with open("/dev/null", "wb") as stream:
+        monkeypatch.setenv("HARNESS_EVENTS_FD", str(stream.fileno()))
+        monkeypatch.setenv("HARNESS_EVENTS_NONCE", "example")
+        original = list(args)
+        pytest_load_initial_conftests(args)
+        assert args == original

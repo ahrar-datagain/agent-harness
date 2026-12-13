@@ -112,6 +112,11 @@ def test_multiple():
             flush=True,
         )
     if workers:
+        for flags in (("-n", "0"), ("-n0",)):
+            single = run_suite(
+                (*argv, "-p", "xdist.plugin", *flags), root, timeout=25, collect=True
+            )
+            assert single.code == 0 and single.report and not single.gap
         split = run_suite(
             (*argv, "-p", "xdist.plugin", "-n", "2"), root, timeout=25, collect=True
         )

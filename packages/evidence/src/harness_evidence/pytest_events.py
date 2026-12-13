@@ -29,11 +29,19 @@ class Unsupported(ValueError):
 
 
 def pytest_load_initial_conftests(args: list[str]) -> None:
-    if any(
-        arg == "--numprocesses"
-        or arg.startswith("--numprocesses=")
-        or re.fullmatch(r"-n(?:=?[0-9]+|auto|logical)?", arg)
-        for arg in args
+    workers = ""
+    options = iter(args)
+    for arg in options:
+        if arg == "--":
+            break
+        if arg in ("-n", "--numprocesses"):
+            workers = next(options, "")
+        elif arg.startswith("--numprocesses="):
+            workers = arg.partition("=")[2]
+        elif arg.startswith("-n"):
+            workers = arg[2:].removeprefix("=")
+    if workers in ("auto", "logical") or (
+        workers.isdecimal() and any(c != "0" for c in workers)
     ):
         import pytest
 
@@ -259,36 +267,35 @@ def _provided(name: str) -> str | None:
 
 
 def _map_sources() -> None:
-    from pathlib import Path
+    """Resolve each directory prefix once against actual import roots."""
+    roots: dict[tuple[str, ...], str] = {(): "."}
+    for path in json.loads(os.environ.pop("HARNESS_SOURCES", "[]")):
+        roots[tuple(path.split("/"))] = path
 
-    root = Path(_copy)
-    roots = {
-        root,
-        *(root / path for path in json.loads(os.environ.pop("HARNESS_SOURCES", "[]"))),
-    }
-    for path in root.rglob("*.py"):
-        package = path.name == "__init__.py"
-        for base in path.parents:
-            if base not in roots:
+    def failed(error: OSError) -> None:
+        raise error
+
+    for folder, _, files in os.walk(_copy, onerror=failed):
+        relative = os.path.relpath(folder, _copy)
+        parts = () if relative == "." else tuple(relative.split(os.sep))
+        for cut in range(len(parts) + 1):
+            base = roots.get(parts[:cut])
+            if base is None or not all(p.isidentifier() for p in parts[cut:]):
                 continue
-            relative = path.relative_to(base).with_suffix("")
-            parts = relative.parts[:-1] if package else relative.parts
-            if not parts or not all(p.isidentifier() for p in parts):
-                continue
-            folder = base.relative_to(root).as_posix()
-            key = ".".join(parts)
-            _modules_in_copy[key] = folder
-            if package and len(parts) == 1:
-                _packages[key] = folder
-        if (
-            package
-            and not (path.parent.parent / "__init__.py").exists()
-            and path.parent != root
-        ):
-            # A package in a nonstandard folder may need explicit opt-in.
-            _modules_in_copy.setdefault(
-                path.parent.name, path.parent.parent.relative_to(root).as_posix()
-            )
+            prefix = ".".join(parts[cut:])
+            if prefix and "__init__.py" in files:
+                _modules_in_copy[prefix] = base
+                if len(parts) - cut == 1:
+                    _packages[prefix] = base
+            if prefix:
+                prefix += "."
+            for filename in files:
+                if (
+                    filename.endswith(".py")
+                    and filename != "__init__.py"
+                    and filename[:-3].isidentifier()
+                ):
+                    _modules_in_copy[prefix + filename[:-3]] = base
 
 
 class _ProjectFinder:
@@ -449,8 +456,18 @@ def pytest_sessionstart(session: Any) -> None:
     )
 
 
+def _collected_kind(item: Any) -> str:
+    if item.nodeid not in _collected:
+        # A plugin may insert an item in modifyitems. There was no opportunity
+        # to bind its original callable. Require the separate reported-only consent.
+        _collected[item.nodeid] = "other"
+        _emit("case", item.nodeid, item.get_closest_marker("xfail") is not None)
+    return _collected[item.nodeid]
+
+
 def pytest_deselected(items: Any) -> None:
     for item in items:
+        _collected_kind(item)
         _emit("out", item.nodeid)
 
 
@@ -458,14 +475,17 @@ _tool: int | None = None
 _counters: dict[int, list[int]] = {}
 _targets: dict[str, Any] = {}
 _collected: dict[str, str] = {}
+_calling: int | None = None
 
 
 def _start(code: Any, offset: int) -> None:
-    _counters[id(code)][0] += 1
+    if _calling is None or _calling == id(code):
+        _counters[id(code)][0] += 1
 
 
 def _returned(code: Any, offset: int, result: object) -> None:
-    _counters[id(code)][1] += 1
+    if _calling is None or _calling == id(code):
+        _counters[id(code)][1] += 1
 
 
 def _kind(item: Any) -> str:
@@ -554,16 +574,24 @@ if __name__.startswith("_local_check_"):
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_call(item: Any) -> Generator[None, Any, Any]:
+        global _calling
         code = _targets.get(item.nodeid)
         counts = _counters.get(id(code))
+        # Calling B as a helper inside A is part of A. B still needs its own
+        # complete attempt, and a second call of A is still a repeat.
+        previous, _calling = _calling, id(code)
         if code is None or counts is None:
-            return (yield)
+            try:
+                return (yield)
+            finally:
+                _calling = previous
         # A setup or collection hook may already have called the test. Charge
         # that entry to this attempt and never mistake it for the call phase.
         active = counts == [0, 0] and _active(code)
         try:
             return (yield)
         finally:
+            _calling = previous
             _emit(
                 "body",
                 item.nodeid,
@@ -579,7 +607,7 @@ if __name__.startswith("_local_check_"):
 
 def pytest_collection_finish(session: Any) -> None:
     for item in session.items:
-        _emit("in", item.nodeid, _collected[item.nodeid])
+        _emit("in", item.nodeid, _collected_kind(item))
     _emit("ready")
 
 

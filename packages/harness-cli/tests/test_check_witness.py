@@ -379,3 +379,68 @@ def test_one():
     text = capsys.readouterr().out
     assert code == 3 and "1 of 1 passed." not in text
     assert "did not start" in text or "more than once" in text
+
+
+def test_case_appended_after_collection_is_report_only(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checkout.add(
+        "conftest.py",
+        """import pytest
+class Added(pytest.Item):
+    def runtest(self): pass
+
+def pytest_collection_modifyitems(session, items):
+    items.append(Added.from_parent(session, name="additional"))
+""",
+    )
+    approval(checkout)
+    text = capsys.readouterr().out
+    assert "cannot observe: other" in text and "reported by pytest alone" in text
+    assert main(["check"]) == 0
+    assert main(["status"]) == 0
+    result = capsys.readouterr().out
+    assert result.count("2 of 2 observed tests passed.") == 2
+    assert result.count("1 reported passed without observation.") == 2
+
+
+@pytest.mark.parametrize("caller_first", [False, True])
+def test_calling_another_test_does_not_replace_its_own_attempt(
+    checkout: Repo, capsys: pytest.CaptureFixture[str], caller_first: bool
+) -> None:
+    pieces = ["def test_target(): assert True\n", "def test_caller(): test_target()\n"]
+    if caller_first:
+        pieces.reverse()
+    approval(checkout, "".join(pieces))
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    assert "2 of 2 passed." in capsys.readouterr().out
+    checkout.add(
+        "conftest.py",
+        """def pytest_pyfunc_call(pyfuncitem):
+    if pyfuncitem.name=='test_target':return True
+""",
+    )
+    checkout.commit()
+    assert main(["check"]) == 3
+    assert "did not start under observation" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("folder", ["vendor", "tests"])
+def test_unrelated_package_outside_source_roots_is_not_provided(
+    checkout: Repo, capsys: pytest.CaptureFixture[str], folder: str
+) -> None:
+    (checkout.root / folder / "packaging").mkdir(parents=True)
+    checkout.add(
+        folder + "/packaging/__init__.py", "raise RuntimeError('unreachable')\n"
+    )
+    approval(
+        checkout,
+        """from packaging.version import Version
+from importlib.metadata import version
+def test_real_dependency():
+    assert Version(version('packaging'))>Version('1')
+""",
+    )
+    assert main(["check"]) == 0
+    assert "1 of 1 passed." in capsys.readouterr().out
