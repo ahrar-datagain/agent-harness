@@ -28,6 +28,23 @@
         "path": "references/lead-playbook.md",
         "sha256": "3c6fee5bf903ab05b68a01898d4ca7735460319640ed32a06f816aec502e4529"
       }
+    ],
+    "council": [
+      {
+        "bytes": 1068,
+        "path": "LICENSE",
+        "sha256": "8095f9a9f97d074131f6a2ce09b952d12c18b36f09f4e5df0517c4e64e82c851"
+      },
+      {
+        "bytes": 3136,
+        "path": "SKILL.md",
+        "sha256": "65c911d235d8019969f23035f031b1cce27af18fae3200a6facac964720868e6"
+      },
+      {
+        "bytes": 549,
+        "path": "references/hosts/t3-code.md",
+        "sha256": "cff7d50ac3a8cc8752aec55a84aed38231d422fafd4d0ed55d6bc125b3b8a1ba"
+      }
     ]
   }
 }

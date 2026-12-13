@@ -172,8 +172,8 @@ uv run harness skills validate
 ```
 
 Expect `Changed release-notes` and a refreshed manifest. Validation checks
-without writing. Both commands should end with `ok: 2 skills` if you
-started with only `centaur`.
+without writing. Both commands should report one more skill than you
+started with. If you started with `centaur` and `council`, expect `ok: 3 skills`.
 
 If you created a private list, confirm the checker can find it.
 
