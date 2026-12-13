@@ -333,3 +333,34 @@ def test_approval_explains_terminal_refusal(checkout: Repo, agent: bool) -> None
     ) in out
     assert "No approval saved." in out and "never-echo" not in out
     assert not paths.resolve().decisions_dir.exists()
+
+
+def test_unparseable_toml_in_suite_switch_reports_invalid(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_cli import project as cli_project
+
+    before = CONFIG.replace('"python -m pytest -q"', "")
+    marker = configure(checkout, before)
+    capsys.readouterr()
+    with patch.object(cli_project, "PYTEST", 'python" -m pytest -q'):
+        assert main(["project", "propose", "--suite", "pytest"]) == 1
+    err = capsys.readouterr().err.strip()
+    assert (
+        err
+        == "Project settings are invalid or unsafe. Review the project file and local setup."
+    )
+    assert marker.read_text() == before
+
+
+def test_unparseable_toml_in_separate_reports_invalid(checkout: Repo) -> None:
+    import secrets
+
+    marker = configure(checkout)
+    with (
+        patch("builtins.input", side_effect=["separate", "y"]),
+        patch.object(secrets, "token_hex", return_value='bad"identifier'),
+    ):
+        with pytest.raises(HarnessError, match="project_invalid"):
+            open_project(approve=True)
+    assert marker.read_text() == CONFIG

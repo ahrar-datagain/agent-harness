@@ -167,6 +167,95 @@ class Project:
         return desc
 
 
+def _repo_at(repo: Repository, root: Path) -> Repository:
+    parts = (
+        local_git(
+            repo,
+            "-C",
+            os.fsdecode(root),
+            "rev-parse",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--path-format=absolute",
+            "--git-common-dir",
+        )
+        .removesuffix(b"\n")
+        .split(b"\n")
+    )
+    require(len(parts) == 3, "project_conflict")
+    return Repository(
+        Path(os.fsdecode(parts[0])),
+        Path(os.fsdecode(parts[1])),
+        Path(os.fsdecode(parts[2])),
+    )
+
+
+def _verify_checkout(repo: Repository, folder: Path, boundary: Path, kind: int) -> None:
+    try:
+        require(repo.root.samefile(folder), "project_conflict")
+        if stat.S_ISDIR(kind):
+            require(
+                repo.gitdir == repo.common and repo.gitdir.samefile(boundary),
+                "project_conflict",
+            )
+            return
+        if repo.gitdir == repo.common:
+            # A submodule whose Git directory was absorbed is still a separate
+            # project. Require the parent's gitlink, registration under the
+            # parent's own modules directory, and this checkout binding.
+            parent = local_git(
+                repo, "rev-parse", "--show-superproject-working-tree"
+            ).removesuffix(b"\n")
+            location = local_git(
+                repo,
+                "config",
+                "--local",
+                "--no-includes",
+                "--get",
+                "core.worktree",
+                missing=True,
+            ).removesuffix(b"\n")
+            require(bool(parent and location), "project_conflict")
+            parent_root = Path(os.fsdecode(parent)).resolve(strict=True)
+            require(
+                any(ancestor.samefile(parent_root) for ancestor in folder.parents)
+                and (repo.gitdir / os.fsdecode(location)).samefile(folder),
+                "project_conflict",
+            )
+            parent_boundary = parent_root / ".git"
+            parent_kind = parent_boundary.lstat().st_mode
+            require(
+                stat.S_ISDIR(parent_kind) or stat.S_ISREG(parent_kind),
+                "project_conflict",
+            )
+            parent_repo = _repo_at(repo, parent_root)
+            _verify_checkout(parent_repo, parent_root, parent_boundary, parent_kind)
+            modules = parent_repo.gitdir.resolve(strict=True) / "modules"
+            require(stat.S_ISDIR(modules.lstat().st_mode), "project_conflict")
+            gitdir = repo.gitdir.resolve(strict=True)
+            require(
+                any(ancestor.samefile(modules) for ancestor in gitdir.parents),
+                "project_conflict",
+            )
+            return
+        # A copied .git text file still points into the original checkout.
+        # Only the matching worktree registration can share its consent.
+        require(
+            repo.gitdir.parent.samefile(repo.common / "worktrees"),
+            "project_conflict",
+        )
+        back = tree.read(repo.gitdir / "gitdir").removesuffix(b"\n")
+        target = (repo.gitdir / os.fsdecode(back)).resolve(strict=True)
+        require(
+            target.name == ".git"
+            and target.samefile(boundary)
+            and target.parent.samefile(folder),
+            "project_conflict",
+        )
+    except OSError, leak.LeakError:
+        raise HarnessError("project_conflict") from None
+
+
 def _checkout() -> tuple[Repository, str, str]:
     # A Git environment can select another checkout, hide a nested repository
     # or substitute an index without changing the reported Git directory.
@@ -196,43 +285,13 @@ def _checkout() -> tuple[Repository, str, str]:
     else:
         raise HarnessError("project_no_repository")
     require(stat.S_ISDIR(kind) or stat.S_ISREG(kind))
-    repo = Repository.current()
-    require(repo.root.samefile(folder), "project_conflict")
-    if stat.S_ISDIR(kind):
-        require(
-            repo.gitdir == repo.common and repo.gitdir.samefile(boundary),
-            "project_conflict",
-        )
-    elif repo.gitdir == repo.common:
-        # A submodule whose Git directory was absorbed is still a separate
-        # project. Require both the parent's gitlink and this checkout binding.
-        parent = local_git(
-            repo, "rev-parse", "--show-superproject-working-tree"
-        ).removesuffix(b"\n")
-        location = local_git(
-            repo,
-            "config",
-            "--local",
-            "--no-includes",
-            "--get",
-            "core.worktree",
-            missing=True,
-        ).removesuffix(b"\n")
-        require(
-            bool(parent and location)
-            and folder.is_relative_to(Path(os.fsdecode(parent)).resolve(strict=True))
-            and (repo.gitdir / os.fsdecode(location)).samefile(folder),
-            "project_conflict",
-        )
-    else:
-        # A copied .git text file still points into the original checkout.
-        # Only the matching worktree registration can share its consent.
-        require(repo.gitdir.parent == repo.common / "worktrees", "project_conflict")
-        back = tree.read(repo.gitdir / "gitdir").removesuffix(b"\n")
-        require(
-            (repo.gitdir / os.fsdecode(back)).resolve(strict=True) == boundary,
-            "project_conflict",
-        )
+    try:
+        repo = Repository.current()
+    except leak.LeakError:
+        if stat.S_ISREG(kind):
+            raise HarnessError("project_conflict") from None
+        raise
+    _verify_checkout(repo, folder, boundary, kind)
     common = allowance(repo.common, repo.common).stem
     here = hashlib.sha256(
         (

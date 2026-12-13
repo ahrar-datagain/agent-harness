@@ -727,3 +727,419 @@ def test_preexisting_home_keeps_its_registrations(
         assert private_list.read(required=True)[0].literal_count == 1
         assert paths.resolve().leak_denylist == private
         assert [snapshot(p) for p in tracked] == original
+
+
+def _commit_subrepo(repo: Repo, folder: Path, text: str = CONFIG) -> None:
+    repo.git("init", "-q", "-b", "main", str(folder))
+    marker = folder / MARKER
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text(text)
+    repo.git("-C", str(folder), "add", "--", MARKER)
+    repo.git(
+        "-C",
+        str(folder),
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example" + "@example.com",
+        "commit",
+        "-qm",
+        "init",
+    )
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    ["separate", "enrolled", "symlink_entry", "symlink_modules"],
+)
+def test_redirected_submodule_gitdir_outside_parent_is_refused(
+    checkout: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    redirect: str,
+) -> None:
+    configure(checkout)
+    child = checkout.root / "component"
+    _commit_subrepo(checkout, child)
+    checkout.add(
+        ".gitmodules", '[submodule "component"]\npath = component\nurl = ../component\n'
+    )
+    checkout.git("add", "--", "component")
+    checkout.commit()
+    checkout.git("submodule", "absorbgitdirs", "--", "component")
+    if redirect == "enrolled":
+        other_base = checkout.home / "other_checkout"
+        other_base.mkdir()
+        other = Repo(other_base)
+        configure(other)
+        monkeypatch.chdir(other.root)
+        enroll()
+        target_gd = other.root / ".git"
+        checkout.git(
+            "--git-dir",
+            str(target_gd),
+            "config",
+            "--local",
+            "core.worktree",
+            str(child),
+        )
+        (child / MARKER).write_text(CONFIG)
+        (child / ".git").write_text(f"gitdir: {target_gd}\n")
+    else:
+        external_gd = checkout.home / "external_gd"
+        checkout.git("init", "-q", "--bare", str(external_gd))
+        checkout.git(
+            "--git-dir",
+            str(external_gd),
+            "config",
+            "--local",
+            "core.bare",
+            "false",
+        )
+        checkout.git(
+            "--git-dir",
+            str(external_gd),
+            "config",
+            "--local",
+            "core.worktree",
+            str(child),
+        )
+        checkout.git("--git-dir", str(external_gd), "add", "--", MARKER)
+        checkout.git(
+            "--git-dir",
+            str(external_gd),
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example" + "@example.com",
+            "commit",
+            "-qm",
+            "external",
+        )
+        if redirect == "separate":
+            (child / ".git").write_text(f"gitdir: {external_gd}\n")
+        elif redirect == "symlink_entry":
+            alias = checkout.root / ".git" / "modules" / "alias"
+            alias.symlink_to(external_gd)
+            (child / ".git").write_text(f"gitdir: {alias}\n")
+        else:
+            modules = checkout.root / ".git" / "modules"
+            moved = checkout.home / "moved_modules"
+            modules.rename(moved)
+            (moved / "component").rename(checkout.home / "old_component")
+            (moved / "component").symlink_to(external_gd)
+            modules.symlink_to(moved)
+    monkeypatch.chdir(child)
+    capsys.readouterr()
+    with pytest.raises(HarnessError, match="project_conflict"):
+        open_project()
+    with pytest.raises(HarnessError, match="project_conflict"):
+        open_project(approve=True)
+    assert main(["project", "propose"]) == 1
+    assert "Project settings conflict." in capsys.readouterr().err
+
+
+def test_valid_submodule_layouts_resolve_independently(
+    checkout: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(checkout)
+    parent = enroll()
+    sources = checkout.home / "sources"
+    sources.mkdir()
+    inner_src = sources / "inner"
+    _commit_subrepo(checkout, inner_src)
+    outer_src = sources / "outer"
+    _commit_subrepo(checkout, outer_src)
+    checkout.git(
+        "-C",
+        str(outer_src),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(inner_src),
+        "inner",
+    )
+    checkout.git(
+        "-C",
+        str(outer_src),
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=example" + "@example.com",
+        "commit",
+        "-qm",
+        "add inner",
+    )
+    checkout.git(
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(outer_src),
+        "outer",
+    )
+    checkout.git(
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+        "--recursive",
+    )
+    checkout.commit()
+
+    wt = checkout.home / "parent_wt"
+    checkout.git("worktree", "add", "-q", "-b", "wt-sub", str(wt))
+    checkout.git(
+        "-C",
+        str(wt),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+        "--recursive",
+    )
+    wt_rel = checkout.home / "parent_wt_rel"
+    checkout.git(
+        "-c",
+        "worktree.useRelativePaths=true",
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "wt-sub-rel",
+        str(wt_rel),
+    )
+    checkout.git(
+        "-C",
+        str(wt_rel),
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+        "--recursive",
+    )
+
+    seen_common = {parent.common_id}
+    for sub in (
+        checkout.root / "outer",
+        checkout.root / "outer" / "inner",
+        wt / "outer",
+        wt / "outer" / "inner",
+        wt_rel / "outer",
+    ):
+        assert (sub / ".git").is_file()
+        monkeypatch.chdir(sub)
+        assert main(["project", "propose"]) == 0
+        own = enroll()
+        assert own.common_id not in seen_common
+        seen_common.add(own.common_id)
+        sub_dir = sub / "nested_dir"
+        sub_dir.mkdir()
+        monkeypatch.chdir(sub_dir)
+        assert open_project().worktree_id == own.worktree_id
+
+
+def test_linked_private_list_works_across_commands(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from harness_core import paths
+
+    outside = checkout.home / "shared-list.txt"
+    outside.write_text("canaryterm\n")
+    outside.chmod(0o644)
+    locations = paths.resolve()
+    locations.config.mkdir(parents=True, mode=0o700)
+    link = locations.leak_denylist
+    link.symlink_to(outside)
+
+    checkout.add("test_demo.py", "def test_one():\n    assert True\n")
+    checkout.commit()
+    assert main(["project", "propose", "--suite", "pytest"]) == 0
+    marker = checkout.root / MARKER
+    original = marker.read_text()
+    marker.write_text(original + "# canaryterm\n")
+    capsys.readouterr()
+    assert main(["project", "propose"]) == 1
+    assert "Private data detected. Nothing published." in capsys.readouterr().err
+    marker.write_text(original)
+    checkout.git("add", "--", MARKER)
+    checkout.commit()
+
+    assert main(["check", "approve"]) == 0
+    opened = open_project()
+    assert not opened.builtin_only
+    assert opened.denylist.literal_count == 1
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    assert "1 of 1 passed. Exit 0." in capsys.readouterr().out
+    capsys.readouterr()
+    for extra in ([], ["--denylist", str(link)]):
+        assert main(["decision", "verify", *extra]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["examined"] >= 2 and report["problems"] == []
+    fifo = checkout.home / "not-regular"
+    os.mkfifo(fifo)
+    link.unlink()
+    link.symlink_to(fifo)
+    with pytest.raises(HarnessError, match="project_invalid"):
+        open_project()
+
+
+@pytest.mark.parametrize("same_content", [False, True])
+@pytest.mark.parametrize("operation", ["propose", "approve"])
+def test_linked_private_list_retarget_during_prompt_is_refused(
+    checkout: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    same_content: bool,
+    operation: str,
+) -> None:
+    from harness_core import paths
+
+    first = checkout.home / "list-a.txt"
+    second = checkout.home / "list-b.txt"
+    first.write_text("sampleterm\n")
+    second.write_text("sampleterm\n" if same_content else "differentterm\n")
+    locations = paths.resolve()
+    locations.config.mkdir(parents=True, mode=0o700)
+    link = locations.leak_denylist
+    link.symlink_to(first)
+
+    def retarget() -> None:
+        link.unlink()
+        link.symlink_to(second)
+
+    if operation == "propose":
+        checkout.add("pyproject.toml", "[tool.pytest.ini_options]\n")
+        checkout.commit()
+
+        def answer(prompt: str) -> str:
+            retarget()
+            return "y"
+
+        monkeypatch.setattr("builtins.input", answer)
+        capsys.readouterr()
+        assert main(["project", "propose", "--suite", "pytest"]) == 1
+        assert "Project settings or local consent changed." in capsys.readouterr().err
+        assert not (checkout.root / MARKER).exists()
+    else:
+        configure(checkout)
+        candidate = open_project(approve=True)
+        assert candidate.confirm_privacy()
+        retarget()
+        with pytest.raises(HarnessError, match="project_changed"):
+            with candidate.enroll():
+                pass
+        with pytest.raises(HarnessError, match="project_unapproved"):
+            open_project()
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "application",
+        "projects",
+        "project_dir",
+        "enrollment",
+        "external",
+        "lock",
+        "turnstile",
+    ],
+)
+def test_no_other_path_below_application_folder_may_be_a_link(
+    checkout: Repo, subject: str
+) -> None:
+    from harness_core import paths
+
+    outside_list = checkout.home / "private-names.txt"
+    outside_list.write_text("sampleterm\n")
+    locations = paths.resolve()
+    locations.config.mkdir(parents=True, mode=0o700)
+    locations.leak_denylist.symlink_to(outside_list)
+
+    checkout.add("readme", "example")
+    checkout.commit()
+    source = checkout.home / "approved.toml"
+    source.write_text(CONFIG)
+    assert main(["project", "propose", "--external", str(source)]) == 0
+    current = enroll()
+
+    pdir = current.paths.project_config_dir(current.common_id)
+    lock_path = current.paths.project_lock(current.common_id)
+    turn_path = lock_path.with_name(lock_path.name + ".turn")
+    target = {
+        "application": current.paths.config,
+        "projects": current.paths.projects_config_dir,
+        "project_dir": pdir,
+        "enrollment": current.paths.project_enrollment(current.common_id),
+        "external": current.paths.project_descriptor(current.common_id),
+        "lock": lock_path,
+        "turnstile": turn_path,
+    }[subject]
+    moved = checkout.home / f"moved-{subject}"
+    if target.exists():
+        target.rename(moved)
+    else:
+        moved.write_bytes(b"")
+        moved.chmod(0o600)
+    target.symlink_to(moved)
+
+    if subject in ("lock", "turnstile"):
+        with pytest.raises(HarnessError):
+            with current.writing():
+                pass
+        assert main(["project", "off"]) == 1
+    else:
+        with pytest.raises(HarnessError):
+            open_project()
+
+
+@pytest.mark.parametrize("mode", ["absolute", "relative_same_depth", "relative_nested"])
+def test_moved_linked_worktree_reports_conflict(
+    checkout: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    configure(checkout)
+    enroll()
+    wt = checkout.home / "linked_wt"
+    if mode == "absolute":
+        checkout.git("worktree", "add", "-q", "-b", "wt-abs", str(wt))
+    else:
+        checkout.git(
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            f"wt-{mode}",
+            str(wt),
+        )
+    if mode == "relative_nested":
+        parent = checkout.home / "deeper"
+        parent.mkdir()
+        moved = parent / "moved_wt"
+    else:
+        moved = checkout.home / "moved_wt"
+    wt.rename(moved)
+    monkeypatch.chdir(moved)
+    capsys.readouterr()
+    with pytest.raises(HarnessError, match="project_conflict"):
+        open_project()
+    assert main(["project", "propose"]) == 1
+    assert "Project settings conflict." in capsys.readouterr().err
+    assert main(["project", "off"]) == 1
+    assert "Project settings conflict." in capsys.readouterr().err

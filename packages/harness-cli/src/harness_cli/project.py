@@ -13,7 +13,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Never, overload
+from typing import Any, Literal, Never, overload
 
 from harness_core import decisions, files, leak, paths, publication, terminal
 from harness_core.errors import HarnessError
@@ -78,16 +78,21 @@ def _yes(question: str) -> bool:
     return _answer(question + " [y/N] ") in ("y", "yes")
 
 
+type _ListIdentity = tuple[Path, tuple[int, ...], tuple[int, ...]]
+
+
 @dataclass(frozen=True, repr=False)
 class _Policy:
     denylist: leak.Denylist
     rules: leak.Ruleset
     builtin_only: bool
+    identity: _ListIdentity | None = None
 
     def matches(self, other: _Policy) -> bool:
         return (
             self.rules.hash == other.rules.hash
             and self.builtin_only == other.builtin_only
+            and self.identity == other.identity
         )
 
 
@@ -99,20 +104,36 @@ def _physical_parent(path: Path) -> Path:
         raise HarnessError("project_invalid") from None
 
 
+def _list_identity(source: Path) -> _ListIdentity | None:
+    """Allow a symbolic link here, but pin both link and resolved target."""
+    try:
+        link = source.lstat()
+        info = source.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise HarnessError("project_invalid") from None
+    require(stat.S_ISREG(info.st_mode))
+    try:
+        target = source.resolve(strict=True)
+    except OSError, RuntimeError:
+        raise HarnessError("project_invalid") from None
+    return target, tree.key(info), tree.key(link)
+
+
 def _policy(project: Project, explicit: Path | None = None) -> _Policy:
     state = registration.load(project.repo)
     strict = project.repo.strict() or bool(state and state.strict)
     required = bool(project.enrollment and not project.enrollment.builtin_only)
     source = explicit or paths.resolve().leak_denylist
-    try:
-        require(stat.S_ISREG(source.stat().st_mode))
-    except FileNotFoundError:
-        pass
+    before = _list_identity(source)
     denylist, notice = private_list.read(explicit, required=required)
+    require(_list_identity(source) == before, "project_changed")
     return _Policy(
         denylist,
         leak.Ruleset.local(denylist, classes=leak.STRICT if strict else leak.PRODUCT),
         notice is not None,
+        before,
     )
 
 
@@ -483,6 +504,13 @@ def _new(project: Project, tenant: str | None, suite: str | None) -> bytes:
     ).encode()
 
 
+def _parse_toml(raw: bytes) -> dict[str, Any]:
+    try:
+        return tomllib.loads(raw.decode("utf-8"))
+    except ValueError, RecursionError:
+        raise HarnessError("project_invalid") from None
+
+
 def _change_suite(desc: Descriptor, suite: str) -> bytes:
     """Edit just the local array, preserving the rest of the user's TOML."""
     if (suite == "pytest") == bool(desc.argv):
@@ -492,7 +520,10 @@ def _change_suite(desc: Descriptor, suite: str) -> bytes:
     # its byte position in a throwaway parse. No dependency on table layout,
     # key quoting or the presence of other arrays named local.
     tagged = re.sub(rb"=[ \t]*\[", lambda m: m[0] + str(m.end()).encode() + b",", raw)
-    start = tomllib.loads(tagged.decode())["gates"]["local"][0]
+    try:
+        start = _parse_toml(tagged)["gates"]["local"][0]
+    except IndexError, KeyError, TypeError:
+        raise HarnessError("project_invalid") from None
     require(type(start) is int)
     if suite == "pytest":
         changed = raw[:start] + f'"{PYTEST}"'.encode() + raw[start:]
@@ -512,14 +543,14 @@ def _change_suite(desc: Descriptor, suite: str) -> bytes:
         else:
             raise HarnessError("project_invalid")
         changed = raw[:start] + b"".join(pieces) + raw[match.start() :]
-    expected = tomllib.loads(raw.decode())
+    expected = _parse_toml(raw)
     expected["gates"]["local"] = [PYTEST] if suite == "pytest" else []
-    require(tomllib.loads(changed.decode()) == expected)
+    require(_parse_toml(changed) == expected)
     return changed
 
 
 def _separate(desc: Descriptor) -> bytes:
-    before = tomllib.loads(desc.raw.decode())
+    before = _parse_toml(desc.raw)
     raw = desc.raw
     for name in ("tenant", "id"):
         new = secrets.token_hex(32)
@@ -536,7 +567,7 @@ def _separate(desc: Descriptor) -> bytes:
         )
         require(count == 1)
         before[name] = new
-    require(tomllib.loads(raw.decode()) == before)
+    require(_parse_toml(raw) == before)
     return raw
 
 
