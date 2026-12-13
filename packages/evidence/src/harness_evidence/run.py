@@ -311,8 +311,8 @@ def run_suite(
     identity = runtime(argv)
     nonce = secrets.token_hex(16)
     with (
-        TemporaryDirectory() as raw,
-        TemporaryFile() as frames,
+        TemporaryDirectory(dir=root.parent if checkout else None) as raw,
+        TemporaryFile(dir=root.parent if checkout else None) as frames,
         contextlib.ExitStack() as cleanup,
     ):
         home = Path(raw).resolve()
@@ -337,7 +337,15 @@ def run_suite(
                 for key in ("PYTEST_ADDOPTS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
                     if key in os.environ:
                         env[key] = os.environ[key]
-                argv = (*argv, "-p", name, "-o", "cache_dir=" + str(home / "cache"))
+                argv = (
+                    *argv,
+                    "-p",
+                    name,
+                    "-o",
+                    "cache_dir=" + str(home / "cache"),
+                    "--rootdir=.",
+                    "--confcutdir=.",
+                )
                 if collect:
                     argv = (*argv, "--collect-only")
             stop = cleanup.enter_context(_signals())

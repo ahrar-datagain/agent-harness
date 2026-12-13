@@ -7,17 +7,20 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from typing import Never
 
-from harness_core import clock, terminal
+from harness_core import clock, files, terminal
 from harness_core.errors import HarnessError
 from harness_evidence import receipts, workspace
 from harness_evidence import run as runner
-from harness_evidence.pytest_events import Report
+from harness_evidence.pytest_events import TESTED_PYTEST, Report
 
 from . import status
 from .project import OpenProject, open_project
+
+DAY = 86400 * 10**9
+_USAGE = "usage: harness check [approve [--env NAME] [--timeout SECONDS] [--days DAYS] [--optional CASE=ALTERNATE] [--optional-days DAYS]]"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -31,14 +34,36 @@ def _options(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--optional", action="append", default=[], metavar="CASE=ALTERNATE"
     )
-    parser.add_argument("--days", type=int, default=7)
-    parser.add_argument("--timeout", type=int, default=3600, metavar="SECONDS")
-    for option in ("--timeout", "--days"):
+    parser.add_argument("--days", default="90")
+    parser.add_argument("--optional-days")
+    parser.add_argument("--timeout", default="3600", metavar="SECONDS")
+    for option in ("--timeout", "--days", "--optional-days"):
         if sum(item.partition("=")[0] == option for item in argv) > 1:
             parser.error("repeated")
     args = parser.parse_args(argv)
-    if args.days <= 0 or args.timeout <= 0:
-        parser.error("time")
+    args.now = clock.read_ns()
+    available = clock.parse_utc_stamp("9999-12-31T23:59:59.999Z") - args.now
+
+    def period(option: str, value: str, limit: int) -> int:
+        try:
+            number = int(value)
+        except ValueError:
+            number = 0
+        if not value.isascii() or not value.isdecimal() or not 1 <= number <= limit:
+            parser.exit(
+                2,
+                f"usage: harness check approve. {option} needs a positive whole number. The maximum is {limit}.\n",
+            )
+        return number
+
+    args.days = period("--days", args.days, available // DAY)
+    args.timeout = period("--timeout", args.timeout, available // 10**9)
+    if args.optional_days is not None:
+        if not args.optional:
+            parser.error("orphaned option")
+        args.optional_days = period("--optional-days", args.optional_days, args.days)
+    else:
+        args.optional_days = min(7, args.days)
     return args
 
 
@@ -134,6 +159,23 @@ def _exceptions(
     return tuple(result)
 
 
+@contextmanager
+def _scratch(p: OpenProject) -> Generator[Path]:
+    base = Path(gettempdir()).resolve()
+    if base.is_relative_to(p.repo.root):
+        base = p.paths.cache
+        if base.resolve().is_relative_to(p.repo.root):
+            raise HarnessError("check_export")
+        files.ensure_private_dir(base)
+    with TemporaryDirectory(dir=base) as folder:
+        # Stop ancestor configuration discovery outside the copy. A real
+        # config in the commit always takes precedence over this empty parent.
+        parent = Path(folder).resolve()
+        if p.argv:
+            (parent / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        yield parent / "source"
+
+
 def approve(options: argparse.Namespace) -> int:
     p = open_project(approve=True)
     snap = workspace.snapshot(p.repo)
@@ -146,7 +188,8 @@ def approve(options: argparse.Namespace) -> int:
     runner.variables(names)
     roots = workspace.source_roots(snap)
     budget = int(options.timeout)
-    expires = clock.utc_stamp(clock.read_ns() + int(options.days) * 86400 * 10**9)
+    expires = clock.utc_stamp(options.now + int(options.days) * DAY)
+    optional_end = clock.utc_stamp(options.now + int(options.optional_days) * DAY)
     label = status.short(p, snap.commit)
     command = " ".join(p.argv) if p.argv else "a private command"
     shown = status.visible(p, (argv[0],))[0]
@@ -159,6 +202,9 @@ def approve(options: argparse.Namespace) -> int:
     ]
     if selected:
         safe_roots = status.visible(p, roots)
+        lines.append(
+            "Pytest starts at the copied project root. Settings in parent folders are excluded."
+        )
         lines.append(
             "Import from the copy first: "
             + ", ".join([".", *(r or "private source folder" for r in safe_roots)])
@@ -173,8 +219,7 @@ def approve(options: argparse.Namespace) -> int:
     report = None
     if selected:
         _confirm("Collection runs project code in a clean copy. Collect now?")
-        with TemporaryDirectory() as folder:
-            root = Path(folder).resolve() / "source"
+        with _scratch(p) as root:
             with workspace.export_verified(p.repo, root, snap):
                 trial = runner.run_suite(
                     argv,
@@ -196,6 +241,12 @@ def approve(options: argparse.Namespace) -> int:
             or report.errors
         ):
             raise HarnessError("check_inventory")
+        if report.version not in TESTED_PYTEST:
+            print(
+                "This runner is outside the tested pytest versions ("
+                + ", ".join(TESTED_PYTEST)
+                + "). Coverage cannot be confirmed."
+            )
         _settings(p, report, names, book)
         if report.deselected:
             raise HarnessError("check_inventory")
@@ -204,7 +255,11 @@ def approve(options: argparse.Namespace) -> int:
         print(
             f"{count} test{'s' if count != 1 else ''} found. {count - len(options.optional)} required. No exclusions. {retry}"
         )
-    exceptions = _exceptions(report, options.optional, expires)
+    if options.optional:
+        print(
+            f"Skip exceptions end on {status.when(optional_end)}. Those tests are required again afterwards."
+        )
+    exceptions = _exceptions(report, options.optional, optional_end)
     if not p.confirm_privacy():
         raise HarnessError("project_declined")
     _confirm(f"Record this suite here through {status.when(expires)}?")
@@ -233,8 +288,7 @@ def _execute(p: OpenProject) -> int:
     direct = False
     admission: receipts.Start | None = None
     changes = workspace.Changes()
-    with TemporaryDirectory() as folder:
-        root = Path(folder).resolve() / "source"
+    with _scratch(p) as root:
         try:
             with workspace.export_verified(p.repo, root, snap) as changes:
                 with p.writing():
@@ -251,6 +305,8 @@ def _execute(p: OpenProject) -> int:
                             raise
                         approval = book.permission()
                 direct = approval.plan.controls is not None
+                if notice := status.renewal(approval.plan.expires):
+                    print(notice)
                 if snap.dirty is None:
                     print("File comparison incomplete.")
                 if direct:
@@ -331,9 +387,7 @@ def run(argv: Sequence[str]) -> int:
         if not argv:
             return _execute(open_project())
         if list(argv) in (["-h"], ["--help"]):
-            print(
-                "usage: harness check [approve [--env NAME] [--timeout SECONDS] [--days DAYS] [--optional CASE=ALTERNATE]]"
-            )
+            print(_USAGE)
             return 0
         if argv[0] != "approve":
             raise HarnessError("check_usage")
@@ -345,10 +399,7 @@ def run(argv: Sequence[str]) -> int:
         return 130
     except HarnessError as exc:
         if exc.code == "check_usage":
-            print(
-                "usage: harness check [approve [--env NAME] [--timeout SECONDS] [--days DAYS] [--optional CASE=ALTERNATE]]",
-                file=sys.stderr,
-            )
+            print(_USAGE, file=sys.stderr)
         else:
             print(status.problem(exc))
         return 2

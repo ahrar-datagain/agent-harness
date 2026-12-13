@@ -169,6 +169,10 @@ def test_redirection_is_not_consent(checkout: Repo) -> None:
 def test_week_of_edits(
     checkout: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    import time
+
+    from harness_core import clock
+
     approvals = 0
 
     def answer(prompt: str) -> str:
@@ -217,6 +221,13 @@ def test_week_of_edits(
         "PATH",
         str(Path(checkout.git("--exec-path")).parent) + os.pathsep + "/usr/bin:/bin",
     )
+    assert main(["check"]) == 0
+    assert "2 of 2 approved tests passed." in capsys.readouterr().out
+
+    def day_eight(self: object) -> int:
+        return time.time_ns() + 8 * 86400 * 10**9
+
+    monkeypatch.setattr(clock.SystemClock, "now_ns", day_eight)
     assert main(["check"]) == 0
     assert "2 of 2 approved tests passed." in capsys.readouterr().out
     checkout.add("pytest.ini", "[pytest]\naddopts = -k one\n")
@@ -352,3 +363,110 @@ def test_private_selection_stays_exit_only_even_for_pytest(
     assert "tests found" not in out
     assert main(["check"]) == 0
     assert "Exit 0. Test count unknown." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--days", "--timeout"])
+def test_periods_beyond_calendar_are_usage_errors(
+    checkout: Repo, option: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import clock
+
+    configure(checkout, PRIVATE)
+    last = clock.parse_utc_stamp("9999-12-31T23:59:59.999Z")
+    before = clock.read_ns()
+    divisor = (86400 if option == "--days" else 1) * 10**9
+    with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+        assert main(["check", "approve", option, "9" * 40]) == 2
+    after = clock.read_ns()
+    text = capsys.readouterr().err
+    assert option in text and "maximum" in text
+    assert any(str((last - now) // divisor) in text for now in (before, after))
+
+
+def test_calendar_and_exception_boundaries(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import clock
+
+    last = clock.parse_utc_stamp("9999-12-31T23:59:59.999Z")
+    moment = clock.read_ns()
+    seconds = (last - moment) // 10**9
+    days = seconds // 86400
+    with patch.object(clock.SystemClock, "now_ns", return_value=moment):
+        assert (
+            command(
+                checkout,
+                "python run.py",
+                "--timeout",
+                str(seconds),
+                "--days",
+                str(days),
+            )
+            == 0
+        )
+        for option, end in (("--days", days), ("--timeout", seconds)):
+            assert main(["check", "approve", option, str(end + 1)]) == 2
+            assert f"The maximum is {end}." in capsys.readouterr().err
+        assert (
+            main(
+                [
+                    "check",
+                    "approve",
+                    "--days",
+                    "2",
+                    "--optional",
+                    "2=1",
+                    "--optional-days",
+                    "3",
+                ]
+            )
+            == 2
+        )
+        assert "The maximum is 2." in capsys.readouterr().err
+        assert main(["check", "approve", "--optional-days", "1"]) == 2
+
+
+def test_observer_settings_only_show_explicit_choices(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checkout.add("pytest.ini", "[pytest]\ntestpaths = tests\n")
+    (checkout.root / "tests").mkdir()
+    checkout.add("tests/test_demo.py", TWO)
+    configure(checkout)
+    assert main(["check", "approve"]) == 0
+    shown = capsys.readouterr().out
+    assert "testpaths=" in shown
+    assert (
+        "Pytest starts at the copied project root. Settings in parent folders are excluded."
+        in shown
+    )
+    for default in (
+        "python_files=",
+        "python_classes=",
+        "python_functions=",
+        "norecursedirs=",
+        "importmode=prepend",
+    ):
+        assert default not in shown
+
+
+def test_approval_names_untested_pytest(
+    checkout: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+    from typing import Any
+
+    from harness_evidence import run
+
+    actual = run.run_suite
+
+    def newer(*args: Any, **kwargs: Any) -> run.Execution:
+        response = actual(*args, **kwargs)
+        assert response.report is not None
+        return replace(response, report=replace(response.report, version="99.0.0"))
+
+    with patch.object(run, "run_suite", side_effect=newer):
+        approval(checkout)
+        assert "outside the tested pytest versions" in capsys.readouterr().out
+        assert main(["check"]) == 0
+        assert "2 of 2 passed" not in capsys.readouterr().out

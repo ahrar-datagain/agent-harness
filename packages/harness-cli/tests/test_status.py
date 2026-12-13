@@ -229,7 +229,7 @@ def test_expired_is_not_an_explicit_off(
     assert command(checkout, "python run.py") == 0
     assert main(["check"]) == 0
     capsys.readouterr()
-    later = clock.read_ns() + 8 * 86400 * 10**9
+    later = clock.read_ns() + 91 * 86400 * 10**9
     with patch.object(clock.SystemClock, "now_ns", return_value=later):
         assert main(["check"]) != 0
         assert main(["status"]) == 0
@@ -237,3 +237,158 @@ def test_expired_is_not_an_explicit_off(
     assert "Local approval is missing or ended." in output
     assert "The earlier approval has ended." in output
     assert "Local checks are off here." not in output
+
+
+def test_day_eight_keeps_approval_then_warns_in_the_last_week(
+    checkout: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from harness_core import clock
+
+    checkout.add("run.py", "pass\n")
+    assert command(checkout, "python run.py") == 0
+    capsys.readouterr()
+    elapsed = 0
+
+    def now(self: object) -> int:
+        return time.time_ns() + elapsed * 86400 * 10**9
+
+    monkeypatch.setattr(clock.SystemClock, "now_ns", now)
+    for elapsed in (8, 82, 83, 89):
+        assert main(["check"]) == 0
+        assert main(["status"]) == 0
+        text = capsys.readouterr().out
+        assert text.count("Approval ends on ") == (2 if elapsed >= 83 else 0)
+        if elapsed >= 83:
+            assert text.count("Renew with harness check approve.") == 2
+    elapsed = 90
+    assert main(["check"]) == 2
+    assert "approval is missing or ended" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("days", "custom"), [(3, None), (90, None), (90, 2)])
+def test_visible_optional_period_and_dated_history(
+    checkout: Repo,
+    capsys: pytest.CaptureFixture[str],
+    days: int,
+    custom: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from harness_cli.project import open_project
+    from harness_cli.status import recorder, when
+    from harness_core import clock
+
+    from .test_project_resolution import configure
+
+    checkout.add(
+        "test_demo.py",
+        "import pytest\ndef test_alt(): pass\ndef test_skipped(): pytest.skip('reason')\n",
+    )
+    configure(checkout)
+    args = ["check", "approve", "--days", str(days), "--optional", "2=1"]
+    if custom is not None:
+        args.extend(["--optional-days", str(custom)])
+    assert main(args) == 0
+    assert main(["check"]) == 0
+    read = recorder(open_project()).latest()
+    assert read is not None
+    end = read.plan.exceptions[0].expires
+    assert end <= read.plan.expires
+    assert (clock.parse_utc_stamp(end) - time.time_ns()) // (86400 * 10**9) == min(
+        days, custom or 7
+    ) - 1
+    original = capsys.readouterr().out
+    assert "1 of 2 passed. 1 skipped." in original
+    assert "1 approved skip through " + when(end) in original
+    assert "Coverage incomplete" not in original
+
+    def later(self: object) -> int:
+        return time.time_ns() + 8 * 86400 * 10**9
+
+    monkeypatch.setattr(clock.SystemClock, "now_ns", later)
+    assert main(["status"]) == 0
+    old = capsys.readouterr().out
+    assert (
+        "1 of 2 passed. 1 skipped." in old
+        and "The skip exception has since ended." in old
+    )
+    if days == 3:
+        assert "The earlier approval has ended." in old
+    else:
+        assert main(["check"]) == 0
+        assert "Coverage incomplete" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reason", ["decision_format", "decision_sqlite_version"])
+def test_store_reader_reason_reaches_both_commands(
+    checkout: Repo,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from harness_cli.project import open_project
+
+    checkout.add("run.py", "pass\n")
+    assert command(checkout, "python run.py") == 0
+    assert main(["check"]) == 0
+    p = open_project()
+    if reason == "decision_format":
+        with closing(
+            sqlite3.connect(p.store.root / "history", autocommit=True)
+        ) as conn:
+            conn.execute("PRAGMA user_version=1")
+        expected = (
+            "This decision history requires format 2. Open it with its original reader."
+        )
+    else:
+        monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 2))
+        expected = "Decisions require SQLite 3.51.3 or later."
+    capsys.readouterr()
+    assert main(["check"]) != 0
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines() == [expected, expected]
+
+
+def test_finished_check_uses_start_as_marker_only(checkout: Repo) -> None:
+    from harness_cli.project import open_project
+    from harness_cli.status import recorder
+
+    approval(checkout)
+    assert main(["check"]) == 0
+    book = recorder(open_project())
+    slot = book.slot
+    marker = book.store.read_family(slot.unit, slot.action, slot.kind, slot.record_id)
+    assert marker.version
+    fate = book.store.check_current(marker.version).fate
+    assert fate and fate.interruption and fate.interruption.cause == "failed"
+    assert fate.interruption.version == marker.version
+    reading = book.latest()
+    assert reading and reading.approved_pass
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_parent_pytest_configuration_cannot_capture_the_export(
+    checkout: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inside: bool,
+) -> None:
+    import tempfile
+
+    top = checkout.root if inside else checkout.home
+    scratch = top / "scratch"
+    scratch.mkdir()
+    checkout.add(".gitignore", "/pytest.ini\n/scratch/\n")
+    (top / "pytest.ini").write_text("[pytest]\naddopts = -v\n")
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    approval(checkout)
+    capsys.readouterr()
+    assert main(["check"]) == 0
+    text = capsys.readouterr().out
+    assert "2 of 2 passed." in text and "missing" not in text

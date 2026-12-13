@@ -18,7 +18,7 @@ from harness_core.errors import HarnessError
 
 from . import run, workspace
 from .artifacts import Archives, digest, require
-from .pytest_events import Report
+from .pytest_events import TESTED_PYTEST, Report
 
 
 def judge_version() -> str:
@@ -67,11 +67,18 @@ class Plan(Fact):
         return digest(self.unit, "local")
 
     def selection(
-        self, observed: tuple[str, ...] = (), *, skipped: frozenset[str] | None = None
+        self,
+        observed: tuple[str, ...] = (),
+        *,
+        skipped: frozenset[str] | None = None,
+        finished: Stamp | None = None,
     ) -> c.Inventory:
         # Keep absences in the expected set. Only the original floor can grant
         # an exception. Extra cases live for this invocation alone.
         additions = sorted(set(observed).difference(self.cases))
+        active = tuple(
+            w for w in self.exceptions if finished is None or w.expires > finished
+        )
         waivers = tuple(
             c.OptionalSkip(
                 case_id=w.case,
@@ -82,7 +89,7 @@ class Plan(Fact):
                 alternate=w.alternate,
                 approval=digest("approval", self.generation, w.to_dict()),
             )
-            for w in self.exceptions
+            for w in active
             # The signed plan retains each permission. An actual run may
             # present an exception to coverage only for a matching skip.
             if skipped is None or w.case in skipped
@@ -93,7 +100,7 @@ class Plan(Fact):
             partitions=(
                 c.Partition(shard=self.suite, cases=(*self.cases, *additions)),
             ),
-            optional=tuple(w.case for w in self.exceptions),
+            optional=tuple(w.case for w in active),
             expected_failures=self.xfails,
             waivers=waivers,
         )
@@ -404,8 +411,17 @@ class Source:
         return c.verify_coverage(self.binding, self.issued, verifier=self, clock=now)
 
 
+def _readable(*views: d.View) -> None:
+    for view in views:
+        if view.gaps:
+            for reason in view.gaps:
+                if reason in ("decision_format", "decision_sqlite_version"):
+                    raise HarnessError(reason)
+            raise HarnessError("check_store")
+
+
 def _counter(view: d.View) -> tuple[int, int, int]:
-    require(not view.gaps, "check_store")
+    _readable(view)
     if view.status == "missing":
         return 0, 0, 0
     if view.version is None or view.sequence is None:
@@ -428,12 +444,16 @@ def _origin(plan: Plan, inputs: Input) -> d.Provenance:
     )
 
 
-def _judge(plan: Plan, m: Measurement, now: clock.Clock) -> c.CoverageOutcome | None:
+def _judge(plan: Plan, m: Measurement) -> c.CoverageOutcome | None:
+    # This is the original local judgment. Current grant standing and the
+    # expiry notice use the reader clock separately. Never authorize a new effect here.
+    now = clock.ManualClock(clock.parse_utc_stamp(m.finished))
     inputs = m.inputs
     require(plan.inventory == m.approved_inventory)
     inventory = plan.selection(
         m.discovered,
         skipped=frozenset(a.case_id for a in m.attempts if a.outcome == "skipped"),
+        finished=m.finished,
     )
     require(c.inventory_digest(inventory) == m.run_inventory)
     if plan.controls is None or m.report_exit is None:
@@ -512,7 +532,9 @@ class Recorder:
         )
 
     def _head(self, f: d.Family) -> d.View:
-        return self.store.read_family(f.unit, f.action, f.kind, f.record_id)
+        view = self.store.read_family(f.unit, f.action, f.kind, f.record_id)
+        _readable(view)
+        return view
 
     def previous(self) -> Plan | None:
         head = self._head(self.scope)
@@ -640,7 +662,7 @@ class Recorder:
         return plan
 
     def _permission(self, view: d.View) -> Approval:
-        require(not view.gaps, "check_store")
+        _readable(view)
         if (
             view.status != "current"
             or view.provenance is None
@@ -734,7 +756,7 @@ class Recorder:
     def current(self, start: Start) -> None:
         pin = start.approval.pin
         v = self.store.check_current(pin)
-        require(not v.gaps, "check_store")
+        _readable(v)
         require(
             v.status == "current"
             and v.version == pin
@@ -774,6 +796,8 @@ class Recorder:
             gap = "check_runtime"
         if not i.admitted_at <= execution.started <= execution.finished <= self._now():
             gap = "check_clock"
+        if r and r.version not in TESTED_PYTEST:
+            gap = "check_pytest_version"
         if r and r.working:
             gap = "check_working_import"
         token = self.archives.case
@@ -783,7 +807,9 @@ class Recorder:
             if r
             else frozenset()
         )
-        inventory = c.inventory_digest(plan.selection(found, skipped=skipped))
+        inventory = c.inventory_digest(
+            plan.selection(found, skipped=skipped, finished=execution.finished)
+        )
         return Measurement(
             i,
             plan.inventory,
@@ -872,7 +898,7 @@ class Recorder:
     ) -> Reading:
         plan = start.approval.plan
         m = self._capture(start, execution, created)
-        outcome = _judge(plan, m, self.store.clock)
+        outcome = _judge(plan, m)
         if outcome:
             m = replace(m, issued=_answer(outcome))
         ref = self._ref(
@@ -908,6 +934,7 @@ class Recorder:
                 receipt = deliver()
             if receipt.replayed:
                 view = self.store.check_current(receipt.version)
+                _readable(view)
                 require(
                     view.status == "current" and not view.gaps and view.record == body
                 )
@@ -928,7 +955,7 @@ class Recorder:
         marker, authority, terminal = self.store.check_many(
             (start, grant, self._end(start))
         )
-        require(not (marker.gaps or authority.gaps or terminal.gaps), "check_store")
+        _readable(marker, authority, terminal)
         require(
             marker.version == start
             and marker.record == head.record
@@ -1013,6 +1040,6 @@ class Recorder:
         )
         if i.judge != judge_version() or i.adapter != run.adapter_version():
             return Reading(plan, m, None, tag, dated, earlier=True)
-        outcome = _judge(plan, m, self.store.clock)
+        outcome = _judge(plan, m)
         require(body == self._terminal(plan, m, outcome, tag))
         return Reading(plan, m, outcome, tag, dated)

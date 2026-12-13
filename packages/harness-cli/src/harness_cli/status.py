@@ -26,6 +26,7 @@ _PROBLEMS = {
     "check_runtime": "The test environment changed. Check again.",
     "check_exit": "The report disagrees with the command exit. Coverage unknown.",
     "check_incomplete": "The test report ended early. Coverage unknown.",
+    "check_pytest_version": "This pytest version is outside the tested set. Coverage unknown.",
     "check_dirty": "Review a clean commit before approving these checks.",
     "check_inventory": "No complete test list was collected. Review the selection and try again.",
     "check_exception": "Review the selected case, alternate test and expiry.",
@@ -36,7 +37,8 @@ _PROBLEMS = {
     "check_command": "Enter one offline command without shell operators.",
     "check_ownership": "This machine could not confirm process ownership. No tests started.",
     "check_timeout": "Choose a positive time budget.",
-    "decision_sqlite_version": "Writing decisions requires SQLite 3.51.3 or later.",
+    "decision_sqlite_version": "Decisions require SQLite 3.51.3 or later.",
+    "decision_format": "This decision history requires format 2. Open it with its original reader.",
 }
 _UNPROVED = "This result cannot support a claim. Check the source or run again."
 _UNAVAILABLE = "Records unavailable. Try harness decision verify."
@@ -70,6 +72,13 @@ def recorder(project: OpenProject) -> receipts.Recorder:
 def when(stamp: str) -> str:
     clock.parse_utc_stamp(stamp)
     return stamp[:16].replace("T", " ") + " UTC"
+
+
+def renewal(expires: str) -> str | None:
+    left = clock.parse_utc_stamp(expires) - clock.read_ns()
+    if 0 < left <= 7 * 86400 * 10**9:
+        return f"Approval ends on {when(expires)}. Renew with harness check approve."
+    return None
 
 
 def short(project: OpenProject, commit: str) -> str:
@@ -252,6 +261,20 @@ def render_local(reading: receipts.Reading, *, status: bool = False) -> str:
         hints.append("The earlier approval has ended.")
     outcome = reading.outcome
     if outcome and not m.gap and m.cause == "exit":
+        if outcome.waived:
+            used = Counter(
+                w.expires for w in outcome.waivers if w.case_id in outcome.waived
+            )
+            for expiry, n in sorted(used.items()):
+                hints.append(
+                    f"{n} approved skip{'s' if n != 1 else ''} through {when(expiry)}."
+                )
+                if clock.read_ns() >= clock.parse_utc_stamp(expiry):
+                    hints.append(
+                        "The skip exception has since ended."
+                        if n == 1
+                        else "These skip exceptions have since ended."
+                    )
         if outcome.reason == "mixed-skip" and set(reading.plan.cases).intersection(
             outcome.skipped
         ):
@@ -340,6 +363,9 @@ def read_latest(p: OpenProject, *, files: bool) -> list[str]:
         lines.append("Source    Local terminal. No verified agent link.")
         if files:
             lines.extend(_files(p, m))
+    plan = reading.plan if reading and not reading.dated else book.previous()
+    if plan and plan.generation == p.generation and (notice := renewal(plan.expires)):
+        lines.append(notice)
     lines.extend(["Reviewed  No evidence here.", "Live      No current reading."])
     return lines
 

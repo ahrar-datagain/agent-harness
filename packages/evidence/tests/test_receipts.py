@@ -334,8 +334,9 @@ def test_scoped_skip_and_expiry(tmp_path: Path) -> None:
     assert observed.outcome.verdict == "allow" and not observed.approved_pass
     assert b.latest().outcome.waived
     b.store.clock.set(50 * 10**9)
-    with pytest.raises(HarnessError):
-        b.latest()
+    assert b.latest().outcome == observed.outcome
+    b.store.clock.set(100 * 10**9)
+    assert b.latest().dated and b.latest().outcome == observed.outcome
 
 
 @pytest.mark.parametrize(
@@ -369,3 +370,39 @@ def test_use_an_optional_exception_only_for_a_skip(
     assert saved.result.approved_inventory == signed == book.previous().inventory
     assert bool(saved.outcome.waivers) == (actual == "skipped")
     assert book.latest() == saved
+
+
+def test_expected_failures_are_stable_after_approval_expiry(tmp_path: Path) -> None:
+    b = recorder(tmp_path)
+    plan = replace(report("passed", "xfail"), attempts=(), xfails=("example_1",))
+    b.approve(ARGV, SNAP, plan, timeout=60, expires=EXPIRES)
+    saved = b.finish(b.begin(SNAP), execution(report("passed", "xfail")))
+    assert len(saved.outcome.xfailed) == 1 and not saved.approved_pass
+    b.store.clock.set(100 * 10**9)
+    assert b.latest().outcome == saved.outcome and b.latest().dated
+
+
+def test_new_skip_after_an_exception_ends_is_required(tmp_path: Path) -> None:
+    b = recorder(tmp_path)
+    plan = replace(report("passed", "passed"), attempts=())
+    limit = clock.utc_stamp(50 * 10**9)
+    b.approve(
+        ARGV,
+        SNAP,
+        plan,
+        timeout=60,
+        expires=EXPIRES,
+        exceptions=(("example_1", "example_0", "ok", limit),),
+    )
+    for moment, reason in [(49, None), (50, "mixed-skip"), (51, "mixed-skip")]:
+        b.store.clock.set(moment * 10**9)
+        stamp = clock.utc_stamp(moment * 10**9)
+        e = replace(
+            execution(report("passed", "skipped")), started=stamp, finished=stamp
+        )
+        reading = b.finish(b.begin(SNAP), e)
+        assert reading.outcome.reason == reason
+        if moment >= 50:
+            assert len(reading.outcome.required) == 2
+            assert not reading.outcome.waivers
+        assert b.latest() == reading

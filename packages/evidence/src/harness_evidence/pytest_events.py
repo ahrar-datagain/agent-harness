@@ -11,6 +11,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
+TESTED_PYTEST = ("8.3.4", "9.0.3", "9.1.1", "9.2.0")
+
 
 @dataclass(frozen=True)
 class Attempt:
@@ -53,38 +55,64 @@ def _emit(*args: object) -> None:
     _count += 1
 
 
-def _settings(config: Any) -> list[str]:
-    # Pin selection and counting. An unrelated reporting preference is not a new suite.
-    options = (
-        "keyword",
-        "markexpr",
-        "deselect",
-        "ignore",
-        "ignore_glob",
-        "collect_in_virtualenv",
-        "pyargs",
-        "continue_on_collection_errors",
-        "confcutdir",
-        "noconftest",
-        "keepduplicates",
-        "collect_imported_tests",
-        "importmode",
-        "runxfail",
-        "reruns",
-        "force_reruns",
-        "maxfail",
-        "lf",
-        "failedfirst",
-        "newfirst",
-        "stepwise",
-        "shard_id",
-        "numprocesses",
-    )
+def _declared(config: Any) -> set[str]:
+    """Get keys from the file pytest selected, values from its public reader.
+
+    getini includes defaults. Comparing values with the defaults also loses
+    choices that happen to equal this version's defaults.
+    """
+    import tomllib
+
+    from iniconfig import IniConfig
+
+    keys: set[str] = set()
+    path = config.inipath
+    if path:
+        if path.suffix == ".toml":
+            with path.open("rb") as stream:
+                doc = tomllib.load(stream)
+            section = (
+                doc.get("pytest", {})
+                if path.name in ("pytest.toml", ".pytest.toml")
+                else doc.get("tool", {}).get("pytest", {})
+            )
+            keys.update(section.get("ini_options", section))
+        else:
+            section_name = "tool:pytest" if path.suffix == ".cfg" else "pytest"
+            parsed = IniConfig(str(path))
+            if section_name in parsed:
+                keys.update(parsed[section_name])
+    for override in config.getoption("override_ini", default=()) or ():
+        keys.add(override.partition("=")[0])
+    return keys
+
+
+def _arguments(args: tuple[str, ...]) -> list[str]:
+    """Omit only the observation arguments inserted by our own supervisor."""
     result: list[str] = []
-    for key in options:
-        value = config.getoption(key, default=None)
-        if value:
-            result.append(f"{key}={value}")
+    parts = iter(args)
+    for arg in parts:
+        if arg in ("--collect-only", "--rootdir=.", "--confcutdir=."):
+            continue
+        if arg in ("-o", "-p"):
+            value = next(parts, "")
+            if arg == "-p" and value == __name__:
+                continue
+            if (
+                arg == "-o"
+                and value.startswith("cache_dir=")
+                and value.endswith(os.sep + "cache")
+            ):
+                continue
+            result.extend((arg, value))
+        else:
+            result.append(arg)
+    return result
+
+
+def _settings(config: Any) -> list[str]:
+    declared = _declared(config)
+    result: list[str] = []
     for key in (
         "testpaths",
         "python_files",
@@ -93,21 +121,28 @@ def _settings(config: Any) -> list[str]:
         "norecursedirs",
         "collect_imported_tests",
         "strict_xfail",
+        "xfail_strict",
         "empty_parameter_set_mark",
+        "pythonpath",
+        "strict",
+        "strict_parametrization_ids",
+        "reruns",
+        "reruns_delay",
+        "force_reruns",
     ):
-        try:
-            value = config.getini(key)
-        except ValueError:
-            # Older runners registered the alias only. A setting absent
-            # from that runner's schema cannot supply a value.
-            if key != "strict_xfail":
-                continue
-            value = config.getini("xfail_strict")
-        if value:
-            result.append(f"{key}={value}")
+        if key not in declared:
+            continue
+        value = config.getini(key)
+        if key == "pythonpath":
+            paths: list[str] = [
+                os.path.relpath(str(p), str(config.rootpath)) for p in value
+            ]
+            value = paths
+        result.append(f"{key}={value}")
     # Include opaque options too. A plugin can introduce its own selection flags.
     for source, value in (
         ("options", config.getini("addopts")),
+        ("command", _arguments(config.invocation_params.args)),
         ("environment", os.environ.get("PYTEST_ADDOPTS")),
     ):
         if value:

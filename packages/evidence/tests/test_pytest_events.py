@@ -1,5 +1,6 @@
 """Live runner observations compared with the facts a caller gets from exit alone."""
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,13 @@ import pytest
 
 def events(tmp_path: Path, body: str, *options: str, collect: bool = False) -> Any:
     (tmp_path / "test_example.py").write_text("import pytest\n" + body)
-    argv = (sys.executable, "-m", "pytest", "-q", *options)
+    argv = (
+        os.environ.get("HARNESS_TEST_INTERPRETER", sys.executable),
+        "-m",
+        "pytest",
+        "-q",
+        *options,
+    )
     from harness_evidence.run import run_suite
 
     observed = run_suite(argv, tmp_path, timeout=20, collect=collect)
@@ -121,13 +128,20 @@ def test_editable_import_observed_in_real_environment(
             "fixture",
         )
         env = tmp_path / "runtime"
-        venv.EnvBuilder(with_pip=False, symlinks=True).create(env)
+        selected = os.environ.get("HARNESS_TEST_INTERPRETER")
+        if selected:
+            from .observer_matrix import child
+
+            child(tmp_path, selected, "-m", "venv", "--without-pip", str(env))
+            (packages,) = (Path(selected).parents[1] / "lib").glob(
+                "python*/site-packages"
+            )
+        else:
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(env)
+            packages = Path(pytest.__file__).parent.parent
         (site,) = (env / "lib").glob("python*/site-packages")
         (site / "editable.pth").write_text(
-            str(working / "src")
-            + "\n"
-            + str(Path(pytest.__file__).parent.parent)
-            + "\n"
+            str(working / "src") + "\n" + str(packages) + "\n"
         )
         module.write_text("answer=42\n")
         dest = tmp_path / "export"
@@ -208,3 +222,30 @@ def test_corrupt_frames_never_read_as_a_complete_run(defect: str) -> None:
     assert read(io.BytesIO(message(False)), "example").exit == 0
     with pytest.raises(ValueError):
         read(io.BytesIO(message(True)), "changed" if defect == "nonce" else "example")
+
+
+@pytest.mark.parametrize(
+    ("filename", "body"),
+    [
+        ("pytest.ini", "[pytest]\npython_files = test_*.py *_test.py\n"),
+        ("tox.ini", "[pytest]\npython_files = test_*.py *_test.py\n"),
+        ("setup.cfg", "[tool:pytest]\npython_files = test_*.py *_test.py\n"),
+        (
+            "pyproject.toml",
+            '[tool.pytest.ini_options]\npython_files = ["test_*.py", "*_test.py"]\n',
+        ),
+    ],
+)
+def test_explicit_setting_equal_to_default_is_still_a_choice(
+    tmp_path: Path, filename: str, body: str
+) -> None:
+    (tmp_path / filename).write_text(body)
+    r = events(tmp_path, BOTH, collect=True)
+    assert r.settings == ("python_files=['test_*.py', '*_test.py']",)
+
+
+def test_presentation_flags_do_not_change_selected_settings(tmp_path: Path) -> None:
+    r = events(tmp_path, BOTH, "-rA", collect=True)
+    assert r.settings == ()
+    changed = events(tmp_path, BOTH, "--import-mode=prepend", collect=True)
+    assert changed.settings and changed.controls != r.controls
