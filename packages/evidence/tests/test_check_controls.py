@@ -186,7 +186,9 @@ os._exit(0)
         # leader's PID cannot be reused until we reap it ourselves.
         queue = getattr(select, "kqueue")
         event = getattr(select, "kevent")
-        with queue() as events:
+        events = queue()
+        notified = False
+        try:
             on_exit = event(
                 leader.pid,
                 filter=getattr(select, "KQ_FILTER_PROC"),
@@ -195,7 +197,29 @@ os._exit(0)
             )
             events.control([on_exit], 0, 1)
             leader.stdin.close()
-            assert events.control(None, 1, 5)
+            notified = bool(events.control(None, 1, 5))
+        finally:
+            events.close()
+        # Prefer the same non-consuming indication used by the supervisor
+        # when this build exposes waitid. A kqueue notification can arrive
+        # slightly before a wait status becomes available.
+        waitable = None
+        if hasattr(os, "waitid"):
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                waitable = (
+                    os.waitid(
+                        os.P_PID, leader.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+                    )
+                    is not None
+                )
+                if waitable:
+                    break
+                time.sleep(0.01)
+        with capsys.disabled():
+            print(
+                "native group notification", notified, "waitable", waitable, flush=True
+            )
         exited = read("exited-unreaped")
         try:
             os.killpg(leader.pid, signal.SIGKILL)
@@ -210,7 +234,9 @@ os._exit(0)
                 hasattr(os, "waitid"),
                 flush=True,
             )
-        assert leader.wait(timeout=5) == 0
+        exit_code = leader.wait(timeout=5)
+        with capsys.disabled():
+            print("native group leader status", exit_code, flush=True)
         until = time.monotonic() + 3
         while sleeper and time.monotonic() < until:
             try:
@@ -221,6 +247,7 @@ os._exit(0)
             time.sleep(0.02)
         empty = read("after-wait")
         expected = {leader.pid, other} if sleeper else {leader.pid}
+        assert notified and waitable is not False and exit_code == 0
         assert live == expected
         assert exited == expected
         assert empty == set()
