@@ -107,8 +107,22 @@ def test_explicit_folder_comes_after_stdlib_but_before_other_distributions(
     ).write_text("""import queue,logging,tiny_example,sys,sysconfig
 from pathlib import Path
 def test_paths():
+    checks = (hasattr(queue, 'Queue'), hasattr(logging, 'getLogger'), tiny_example.answer == 42)
+    print("import checks queue logging tiny_example", checks, flush=True)
+    paths = [str(Path(p).resolve()) for p in sys.path]
+    def positions(value):
+        if not value:
+            return None
+        physical = str(Path(value).resolve())
+        return (value == physical, [i for i,p in enumerate(sys.path) if p == value],
+                [i for i,p in enumerate(paths) if p == value],
+                [i for i,p in enumerate(paths) if p == physical])
+    print("import positions: canonical, raw matches, original assertion matches, resolved matches")
+    for key in ("stdlib", "platstdlib", "purelib", "platlib"):
+        print("import positions", key, positions(sysconfig.get_path(key)), flush=True)
+    print("import positions extensions", positions(sysconfig.get_config_var('DESTSHARED')), flush=True)
+    print("import positions src", positions(str(Path('src').resolve())), flush=True)
     assert queue.Queue and logging.getLogger() and tiny_example.answer==42
-    paths=[str(Path(p).resolve()) for p in sys.path]
     assert paths.index(sysconfig.get_path('stdlib')) < paths.index(str(Path('src').resolve())) < paths.index(sysconfig.get_path('purelib'))
 """)
     commit(repo)
@@ -116,10 +130,11 @@ def test_paths():
     dest = tmp_path / "export"
     with export_verified(repo, dest, snap):
         result = run_suite(
-            (sys.executable, "-m", "pytest", "-q"),
+            (sys.executable, "-m", "pytest", "-q", "-s", "--tb=short"),
             dest,
             timeout=25,
             checkout=repo.root,
             roots=source_roots(snap, ("src",)),
+            diagnostics=True,
         )
     assert result.code == 0 and result.report and not result.gap
