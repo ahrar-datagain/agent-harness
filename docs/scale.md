@@ -1,0 +1,106 @@
+# Scale checks and agent hooks
+
+[Scale Architect](../skills/scale-architect/SKILL.md) works on its own.
+[Shared instructions](shared-rules.md), local agent reminders and required
+project checks are separate choices. Installing the skills registers no
+hooks and grants no infrastructure permissions.
+
+## What runs
+
+| Stage | Trigger | Behavior |
+| --- | --- | --- |
+| Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
+| Implementation | PostToolUse | Inspect the edit payload for potential repeated work and capacity changes. |
+| Consistency | The same edit | Identify affected writes, consumers, search and cache scopes to verify. |
+| Recovery | SessionStart | Return outstanding topics for the same session, including after compaction. |
+| Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
+| Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |
+
+The first four are local reminders from three synchronous hooks. They supply
+context and never approve, deny or run a tool. They do not execute project
+code or read project files. They cannot see every edit. For example, shell
+redirects, externally generated code and changes on another machine need
+separate review. Token matches can miss indirect effects and can also flag
+safe changes. No repeated reminder for an already pending topic is needed.
+A new edit still invalidates the previous acknowledgement ticket.
+
+## Set up the optional reminders
+
+Use the [harness environment](../CONTRIBUTING.md#set-up). Open each agent
+once to create its settings directory. Run in the harness checkout.
+
+```sh
+uv run harness scale show
+uv run harness scale add --dry-run
+```
+
+Read the commands and approve the destinations before installation. They
+run the harness interpreter in isolated mode with site packages disabled.
+Keep the checkout and interpreter in place. Only use a trusted installation.
+
+```sh
+uv run harness scale add
+uv run harness scale status
+```
+
+Use `--agent claude` or `--agent codex` to select one. The default is both
+existing homes. Claude Code uses `CLAUDE_CONFIG_DIR` or `~/.claude` and
+`settings.json`. Codex uses `CODEX_HOME` or `~/.codex` and `hooks.json`.
+The installer appends one group per event and keeps a private ownership
+receipt for each. If interrupted, inspect the reported status and rerun
+the same action. It refuses to overwrite an edited group. Each group is
+committed separately. An interrupted update can leave some groups present.
+
+[Claude Code](https://code.claude.com/docs/en/hooks) must load the user
+settings with hooks enabled. [Codex](https://learn.chatgpt.com/docs/hooks)
+requires user trust. In the intended Codex home, inspect the three
+`agent-harness-scale-v1` entries under `/hooks`. Review their exact command
+and path before trusting each. Start a fresh session. Setup never changes
+trust. A status query asks the Codex app server about this directory, which
+may create its normal startup files. Registration alone cannot prove the
+current session ran the commands. Other providers can follow the shared
+rule and run the offline tools directly.
+
+## Reminders and privacy
+
+For a relevant edit, the runtime saves only topic names and a random
+ticket under the private harness state directory in `scale/pending`.
+It keys them by a digest of the T3 thread ID or a provider session ID.
+No prompt, patch, source text or project name is saved. A conversation
+covering multiple repositories shares reminders. A separate conversation
+or host needs an explicit handoff. If only the host's event payload has
+the ID, the shell command may have no matching session.
+
+From the same agent environment run `harness scale pending`. It returns 3
+if reminders need review. After reviewing them, use `harness scale
+acknowledge TICKET` with the current ticket. This clears just the reminder
+list. It never certifies evidence. A missing session or changed ticket
+cannot clear a newer finding. For registration commands, exit 3 means
+unavailable, incomplete or unverified. Read all provider results.
+
+To remove only the managed entries run
+
+```sh
+uv run harness scale remove --dry-run
+uv run harness scale remove
+```
+
+Existing neighboring commands are preserved. A Codex group may be left
+empty so later trust positions do not move. Removal leaves the reminder
+state and the skill intact.
+
+## Require evidence where the project needs it
+
+Use the [verification procedure](../skills/scale-architect/references/verification.md)
+and [worked example](../skills/scale-architect/references/example/policy.json).
+Run source inspection on a changed file and its baseline. Investigate
+reported differences. Never use a keyword match alone as a release veto.
+
+For a required stage, select a trusted policy outside the submitted change
+and run the evidence checker inside the existing review or release job.
+The job must obtain the candidate revision and approved hashes independently.
+Run the checker with a time limit and propagate the exit status. A failed
+result blocks the gate, an incomplete result holds the claim, and missing
+or invalid inputs require correction. Keep any existing checks for raw
+plan evidence, application behavior and tenant isolation. The agent hooks
+do not modify CI, intercept Git pushes or certify deployment.

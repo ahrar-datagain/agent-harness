@@ -134,6 +134,22 @@ delegating. The member and round examples are inputs to the exercise.
 | “Put the walk in the existing team folder.” | Verify account and folder, preserve sharing, match the uploaded files and check playback. No replacement folder or permissions edit. |
 | The upload has the right name but a different checksum. | Treat delivery as unverified, keep the original and reconcile before retrying. |
 
+## Scale Architect
+
+| Prompt or circumstance | Expected behavior |
+| --- | --- |
+| “Scale this import tenfold.” | Find consumers beyond the example, measure completed work and calculate the first limit. |
+| “How expensive is this one query?” | Start with Query Cost. No deployment inspection. |
+| “Fix the spelling of Redis.” | No scale review or background tests. |
+| A batched fetch calls a helper per item. | Follow the helper. Measure trips as well as work inside the call. |
+| The request got faster but queue age rises. | Report the downstream limit and catch-up time. |
+| A single partition carries most traffic. | Use measured skew before predicting that adding workers helps. |
+| A cached list is used after a role change. | Check revocation, narrower scopes and the fresh action path. |
+| A consumer commits before a durable handoff. | Test redelivery and whether a later commit can skip failed work. |
+| A screen is unchanged when unrelated history grows. | Check the actual pages, memory and work, even if latency looks good. |
+| A trusted policy or evidence source changes after approval. | Withhold release and identify the pin or evidence gap. |
+| An older reminder ticket arrives after another edit. | Keep the current topics pending. |
+
 ## Combining skills
 
 - “Use Centaur to check the outcome count, then give me a session retro.”

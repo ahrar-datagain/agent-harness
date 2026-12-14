@@ -26,6 +26,11 @@ account details, paths, raw prompts, private links, code or tool output.
 
 ## Trace the work
 
+For recurring resource issues, compare the affected operation, workload,
+measured cost and checks that missed it. Distinguish a source hint from a
+confirmed regression. Use existing `scale-architect` evidence where
+available. A retrospective starts no load tests or infrastructure probes.
+
 1. Identify each session's goal, work, corrections, decisive check and final
    known outcome. Follow in-scope handoffs. Count resumed chats once. Keep
    delegated work with its parent unless asked to study it separately.

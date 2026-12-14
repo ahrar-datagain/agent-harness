@@ -1,0 +1,15 @@
+{
+  "operation": "queue",
+  "mode": "primary",
+  "paths": ["database","cache"],
+  "batch_size": 250,
+  "calls": {"sql":{"fixed":1,"per_batch":1},"cache":{"fixed":1,"per_batch":1}},
+  "cases": {
+    "one": {"items":1,"other_rows":20,"concurrency":1,"cache":"cold","skew":false,"limits":{"p95_ms":200,"peak_bytes":5000000,"db_pages":400}},
+    "many": {"items":1000,"other_rows":20,"concurrency":1,"cache":"cold","skew":false,"limits":{"p95_ms":200,"peak_bytes":5000000,"db_pages":400}},
+    "history": {"items":1000,"other_rows":100000,"concurrency":1,"cache":"cold","skew":false,"limits":{"p95_ms":200,"peak_bytes":5000000,"db_pages":400}},
+    "warm": {"items":1000,"other_rows":20,"concurrency":1,"cache":"warm","skew":false,"limits":{"p95_ms":200,"peak_bytes":5000000,"db_pages":400}},
+    "skew": {"items":2500,"other_rows":100000,"concurrency":15,"cache":"cold","skew":true,"limits":{"p95_ms":350,"peak_bytes":5000000,"db_pages":800}}
+  },
+  "capacity": {"target_per_s":50,"drain_seconds":120,"connections":80,"reserve":20,"resources":{"cpu_ms_per_s":{"available":4000,"reserve":500}}}
+}

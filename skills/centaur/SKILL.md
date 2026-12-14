@@ -20,6 +20,7 @@ A mention, quotation or question about a skill grants no authority to run it.
 | Transfer or resume unfinished work | `lead-handoff` |
 | Verify what shipped or which build is live | `release-status` |
 | Investigate database work at different sizes | `query-cost` |
+| Design for growth across services, caches, storage or workers | `scale-architect` |
 | Identify local work at risk before a sync | `checkout-audit` |
 | Draft a document for a client or colleague | `stakeholder-brief` |
 | Learn from past sessions | `session-retro` |
@@ -63,6 +64,10 @@ Use the [planning questions](references/hands-free.md) and [verification checks]
 - **During work**, stop at a contradiction, surprising cost, failed check,
   changed scope, workaround or restart. Recheck what “already works” before
   the next dependent edit or instruction.
+- **For scale-sensitive work**, follow cost through the last consumer.
+  Compare the same outcome with more history, a busy tenant and a cold
+  cache. Check the first resource to saturate, including deployment
+  overlap. Use `scale-architect` for the full operation where installed.
 - **For diagnosis**, trace every symptom to a demonstrated cause or external
   constraint. Test a competing explanation. After two questions yield no
   new evidence, mark the gap **UNPROVEN** and name what would settle it.

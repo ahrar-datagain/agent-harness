@@ -46,6 +46,11 @@ or user through the permitted channel.
 
 ## Close or resume
 
+For pending `scale-architect` work, carry the operation, evidence revision,
+budget source, unresolved findings and next check. Use `harness scale
+pending` where configured in this session. A new session needs the
+handoff even if its own local reminder list is empty.
+
 For an authorized transfer, use the project's existing transfer mechanism
 and its current version check. Obtain the receiver's explicit acceptance
 against the same scope and revision. Verify the current assignment and the

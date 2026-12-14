@@ -14,6 +14,11 @@ Only a timely Yes selects the personal browser extension. The default is
 an isolated host browser. The agent remembers the choice for the current
 session. Video review alone does not open a browser.
 
+Version 4 adds [Scale Architect](../skills/scale-architect/SKILL.md).
+Trace substantial changes through the full workflow and check costs as
+data grows. The optional [hooks and evidence checks](scale.md) have
+their own setup. Adding rules never installs hooks.
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

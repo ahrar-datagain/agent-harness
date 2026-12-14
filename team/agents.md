@@ -1,4 +1,4 @@
-<!-- Team rules, version 3 -->
+<!-- Team rules, version 4 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -30,3 +30,17 @@
   implied actions. Keep full walks, verify actual roles and inspect the
   original recording for brief defects. A browser choice grants no extra
   permissions. Review-only or upload-only work needs no recording card.
+- **Scale and resource use.** For substantial changes to data access,
+  writes, caches, jobs, events, search or capacity, use `scale-architect`
+  when available. Start with one real outcome and trace every producer,
+  retry and reader. Find other workflows sharing the same mechanism.
+  Keep the cost of a page bounded as unrelated history grows. Batch
+  external calls, bound peak memory and measure work per completion.
+  Compare 1 and 1,000 items, skew, concurrency and relevant cache modes.
+  Choose the widest safe sharing scope for each cached result. Verify
+  invalidation, visibility after a save, idempotency and reconciliation.
+  Reuse before adding infrastructure. Name the first limit, the setting
+  that changes it, rollout headroom and the point that requires redesign.
+  Keep unmeasured stages explicit. Carry open checks through handoff
+  and recovery. Static hints need investigation. A failed or incomplete
+  required check cannot support a readiness claim.

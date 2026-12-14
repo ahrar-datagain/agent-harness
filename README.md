@@ -12,6 +12,7 @@ check the result.
 | [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile active work, missing changes, owners and acceptance. A draft transfers no authority. |
 | [Release Status](skills/release-status/SKILL.md) | “Did this fix reach users?” | Trace the change through source, checks, deployment and observed behavior. |
 | [Query Cost](skills/query-cost/SKILL.md) | “Does this search scale to 1,000 items?” | Compare whole-operation counts with actual work inside the query. |
+| [Scale Architect](skills/scale-architect/SKILL.md) | “Can this workflow handle ten times the traffic on the same build?” | Trace the complete operation, find its first limit and test a change against agreed budgets. |
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
 | [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
 | [Video Walkthrough](skills/video-walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” | One browser choice per session, a full role-aware walk, frame review and verified delivery when requested. |
@@ -54,7 +55,7 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Expect `ok: 9 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+Expect `ok: 10 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
 The preview lists links for detected agents. If none appear, set up an agent
 and preview again. To install all skills, run
 
@@ -75,13 +76,14 @@ one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-pr
 
 ## Optional checks and shared rules
 
-Choose each separately. Run the first two commands in the harness folder.
-For the third, [put the command on your path](docs/protect-a-repository.md) and open your project.
+Choose each separately. Run `uv run` commands in the harness folder.
+For project commands, [put the command on your path](docs/protect-a-repository.md) and open your project.
 
 | What you get | Start here | Guide |
 | --- | --- | --- |
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
+| Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
 | Connect to an existing ticket service. | `uv run harness tk --help` | [Ticket setup](docs/tickets.md) |

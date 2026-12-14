@@ -207,13 +207,13 @@ class Change:
         )
 
 
-def _validate(root: files.JSON) -> list[dict[str, files.JSON]]:
+def _validate(root: files.JSON, event: str = EVENT) -> list[dict[str, files.JSON]]:
     if not isinstance(root, dict):
         raise ValueError
     hooks = root.get("hooks", {})
     if not isinstance(hooks, dict):
         raise ValueError
-    groups = hooks.get(EVENT, [])
+    groups = hooks.get(event, [])
     if not isinstance(groups, list):
         raise ValueError
     checked: list[dict[str, files.JSON]] = []
@@ -237,7 +237,22 @@ def _validate(root: files.JSON) -> list[dict[str, files.JSON]]:
     return checked
 
 
-def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
+@dataclass(frozen=True)
+class Registration:
+    """Each registration needs a separate receipt directory and a distinct marker."""
+
+    event: str
+    markers: tuple[str, ...]
+    entry: dict[str, Any]
+
+
+def plan(
+    path: Path,
+    state: Path,
+    *,
+    remove: bool = False,
+    registration: Registration | None = None,
+) -> Change:
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
     text = (raw or b"").decode("utf-8-sig")
@@ -248,7 +263,8 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         if blank
         else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
     )
-    groups = _validate(root)
+    event = registration.event if registration else EVENT
+    groups = _validate(root, event)
     if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
         raise ValueError
     text = bom + text
@@ -258,7 +274,10 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
             "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
         )
     change.disabled = not codex and root.get("disableAllHooks") is True
-    desired = group(state, codex)
+    desired = registration.entry if registration else group(state, codex)
+    markers = (
+        registration.markers if registration else (MARKER, "from guard.hook import run")
+    )
     value = compact(desired)
     record = files.read_state(change.record)
     if not isinstance(record, dict):
@@ -266,7 +285,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
     indexes = [
         i
         for i, g in enumerate(groups)
-        if MARKER in compact(g) or "from guard.hook import run" in compact(g)
+        if any(marker in compact(g) for marker in markers)
     ]
     if len(indexes) > 1:
         raise Edited
@@ -298,7 +317,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
     containers: list[tuple[int, dict[str | int, Span]]] = []
     if not blank:
         pos = top
-        for member in ("hooks", EVENT, None):
+        for member in ("hooks", event, None):
             members = _members(text, pos)
             containers.append((pos, members))
             if member is None or member not in members:
@@ -356,7 +375,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
         key: str | int = index
         while level > original and len(containers[level - 1][1]) == 1:
             level -= 1
-            key = EVENT if level == 2 else "hooks"
+            key = event if level == 2 else "hooks"
         if not level:
             change.splice(
                 text,
@@ -405,7 +424,7 @@ def plan(path: Path, state: Path, *, remove: bool = False) -> Change:
     else:
         slot = len(groups)
         if depth < 3:
-            value = '"PreToolUse":[' + value + "]"
+            value = compact(event) + ":[" + value + "]"
         if depth < 2:
             value = '"hooks":{' + value + "}"
         if not depth:

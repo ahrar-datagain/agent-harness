@@ -1,0 +1,27 @@
+{
+  "operation": "queue",
+  "mode": "primary",
+  "revision": "1111111111111111111111111111111111111111",
+  "policy_sha256": "d65314c96db1f216c0f8c622425f0a66422e0f2fd784140d5b20a8ea0ad870bc",
+  "samples": {
+    "one": {"items":1,"other_rows":20,"concurrency":1,"cache":"cold","skew":false,"calls":{"sql":2,"cache":2},"metrics":{"p95_ms":24,"peak_bytes":2500000,"db_pages":63},"correct":true},
+    "many": {"items":1000,"other_rows":20,"concurrency":1,"cache":"cold","skew":false,"calls":{"sql":5,"cache":5},"metrics":{"p95_ms":96,"peak_bytes":2500000,"db_pages":252},"correct":true},
+    "history": {"items":1000,"other_rows":100000,"concurrency":1,"cache":"cold","skew":false,"calls":{"sql":5,"cache":5},"metrics":{"p95_ms":96,"peak_bytes":2500000,"db_pages":252},"correct":true},
+    "warm": {"items":1000,"other_rows":20,"concurrency":1,"cache":"warm","skew":false,"calls":{"sql":1,"cache":5},"metrics":{"p95_ms":18,"peak_bytes":2500000,"db_pages":5},"correct":true},
+    "skew": {"items":2500,"other_rows":100000,"concurrency":15,"cache":"cold","skew":true,"calls":{"sql":11,"cache":11},"metrics":{"p95_ms":240,"peak_bytes":2500000,"db_pages":630},"correct":true}
+  },
+  "checks": {
+    "outcome": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "tenant_boundary": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "whole_path": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "largest_case": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "actual_plan": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "scoped_access": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "scope_isolation": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "invalidation": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "cold_refill": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "cache_outage": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"},
+    "permissions_changed": {"ok":true,"source":"827341a88a506c78505219c97a30df2a4dc73bc33b0942ed76595e19cab6dfb5"}
+  },
+  "capacity": {"pools":{"api":{"replicas":2,"overlap":1,"processes":2,"size":6,"overflow":2}},"resources":{"cpu_ms_per_s":{"fixed":300,"per_op":40}},"workers":null,"backlog":600,"cost":{"amount":4,"completed":36000}}
+}

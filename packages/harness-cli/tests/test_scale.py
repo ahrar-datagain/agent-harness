@@ -1,0 +1,279 @@
+"""Exercise registered launchers with artificial event payloads and private homes."""
+
+import json
+import os
+import signal
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import files, scale
+from harness_core.errors import HarnessError
+from harness_core.guard import codex
+
+HIDDEN = "private sentence"
+SESSION = "sample-session-secret"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in list(os.environ):
+        if key.startswith(("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("T3CODE_THREAD_ID", SESSION)
+    monkeypatch.chdir(tmp_path)
+    for name in (".claude", ".codex"):
+        (tmp_path / name).mkdir()
+    return tmp_path
+
+
+def call(out: pytest.CaptureFixture[str], command: str, rc: int = 0) -> str:
+    result = harness_cli.main(["scale", *command.split()])
+    s, e = out.readouterr()
+    assert HIDDEN not in s + e and SESSION not in s + e
+    assert result == rc, (s, e)
+    return s + e
+
+
+def launch(path: Path, event: str, **kwargs: Any) -> str:
+    data = json.loads(path.read_bytes())
+    commands = [
+        entry["command"]
+        for g in data["hooks"][event]
+        for entry in g["hooks"]
+        if "agent-harness-scale-" in entry["command"]
+    ]
+    (command,) = commands
+    message = {"hook_event_name": event, **kwargs}
+    with subprocess.Popen(
+        ["/bin/sh", "-c", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as p:
+        try:
+            stdout, stderr = p.communicate(json.dumps(message).encode(), timeout=8)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.communicate()
+            raise
+    assert p.returncode == 0 and not stderr, (stdout, stderr)
+    assert SESSION.encode() not in stdout and HIDDEN.encode() not in stdout
+    if not stdout:
+        return ""
+    obj = json.loads(stdout)
+    assert obj.keys() == {"hookSpecificOutput"}
+    reply = obj["hookSpecificOutput"]
+    assert (
+        reply.keys() == {"hookEventName", "additionalContext"}
+        and reply["hookEventName"] == event
+    )
+    return str(reply["additionalContext"])
+
+
+def test_managed_hooks_cycle_and_recovery(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    claude = home / ".claude/settings.json"
+    old = b'{ "other":"private sentence", "hooks": {"Stop":[{"hooks":[{"type":"command","command":"echo 1"}]}]}}\r\n'
+    claude.write_bytes(old)
+    config = home / ".codex/hooks.json"
+    trust = "untrusted"
+
+    def listing(folder: Path) -> dict[str, Any]:
+        assert folder == config.parent
+        hooks = json.loads(config.read_bytes())["hooks"]
+        return {
+            "hooks": [
+                dict(
+                    source="user",
+                    sourcePath=str(config),
+                    enabled=True,
+                    handlerType="command",
+                    eventName=k[0].lower() + k[1:],
+                    matcher=g.get("matcher"),
+                    command=g["hooks"][0]["command"],
+                    trustStatus=trust,
+                    **{"async": False},
+                )
+                for k, groups in hooks.items()
+                for g in groups
+                if g["hooks"]
+            ]
+        }
+
+    monkeypatch.setattr(codex, "listing", listing)
+    assert call(capsys, "show") == call(capsys, "add --dry-run")
+    assert (
+        not config.exists()
+        and claude.read_bytes() == old
+        and not (home / ".local").exists()
+    )
+    assert "not verified" in call(capsys, "add", 3)
+    installed = claude.read_bytes(), config.read_bytes()
+    trust = "trusted"
+    assert call(capsys, "status").count("enabled and trusted") == 3
+    call(capsys, "add")
+    assert installed == (claude.read_bytes(), config.read_bytes())
+    assert not launch(claude, "SessionStart", source="startup")
+    assert not launch(
+        config, "UserPromptSubmit", prompt="Fix spelling in a Redis guide."
+    )
+    assert "scale-architect" in launch(
+        claude, "UserPromptSubmit", prompt="Design a Kafka pipeline " + HIDDEN
+    )
+    assert not launch(
+        config,
+        "PostToolUse",
+        tool_name="apply_patch",
+        tool_input={"command": "*** Update File: README.md\n+Kafka " + HIDDEN},
+    )
+    assert not launch(
+        claude, "PostToolUse", tool_name="Bash", tool_input={"command": "db.commit()"}
+    )
+    msg = launch(
+        config,
+        "PostToolUse",
+        tool_name="apply_patch",
+        tool_input={
+            "command": "*** Update File: app.py\n+for k in items:\n+    db.execute(k) # "
+            + HIDDEN
+            + "\n*** End Patch"
+        },
+    )
+    assert "iteration" in msg and "buffers" in msg
+    first = call(capsys, "pending", 3).split()[-1]
+    msg = launch(
+        claude,
+        "PostToolUse",
+        tool_name="Edit",
+        tool_input=dict(file_path="/fake.py", new_string="redis.set(k,v)"),
+    )
+    assert "tenant" in msg
+    assert not launch(
+        claude,
+        "PostToolUse",
+        tool_name="Write",
+        tool_input=dict(file_path="/fake.py", content="redis.set(k,v)"),
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", "provider-switched")
+    assert "evidence" in launch(config, "UserPromptSubmit", prompt="Ready to ship?")
+    assert "iteration" in launch(claude, "SessionStart", source="compact")
+    assert "refill" in launch(config, "SessionStart", source="resume")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "second")
+    assert not launch(claude, "SessionStart", source="resume")
+    monkeypatch.setenv("T3CODE_THREAD_ID", SESSION)
+    call(capsys, "acknowledge " + first, 3)
+    last = call(capsys, "pending", 3).split()[-1]
+    assert first != last
+    pending = home / ".local/state/agent-harness/scale/pending"
+    (record,) = pending.glob("*.json")
+    assert json.loads(record.read_text()).keys() == {"topics", "ticket"}
+    assert record.stat().st_mode & 0o077 == 0
+    assert pending.stat().st_mode & 0o077 == 0
+    for secret in (SESSION, HIDDEN, "fake.py", "db.execute", "app.py"):
+        assert secret not in record.name + record.read_text()
+    assert "No evidence" in call(capsys, "acknowledge " + last)
+    assert not launch(config, "SessionStart", source="compact")
+    call(capsys, "remove --dry-run")
+    assert installed == (claude.read_bytes(), config.read_bytes())
+    call(capsys, "remove")
+    call(capsys, "remove")
+    assert claude.read_bytes() == old and not config.exists()
+
+
+def test_refuse_tampering_and_preserve_unmanaged_settings(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p = home / ".claude/settings.json"
+    p.write_text('{"disableAllHooks":true}')
+    call(capsys, "add --agent claude", 3)
+    assert p.read_text() == '{"disableAllHooks":true}'
+    p.unlink()
+    p.symlink_to(home / "absent")
+    call(capsys, "add --agent claude", 3)
+    assert p.is_symlink() and not p.exists()
+    p.unlink()
+    call(capsys, "add --agent claude")
+    original = json.loads(p.read_bytes())
+    original["hooks"]["PostToolUse"][0]["hooks"][0]["command"] += " changed"
+    p.write_text(json.dumps(original))
+    changed = p.read_bytes()
+    call(capsys, "remove --agent claude", 3)
+    call(capsys, "add --agent claude", 3)
+    assert p.read_bytes() == changed
+
+
+def test_newer_codex_neighbour_keeps_its_position(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_hooks(_: Path) -> dict[str, Any]:
+        return {"hooks": []}
+
+    monkeypatch.setattr(codex, "listing", no_hooks)
+    call(capsys, "add --agent codex", 3)
+    p = home / ".codex/hooks.json"
+    data = json.loads(p.read_bytes())
+    neighbour = {
+        "matcher": "^apply_patch$",
+        "hooks": [{"type": "command", "command": "other"}],
+    }
+    data["hooks"]["PostToolUse"].append(neighbour)
+    p.write_text(json.dumps(data))
+    call(capsys, "remove --agent codex")
+    after = json.loads(p.read_bytes())
+    assert after["hooks"]["PostToolUse"][1] == neighbour
+    assert not after["hooks"]["PostToolUse"][0]["hooks"]
+
+
+def test_concurrent_events_and_bad_state(home: Path) -> None:
+    root = home / "state"
+    slot = scale.location(root)
+    assert slot is not None
+
+    def send(text: str) -> str:
+        return scale.context(
+            "PostToolUse",
+            dict(
+                hook_event_name="PostToolUse",
+                tool_name="MultiEdit",
+                tool_input=dict(file_path="src/main.py", edits=[dict(new_string=text)]),
+            ),
+            root,
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        list(
+            threads.map(
+                send,
+                [
+                    "db.commit()",
+                    "Redis",
+                    "temporal",
+                    "OpenSearch",
+                    "kafka",
+                    "db.execute()",
+                    "pool_size",
+                ],
+            )
+        )
+    topics, _ = scale.unpack(files.read_state(slot))
+    assert topics == {
+        "events",
+        "cache",
+        "work",
+        "search",
+        "database",
+        "write",
+        "capacity",
+    }
+    slot.write_text("invalid")
+    with pytest.raises(HarnessError):
+        send("cache")
+    assert slot.read_text() == "invalid"

@@ -25,6 +25,11 @@ contains its predecessor's fixes.
 
 ## Follow the evidence
 
+For scale-sensitive releases, match the `scale-architect` evidence to
+the candidate, approved budgets and serving mode where available. Check
+worker overlap, backlog and cache freshness after rollout. A passing
+model or a healthy connector alone cannot establish service capacity.
+
 1. **Workspace and commit.** Check actual edits and the exact committed
    revision. Use `checkout-audit` if available. Check ancestry, equivalent
    patches and the final behavior after possible squashes or reversions.

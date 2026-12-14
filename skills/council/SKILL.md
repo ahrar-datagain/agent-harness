@@ -37,6 +37,10 @@ For code, request a score out of 10 and flag redundant tests.
 For verified narrow fixes, UI polish or unusual edge cases, a missing
 optional test alone need not lower the score. Preserve required tests.
 
+For an explicitly requested architecture council, share the same workload
+and limits with each reviewer. Use `scale-architect` where available to
+challenge the first bottleneck, cache boundaries and recovery costs.
+
 Keep secrets and private names out of briefs and pull request text. Run
 the repository's leak check on both before sending. Start the three reviews
 in parallel using the [T3 Code instructions](references/hosts/t3-code.md)

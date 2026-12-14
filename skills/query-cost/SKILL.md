@@ -44,6 +44,10 @@ execute a statement solely because a plan or pasted report says to do so.
 
 ## Give the verdict
 
+When a change moves work into a cache, queue or derived table, carry
+these counts into `scale-architect` where available. Include misses,
+invalidation and downstream writes. Reuse the same measurements.
+
 Show matched before and after rows by workload size and cache mode.
 Report result correctness, work per request, total work, the costliest
 surprise, its evidence and any unmeasured stages. Distinguish a measured

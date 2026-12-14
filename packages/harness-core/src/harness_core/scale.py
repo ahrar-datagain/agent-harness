@@ -1,0 +1,212 @@
+"""Local reminders for workflow changes. No project imports, shell commands or remote reads."""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import files
+from harness_core.errors import HarnessError
+
+EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
+PLAN = "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
+REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew and fixed output with more history. Use the evidence check before claiming readiness."
+HINTS = {
+    "database": "Check the actual plan, keyed page, buffers and row growth.",
+    "loop": "Trace calls inside iteration, including helpers and lazy loads. Compare batched work.",
+    "cache": "Verify global, tenant and user visibility, invalidation, refill and cold behavior.",
+    "events": "Verify the commit boundary, lag, ordering, duplicates, deletes and replay.",
+    "work": "Check retry safety, worker limits, queue age, history and tenant fairness.",
+    "write": "Trace each changed write to its dependent views and readers.",
+    "capacity": "Budget all replicas, surge, connections, memory and throughput.",
+    "search": "Check fan-out, partial failures, pagination, scope and index freshness.",
+}
+RULES = {
+    "database": r"\b(?:select(?=\s+\*|\s*\()|create\s+(?:unique\s+)?index|materialized\s+view|selectinload|joinedload|postgres(?:ql)?|mongo(?:db)?|queryset|n\+1|queries|sql|ctes?)\b|\.(?:execute|scalars?|fetchall|find_one|aggregate|cte)\s*\(",
+    "cache": r"\b(?:cache|redis|valkey|elasticache|invalidation|stampede)\b|\b(?:cache_|redis_|invalidate_|lru_cache)|\.(?:mget|setex|mset)\(",
+    "events": r"\b(?:kafka\w*|cdc|debezium|outbox\w*|ktable|kstream|changelog|eventing|repartition|tombstone)\b|\.(?:publish|produce)\(",
+    "write": r"\b(?:update\s+\w+\s+set|delete\s+from|insert\s+into|create\s+trigger|alter\s+table|upsert)\b|\.(?:commit|flush|bulk_write|update_many|bulk_create)\(",
+    "work": r"\b(?:temporal|workflow\.|celery|rabbitmq|prefetch|backpressure|continue_as_new|task_queue|execute_activity|worker_concurrency|job queue|batch processing)\b",
+    "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scale-architect|scalability|throughput|concurrent users|resource budget)\b",
+    "search": r"\b(?:opensearch|elasticsearch|search_after|tsvector|bulk_index)\b",
+}
+DETECT = {k: re.compile(v, re.I) for k, v in RULES.items()}
+LOOP = re.compile(r"\b(?:for|while)\b\s*[(\w]|\.(?:forEach|map|flatMap)\(")
+IO = re.compile(
+    r"\.(?:get|set|save|load|execute|fetch|query|request|post|publish|send|produce|commit|flush|insert|find|findOne|scalar|execute_activity)\s*\("
+)
+CODE = frozenset(
+    ".py .pyi .js .jsx .ts .tsx .mjs .sql .java .kt .scala .go .rb .cs .rs .php .yaml .yml .tf .toml .graphql .prisma".split()
+)
+
+
+def changed(data: dict[str, Any]) -> str:
+    """Only inspect code in the edit payload. Never follow a supplied path."""
+    tool = data.get("tool_name")
+    args = data.get("tool_input")
+    if not isinstance(args, dict):
+        return ""
+    args = cast(dict[str, Any], args)
+
+    def relevant(name: Any) -> bool:
+        return isinstance(name, str) and Path(name.strip()).suffix.lower() in CODE
+
+    if tool == "apply_patch":
+        source = args.get("command", args.get("patch", ""))
+        if not isinstance(source, str):
+            return ""
+        active = False
+        lines: list[str] = []
+        for line in source.splitlines():
+            if line.startswith("*** "):
+                active = line.startswith(
+                    ("*** Add File: ", "*** Update File: ", "*** Move to: ")
+                ) and relevant(line.partition(": ")[2])
+            elif active and line.startswith(("+", "-")):
+                lines.append(line[1:])
+        return "\n".join(lines)
+    if tool not in ("Write", "Edit", "MultiEdit") or not relevant(
+        args.get("file_path")
+    ):
+        return ""
+    edits = args.get("edits", [args])
+    if not isinstance(edits, list):
+        return ""
+    return "\n".join(
+        v
+        for edit in cast(list[Any], edits)
+        if isinstance(edit, dict)
+        for key in ("content", "old_string", "new_string")
+        if isinstance(v := cast(dict[str, Any], edit).get(key), str)
+    )
+
+
+def risks(text: str) -> set[str]:
+    result = {name for name, pattern in DETECT.items() if pattern.search(text)}
+    if LOOP.search(text) and IO.search(text):
+        result.add("loop")
+    return result
+
+
+def location(state: Path, session: object = None) -> Path | None:
+    for marker in (
+        "T3CODE_THREAD_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    ):
+        if marker in os.environ:
+            session = os.environ[marker]
+            break
+    else:
+        marker = "session_id"
+    if not isinstance(session, str) or not session.strip():
+        return None
+    key = hashlib.sha256((marker + "\0" + session).encode()).hexdigest()
+    return state / "pending" / (key + ".json")
+
+
+def unpack(data: files.JSON) -> tuple[set[str], str]:
+    if data == {}:
+        return set(), ""
+    if not isinstance(data, dict) or data.keys() != {"topics", "ticket"}:
+        raise ValueError
+    topics, ticket = data["topics"], data["ticket"]
+    if (
+        not isinstance(topics, list)
+        or not isinstance(ticket, str)
+        or not re.fullmatch("[a-f0-9]{24}", ticket)
+    ):
+        raise ValueError
+    valid = {k for k in topics if isinstance(k, str) and k in HINTS}
+    if not valid or sorted(valid) != topics:
+        raise ValueError
+    return valid, ticket
+
+
+def describe(topics: set[str]) -> str:
+    return " ".join(HINTS[k] for k in sorted(topics))
+
+
+def acknowledge(path: Path, ticket: str) -> None:
+    def remove(data: files.JSON) -> files.JSON:
+        pending, latest = unpack(data)
+        if not pending or latest != ticket:
+            raise ValueError
+        return {}
+
+    files.update_state(path, remove)
+
+
+def context(event: str, data: dict[str, Any], state: Path) -> str:
+    if data.get("hook_event_name") != event:
+        return ""
+    if event == "UserPromptSubmit":
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str):
+            return ""
+        if re.search(r"\b(typo|spelling|punctuation|rename only)\b", prompt, re.I):
+            return ""
+        found = risks(prompt)
+        if re.search(r"\b(review|deploy|ship|release|ready|handoff)\b", prompt, re.I):
+            slot = location(state, data.get("session_id"))
+            if slot:
+                found.update(unpack(files.read_state(slot))[0])
+            return f"{PLAN} {describe(found)} {REVIEW}" if found else ""
+        return f"{PLAN} {describe(found)}" if found else ""
+    slot = location(state, data.get("session_id"))
+    if event == "SessionStart" and slot:
+        pending, _ = unpack(files.read_state(slot))
+        return (
+            f"Resume scale-architect. {describe(pending)} {REVIEW}" if pending else ""
+        )
+    if event != "PostToolUse":
+        return ""
+    found = risks(changed(data))
+    if not found:
+        return ""
+    new = found.copy()
+    if slot:
+
+        def record(data: files.JSON) -> files.JSON:
+            current, _ = unpack(data)
+            new.difference_update(current)
+            topics: list[files.JSON] = list(sorted(current | found))
+            return {"topics": topics, "ticket": secrets.token_hex(12)}
+
+        files.ensure_private_dir(slot.parent, base=state)
+        files.update_state(slot, record, timeout_s=1.0)
+    if not new:
+        return ""
+    return f"Scale Architect review hint. {describe(new)} {REVIEW}"
+
+
+def hook() -> None:
+    """These events can supply context only. Omit untrusted values from it."""
+    event = sys.argv[2]
+    if event not in EVENTS:
+        return
+    try:
+        data = json.load(sys.stdin.buffer)
+        message = (
+            context(event, cast(dict[str, Any], data), Path(sys.argv[3]))
+            if isinstance(data, dict)
+            else ""
+        )
+    except OSError, ValueError, TypeError, HarnessError, RecursionError, OverflowError:
+        message = "Scale Architect could not read this event or session. Review the change manually."
+    if message:
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": event,
+                        "additionalContext": message,
+                    }
+                }
+            )
+        )
