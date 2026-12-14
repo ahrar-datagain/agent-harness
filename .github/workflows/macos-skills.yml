@@ -65,6 +65,7 @@ jobs:
             packages/evidence/tests \
             packages/harness-cli/tests \
             tests/test_checkout_audit.py \
+            tests/test_hook_adapter.py \
             tests/test_query_cost.py \
             tests/test_scale_architect.py \
             tests/test_session_retro.py \

@@ -196,7 +196,7 @@ uv run harness skills validate
 
 Expect `Changed release-notes` and a refreshed manifest. Validation checks
 without writing. Both commands should report one more skill than you
-started with. If you started with ten skills, expect `ok: 11 skills`.
+started with. If you started with eleven skills, expect `ok: 12 skills`.
 
 If you created a private list, confirm the checker can find it.
 

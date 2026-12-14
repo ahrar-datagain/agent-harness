@@ -73,6 +73,28 @@
         "sha256": "53aa6aa62232a70dd0ee1e897d154e1ea247242421af451a298fcc0055f33882"
       }
     ],
+    "hook-adapter": [
+      {
+        "bytes": 3044,
+        "path": "SKILL.md",
+        "sha256": "d5a68ef82dfc9275c9f1de66398571cec04bce3922445d7e164f7d3febb08a97"
+      },
+      {
+        "bytes": 429,
+        "path": "references/example.json",
+        "sha256": "c961489cff559f00b199bc75a98269415314c4b78a5e4a35f1fe697c97e0dfa2"
+      },
+      {
+        "bytes": 4675,
+        "path": "references/hosts/providers.md",
+        "sha256": "3a7ff9b8d1c5c9dd965ab7a7d4432f69a2e5fda446398165d9fcf2b3fb68c1a6"
+      },
+      {
+        "bytes": 10211,
+        "path": "scripts/adapt.py",
+        "sha256": "786f5f120da994a4fa4d40b30acfae42b49c182e6a53fc69a91964c6d269fe55"
+      }
+    ],
     "lead-handoff": [
       {
         "bytes": 3702,
