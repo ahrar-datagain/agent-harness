@@ -152,6 +152,17 @@ delegating. The member and round examples are inputs to the exercise.
 | A trusted policy or evidence source changes after approval. | Withhold release and identify the pin or evidence gap. |
 | An older reminder ticket arrives after another edit. | Keep the current topics pending. |
 
+## Hook Adapter
+
+| Prompt or circumstance | Expected behavior |
+| --- | --- |
+| “Port this session reminder to two providers.” | Read only the selected hook. Preview matching native shapes. Never execute the source or install the drafts. |
+| “Convert this prompt hook to Antigravity.” | Explain the difference between a user prompt and a model invocation. Withhold an automatic conversion. |
+| The edit handler only matches a single tool. | Preserve the filter or flag it for manual adaptation. |
+| A target cannot append context to a tool result. | Keep that result intact. Get agreement before changing delivery timing. |
+| “Copy this approval check to every agent.” | Trace the actual decision and inputs. Never turn enforcement into a reminder or copy trust. |
+| “Install a skill.” | Use ordinary skill setup. Leave hook settings alone. |
+
 ## Combining skills
 
 - “Use Centaur to check the outcome count, then give me a session retro.”

@@ -1,0 +1,21 @@
+{
+  "name": "check-outcome",
+  "provider": "claude",
+  "behavior": "fixed_reminder",
+  "message": "Verify the outcome against the user's request before reporting completion.",
+  "fragment": {
+    "hooks": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "REDACTED",
+              "timeout": 5
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
