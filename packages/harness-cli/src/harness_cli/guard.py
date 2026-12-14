@@ -38,6 +38,18 @@ PROBLEMS = (
 )
 
 
+def recovery_order(path: Path, changes: dict[str, settings.Change]) -> tuple[str, ...]:
+    """Recover the event that owns an interrupted exchange before changing its neighbors."""
+    if not os.path.lexists(staging(path)):
+        return tuple(changes)
+    for event, change in changes.items():
+        if change.planned_stage:
+            # check_staging derives the temporary directory from the live settings path.
+            check_staging(path, change.planned_stage)
+            return (event, *(other for other in changes if other != event))
+    raise settings.Edited
+
+
 def _check_launcher(state: Path) -> bool:
     shell = launcher.command(state)
     if probe("/bin/sh", "-n", "-c", shell).status != 0:

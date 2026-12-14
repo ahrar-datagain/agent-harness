@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import stat
 import sys
 from collections.abc import Callable
@@ -80,17 +79,26 @@ def commit(command: object, response: object) -> str | None:
             top.append((args, op))
         depth += op in ("(", "$(")
         depth -= op == ")"
-    # Allow `cd dir && git add ... && git commit ...`: those print nothing on success, so any
-    # summary line is the commit's. Any other neighbour makes the output unattributable.
-    while len(top) > 1 and top[0][1] == "&&" and _quiet(top[0][0]):
-        top.pop(0)
-    if len(top) != 1 or top[0][1] == "&":
+    # Only direct Git steps and leading cd can establish who printed the summary.
+    # A nested shell can print an old summary without running its commit at all.
+    if not top or top[-1][1] == "&":
         return None
+    direct = 0
+    for i, (args, op) in enumerate(top):
+        if i < len(top) - 1:
+            if op != "&&":
+                return None
+            if args[0] == "cd":
+                continue
+        argv, _ = shell._unwrap(args, Path("/"))  # pyright: ignore[reportPrivateUsage]
+        if not argv or os.path.basename(argv[0]) != "git":
+            return None
+        direct += 1
     calls = [argv for _, argv, _ in shell.calls(command, Path("/"))]
     if (
-        not calls
+        len(calls) != direct
         or not all(calls)
-        or [a[0] for a in calls] != ["add"] * (len(calls) - 1) + ["commit"]
+        or [a[0] for a in calls] != ["add"] * (direct - 1) + ["commit"]
     ):
         return None
     if {"--dry-run", "-h", "--help", "--short", "--long", "--porcelain"} & set(
@@ -99,14 +107,6 @@ def commit(command: object, response: object) -> str | None:
         return None
     ids = SUMMARY.findall(out["stdout"])
     return ids[0][:12] if len(ids) == 1 else None
-
-
-def _quiet(args: list[str]) -> bool:
-    """`cd` or `git add`: steps that print nothing on success."""
-    if os.path.basename(args[0]) == "cd":
-        return True
-    found = [argv for _, argv, _ in shell.calls(shlex.join(args), Path("/"))]
-    return len(found) == 1 and found[0][:1] == ["add"]
 
 
 def _todos(value: object) -> dict[str, str] | None:

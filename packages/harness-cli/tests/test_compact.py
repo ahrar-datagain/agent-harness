@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_core.rules.publish import staging
+from harness_core.skills import swap
 
 SID = "0b6f7c1e-1111-4222-8333-444455556666"
 PRIVATE = "private sentence"
@@ -139,6 +141,9 @@ def test_install_cycle_and_launchers(
 
     (home / ".local/state/agent-harness/compact/disabled").touch()
     assert launch(settings, "PreCompact", trigger="auto") == ""
+    assert "disabled" in call(capsys, "status", 3)
+    assert "disabled" in call(capsys, "add")
+    assert launch(settings, "PreCompact", trigger="auto") == ""
     (home / ".local/state/agent-harness/compact/disabled").unlink()
 
     assert "would remove" in call(capsys, "remove --dry-run")
@@ -161,7 +166,10 @@ def test_status_warns_when_native_compaction_comes_first(
         )
     )
     out = call(capsys, "add")
-    assert "autoCompactWindow = 200,000" in out and "modelSettings.m" not in out
+    assert "Warning: autoCompactWindow = 200,000" in out
+    report = call(capsys, "status")
+    assert "modelSettings.m = 700,000" in report
+    assert "Warning: modelSettings.m" not in report
     call(capsys, "add --soft 5", 3)
 
 
@@ -244,3 +252,109 @@ def test_scale_guard_and_custom_hooks_survive_compact_cycle(
     assert json.loads(settings.read_bytes()) == before
     assert harness_cli.main(["guard", "status"]) == 0
     assert harness_cli.main(["scale", "status", "--agent", "claude"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("feature", "position"),
+    [
+        (feature, pos)
+        for feature, total in (("compact", 4), ("scale", 3))
+        for pos in range(1, total + 1)
+    ],
+)
+@pytest.mark.parametrize("action", ["add", "remove"])
+@pytest.mark.parametrize("after", [False, True])
+def test_interrupted_settings_exchange_recovers_without_touching_neighbors(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    feature: str,
+    position: int,
+    action: str,
+    after: bool,
+) -> None:
+    settings = home / ".claude/settings.json"
+    previous = b'{ "other": true }\n'
+    settings.write_bytes(previous)
+    register = [feature, "add", "--agent", "claude"]
+    remove = [feature, "remove", "--agent", "claude"]
+    command = register if action == "add" else remove
+    root = home / ".local/state/agent-harness/compact"
+    if action == "remove":
+        assert harness_cli.main(register) == 0
+        if feature == "compact":
+            commit(home, transcript(home, 30_000))
+            assert (root / "sessions").is_dir()
+
+    move = swap.move_at
+    moves = 0
+
+    def interrupt(src: int, name: str, dst: int, target: str, **kwargs: Any) -> None:
+        nonlocal moves
+        if settings.name in (name, target):
+            moves += 1
+            if moves == position:
+                if after:
+                    move(src, name, dst, target, **kwargs)
+                raise RuntimeError("interrupted settings exchange")
+        move(src, name, dst, target, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "move_at", interrupt)
+        assert harness_cli.main(command) != 0 and moves == position
+
+    pending = staging(settings)
+    assert pending.is_dir()
+    snapshot = settings.read_bytes()
+    staged = {p.name: p.read_bytes() for p in pending.iterdir()}
+    assert staged and harness_cli.main([*command, "--dry-run"]) == 0
+    assert settings.read_bytes() == snapshot
+    assert {p.name: p.read_bytes() for p in pending.iterdir()} == staged
+    assert harness_cli.main(command) == 0
+    assert not pending.exists()
+    if action == "add":
+        assert harness_cli.main([feature, "status", "--agent", "claude"]) == 0
+        assert harness_cli.main(remove) == 0
+    assert settings.read_bytes() == previous
+    if feature == "compact":
+        assert not (root / "config.json").exists()
+        assert not (root / "sessions").exists()
+
+
+def test_foreign_staging_is_never_discarded(home: Path) -> None:
+    settings = home / ".claude/settings.json"
+    pending = staging(settings)
+    pending.mkdir(mode=0o700)
+    neighbor = pending / "example"
+    neighbor.write_text("untouched")
+    for feature in ("scale", "compact"):
+        for command in ("add", "remove"):
+            assert harness_cli.main([feature, command, "--agent", "claude"]) == 3
+            assert not settings.exists()
+            assert neighbor.read_text() == "untouched"
+
+
+def test_interrupted_first_add_in_another_home_cannot_delete_shared_state(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call(capsys, "add --soft 20000")
+    commit(home, transcript(home, 30_000))
+    root = home / ".local/state/agent-harness/compact"
+    config = (root / "config.json").read_bytes()
+    other = home / ".claude-other"
+    other.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+    move = swap.move_at
+
+    def interrupt(src: int, name: str, dst: int, target: str, **kwargs: Any) -> None:
+        if target == "settings.json":
+            raise RuntimeError("interrupted before first exchange")
+        move(src, name, dst, target, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(swap, "move_at", interrupt)
+        assert harness_cli.main(["compact", "add"]) != 0
+    assert staging(other / "settings.json").is_dir()
+    assert "kept" in call(capsys, "remove")
+    assert not staging(other / "settings.json").exists()
+    assert (root / "config.json").read_bytes() == config
+    assert list((root / "sessions").glob("*.json"))

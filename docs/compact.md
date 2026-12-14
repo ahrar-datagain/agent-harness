@@ -25,10 +25,10 @@ A logical point is one of:
 - a task moving from pending or in progress to completed, confirmed by
   `TaskUpdate` or by matching a unique, nonempty name across both
   `TodoWrite` lists. Missing or ambiguous transitions give no advice.
-- one foreground `git commit` whose output has exactly one commit summary
-  line. Leading `cd dir &&` and `git add ... &&` steps and a `$(...)` message
-  are fine. Other chains, `;`, `||`, pipes and dry runs (`--dry-run`,
-  `--short`, `--porcelain`) do not count.
+- one direct foreground `git commit` whose output has exactly one commit
+  summary line. Leading `cd dir &&` and `git add ... &&` steps and a `$(...)`
+  message are fine. Nested shell scripts, other chains, `;`, `||`, pipes and
+  dry runs (`--dry-run`, `--short`, `--porcelain`) do not count.
 
 Context size is read from the tail of the session's own transcript, counted
 the way T3 Code counts it. The hook never reads across a compaction, and
@@ -81,9 +81,14 @@ cannot see per-launch flags or provider overrides.
 
 Only Claude Code is supported. Install once into the settings file that all
 your Claude homes load. A file named `disabled` in
-`<state>/compact/` turns every hook into a no-op. `remove` unregisters the
-hooks and then deletes the session checkpoints and saved thresholds. Run
-against a home where it finds nothing to remove, it keeps them.
+`<state>/compact/` turns every hook into a no-op. While it exists, `status`
+reports disabled and exits 3. Re-registering keeps the switch in place.
+If an install or removal is interrupted, preview the original command with
+`--dry-run` and retry it. The installer recovers only its own staged write.
+
+`remove` unregisters the hooks and then deletes the session checkpoints
+and saved thresholds. Running it in a home with no such installation
+keeps shared state intact.
 
 Subagent compaction hooks need Claude Code 2.1.323 or later. Earlier versions
 omit `agent_id` there, so a subagent's compaction could touch the main

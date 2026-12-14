@@ -137,6 +137,7 @@ class Change:
     planned_stage: PlannedStage | None = None
     refilling: bool = False
     removing: bool = False
+    removal_applied: bool = False
 
     @property
     def record(self) -> Path:
@@ -321,6 +322,13 @@ def plan(
             raise Edited
         if isinstance(stage, str):
             change.planned_stage = PlannedStage(stage, draft=draft)
+            # The last hook may already be gone when a removal resumes. Only
+            # the recorded after-image proves this is our completed exchange.
+            change.removal_applied = (
+                phase == "removing"
+                and not indexes
+                and stage.endswith("." + digest(raw))
+            )
         record["phase"] = "in_place"
         if indexes:
             # Verify either side of an update below. A removal that never

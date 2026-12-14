@@ -12,10 +12,9 @@ from typing import Any, cast
 
 from harness_core import compact, files, paths
 from harness_core.guard import settings
-from harness_core.rules.publish import check_staging, staging
 
 from .discovery import agent_home
-from .guard import PROBLEMS
+from .guard import PROBLEMS, recovery_order
 
 MARKER = "agent-harness-compact-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact import hook; hook()"
@@ -113,14 +112,7 @@ def for_home(
 
     # Refuse a foreign edit in any group before making the first change.
     changes = {ev: plan(ev) for ev in order}
-    if os.path.lexists(staging(path)):
-        first = next((ev for ev, c in changes.items() if c.planned_stage), None)
-        if not first:
-            raise settings.Edited
-        stage = changes[first].planned_stage
-        assert stage
-        check_staging(staging(path), stage)
-        order = (first, *(ev for ev in order if ev != first))
+    order = recovery_order(path, changes)
     if not remove and any(c.disabled or c.status == "moved" for c in changes.values()):
         print("Hooks disabled or moved. Review these settings before continuing.")
         return False
@@ -151,7 +143,7 @@ def for_home(
                 change.save()
     if remove:
         # Shared state goes only with an installation this call actually removed.
-        if any(c.before != c.after for c in changes.values()):
+        if any(c.before != c.after or c.removal_applied for c in changes.values()):
             sessions = root / "sessions"
             if sessions.is_dir() and not sessions.is_symlink():
                 shutil.rmtree(sessions)
@@ -166,15 +158,23 @@ def for_home(
     print(
         f"Four entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
     )
-    late = [(name, w) for name, w in windows(path) if w - RESERVE <= conf["soft"]]
-    for name, w in late:
-        print(
-            f"Warning: {name} = {w:,} compacts near {w - RESERVE:,}, at or below the advice point."
-        )
-    if not windows(path):
+    configured = windows(path)
+    for name, window in configured:
+        if window - RESERVE <= conf["soft"]:
+            print(
+                f"Warning: {name} = {window:,} compacts near {window - RESERVE:,}, at or below the advice point."
+            )
+        elif action == "status":
+            print(f"{name} = {window:,}")
+    if not configured:
         print(
             "No auto-compact window configured here; the effective threshold is unknown."
         )
+    if (root / "disabled").exists():
+        print(
+            "Compaction hooks are disabled by the compact/disabled file. No advice or checkpoints will run."
+        )
+        return action != "status"
     return True
 
 

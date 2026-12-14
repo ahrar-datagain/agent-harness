@@ -553,3 +553,21 @@ def test_compaction_seen_below_threshold_is_recorded(session: Session) -> None:
     session.rows = []
     session.add(assistant(290_000, 3))
     assert "290k" in advice(session.task_done())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        """bash -c 'false && git commit -m x; printf "[main abcdef1] previous"'""",
+        """env sh -c 'git commit -q -m x && cat previous.txt'""",
+        """bash -c 'git add file && cat previous.txt' && git commit -q -m x""",
+        """echo "$(git commit -m x)" """,
+    ],
+)
+def test_shell_output_must_belong_to_a_direct_commit(command: str) -> None:
+    assert (
+        compact.commit(
+            command, {"interrupted": False, "stdout": "[main abcdef1] previous"}
+        )
+        is None
+    )
