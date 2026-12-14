@@ -1,0 +1,55 @@
+name: Scale evidence
+description: Check one workload against its approved policy and candidate revision on Linux or macOS.
+inputs:
+  stage:
+    description: review or release
+    required: true
+  revision:
+    description: Expected full candidate commit
+    required: true
+  policy:
+    description: Approved workload policy file
+    required: true
+  policy_sha256:
+    description: Independently approved SHA-256 of that file
+    required: true
+  report:
+    description: Measured JSON report from a trusted collector
+    required: true
+  report_sha256:
+    description: Independent SHA-256 of the report, required for release
+    required: false
+    default: ''
+  sources:
+    description: Directory of source files named by SHA-256, required for release
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Check scale evidence
+      shell: bash
+      env:
+        STAGE: ${{ inputs.stage }}
+        REVISION: ${{ inputs.revision }}
+        POLICY: ${{ inputs.policy }}
+        POLICY_PIN: ${{ inputs.policy_sha256 }}
+        REPORT: ${{ inputs.report }}
+        REPORT_PIN: ${{ inputs.report_sha256 }}
+        SOURCES: ${{ inputs.sources }}
+      run: |
+        set -euo pipefail
+        case "$STAGE" in
+          review|release) ;;
+          *) echo 'Choose review or release.' >&2; exit 2 ;;
+        esac
+        for input in "$REPORT" "$POLICY"; do
+          if [[ ! -f "$input" || -L "$input" ]]; then
+            echo 'Supply regular report and policy files.' >&2
+            exit 2
+          fi
+        done
+        args=("$STAGE" "--revision=$REVISION" "--policy=$POLICY" "--policy-sha256=$POLICY_PIN")
+        if [[ -n "$REPORT_PIN" ]]; then args+=("--evidence-sha256=$REPORT_PIN"); fi
+        if [[ -n "$SOURCES" ]]; then args+=("--sources=$SOURCES"); fi
+        exec python3 -I -B "$GITHUB_ACTION_PATH/../../../skills/scale-architect/scripts/evidence_check.py" "${args[@]}" < "$REPORT"

@@ -104,3 +104,31 @@ result blocks the gate, an incomplete result holds the claim, and missing
 or invalid inputs require correction. Keep any existing checks for raw
 plan evidence, application behavior and tenant isolation. The agent hooks
 do not modify CI, intercept Git pushes or certify deployment.
+
+### GitHub Actions
+
+The [composite action](../.github/actions/scale-check/action.yml) runs the
+same checker with the runner's Python 3.11 or newer. It does not collect
+measurements, fetch artifacts or require a service account. In an existing
+bounded Linux or macOS job, pin a trusted harness repository to its reviewed
+full commit. Replace the illustrative action reference and use inputs from
+your own trusted build and evidence jobs. Protect the workflow definition
+as well as the pins. Keep the report and policy in regular local files.
+
+```yaml
+- name: Check scale before release
+  uses: owner/repository/.github/actions/scale-check@REVIEWED_FULL_COMMIT
+  with:
+    stage: release
+    revision: ${{ needs.build.outputs.revision }}
+    policy: inputs/scale-policy.json
+    policy_sha256: ${{ vars.APPROVED_SCALE_POLICY }}
+    report: inputs/observed.json
+    report_sha256: ${{ needs.measure.outputs.digest }}
+    sources: inputs/evidence
+```
+
+For review, set `stage: review` and omit `report_sha256`. The source
+directory is optional then. The [harness CI example](../.github/workflows/ci.yml)
+uses synthetic data to exercise the action locally. Its example pins can
+never establish that a project meets its capacity target.

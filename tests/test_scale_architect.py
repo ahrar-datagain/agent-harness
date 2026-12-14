@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +34,12 @@ def example() -> dict[str, Any]:
 def execute(
     tool: str, *args: str | Path, code: int = 0, raw: bytes = b""
 ) -> dict[str, Any]:
+    return invoke([sys.executable, "-I", "-B", TOOLS / f"{tool}.py", *args], code, raw)
+
+
+def invoke(command: list[str | Path], code: int, raw: bytes = b"") -> dict[str, Any]:
     with subprocess.Popen(
-        [sys.executable, "-I", "-B", TOOLS / f"{tool}.py", *args],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -53,6 +58,51 @@ def execute(
         return {}
     assert not stderr
     return json.loads(stdout)
+
+
+def test_composite_action_passes_failures_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    action = SKILL.parents[1] / ".github/actions/scale-check"
+    spec = import_module("yaml").safe_load((action / "action.yml").read_text())
+    (step,) = spec["runs"]["steps"]
+    assert step["shell"] == "bash"
+    command: list[str | Path] = ["/bin/bash", "-c", step["run"]]
+    monkeypatch.setenv("GITHUB_ACTION_PATH", str(action))
+    monkeypatch.setenv(
+        "PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]
+    )
+    inputs = {
+        "STAGE": "review",
+        "POLICY": str(POLICY),
+        "POLICY_PIN": POLICY_PIN,
+        "REVISION": REV,
+        "REPORT": str(RUN),
+        "REPORT_PIN": "",
+        "SOURCES": "",
+    }
+    assert inputs.keys() == step["env"].keys()
+    for k, v in inputs.items():
+        monkeypatch.setenv(k, v)
+    assert invoke(command, 0)["stage"] == "review"
+    monkeypatch.setenv("STAGE", "release")
+    invoke(command, 2)
+    folder = tmp_path / "shared evidence"
+    folder.mkdir()
+    (folder / sha(OBS.read_bytes())).write_bytes(OBS.read_bytes())
+    monkeypatch.setenv("SOURCES", str(folder))
+    monkeypatch.setenv("REPORT_PIN", sha(RUN.read_bytes()))
+    assert invoke(command, 0)["verified_source_files"] == 1
+    data = example()
+    p = tmp_path / "one report.json"
+    monkeypatch.setenv("REPORT", str(p))
+    for ok, code in [(False, 1), (None, 3)]:
+        data["checks"]["scope_isolation"]["ok"] = ok
+        p.write_text(json.dumps(data))
+        monkeypatch.setenv("REPORT_PIN", sha(p.read_bytes()))
+        assert invoke(command, code)["stage"] == "release"
+    monkeypatch.setenv("STAGE", "--help")
+    invoke(command, 2)
 
 
 def gate(

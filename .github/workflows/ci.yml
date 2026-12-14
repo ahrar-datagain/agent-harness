@@ -49,6 +49,15 @@ jobs:
       - name: Validate skills
         run: uv run --no-sync harness skills validate
 
+      - name: Exercise the scale review action on a synthetic report
+        uses: ./.github/actions/scale-check
+        with:
+          stage: review
+          revision: "1111111111111111111111111111111111111111"
+          policy: skills/scale-architect/references/example/policy.json
+          policy_sha256: d65314c96db1f216c0f8c622425f0a66422e0f2fd784140d5b20a8ea0ad870bc
+          report: skills/scale-architect/references/example/observed.json
+
       - name: Lint
         run: uv run --no-sync ruff check
 
