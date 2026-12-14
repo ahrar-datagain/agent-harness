@@ -75,6 +75,11 @@ profile. The installer leaves standalone homes untouched. It registers
 SessionStart, PostToolUse for file writes and edits, and PreInvocation.
 The [Antigravity hook protocol](https://antigravity.google/docs/hooks/)
 uses a separate payload format. A successful edit queues review topics.
+The client expects command objects directly for SessionStart and
+PreInvocation. Only PostToolUse uses a matcher and nested commands.
+If an older installation reports a missing command, preview with
+`harness scale add --agent antigravity --dry-run` and rerun without
+`--dry-run` to upgrade the owned entries. Start a fresh session.
 The post-edit response always leaves the tool result alone. PreInvocation
 delivers new topics once, or checks the request at invocation zero.
 SessionStart recovers outstanding reminders. The adapter assumes no

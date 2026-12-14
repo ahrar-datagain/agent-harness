@@ -207,6 +207,18 @@ class Change:
         )
 
 
+def _handlers(group: dict[str, files.JSON], event: str, container: str) -> files.JSON:
+    # Recognize the old grouped ACP form as well. A valid ownership receipt is
+    # still required before either form may be updated or removed.
+    if (
+        container != "hooks"
+        and event in ("SessionStart", "PreInvocation")
+        and "hooks" not in group
+    ):
+        return [group]
+    return group.get("hooks")
+
+
 def _validate(
     root: files.JSON, event: str = EVENT, container: str = "hooks"
 ) -> list[dict[str, files.JSON]]:
@@ -229,7 +241,7 @@ def _validate(
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
             raise ValueError
-        handlers = group.get("hooks")
+        handlers = _handlers(group, event, container)
         if not isinstance(handlers, list):
             raise ValueError
         for item in handlers:
@@ -350,7 +362,7 @@ def plan(
         original = record.get("depth")
         if type(original) is not int or original not in range(4):
             raise ValueError
-        entries = groups[index]["hooks"]
+        entries = _handlers(groups[index], event, container)
         if (
             not isinstance(entries, list)
             or len(entries) != 1

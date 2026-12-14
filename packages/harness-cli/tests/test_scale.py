@@ -11,9 +11,10 @@ from typing import Any
 import pytest
 
 import harness_cli
+from harness_cli import scale as scale_cli
 from harness_core import files, scale
 from harness_core.errors import HarnessError
-from harness_core.guard import codex
+from harness_core.guard import codex, settings
 
 HIDDEN = "private sentence"
 SESSION = "sample-session-secret"
@@ -46,7 +47,9 @@ def launch(path: Path, event: str, *, acp: bool = False, **kwargs: Any) -> str:
     commands = [
         entry["command"]
         for g in data[parent][event]
-        for entry in g["hooks"]
+        for entry in (
+            [g] if acp and event in ("SessionStart", "PreInvocation") else g["hooks"]
+        )
         if "agent-harness-scale-" in entry["command"]
     ]
     (command,) = commands
@@ -141,6 +144,46 @@ def test_t3_profiles_receive_only_named_acp_groups(
     assert "invalidation" in call(capsys, "pending", 3)
     call(capsys, "remove --agent antigravity")
     assert p.read_bytes() == foreign and not configs[1].exists()
+
+
+def test_upgrade_only_owned_legacy_acp_commands(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = home / ".t3/userdata/providers/antigravity/demo/config/hooks.json"
+    config.parent.mkdir(parents=True)
+    original = scale_cli.entry
+
+    def legacy(
+        event: str, root: Path, is_codex: bool, acp: bool = False
+    ) -> settings.Registration:
+        spec = original(event, root, is_codex, acp)
+        if acp and event in ("SessionStart", "PreInvocation"):
+            return settings.Registration(
+                event, spec.markers, {"hooks": [spec.entry]}, spec.container
+            )
+        return spec
+
+    with monkeypatch.context() as m:
+        m.setattr(scale_cli, "entry", legacy)
+        call(capsys, "add --agent antigravity")
+    before = json.loads(config.read_bytes())
+    call(capsys, "status --agent antigravity", 3)
+    assert (
+        call(capsys, "add --dry-run --agent antigravity").count("would register") == 2
+    )
+    call(capsys, "add --agent antigravity")
+    current = json.loads(config.read_bytes())
+    for event in ("SessionStart", "PreInvocation"):
+        key = "agent-harness-scale-v1-" + event
+        (handler,) = current[key][event]
+        assert handler.keys() == {"type", "command", "timeout"}
+        assert handler == before[key][event][0]["hooks"][0]
+    tool = "agent-harness-scale-v1-PostToolUse"
+    assert before[tool] == current[tool]
+    assert current[tool]["PostToolUse"][0]["matcher"] == "^(write_file|edit_file)$"
+    call(capsys, "status --agent antigravity")
+    call(capsys, "remove --agent antigravity")
+    assert not config.exists()
 
 
 def test_refuse_an_unowned_acp_group(

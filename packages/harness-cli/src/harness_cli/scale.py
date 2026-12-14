@@ -39,9 +39,11 @@ def entry(
     if not all(s.isprintable() for s in argv):
         raise ValueError
     command = f"# {marker}\nexec " + shlex.join(argv)
-    spec: dict[str, Any] = {
-        "hooks": [{"type": "command", "command": command, "timeout": 5}]
-    }
+    handler = {"type": "command", "command": command, "timeout": 5}
+    # ACP uses direct command arrays for lifecycle events, matcher groups for tools.
+    spec: dict[str, Any] = (
+        handler if acp and event != "PostToolUse" else {"hooks": [handler]}
+    )
     if event == "PostToolUse":
         spec["matcher"] = "^apply_patch$" if is_codex else "^(Edit|MultiEdit|Write)$"
         if acp:
