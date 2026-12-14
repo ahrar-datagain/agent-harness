@@ -66,6 +66,10 @@ def lines(*rows: dict[str, Any]) -> list[bytes]:
         ('git commit -m "$(git log -1 --format=%s)"', "[main 1a2b3c4] x", None),
         ("git commit --porcelain -m x", "[main 1a2b3c4] x", None),
         ("git commit -m x || true", "[main 1a2b3c4] x", None),
+        ("git commit -m x && make test", "[main 1a2b3c4] x", None),
+        ("git commit -q -m x && cat old.txt", "[main 1a2b3c4] old", None),
+        ("git commit -m x &", "[main 1a2b3c4] x", None),
+        ("git commit -n -m x", "[main 1a2b3c4] x", "1a2b3c4"),
         (
             "false && git commit -m s; printf '[main abcd123] old'",
             "[main abcd123] old",
@@ -435,3 +439,34 @@ def test_unknown_session_or_wrong_event_is_silent(session: Session) -> None:
         )
         is None
     )
+
+
+def test_review_regressions(session: Session) -> None:
+    # Duplicate names in the old list make the transition ambiguous.
+    old = [todo("a", "completed"), todo("a", "pending")]
+    assert not compact.finished(
+        "TodoWrite", {"oldTodos": old, "newTodos": [todo("a", "completed")]}
+    )
+    # Only a real system row counts as a compaction.
+    quoted = assistant(10)
+    quoted["message"]["content"] = [
+        {"type": "tool_use", "input": {"pattern": "compact_boundary"}}
+    ]
+    assert compact.boundary_time(lines(quoted)) is None
+    assert compact.boundary_time(lines(boundary(1), quoted)) is not None
+    # The edit count survives PostCompact for the SessionStart restore, then starts again.
+    session.add(assistant(5_000))
+    session.fire("PostToolUse", tool_name="Write", tool_input={}, tool_response={})
+    session.fire("PostCompact", trigger="auto")
+    assert "1 file edits" in advice(session.fire("SessionStart", source="compact"))
+    assert "file edits" not in session.fire("PreCompact", trigger="auto")
+
+
+def test_compaction_seen_below_threshold_is_recorded(session: Session) -> None:
+    session.add(assistant(500_000, -5))
+    assert session.task_done()
+    session.add(boundary(40_000, 1), assistant(60_000, 2))
+    assert session.task_done() is None
+    session.rows = []
+    session.add(assistant(290_000, 3))
+    assert "290k" in advice(session.task_done())

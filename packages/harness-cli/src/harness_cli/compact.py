@@ -150,10 +150,15 @@ def for_home(
                 config.ensure_state_dir(change.state)
                 change.save()
     if remove:
-        sessions = root / "sessions"
-        if sessions.is_dir() and not sessions.is_symlink():
-            shutil.rmtree(sessions)
-        print("Removed or absent. Session checkpoints deleted.")
+        # Shared state goes only with an installation this call actually removed.
+        if any(c.before != c.after for c in changes.values()):
+            sessions = root / "sessions"
+            if sessions.is_dir() and not sessions.is_symlink():
+                shutil.rmtree(sessions)
+            (root / "config.json").unlink(missing_ok=True)
+            print("Removed. Session checkpoints and saved thresholds deleted.")
+        else:
+            print("Absent here. Shared checkpoints and thresholds kept.")
         return True
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print("Missing, changed or interrupted. Inspect harness compact show.")
@@ -189,10 +194,9 @@ def run(argv: Sequence[str]) -> int:
     root = config.state / "compact"
     try:
         conf = load(root)
-        if opts.action == "add" and (opts.soft or opts.step):
-            conf = valid(
-                {"soft": opts.soft or conf["soft"], "step": opts.step or conf["step"]}
-            )
+        if opts.action == "add":
+            given = {"soft": opts.soft, "step": opts.step}
+            conf = valid({k: conf[k] if v is None else v for k, v in given.items()})
     except PROBLEMS:
         print("Invalid compact settings. Use --soft and --step of at least 10000.")
         return 3
@@ -202,14 +206,13 @@ def run(argv: Sequence[str]) -> int:
         if not os.path.lexists(path.parent):
             print("No agent home.")
             return 3
-        if opts.action == "add" and not opts.dry_run:
-            config.ensure_state_dir(root)
-            files.update_state(root / "config.json", lambda _: {"v": 1, **conf})
         good = for_home(
             config, path, opts.action, getattr(opts, "dry_run", False), conf
         )
-        if good and opts.action == "remove" and not opts.dry_run:
-            (root / "config.json").unlink(missing_ok=True)
+        # Save thresholds only once the hooks carrying them are in place.
+        if good and opts.action == "add" and not opts.dry_run:
+            config.ensure_state_dir(root)
+            files.update_state(root / "config.json", lambda _: {"v": 1, **conf})
         return 0 if good else 3
     except PROBLEMS:
         print("Incomplete. Check agent settings, ownership and previous edits.")

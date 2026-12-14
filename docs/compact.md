@@ -80,7 +80,8 @@ cannot see per-launch flags or provider overrides.
 Only Claude Code is supported. Install once into the settings file that all
 your Claude homes load. A file named `disabled` in
 `<state>/compact/` turns every hook into a no-op. `remove` unregisters the
-hooks and deletes the session checkpoints.
+hooks and then deletes the session checkpoints and saved thresholds. Run
+against a home where it finds nothing to remove, it keeps them.
 
 Subagent compaction hooks need Claude Code 2.1.323 or later. Earlier versions
 omit `agent_id` there, so a subagent's compaction could touch the main

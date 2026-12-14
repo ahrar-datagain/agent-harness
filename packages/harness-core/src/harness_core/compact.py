@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 from collections.abc import Callable
@@ -81,13 +82,9 @@ def commit(command: object, response: object) -> str | None:
         depth -= op == ")"
     # Allow `cd dir && git add ... && git commit ...`: those print nothing on success, so any
     # summary line is the commit's. Any other neighbour makes the output unattributable.
-    while (
-        len(top) > 1
-        and top[0][1] == "&&"
-        and os.path.basename(top[0][0][0]) in ("cd", "git")
-    ):
+    while len(top) > 1 and top[0][1] == "&&" and _quiet(top[0][0]):
         top.pop(0)
-    if len(top) != 1:
+    if len(top) != 1 or top[0][1] == "&":
         return None
     calls = [argv for _, argv, _ in shell.calls(command, Path("/"))]
     if (
@@ -96,12 +93,20 @@ def commit(command: object, response: object) -> str | None:
         or [a[0] for a in calls] != ["add"] * (len(calls) - 1) + ["commit"]
     ):
         return None
-    if {"--dry-run", "-n", "-h", "--help", "--short", "--long", "--porcelain"} & set(
+    if {"--dry-run", "-h", "--help", "--short", "--long", "--porcelain"} & set(
         calls[-1][1:]
     ):
         return None
     ids = SUMMARY.findall(out["stdout"])
     return ids[0][:12] if len(ids) == 1 else None
+
+
+def _quiet(args: list[str]) -> bool:
+    """`cd` or `git add`: steps that print nothing on success."""
+    if os.path.basename(args[0]) == "cd":
+        return True
+    found = [argv for _, argv, _ in shell.calls(shlex.join(args), Path("/"))]
+    return len(found) == 1 and found[0][:1] == ["add"]
 
 
 def finished(tool: object, response: object) -> bool:
@@ -121,9 +126,10 @@ def finished(tool: object, response: object) -> bool:
         return False
     before = [_dict(t) for t in cast(list[object], old)]
     after = [_dict(t) for t in cast(list[object], new)]
-    names = [t.get("content") for t in after]
-    if len(set(map(str, names))) != len(names):
-        return False
+    for items in (before, after):
+        names = [str(t.get("content")) for t in items]
+        if len(set(names)) != len(names):
+            return False
     was = {t.get("content"): t.get("status") for t in before}
     return any(
         t.get("status") == "completed"
@@ -223,11 +229,14 @@ def usage(lines: list[bytes]) -> tuple[int | None, float | None]:
 def boundary_time(lines: list[bytes]) -> float | None:
     """The newest compaction visible in the transcript tail, used when PostCompact never arrived."""
     for raw in reversed(lines):
-        if b'"compact_boundary"' in raw:
-            try:
-                return _time(_dict(json.loads(raw)).get("timestamp"))
-            except ValueError, RecursionError:
-                continue
+        if b'"compact_boundary"' not in raw:
+            continue
+        try:
+            row = _dict(json.loads(raw))
+        except ValueError, RecursionError:
+            continue
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+            return _time(row.get("timestamp"))
     return None
 
 
@@ -301,13 +310,14 @@ def handle(
 
     if event == "PostCompact":
         _update(advice, lambda s: {**_dict(s), "advised": 0, "compacted": now})
-        _update(checkpoint, lambda s: {**_dict(s), "edits": 0})
         return None
 
     if event == "SessionStart":
         if data.get("source") != "compact":
             return None
         text = describe(_dict(files.read_state(checkpoint, default={})))
+        # Restored now, so the edit count starts again for the next interval.
+        _update(checkpoint, lambda s: {**_dict(s), "edits": 0} if s else s)
         lead = (
             f"Checkpoint before this compaction (historical, may be stale; the summary and the person's latest words win): {text}. "
             if text
@@ -354,8 +364,6 @@ def handle(
     lines = tail(fd)
     tokens, sampled = usage(lines)
     seen = boundary_time(lines)
-    if tokens is None or tokens < soft:
-        return None
     advise = False
 
     def decide(old: files.JSON) -> files.JSON:
@@ -368,6 +376,8 @@ def handle(
             compacted = seen
         if compacted is not None and (sampled is None or sampled < compacted):
             return mark  # The transcript has not caught up with the compaction yet.
+        if tokens is None or tokens < soft:
+            return mark  # A newly seen compaction above is still recorded.
         last = _count(mark.get("advised")) or 0
         if last and tokens < last + step:
             return mark
@@ -376,7 +386,7 @@ def handle(
         return mark
 
     _update(advice, decide)
-    if not advise:
+    if not advise or tokens is None:
         return None
     size = f"about {tokens // 1000}k tokens"
     if data.get("agent_id"):

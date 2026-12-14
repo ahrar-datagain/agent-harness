@@ -190,3 +190,32 @@ def test_refuse_tampering(home: Path, capsys: pytest.CaptureFixture[str]) -> Non
     changed = p.read_bytes()
     call(capsys, "remove", 3)
     assert p.read_bytes() == changed
+
+
+def test_failed_add_keeps_thresholds_and_zero_is_rejected(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = home / ".claude/settings.json"
+    call(capsys, "add --soft 200000")
+    data = json.loads(settings.read_bytes())
+    settings.write_text(json.dumps({**data, "disableAllHooks": True}))
+    call(capsys, "add --soft 300000", 3)
+    settings.write_text(json.dumps(data))
+    assert "200,000" in call(capsys, "status")
+    call(capsys, "add --soft 0", 3)
+    call(capsys, "add --step 0", 3)
+
+
+def test_remove_elsewhere_keeps_shared_state(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    call(capsys, "add --soft 20000")
+    commit(home, transcript(home, 30_000))
+    sessions = home / ".local/state/agent-harness/compact/sessions"
+    assert any(sessions.iterdir())
+    other = home / ".claude-other"
+    other.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(other))
+    assert "kept" in call(capsys, "remove")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert any(sessions.iterdir()) and "20,000" in call(capsys, "status")
