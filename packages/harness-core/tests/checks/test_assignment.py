@@ -253,10 +253,31 @@ def barrier() -> None:
     assert sys.stdin.buffer.read(1) == b"x"
 
 
+def worker_parent(s: d.DecisionStore) -> d.VersionRef:
+    # A zero-time poll can see SQLite recovery when the other worker closes
+    # its reader. Take one snapshot before racing the actual writes.
+    expected = leadership().ref
+    lead, opening = s.check_many(
+        (expected.family, d.Family(UNIT, "assign", "observation", digest("writer")))
+    )
+    assert lead.status == "current" and lead.version and lead.version.ref == expected
+    assert opening == d.View("missing")
+    return lead.version
+
+
+def test_worker_preflight_uses_one_bounded_snapshot(tmp_path: Path) -> None:
+    import sqlite3
+
+    s, expected = setup_store(tmp_path)
+    with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connections:
+        assert worker_parent(s) == expected
+    connections.assert_called_once()
+    assert connections.call_args.kwargs["timeout"] > 0
+
+
 def worker(root: Path, mode: str, index: int) -> None:
     s = store(root)
-    parent = s.read(leadership().ref).version
-    assert parent and slot(s).status == "missing"
+    parent = worker_parent(s)
     destination = DEST if index == 0 else digest("second")
     checks = [(parent.ref.family, parent.revision)]
     event = observation(parent, destination)
