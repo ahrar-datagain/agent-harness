@@ -35,6 +35,12 @@ RULES = {
     "search": r"\b(?:opensearch|elasticsearch|search_after|tsvector|bulk_index)\b",
 }
 DETECT = {k: re.compile(v, re.I) for k, v in RULES.items()}
+GROWTH = re.compile(
+    r"\b(?:scal(?:e|ing) (?:up|out|this|our|the|to|for|an?)|(?:times|[0-9]+x) (?:the )?(?:traffic|load|users|data)|"
+    r"(?:million|billion) (?:rows|records|events)|full (?:history|table) scan|quadratic|batching|per[- ]row (?:calls?|queries)|"
+    r"connection pool|unbounded (?:memory|growth)|materialized views?)\b|\bO\(n(?:\^?2|²| log n)?\)",
+    re.I,
+)
 LOOP = re.compile(r"\b(?:for|while)\b\s*[(\w]|\.(?:forEach|map|flatMap)\(")
 IO = re.compile(
     r"\.(?:get|set|save|load|execute|fetch|query|request|post|publish|send|produce|commit|flush|insert|find|findOne|scalar|execute_activity)\s*\("
@@ -152,6 +158,12 @@ def context(event: str, data: dict[str, Any], state: Path) -> str:
         if re.search(r"\b(typo|spelling|punctuation|rename only)\b", prompt, re.I):
             return ""
         found = risks(prompt)
+        if GROWTH.search(prompt) and not re.search(
+            r"\bscale (?:this |the |our |an? )?(?:image|picture|font|logo|icon|canvas|svg)\b",
+            prompt,
+            re.I,
+        ):
+            found.add("capacity")
         if re.search(r"\b(review|deploy|ship|release|ready|handoff)\b", prompt, re.I):
             slot = location(state, data.get("session_id"))
             if slot:

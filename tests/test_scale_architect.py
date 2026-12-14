@@ -346,6 +346,24 @@ for x in ids:
     }
 
 
+@pytest.mark.parametrize("classes", [1, 1000])
+def test_identical_method_names_do_not_cross_classes(
+    tmp_path: Path, classes: int
+) -> None:
+    f = tmp_path / "work.py"
+    f.write_text(
+        "".join(
+            f"class Reader{i}:\n"
+            f"    def hydrate(self,k): return {'db.get(k)' if i == 0 else 'k'}\n"
+            "    def render(self,keys): return [self.hydrate(k) for k in keys]\n"
+            for i in range(classes)
+        )
+    )
+    assert scan(f)["hints"] == [
+        dict(line=3, kind="helper_database_in_loop", growth=True)
+    ]
+
+
 def test_query_hints_are_distinct_from_observations(tmp_path: Path) -> None:
     f = tmp_path / "input.sql"
     f.write_text(

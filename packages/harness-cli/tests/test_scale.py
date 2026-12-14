@@ -232,6 +232,30 @@ def test_newer_codex_neighbour_keeps_its_position(
     assert not after["hooks"]["PostToolUse"][0]["hooks"]
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        ("Scale this import tenfold.", True),
+        ("Can this workflow handle ten times the traffic on the same build?", True),
+        ("Trace repeated O(N) scans and O(N²) work.", True),
+        ("Avoid rereading a million rows for one page.", True),
+        ("Scale the image to 512px", False),
+        ("Fix a typo in the Kafka description.", False),
+        ("Change the form label.", False),
+    ],
+)
+def test_route_architecture_questions_only(
+    home: Path, prompt: str, expected: bool
+) -> None:
+    message = scale.context(
+        "UserPromptSubmit",
+        {"hook_event_name": "UserPromptSubmit", "prompt": prompt},
+        home / "state",
+    )
+    assert ("scale-architect" in message) is expected
+    assert not (home / "state").exists()
+
+
 def test_concurrent_events_and_bad_state(home: Path) -> None:
     root = home / "state"
     slot = scale.location(root)

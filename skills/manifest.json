@@ -211,9 +211,9 @@
         "sha256": "db01b1bbc410a169e3d665b386f02df132fb471154b275ea15dc57844414a892"
       },
       {
-        "bytes": 7577,
+        "bytes": 8105,
         "path": "scripts/complexity_checks.py",
-        "sha256": "9f16ff2816e2352ba37623c36706660edc160b24fb75f9b7e40e6a6eb78de8f8"
+        "sha256": "1fd01be2047b015a6b8614678c66e600ff451537c63a65020c8c85d21cf4e55d"
       },
       {
         "bytes": 5938,

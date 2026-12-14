@@ -74,15 +74,17 @@ def call_kind(call: ast.Call) -> str | None:
 def inspect_python(source: str) -> list[Hit]:
     root = ast.parse(source)
     hits = []
-    functions = {}
+    functions, classes = set(), set()
     direct = {}
     edges = {}
 
     def visit(node: ast.AST, scope: str, depth: int) -> None:
         if isinstance(node, SCOPES):
-            if isinstance(node, FUNCS):
-                functions.setdefault(node.name, set()).add(scope + "." + node.name)
             scope += "." + getattr(node, "name", "lambda")
+            if isinstance(node, FUNCS):
+                functions.add(scope)
+            if isinstance(node, ast.ClassDef):
+                classes.add(scope)
             depth = 0
         if isinstance(node, LOOPS):
             if depth:
@@ -131,22 +133,39 @@ def inspect_python(source: str) -> list[Hit]:
                     )
             f = node.func
             if isinstance(f, ast.Name):
-                edges.setdefault(scope, []).append((f.id, depth, node.lineno))
+                edges.setdefault(scope, []).append((f.id, False, depth, node.lineno))
             elif isinstance(f, ast.Attribute) and getattr(f.value, "id", "") in (
                 "self",
                 "cls",
             ):
-                edges.setdefault(scope, []).append((f.attr, depth, node.lineno))
+                edges.setdefault(scope, []).append((f.attr, True, depth, node.lineno))
         for child in ast.iter_child_nodes(node):
             visit(child, scope, depth)
 
     visit(root, "module", 0)
+
+    def resolve(scope: str, name: str, method: bool) -> str | None:
+        # A receiver belongs to its class. Unqualified calls look in enclosing functions.
+        while scope:
+            target = scope + "." + name
+            if scope in classes:
+                if method:
+                    return target if target in functions else None
+            elif not method and target in functions:
+                return target
+            scope = scope.rpartition(".")[0]
+        return None
+
     # Propagate effect classes once per caller. Cycles close when no new class is added.
     callers = {}
+    loops = []
     for owner, links in edges.items():
-        for name, depth, line in links:
-            for dep in functions.get(name, ()):
+        for name, method, depth, line in links:
+            dep = resolve(owner, name, method)
+            if dep is not None:
                 callers.setdefault(dep, set()).add(owner)
+                if depth:
+                    loops.append((owner, dep, line))
     todo = list(direct)
     while todo:
         dep = todo.pop()
@@ -155,13 +174,9 @@ def inspect_python(source: str) -> list[Hit]:
             if missing:
                 direct[owner].update(missing)
                 todo.append(owner)
-    for scope, links in edges.items():
-        for name, depth, line in links:
-            if depth:
-                for kind in sorted(
-                    {k for dep in functions.get(name, ()) for k in direct.get(dep, ())}
-                ):
-                    hits.append(Hit(scope, "helper_" + kind + "_in_loop", line))
+    for scope, dep, line in loops:
+        for kind in sorted(direct.get(dep, ())):
+            hits.append(Hit(scope, "helper_" + kind + "_in_loop", line))
     return hits
 
 
