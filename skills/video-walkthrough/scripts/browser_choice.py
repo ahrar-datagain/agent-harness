@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import tempfile
@@ -139,10 +140,16 @@ def choose(
                     or meta.st_nlink != 1
                 ):
                     return fallback
-                old = json.loads(path.read_bytes())
-                if type(old) is not dict:
+                raw = path.read_bytes()
+                old = json.loads(raw)
+                # Only this helper writes state. Conflicting duplicate keys fail closed.
+                if type(old) is not dict or json.dumps(old).encode() != raw:
                     return fallback
                 old = cast(dict[str, Any], old)
+                if old != {"route": "host"} and not re.fullmatch(
+                    "[0-9a-f]{24}", old["card"]
+                ):
+                    return fallback
             saved, step = decide(old, action, now, card, timestamp(at) if at else None)
             if saved != old and saved["route"] != "unset":
                 with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
@@ -175,6 +182,7 @@ def choose(
         StopIteration,
         OverflowError,
         AttributeError,
+        RecursionError,
     ):
         return fallback
 

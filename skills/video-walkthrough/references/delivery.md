@@ -1,10 +1,7 @@
 # Name and deliver a complete walk
 
-Resolve the recording request, account, existing folder, role labels,
-environment, time zone and retention policy from the user's latest
-instructions and project settings. Keep actual account identities, IDs,
-links and private values out of the shared skill. Do not invent a
-destination or use a different account merely because it is connected.
+Use the requested account, existing folder and retention policy. Keep
+private values out of the skill. Never infer the account from connectivity.
 
 ## Title and contents
 

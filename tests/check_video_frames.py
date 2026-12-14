@@ -14,14 +14,24 @@ cv: Any = import_module("cv2")
 tool = runpy.run_path("skills/video-walkthrough/scripts/frame_scan.py")
 
 
-def encode(path: Path, *, gap: bool = False, static: bool = False) -> None:
+def encode(
+    path: Path,
+    *,
+    gap: bool = False,
+    static: bool = False,
+    probe: bool = False,
+    dropped: bool = False,
+) -> None:
     with av.open(str(path), "w") as out:
         track = out.add_stream("ffv1", rate=60)
         track.cctx.width, track.cctx.height, track.cctx.pix_fmt = 320, 180, "bgr0"
         track.time_base = Fraction(1, 60)
         for i in range(120):
             rgb = np.zeros((180, 320, 3), dtype=np.uint8)
-            if not static:
+            if probe:
+                if (i == 30 and not dropped) or 60 <= i < 63 or 90 <= i < 102:
+                    rgb[80:160, 10:190, 2] = 255
+            elif not static:
                 if i == 36:
                     rgb[14:17, 28:33, 2] = 255
                 if 68 <= i < 71:
@@ -102,6 +112,15 @@ def main() -> None:
         print(
             "A changed source, dropped interval and frozen footage cannot pass as a clean walk."
         )
+        encode(path, probe=True)
+        okay = tool["scan"](path, folder / "calibration", fps=60, calibration=True)
+        assert okay["pulse_frames"] == [1, 3, 12] and not okay["timing_warnings"]
+        encode(path, probe=True, dropped=True)
+        lost = tool["scan"](path, folder / "lost", fps=60, calibration=True)
+        assert lost["pulse_frames"] == [3, 12]
+        assert lost["timing_warnings"] == ["calibration_mismatch"]
+        assert lost["frames"] == 120 and lost["over_gap_limit"] == 0
+        print("Missing single-refresh pulse detected even with steady timestamps.")
 
 
 if __name__ == "__main__":

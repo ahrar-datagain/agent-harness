@@ -130,6 +130,18 @@ def test_unrecoverable_state_never_enables_extension(
     assert choose("begin")["action"] == "use_host"
 
 
+def test_damaged_permission_never_means_yes(state: Path) -> None:
+    token = shown()
+    assert choose("yes", 12, token)["action"] == "use_extension"
+    p = next(state.iterdir())
+    valid = p.read_text()
+    for bad in (True, 123, "x", "A" * 24, "f" * 23, ["yes"]):
+        p.write_text(json.dumps({**json.loads(valid), "card": bad}))
+        assert choose("resume", 15)["action"] == "use_host"
+    p.write_text('{"route": "host", ' + valid[1:])
+    assert choose("resume", 20)["action"] == "use_host"
+
+
 def test_wrong_state_cannot_start_local_scenario(
     state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

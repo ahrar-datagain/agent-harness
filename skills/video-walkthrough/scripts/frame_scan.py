@@ -102,6 +102,7 @@ def scan(
     minimum: int = 1,
     window_ms: float = 1500,
     gap_ms: float | None = None,
+    calibration: bool = False,
 ) -> dict[str, Any]:
     import cv2
     import numpy as np
@@ -126,6 +127,8 @@ def scan(
     run = 0
     events = 0
     total = 0
+    pulses: list[int] = []
+    red = False
 
     # Reuse frame-watch's 12-level movement threshold by default, at native resolution.
     def changed(a: Any, b: Any) -> Any:
@@ -139,6 +142,17 @@ def scan(
     ):
         for i, t, image in decode(video, meta):
             total += 1
+            if calibration:
+                # Require at least half the 180 x 80 calibration patch after encoding.
+                hit = (
+                    cv2.countNonZero(cv2.inRange(image, (0, 0, 180), (70, 70, 255)))
+                    >= 7200
+                )
+                if hit and not red:
+                    pulses.append(0)
+                if hit:
+                    pulses[-1] += 1
+                red = hit
             row: dict[str, Any] = {"frame": i, "seconds": float(t)}
             recent[i] = t
             while float((t - recent[first_in_window]) * 1000) > window_ms:
@@ -223,6 +237,10 @@ def scan(
         raise ValueError("source changed")
     meta.update(interval_summary(hist, gap_ms))
     issues = []
+    if calibration:
+        meta["pulse_frames"] = pulses
+        if pulses != [1, 3, 12]:
+            issues.append("calibration_mismatch")
     if total < 2:
         issues.append("too_short")
     if meta["over_gap_limit"]:
@@ -286,6 +304,7 @@ def main() -> int:
         parser.add_argument("directory", type=Path)
         if action == "scan":
             parser.add_argument("--target-fps", type=float, required=True)
+            parser.add_argument("--calibration", action="store_true")
             parser.add_argument("--max-gap-ms", type=float)
             parser.add_argument("--delta", type=int, default=12)
             parser.add_argument("--min-pixels", type=int, default=1)
@@ -307,6 +326,7 @@ def main() -> int:
             minimum=args.min_pixels,
             window_ms=args.window_ms,
             gap_ms=args.max_gap_ms,
+            calibration=args.calibration,
         )
         print(json.dumps(out))
         return 3 if out["timing_warnings"] else 0

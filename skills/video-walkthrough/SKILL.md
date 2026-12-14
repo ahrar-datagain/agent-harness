@@ -5,11 +5,9 @@ description: "Use to record a full workflow video, review existing footage for s
 
 # Video walkthrough
 
-Deliver a watchable, complete business journey and a separate, timestamped
-review of what happened, including momentary failures. Use project settings
-and the most recent user directions for the environment, browser, roles,
-recording host, time zone and delivery destination. Keep private values
-outside this skill.
+Deliver a complete business journey and a separate timestamped review of
+momentary failures. Use project settings and the latest user directions.
+Keep private values outside this skill.
 
 ## Select the job
 
