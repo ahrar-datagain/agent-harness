@@ -109,46 +109,51 @@ def _quiet(args: list[str]) -> bool:
     return len(found) == 1 and found[0][:1] == ["add"]
 
 
-def finished(tool: object, response: object) -> bool:
-    """A verified move of one item to completed, from the tool's structured result."""
+def _todos(value: object) -> dict[str, str] | None:
+    """Only unambiguous lists can establish that the same item changed state."""
+    if not isinstance(value, list):
+        return None
+    result: dict[str, str] = {}
+    for item in cast(list[object], value):
+        row = _dict(item)
+        name, status = row.get("content"), row.get("status")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name in result
+            or status not in ("pending", "in_progress", "completed")
+        ):
+            return None
+        result[name] = status
+    return result
+
+
+def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | None]:
+    """Verify a completion and derive counts from the same validated snapshot."""
     out = _dict(response)
     if tool == "TaskUpdate":
         change = _dict(out.get("statusChange"))
-        return (
+        moved = (
             out.get("success") is True
             and change.get("to") == "completed"
-            and change.get("from") != "completed"
+            and change.get("from") in ("pending", "in_progress")
         )
-    if tool != "TodoWrite":
-        return False
-    old, new = out.get("oldTodos"), out.get("newTodos")
-    if not isinstance(old, list) or not isinstance(new, list):
-        return False
-    before = [_dict(t) for t in cast(list[object], old)]
-    after = [_dict(t) for t in cast(list[object], new)]
-    for items in (before, after):
-        names = [str(t.get("content")) for t in items]
-        if len(set(names)) != len(names):
-            return False
-    was = {t.get("content"): t.get("status") for t in before}
-    return any(
-        t.get("status") == "completed"
-        and t.get("content") in was
-        and was[t.get("content")] != "completed"
-        for t in after
+        return moved, None
+    if tool != "TodoWrite" or out.get("success", True) is not True:
+        return False, None
+    after = _todos(out.get("newTodos"))
+    if after is None:
+        return False, None
+    before = _todos(out.get("oldTodos")) or {}
+    moved = any(
+        status == "completed" and before.get(name) in ("pending", "in_progress")
+        for name, status in after.items()
     )
-
-
-def todo_counts(tool: object, response: object) -> dict[str, int] | None:
-    new = _dict(response).get("newTodos")
-    if tool != "TodoWrite" or not isinstance(new, list):
-        return None
-    status = [_dict(t).get("status") for t in cast(list[object], new)]
-    return {
-        "done": status.count("completed"),
-        "active": status.count("in_progress"),
-        "open": status.count("pending"),
-    }
+    counts = {"done": 0, "active": 0, "open": 0}
+    labels = {"completed": "done", "in_progress": "active", "pending": "open"}
+    for status in after.values():
+        counts[labels[status]] += 1
+    return moved, counts
 
 
 def transcript(data: dict[str, Any], roots: list[Path]) -> int | None:
@@ -247,18 +252,18 @@ def key(state: Path, kind: str, *parts: str) -> Path:
 
 def slots(data: dict[str, Any], state: Path) -> tuple[Path, Path] | None:
     """The checkpoint follows the T3 thread, so a prepared compaction copy finds it. Advice follows the native session."""
-    sid, agent = data.get("session_id"), data.get("agent_id") or "main"
-    if (
-        not isinstance(sid, str)
-        or not SESSION.fullmatch(sid)
-        or not isinstance(agent, str)
-    ):
+    sid, agent = data.get("session_id"), data.get("agent_id")
+    if not isinstance(sid, str) or not SESSION.fullmatch(sid):
         return None
-    if not AGENT.fullmatch(agent):
+    if agent is not None and (not isinstance(agent, str) or not AGENT.fullmatch(agent)):
         return None
+    # Keep a native agent named "main" distinct from a missing agent_id.
+    identity = ("main",) if agent is None else ("agent", agent)
     thread = os.environ.get("T3CODE_THREAD_ID")
     owner = ("thread", thread) if thread else ("session", sid)
-    return key(state, "checkpoint", *owner, agent), key(state, "advice", sid, agent)
+    return key(state, "checkpoint", *owner, *identity), key(
+        state, "advice", sid, *identity
+    )
 
 
 def describe(point: dict[str, Any]) -> str:
@@ -274,7 +279,8 @@ def describe(point: dict[str, Any]) -> str:
         bits.append(f"last commit {sha}")
     edits = _count(point.get("edits"))
     if edits:
-        bits.append(f"{edits} file edits since the last compaction")
+        noun = "edit" if edits == 1 else "edits"
+        bits.append(f"{edits} file {noun} since the last compaction")
     todos = _dict(point.get("todos"))
     counts = [_count(todos.get(k)) for k in ("done", "active", "open")]
     if all(c is not None for c in counts):
@@ -315,9 +321,18 @@ def handle(
     if event == "SessionStart":
         if data.get("source") != "compact":
             return None
-        text = describe(_dict(files.read_state(checkpoint, default={})))
-        # Restored now, so the edit count starts again for the next interval.
-        _update(checkpoint, lambda s: {**_dict(s), "edits": 0} if s else s)
+        # Capture and reset under one lock so concurrent edits belong to one interval.
+        text = ""
+
+        def restore(old: files.JSON) -> files.JSON:
+            nonlocal text
+            point = _dict(old)
+            text = describe(point)
+            if point:
+                point["edits"] = 0
+            return point
+
+        _update(checkpoint, restore)
         lead = (
             f"Checkpoint before this compaction (historical, may be stale; the summary and the person's latest words win): {text}. "
             if text
@@ -337,8 +352,8 @@ def handle(
         if tool == "Bash"
         else None
     )
-    kind = "commit" if sha else "task" if finished(tool, response) else None
-    counts = todo_counts(tool, response)
+    moved, counts = task_result(tool, response)
+    kind = "commit" if sha else "task" if moved else None
     edited = tool in EDITS and _dict(response).get("success", True) is not False
 
     def record(old: files.JSON) -> files.JSON:

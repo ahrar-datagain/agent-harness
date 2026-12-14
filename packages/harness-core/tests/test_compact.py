@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from harness_core import compact
+from harness_core import compact, files
 
 SID = "0b6f7c1e-1111-4222-8333-444455556666"
 PRIVATE = "private canary words"
@@ -109,6 +109,10 @@ def todo(content: str, status: str) -> dict[str, str]:
     return {"content": content, "status": status, "activeForm": content}
 
 
+def finished(tool: str, response: object) -> bool:
+    return compact.task_result(tool, response)[0]
+
+
 def test_finished_uses_structured_results() -> None:
     done = {
         "success": True,
@@ -116,27 +120,58 @@ def test_finished_uses_structured_results() -> None:
         "updatedFields": ["status"],
         "statusChange": {"from": "in_progress", "to": "completed"},
     }
-    assert compact.finished("TaskUpdate", done)
-    assert not compact.finished("TaskUpdate", {**done, "success": False})
-    assert not compact.finished(
+    assert finished("TaskUpdate", done)
+    assert not finished("TaskUpdate", {**done, "success": False})
+    assert not finished(
         "TaskUpdate", {**done, "statusChange": {"from": "completed", "to": "completed"}}
     )
-    assert not compact.finished(
-        "TaskUpdate", {"success": True, "updatedFields": ["subject"]}
-    )
+    assert not finished("TaskUpdate", {"success": True, "updatedFields": ["subject"]})
     old = [todo("a", "in_progress"), todo("b", "pending")]
-    assert compact.finished(
+    assert finished(
         "TodoWrite",
         {"oldTodos": old, "newTodos": [todo("b", "pending"), todo("a", "completed")]},
     )
-    assert not compact.finished("TodoWrite", {"oldTodos": old, "newTodos": old})
-    assert not compact.finished(
+    assert not finished("TodoWrite", {"oldTodos": old, "newTodos": old})
+    assert not finished(
         "TodoWrite", {"oldTodos": [], "newTodos": [todo("a", "completed")]}
     )
     dup = [todo("a", "completed"), todo("a", "pending")]
-    assert not compact.finished("TodoWrite", {"oldTodos": old, "newTodos": dup})
-    assert not compact.finished("TodoWrite", {"newTodos": [todo("a", "completed")]})
-    assert not compact.finished("Bash", done)
+    assert not finished("TodoWrite", {"oldTodos": old, "newTodos": dup})
+    assert not finished("TodoWrite", {"newTodos": [todo("a", "completed")]})
+    assert not finished("Bash", done)
+    assert compact.task_result(
+        "TodoWrite",
+        {"success": False, "oldTodos": old, "newTodos": [todo("a", "completed")]},
+    ) == (False, None)
+    assert compact.task_result("TodoWrite", {"newTodos": []}) == (
+        False,
+        {"done": 0, "active": 0, "open": 0},
+    )
+
+
+@pytest.mark.parametrize("old", [None, "deleted", "", []])
+def test_unknown_previous_status_is_not_a_completion(old: object) -> None:
+    change = {"to": "completed", **({"from": old} if old is not None else {})}
+    assert not finished("TaskUpdate", {"success": True, "statusChange": change})
+    assert not finished(
+        "TodoWrite",
+        {
+            "oldTodos": [{"content": "a", "status": old}],
+            "newTodos": [todo("a", "completed")],
+        },
+    )
+
+
+@pytest.mark.parametrize("name", [None, " ", 32, []])
+def test_todo_requires_a_real_name(name: object) -> None:
+    identity = {"content": name} if name is not None else {}
+    assert not finished(
+        "TodoWrite",
+        {
+            "oldTodos": [{**identity, "status": "in_progress"}],
+            "newTodos": [{**identity, "status": "completed"}],
+        },
+    )
 
 
 def test_usage_follows_t3_accounting_and_stops_at_compaction() -> None:
@@ -385,7 +420,7 @@ def test_checkpoint_round_trip_holds_counts_only(
     assert text.startswith(compact.KEEP)
     assert (
         "last commit 1234abcd" in text
-        and "1 file edits" in text
+        and "1 file edit since" in text
         and "1 done, 0 in progress, 1 open" in text
     )
     restored = advice(session.fire("SessionStart", source="compact"))
@@ -414,6 +449,53 @@ def test_checkpoint_round_trip_holds_counts_only(
         and SID.encode() not in stored
     )
     assert session.fire("SessionStart", source="startup") is None
+
+
+def test_session_start_includes_edit_arriving_before_the_reset_lock(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.fire("PostToolUse", tool_name="Write")
+    update = files.update_state
+
+    def interleave(*args: Any, **kwargs: Any) -> files.JSON:
+        # Another tool call commits an edit just before SessionStart takes its lock.
+        monkeypatch.setattr(files, "update_state", update)
+        session.fire("PostToolUse", tool_name="Edit")
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(files, "update_state", interleave)
+    assert "2 file edits" in advice(session.fire("SessionStart", source="compact"))
+    assert "file edit" not in session.fire("PreCompact")
+    session.fire("PostToolUse", tool_name="Write")
+    assert "1 file edit since" in session.fire("PreCompact")
+
+
+@pytest.mark.parametrize("agent", ["main", "", 0, False])
+def test_agent_id_cannot_reset_parent_checkpoint(
+    session: Session, agent: object
+) -> None:
+    session.fire("PostToolUse", tool_name="Write")
+    assert "file edit" not in advice(
+        session.fire("SessionStart", source="compact", agent_id=agent)
+    )
+    assert "1 file edit" in session.fire("PreCompact")
+
+
+def test_incomplete_todo_result_does_not_replace_checkpoint_or_spend_advice(
+    session: Session,
+) -> None:
+    session.add(assistant(40_000))
+    session.task_done()
+    session.add(assistant(120_000))
+    response = {
+        "oldTodos": [todo("a", "in_progress")],
+        "newTodos": [todo("a", "completed"), {"status": "invalid"}],
+    }
+    assert not session.fire(
+        "PostToolUse", tool_name="TodoWrite", tool_response=response
+    )
+    assert "1 done, 0 in progress, 1 open" in session.fire("PreCompact")
+    assert "finished a task" in advice(session.task_done())
 
 
 def test_unknown_session_or_wrong_event_is_silent(session: Session) -> None:
@@ -445,7 +527,7 @@ def test_unknown_session_or_wrong_event_is_silent(session: Session) -> None:
 def test_review_regressions(session: Session) -> None:
     # Duplicate names in the old list make the transition ambiguous.
     old = [todo("a", "completed"), todo("a", "pending")]
-    assert not compact.finished(
+    assert not finished(
         "TodoWrite", {"oldTodos": old, "newTodos": [todo("a", "completed")]}
     )
     # Only a real system row counts as a compaction.
@@ -459,8 +541,8 @@ def test_review_regressions(session: Session) -> None:
     session.add(assistant(5_000))
     session.fire("PostToolUse", tool_name="Write", tool_input={}, tool_response={})
     session.fire("PostCompact", trigger="auto")
-    assert "1 file edits" in advice(session.fire("SessionStart", source="compact"))
-    assert "file edits" not in session.fire("PreCompact", trigger="auto")
+    assert "1 file edit since" in advice(session.fire("SessionStart", source="compact"))
+    assert "file edit" not in session.fire("PreCompact", trigger="auto")
 
 
 def test_compaction_seen_below_threshold_is_recorded(session: Session) -> None:

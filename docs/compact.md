@@ -22,8 +22,9 @@ turns), not to this hook.
 
 A logical point is one of:
 
-- a task moving to completed, read from the tool's structured result
-  (`TaskUpdate` `statusChange`, or `TodoWrite` old and new lists);
+- a task moving from pending or in progress to completed, confirmed by
+  `TaskUpdate` or by matching a unique, nonempty name across both
+  `TodoWrite` lists. Missing or ambiguous transitions give no advice.
 - one foreground `git commit` whose output has exactly one commit summary
   line. Leading `cd dir &&` and `git add ... &&` steps and a `$(...)` message
   are fine. Other chains, `;`, `||`, pipes and dry runs (`--dry-run`,
@@ -48,7 +49,8 @@ paths or tool output, and hook output holds none either. Files live in the
 harness state directory under `compact/sessions/`, named by a hash. Inside
 T3 Code the checkpoint follows the T3 thread, so a prepared compaction copy
 with a new native session finds it. Advice bookkeeping follows the native
-session.
+session. A subagent has its own checkpoint and advice counters. Restoring
+a checkpoint and resetting its edit count happen under the same lock.
 
 The hook reads a transcript only when it is the session's own file
 (`<session_id>.jsonl`) directly inside a project folder of the installed

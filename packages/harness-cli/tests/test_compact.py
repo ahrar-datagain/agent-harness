@@ -219,3 +219,28 @@ def test_remove_elsewhere_keeps_shared_state(
     assert "kept" in call(capsys, "remove")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     assert any(sessions.iterdir()) and "20,000" in call(capsys, "status")
+
+
+def test_scale_guard_and_custom_hooks_survive_compact_cycle(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = home / "claude"
+    binary.write_text("#!/bin/sh\nexit 1\n")
+    binary.chmod(0o700)
+    monkeypatch.setenv("PATH", str(home))
+    settings = home / ".claude/settings.json"
+    custom = [{"hooks": [{"type": "command", "command": "echo example"}]}]
+    settings.write_text(
+        json.dumps({"hooks": {"PreCompact": custom, "PostToolUse": custom}})
+    )
+    assert harness_cli.main(["guard", "add"]) == 0
+    assert harness_cli.main(["scale", "add", "--agent", "claude"]) == 0
+    before = json.loads(settings.read_bytes())
+    call(capsys, "add --soft 20000")
+    call(capsys, "add --step 10000")
+    assert "20,000" in call(capsys, "status")
+    assert harness_cli.main(["scale", "status", "--agent", "claude"]) == 0
+    call(capsys, "remove")
+    assert json.loads(settings.read_bytes()) == before
+    assert harness_cli.main(["guard", "status"]) == 0
+    assert harness_cli.main(["scale", "status", "--agent", "claude"]) == 0
