@@ -13,6 +13,7 @@ from harness_core import files
 from harness_core.errors import HarnessError
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
+ACP_EVENTS = ("PreInvocation", "PostToolUse", "SessionStart")
 PLAN = "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
 REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew and fixed output with more history. Use the evidence check before claiming readiness."
 HINTS = {
@@ -119,7 +120,9 @@ def location(state: Path, session: object = None) -> Path | None:
 def unpack(data: files.JSON) -> tuple[set[str], str]:
     if data == {}:
         return set(), ""
-    if not isinstance(data, dict) or data.keys() != {"topics", "ticket"}:
+    if not isinstance(data, dict) or data.keys() - {"notify"} != {"topics", "ticket"}:
+        raise ValueError
+    if data.get("notify", True) is not True:
         raise ValueError
     topics, ticket = data["topics"], data["ticket"]
     if (
@@ -148,7 +151,9 @@ def acknowledge(path: Path, ticket: str) -> None:
     files.update_state(path, remove)
 
 
-def context(event: str, data: dict[str, Any], state: Path) -> str:
+def context(
+    event: str, data: dict[str, Any], state: Path, *, defer: bool = False
+) -> str:
     if data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
@@ -188,7 +193,13 @@ def context(event: str, data: dict[str, Any], state: Path) -> str:
             current, _ = unpack(data)
             new.difference_update(current)
             topics: list[files.JSON] = list(sorted(current | found))
-            return {"topics": topics, "ticket": secrets.token_hex(12)}
+            result: dict[str, files.JSON] = {
+                "topics": topics,
+                "ticket": secrets.token_hex(12),
+            }
+            if defer and (new or isinstance(data, dict) and data.get("notify")):
+                result["notify"] = True
+            return result
 
         files.ensure_private_dir(slot.parent, base=state)
         files.update_state(slot, record, timeout_s=1.0)
@@ -197,20 +208,98 @@ def context(event: str, data: dict[str, Any], state: Path) -> str:
     return f"Scale Architect review hint. {describe(new)} {REVIEW}"
 
 
+def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
+    """Return only static guidance. An ACP post-edit event cannot append context."""
+    if payload.get("hookEventName") != event:
+        return ""
+    sid = payload.get("conversationId")
+    if event == "PostToolUse":
+        call: dict[str, Any] = payload.get("toolCall", {})
+        if payload.get("error") or call.get("name") not in ("write_file", "edit_file"):
+            return ""
+        fields: dict[str, Any] = call.get("args", {})
+        context(
+            event,
+            dict(
+                hook_event_name=event,
+                session_id=sid,
+                tool_name="Edit",
+                tool_input={
+                    "file_path": fields.get("Path"),
+                    "old_string": fields.get("Target"),
+                    "new_string": fields.get("Replacement"),
+                    "content": fields.get("Content"),
+                },
+            ),
+            state,
+            defer=True,
+        )
+        return ""
+    if event == "SessionStart":
+        return context(event, dict(hook_event_name=event, session_id=sid), state)
+    if event != "PreInvocation":
+        return ""
+    slot = location(state, sid)
+    if slot:
+        record = files.read_state(slot)
+        if isinstance(record, dict) and record.get("notify"):
+            ready: set[str] = set()
+
+            def take(data: files.JSON) -> files.JSON:
+                if isinstance(data, dict) and data.pop("notify", False) is True:
+                    ready.update(unpack(data)[0])
+                return data
+
+            files.update_state(slot, take, timeout_s=1.0)
+            if ready:
+                return f"Scale Architect review hint. {describe(ready)} {REVIEW}"
+    if payload.get("invocationNum") == 0:
+        return context(
+            "UserPromptSubmit",
+            dict(
+                hook_event_name="UserPromptSubmit",
+                session_id=sid,
+                prompt=payload.get("lastUserInput"),
+            ),
+            state,
+        )
+    return ""
+
+
 def hook() -> None:
     """These events can supply context only. Omit untrusted values from it."""
     event = sys.argv[2]
-    if event not in EVENTS:
+    acp = sys.argv[4:] == ["acp"]
+    if event not in (ACP_EVENTS if acp else EVENTS):
         return
     try:
         data = json.load(sys.stdin.buffer)
+        handler = acp_context if acp else context
         message = (
-            context(event, cast(dict[str, Any], data), Path(sys.argv[3]))
+            handler(event, cast(dict[str, Any], data), Path(sys.argv[3]))
             if isinstance(data, dict)
             else ""
         )
-    except OSError, ValueError, TypeError, HarnessError, RecursionError, OverflowError:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        HarnessError,
+        RecursionError,
+        OverflowError,
+    ):
         message = "Scale Architect could not read this event or session. Review the change manually."
+    if acp:
+        if message and event != "PostToolUse":
+            print(
+                json.dumps(
+                    {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
+                )
+            )
+        else:
+            print("{}")
+        return
     if message:
         print(
             json.dumps(

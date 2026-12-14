@@ -40,16 +40,17 @@ def call(out: pytest.CaptureFixture[str], command: str, rc: int = 0) -> str:
     return s + e
 
 
-def launch(path: Path, event: str, **kwargs: Any) -> str:
+def launch(path: Path, event: str, *, acp: bool = False, **kwargs: Any) -> str:
     data = json.loads(path.read_bytes())
+    parent = f"agent-harness-scale-v1-{event}" if acp else "hooks"
     commands = [
         entry["command"]
-        for g in data["hooks"][event]
+        for g in data[parent][event]
         for entry in g["hooks"]
         if "agent-harness-scale-" in entry["command"]
     ]
     (command,) = commands
-    message = {"hook_event_name": event, **kwargs}
+    message = {"hookEventName" if acp else "hook_event_name": event, **kwargs}
     with subprocess.Popen(
         ["/bin/sh", "-c", command],
         stdin=subprocess.PIPE,
@@ -65,6 +66,15 @@ def launch(path: Path, event: str, **kwargs: Any) -> str:
             raise
     assert p.returncode == 0 and not stderr, (stdout, stderr)
     assert SESSION.encode() not in stdout and HIDDEN.encode() not in stdout
+    if acp:
+        body = json.loads(stdout)
+        if event == "PostToolUse":
+            assert body == {}
+        if not body:
+            return ""
+        hint = body["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert body == {"injectSteps": [{"systemMessage": {"systemMessage": hint}}]}
+        return str(hint)
     if not stdout:
         return ""
     obj = json.loads(stdout)
@@ -75,6 +85,74 @@ def launch(path: Path, event: str, **kwargs: Any) -> str:
         and reply["hookEventName"] == event
     )
     return str(reply["additionalContext"])
+
+
+def test_t3_profiles_receive_only_named_acp_groups(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    locations = home / ".t3/userdata/providers/antigravity"
+    configs = [locations / user / "config/hooks.json" for user in ("first", "second")]
+    for path in configs:
+        path.parent.mkdir(parents=True)
+    foreign = b'{ "other": {"enabled":false,"SessionStart":[]} }\n'
+    p = configs[0]
+    p.write_bytes(foreign)
+    assert (
+        call(capsys, "add --agent antigravity --dry-run").count("would register") == 6
+    )
+    assert not configs[1].exists() and p.read_bytes() == foreign
+    call(capsys, "add --agent antigravity")
+    current = p.read_bytes()
+    call(capsys, "add --agent antigravity")
+    assert current == p.read_bytes() and len(json.loads(current)) == 4
+    assert not (home / ".gemini").exists()
+    assert not (home / ".codex/hooks.json").exists()
+    assert "scale-architect" in launch(
+        p,
+        "PreInvocation",
+        acp=True,
+        invocationNum=0,
+        lastUserInput="Plan a Kafka consumer",
+    )
+    assert not launch(
+        p,
+        "PreInvocation",
+        acp=True,
+        invocationNum=1,
+        lastUserInput="Plan a Kafka consumer",
+    )
+    edit = {
+        "name": "edit_file",
+        "args": {"Path": "view.py", "Target": "old", "Replacement": "redis.set(k,v)"},
+    }
+    assert not launch(
+        p, "PostToolUse", acp=True, toolCall=edit, error="cancelled", result=HIDDEN
+    )
+    assert not launch(p, "PreInvocation", acp=True, invocationNum=1)
+    for tool in (
+        edit,
+        {"name": "write_file", "args": {"Path": "work.py", "Content": "db.commit()"}},
+    ):
+        assert not launch(p, "PostToolUse", acp=True, toolCall=tool, result=HIDDEN)
+    message = launch(p, "PreInvocation", acp=True, invocationNum=3)
+    assert "invalidation" in message and "dependent views" in message
+    assert not launch(p, "PreInvocation", acp=True, invocationNum=4)
+    assert "invalidation" in launch(p, "SessionStart", acp=True)
+    assert "invalidation" in call(capsys, "pending", 3)
+    call(capsys, "remove --agent antigravity")
+    assert p.read_bytes() == foreign and not configs[1].exists()
+
+
+def test_refuse_an_unowned_acp_group(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = home / ".t3/userdata/providers/antigravity/a/config/hooks.json"
+    config.parent.mkdir(parents=True)
+    initial = b'{"agent-harness-scale-v1-SessionStart":{"enabled":false}}'
+    config.write_bytes(initial)
+    for cmd in ("add", "remove"):
+        call(capsys, cmd + " --agent antigravity", 3)
+        assert config.read_bytes() == initial
 
 
 def test_managed_hooks_cycle_and_recovery(

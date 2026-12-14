@@ -43,8 +43,9 @@ uv run harness scale add
 uv run harness scale status
 ```
 
-Use `--agent claude` or `--agent codex` to select one. The default is both
-existing homes. Claude Code uses `CLAUDE_CONFIG_DIR` or `~/.claude` and
+Use `--agent claude`, `--agent codex` or `--agent antigravity` to select a
+provider. The default covers the existing homes and T3 Antigravity profiles.
+Claude Code uses `CLAUDE_CONFIG_DIR` or `~/.claude` and
 `settings.json`. Codex uses `CODEX_HOME` or `~/.codex` and `hooks.json`.
 The installer appends one group per event and keeps a private ownership
 receipt for each. If interrupted, inspect the reported status and rerun
@@ -61,10 +62,26 @@ may create its normal startup files. Registration alone cannot prove the
 current session ran the commands. Other providers can follow the shared
 rule and run the offline tools directly.
 
+### T3 Antigravity
+
+The [ACP client](https://antigravity.google/docs/ide/extensions/acp/)
+uses named groups in `config/hooks.json` inside each existing T3 provider
+profile. The installer leaves standalone homes untouched. It registers
+SessionStart, PostToolUse for file writes and edits, and PreInvocation.
+The [Antigravity hook protocol](https://antigravity.google/docs/hooks/)
+uses a separate payload format. A successful edit queues review topics.
+The post-edit response always leaves the tool result alone. PreInvocation
+delivers new topics once, or checks the request at invocation zero.
+SessionStart recovers outstanding reminders. The adapter assumes no
+additional startup event during compaction. Check the shared rule and
+pending topics explicitly after recovery. See the active client's hooks
+view when available. Status verifies the registered definitions only.
+
 ## Reminders and privacy
 
-For a relevant edit, the runtime saves only topic names and a random
-ticket under the private harness state directory in `scale/pending`.
+For a relevant edit, the runtime saves only topic names, a random
+ticket and an optional pending delivery flag under the private harness
+state directory in `scale/pending`.
 It keys them by a digest of the T3 thread ID or a provider session ID.
 No prompt, patch, source text or project name is saved. A conversation
 covering multiple repositories shares reminders. A separate conversation

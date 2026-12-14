@@ -207,12 +207,21 @@ class Change:
         )
 
 
-def _validate(root: files.JSON, event: str = EVENT) -> list[dict[str, files.JSON]]:
+def _validate(
+    root: files.JSON, event: str = EVENT, container: str = "hooks"
+) -> list[dict[str, files.JSON]]:
     if not isinstance(root, dict):
         raise ValueError
-    hooks = root.get("hooks", {})
+    hooks = root.get(container, {})
     if not isinstance(hooks, dict):
         raise ValueError
+    # Named ACP entries are exclusively owned. Leave edited or disabled definitions alone.
+    if (
+        container != "hooks"
+        and container in root
+        and (set(hooks) != {event} or not hooks[event])
+    ):
+        raise Edited
     groups = hooks.get(event, [])
     if not isinstance(groups, list):
         raise ValueError
@@ -244,6 +253,7 @@ class Registration:
     event: str
     markers: tuple[str, ...]
     entry: dict[str, Any]
+    container: str = "hooks"
 
 
 def plan(
@@ -264,11 +274,12 @@ def plan(
         else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
     )
     event = registration.event if registration else EVENT
-    groups = _validate(root, event)
+    container = registration.container if registration else "hooks"
+    groups = _validate(root, event, container)
     if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
         raise ValueError
     text = bom + text
-    codex = path.name == "hooks.json"
+    codex = container == "hooks" and path.name == "hooks.json"
     if codex and bom:
         raise Unsafe(
             "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
@@ -287,7 +298,7 @@ def plan(
         for i, g in enumerate(groups)
         if any(marker in compact(g) for marker in markers)
     ]
-    if len(indexes) > 1:
+    if len(indexes) > 1 or (container != "hooks" and len(indexes) != len(groups)):
         raise Edited
     # Keep the existing ownership checks for receipts written before phases.
     phase = record.get("phase", "in_place")
@@ -317,7 +328,7 @@ def plan(
     containers: list[tuple[int, dict[str | int, Span]]] = []
     if not blank:
         pos = top
-        for member in ("hooks", event, None):
+        for member in (container, event, None):
             members = _members(text, pos)
             containers.append((pos, members))
             if member is None or member not in members:
@@ -375,7 +386,7 @@ def plan(
         key: str | int = index
         while level > original and len(containers[level - 1][1]) == 1:
             level -= 1
-            key = event if level == 2 else "hooks"
+            key = event if level == 2 else container
         if not level:
             change.splice(
                 text,
@@ -426,7 +437,7 @@ def plan(
         if depth < 3:
             value = compact(event) + ":[" + value + "]"
         if depth < 2:
-            value = '"hooks":{' + value + "}"
+            value = compact(container) + ":{" + value + "}"
         if not depth:
             change.splice(text, top, top, "{" + value + "}")
         else:

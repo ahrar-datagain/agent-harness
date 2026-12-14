@@ -12,14 +12,16 @@ from harness_core import files, paths, scale
 from harness_core.guard import codex, settings
 from harness_core.rules.publish import check_staging, staging
 
-from .discovery import agent_home
+from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS
 
 MARKER = "agent-harness-scale-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.scale import hook; hook()"
 
 
-def entry(event: str, root: Path, is_codex: bool) -> settings.Registration:
+def entry(
+    event: str, root: Path, is_codex: bool, acp: bool = False
+) -> settings.Registration:
     marker = f"{MARKER}-{event}"
     argv = [
         sys.executable,
@@ -32,6 +34,8 @@ def entry(event: str, root: Path, is_codex: bool) -> settings.Registration:
         event,
         str(root),
     ]
+    if acp:
+        argv.append("acp")
     if not all(s.isprintable() for s in argv):
         raise ValueError
     command = f"# {marker}\nexec " + shlex.join(argv)
@@ -40,20 +44,28 @@ def entry(event: str, root: Path, is_codex: bool) -> settings.Registration:
     }
     if event == "PostToolUse":
         spec["matcher"] = "^apply_patch$" if is_codex else "^(Edit|MultiEdit|Write)$"
+        if acp:
+            spec["matcher"] = "^(write_file|edit_file)$"
     return settings.Registration(
-        event, (MARKER, "from harness_core.scale import hook"), spec
+        event,
+        (MARKER, "from harness_core.scale import hook"),
+        spec,
+        marker if acp else "hooks",
     )
 
 
-def for_home(config: paths.HarnessPaths, path: Path, action: str, dry: bool) -> bool:
+def for_home(
+    config: paths.HarnessPaths, path: Path, action: str, dry: bool, *, acp: bool = False
+) -> bool:
     root = config.state / "scale"
-    is_codex = path.name == "hooks.json"
+    is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
     preview = action == "show" or dry
-    order = tuple(reversed(scale.EVENTS)) if remove else scale.EVENTS
+    events = scale.ACP_EVENTS if acp else scale.EVENTS
+    order = tuple(reversed(events)) if remove else events
 
     def plan(event: str) -> settings.Change:
-        spec = entry(event, root, is_codex)
+        spec = entry(event, root, is_codex, acp)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
     # Refuse a foreign edit in any group before making the first change.
@@ -78,7 +90,8 @@ def for_home(config: paths.HarnessPaths, path: Path, action: str, dry: bool) -> 
             )
             print(ev, label)
             if not remove:
-                print(settings.compact(entry(ev, root, is_codex).entry))
+                spec = entry(ev, root, is_codex, acp)
+                print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
     if action in ("add", "remove"):
         for ev in order:
@@ -140,7 +153,7 @@ def run(argv: Sequence[str]) -> int:
     modes = cli.add_subparsers(dest="action", required=True)
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)
-        sub.add_argument("--agent", choices=("claude", "codex"))
+        sub.add_argument("--agent", choices=("claude", "codex", "antigravity"))
         if name in ("add", "remove"):
             sub.add_argument("--dry-run", action="store_true")
     modes.add_parser("pending")
@@ -191,6 +204,27 @@ def run(argv: Sequence[str]) -> int:
         except PROBLEMS:
             print(
                 "Incomplete. Check agent settings, ownership, previous edits and the provider CLI."
+            )
+            good = False
+    if opts.agent in (None, "antigravity"):
+        try:
+            for profile in locations(config.home):
+                if not profile.provider.startswith("T3 Antigravity "):
+                    continue
+                dest = profile.skills_dir.parent / "hooks.json"
+                if dest.parent.is_dir():
+                    visited = True
+                    print(profile.provider)
+                    good &= for_home(
+                        config,
+                        dest,
+                        opts.action,
+                        getattr(opts, "dry_run", False),
+                        acp=True,
+                    )
+        except PROBLEMS:
+            print(
+                "Incomplete. Check T3 Antigravity profile ownership and named hook entries."
             )
             good = False
     return 0 if good and visited else 3
