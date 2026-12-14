@@ -62,6 +62,11 @@ may create its normal startup files. Registration alone cannot prove the
 current session ran the commands. Other providers can follow the shared
 rule and run the offline tools directly.
 
+If another installer reorders an unchanged reminder, `harness scale add`
+can update its local ownership receipt without rewriting the group or any
+other command. A new position may require a new review in Codex. A changed
+group, missing proof of ownership or duplicate marker needs inspection.
+
 ### T3 Antigravity
 
 The [ACP client](https://antigravity.google/docs/ide/extensions/acp/)

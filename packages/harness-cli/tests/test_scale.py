@@ -193,7 +193,7 @@ def test_managed_hooks_cycle_and_recovery(
         and claude.read_bytes() == old
         and not (home / ".local").exists()
     )
-    assert "not verified" in call(capsys, "add", 3)
+    assert "requires trust review" in call(capsys, "add", 3)
     installed = claude.read_bytes(), config.read_bytes()
     trust = "trusted"
     assert call(capsys, "status").count("enabled and trusted") == 3
@@ -286,6 +286,50 @@ def test_refuse_tampering_and_preserve_unmanaged_settings(
     call(capsys, "remove --agent claude", 3)
     call(capsys, "add --agent claude", 3)
     assert p.read_bytes() == changed
+
+
+def test_codex_reorder_updates_only_the_reminder_receipt(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = home / ".codex/hooks.json"
+    neighbour = {
+        "matcher": "^Bash$",
+        "hooks": [{"type": "command", "command": "other"}],
+    }
+    config.write_text(json.dumps({"hooks": {"PostToolUse": [neighbour]}}))
+
+    def untrusted(folder: Path) -> dict[str, Any]:
+        data = json.loads((folder / "hooks.json").read_bytes())
+        group = next(g for g in data["hooks"]["PostToolUse"] if g != neighbour)
+        return {
+            "hooks": [
+                {
+                    "source": "user",
+                    "sourcePath": str(config),
+                    "command": group["hooks"][0]["command"],
+                    "trustStatus": "modified",
+                    "enabled": True,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(codex, "listing", untrusted)
+    call(capsys, "add --agent codex", 3)
+    data = json.loads(config.read_bytes())
+    data["hooks"]["PostToolUse"].reverse()
+    config.write_text(json.dumps(data, indent=2))
+    original = config.read_bytes(), config.stat().st_ino
+    assert "would refresh ownership receipt only" in call(
+        capsys, "add --agent codex --dry-run"
+    )
+    assert "requires trust review" in call(capsys, "add --agent codex", 3)
+    assert "would refresh" not in call(capsys, "show --agent codex")
+    assert original == (config.read_bytes(), config.stat().st_ino)
+    data["hooks"]["PostToolUse"].reverse()
+    data["hooks"]["PostToolUse"][1]["hooks"][0]["command"] += " changed"
+    config.write_text(json.dumps(data))
+    assert "Incomplete" in call(capsys, "add --agent codex", 3)
+    assert json.loads(config.read_bytes()) == data
 
 
 def test_newer_codex_neighbour_keeps_its_position(

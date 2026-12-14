@@ -88,6 +88,8 @@ def for_home(
                 if change.before != change.after
                 else "unchanged"
             )
+            if label == "unchanged" and change.receipt and not change.planned_stage:
+                label = "would refresh ownership receipt only"
             print(ev, label)
             if not remove:
                 spec = entry(ev, root, is_codex, acp)
@@ -140,7 +142,15 @@ def for_home(
                 and row.get("trustStatus") == "trusted"
             )
         ready &= valid
-        print(ev, "enabled and trusted" if valid else "not verified")
+        status = "not verified"
+        if valid:
+            status = "enabled and trusted"
+        elif len(matches) == 1 and matches[0].get("trustStatus") in (
+            "untrusted",
+            "modified",
+        ):
+            status = "requires trust review"
+        print(ev, status)
     if not ready:
         print(
             "Inspect only agent-harness-scale entries in Codex /hooks. Trust is never granted by setup."

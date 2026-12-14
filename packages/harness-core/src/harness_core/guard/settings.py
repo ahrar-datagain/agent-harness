@@ -364,6 +364,15 @@ def plan(
             # The digest proves ownership even when a neighbour was inserted.
             # Codex also ties trust to the position in the array.
             if codex and slot != index:
+                # Opt-in reminders can follow a byte-equivalent group. Only the local
+                # ownership receipt moves. Trust still comes from the live provider.
+                if (
+                    registration
+                    and value == existing
+                    and digest(existing.encode()) == record.get("digest")
+                ):
+                    change.receipt = {**record, "slot": index}
+                    return change
                 change.status = "moved"
                 return change
             if value != existing:
