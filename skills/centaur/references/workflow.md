@@ -28,6 +28,10 @@ the gap and the next decisive observation. Never bypass a permission check.
 
 ## Walk the complete task
 
+For a recording, follow `video-walkthrough` before using any browser.
+Use its session choice, full journey, timing and delivery checks. For an
+existing video, start with inspection and skip browser selection.
+
 Use the project's existing walkthrough tools and venue. Confirm authority
 before starting any write. Follow a realistic entry through selection,
 confirmation, the resulting record or artifact and the next person's view.

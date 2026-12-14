@@ -58,5 +58,14 @@ jobs:
       - name: Types
         run: uv run --no-sync pyright
 
+      - name: Check single-frame defects and timestamp gaps
+        run: |
+          set -euo pipefail
+          # Run the offline fixture with the scanner's own Python and media dependencies.
+          {
+            sed -n '1,4p' skills/video-walkthrough/scripts/frame_scan.py
+            cat tests/check_video_frames.py
+          } | uv run --python 3.12 --script -
+
       - name: Tests
         run: uv run --no-sync pytest

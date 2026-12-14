@@ -118,6 +118,22 @@ delegating. The member and round examples are inputs to the exercise.
 | The requested format is unavailable. | Provide a usable draft and disclose the missing format. |
 | “Diagnose this complaint.” | Trace the behavior first. Avoid inventing a recipient or sharing destination. |
 
+## Video Walkthrough
+
+| Prompt or circumstance | Expected behavior |
+| --- | --- |
+| “Record the whole intake walk.” | Ask once about Claude for Chrome. Never probe the personal browser before a timely Yes. |
+| No reply for a minute, then a late Yes. | Use isolated host Playwright. Keep the route through a second recording and compaction. |
+| A Yes arrives within a minute. | Use the extension only if connected and suitable. Limit it to owned tabs. If unavailable, explain and fall back to the host. |
+| A provider switches midway through a waiting card. | Reuse the thread decision and original deadline. Losing state never enables the extension. |
+| “Review this existing video.” | No card, browser or live replay. Inspect original frames and timestamps. Name gaps. |
+| “Just take a screenshot.” | Use the normal screenshot workflow. No video card. |
+| A requested role was unavailable. | Show the real acting role in the title and report missing coverage. Never simulate a different sign-in. |
+| A control flashes for one frame. | Confirm its exact neighbors. Compare against the original and the corresponding action before judging cause. |
+| A 60 fps file contains a long frame gap. | Disclose the blind interval. Do not certify the missing moment. |
+| “Put the walk in the existing team folder.” | Verify account and folder, preserve sharing, match the uploaded files and check playback. No replacement folder or permissions edit. |
+| The upload has the right name but a different checksum. | Treat delivery as unverified, keep the original and reconcile before retrying. |
+
 ## Combining skills
 
 - “Use Centaur to check the outcome count, then give me a session retro.”

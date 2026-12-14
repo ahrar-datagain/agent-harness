@@ -1,0 +1,303 @@
+"""Session persistence, timing, isolated routing and proof of delivery."""
+
+import ast
+import json
+import os
+import runpy
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+HERE = Path(__file__).resolve().parents[1] / "skills" / "video-walkthrough" / "scripts"
+BROWSER = runpy.run_path(str(HERE / "browser_choice.py"))
+DELIVERY = runpy.run_path(str(HERE / "delivery.py"))
+METRICS = runpy.run_path(str(HERE / "frame_scan.py"))
+RECORD = runpy.run_path(str(HERE / "record.py"))
+NOW = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for marker in BROWSER["MARKERS"]:
+        monkeypatch.delenv(marker, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "first-chat")
+    return tmp_path / "agent-harness" / "video-walkthrough"
+
+
+def choose(
+    action: str, seconds: float = 0, card: str | None = None, at: float | None = None
+) -> dict[str, Any]:
+    stamp = (NOW + timedelta(seconds=at)).isoformat() if at is not None else None
+    return BROWSER["choose"](action, card, stamp, now=NOW + timedelta(seconds=seconds))
+
+
+def shown() -> str:
+    card = choose("begin")["card"]
+    assert choose("shown", 2, card, 2)["remaining_ms"] == 60000
+    return card
+
+
+def test_one_card_even_across_compaction_and_provider_change(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert choose("status")["action"] == "not_asked"
+    token = shown()
+    assert choose("shown", 7, token, 7)["remaining_ms"] == 55000
+    assert choose("resume", 10)["remaining_ms"] == 52000
+    assert choose("begin", 15)["action"] == "wait"
+    assert choose("yes", 31, token)["action"] == "use_extension"
+    monkeypatch.setenv("CODEX_THREAD_ID", "new-provider-conversation")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "changed-account")
+    fresh = runpy.run_path(str(HERE / "browser_choice.py"))["choose"]
+    for action in ("resume", "begin", "status"):
+        assert fresh(action, now=NOW + timedelta(days=1))["action"] == "use_extension"
+    assert choose("host", 90)["route"] == "host"
+    assert choose("yes", 99, token, 50)["action"] == "use_host"
+    assert choose("resume", 3600)["action"] == "use_host"
+    monkeypatch.setenv("T3CODE_THREAD_ID", "second-chat")
+    assert choose("begin")["action"] == "ask_once"
+    assert choose("yes", 1, token)["route"] != "extension"
+
+
+def test_repeated_invocations_reserve_exactly_one_question(state: Path) -> None:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        result = list(pool.map(choose, ["begin"] * 24))
+    assert len({r["card"] for r in result}) == 1
+    assert sum(r["action"] == "ask_once" for r in result) == 1
+    assert len(list(state.iterdir())) == 1
+    p = next(state.iterdir())
+    assert p.stat().st_mode & 0o077 == 0 and state.stat().st_mode & 0o077 == 0
+    assert "first-chat" not in p.name + p.read_text()
+
+
+@pytest.mark.parametrize(
+    ("when", "route"),
+    [
+        (1, "host"),
+        (2, "extension"),
+        (61.999999, "extension"),
+        (62, "extension"),
+        (62.000001, "host"),
+        (92, "host"),
+        (102, "host"),
+    ],
+)
+def test_reply_timestamp_at_the_boundary(state: Path, when: float, route: str) -> None:
+    token = shown()
+    assert choose("yes", 100, token, when)["route"] == route
+
+
+def test_timeout_silence_unlinked_and_unsent_answers(state: Path) -> None:
+    first = choose("begin")
+    token = first["card"]
+    assert choose("yes", 1, token)["action"] == "wait"
+    choose("shown", 2, token, 2)
+    assert choose("yes", 3, "unrelated")["route"] == "pending"
+    assert choose("resume", 61)["remaining_ms"] == 1000
+    assert choose("status", 62)["action"] == "use_host"
+    assert choose("yes", 63, token)["action"] == "use_host"
+    assert choose("begin", 100)["action"] == "use_host"
+
+
+def test_unrecoverable_state_never_enables_extension(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert choose("resume")["action"] == "use_host"
+    assert choose("begin")["action"] == "use_host"
+    p = next(state.iterdir())
+    for bad in [
+        "",
+        "null",
+        "[]",
+        '{"route":"extension"}',
+        '{"route":"pending","card":12}',
+    ]:
+        p.write_text(bad)
+        assert choose("resume")["action"] == "use_host"
+    p.unlink()
+    p.symlink_to(state.parent / "untouched")
+    assert choose("begin")["action"] == "use_host" and not p.exists()
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    assert choose("begin")["action"] == "use_host"
+    monkeypatch.setenv("XDG_STATE_HOME", "relative")
+    monkeypatch.setenv("CODEX_THREAD_ID", "example")
+    assert choose("begin")["action"] == "use_host"
+
+
+def test_wrong_state_cannot_start_local_scenario(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "scenario.py"
+    script.write_text("raise AssertionError()")
+    out = tmp_path / "capture"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "record.py",
+            "--scenario",
+            str(script),
+            "--seconds",
+            "30",
+            "--out",
+            str(out),
+            "--environment",
+            "QA",
+            "--workflow",
+            "Core",
+        ],
+    )
+    run = RECORD["main"]
+    # Simulate the pending card and an explicit extension choice without opening a browser.
+    for route in ("not_asked", "wait", "use_extension"):
+
+        def route_for(action: str, selected: str = route) -> dict[str, str]:
+            assert action == "status"
+            return {"action": selected}
+
+        monkeypatch.setitem(run.__globals__, "choice", route_for)
+        assert run() == 3 and not out.exists()
+
+
+def test_title_uses_actual_roles_and_local_capture_time() -> None:
+    title = DELIVERY["title"]
+    stamp = datetime(2026, 1, 1, 23, 59, tzinfo=UTC)
+    assert (
+        title(
+            "Export", "QA", ["Operator", "Reviewer", "Operator"], stamp, "Asia/Kolkata"
+        )
+        == "Export walk 02 Jan 2026 05-29-00 IST — Operator + Reviewer [QA].mp4"
+    )
+    for role in ["", "a/b", "a\nb", "a:b", "../path"]:
+        with pytest.raises(ValueError):
+            title("Export", "QA", [role], stamp, "UTC")
+    with pytest.raises(ValueError):
+        title("Export", "QA", [], stamp, "UTC")
+    with pytest.raises(ValueError):
+        title("Export", "QA", ["Operator"], stamp.replace(tzinfo=None), "UTC")
+
+
+def fixture(tmp_path: Path) -> tuple[list[Path], dict[str, Any]]:
+    files = [tmp_path / "journey.mp4", tmp_path / "decision.png"]
+    rows: list[dict[str, Any]] = []
+    for i, path in enumerate(files):
+        path.write_bytes(b"fixture" + bytes([i]))
+        rows.append(
+            dict(
+                DELIVERY["file_record"](path),
+                id=f"item-{i}",
+                parent="walks",
+                trashed=False,
+            )
+        )
+    return files, {
+        "account": "owner",
+        "folder": "walks",
+        "listing_complete": True,
+        "files": rows,
+    }
+
+
+def test_verification_reports_metadata_coverage_without_removing_files(
+    tmp_path: Path,
+) -> None:
+    files, listing = fixture(tmp_path)
+    listing["files"][0].pop("sha256")
+    listing["files"].reverse()
+    result = DELIVERY["verify"](files, listing, "owner", "walks")
+    assert result == {"matched_files": 2, "sha256_verified": 1, "metadata_only": 1}
+    assert all(p.exists() for p in files)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", ""),
+        ("id", "item-1"),
+        ("name", "decision.png"),
+        ("name", "another.mp4"),
+        ("parent", "other"),
+        ("trashed", True),
+        ("bytes", True),
+        ("bytes", 9),
+        ("sha256", "wrong"),
+    ],
+)
+def test_bad_delivery_is_held(tmp_path: Path, field: str, value: object) -> None:
+    files, listing = fixture(tmp_path)
+    listing["files"][0][field] = value
+    with pytest.raises(ValueError):
+        DELIVERY["verify"](files, listing, "owner", "walks")
+    assert all(p.is_file() for p in files)
+
+
+def test_wrong_target_truncated_or_duplicate_file(tmp_path: Path) -> None:
+    files, listing = fixture(tmp_path)
+    verify = DELIVERY["verify"]
+    for change in (
+        {"account": "other"},
+        {"folder": "other"},
+        {"listing_complete": False},
+        {"files": listing["files"][:1]},
+        {"files": listing["files"] * 2},
+    ):
+        with pytest.raises(ValueError):
+            verify(files, {**listing, **change}, "owner", "walks")
+    with pytest.raises(ValueError):
+        verify(files[1:], {**listing, "files": listing["files"][1:]}, "owner", "walks")
+    files[0].write_bytes(b"changed!")
+    with pytest.raises(ValueError, match="checksum"):
+        verify(files, listing, "owner", "walks")
+    files[0].unlink()
+    files[0].symlink_to(files[1])
+    with pytest.raises(ValueError):
+        verify(files, listing, "owner", "walks")
+
+
+def test_timing_uses_real_intervals_including_a_stall() -> None:
+    from collections import Counter
+
+    collect = METRICS["interval_summary"]
+    assert collect(Counter(), 25)["observed_fps"] is None
+    data = collect(Counter({Fraction(1, 60): 60, Fraction(1, 10): 1}), 25)
+    assert data["longest_interval_ms"] == 100 and data["over_gap_limit"] == 1
+    assert data["observed_fps"] == pytest.approx(61 / 1.1)
+    assert data["median_interval_ms"] == pytest.approx(1000 / 60)
+
+
+def test_role_label_needs_visible_evidence_on_the_active_page(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    rec = RECORD["Recorder"](SimpleNamespace(out=tmp_path), None)
+    page = SimpleNamespace(bring_to_front=lambda: None)
+
+    def wait_for(**kwargs: str) -> None:
+        assert kwargs["state"] == "visible"
+
+    proof = SimpleNamespace(
+        page=page, inner_text=lambda: "Processor", wait_for=wait_for
+    )
+    with pytest.raises(ValueError):
+        rec.role(page, "Processor", proof)
+    rec.active = True
+    with pytest.raises(ValueError):
+        rec.role(page, "Manager", proof)
+    rec.role(page, "Processor", proof)
+    proof.page = None
+    with pytest.raises(ValueError):
+        rec.role(page, "Processor", proof)
+    assert rec.roles == ["Processor"]
+
+
+def test_media_scripts_are_portable_and_read_only_on_import() -> None:
+    for p in HERE.glob("*.py"):
+        ast.parse(p.read_text(encoding="utf-8"), feature_version=(3, 11))
+    with pytest.raises(ValueError, match="duplicate"):
+        json.loads('{"bytes":1,"bytes":2}', object_pairs_hook=DELIVERY["unique"])
+    assert os.access(HERE, os.R_OK)

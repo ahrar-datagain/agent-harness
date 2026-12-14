@@ -43,7 +43,7 @@ uv run harness skills validate
 ```
 
 uv prepares `.venv` with Python 3.15 and the versions in `uv.lock`.
-Expect `ok: 8 skills` or more. A new machine may skip private names.
+Expect `ok: 9 skills` or more. A new machine may skip private names.
 Fix errors before editing.
 
 If you set `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, use a full path or start

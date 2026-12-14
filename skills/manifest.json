@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 6499,
+        "bytes": 6586,
         "path": "SKILL.md",
-        "sha256": "4f192873209e5350bfcd9ff2ce48c21f39fa18a35389ae29ca1d98e7cde97970"
+        "sha256": "079f990b0393e44509faaef85f8e764a1a6cefa83a6b4e8e79c2d657a19a92a8"
       },
       {
         "bytes": 6212,
@@ -29,9 +29,9 @@
         "sha256": "852769d57b458eac70505949fdc6944c4155aacf80735ce91c52534b1b2a3795"
       },
       {
-        "bytes": 4333,
+        "bytes": 4543,
         "path": "references/workflow.md",
-        "sha256": "91d52f21dde3b24fe56cdfe805d6497cd358840377b4229c7a04a61770c70935"
+        "sha256": "29e6ea6da4b67375d1409c8b6db95ecb560c5c36b6366508d9ad11e15779507e"
       }
     ],
     "checkout-audit": [
@@ -171,6 +171,58 @@
         "bytes": 1631,
         "path": "references/examples.md",
         "sha256": "deabddc9284f275859754fbf1e0ce206633405032b2905e0cb30a6c0dab2be5f"
+      }
+    ],
+    "video-walkthrough": [
+      {
+        "bytes": 4072,
+        "path": "SKILL.md",
+        "sha256": "205058ede20c00eaf0060a30ea0e0db72603217b2f5f4a9bba21c935dd56cada"
+      },
+      {
+        "bytes": 5632,
+        "path": "references/capture.md",
+        "sha256": "950d1925175341ac8d0c57873a365f236a37fa21fcf924afc214694eda5a17a2"
+      },
+      {
+        "bytes": 4434,
+        "path": "references/delivery.md",
+        "sha256": "ee8bd24520eda35c8f3eb1b6162c6d78d00d4ea9a669ce5124711b907d015634"
+      },
+      {
+        "bytes": 3826,
+        "path": "references/hosts/session.md",
+        "sha256": "13fe57b83d546d4577196c6653de4af6dd5f568d780ead32524fcc53d25c84ea"
+      },
+      {
+        "bytes": 1447,
+        "path": "references/hosts/video.md",
+        "sha256": "9cd363b4673c153eb229880fa51f45eb61999a26148113e2136b05a176b40062"
+      },
+      {
+        "bytes": 4775,
+        "path": "references/review.md",
+        "sha256": "23f35627459f80228996a9c56e42712a8b23f75998bf809bf2f87396fac91bc1"
+      },
+      {
+        "bytes": 6816,
+        "path": "scripts/browser_choice.py",
+        "sha256": "8e5284cc506f9fdaf42cae8529c3190ffbdaba1e6e99a518d735a6b9dd9d2583"
+      },
+      {
+        "bytes": 6195,
+        "path": "scripts/delivery.py",
+        "sha256": "63713bc1998520e8e7b659903f857a3bb31777ac11d3c9ab309fee7d45d172d4"
+      },
+      {
+        "bytes": 12769,
+        "path": "scripts/frame_scan.py",
+        "sha256": "50bbe2a21eabd5dd22275a62aa2f02e3d3336ab1448a4e5081a2490c7f6fa29a"
+      },
+      {
+        "bytes": 14518,
+        "path": "scripts/record.py",
+        "sha256": "d325e2afad007a18d1da5233efd1f0f087378a4b419708d06a35fa5d1032a3eb"
       }
     ]
   }

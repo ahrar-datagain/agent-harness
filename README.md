@@ -14,11 +14,14 @@ check the result.
 | [Query Cost](skills/query-cost/SKILL.md) | “Does this search scale to 1,000 items?” | Compare whole-operation counts with actual work inside the query. |
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
 | [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
+| [Video Walkthrough](skills/video-walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” | One browser choice per session, a full role-aware walk, frame review and verified delivery when requested. |
 
 Council uses Centaur to check findings. It needs three eligible providers
 and consumes review quota. Session Retro and Query Cost include optional
 offline tools for Python 3.10 or later. Checkout Audit has a manual procedure
-and an optional Git helper that uses the harness environment.
+and an optional Git helper that uses the harness environment. Video Walkthrough
+includes [isolated Playwright recording](skills/video-walkthrough/references/capture.md)
+and [local frame analysis](skills/video-walkthrough/references/review.md).
 
 Use the project's existing settings for branches, environments, budgets,
 tools and document destinations. No skill requires a particular hosting
@@ -51,7 +54,7 @@ uv run harness skills validate
 uv run harness skills install --dry-run
 ```
 
-Expect `ok: 8 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
+Expect `ok: 9 skills` or more. Private names require a [local list](docs/adding-a-skill.md#check-for-private-names).
 The preview lists links for detected agents. If none appear, set up an agent
 and preview again. To install all skills, run
 

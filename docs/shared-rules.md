@@ -9,6 +9,11 @@ through the product. Verify the actual download and what it takes to
 produce it, including a retry after failure.
 The instructions guide the agent. They do not change any product settings.
 
+Version 3 adds the [video walkthrough choice](../skills/video-walkthrough/references/hosts/session.md).
+Only a timely Yes selects the personal browser extension. The default is
+an isolated host browser. The agent remembers the choice for the current
+session. Video review alone does not open a browser.
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

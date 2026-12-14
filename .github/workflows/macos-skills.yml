@@ -66,7 +66,8 @@ jobs:
             packages/harness-cli/tests \
             tests/test_checkout_audit.py \
             tests/test_query_cost.py \
-            tests/test_session_retro.py
+            tests/test_session_retro.py \
+            tests/test_video_walkthrough.py
 
       - name: Check setup with no agent and with one simulated agent
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
