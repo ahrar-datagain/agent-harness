@@ -12,11 +12,12 @@ from harness_core import compact
 
 SID = "0b6f7c1e-1111-4222-8333-444455556666"
 PRIVATE = "private canary words"
-NOW = datetime.now(UTC)
 
 
 def stamp(minutes: float = 0) -> str:
-    return (NOW + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+    # Relative to the call, not to import: the full suite reaches this file minutes after collection.
+    moment = datetime.now(UTC) + timedelta(minutes=minutes)
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 def assistant(total: int, minutes: float = 0, **extra: Any) -> dict[str, Any]:
