@@ -87,13 +87,8 @@ leaving the recording block. Use one block per walk.
 uv run --python 3.12 --script scripts/record.py --scenario "$PRIVATE/approved.py" --out "$PRIVATE/take" --workflow "Core workflow" --environment QA --zone UTC --fps 60 --seconds 900
 ```
 
-The recorder captures the private display and cursor without audio. Check
-focus, clipping, readability, role transitions and outcome. The private
-capture record links screenshots, role and failure signals to elapsed time
-since recorder launch. Align that clock to visible actions before citing it.
-
-A failed scenario or unfinished capture stays incomplete. If continuous
-capture must stop, preserve the reason, mark the gap and resume safely.
-Keep segments in order and disclose gaps. Do not present edited highlights
-as a full original. Use a project recorder of equivalent fidelity on other
-hosts. Never attach a second operator to someone else's browser.
+Check the silent display capture for focus, clipping and outcome. Align
+the capture clock to visible actions. Disclose gaps. The recorder closes
+contexts before its browser on success and failure. Require a zero exit,
+`scenario_finished` and `browser_closed` for completion. In other runners
+use a fixture or `finally` block. Close only owned tabs on shared browsers.

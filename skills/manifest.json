@@ -277,14 +277,14 @@
     ],
     "video-walkthrough": [
       {
-        "bytes": 3942,
+        "bytes": 3578,
         "path": "SKILL.md",
-        "sha256": "e02e1ee353fc176d729fc876818c3b363ce9cd7d56749ac324b52b99f1d81dc3"
+        "sha256": "627ad4eabc14b2403f43508e07ac862eaba900d2044160a51e9da874595d28d3"
       },
       {
-        "bytes": 5308,
+        "bytes": 5018,
         "path": "references/capture.md",
-        "sha256": "4c8411442dba6b2a8f002840d9afb324ddabf198d44990f8e96efa9a07c4dbf7"
+        "sha256": "07d9d7e4ca46e2bd11c3589585a181b8c89b090819b361998c30166e2d6c1abb"
       },
       {
         "bytes": 4234,
@@ -292,9 +292,9 @@
         "sha256": "50e7320eda33da759290f7ec6e230cf7ea597533640b64d4746496283ff447e7"
       },
       {
-        "bytes": 3826,
+        "bytes": 3628,
         "path": "references/hosts/session.md",
-        "sha256": "13fe57b83d546d4577196c6653de4af6dd5f568d780ead32524fcc53d25c84ea"
+        "sha256": "9fdf273e4f1e025b50d5be7b2c097c202627b10b92008151a46038ae97946944"
       },
       {
         "bytes": 1447,
@@ -307,9 +307,9 @@
         "sha256": "23f35627459f80228996a9c56e42712a8b23f75998bf809bf2f87396fac91bc1"
       },
       {
-        "bytes": 7169,
+        "bytes": 7170,
         "path": "scripts/browser_choice.py",
-        "sha256": "08e2df26ebc5276cf7ca1a063154f0d08fa11d6a7681cb9f85a3dc517bb0174a"
+        "sha256": "1addf0ce658784c838ec8545f43450534aa607dc957c7fa8d06ff8a13ec583a7"
       },
       {
         "bytes": 6195,
@@ -322,9 +322,9 @@
         "sha256": "3f91abbb1ff930d21c7e2292ab2685063e9ebca670c33d329fc741d01b0b48c6"
       },
       {
-        "bytes": 14518,
+        "bytes": 15786,
         "path": "scripts/record.py",
-        "sha256": "d325e2afad007a18d1da5233efd1f0f087378a4b419708d06a35fa5d1032a3eb"
+        "sha256": "3ee1c71d94d4631d992009547b2be7cd418cb84d4f81ca98533024b461310d70"
       }
     ]
   }

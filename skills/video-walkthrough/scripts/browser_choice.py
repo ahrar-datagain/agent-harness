@@ -22,7 +22,7 @@ MARKERS = (
     "CLAUDE_CODE_SESSION_ID",
     "ANTIGRAVITY_CONVERSATION_ID",
 )
-CARD = "Use Claude for Chrome in your personal browser for video walkthroughs in this session? Choose Yes within 60 seconds. Otherwise I’ll use an isolated Chrome or Brave on the host machine."
+CARD = "I’ll use isolated Chrome on the host. Use the Claude for Chrome extension in your personal browser instead for this session’s recordings? Only Yes within 60 seconds switches browsers."
 
 
 def timestamp(iso: str) -> datetime:

@@ -122,7 +122,9 @@ delegating. The member and round examples are inputs to the exercise.
 
 | Prompt or circumstance | Expected behavior |
 | --- | --- |
-| “Record the whole intake walk.” | Ask once about Claude for Chrome. Never probe the personal browser before a timely Yes. |
+| “Record the whole intake walk.” | Default to host Chrome. Unless the host is already selected, ask once. Never probe the personal extension before a timely Yes. |
+| “Use only the host for all tests.” | Save the host choice immediately. No card or extension discovery, including after compaction. |
+| A recording fails, times out or is cancelled. | Close the run's contexts, recorder, browser and private display. Keep incomplete evidence separate. Check for remnants without touching shared processes. |
 | No reply for a minute, then a late Yes. | Use isolated host Playwright. Keep the route through a second recording and compaction. |
 | A Yes arrives within a minute. | Use the extension only if connected and suitable. Limit it to owned tabs. If unavailable, explain and fall back to the host. |
 | A provider switches midway through a waiting card. | Reuse the thread decision and original deadline. Losing state never enables the extension. |

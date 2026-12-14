@@ -19,6 +19,12 @@ Trace substantial changes through the full workflow and check costs as
 data grows. The optional [hooks and evidence checks](scale.md) have
 their own setup. Adding rules never installs hooks.
 
+Version 5 makes host Chrome the default for ordinary work and tests.
+When the user or project has already selected the host, skip the recording
+card. Otherwise keep the single opt-in card. Close private test contexts
+and their browser on every exit. Leave shared services and other tabs
+alone. See [teardown and cancellation](../skills/video-walkthrough/references/capture.md).
+
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup
 stays quiet and removal still works for an intact block.

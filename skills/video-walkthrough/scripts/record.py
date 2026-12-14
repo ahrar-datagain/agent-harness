@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -264,6 +264,7 @@ class Recorder:
             "browser": self.browser.version,
             "events": self.events,
             "scenario_finished": complete,
+            "browser_closed": not self.browser.is_connected(),
             "roles": list(dict.fromkeys(self.roles)),
         }
         if complete:
@@ -316,6 +317,41 @@ def calibrate(browser: Any, recorder: Recorder) -> None:
     context.close()
 
 
+def run_walk(args: argparse.Namespace, browser: Any) -> None:
+    recorder = Recorder(args, browser)
+    complete = False
+    try:
+        with ExitStack() as cleanup:
+            cleanup.callback(browser.close)
+            try:
+                scenario = (
+                    calibrate
+                    if args.calibrate
+                    else runpy.run_path(str(args.scenario))["walk"]
+                )
+                scenario(browser, recorder)
+                if (
+                    recorder.started is None
+                    or recorder.active
+                    or not browser.is_connected()
+                ):
+                    raise RuntimeError("incomplete scenario")
+            finally:
+                for context in browser.contexts:
+                    cleanup.callback(context.close)
+        if browser.is_connected():
+            raise RuntimeError("browser still connected")
+        complete = True
+    finally:
+        recorder.finish(complete)
+
+
+def interrupted(*_: Any) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    raise InterruptedError()
+
+
 def worker() -> None:
     from playwright.sync_api import sync_playwright
 
@@ -325,10 +361,15 @@ def worker() -> None:
     ):
         raise RuntimeError("no isolated display")
 
-    def interrupted(*_: Any) -> None:
-        raise InterruptedError()
-
     signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+
+    # Only the launcher holds the write end. EOF also covers abrupt parent death.
+    def watch_parent() -> None:
+        os.read(0, 1)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
             headless=False,
@@ -340,23 +381,7 @@ def worker() -> None:
                 f"--window-size={args.width},{args.height}",
             ],
         )
-        try:
-            recorder = Recorder(args, browser)
-            complete = False
-            try:
-                scenario = (
-                    calibrate
-                    if args.calibrate
-                    else runpy.run_path(str(args.scenario))["walk"]
-                )
-                scenario(browser, recorder)
-                if recorder.started is None or recorder.active:
-                    raise RuntimeError("incomplete scenario")
-                complete = True
-            finally:
-                recorder.finish(complete)
-        finally:
-            browser.close()
+        run_walk(args, browser)
 
 
 def main() -> int:
@@ -402,20 +427,29 @@ def main() -> int:
     with subprocess.Popen(
         cmd,
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as proc:
         try:
             result = proc.wait(timeout=args.seconds)
-        except subprocess.TimeoutExpired:
-            stop_group(proc)
-            print("Walk timed out. Treat any output as incomplete.", file=sys.stderr)
+        except BaseException as exc:
+            assert proc.stdin is not None
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                stop_group(proc)
+            if not isinstance(
+                exc, (InterruptedError, KeyboardInterrupt, subprocess.TimeoutExpired)
+            ):
+                raise
+            print(
+                "Walk interrupted or timed out. Treat output as incomplete.",
+                file=sys.stderr,
+            )
             return 3
-        except BaseException:
-            stop_group(proc)
-            raise
     if result:
         print(
             "Incomplete walk. Check the browser, display, recorder and last verified step. Keep partial output private.",
@@ -427,4 +461,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
     raise SystemExit(main())

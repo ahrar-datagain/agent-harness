@@ -21,17 +21,13 @@ Keep private values outside this skill.
 
 ## Choose a browser once per session
 
-Before the first video walkthrough, use the [session procedure](references/hosts/session.md)
-and [choice helper](scripts/browser_choice.py). Ask one nonblocking choice
-card about **Claude for Chrome**, the extension controlling the user's
-personal browser. Only an explicit Yes to that card within 60 seconds
-selects the extension. No or timeout selects isolated Playwright on the
-host's Chrome or Brave. No answer is required to use the host.
-
-Keep the decision across recordings, role changes, turns, model or account
-changes and memory compaction in that session. Never silently enable the
-extension or access personal tabs as a fallback. Honor a later explicit
-revocation immediately. Ordinary browsing follows its own rules.
+Default to isolated Playwright with host Chrome. Use Brave if selected.
+Follow the [session procedure](references/hosts/session.md) with the
+[choice helper](scripts/browser_choice.py). Honor a host-only instruction
+immediately. Otherwise ask one nonblocking card per session. Only an
+explicit Yes within 60 seconds selects Claude for Chrome on the personal
+browser. Keep the decision across recordings, model switches and compaction.
+Honor revocation immediately. Never probe the extension as a fallback.
 
 ## Walk the actual workflow
 
@@ -45,9 +41,8 @@ revocation immediately. Ordinary browsing follows its own rules.
    Include the source and user-facing output where relevant. Show who is
    acting and distinguish real roles from simulations. Preserve useful
    business detail. Keep authentication secrets outside the capture.
-3. Collect key screenshots alongside the full recording where requested.
-   A sequence of screenshots or short evidence clips cannot replace a full
-   walk. Keep original timing. Label interrupted or blocked work honestly.
+3. Keep the full original and requested screenshots. Label interrupted
+   or blocked work.
 4. Review the entire source with [the frame procedure](references/review.md).
    Use the [local timing and pixel scanner](scripts/frame_scan.py) alongside
    the existing frame analysis tool and, when available and authorized,
@@ -66,5 +61,5 @@ For each, give the timestamp, visible behavior, expected behavior, impact,
 corroborating evidence and next check. State what could not be verified.
 A finished recording is not proof of a correct workflow.
 
-Stop at the requested outcome. Clean up only the processes, windows and
-staging files this walk owns. Never remove the sole unverified original.
+Always close the contexts, tabs and processes this walk owns. Verify
+shutdown. Preserve shared browsers and the sole unverified original.

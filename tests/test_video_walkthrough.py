@@ -4,7 +4,10 @@ import ast
 import json
 import os
 import runpy
+import signal
+import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -41,6 +44,109 @@ def shown() -> str:
     card = choose("begin")["card"]
     assert choose("shown", 2, card, 2)["remaining_ms"] == 60000
     return card
+
+
+def test_host_only_needs_no_card_even_on_resume(state: Path) -> None:
+    for action in ("host", "begin", "resume", "status"):
+        assert choose(action) == {"route": "host", "action": "use_host"}
+
+
+@pytest.mark.parametrize(
+    "problem", ["none", "scenario", "context", "browser", "still_connected"]
+)
+def test_browser_teardown_before_capture_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    from types import SimpleNamespace
+
+    calls: list[str] = []
+
+    def close(name: str) -> None:
+        calls.append(name)
+        if problem == name:
+            raise RuntimeError(name)
+
+    class PrivateBrowser:
+        contexts: list[Any] = []
+
+        def close(self) -> None:
+            close("browser")
+
+        def is_connected(self) -> bool:
+            return "browser" not in calls or problem == "still_connected"
+
+    def walk(b: PrivateBrowser, rec: Any) -> None:
+        b.contexts.extend(
+            [
+                SimpleNamespace(close=lambda: close("first")),
+                SimpleNamespace(close=lambda: close("context")),
+            ]
+        )
+        rec.started = NOW
+        close("scenario")
+
+    def finish(_: Any, success: bool) -> None:
+        calls.append("published" if success else "partial")
+
+    run = RECORD["run_walk"]
+    monkeypatch.setitem(run.__globals__, "calibrate", walk)
+    monkeypatch.setattr(RECORD["Recorder"], "finish", finish)
+    args = SimpleNamespace(out=tmp_path, calibrate=True)
+    if problem == "none":
+        run(args, PrivateBrowser())
+    else:
+        with pytest.raises(RuntimeError):
+            run(args, PrivateBrowser())
+    assert calls == [
+        "scenario",
+        "context",
+        "first",
+        "browser",
+        "published" if problem == "none" else "partial",
+    ]
+
+
+def test_terminated_launcher_closes_worker_pipe(tmp_path: Path) -> None:
+    # A worker in a new session cannot rely on signals sent to its parent.
+    stub = tmp_path / "xvfb-run"
+    stub.write_text("#!/bin/sh\n: > ready\nif ! read -r line; then : > closed; fi\n")
+    stub.chmod(0o700)
+    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            HERE / "record.py",
+            "--calibrate",
+            "--out",
+            "take",
+            "--seconds",
+            "12",
+        ],
+        cwd=tmp_path,
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as p:
+        try:
+            end = time.monotonic() + 7
+            while (
+                not (tmp_path / "ready").exists()
+                and p.poll() is None
+                and time.monotonic() < end
+            ):
+                time.sleep(0.02)
+            assert (tmp_path / "ready").exists() and not (tmp_path / "closed").exists()
+            p.send_signal(signal.SIGTERM)
+            out, err = p.communicate(timeout=10)
+            assert p.returncode == 3 and not out and b"incomplete" in err
+            assert (tmp_path / "closed").exists()
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait(timeout=3)
 
 
 def test_one_card_even_across_compaction_and_provider_change(
