@@ -21,6 +21,7 @@ class Problem(ValueError):
         self.code, self.status, self.retry = code, status, retry
         self.completed: int | None = None
         self.confirmed: list[str] = []
+        self.local: Document | None = None
 
 
 @dataclass(frozen=True, repr=False)

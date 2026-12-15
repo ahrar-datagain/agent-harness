@@ -88,7 +88,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Keep working state across compactions and get advice at logical points. | `uv run harness compact show` | [Compaction checkpoints](docs/compact.md) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
-| Connect to an existing ticket service. | `uv run harness tk --help` | [Ticket setup](docs/tickets.md) |
+| Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 
 ## Contribute
 

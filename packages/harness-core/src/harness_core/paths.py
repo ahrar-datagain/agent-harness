@@ -187,6 +187,11 @@ class HarnessPaths:
 
     # --- state ----------------------------------------------------------------------------------------------------
     @property
+    def tickets_dir(self) -> Path:
+        """Local ticket records, separate from the remote credential and session journal."""
+        return self.state / "tickets"
+
+    @property
     def journal_dir(self) -> Path:
         return self.state / "journal"
 
