@@ -11,7 +11,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any, Never
+from typing import Any
 from urllib.parse import urlsplit
 
 from harness_core import leak, paths, project
@@ -20,7 +20,15 @@ from harness_host.accounts.proc import http_request
 from harness_host.accounts.sources.usage_cache import read_key
 from harness_host.accounts.sources.usage_doc import MAX_DOCUMENT_BYTES
 from harness_tickets.cli import ISSUE, PAGES, unique
-from harness_tickets.contract import Document, Operation, Problem, features, plan
+from harness_tickets.contract import (
+    PAGE_BYTES,
+    Document,
+    Operation,
+    Problem,
+    features,
+    invalid_number,
+    plan,
+)
 
 from .ticket_files import TicketFiles
 
@@ -71,10 +79,6 @@ _REFUSALS = {
     (422, "bad_cursor"): "bad_cursor",
     (422, "feature_unavailable"): "feature_unavailable",
 }
-# A contract-sized page of 200 comments at the 256 KiB text allowance
-# measured 52,447,226 bytes. Two times that leaves room for metadata
-# and escaping, while limiting memory held by a faulty service response.
-PAGE_BYTES = 2 * 52_447_226
 _STATUS = {
     401: "key_refused",
     403: "access_denied",
@@ -151,10 +155,6 @@ def actor(settings: Document) -> str:
             raise Problem("invalid_settings")
         result += f', host="{host}"'
     return result
-
-
-def invalid_number(_: str) -> Never:
-    raise Problem("invalid_response")
 
 
 class Service:

@@ -18,9 +18,7 @@ from urllib.parse import urlencode
 
 from harness_core import paths
 from harness_tickets.cli import unique
-from harness_tickets.contract import Document, Problem
-
-from . import tickets
+from harness_tickets.contract import PAGE_BYTES, Document, Problem, invalid_number
 
 
 class Reader(Protocol):
@@ -50,11 +48,14 @@ def stamp(value: object) -> str:
 
 class HttpReader:
     def __init__(self, config: paths.HarnessPaths, tenant: str, deadline: float):
+        # Only the key-backed transport needs the HTTP worker and its policy dependencies.
+        from . import tickets
+
         cfg = tickets.settings(config)
         if cfg["workspace"] != tenant:
             raise Problem("workspace_mismatch")
         self.service = tickets.Service(
-            cfg["base_url"], cfg.get("response_bytes", tickets.PAGE_BYTES)
+            cfg["base_url"], cfg.get("response_bytes", PAGE_BYTES)
         )
         self.service.deadline = deadline
         self.identity, features = tickets.identify(config, cfg, self.service)
@@ -150,14 +151,14 @@ class StdioReader:
                     if not chunk:
                         break
                     self.buffer.extend(chunk)
-                    if len(self.buffer) > tickets.PAGE_BYTES:
+                    if len(self.buffer) > PAGE_BYTES:
                         raise Problem("response_too_large")
                     continue
                 reply = obj(
                     json.loads(
                         self.buffer[:end],
                         object_pairs_hook=unique,
-                        parse_constant=tickets.invalid_number,
+                        parse_constant=invalid_number,
                     )
                 )
                 del self.buffer[: end + 1]
@@ -190,7 +191,7 @@ class StdioReader:
             json.loads(
                 result["content"][0]["text"],
                 object_pairs_hook=unique,
-                parse_constant=tickets.invalid_number,
+                parse_constant=invalid_number,
             )
         )
 

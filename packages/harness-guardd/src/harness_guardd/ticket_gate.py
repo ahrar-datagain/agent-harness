@@ -19,7 +19,7 @@ from harness_core.guard.ticket_tools import read_only
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
-from . import ticket_reader, tickets
+from . import ticket_reader
 from .ticket_reader import Reader, connect, obj, stamp
 
 FEATURE = "ticket-gates"
@@ -35,9 +35,10 @@ def runtime_stamp() -> str:
     # Preserve the reviewed decision across CLI upgrades and provider restarts.
     sources = [
         Path(__file__),
+        Path(__file__).with_name("tickets.py"),
         *(
             Path(module.__file__ or "")
-            for module in (ticket_reader, tickets, ticket_tools, shell)
+            for module in (ticket_reader, ticket_tools, shell)
         ),
     ]
     return stamp(
