@@ -343,3 +343,63 @@ def test_codex_native_trust_is_required_on_every_root(
         == {}
     )
     assert calls == [2, 2]
+
+
+def test_unknown_nested_project_and_ambiguous_provider(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert hooks.run(add(root)) == 0
+    (root / "new/.git").mkdir(parents=True)
+    assert not hooks.inspect(paths.resolve(), workspace=root / "new")[0]
+    assert hooks.run(["sync", "--workspace", str(root / "new")]) == 3
+    monkeypatch.setenv("CODEX_THREAD_ID", "private-test-session")
+    assert hooks.provider_hint() == "codex"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another-session")
+    assert hooks.provider_hint() == "unknown"
+
+
+def test_unavailable_codex_does_not_skip_other_hosts(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root.parent / ".codex").mkdir()
+
+    def unavailable(*_args: object) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(codex, "listings", unavailable)
+    assert hooks.run(add(root)) == 3
+    assert invoke("antigravity", "SessionStart", root) == inbox.context(
+        "SessionStart", True, "Arrived"
+    )
+    report, _ = hooks.inspect(paths.resolve())
+    assert [r.code for r in report if r.state != "ok"] == ["hooks.codex"]
+
+
+def test_four_registrations_for_a_thousand_roots(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = root.parent / ".codex"
+    config.mkdir()
+    target = next(
+        p for p in hooks.destinations(paths.resolve()) if p.provider == "codex"
+    )
+    doc = hooks.policy(paths.resolve(), root, [], root / "reader.py", root / "gate.py")
+    roots = [str(root / str(n)) for n in range(1000)]
+    doc["roots"] = roots
+    doc["native"] = {p: {"codex": {}} for p in roots}
+    calls: list[str] = []
+    original = hooks.entry
+
+    def track(*args: Any) -> Any:
+        calls.append("plan")
+        return original(*args)
+
+    def listing(_home: Path, workspaces: list[Path]) -> list[Obj]:
+        calls.append("lookup")
+        return [{"cwd": str(p), "hooks": []} for p in workspaces]
+
+    monkeypatch.setattr(codex, "listings", listing)
+    monkeypatch.setattr(hooks, "entry", track)
+    ok, summary = hooks.codex_report(doc, config, target)
+    assert not ok and "0/4000" in summary
+    assert calls.count("lookup") == 1 and calls.count("plan") == 4

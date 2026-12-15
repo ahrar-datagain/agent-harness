@@ -221,6 +221,8 @@ def verify(doc: Object, config: paths.HarnessPaths) -> None:
 def codex_report(doc: Object, home: Path, target: Destination) -> tuple[bool, str]:
     roots = list(map(Path, doc["roots"]))
     rows = codex.listings(target.path.parent, roots)
+    expected_roots = set(roots)
+    specs = {ev: entry(doc, home, target, ev).entry for ev in inbox.EVENTS}
     found: set[Path] = set()
     trusted = 0
     count = 0
@@ -228,14 +230,13 @@ def codex_report(doc: Object, home: Path, target: Destination) -> tuple[bool, st
         folder = Path(row["cwd"]).resolve()
         if (
             folder in found
-            or folder not in roots
+            or folder not in expected_roots
             or row.get("errors")
             or row.get("disabled")
         ):
             raise ValueError
         found.add(folder)
-        for ev in inbox.EVENTS:
-            spec = entry(doc, home, target, ev).entry
+        for ev, spec in specs.items():
             desired = [
                 (
                     "user",
@@ -273,7 +274,7 @@ def codex_report(doc: Object, home: Path, target: Destination) -> tuple[bool, st
                     and matches[0]["trustStatus"] == "trusted"
                 ):
                     trusted += 1
-    ok = found == set(roots) and trusted == count
+    ok = found == expected_roots and trusted == count
     label = f"{trusted}/{count} enabled and trusted across {len(roots)} roots"
     if not ok:
         label += ". Inspect the affected entries in the native Codex /hooks review"
@@ -386,7 +387,10 @@ def reconcile(
         )
         text = "registered" if ready else "registration needs repair"
         if ready and target.provider == "codex":
-            ready, text = codex_report(doc, home, target)
+            try:
+                ready, text = codex_report(doc, home, target)
+            except ERRORS:
+                ready, text = False, "registered, native trust check unavailable"
         ok, seen = observed(home, target, doc, events)
         ready &= ok
         checks.append(
@@ -421,9 +425,13 @@ def inspect(
         ][:1]
     for path in candidates:
         try:
-            rows, updated = reconcile(
-                config, load(path), "sync" if repair else "status"
-            )
+            doc = load(path)
+            if (
+                workspace is not None
+                and inbox.owner(workspace.resolve(), doc["roots"]) is None
+            ):
+                continue
+            rows, updated = reconcile(config, doc, "sync" if repair else "status")
             checks.extend(rows)
             changes.extend(updated)
         except ERRORS:
@@ -437,6 +445,17 @@ def inspect(
                 )
             )
     return checks, changes
+
+
+def provider_hint() -> str:
+    """A session hint for the operator. Environment markers never confer authority."""
+    markers = {
+        "codex": ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
+        "claude": ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"),
+        "antigravity": ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_HARNESS_PATH"),
+    }
+    active = [p for p, keys in markers.items() if any(os.getenv(k) for k in keys)]
+    return active[0] if len(active) == 1 else "unknown"
 
 
 def run(argv: Sequence[str]) -> int:
@@ -465,7 +484,7 @@ def run(argv: Sequence[str]) -> int:
             )
             if not rows:
                 print(
-                    '{"hooks":[]}'
+                    json.dumps({"provider_hint": provider_hint(), "hooks": []})
                     if getattr(args, "json", False)
                     else "No approved workspace hooks found."
                 )
@@ -477,6 +496,9 @@ def run(argv: Sequence[str]) -> int:
                 digest = sha(encode(doc))
                 if args.apply_sha256 is None:
                     print("Preview only. Review both scripts and their provider scope.")
+                    for target in destinations(config):
+                        print(target.name, "will use its existing user profile.")
+                    print("Adapter", doc["runtime"])
                     print("Inbox", doc["inbox"]["sha256"])
                     print("Guard", doc["guard"]["sha256"])
                     print(
@@ -503,8 +525,17 @@ def run(argv: Sequence[str]) -> int:
     if getattr(args, "json", False):
         from dataclasses import asdict
 
-        print(json.dumps({"hooks": [asdict(row) for row in rows]}))
+        print(
+            json.dumps(
+                {
+                    "provider_hint": provider_hint(),
+                    "hooks": [asdict(row) for row in rows],
+                }
+            )
+        )
     else:
+        if args.action == "status":
+            print("Provider detected in this shell,", provider_hint())
         for message in dict.fromkeys(changes):
             print(message)
         for row in rows:

@@ -41,6 +41,14 @@ code diff for review when requested. Never flatten a conditional action
 to a permanent message. Identify unsupported behavior explicitly.
 Do not silently replace a blocking decision with a reminder.
 
+For a workspace inbox and a path or command guard, check
+`harness hooks status --workspace <root>` if the CLI is installed.
+Inspect the root and every relevant nested checkout. Use the existing
+`harness hooks add --help` workflow when both Python handlers match its
+contract. A preview binds the reviewed scripts, adapter, roots and agent
+profiles. With authorization, repair approved definitions with `harness hooks sync`. A successful
+repair cannot certify that an existing provider session read a message.
+
 ## 3. Prove the draft before activation
 
 Replay the cases against the reviewed adapter in a disposable profile.
