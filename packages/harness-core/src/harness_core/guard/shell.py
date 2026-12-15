@@ -330,3 +330,17 @@ def calls(
             substitution = substitution or op == "$("
         elif op == ")" and stack:
             cwd, substitution = stack.pop()
+
+
+def literal_commands(text: str) -> list[list[str]]:
+    """Only plain commands and pipelines, with no redirects or command substitution.
+
+    The Git scanner can safely discard a redirected path. A general write
+    guard has to reject the whole command before that information is lost.
+    """
+    if any(c in text for c in "<>\x00`") or "$(" in text:
+        raise Unreadable
+    commands, _ = _scan(text)
+    if any(op not in (";", "\n", "|", "||", "&&") for _, op in commands):
+        raise Unreadable
+    return [words for words, _ in commands if words]

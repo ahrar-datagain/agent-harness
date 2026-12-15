@@ -459,8 +459,13 @@ def provider_hint() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "ticket":
+        from . import ticket_hooks
+
+        return ticket_hooks.run(argv[1:])
     parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
+    modes.add_parser("ticket", help="Require a current ticket before agent edits")
     for action in ("add", "status", "sync", "remove"):
         sub = modes.add_parser(action)
         sub.add_argument("--workspace", type=Path, required=action in ("add", "remove"))

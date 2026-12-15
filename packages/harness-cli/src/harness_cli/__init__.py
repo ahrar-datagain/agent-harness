@@ -35,6 +35,8 @@ def _dispatch(argv: Sequence[str]) -> int:
         )
         return 0 if help_requested else 2
     module, function = _COMMANDS[argv[0]]
+    if argv[0] == "tk" and len(argv) > 1 and argv[1] in ("refresh", "current"):
+        module, function = "harness_guardd.ticket_gate", "command"
     try:
         command = import_module(module)
     except ModuleNotFoundError as exc:

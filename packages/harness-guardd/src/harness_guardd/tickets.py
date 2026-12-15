@@ -183,6 +183,7 @@ class Service:
         self.deadline = time.monotonic() + 90
         self.response_bytes = response_bytes
         self.write_started = False
+        self.etag: str | None = None
 
     def send(
         self,
@@ -228,6 +229,15 @@ class Service:
                 ),
                 file=sys.stderr,
             )
+        self.etag = response.etag
+        if (
+            status == 304
+            and method == "GET"
+            and headers
+            and headers.get("If-None-Match") == self.etag
+            and self.etag
+        ):
+            return {"unchanged": True}
         if status == 404 and route == "/capabilities":
             raise Problem("server_unavailable", status=status)
         if status == 202:
@@ -444,14 +454,10 @@ def submit(
         return saved
 
 
-def remote(
-    job: Document,
-    loc: paths.HarnessPaths,
-    cfg: Document,
-    op: Operation | None,
-    headers: dict[str, str],
-    service: Service,
-) -> Document:
+def identify(
+    loc: paths.HarnessPaths, cfg: Document, service: Service
+) -> tuple[Document, frozenset[str]]:
+    """Negotiate the public contract before opening the user's configured personal key."""
     offered = features(service.send("/capabilities"))
     key_path = Path(cfg.get("key_file", loc.tickets_key)).expanduser()
     if not key_path.is_absolute() or key_path.resolve() != key_path:
@@ -471,6 +477,18 @@ def remote(
     if who.get("key", {}).get("personal") is not True:
         raise Problem("personal_key_required")
     available = features(who.get("tickets", {})).intersection(offered)
+    return who, available
+
+
+def remote(
+    job: Document,
+    loc: paths.HarnessPaths,
+    cfg: Document,
+    op: Operation | None,
+    headers: dict[str, str],
+    service: Service,
+) -> Document:
+    _, available = identify(loc, cfg, service)
     if op is None:
         if not available:
             raise Problem("feature_unavailable")

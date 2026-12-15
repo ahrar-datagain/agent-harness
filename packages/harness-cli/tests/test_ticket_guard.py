@@ -1,0 +1,424 @@
+"""One private service fixture, three provider adapters, no live writes."""
+
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_cli import hooks, ticket_hooks
+from harness_core import inbox, paths
+from harness_core.guard import codex
+from harness_core.guard.ticket_tools import read_command, read_only
+from harness_guardd import ticket_gate as gate
+from harness_guardd.ticket_reader import stamp
+
+type Obj = dict[str, Any]
+PRIVATE = "fixture-only discussion"
+CLIENT = """
+import sys,json,os
+from pathlib import Path
+home=Path.home()
+assert sys.argv[1:]==["mcp","--workspace","example"]
+assert not os.getenv("T3CODE_THREAD_ID")
+for line in sys.stdin:
+    call=json.loads(line)
+    if "id" not in call:continue
+    answer={}
+    if call["method"]=="tools/call":
+        args=call["params"]["arguments"];name=call["params"]["name"]
+        data=json.loads((home/"server").read_bytes())
+        assert 'private-input' not in line
+        with (home/"calls").open("a") as out:print(name,file=out)
+        if name=="whoami":result=data["who"]
+        elif name=="get_project":
+            assert args["key"]=="EX"
+            result=data["project"]
+        elif name=="get_issue":
+            assert args["key"] in ("EX-1","EX-2")
+            result=data["row"]
+        elif name=="list_decisions":
+            assert args["issue"]=="EX-1"
+            result={"decisions":[{"issue_key":"EX-1","state":"answered","question":"Which owner?","answer":"Revised owner","version":2}],"next":None}
+            if data.get("race"):
+                data["row"]["version"]+=1
+                (home/"server").write_text(json.dumps(data))
+        elif name=="list_issue_comments":
+            assert args["key"]=="EX-1" and args["cursor"]=="older"
+            result={"comments":[{"body":"older comment"}],"next":None}
+        else:raise AssertionError
+        answer={"content":[{"type":"text","text":json.dumps(result)}]}
+    print(json.dumps({"jsonrpc":"2.0","id":call["id"],"result":answer}),flush=True)
+"""
+
+
+def simulate(home: Path, **fields: Any) -> Obj:
+    data: Obj = {
+        "who": {
+            "workspace": {"id": "ws", "subdomain": "example"},
+            "person": {"id": "p"},
+            "tickets": {
+                "contract": "1",
+                "features": ["issues", "projects", "decisions"],
+            },
+        },
+        "project": {
+            "key": "EX",
+            "archived": False,
+            "config_version": 1,
+            "permissions": {"edit": True},
+        },
+        "row": {
+            "project": "EX",
+            "key": "EX-1",
+            "version": 4,
+            "status": "working",
+            "status_category": "in_progress",
+            "description": "first instruction",
+            "priority": "high",
+            "due": "2031-02-01",
+            "due_at": "2031-02-01T22:00:00Z",
+            "permissions": {"edit": True},
+            "assignee": {"person": {"id": "p"}},
+            "comments": {"items": [{"body": PRIVATE}], "next": "older"},
+            "current_worker": {
+                "conversation": {"kind": "t3", "thread_id": "private-thread"}
+            },
+        },
+    }
+    data["row"].update(fields)
+    (home / "server").write_text(json.dumps(data))
+    return data
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path.resolve()
+    for key in list(os.environ):
+        if key.startswith(("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-lead")
+    root = home / "two words"
+    for folder in (
+        root / ".git",
+        root / "lib/.git",
+        home / ".claude",
+        home / ".codex",
+        home / ".t3/userdata/providers/antigravity/one/config",
+    ):
+        folder.mkdir(parents=True)
+    (home / "client.py").write_text(CLIENT)
+    p = home / "reader"
+    p.write_text(
+        "#!/bin/sh\nexec "
+        + shlex.join([sys.executable, "-IB", str(home / "client.py")])
+        + ' "$@"\n'
+    )
+    p.chmod(0o700)
+    simulate(home)
+    monkeypatch.chdir(root)
+
+    def listing(path: Path, folders: list[Path]) -> list[Obj]:
+        source = path / "hooks.json"
+        entry = json.loads(source.read_text())["hooks"]["PreToolUse"][0]
+        return [
+            {
+                "cwd": str(folder),
+                "hooks": [
+                    {
+                        "command": entry["hooks"][0]["command"],
+                        "enabled": True,
+                        "eventName": "preToolUse",
+                        "source": "user",
+                        "sourcePath": str(source),
+                        "handlerType": "command",
+                        "async": False,
+                        "trustStatus": "trusted",
+                        "matcher": entry["matcher"],
+                    }
+                ],
+            }
+            for folder in folders
+        ]
+
+    monkeypatch.setattr(codex, "listings", listing)
+    return root
+
+
+def register(root: Path) -> list[str]:
+    args = [
+        "hooks",
+        "ticket",
+        "add",
+        "--project",
+        "EX",
+        "--tenant",
+        "example",
+        "--workspace",
+        str(root),
+        "--include-root",
+        str(root / "lib"),
+        "--allow-status",
+        "working",
+        "--mcp-client",
+        str(root.parent / "reader"),
+    ]
+    doc = ticket_hooks.plan(
+        paths.resolve(),
+        root,
+        [root / "lib"],
+        "EX",
+        "example",
+        ["working"],
+        root.parent / "reader",
+    )
+    assert harness_cli.main([*args, "--apply-sha256", stamp(doc)]) == 0
+    return args
+
+
+def run(provider: str, folder: Path, name: str, **fields: Any) -> Obj:
+    target = next(
+        p for p in hooks.destinations(paths.resolve()) if p.provider == provider
+    )
+    data = json.loads(target.path.read_bytes())
+    acp = provider == "antigravity"
+    group = (
+        next(k for k in data if k.startswith(ticket_hooks.MARKER)) if acp else "hooks"
+    )
+    handler = next(
+        g["hooks"][0]
+        for g in data[group]["PreToolUse"]
+        if ticket_hooks.MARKER in str(g)
+    )
+    event: Obj = {"cwd": str(folder)}
+    if acp:
+        event.update(
+            hookEventName="PreToolUse", toolCall={"name": name, "args": fields}
+        )
+    else:
+        event.update(hook_event_name="PreToolUse", tool_name=name, tool_input=fields)
+    with subprocess.Popen(
+        ["/bin/sh", "-c", handler["command"]],
+        env=dict(os.environ),
+        cwd=folder,
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            out, err = proc.communicate(json.dumps(event).encode(), timeout=24)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    assert proc.returncode == 0 and not err
+    assert all(
+        value.encode() not in out
+        for value in (PRIVATE, "fixture-lead", "private-thread", "private-input")
+    )
+    return json.loads(out)
+
+
+@pytest.mark.parametrize(
+    "provider,tool",
+    [("codex", "apply_patch"), ("claude", "Edit"), ("antigravity", "write_file")],
+)
+def test_refresh_is_explicit_and_per_agent(
+    project: Path,
+    provider: str,
+    tool: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register(project)
+    home = project.parent
+
+    def check() -> Obj:
+        return run(provider, project / "lib", tool, content="private-input")
+
+    assert check() == inbox.deny(provider == "antigravity", gate.MISSING)
+    assert not (home / "calls").exists()
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    read = capsys.readouterr().out
+    assert "private-thread" not in read
+    for field in (
+        PRIVATE,
+        "older comment",
+        "Revised owner",
+        "first instruction",
+        "2031-02-01T22:00:00Z",
+    ):
+        assert field in read
+    assert not check()
+    config = paths.resolve()
+    policy = gate.locate(config, project)
+    slot = gate.session(policy, config)
+    saved = slot.read_text()
+    assert (
+        PRIVATE not in saved
+        and "first instruction" not in saved
+        and "private-thread" not in saved
+    )
+    assert not slot.stat().st_mode & 0o077
+    simulate(home, version=5, description="corrected recipient")
+    assert "changed since v4" in str(check())
+    assert harness_cli.main(["tk", "current"]) == 0
+    assert "changed since v4" in str(check())
+    assert harness_cli.main(["tk", "refresh"]) == 0
+    assert "corrected recipient" in capsys.readouterr().out and not check()
+    monkeypatch.setenv("T3CODE_THREAD_ID", "another-agent")
+    assert check() == inbox.deny(provider == "antigravity", gate.MISSING)
+    assert not run(provider, home, "Edit")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-lead")
+    monkeypatch.setenv("CODEX_SUBAGENT_ID", "child")
+    assert check() == inbox.deny(provider == "antigravity", gate.MISSING)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"assignee": None},
+        {"assignee": {"person": {"id": "other"}}},
+        {"permissions": {"edit": False}},
+        {"status": "blocked"},
+        {"status_category": "done"},
+        {"key": "EX-2"},
+        {"project": "XX"},
+    ],
+)
+def test_ineligible_ticket_cannot_arm_editing(project: Path, change: Obj) -> None:
+    register(project)
+    simulate(project.parent, **change)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+    assert "refresh" in str(run("codex", project, "apply_patch"))
+
+
+def test_private_status_and_unavailable_service(project: Path) -> None:
+    args = register(project)
+    assert harness_cli.main(args) == 0
+    assert harness_cli.main(["tk", "refresh", "XX-1"]) == 3
+    assert harness_cli.main(["tk", "refresh", "EX-LOCAL-" + "1" * 32 + "-1"]) == 3
+    assert not (project.parent / "calls").exists()
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    (project.parent / "server").unlink()
+    assert run("codex", project, "Bash", command="git commit -m x") == inbox.deny(
+        False, gate.UNAVAILABLE
+    )
+    assert run("codex", project, "mcp__api__assign_case") == inbox.deny(
+        False, gate.UNAVAILABLE
+    )
+    assert not run("codex", project, "Bash", command="harness tk refresh EX-1")
+    assert not run("claude", project, "Read", file_path="sample.py")
+    assert not run(
+        "antigravity", project, "run_command", CommandLine="git status --short"
+    )
+    assert not run("codex", project, "mcp__api__get_issue")
+    assert harness_cli.main(["tk", "refresh"]) == 3
+    simulate(project.parent)
+    assert "refresh" in str(run("codex", project, "apply_patch"))
+
+
+def test_change_during_refresh_and_access_drift(project: Path) -> None:
+    register(project)
+    home = project.parent
+    data = simulate(home)
+    data["race"] = True
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+    assert "refresh" in str(run("claude", project, "Edit"))
+    simulate(home)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    data = simulate(home, description="new visibility")
+    assert "changed" in str(run("claude", project, "Edit"))
+    data["who"]["person"]["id"] = "other"
+    (home / "server").write_text(json.dumps(data))
+    assert "account" in str(run("codex", project, "apply_patch"))
+    data["who"]["workspace"]["subdomain"] = "different"
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+
+
+def test_registration_repair_and_removal(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setting = project.parent / ".claude/settings.json"
+    original = b'{ "model":"kept" }\n'
+    setting.write_bytes(original)
+    args = register(project)
+    installed = setting.read_bytes()
+    assert harness_cli.main([*args, "--apply-sha256", "1" * 64]) == 3
+    command = ["hooks", "ticket"]
+    assert harness_cli.main([*command, "status", "--json"]) == 0
+    setting.write_bytes(original)
+    assert (
+        harness_cli.main([*command, "status"]) == 3 and setting.read_bytes() == original
+    )
+    assert (
+        harness_cli.main([*command, "sync"]) == 0 and setting.read_bytes() == installed
+    )
+
+    def unavailable(*_: Any) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(codex, "listings", unavailable)
+    assert harness_cli.main([*command, "status"]) == 3
+    assert (
+        harness_cli.main([*command, "remove", "--workspace", str(project), "--apply"])
+        == 0
+    )
+    assert setting.read_bytes() == original
+    assert not list((paths.resolve().config / gate.FEATURE).glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat file.txt",
+        "git status --short",
+        "rg -n term . | head -8",
+        "timeout -k 2 10 git diff",
+        "harness tk current",
+        "harness tk refresh EX-1",
+        "uv run --no-sync harness tk refresh EX-1",
+        "kubectl logs -n demo service",
+    ],
+)
+def test_inspection_stays_open(cmd: str) -> None:
+    assert read_command(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "true > file",
+        "cat a && rm b",
+        "git add -- file",
+        "git diff --output=x",
+        "rg --pre tool x",
+        "python3 update.py",
+        "git checkout -- file",
+        "sed -i s/a/b/ text",
+        "unknown --save",
+        "harness tk edit EX-1",
+        "harness tk refresh EX-1; touch x",
+        "curl -X POST example.org",
+    ],
+)
+def test_writes_need_a_receipt(cmd: str) -> None:
+    assert not read_command(cmd)
+
+
+def test_native_writes_and_batched_calls() -> None:
+    assert not read_only("apply_patch", {"command": "*** Begin Patch"})
+    assert not read_only("mcp__mail__send", {})
+    assert not read_only("Write", {"file_path": "demo"})
+    assert read_only("write_stdin", {"chars": ""})
+    assert not read_only("write_stdin", {"chars": "do the next operation"})

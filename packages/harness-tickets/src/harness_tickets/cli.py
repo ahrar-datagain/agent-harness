@@ -34,6 +34,7 @@ def parser() -> Parser:
         prog="harness tk",
         allow_abbrev=False,
         description="Work with your team's ticket service. Output is JSON.",
+        epilog="For ticket-gated workspaces use harness tk refresh ISSUE to read and select a live issue, or harness tk current to display the last local receipt.",
     )
     sub = p.add_subparsers(dest="action", required=True)
     for name, description in (
