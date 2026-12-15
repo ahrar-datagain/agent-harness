@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from harness_core import files, inbox, paths
-from harness_core.guard import codex, settings, ticket_tools
+from harness_core.guard import codex, settings
 from harness_guardd import ticket_gate as gate
 from harness_guardd import ticket_reader as reader
 from harness_tickets.cli import PROJECT
@@ -72,12 +72,7 @@ def plan(
         "client_digest": pin,
         "path": search,
         "python": sys.executable,
-        "runtime": reader.stamp(
-            [
-                hooks.sha(inbox.read_source(Path(module.__file__ or "").resolve()))
-                for module in (gate, reader, ticket_tools)
-            ]
-        ),
+        "runtime": gate.runtime_stamp(),
         "targets": [[t.provider, str(t.path)] for t in targets],
     }
 

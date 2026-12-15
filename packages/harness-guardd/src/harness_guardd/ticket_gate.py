@@ -14,10 +14,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import files, inbox, paths
+from harness_core.guard import shell, ticket_tools
 from harness_core.guard.ticket_tools import read_only, targets
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
+from . import ticket_reader, tickets
 from .ticket_reader import Reader, connect, obj, stamp
 
 FEATURE = "ticket-gates"
@@ -27,6 +29,20 @@ ELIGIBILITY = "The ticket is closed, unassigned, assigned elsewhere or outside a
 # Leave time for the provider wrapper to emit a refusal before its 20 s timeout.
 CHECK_SECONDS = 15
 REFRESH_SECONDS = 90
+
+
+def runtime_stamp() -> str:
+    # Preserve the reviewed decision across CLI upgrades and provider restarts.
+    sources = [
+        Path(__file__),
+        *(
+            Path(module.__file__ or "")
+            for module in (ticket_reader, tickets, ticket_tools, shell)
+        ),
+    ]
+    return stamp(
+        [hashlib.sha256(inbox.read_source(p.resolve())).hexdigest() for p in sources]
+    )
 
 
 def require(ok: object) -> None:
@@ -347,6 +363,7 @@ def command(argv: Sequence[str]) -> int:
     try:
         loc = paths.resolve()
         policy = locate(loc, args.workspace.resolve(strict=True))
+        require(policy["runtime"] == runtime_stamp())
         slot = session(policy, loc)
         current = obj(files.read_state(slot))
         if argv[0] == "current":
@@ -416,6 +433,8 @@ def decide(
         for path in targets(cwd, name, fields)
     ):
         return None
+    if policy["runtime"] != runtime_stamp():
+        return "The installed ticket guard changed. Review harness hooks ticket status before editing."
     child = event.get("agent_id")
     if (
         acp

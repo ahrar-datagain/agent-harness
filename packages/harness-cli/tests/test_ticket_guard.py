@@ -527,7 +527,7 @@ def test_child_refresh_does_not_replace_the_parent(
     [
         {"total": 5, "items": [], "next": None},
         {"total": 2, "items": [{"id": "same"}, {"id": "same"}], "next": None},
-        {"total": 1, "items": [{}], "next": None},
+        {"total": 1, "items": [{"body": "missing ID"}], "next": None},
         {"total": 2, "items": [{"id": "old"}], "next": "older"},
     ],
 )

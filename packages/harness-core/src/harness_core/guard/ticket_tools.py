@@ -343,14 +343,16 @@ def targets(cwd: Path, name: str, fields: dict[str, Any]) -> set[Path]:
             )
         if name in SHELL_TOOLS:
             try:
-                words = shlex.split(text)
+                lexer = shlex.shlex(text, posix=True, punctuation_chars=";|&<>")
+                lexer.whitespace_split = True
+                words = list(lexer)
             except ValueError:
                 words = []
             for i, word in enumerate(words):
                 if i and words[i - 1] in ("cd", "-C", "--directory"):
                     base = resolve(base, word)
                     directories.add(base)
-                elif word.startswith(("/", "../", "~/")):
+                elif "/" in word and not word.startswith("-") and "://" not in word:
                     paths.add(str(base / Path(word).expanduser()))
     parents = {Path(path).expanduser().parent for path in paths if path}
     directories.update((base / parent).resolve() for parent in parents)
