@@ -85,6 +85,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
 | Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |
+| Keep working state across compactions and get advice at logical points. | `uv run harness compact show` | [Compaction checkpoints](docs/compact.md) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
 | Connect to an existing ticket service. | `uv run harness tk --help` | [Ticket setup](docs/tickets.md) |

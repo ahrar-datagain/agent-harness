@@ -1,0 +1,463 @@
+"""Compaction checkpoints and boundary advice for Claude Code.
+
+Never ends a turn, never blocks a compaction and never sends anything anywhere. Output holds only fixed text,
+counts, a commit id and a time: no payload text, paths or ids."""
+
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import files
+from harness_core.errors import HarnessError
+from harness_core.guard import shell
+
+EVENTS = ("PostToolUse", "PreCompact", "PostCompact", "SessionStart")
+TOOLS = (
+    "Bash",
+    "TodoWrite",
+    "TaskUpdate",
+    "Edit",
+    "MultiEdit",
+    "Write",
+    "NotebookEdit",
+)
+EDITS = frozenset(("Edit", "MultiEdit", "Write", "NotebookEdit"))
+TAIL = 256 * 1024
+LOCK_S = 0.5
+SESSION = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+SUMMARY = re.compile(r"^\[[^\]\n]+ ([0-9a-f]{7,40})\]", re.M)
+KEEP = (
+    "When summarizing, keep: the goal and plan, finished items, the item in progress and the next item, "
+    "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
+    "Drop tool output that was already acted on and superseded drafts."
+)
+DONE = {"task": "finished a task", "commit": "made a commit"}
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _time(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment.timestamp() if moment.tzinfo else None
+
+
+def commit(command: object, response: object) -> str | None:
+    """The short id of one certain, foreground `git commit`. Anything ambiguous is None."""
+    out = _dict(response)
+    if not isinstance(command, str) or out.get("interrupted") is not False:
+        return None
+    if out.get("backgroundTaskId") or not isinstance(out.get("stdout"), str):
+        return None
+    try:
+        parts, _ = shell._scan(command)  # pyright: ignore[reportPrivateUsage]
+    except shell.Unreadable, ValueError, IndexError, RecursionError:
+        return None
+    depth, top = 0, list[tuple[list[str], str]]()
+    for args, op in parts:
+        if depth == 0 and args:
+            top.append((args, op))
+        depth += op in ("(", "$(")
+        depth -= op == ")"
+    # Only direct Git steps and leading cd can establish who printed the summary.
+    # A nested shell can print an old summary without running its commit at all.
+    if not top or top[-1][1] == "&":
+        return None
+    direct = 0
+    for i, (args, op) in enumerate(top):
+        if i < len(top) - 1:
+            if op != "&&":
+                return None
+            if args[0] == "cd":
+                continue
+        argv, _ = shell._unwrap(args, Path("/"))  # pyright: ignore[reportPrivateUsage]
+        if not argv or os.path.basename(argv[0]) != "git":
+            return None
+        direct += 1
+    calls = [argv for _, argv, _ in shell.calls(command, Path("/"))]
+    if (
+        len(calls) != direct
+        or not all(calls)
+        or [a[0] for a in calls] != ["add"] * (direct - 1) + ["commit"]
+    ):
+        return None
+    if {"--dry-run", "-h", "--help", "--short", "--long", "--porcelain"} & set(
+        calls[-1][1:]
+    ):
+        return None
+    ids = SUMMARY.findall(out["stdout"])
+    return ids[0][:12] if len(ids) == 1 else None
+
+
+def _todos(value: object) -> dict[str, str] | None:
+    """Only unambiguous lists can establish that the same item changed state."""
+    if not isinstance(value, list):
+        return None
+    result: dict[str, str] = {}
+    for item in cast(list[object], value):
+        row = _dict(item)
+        name, status = row.get("content"), row.get("status")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name in result
+            or status not in ("pending", "in_progress", "completed")
+        ):
+            return None
+        result[name] = status
+    return result
+
+
+def task_result(tool: object, response: object) -> tuple[bool, dict[str, int] | None]:
+    """Verify a completion and derive counts from the same validated snapshot."""
+    out = _dict(response)
+    if tool == "TaskUpdate":
+        change = _dict(out.get("statusChange"))
+        moved = (
+            out.get("success") is True
+            and change.get("to") == "completed"
+            and change.get("from") in ("pending", "in_progress")
+        )
+        return moved, None
+    if tool != "TodoWrite" or out.get("success", True) is not True:
+        return False, None
+    after = _todos(out.get("newTodos"))
+    if after is None:
+        return False, None
+    before = _todos(out.get("oldTodos")) or {}
+    moved = any(
+        status == "completed" and before.get(name) in ("pending", "in_progress")
+        for name, status in after.items()
+    )
+    counts = {"done": 0, "active": 0, "open": 0}
+    labels = {"completed": "done", "in_progress": "active", "pending": "open"}
+    for status in after.values():
+        counts[labels[status]] += 1
+    return moved, counts
+
+
+def transcript(data: dict[str, Any], roots: list[Path]) -> int | None:
+    """Open the session's own transcript (or its subagent's) without following links. None when unsure."""
+    sid, agent, path = (
+        data.get("session_id"),
+        data.get("agent_id"),
+        data.get("transcript_path"),
+    )
+    if (
+        not isinstance(sid, str)
+        or not SESSION.fullmatch(sid)
+        or not isinstance(path, str)
+    ):
+        return None
+    real = Path(os.path.realpath(path))
+    if real.name != sid + ".jsonl" or not any(real.parent.parent == r for r in roots):
+        return None
+    if agent is not None:
+        if not isinstance(agent, str) or not AGENT.fullmatch(agent):
+            return None
+        real = real.parent / sid / "subagents" / f"agent-{agent}.jsonl"
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        os.close(fd)
+        return None
+    return fd
+
+
+def tail(fd: int) -> list[bytes]:
+    with os.fdopen(fd, "rb") as stream:
+        size = os.fstat(fd).st_size
+        stream.seek(max(0, size - TAIL))
+        lines = stream.read(TAIL).split(b"\n")
+    return lines[1:] if size > TAIL else lines
+
+
+def usage(lines: list[bytes]) -> tuple[int | None, float | None]:
+    """Context tokens and the time of the newest sample, counted as T3 counts them. Never crosses a compaction."""
+    for raw in reversed(lines):
+        try:
+            row = _dict(json.loads(raw))
+        except ValueError, RecursionError:
+            continue
+        when = _time(row.get("timestamp"))
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+            return _count(_dict(row.get("compactMetadata")).get("postTokens")), when
+        message = _dict(row.get("message"))
+        if (
+            row.get("type") != "assistant"
+            or row.get("isApiErrorMessage")
+            or message.get("model") == "<synthetic>"
+        ):
+            continue
+        used = _dict(message.get("usage"))
+        steps = used.get("iterations")
+        if isinstance(steps, list):
+            last = [_dict(s) for s in cast(list[object], steps)]
+            last = [s for s in last if s.get("type") == "message"]
+            used = last[-1] if last else used
+        keys = (
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        )
+        counts = [_count(used.get(k, 0)) for k in keys]
+        if any(c is None for c in counts):
+            return None, when
+        return sum(cast(list[int], counts)), when
+    return None, None
+
+
+def boundary_time(lines: list[bytes]) -> float | None:
+    """The newest compaction visible in the transcript tail, used when PostCompact never arrived."""
+    for raw in reversed(lines):
+        if b'"compact_boundary"' not in raw:
+            continue
+        try:
+            row = _dict(json.loads(raw))
+        except ValueError, RecursionError:
+            continue
+        if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+            return _time(row.get("timestamp"))
+    return None
+
+
+def key(state: Path, kind: str, *parts: str) -> Path:
+    digest = hashlib.sha256("\0".join((kind, *parts)).encode()).hexdigest()
+    return state / "sessions" / f"{digest}.json"
+
+
+def slots(data: dict[str, Any], state: Path) -> tuple[Path, Path] | None:
+    """The checkpoint follows the T3 thread, so a prepared compaction copy finds it. Advice follows the native session."""
+    sid, agent = data.get("session_id"), data.get("agent_id")
+    if not isinstance(sid, str) or not SESSION.fullmatch(sid):
+        return None
+    if agent is not None and (not isinstance(agent, str) or not AGENT.fullmatch(agent)):
+        return None
+    # Keep a native agent named "main" distinct from a missing agent_id.
+    identity = ("main",) if agent is None else ("agent", agent)
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    owner = ("thread", thread) if thread else ("session", sid)
+    return key(state, "checkpoint", *owner, *identity), key(
+        state, "advice", sid, *identity
+    )
+
+
+def describe(point: dict[str, Any]) -> str:
+    bits: list[str] = []
+    kind, at = point.get("kind"), point.get("at")
+    if kind in DONE and isinstance(at, int | float):
+        stamp = datetime.fromtimestamp(at, UTC).strftime("%H:%M UTC")
+        bits.append(
+            f"last logical point: {'task done' if kind == 'task' else 'commit'} at {stamp}"
+        )
+    sha = point.get("commit")
+    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7,12}", sha):
+        bits.append(f"last commit {sha}")
+    edits = _count(point.get("edits"))
+    if edits:
+        noun = "edit" if edits == 1 else "edits"
+        bits.append(f"{edits} file {noun} since the last compaction")
+    todos = _dict(point.get("todos"))
+    counts = [_count(todos.get(k)) for k in ("done", "active", "open")]
+    if all(c is not None for c in counts):
+        bits.append("todos: {} done, {} in progress, {} open".format(*counts))
+    return "; ".join(bits)
+
+
+def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:
+    files.ensure_private_dir(path.parent, base=path.parent.parent)
+    files.update_state(path, fn, timeout_s=LOCK_S)
+
+
+def handle(
+    event: str,
+    data: dict[str, Any],
+    state: Path,
+    soft: int,
+    step: int,
+    roots: list[Path],
+) -> dict[str, Any] | str | None:
+    if data.get("hook_event_name") != event:
+        return None
+    slot = slots(data, state)
+    if slot is None:
+        return KEEP if event == "PreCompact" else None
+    checkpoint, advice = slot
+    now = datetime.now(UTC).timestamp()
+
+    if event == "PreCompact":
+        point = _dict(files.read_state(checkpoint, default={}))
+        text = describe(point)
+        return KEEP + (f"\nCheckpoint (counts only): {text}." if text else "")
+
+    if event == "PostCompact":
+        _update(advice, lambda s: {**_dict(s), "advised": 0, "compacted": now})
+        return None
+
+    if event == "SessionStart":
+        if data.get("source") != "compact":
+            return None
+        # Capture and reset under one lock so concurrent edits belong to one interval.
+        text = ""
+
+        def restore(old: files.JSON) -> files.JSON:
+            nonlocal text
+            point = _dict(old)
+            text = describe(point)
+            if point:
+                point["edits"] = 0
+            return point
+
+        _update(checkpoint, restore)
+        lead = (
+            f"Checkpoint before this compaction (historical, may be stale; the summary and the person's latest words win): {text}. "
+            if text
+            else ""
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": event,
+                "additionalContext": lead
+                + "Before continuing, re-read the task or todo list and run `git status` and `git log -1` to confirm where work stands.",
+            }
+        }
+
+    tool, response = data.get("tool_name"), data.get("tool_response")
+    sha = (
+        commit(_dict(data.get("tool_input")).get("command"), response)
+        if tool == "Bash"
+        else None
+    )
+    moved, counts = task_result(tool, response)
+    kind = "commit" if sha else "task" if moved else None
+    edited = tool in EDITS and _dict(response).get("success", True) is not False
+
+    def record(old: files.JSON) -> files.JSON:
+        point = _dict(old)
+        if kind:
+            point.update(kind=kind, at=now)
+        if sha:
+            point["commit"] = sha
+        if counts:
+            point["todos"] = counts
+        if edited:
+            point["edits"] = (_count(point.get("edits")) or 0) + 1
+        return point
+
+    if kind or counts or edited:
+        _update(checkpoint, record)
+    if not kind:
+        return None
+
+    fd = transcript(data, roots)
+    if fd is None:
+        return None
+    lines = tail(fd)
+    tokens, sampled = usage(lines)
+    seen = boundary_time(lines)
+    advise = False
+
+    def decide(old: files.JSON) -> files.JSON:
+        nonlocal advise
+        mark = _dict(old)
+        compacted = mark.get("compacted")
+        compacted = compacted if isinstance(compacted, int | float) else None
+        if seen is not None and (compacted is None or seen > compacted):
+            mark.update(advised=0, compacted=seen)
+            compacted = seen
+        if compacted is not None and (sampled is None or sampled < compacted):
+            return mark  # The transcript has not caught up with the compaction yet.
+        if tokens is None or tokens < soft:
+            return mark  # A newly seen compaction above is still recorded.
+        last = _count(mark.get("advised")) or 0
+        if last and tokens < last + step:
+            return mark
+        advise = True
+        mark["advised"] = tokens
+        return mark
+
+    _update(advice, decide)
+    if not advise or tokens is None:
+        return None
+    size = f"about {tokens // 1000}k tokens"
+    if data.get("agent_id"):
+        text = (
+            f"Context is {size} and you just {DONE[kind]}. If more of your assignment remains, consider ending with a "
+            "short hand-off report (done, remaining, files, failing checks) so the lead can continue in a fresh agent."
+        )
+        return {
+            "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
+        }
+    text = (
+        f"Context is {size} and you just {DONE[kind]}. If authorized work remains, this is a good point to compact: "
+        "state the remaining items and verification status in your next message. If the work is complete, give your "
+        "final report as usual."
+    )
+    reply: dict[str, Any] = {
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
+    }
+    if not os.environ.get("T3CODE_THREAD_ID"):
+        reply["systemMessage"] = (
+            f"Logical point at {size}: a good time to run /compact."
+        )
+    return reply
+
+
+def roots_from(installed: str) -> list[Path]:
+    found = [Path(os.path.realpath(installed))]
+    extra = os.environ.get("CLAUDE_CONFIG_DIR")
+    if extra and os.path.isabs(extra):
+        found.append(Path(os.path.realpath(os.path.join(extra, "projects"))))
+    return found
+
+
+def hook() -> None:
+    """argv: marker, event, state root, soft, step, installed projects root. Exit 0 always."""
+    event = sys.argv[2]
+    if event not in EVENTS:
+        return
+    try:
+        state, soft, step = Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+        if (state / "disabled").exists():
+            return
+        data = json.load(sys.stdin.buffer)
+        reply = handle(event, _dict(data), state, soft, step, roots_from(sys.argv[6]))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        HarnessError,
+        RecursionError,
+        OverflowError,
+    ):
+        reply = KEEP if event == "PreCompact" else None
+    if isinstance(reply, str):
+        print(reply)
+    elif reply:
+        print(json.dumps(reply))

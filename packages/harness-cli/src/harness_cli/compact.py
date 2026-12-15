@@ -1,0 +1,219 @@
+"""Manage opt-in compaction checkpoints and logical-point advice for Claude Code."""
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import compact, files, paths
+from harness_core.guard import settings
+
+from .discovery import agent_home
+from .guard import PROBLEMS, recovery_order
+
+MARKER = "agent-harness-compact-v1"
+START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact import hook; hook()"
+DEFAULTS = {"soft": 250_000, "step": 75_000}
+RESERVE = 33_000
+
+
+def entry(
+    event: str, root: Path, conf: dict[str, int], projects: Path
+) -> settings.Registration:
+    marker = f"{MARKER}-{event}"
+    argv = [
+        sys.executable,
+        "-I",
+        "-S",
+        "-B",
+        "-c",
+        START,
+        str(Path(compact.__file__).resolve().parents[1]),
+        event,
+        str(root),
+        str(conf["soft"]),
+        str(conf["step"]),
+        str(projects),
+    ]
+    if not all(s.isprintable() for s in argv):
+        raise ValueError
+    handler = {
+        "type": "command",
+        "command": f"# {marker}\nexec " + shlex.join(argv),
+        "timeout": 5,
+    }
+    spec: dict[str, Any] = {"hooks": [handler]}
+    if event == "PostToolUse":
+        spec["matcher"] = "^(" + "|".join(compact.TOOLS) + ")$"
+    elif event == "SessionStart":
+        spec["matcher"] = "compact"
+    return settings.Registration(
+        event, (MARKER, "from harness_core.compact import hook"), spec, "hooks"
+    )
+
+
+def load(root: Path) -> dict[str, int]:
+    data = files.read_state(root / "config.json", default={})
+    if not isinstance(data, dict) or data.get("v", 1) != 1:
+        raise ValueError
+    conf = {k: data.get(k, v) for k, v in DEFAULTS.items()}
+    return valid(conf)
+
+
+def valid(conf: dict[str, Any]) -> dict[str, int]:
+    soft, step = conf["soft"], conf["step"]
+    if type(soft) is not int or type(step) is not int or soft < 10_000 or step < 10_000:
+        raise ValueError
+    return {"soft": soft, "step": step}
+
+
+def windows(path: Path) -> list[tuple[str, int]]:
+    """Configured auto-compact windows: top level, per model, and the environment override."""
+    found: list[tuple[str, int]] = []
+    try:
+        data = json.loads(path.read_bytes())
+    except OSError, ValueError:
+        data = {}
+    data = cast(dict[str, Any], data) if isinstance(data, dict) else {}
+    if type(top := data.get("autoCompactWindow")) is int:
+        found.append(("autoCompactWindow", top))
+    models = data.get("modelSettings")
+    for model, conf in cast(
+        dict[str, Any], models if isinstance(models, dict) else {}
+    ).items():
+        if (
+            isinstance(conf, dict)
+            and type(w := cast(dict[str, Any], conf).get("autoCompactWindow")) is int
+        ):
+            found.append((f"modelSettings.{model}", w))
+    env = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
+    if env.isdigit():
+        found.append(("CLAUDE_CODE_AUTO_COMPACT_WINDOW", int(env)))
+    return found
+
+
+def for_home(
+    config: paths.HarnessPaths, path: Path, action: str, dry: bool, conf: dict[str, int]
+) -> bool:
+    root = config.state / "compact"
+    projects = Path(os.path.realpath(path.parent / "projects"))
+    remove = action == "remove"
+    preview = action == "show" or dry
+    order = tuple(reversed(compact.EVENTS)) if remove else compact.EVENTS
+
+    def plan(event: str) -> settings.Change:
+        spec = entry(event, root, conf, projects)
+        return settings.plan(path, root / event, remove=remove, registration=spec)
+
+    # Refuse a foreign edit in any group before making the first change.
+    changes = {ev: plan(ev) for ev in order}
+    order = recovery_order(path, changes)
+    if not remove and any(c.disabled or c.status == "moved" for c in changes.values()):
+        print("Hooks disabled or moved. Review these settings before continuing.")
+        return False
+    if preview:
+        for ev, change in changes.items():
+            label = (
+                ("would remove" if remove else "would register")
+                if change.before != change.after
+                else "unchanged"
+            )
+            if label == "unchanged" and change.receipt and not change.planned_stage:
+                label = "would refresh ownership receipt only"
+            print(ev, label)
+            if not remove:
+                spec = entry(ev, root, conf, projects)
+                print(settings.compact({spec.container: {ev: [spec.entry]}}))
+        return True
+    if action in ("add", "remove"):
+        for ev in order:
+            change = plan(ev)
+            if (
+                change.before != change.after
+                or change.planned_stage
+                or change.receipt
+                or change.forget
+            ):
+                config.ensure_state_dir(change.state)
+                change.save()
+    if remove:
+        # Shared state goes only with an installation this call actually removed.
+        if any(c.before != c.after or c.removal_applied for c in changes.values()):
+            sessions = root / "sessions"
+            if sessions.is_dir() and not sessions.is_symlink():
+                shutil.rmtree(sessions)
+            (root / "config.json").unlink(missing_ok=True)
+            print("Removed. Session checkpoints and saved thresholds deleted.")
+        else:
+            print("Absent here. Shared checkpoints and thresholds kept.")
+        return True
+    if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
+        print("Missing, changed or interrupted. Inspect harness compact show.")
+        return False
+    print(
+        f"Four entries registered. Advice from {conf['soft']:,} tokens, then every {conf['step']:,} more."
+    )
+    configured = windows(path)
+    for name, window in configured:
+        if window - RESERVE <= conf["soft"]:
+            print(
+                f"Warning: {name} = {window:,} compacts near {window - RESERVE:,}, at or below the advice point."
+            )
+        elif action == "status":
+            print(f"{name} = {window:,}")
+    if not configured:
+        print(
+            "No auto-compact window configured here; the effective threshold is unknown."
+        )
+    if (root / "disabled").exists():
+        print(
+            "Compaction hooks are disabled by the compact/disabled file. No advice or checkpoints will run."
+        )
+        return action != "status"
+    return True
+
+
+def run(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
+    modes = cli.add_subparsers(dest="action", required=True)
+    for name in ("show", "add", "status", "remove"):
+        sub = modes.add_parser(name)
+        sub.add_argument("--agent", choices=("claude",))
+        if name in ("add", "remove"):
+            sub.add_argument("--dry-run", action="store_true")
+        if name == "add":
+            sub.add_argument("--soft", type=int)
+            sub.add_argument("--step", type=int)
+    opts = cli.parse_args(argv)
+    config = paths.resolve()
+    root = config.state / "compact"
+    try:
+        conf = load(root)
+        if opts.action == "add":
+            given = {"soft": opts.soft, "step": opts.step}
+            conf = valid({k: conf[k] if v is None else v for k, v in given.items()})
+    except PROBLEMS:
+        print("Invalid compact settings. Use --soft and --step of at least 10000.")
+        return 3
+    print("Claude Code")
+    try:
+        path = agent_home(config.home, "CLAUDE_CONFIG_DIR") / "settings.json"
+        if not os.path.lexists(path.parent):
+            print("No agent home.")
+            return 3
+        good = for_home(
+            config, path, opts.action, getattr(opts, "dry_run", False), conf
+        )
+        # Save thresholds only once the hooks carrying them are in place.
+        if good and opts.action == "add" and not opts.dry_run:
+            config.ensure_state_dir(root)
+            files.update_state(root / "config.json", lambda _: {"v": 1, **conf})
+        return 0 if good else 3
+    except PROBLEMS:
+        print("Incomplete. Check agent settings, ownership and previous edits.")
+        return 3

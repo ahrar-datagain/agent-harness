@@ -10,10 +10,9 @@ from typing import Any
 
 from harness_core import files, paths, scale
 from harness_core.guard import codex, settings
-from harness_core.rules.publish import check_staging, staging
 
 from .discovery import agent_home, locations
-from .guard import AGENTS, PROBLEMS
+from .guard import AGENTS, PROBLEMS, recovery_order
 
 MARKER = "agent-harness-scale-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.scale import hook; hook()"
@@ -72,14 +71,7 @@ def for_home(
 
     # Refuse a foreign edit in any group before making the first change.
     changes = {ev: plan(ev) for ev in order}
-    if os.path.lexists(staging(path)):
-        first = next((ev for ev, c in changes.items() if c.planned_stage), None)
-        if not first:
-            raise settings.Edited
-        stage = changes[first].planned_stage
-        assert stage
-        check_staging(staging(path), stage)
-        order = (first, *(ev for ev in order if ev != first))
+    order = recovery_order(path, changes)
     if not remove and any(c.disabled or c.status == "moved" for c in changes.values()):
         print("Hooks disabled or moved. Review these settings before continuing.")
         return False
