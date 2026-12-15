@@ -1,0 +1,345 @@
+"""The actual installed shell, host adapters and approved Python source, in a private home."""
+
+import json
+import os
+import signal
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_cli import hooks
+from harness_core import inbox, paths
+from harness_core.guard import codex
+
+type Obj = dict[str, Any]
+READER = """import json,sys,os
+request=json.load(sys.stdin)
+assert set(request)=={"hook_event_name"}
+assert "PRIVATE" not in os.environ
+print(json.dumps({"hookSpecificOutput":{"hookEventName":request["hook_event_name"],"additionalContext":"Arrived"}}))
+"""
+GUARD = """import json,sys
+data=json.load(sys.stdin)
+assert "private text" not in str(data)
+if "blocked" in str(data["tool_input"]):
+ print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Protected"}}))
+"""
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in list(os.environ):
+        if key.startswith(
+            ("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_", "HARNESS_")
+        ):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-test-session")
+    monkeypatch.setenv("PRIVATE", "private text")
+    path = tmp_path / "work ' $name"
+    for folder in (
+        path / ".git",
+        path / "library" / ".git",
+        tmp_path / ".claude",
+        tmp_path / ".t3/userdata/providers/antigravity/one/config",
+    ):
+        folder.mkdir(parents=True)
+    (path / "reader.py").write_text(READER)
+    (path / "gate.py").write_text(GUARD)
+    monkeypatch.chdir(path)
+    return path
+
+
+def add(root: Path, preview: bool = False) -> list[str]:
+    args = [
+        "add",
+        "--workspace",
+        str(root),
+        "--include-root",
+        str(root / "library"),
+        "--inbox",
+        str(root / "reader.py"),
+        "--guard",
+        str(root / "gate.py"),
+    ]
+    if not preview:
+        doc = hooks.policy(
+            paths.resolve(),
+            root,
+            [root / "library"],
+            root / "reader.py",
+            root / "gate.py",
+        )
+        args.extend(["--apply-sha256", hooks.sha(hooks.encode(doc))])
+    return args
+
+
+def invoke(provider: str, event: str, cwd: Path, **data: Any) -> Obj:
+    target = next(
+        p for p in hooks.destinations(paths.resolve()) if p.provider == provider
+    )
+    settings = json.loads(target.path.read_bytes())
+    acp = provider == "antigravity"
+    if acp:
+        name = next(
+            s
+            for s in settings
+            if s.startswith(hooks.MARKER) and s.endswith("-" + event)
+        )
+        group = settings[name][event][0]
+        data["hookEventName"] = event
+    else:
+        group = next(g for g in settings["hooks"][event] if hooks.MARKER in str(g))
+        data["hook_event_name"] = event
+    data.setdefault("cwd", str(cwd))
+    command = (group["hooks"][0] if "hooks" in group else group)["command"]
+    with subprocess.Popen(
+        ["/bin/sh", "-c", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        start_new_session=True,
+    ) as proc:
+        try:
+            output, err = proc.communicate(json.dumps(data).encode(), timeout=12)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    assert proc.returncode == 0 and not err
+    assert b"private text" not in output and b"private-test-session" not in output
+    return json.loads(output or b"{}")
+
+
+def test_preview_install_repair_and_remove(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    foreign = b'{ "model":"kept" }\n'
+    path = root.parent / ".claude/settings.json"
+    path.write_bytes(foreign)
+    assert hooks.run(add(root, True)) == 0
+    assert path.read_bytes() == foreign
+    assert not paths.resolve().state.exists()
+    assert hooks.run(add(root)) == 0
+    before = path.read_bytes()
+    assert hooks.run(["sync"]) == 0 and path.read_bytes() == before
+    assert hooks.run(["status", "--workspace", str(root / "library")]) == 0
+    assert not (root / "library/.claude").exists()
+    assert not (root.parent / ".gemini").exists()
+    path.write_bytes(foreign)
+    report, changes = hooks.inspect(paths.resolve())
+    assert (
+        any(c.state == "you" for c in report)
+        and not changes
+        and path.read_bytes() == foreign
+    )
+    report, changes = hooks.inspect(paths.resolve(), repair=True)
+    assert (
+        all(c.state == "ok" for c in report) and changes and path.read_bytes() == before
+    )
+    assert hooks.run(["remove", "--workspace", str(root), "--apply"]) == 0
+    assert path.read_bytes() == foreign
+    assert not hooks.inspect(paths.resolve())[0]
+    assert "private" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "PostToolUse"])
+def test_scoped_context(
+    root: Path, event: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert hooks.run(add(root)) == 0
+    child = root / "library"
+    assert invoke("claude", event, child, prompt="private text") == inbox.context(
+        event, False, "Arrived"
+    )
+    sibling = root.with_name(root.name + "2")
+    sibling.mkdir()
+    assert invoke("claude", event, sibling) == {}
+    assert invoke("claude", event, child, agent_id="native-child") == {}
+    (root / "unrelated/.git").mkdir(parents=True)
+    assert invoke("claude", event, root / "unrelated") == {}
+    (root / "link").symlink_to(sibling)
+    assert invoke("claude", event, root, prompt="private text") == inbox.context(
+        event, False, "Arrived"
+    )
+    assert inbox.owner(root / "link", [str(root)]) is None
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    assert invoke("claude", event, child) == {}
+
+
+@pytest.mark.parametrize(
+    "name,fields",
+    [
+        ("run_command", {"CommandLine": "echo blocked", "Cwd": "."}),
+        ("edit_file", {"Path": "blocked", "Content": "private text"}),
+        ("write_to_file", {"TargetFile": "blocked", "CodeContent": "private text"}),
+        ("multi_replace_file_content", {"TargetFile": "blocked"}),
+    ],
+)
+def test_antigravity_preserves_output_and_denies_writes(
+    root: Path, name: str, fields: Obj
+) -> None:
+    assert hooks.run(add(root)) == 0
+    reply = invoke(
+        "antigravity", "PreToolUse", root, toolCall={"name": name, "args": fields}
+    )
+    assert reply == {"decision": "deny", "reason": "Protected"}
+    assert (
+        invoke(
+            "antigravity",
+            "PreToolUse",
+            root,
+            toolCall={"name": "run_command", "args": {"CommandLine": "echo allowed"}},
+        )
+        == {}
+    )
+    assert invoke(
+        "antigravity", "PreToolUse", root, toolCall={"name": "run_command", "args": {}}
+    ) == inbox.deny(True, inbox.STALE)
+    for event in ("SessionStart", "PreInvocation"):
+        assert (
+            invoke(
+                "antigravity", event, root, conversationId="n", rootConversationId="r"
+            )
+            == {}
+        )
+        assert (
+            invoke("antigravity", event, root, workspacePaths=[str(root.parent)]) == {}
+        )
+        assert invoke(
+            "antigravity", event, root, invocationNum=1, workspacePaths=[str(root)]
+        ) == inbox.context(event, True, "Arrived")
+
+
+def test_pin_changes_and_failure_are_visible(root: Path) -> None:
+    args = add(root)
+    reader = root / "reader.py"
+    reader.write_text("raise AssertionError()")
+    assert hooks.run(args) == 3
+    assert not (root.parent / ".claude/settings.json").exists()
+    reader.write_text(READER)
+    assert hooks.run(args) == 0
+    reader.write_text("print('private text')")
+    assert invoke("claude", "PostToolUse", root) == inbox.context(
+        "PostToolUse", False, inbox.STALE
+    )
+    assert hooks.run(["sync"]) == 3
+    reader.write_text(READER)
+    assert hooks.run(["status"]) == 3
+    assert invoke("claude", "PostToolUse", root) == inbox.context(
+        "PostToolUse", False, "Arrived"
+    )
+    assert hooks.run(["status"]) == 0
+    (root / "gate.py").unlink()
+    assert invoke(
+        "antigravity",
+        "PreToolUse",
+        root,
+        toolCall={"name": "write_file", "args": {"Path": "x"}},
+    ) == inbox.deny(True, inbox.STALE)
+    assert hooks.run(["remove", "--workspace", str(root), "--apply"]) == 0
+
+
+def test_foreign_or_disabled_hooks_block_before_edit(root: Path) -> None:
+    other = root.parent / ".t3/userdata/providers/antigravity/one/config/hooks.json"
+    claude = root.parent / ".claude/settings.json"
+    claude.write_text('{"disableAllHooks":true}')
+    assert hooks.run(add(root)) == 3 and not other.exists()
+    claude.write_text("{}")
+    assert hooks.run(add(root)) == 0
+    other.write_bytes(other.read_bytes().replace(b"exec ", b"other ", 1))
+    before = other.read_bytes()
+    claude.write_text("{}")
+    assert hooks.run(["sync"]) == 3
+    assert other.read_bytes() == before and claude.read_text() == "{}"
+
+
+def test_reuse_native_in_root_only(root: Path) -> None:
+    local = root / ".claude/settings.local.json"
+    local.parent.mkdir()
+    import shlex
+
+    command = shlex.join(["python3", "-I", str(root / "reader.py")])
+    local.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PostToolUse": [
+                        {"hooks": [{"command": command, "type": "command"}]}
+                    ]
+                }
+            }
+        )
+    )
+    assert hooks.run(add(root)) == 0
+    assert invoke("claude", "PostToolUse", root) == {}
+    assert invoke("claude", "PostToolUse", root / "library") == inbox.context(
+        "PostToolUse", False, "Arrived"
+    )
+    local.unlink()
+    assert hooks.run(["sync"]) == 3
+
+
+def test_codex_native_trust_is_required_on_every_root(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = root.parent / ".codex"
+    config.mkdir()
+    state = "untrusted"
+    calls: list[int] = []
+
+    def query(folder: Path, roots: list[Path]) -> list[Obj]:
+        assert folder == config
+        calls.append(len(roots))
+        rows: list[Obj] = []
+        for cwd in roots:
+            items: list[Obj] = []
+            for event, groups in json.loads((config / "hooks.json").read_bytes())[
+                "hooks"
+            ].items():
+                item = groups[0]
+                items.append(
+                    {
+                        "command": item["hooks"][0]["command"],
+                        "eventName": event[0].lower() + event[1:],
+                        "source": "user",
+                        "sourcePath": str(config / "hooks.json"),
+                        "matcher": item.get("matcher"),
+                        "handlerType": "command",
+                        "enabled": True,
+                        "async": False,
+                        "trustStatus": state if cwd != root else "trusted",
+                    }
+                )
+            rows.append({"cwd": str(cwd), "hooks": items})
+        return rows
+
+    monkeypatch.setattr(codex, "listings", query)
+    assert hooks.run(add(root)) == 3
+    assert calls == [2]
+    state = "trusted"
+    assert hooks.run(["status", "--json"]) == 0
+    assert invoke("codex", "SessionStart", root) == inbox.context(
+        "SessionStart", False, "Arrived"
+    )
+    assert invoke(
+        "codex",
+        "PreToolUse",
+        root,
+        tool_name="Bash",
+        tool_input={"command": "echo blocked"},
+    ) == inbox.deny(False, "Protected")
+    assert (
+        invoke(
+            "codex",
+            "PreToolUse",
+            root,
+            tool_name="Write",
+            tool_input={"file_path": "ok", "content": "private text"},
+        )
+        == {}
+    )
+    assert calls == [2, 2]

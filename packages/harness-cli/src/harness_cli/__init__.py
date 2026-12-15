@@ -13,6 +13,7 @@ _COMMANDS = {
     "skills": ("harness_cli.skills", "run"),
     "leak": ("harness_cli.leak", "run"),
     "guard": ("harness_cli.guard", "run"),
+    "hooks": ("harness_cli.hooks", "run"),
     "scale": ("harness_cli.scale", "run"),
     "compact": ("harness_cli.compact", "run"),
     "board": ("harness_core.publication", "board_main"),

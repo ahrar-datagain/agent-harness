@@ -14,6 +14,13 @@ from .settings import Change
 
 
 def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
+    return listings(home, [Path.cwd()], timeout=timeout)[0]
+
+
+def listings(
+    home: Path, roots: list[Path], *, timeout: float = 15
+) -> list[dict[str, Any]]:
+    """One native query across all requested workspaces, including nested repositories."""
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
     deadline = time.monotonic() + timeout
     with (
@@ -66,10 +73,16 @@ def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
             )
             rpc({"method": "initialized"})
             result = rpc(
-                {"id": 2, "method": "hooks/list", "params": {"cwds": [os.getcwd()]}}
+                {
+                    "id": 2,
+                    "method": "hooks/list",
+                    "params": {"cwds": [str(root) for root in roots]},
+                }
             )
-            data = result["data"][0]
-            if not data["hooks"]:
+            rows: list[dict[str, Any]] = result["data"]
+            if len(rows) != len(roots):
+                raise ValueError
+            if any(not item["hooks"] for item in rows):
                 features = rpc(
                     {"id": 3, "method": "experimentalFeature/list", "params": {}}
                 )
@@ -77,8 +90,10 @@ def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
                     f["name"] == "hooks" and f["enabled"] is False
                     for f in features["data"]
                 ):
-                    data["disabled"] = True
-            return data
+                    for item in rows:
+                        if not item["hooks"]:
+                            item["disabled"] = True
+            return rows
         finally:
             # communicate closes stdin and drains any remaining notifications.
             # Give Codex time to finish its own cleanup before escalating.
