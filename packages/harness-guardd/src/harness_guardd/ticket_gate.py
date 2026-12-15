@@ -105,7 +105,9 @@ def check_key(policy: Document, key: str) -> None:
         raise Problem("wrong_project")
 
 
-def identity(reader: Reader, policy: Document) -> tuple[str, str, bool]:
+def snapshot(
+    reader: Reader, policy: Document, key: str, etag: str | None = None
+) -> tuple[str, str, bool, Document | None, str | None]:
     who = reader.who()
     workspace = obj(who["workspace"])
     actor = obj(who["person"])["id"]
@@ -119,7 +121,7 @@ def identity(reader: Reader, policy: Document) -> tuple[str, str, bool]:
     if policy["tenant"] not in (workspace["id"], workspace.get("subdomain")):
         raise Problem("workspace_mismatch")
     require("issues" in offered and "projects" in offered)
-    project = reader.project(policy["project"])
+    project, row, tag = reader.snapshot(policy["project"], key, etag)
     require(project["key"] == policy["project"] and project["archived"] is False)
     require(type(project["config_version"]) is int and project["config_version"] > 0)
     require(obj(project["permissions"]).get("edit") is True)
@@ -137,6 +139,8 @@ def identity(reader: Reader, policy: Document) -> tuple[str, str, bool]:
             ]
         ),
         "decisions" in offered,
+        row,
+        tag,
     )
 
 
@@ -253,8 +257,7 @@ def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None
 
 
 def eligible_receipt(reader: Reader, policy: Document, key: str) -> Document:
-    actor, scope, decisions = identity(reader, policy)
-    row, tag = reader.issue(key)
+    actor, scope, decisions, row, tag = snapshot(reader, policy, key)
     if row is None:
         raise Problem("invalid_response")
     allowed(row, key, actor, policy)
@@ -281,10 +284,9 @@ def authorize(
     key = saved["key"]
     check_key(policy, key)
     with connect(loc, policy, deadline) as reader:
-        actor, scope, _ = identity(reader, policy)
+        actor, scope, _, row, tag = snapshot(reader, policy, key, saved["etag"])
         if scope != saved["scope"]:
             return "Your workspace, account or project rules changed. Run harness tk refresh before editing."
-        row, tag = reader.issue(key, saved["etag"])
         if row is None:
             require(tag and tag == saved["etag"])
         else:
@@ -301,9 +303,13 @@ def authorize(
 
 
 def refresh(loc: paths.HarnessPaths, policy: Document, slot: Path, key: str) -> None:
-    check_key(policy, key)
-    attempt: Document = {"key": key, "ready": False, "attempt": uuid.uuid4().hex}
     loc.ensure_state_dir(slot.parent)
+    try:
+        check_key(policy, key)
+    except Problem:
+        files.update_state(slot, lambda _: {})
+        raise
+    attempt: Document = {"key": key, "ready": False, "attempt": uuid.uuid4().hex}
     # No lock is held across the network. A later selection wins, including
     # when the first client is still streaming a long discussion.
     files.update_state(slot, lambda _: attempt)

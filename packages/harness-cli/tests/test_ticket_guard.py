@@ -422,3 +422,37 @@ def test_native_writes_and_batched_calls() -> None:
     assert not read_only("Write", {"file_path": "demo"})
     assert read_only("write_stdin", {"chars": ""})
     assert not read_only("write_stdin", {"chars": "do the next operation"})
+
+
+def test_out_of_order_results_and_duplicate_ids(project: Path) -> None:
+    mock = project.parent / "client.py"
+    source = (
+        mock.read_text()
+        .replace("for line in sys.stdin:", "waiting=None\nfor line in sys.stdin:")
+        .replace(
+            '    print(json.dumps({"jsonrpc":"2.0","id":call["id"],"result":answer}),flush=True)',
+            """    frame=json.dumps({"jsonrpc":"2.0","id":call["id"],"result":answer})
+    if call["params"].get("name")=="get_project":
+        waiting=frame
+        continue
+    print(frame,flush=True)
+    if waiting:
+        print(waiting,flush=True)
+        waiting=None""",
+        )
+    )
+    mock.write_text(source)
+    register(project)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert not run("codex", project, "apply_patch")
+    mock.write_text(
+        source.replace("print(waiting,flush=True)", "print(frame,flush=True)")
+    )
+    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.UNAVAILABLE)
+
+
+def test_wrong_key_never_leaves_previous_selection_active(project: Path) -> None:
+    register(project)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert harness_cli.main(["tk", "refresh", "OTHER-2"]) == 3
+    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)

@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -16,6 +17,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from harness_core import files, paths
+from harness_guardd import ticket_gate as gate
 from harness_guardd.tickets import Service, execute
 from harness_tickets.contract import Document, Problem
 
@@ -47,6 +50,10 @@ class Fixture:
     requests: list[tuple[str, str, dict[str, str], Document]] = field(
         default_factory=list[tuple[str, str, dict[str, str], Document]]
     )
+    tag: str | None = None
+    changed_tag: str | None = None
+    identity: str = "person"
+    config_version: int = 1
     public_status: int = 200
     user_status: int = 200
     workspace: str = "demo"
@@ -120,8 +127,26 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
                 body = {
                     "workspace": {"id": "tenant-id", "subdomain": fixture.workspace},
                     "key": {"personal": fixture.personal},
+                    "person": {"id": fixture.identity},
                     "tickets": {"contract": "1", "features": fixture.permissions},
                 }
+            elif fixture.tag and self.path == "/api/v1/projects/EX":
+                status = 200
+                body = {
+                    "project": {
+                        "key": "EX",
+                        "config_version": fixture.config_version,
+                        "archived": False,
+                        "permissions": {"edit": True},
+                    }
+                }
+            elif (
+                fixture.tag
+                and self.path == "/api/v1/issues/EX-1"
+                and headers.get("if-none-match") == fixture.tag
+            ):
+                status = 304
+                body = {}
             elif self.path == "/api/v1/issues" and "issues" in fixture.requests[-1][3]:
                 page = len(fixture.requests) - 2
                 status = fixture.fail_status if fixture.fail_page == page else 201
@@ -151,6 +176,11 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
             if status >= 300:
                 body = {"code": fixture.error_code, "error": "sensitive-detail"}
             self.send_response(status)
+            if fixture.tag and self.path == "/api/v1/issues/EX-1":
+                self.send_header("ETag", fixture.changed_tag or fixture.tag)
+            if status == 304:
+                self.end_headers()
+                return
             if fixture.replayed and self.path.startswith("/api/v1/issues"):
                 self.send_header("Idempotent-Replay", "true")
             if status in (409, 429):
@@ -966,3 +996,84 @@ def test_repeated_key_across_pages_protects_remaining_rows(service: Fixture) -> 
     assert (
         failure.value.local and failure.value.local["issues"][0]["summary"] == "Second"
     )
+
+
+def test_conditional_guard_binds_exact_issue_identity_and_project(
+    service: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(service.home / "state"))
+    loc = paths.resolve()
+    policy: Document = {
+        "project": "EX",
+        "tenant": "demo",
+        "statuses": ["working"],
+        "client": "",
+    }
+    service.result = {
+        "issue": {
+            "key": "EX-1",
+            "version": 8,
+            "project": "EX",
+            "status_category": "in_progress",
+            "status": "working",
+            "assignee": {"person": {"id": "person"}},
+            "permissions": {"edit": True},
+            "comments": {"items": [], "next": None},
+        }
+    }
+    service.tag = '"v8-example"'
+    slot = gate.session(policy, loc)
+    gate.refresh(loc, policy, slot, "EX-1")
+    assert service.requests[-1][2]["if-none-match"] == service.tag
+    assert gate.authorize(policy, loc, slot, time.monotonic() + 10) is None
+    assert [r[1] for r in service.requests[-4:]] == [
+        "/api/v1/capabilities",
+        "/api/v1/whoami",
+        "/api/v1/projects/EX",
+        "/api/v1/issues/EX-1",
+    ]
+    assert service.requests[-1][2]["if-none-match"] == service.tag
+    assert SECRET not in slot.read_text()
+    service.changed_tag = '"v8-another"'
+    with pytest.raises(Problem):
+        gate.authorize(policy, loc, slot, time.monotonic() + 10)
+    service.changed_tag = None
+    service.tag = '"v8-another"'
+    assert "changed" in str(gate.authorize(policy, loc, slot, time.monotonic() + 10))
+    service.tag = '"v8-example"'
+    service.identity = "someone-else"
+    assert "account" in str(gate.authorize(policy, loc, slot, time.monotonic() + 10))
+    service.identity = "person"
+    service.config_version = 2
+    assert "rules" in str(gate.authorize(policy, loc, slot, time.monotonic() + 10))
+    service.config_version = 1
+    service.tag = '"v9-new"'
+    service.result["issue"].update(version=9, assignee=None)
+    assert "changed" in str(gate.authorize(policy, loc, slot, time.monotonic() + 10))
+    with pytest.raises(Problem, match="ineligible"):
+        gate.refresh(loc, policy, slot, "EX-1")
+    assert gate.authorize(policy, loc, slot, time.monotonic() + 10) == gate.MISSING
+    assert all(method == "GET" for method, _, _, _ in service.requests)
+
+
+def test_refresh_cannot_finish_after_a_newer_selection(
+    service: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(service.home / "state"))
+    loc = paths.resolve()
+    policy: Document = {
+        "project": "EX",
+        "tenant": "demo",
+        "statuses": ["working"],
+        "client": "",
+    }
+    slot = gate.session(policy, loc)
+
+    def competing(*args: object) -> Document:
+        files.update_state(slot, lambda _: {"key": "EX-2", "ready": False})
+        return {"version": 1, "scope": "example", "projection": "example", "etag": None}
+
+    monkeypatch.setattr(gate, "eligible_receipt", competing)
+    with pytest.raises(Problem, match="changed_during_read"):
+        gate.refresh(loc, policy, slot, "EX-1")
+    assert files.read_state(slot) == {"key": "EX-2", "ready": False}

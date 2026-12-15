@@ -184,6 +184,7 @@ class Service:
         self.response_bytes = response_bytes
         self.write_started = False
         self.etag: str | None = None
+        self.not_modified = False
 
     def send(
         self,
@@ -230,6 +231,7 @@ class Service:
                 file=sys.stderr,
             )
         self.etag = response.etag
+        self.not_modified = False
         if (
             status == 304
             and method == "GET"
@@ -237,7 +239,8 @@ class Service:
             and headers.get("If-None-Match") == self.etag
             and self.etag
         ):
-            return {"unchanged": True}
+            self.not_modified = True
+            return {}
         if status == 404 and route == "/capabilities":
             raise Problem("server_unavailable", status=status)
         if status == 202:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -24,7 +25,9 @@ from . import tickets
 
 class Reader(Protocol):
     def who(self) -> Document: ...
-    def project(self, key: str) -> Document: ...
+    def snapshot(
+        self, project: str, key: str, etag: str | None
+    ) -> tuple[Document, Document | None, str | None]: ...
     def issue(
         self, key: str, etag: str | None = None
     ) -> tuple[Document | None, str | None]: ...
@@ -61,8 +64,12 @@ class HttpReader:
     def who(self) -> Document:
         return self.identity
 
-    def project(self, key: str) -> Document:
-        return obj(self.service.send("/projects/" + key)["project"])
+    def snapshot(
+        self, project: str, key: str, etag: str | None
+    ) -> tuple[Document, Document | None, str | None]:
+        current = obj(self.service.send("/projects/" + project)["project"])
+        issue, tag = self.issue(key, etag)
+        return current, issue, tag
 
     def issue(
         self, key: str, etag: str | None = None
@@ -70,9 +77,16 @@ class HttpReader:
         reply = self.service.send(
             "/issues/" + key, headers={"If-None-Match": etag} if etag else None
         )
-        if etag and reply.get("unchanged") is True and self.service.etag == etag:
+        if etag and self.service.not_modified and self.service.etag == etag:
             return None, etag
-        return obj(reply["issue"]), self.service.etag
+        row = obj(reply["issue"])
+        tag = self.service.etag
+        # A weak validator cannot stand in for the exact representation.
+        if tag and not re.fullmatch(r'"v[1-9][0-9]*-[A-Za-z0-9_-]+"', tag):
+            tag = None
+        if tag and not tag.startswith(f'"v{row["version"]}-'):
+            raise Problem("invalid_response")
+        return row, tag
 
     def page(self, kind: str, key: str, cursor: str | None) -> Document:
         query = {"limit": "100"}
@@ -104,7 +118,7 @@ class StdioReader:
         )
         self.rpc("notifications/initialized", {}, notify=True)
 
-    def rpc(self, method: str, params: Document, *, notify: bool = False) -> Document:
+    def send(self, method: str, params: Document, *, notify: bool = False) -> int:
         child = self.child
         assert child.stdout and child.stdin
         self.index += 1
@@ -113,8 +127,16 @@ class StdioReader:
             request["id"] = self.index
         child.stdin.write(json.dumps(request).encode() + b"\n")
         child.stdin.flush()
-        if notify:
-            return {}
+        return self.index
+
+    def rpc(self, method: str, params: Document, *, notify: bool = False) -> Document:
+        request = self.send(method, params, notify=notify)
+        return {} if notify else self.collect({request})[request]
+
+    def collect(self, waiting: set[int]) -> dict[int, Document]:
+        child = self.child
+        assert child.stdout
+        responses: dict[int, Document] = {}
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
             start = 0
@@ -140,15 +162,26 @@ class StdioReader:
                 )
                 del self.buffer[: end + 1]
                 start = 0
-                if reply.get("id") != self.index:
+                if "id" not in reply:
                     continue
-                if "error" in reply:
+                request = reply["id"]
+                if (
+                    type(request) is not int
+                    or request not in waiting
+                    or "error" in reply
+                ):
                     raise Problem("request_refused")
-                return obj(reply["result"])
+                responses[request] = obj(reply["result"])
+                waiting.remove(request)
+                if not waiting:
+                    return responses
         raise Problem("unreachable")
 
     def call(self, name: str, **args: object) -> Document:
-        result = self.rpc("tools/call", {"name": name, "arguments": args})
+        return self.decode(self.rpc("tools/call", {"name": name, "arguments": args}))
+
+    @staticmethod
+    def decode(result: Document) -> Document:
         if result.get("isError"):
             raise Problem("request_refused")
         if result.get("structuredContent") is not None:
@@ -164,8 +197,16 @@ class StdioReader:
     def who(self) -> Document:
         return self.call("whoami")
 
-    def project(self, key: str) -> Document:
-        return self.call("get_project", key=key)
+    def snapshot(
+        self, project: str, key: str, etag: str | None
+    ) -> tuple[Document, Document | None, str | None]:
+        # Only after whoami has verified the pin. Accept either reply order.
+        p = self.send(
+            "tools/call", {"name": "get_project", "arguments": {"key": project}}
+        )
+        i = self.send("tools/call", {"name": "get_issue", "arguments": {"key": key}})
+        results = self.collect({p, i})
+        return self.decode(results[p]), self.decode(results[i]), None
 
     def issue(
         self, key: str, etag: str | None = None
