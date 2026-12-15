@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from harness_core import files, inbox, paths
 from harness_core.guard import shell, ticket_tools
-from harness_core.guard.ticket_tools import read_only, targets
+from harness_core.guard.ticket_tools import read_only
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
@@ -74,7 +74,7 @@ def locate(config: paths.HarnessPaths, cwd: Path) -> Document:
     raise Problem("no_ticket_policy")
 
 
-def session(policy: Document, config: paths.HarnessPaths, child: object = None) -> Path:
+def session(config: paths.HarnessPaths, child: object = None) -> Path:
     # Never use the OS account as the session. A delegated thread must read
     # the issue independently even when it shares its parent's directory.
     markers = {
@@ -107,13 +107,32 @@ def session(policy: Document, config: paths.HarnessPaths, child: object = None) 
         and child != markers.get("ANTIGRAVITY_CONVERSATION_ID")
     ):
         raise Problem("unknown_child")
-    return (
-        config.state
-        / FEATURE
-        / stamp(policy)
-        / "sessions"
-        / (stamp([markers, children]) + ".json")
-    )
+    return config.state / FEATURE / "sessions" / (stamp([markers, children]) + ".json")
+
+
+def origin(policy: Document) -> str:
+    return inbox.identity(Path(policy["roots"][0]))
+
+
+def select(policy: Document) -> Document:
+    return {"origin": origin(policy), "policy": stamp(policy), "ready": False}
+
+
+def start(policy: Document, loc: paths.HarnessPaths, slot: Path) -> Document:
+    # SessionStart may repeat after compaction, or after a repository switch.
+    # Only the first enrolled workspace claims this agent's task.
+    loc.ensure_state_dir(slot.parent)
+    return obj(files.update_state(slot, lambda prior: prior or select(policy)))
+
+
+def bound(
+    loc: paths.HarnessPaths, current: Document, workspace: Path | None
+) -> Document:
+    if workspace is not None or not current:
+        return locate(loc, (workspace or Path.cwd()).resolve(strict=True))
+    key = current["origin"]
+    require(re.fullmatch(r"[a-f0-9]{64}", key))
+    return load(loc.config / FEATURE / (key + ".json"))
 
 
 def check_key(policy: Document, key: str) -> None:
@@ -307,7 +326,11 @@ def authorize(
     policy: Document, loc: paths.HarnessPaths, slot: Path, deadline: float
 ) -> str | None:
     saved = obj(files.read_state(slot))
-    if saved.get("ready") is not True:
+    if (
+        saved.get("ready") is not True
+        or saved.get("origin") != origin(policy)
+        or saved.get("policy") != stamp(policy)
+    ):
         return MISSING
     key = saved["key"]
     check_key(policy, key)
@@ -335,9 +358,9 @@ def refresh(loc: paths.HarnessPaths, policy: Document, slot: Path, key: str) -> 
     try:
         check_key(policy, key)
     except Problem:
-        files.update_state(slot, lambda _: {})
+        files.update_state(slot, lambda _: select(policy))
         raise
-    attempt: Document = {"key": key, "ready": False, "attempt": uuid.uuid4().hex}
+    attempt: Document = {**select(policy), "key": key, "attempt": uuid.uuid4().hex}
     # No lock is held across the network. A later selection wins, including
     # when the first client is still streaming a long discussion.
     files.update_state(slot, lambda _: attempt)
@@ -358,14 +381,22 @@ def command(argv: Sequence[str]) -> int:
         cli.add_argument(
             "key", nargs="?", help="Verified project issue, or the current selection"
         )
-    cli.add_argument("--workspace", type=Path, default=Path.cwd())
+    cli.add_argument(
+        "--workspace",
+        type=Path,
+        help="Start work in a different project with an explicit issue key",
+    )
     args = cli.parse_args(argv[1:])
     try:
         loc = paths.resolve()
-        policy = locate(loc, args.workspace.resolve(strict=True))
-        require(policy["runtime"] == runtime_stamp())
-        slot = session(policy, loc)
+        slot = session(loc)
         current = obj(files.read_state(slot))
+        policy = bound(loc, current, args.workspace)
+        require(policy["runtime"] == runtime_stamp())
+        if current and current["origin"] != origin(policy):
+            if argv[0] == "current" or not args.key:
+                raise Problem("wrong_project")
+            current = {}
         if argv[0] == "current":
             print(
                 json.dumps(
@@ -408,33 +439,9 @@ def decide(
     if not isinstance(raw, str) or not os.path.isabs(raw):
         raise Problem("invalid_input")
     cwd = Path(raw).resolve(strict=True)
-    if acp:
-        require(event["hookEventName"] == "PreToolUse")
-        call = obj(event["toolCall"])
-        name, fields = call["name"], obj(call.get("args", {}))
-    else:
-        require(event["hook_event_name"] == "PreToolUse")
-        name = event["tool_name"]
-        fields = (
-            obj(event.get("tool_input", {}))
-            if isinstance(event.get("tool_input", {}), dict)
-            else {}
-        )
-    require(isinstance(name, str) and name)
-    inspection = read_only(name, fields)
-    if inspection and "refresh" not in str(
-        fields.get("command") or fields.get("cmd") or fields.get("CommandLine") or ""
-    ):
-        return None
-    # A direct edit, patch or workdir can select another protected project.
-    # Each applicable profile checks its own receipt once per operation.
-    if not any(
-        inbox.owner(path, policy["roots"]) is not None
-        for path in targets(cwd, name, fields)
-    ):
-        return None
-    if policy["runtime"] != runtime_stamp():
-        return "The installed ticket guard changed. Review harness hooks ticket status before editing."
+    in_scope = inbox.owner(cwd, policy["roots"]) is not None
+    kind = event["hookEventName" if acp else "hook_event_name"]
+    require(kind in ("PreToolUse", "SessionStart"))
     child = event.get("agent_id")
     if (
         acp
@@ -442,19 +449,58 @@ def decide(
         and event["rootConversationId"] != event.get("conversationId")
     ):
         child = event.get("conversationId") or True
+    reading = False
+    if kind == "PreToolUse":
+        if acp:
+            call = obj(event["toolCall"])
+            name, fields = call["name"], obj(call.get("args", {}))
+        else:
+            name = event["tool_name"]
+            fields = (
+                obj(event.get("tool_input", {}))
+                if isinstance(event.get("tool_input", {}), dict)
+                else {}
+            )
+        require(isinstance(name, str) and name)
+        reading = read_only(name, fields)
+        if reading and (not child or "refresh" not in str(fields)):
+            return None
     try:
-        if inspection and (not child or "refresh" not in str(fields)):
+        slot = session(loc, child)
+        current = obj(files.read_state(slot))
+        if not current:
+            if not in_scope:
+                return None
+            current = start(policy, loc, slot)
+        if current["origin"] != origin(policy):
+            # Other projects' hooks defer to the starting project's handler.
+            # A missing original policy cannot silently authorize this project.
+            if in_scope and not policy_file_exists(loc, current):
+                return MISSING
             return None
-        slot = session(policy, loc, child)
-        if inspection:
+        if kind == "SessionStart":
+            return None if current.get("ready") else MISSING
+        if reading:
             return None
+        if policy["runtime"] != runtime_stamp():
+            return "The installed ticket guard changed. Review harness hooks ticket status before editing."
         return authorize(policy, loc, slot, deadline)
     except Problem as issue:
         if issue.code == "ineligible":
             return ELIGIBILITY
         if issue.code in ("no_session", "unknown_child"):
+            if not in_scope:
+                return None
             return "This agent has no verifiable session. Open its own session and run harness tk refresh ISSUE."
         raise
+
+
+def policy_file_exists(loc: paths.HarnessPaths, current: Document) -> bool:
+    token = current["origin"]
+    return bool(
+        re.fullmatch(r"[a-f0-9]{64}", token)
+        and (loc.config / FEATURE / (token + ".json")).is_file()
+    )
 
 
 def abort(*_: object) -> None:
@@ -462,22 +508,27 @@ def abort(*_: object) -> None:
 
 
 def main() -> None:
-    acp = sys.argv[-1] == "antigravity"
+    acp = sys.argv[-2] == "antigravity"
+    kind = sys.argv[-1]
     signal.signal(signal.SIGALRM, abort)
     signal.alarm(CHECK_SECONDS)
     try:
-        _, file, digest, _ = sys.argv
+        _, file, digest, _, _ = sys.argv
         policy = load(Path(file), digest)
         loc = paths.resolve()
         require(policy_file(loc, Path(policy["roots"][0])) == Path(file))
         event = obj(json.load(sys.stdin.buffer, object_pairs_hook=unique))
+        require(event.get("hookEventName" if acp else "hook_event_name") == kind)
         reason = decide(event, policy, loc, acp, time.monotonic() + CHECK_SECONDS)
     except Exception:
         reason = UNAVAILABLE
     finally:
         signal.alarm(0)
     # Success must leave subsequent permissions and other hooks intact.
-    print(json.dumps(inbox.deny(acp, reason) if reason else {}))
+    if kind == "SessionStart":
+        print(json.dumps(inbox.context(kind, acp, reason or "")))
+    else:
+        print(json.dumps(inbox.deny(acp, reason) if reason else {}))
 
 
 if __name__ == "__main__":

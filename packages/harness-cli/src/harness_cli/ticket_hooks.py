@@ -24,7 +24,7 @@ from .guard import recovery_order
 from .probes import Check
 
 MARKER = "agent-harness-ticket-v1"
-EVENT = "PreToolUse"
+EVENTS = ("SessionStart", "PreToolUse")
 
 
 def plan(
@@ -77,8 +77,10 @@ def plan(
     }
 
 
-def spec(path: Path, doc: Document, target: hooks.Destination) -> settings.Registration:
-    marker = f"{MARKER}-{path.stem}"
+def spec(
+    path: Path, doc: Document, target: hooks.Destination, event: str = "PreToolUse"
+) -> settings.Registration:
+    marker = f"{MARKER}-{path.stem}-{event}"
     acp = target.provider == "antigravity"
     root = doc["roots"][0]
     argv = [
@@ -89,11 +91,16 @@ def spec(path: Path, doc: Document, target: hooks.Destination) -> settings.Regis
         str(path),
         reader.stamp(doc),
         target.provider,
+        event,
     ]
     if not all(s.isprintable() for s in (root, *argv)):
         raise ValueError
     # A missing interpreter or module must also produce a provider-native refusal.
-    fallback = json.dumps(inbox.deny(acp, gate.UNAVAILABLE))
+    fallback = json.dumps(
+        inbox.deny(acp, gate.UNAVAILABLE)
+        if event == "PreToolUse"
+        else inbox.context(event, acp, gate.UNAVAILABLE)
+    )
     command = (
         f"# {marker}\n"
         + shlex.join(argv)
@@ -101,12 +108,12 @@ def spec(path: Path, doc: Document, target: hooks.Destination) -> settings.Regis
         + shlex.quote(fallback)
     )
     handler = {"type": "command", "command": command, "timeout": gate.CHECK_SECONDS + 5}
-    return settings.Registration(
-        EVENT,
-        (marker,),
-        {"matcher": ".*", "hooks": [handler]},
-        marker if acp else "hooks",
+    group: Document = (
+        handler if acp and event == "SessionStart" else {"hooks": [handler]}
     )
+    if event == "PreToolUse":
+        group["matcher"] = ".*"
+    return settings.Registration(event, (marker,), group, marker if acp else "hooks")
 
 
 def registered(
@@ -134,15 +141,22 @@ def registered(
         if latest != doc:
             raise ValueError
 
-    def inspect(t: hooks.Destination) -> settings.Change:
+    def inspect(t: hooks.Destination, ev: str) -> settings.Change:
         return settings.plan(
-            t.path, base / "receipts", remove=remove, registration=spec(policy, doc, t)
+            t.path,
+            base / "receipts" / ev,
+            remove=remove,
+            registration=spec(policy, doc, t, ev),
         )
 
-    changes = {t: inspect(t) for t in targets}
-    for t, c in changes.items():
-        recovery_order(t.path, {EVENT: c})
-        if not remove and (c.disabled or c.status == "moved"):
+    orders: dict[hooks.Destination, tuple[str, ...]] = {}
+    for target in targets:
+        todo = {
+            event: inspect(target, event)
+            for event in (reversed(EVENTS) if remove else EVENTS)
+        }
+        orders[target] = recovery_order(target.path, todo)
+        if not remove and any(c.disabled or c.status == "moved" for c in todo.values()):
             raise ValueError
     applied: list[str] = []
     checks: list[Check] = []
@@ -152,38 +166,51 @@ def registered(
         if not policy.exists() or inbox.read_source(policy) != raw:
             files.atomic_write(policy, raw)
             applied.append("Saved the reviewed ticket requirement.")
-    for target, c in changes.items():
-        if action != "status" and (
-            c.before != c.after or c.receipt or c.forget or c.planned_stage
-        ):
-            config.ensure_state_dir(c.state)
-            c.save()
-            applied.append(
-                target.name
-                + " ticket check "
-                + ("removed." if remove else "synchronized.")
-            )
+    for target, order in orders.items():
+        if action != "status":
+            for event in order:
+                change = inspect(target, event)
+                if (
+                    change.before != change.after
+                    or change.receipt
+                    or change.forget
+                    or change.planned_stage
+                ):
+                    config.ensure_state_dir(change.state)
+                    change.save()
+                    applied.append(
+                        f"{target.name} {event} ticket check "
+                        + ("removed." if remove else "synchronized.")
+                    )
         if remove:
             continue
-        current = inspect(target)
-        ok = current.status == "current" and not current.planned_stage
+        ok = all(
+            (current := inspect(target, event)).status == "current"
+            and not current.planned_stage
+            for event in EVENTS
+        )
         label = "registered" if ok else "missing or changed"
         if ok and target.provider == "codex":
             try:
                 rows = codex.listings(target.path.parent, [root, *extra])
-                expected = spec(policy, doc, target).entry["hooks"][0]["command"]
+                expected = {ev: spec(policy, doc, target, ev).entry for ev in EVENTS}
 
-                def trusted(row: Document) -> bool:
-                    matched = [h for h in row["hooks"] if h.get("command") == expected]
+                def trusted(row: Document, event: str) -> bool:
+                    matched = [
+                        h
+                        for h in row["hooks"]
+                        if h.get("command") == expected[event]["hooks"][0]["command"]
+                    ]
                     if len(matched) != 1 or row.get("errors") or row.get("disabled"):
                         return False
                     item = matched[0]
                     return (
                         item["enabled"] is True
                         and item["trustStatus"] == "trusted"
-                        and item["eventName"] == "preToolUse"
+                        and item["eventName"] == event[0].lower() + event[1:]
                         and item["source"] == "user"
-                        and item["matcher"] == ".*"
+                        and (item.get("matcher") or "")
+                        == expected[event].get("matcher", "")
                         and item["handlerType"] == "command"
                         and item["async"] is False
                         and target.path.samefile(item["sourcePath"])
@@ -192,7 +219,7 @@ def registered(
                 ok = (
                     len(rows) == len(doc["roots"])
                     and {row["cwd"] for row in rows} == set(doc["roots"])
-                    and all(map(trusted, rows))
+                    and all(trusted(r, e) for r in rows for e in EVENTS)
                 )
                 label = "enabled and trusted" if ok else "requires native trust review"
             except hooks.ERRORS:

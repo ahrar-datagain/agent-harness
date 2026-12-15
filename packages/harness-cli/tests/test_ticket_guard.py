@@ -131,7 +131,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     def listing(path: Path, folders: list[Path]) -> list[Obj]:
         source = path / "hooks.json"
-        entry = json.loads(source.read_text())["hooks"]["PreToolUse"][0]
+        groups = json.loads(source.read_text())["hooks"]
         return [
             {
                 "cwd": str(folder),
@@ -139,14 +139,16 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                     {
                         "command": entry["hooks"][0]["command"],
                         "enabled": True,
-                        "eventName": "preToolUse",
+                        "eventName": event[0].lower() + event[1:],
                         "source": "user",
                         "sourcePath": str(source),
                         "handlerType": "command",
                         "async": False,
                         "trustStatus": "trusted",
-                        "matcher": entry["matcher"],
+                        "matcher": entry.get("matcher"),
                     }
+                    for event, rows in groups.items()
+                    for entry in rows
                 ],
             }
             for folder in folders
@@ -194,7 +196,13 @@ def run(provider: str, folder: Path, name: str, **fields: Any) -> Obj:
     data = json.loads(target.path.read_bytes())
     acp = provider == "antigravity"
     group = (
-        next(k for k in data if k.startswith(ticket_hooks.MARKER)) if acp else "hooks"
+        next(
+            k
+            for k in data
+            if k.startswith(ticket_hooks.MARKER) and "PreToolUse" in data[k]
+        )
+        if acp
+        else "hooks"
     )
     handler = next(
         g["hooks"][0]
@@ -263,8 +271,7 @@ def test_refresh_is_explicit_and_per_agent(
         assert field in read
     assert not check()
     config = paths.resolve()
-    policy = gate.locate(config, project)
-    slot = gate.session(policy, config)
+    slot = gate.session(config)
     saved = slot.read_text()
     assert (
         PRIVATE not in saved
@@ -280,7 +287,9 @@ def test_refresh_is_explicit_and_per_agent(
     assert "corrected recipient" in capsys.readouterr().out and not check()
     monkeypatch.setenv("T3CODE_THREAD_ID", "another-agent")
     assert check() == inbox.deny(provider == "antigravity", gate.MISSING)
-    assert not run(provider, home, "Edit")
+    assert run(provider, home, "Edit") == inbox.deny(
+        provider == "antigravity", gate.MISSING
+    )
     monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-lead")
     monkeypatch.setenv("CODEX_SUBAGENT_ID", "child")
     assert check() == inbox.deny(provider == "antigravity", gate.MISSING)
@@ -462,26 +471,32 @@ def test_wrong_key_never_leaves_previous_selection_active(project: Path) -> None
     assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
 
 
-def test_edits_from_elsewhere_still_match_the_protected_target(project: Path) -> None:
+def test_one_ticket_follows_the_starting_agent_across_projects(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     register(project)
     other = project.parent / "other"
     (other / ".git").mkdir(parents=True)
-    file = project / "lib/message.py"
+    file = other / "message.py"
+    assert not run("claude", other, "Write", file_path=str(project / "file"))
     assert run(
-        "codex", other, "apply_patch", command=f"*** Update File: {file}\n"
+        "codex", project, "apply_patch", command=f"*** Update File: {file}\n"
     ) == inbox.deny(False, gate.MISSING)
-    assert run("claude", other, "Edit", file_path=str(file)) == inbox.deny(
-        False, gate.MISSING
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert not run(
+        "codex", project, "apply_patch", command=f"*** Update File: {file}\n"
     )
-    assert run("antigravity", other, "write_file", Path=str(file)) == inbox.deny(
-        True, gate.MISSING
+    assert not run("codex", project, "Bash", workdir=str(other), command="make install")
+    assert not run("claude", other, "Edit", file_path=str(file))
+    simulate(project.parent, version=5)
+    assert "changed since v4" in str(
+        run("antigravity", other, "write_file", Path=str(file))
     )
-    assert run(
-        "codex", other, "Bash", workdir=str(project), command="make install"
-    ) == inbox.deny(False, gate.MISSING)
-    assert run("codex", other, "Bash", workdir=str(project), command="git status") == {}
-    assert run("claude", other, "Write", file_path=str(other / "x")) == {}
-    assert not (project.parent / "calls").exists()
+    monkeypatch.chdir(other)
+    assert harness_cli.main(["tk", "refresh"]) == 0
+    assert not run("claude", other, "Edit", file_path=str(file))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "unrelated")
+    assert not run("claude", other, "Edit", file_path=str(file))
 
 
 def test_child_refresh_does_not_replace_the_parent(
@@ -492,10 +507,10 @@ def test_child_refresh_does_not_replace_the_parent(
     doc = gate.locate(cfg, project)
     monkeypatch.setenv("CODEX_THREAD_ID", "parent")
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
-    parent = gate.session(doc, cfg)
+    parent = gate.session(cfg)
     before = parent.read_bytes()
     monkeypatch.setenv("CODEX_THREAD_ID", "native-child")
-    assert gate.session(doc, cfg) != parent
+    assert gate.session(cfg) != parent
     assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
     assert harness_cli.main(["tk", "refresh", "EX-2"]) == 3
     assert parent.read_bytes() == before
@@ -544,3 +559,64 @@ def test_rollout_observation_and_file_inspection() -> None:
     assert read_command("kubectl rollout status deployment/web")
     assert read_command("kubectl --context demo -n apps get pods")
     assert not read_command("kubectl --context demo rollout restart deployment/web")
+
+
+def test_start_survives_resume_and_another_enrolled_workspace(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    register(project)
+    other = project.parent / "unrelated"
+    (other / "lib/.git").mkdir(parents=True)
+    (other / ".git").mkdir()
+    register(other)
+    cfg = paths.resolve()
+    first = gate.locate(cfg, project)
+    second = gate.locate(cfg, other)
+
+    def event(doc: Obj, directory: Path, kind: str) -> str | None:
+        payload: Obj = {
+            "cwd": str(directory),
+            "hook_event_name": kind,
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(other / "lib/module.py")},
+        }
+        return gate.decide(payload, doc, cfg, False, time.monotonic() + 15)
+
+    assert event(first, project, "SessionStart") == gate.MISSING
+    assert event(second, other, "SessionStart") is None
+    assert event(first, other, "PreToolUse") == gate.MISSING
+    monkeypatch.chdir(other)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    before = gate.session(cfg)
+    assert json.loads(before.read_text())["origin"] == gate.origin(first)
+    calls = project.parent / "calls"
+    calls.write_text("")
+    assert event(second, other, "SessionStart") is None
+    assert event(second, other, "PreToolUse") is None and not calls.read_text()
+    assert event(first, other, "PreToolUse") is None
+    assert len(calls.read_text().splitlines()) == 3
+    simulate(project.parent, version=5)
+    assert "changed since v4" in str(event(first, other, "PreToolUse"))
+    assert harness_cli.main(["tk", "refresh", "--workspace", str(other), "EX-1"]) == 0
+    assert json.loads(before.read_text())["origin"] == gate.origin(second)
+    assert event(first, project, "PreToolUse") is None
+    assert event(second, project, "PreToolUse") is None
+
+
+def test_independent_roots_share_one_selection_and_check_once(project: Path) -> None:
+    roots = [project / "lib", project / "frontend", project / "ops/deploy"]
+    for folder in roots:
+        (folder / ".git").mkdir(exist_ok=True, parents=True)
+    cfg = paths.resolve()
+    doc = ticket_hooks.plan(
+        cfg, project, roots, "EX", "example", ["working"], project.parent / "reader"
+    )
+    report, _ = ticket_hooks.registered(cfg, doc, "add")
+    assert len(report) == 3 and all(c.state == "ok" for c in report)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    for folder in [project, *roots]:
+        assert not run("codex", folder, "apply_patch", command="proposed")
+    simulate(project.parent, version=5)
+    assert "changed since v4" in str(run("claude", roots[-1], "Edit"))

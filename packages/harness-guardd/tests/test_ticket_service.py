@@ -1004,6 +1004,7 @@ def test_conditional_guard_binds_exact_issue_identity_and_project(
     monkeypatch.setenv("XDG_STATE_HOME", str(service.home / "state"))
     loc = paths.resolve()
     policy: Document = {
+        "roots": [str(service.home)],
         "project": "EX",
         "tenant": "demo",
         "statuses": ["working"],
@@ -1022,7 +1023,7 @@ def test_conditional_guard_binds_exact_issue_identity_and_project(
         }
     }
     service.tag = '"v8-example"'
-    slot = gate.session(policy, loc)
+    slot = gate.session(loc)
     gate.refresh(loc, policy, slot, "EX-1")
     assert service.requests[-1][2]["if-none-match"] == service.tag
     assert gate.authorize(policy, loc, slot, time.monotonic() + 10) is None
@@ -1062,12 +1063,13 @@ def test_refresh_cannot_finish_after_a_newer_selection(
     monkeypatch.setenv("XDG_STATE_HOME", str(service.home / "state"))
     loc = paths.resolve()
     policy: Document = {
+        "roots": [str(service.home)],
         "project": "EX",
         "tenant": "demo",
         "statuses": ["working"],
         "client": "",
     }
-    slot = gate.session(policy, loc)
+    slot = gate.session(loc)
 
     def competing(*args: object) -> Document:
         files.update_state(slot, lambda _: {"key": "EX-2", "ready": False})

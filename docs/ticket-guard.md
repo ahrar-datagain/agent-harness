@@ -5,6 +5,20 @@ before changing files or starting another write. The requirement is optional
 per workspace. Once enabled, each covered agent session needs its own
 successful read. Installing skills by itself leaves agent settings alone.
 
+## One starting project per task
+
+The session starts with the project that owns the task. Its ticket follows
+the agent through a parent checkout, nested repositories, deployment files
+and edits in other projects. Changing a directory, target file or tool does
+not change that binding. Only the starting project checks the ticket. An
+unrelated project does not ask for a second ticket on the same task.
+
+List all valid starting repositories when you configure the project. A
+separate session starting in another protected project needs its own read.
+To deliberately start a different task in an already running session, use
+`harness tk refresh --workspace /work/other XY-21`. Confirm that you have
+authority to work there. A ticket never grants access to another repository.
+
 ## Work on a ticket
 
 From the checkout where you will edit, run
@@ -60,7 +74,7 @@ Repeat `--allow-status` for another work state. A closed issue never grants
 permission. Confirmation is tied to the exact preview. After reviewing the
 selected roots, profiles, service and status IDs, repeat the command with
 `--apply-sha256` followed by the printed digest. The adapter installs a
-separate PreToolUse hook for each existing profile. It also works without
+SessionStart and PreToolUse hooks for each existing profile. It also works without
 the optional inbox reader or a project-specific command guard.
 
 If your organization already uses an authenticated ticket MCP client, add
@@ -118,7 +132,7 @@ It holds no issue text, agent prompts or raw conversation IDs.
 ## Limits and verification
 
 This checks new tool calls that the provider exposes through PreToolUse.
-Claude Code, Codex and Antigravity use different event shapes. Check actual
+SessionStart records the task origin. A first protected write or explicit refresh can also establish it. Claude Code, Codex and Antigravity use different event shapes. Check actual
 provider behavior after upgrades. Unknown shell commands and tools are
 treated as potential writes. Use the provider's file viewer or simple
 read commands when a compound command is held.

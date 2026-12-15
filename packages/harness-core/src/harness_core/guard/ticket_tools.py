@@ -2,9 +2,7 @@
 
 import os
 import re
-import shlex
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from . import shell
 
@@ -284,80 +282,3 @@ def read_only(name: str, fields: dict[str, Any]) -> bool:
     if name.startswith("mcp__"):
         return name.rsplit("__", 1)[-1] in MCP_READS
     return False
-
-
-def targets(cwd: Path, name: str, fields: dict[str, Any]) -> set[Path]:
-    """Collect actual local target directories once, before consulting the service."""
-
-    def resolve(base: Path, value: str) -> Path:
-        return (base / Path(value).expanduser()).resolve()
-
-    directories = {cwd}
-    base = cwd
-    for field in ("cwd", "workdir", "Cwd", "working_directory"):
-        value = fields.get(field)
-        if isinstance(value, str) and value:
-            base = resolve(cwd, value)
-            directories.add(base)
-    paths = {
-        value
-        for k in (
-            "path",
-            "file_path",
-            "notebook_path",
-            "Path",
-            "TargetFile",
-            "destination",
-            "source",
-            "filePath",
-        )
-        if isinstance(value := fields.get(k), str) and value and "://" not in value
-    }
-    for key in ("paths", "files", "edits"):
-        values = fields.get(key)
-        if isinstance(values, list):
-            for entry in cast(list[Any], values):
-                if isinstance(entry, str):
-                    paths.add(entry)
-                elif isinstance(entry, dict):
-                    for key in ("path", "file_path", "filePath"):
-                        item = cast(dict[str, Any], entry).get(key)
-                        if isinstance(item, str):
-                            paths.add(item)
-    text = (
-        fields.get("command")
-        or fields.get("cmd")
-        or fields.get("CommandLine")
-        or fields.get("patch")
-        or fields.get("input")
-    )
-    if isinstance(text, str):
-        if name == "apply_patch" or "*** Begin Patch" in text:
-            paths.update(
-                p.strip()
-                for p in re.findall(
-                    r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
-                    text,
-                    re.M,
-                )
-            )
-        if name in SHELL_TOOLS:
-            try:
-                lexer = shlex.shlex(text, posix=True, punctuation_chars=";|&<>")
-                lexer.whitespace_split = True
-                words = list(lexer)
-            except ValueError:
-                words = []
-            for i, word in enumerate(words):
-                if i and words[i - 1] in ("cd", "-C", "--directory"):
-                    base = resolve(base, word)
-                    directories.add(base)
-                elif "/" in word and not word.startswith("-") and "://" not in word:
-                    paths.add(str(base / Path(word).expanduser()))
-    parents = {Path(path).expanduser().parent for path in paths if path}
-    directories.update((base / parent).resolve() for parent in parents)
-    # Include the resolved destination of an individual linked file, too.
-    directories.update(
-        (base / path).resolve().parent for path in paths if (base / path).is_symlink()
-    )
-    return directories
