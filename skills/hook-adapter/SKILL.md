@@ -49,6 +49,13 @@ contract. A preview binds the reviewed scripts, adapter, roots and agent
 profiles. With authorization, repair approved definitions with `harness hooks sync`. A successful
 repair cannot certify that an existing provider session read a message.
 
+When a project requires current tickets, inspect `harness hooks ticket status`.
+Use `harness tk refresh ISSUE` inside the session that will edit. Review the
+returned scope, comments, assignment and decisions. Reassess after any
+change. A reassigned or closed ticket cannot authorize further edits.
+Keep inspections available. Never repeat an uncertain external write
+automatically. Confirm missing, changed and refreshed cases on each host.
+
 ## 3. Prove the draft before activation
 
 Replay the cases against the reviewed adapter in a disposable profile.

@@ -5,6 +5,10 @@ explicitly. A compaction or a new conversation does not file a ticket.
 When a service is connected, it supplies the workflow and official issue keys.
 Without a connection, Harness can keep a private text record on this machine.
 
+Projects can [require a fresh ticket before each agent write](ticket-guard.md).
+Use `harness tk refresh ISSUE` in the editing session after an assignment,
+comment or scope change. An offline draft cannot authorize an edit.
+
 ## Save a ticket during an outage
 
 From the harness checkout, use the same command with or without a service.
