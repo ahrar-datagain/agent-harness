@@ -1,11 +1,13 @@
 """Filesystem and index operations shared by the standalone memory tools."""
 
+import ctypes
 import fcntl
 import hashlib
 import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -80,10 +82,57 @@ def notes(root: Path):
                 yield path.relative_to(root).as_posix(), path
 
 
-def write(path: Path, source: str | bytes | Path) -> None:
-    """Publish a complete file in one rename. Keep the time of a copied note."""
+def revision(path: Path):
+    return digest(path) if regular(path) else None
+
+
+def exchange(a: Path, b: Path) -> None:
+    # Same exchange operation as harness_core.skills.swap. These standalone
+    # scripts also run on hosts without the Harness package.
+    name = "renameat2" if sys.platform == "linux" else "renameatx_np"
+    rename = getattr(ctypes.CDLL(None, use_errno=True), name, None)
+    if rename is None:
+        raise OSError("atomic exchange unavailable on this host")
+    fd = os.open(a.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if rename(fd, os.fsencode(a.name), fd, os.fsencode(b.name), 2):
+            raise OSError(ctypes.get_errno(), "cannot exchange files")
+    finally:
+        os.close(fd)
+
+
+def publish(temp: Path, path: Path, expected: str | None) -> None:
+    """Never discard a concurrent save, even one racing the last comparison."""
+    if revision(path) != expected:
+        raise ValueError(f"{path} changed, retry")
+    if expected is None:
+        os.link(temp, path, follow_symlinks=False)
+        return
+    candidate = temp.lstat()
+    exchange(temp, path)
+    # The displaced file is authoritative. Detect a save after the last check.
+    try:
+        if revision(temp) == expected:
+            return
+        exchange(temp, path)
+        if not os.path.samestat(candidate, temp.lstat()):
+            raise ValueError("the destination changed again")
+    except BaseException:
+        # Keep both versions even if a second concurrent edit prevented rollback.
+        raise RuntimeError(f"review {path} and the preserved copy {temp}") from None
+    raise ValueError(
+        f"{path} changed during publication, review the newer copy and retry"
+    )
+
+
+_AUTO = object()
+
+
+def write(path: Path, source: str | bytes | Path, *, expected=_AUTO) -> None:
+    """Publish a complete file and keep the time of a copied note."""
     directory(path.parent, create=True)
-    regular(path)
+    if expected is _AUTO:
+        expected = revision(path)
     fd, temp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as target:
@@ -103,9 +152,13 @@ def write(path: Path, source: str | bytes | Path) -> None:
                 os.utime(temp, ns=(before.st_atime_ns, before.st_mtime_ns))
             else:
                 target.write(source.encode() if isinstance(source, str) else source)
-        os.replace(temp, path)
-    finally:
+        publish(Path(temp), path, expected)
+    except RuntimeError:
+        raise
+    except BaseException:
         Path(temp).unlink(missing_ok=True)
+        raise
+    Path(temp).unlink(missing_ok=True)
 
 
 def digest(path: Path) -> str:
@@ -146,8 +199,9 @@ def index_notes(
     root: Path, candidates: set[str], hints: dict[str, str] | None = None
 ) -> int:
     index, memory = root / INDEX, root / PRIMARY
-    prior = index.read_text() if regular(index) else ""
-    text = memory.read_text() if regular(memory) else ""
+    before_index, before_memory = revision(index), revision(memory)
+    prior = index.read_text() if before_index else ""
+    text = memory.read_text() if before_memory else ""
     missing = candidates - links(prior) - links(text) - {INDEX, PRIMARY}
     rows = []
     for rel in sorted(missing):
@@ -159,7 +213,7 @@ def index_notes(
         )
     if rows:
         prior = (prior or "# Notes merged from other machines").rstrip("\n")
-        write(index, prior + "\n\n" + "\n".join(rows) + "\n")
+        write(index, prior + "\n\n" + "\n".join(rows) + "\n", expected=before_index)
     # Also repair a previous interruption between publishing the index and its pointer.
     if rows or prior:
         lines = text.splitlines(keepends=True)
@@ -169,5 +223,9 @@ def index_notes(
             first = (lines[0].rstrip("\r\n") + "\n") if lines else ""
             if len((first + POINTER).encode()) > LIMIT_BYTES:
                 first = ""
-            write(memory, first + POINTER + "".join(lines[1:] if first else lines))
+            write(
+                memory,
+                first + POINTER + "".join(lines[1:] if first else lines),
+                expected=before_memory,
+            )
     return len(rows)

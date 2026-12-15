@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from memory_files import component, directory, regular, write
+from memory_files import component, directory, regular, revision, write
 
 FOLDER = "agent-memory"
 TAILNETS = (
@@ -115,6 +115,7 @@ def main() -> None:
     if my_id != local_id(path):
         raise ValueError("selected machine does not match this Syncthing identity")
     folder_path = str(directory(args.folder))
+    initial = revision(path)
     root = ET.parse(path).getroot()
     gui, opts = root.find("gui"), root.find("options")
     if root.tag != "configuration" or gui is None or opts is None:
@@ -195,7 +196,7 @@ def main() -> None:
     v = ET.SubElement(f, "versioning", {"type": "staggered"})
     ET.SubElement(v, "param", {"key": "maxAge", "val": "2592000"})
     ET.SubElement(v, "cleanupIntervalS").text = "3600"
-    write(path, ET.tostring(root, encoding="utf-8"))
+    write(path, ET.tostring(root, encoding="utf-8"), expected=initial)
     print(
         f"{me}: listen tcp://{my_ip}:22000, devices={len(machines)}, folder={folder_path}"
     )

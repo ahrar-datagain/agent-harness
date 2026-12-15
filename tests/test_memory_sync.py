@@ -376,3 +376,65 @@ def test_first_machine_only_when_explicit_and_prepared(tmp_path: Path) -> None:
     invoke(home, SERVER, "--seeded", "first")
     assert (memory / "projects/demo/note.md").read_text() == "kept"
     assert "agent-memory-drain.timer" not in (home / "calls").read_text()
+
+
+def test_publication_keeps_an_edit_racing_the_final_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import runpy
+
+    module = runpy.run_path(str(TOOLS / "memory_files.py"))
+    path = put(tmp_path / "note.md", "earlier")
+    original = module["exchange"]
+    calls = 0
+
+    def race(left: Path, right: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            right.write_text("saved by another writer")
+        original(left, right)
+
+    monkeypatch.setitem(module["write"].__globals__, "exchange", race)
+    with pytest.raises(ValueError, match="changed"):
+        module["write"](path, "import")
+    assert path.read_text() == "saved by another writer"
+    assert calls == 2
+
+
+def test_bad_global_link_cannot_activate_a_scheduled_job(tmp_path: Path) -> None:
+    home = tmp_path.resolve()
+    project, old, dest = paths(home)
+    put(home / "agent-memory/CLAUDE.md", "shared")
+    put(dest / "MEMORY.md", "shared index")
+    (home / ".claude/CLAUDE.md").symlink_to(put(home / "separate", "manual"))
+    invoke(home, LINK, "plan", f"demo={project}")
+    invoke(home, LINK, "link", f"demo={project}", fails=True)
+    put(old / "from-local.md", "new")
+    invoke(home, LINK, "scheduled")
+    assert not (project / ".claude/settings.local.json").exists()
+    assert not (dest / "from-local.md").exists()
+
+
+def test_scheduled_failure_does_not_skip_other_projects(tmp_path: Path) -> None:
+    home = tmp_path.resolve()
+    project, old, dest = paths(home)
+    moved = home / "moved"
+    moved.mkdir()
+    invoke(home, LINK, "plan", f"first={moved}", f"demo={project}")
+    invoke(home, LINK, "link", f"demo={project}")
+    moved.rename(home / "new-name")
+    put(old / "from-local.md", "new")
+    invoke(home, LINK, "scheduled", fails=True)
+    assert (dest / "from-local.md").read_text() == "new"
+
+
+def test_legacy_mode_change_is_not_a_new_note(tmp_path: Path) -> None:
+    home = tmp_path.resolve()
+    project, old, dest = paths(home)
+    original = put(old / "topic.md", "read once")
+    invoke(home, LINK, "link", f"demo={project}")
+    (dest / "topic.md").unlink()
+    original.chmod(0o400)
+    invoke(home, LINK, "drain", f"demo={project}")
+    assert not (dest / "topic.md").exists()
