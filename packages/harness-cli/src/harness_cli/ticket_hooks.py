@@ -99,13 +99,11 @@ def spec(path: Path, doc: Document, target: hooks.Destination) -> settings.Regis
         raise ValueError
     # A missing interpreter or module must also produce a provider-native refusal.
     fallback = json.dumps(inbox.deny(acp, gate.UNAVAILABLE))
-    q = shlex.quote(root)
     command = (
-        f'# {marker}\ncase "$PWD" in {q}|{q}/*) '
+        f"# {marker}\n"
         + shlex.join(argv)
         + " || printf '%s\\n' "
         + shlex.quote(fallback)
-        + " ;; *) printf '%s\\n' '{}' ;; esac"
     )
     handler = {"type": "command", "command": command, "timeout": gate.CHECK_SECONDS + 5}
     return settings.Registration(

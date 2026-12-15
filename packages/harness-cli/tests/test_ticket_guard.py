@@ -45,13 +45,13 @@ for line in sys.stdin:
             result=data["row"]
         elif name=="list_decisions":
             assert args["issue"]=="EX-1"
-            result={"decisions":[{"issue_key":"EX-1","state":"answered","question":"Which owner?","answer":"Revised owner","version":2}],"next":None}
+            result={"decisions":[{"id":"d","issue_key":"EX-1","state":"answered","question":"Which owner?","answer":"Revised owner","version":2}],"next":None}
             if data.get("race"):
                 data["row"]["version"]+=1
                 (home/"server").write_text(json.dumps(data))
         elif name=="list_issue_comments":
             assert args["key"]=="EX-1" and args["cursor"]=="older"
-            result={"comments":[{"body":"older comment"}],"next":None}
+            result={"comments":[{"id":"old","body":"older comment"}],"next":None}
         else:raise AssertionError
         answer={"content":[{"type":"text","text":json.dumps(result)}]}
     print(json.dumps({"jsonrpc":"2.0","id":call["id"],"result":answer}),flush=True)
@@ -86,7 +86,11 @@ def simulate(home: Path, **fields: Any) -> Obj:
             "due_at": "2031-02-01T22:00:00Z",
             "permissions": {"edit": True},
             "assignee": {"person": {"id": "p"}},
-            "comments": {"items": [{"body": PRIVATE}], "next": "older"},
+            "comments": {
+                "items": [{"id": "new", "body": PRIVATE}],
+                "next": "older",
+                "total": 2,
+            },
             "current_worker": {
                 "conversation": {"kind": "t3", "thread_id": "private-thread"}
             },
@@ -456,3 +460,87 @@ def test_wrong_key_never_leaves_previous_selection_active(project: Path) -> None
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
     assert harness_cli.main(["tk", "refresh", "OTHER-2"]) == 3
     assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+
+
+def test_edits_from_elsewhere_still_match_the_protected_target(project: Path) -> None:
+    register(project)
+    other = project.parent / "other"
+    (other / ".git").mkdir(parents=True)
+    file = project / "lib/message.py"
+    assert run(
+        "codex", other, "apply_patch", command=f"*** Update File: {file}\n"
+    ) == inbox.deny(False, gate.MISSING)
+    assert run("claude", other, "Edit", file_path=str(file)) == inbox.deny(
+        False, gate.MISSING
+    )
+    assert run("antigravity", other, "write_file", Path=str(file)) == inbox.deny(
+        True, gate.MISSING
+    )
+    assert run(
+        "codex", other, "Bash", workdir=str(project), command="make install"
+    ) == inbox.deny(False, gate.MISSING)
+    assert run("codex", other, "Bash", workdir=str(project), command="git status") == {}
+    assert run("claude", other, "Write", file_path=str(other / "x")) == {}
+    assert not (project.parent / "calls").exists()
+
+
+def test_child_refresh_does_not_replace_the_parent(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(project)
+    cfg = paths.resolve()
+    doc = gate.locate(cfg, project)
+    monkeypatch.setenv("CODEX_THREAD_ID", "parent")
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    parent = gate.session(doc, cfg)
+    before = parent.read_bytes()
+    monkeypatch.setenv("CODEX_THREAD_ID", "native-child")
+    assert gate.session(doc, cfg) != parent
+    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+    assert harness_cli.main(["tk", "refresh", "EX-2"]) == 3
+    assert parent.read_bytes() == before
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "native-acp")
+    event: Obj = {
+        "cwd": str(project),
+        "hookEventName": "PreToolUse",
+        "rootConversationId": "parent",
+        "conversationId": "native-acp",
+        "toolCall": {"name": "write_file", "args": {"Path": "test"}},
+    }
+    assert gate.decide(event, doc, cfg, True, 0.0) == gate.MISSING
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    import time
+
+    assert gate.decide(event, doc, cfg, True, time.monotonic() + 15) is None
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
+    event["toolCall"] = {
+        "name": "run_command",
+        "args": {"CommandLine": "harness tk refresh EX-1"},
+    }
+    assert "verifiable session" in str(gate.decide(event, doc, cfg, True, 0.0))
+    assert parent.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "discussion",
+    [
+        {"total": 5, "items": [], "next": None},
+        {"total": 2, "items": [{"id": "same"}, {"id": "same"}], "next": None},
+        {"total": 1, "items": [{}], "next": None},
+        {"total": 2, "items": [{"id": "old"}], "next": "older"},
+    ],
+)
+def test_refresh_needs_every_comment_once(project: Path, discussion: Obj) -> None:
+    register(project)
+    simulate(project.parent, comments=discussion)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+
+
+def test_rollout_observation_and_file_inspection() -> None:
+    assert not read_command("file -C -m demo.magic")
+    assert read_command("file -b name.txt")
+    assert read_command("kubectl rollout status deployment/web")
+    assert read_command("kubectl --context demo -n apps get pods")
+    assert not read_command("kubectl --context demo rollout restart deployment/web")

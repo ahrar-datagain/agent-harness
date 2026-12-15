@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import files, inbox, paths
-from harness_core.guard.ticket_tools import read_only
+from harness_core.guard.ticket_tools import read_only, targets
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
@@ -61,42 +61,42 @@ def locate(config: paths.HarnessPaths, cwd: Path) -> Document:
 def session(policy: Document, config: paths.HarnessPaths, child: object = None) -> Path:
     # Never use the OS account as the session. A delegated thread must read
     # the issue independently even when it shares its parent's directory.
-    who = next(
-        (
-            (key, os.environ[key])
-            for key in (
-                "T3CODE_THREAD_ID",
-                "CODEX_THREAD_ID",
-                "CODEX_SESSION_ID",
-                "CLAUDE_CODE_SESSION_ID",
-                "ANTIGRAVITY_CONVERSATION_ID",
-            )
-            if os.getenv(key, "").strip()
-        ),
-        None,
-    )
-    if not who:
+    markers = {
+        name: os.environ[name]
+        for name in (
+            "T3CODE_THREAD_ID",
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "CLAUDE_CODE_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+        )
+        if os.getenv(name, "").strip()
+    }
+    if not markers:
         raise Problem("no_session")
-    sub = next(
-        (
-            os.environ[k]
-            for k in (
-                "CLAUDE_CODE_AGENT_ID",
-                "CLAUDE_CODE_SUBAGENT_ID",
-                "CODEX_SUBAGENT_ID",
-            )
-            if os.getenv(k)
-        ),
-        None,
-    )
-    if child and child != sub:
+    children = {
+        name: os.environ[name]
+        for name in (
+            "CLAUDE_CODE_AGENT_ID",
+            "CLAUDE_CODE_SUBAGENT_ID",
+            "CODEX_SUBAGENT_ID",
+        )
+        if os.getenv(name, "").strip()
+    }
+    # A provider-native child may inherit the parent's T3 ID. Its native
+    # conversation is part of the key on both the CLI and pre-tool paths.
+    if (
+        child
+        and child not in children.values()
+        and child != markers.get("ANTIGRAVITY_CONVERSATION_ID")
+    ):
         raise Problem("unknown_child")
     return (
         config.state
         / FEATURE
         / stamp(policy)
         / "sessions"
-        / (stamp([who, sub]) + ".json")
+        / (stamp([markers, children]) + ".json")
     )
 
 
@@ -172,6 +172,8 @@ def pages(
 ) -> Iterator[Document]:
     cursor = None
     seen: set[str] = set()
+    ids: set[str] = set()
+    total = None
     while True:
         if first is not None:
             rows = first["items"]
@@ -181,13 +183,23 @@ def pages(
             page = reader.page(kind, key, cursor)
             rows = page[kind]
         require(type(rows) is list)
+        if "total" in page:
+            count = page["total"]
+            require(
+                type(count) is int and count >= 0 and (total is None or total == count)
+            )
+            total = count
         for value in cast(list[Any], rows):
             item = obj(value)
+            item_id = item["id"]
+            require(isinstance(item_id, str) and item_id and item_id not in ids)
+            ids.add(item_id)
             if kind == "decisions":
                 require(item["issue_key"] == key)
             yield item
         cursor = page["next"]
         if cursor is None:
+            require(total is None or len(ids) == total)
             return
         require(isinstance(cursor, str) and cursor and cursor not in seen)
         seen.add(cursor)
@@ -379,8 +391,6 @@ def decide(
     if not isinstance(raw, str) or not os.path.isabs(raw):
         raise Problem("invalid_input")
     cwd = Path(raw).resolve(strict=True)
-    if inbox.owner(cwd, policy["roots"]) is None:
-        return None
     if acp:
         require(event["hookEventName"] == "PreToolUse")
         call = obj(event["toolCall"])
@@ -394,7 +404,17 @@ def decide(
             else {}
         )
     require(isinstance(name, str) and name)
-    if read_only(name, fields):
+    inspection = read_only(name, fields)
+    if inspection and "refresh" not in str(
+        fields.get("command") or fields.get("cmd") or fields.get("CommandLine") or ""
+    ):
+        return None
+    # A direct edit, patch or workdir can select another protected project.
+    # Each applicable profile checks its own receipt once per operation.
+    if not any(
+        inbox.owner(path, policy["roots"]) is not None
+        for path in targets(cwd, name, fields)
+    ):
         return None
     child = event.get("agent_id")
     if (
@@ -404,7 +424,12 @@ def decide(
     ):
         child = event.get("conversationId") or True
     try:
-        return authorize(policy, loc, session(policy, loc, child), deadline)
+        if inspection and (not child or "refresh" not in str(fields)):
+            return None
+        slot = session(policy, loc, child)
+        if inspection:
+            return None
+        return authorize(policy, loc, slot, deadline)
     except Problem as issue:
         if issue.code == "ineligible":
             return ELIGIBILITY
