@@ -1,180 +1,205 @@
-"""Point Claude Code at the shared ~/agent-memory, and drain notes still written to old folders.
-
-usage: memory_link.py link  <key>=<project dir> ...   # seed if new, set autoMemoryDirectory,
-                                                       # link CLAUDE.md, drain
-       memory_link.py drain <key>=<project dir> ...   # only copy newer notes from old folders
-
-Old folders (~/.claude/projects/<slug>/memory) are never deleted or changed. A note there that
-is newer than the shared copy, or missing from it, is copied in. MEMORY.md is never overwritten
-after seeding; notes that no index lists are added to merged-index.md.
-"""
+"""Link an approved project or drain notes written by pre-migration sessions."""
 
 import json
 import os
 import re
-import shutil
-import socket
 import sys
-import time
+import tempfile
 from pathlib import Path
 
-HOME = Path.home()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from memory_files import (
+    INDEX,
+    PRIMARY,
+    component,
+    digest,
+    directory,
+    index_notes,
+    lock,
+    notes,
+    preserve,
+    regular,
+    write,
+)
+
+HOME = Path.home().resolve()
 SHARED = HOME / "agent-memory"
 BACKUP = HOME / "agent-memory-backup"
-HOST = socket.gethostname().split(".")[0]
-LINK = re.compile(r"\]\(([^)\s]+\.md)\)")
-POINTER = "- [More notes merged from other machines](merged-index.md) — notes not listed here\n"
-
-
-def slug(p: Path) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "-", str(p))
+PLAN = HOME / ".config/agent-memory/projects.json"
 
 
 def old_dir(project: Path) -> Path:
-    return HOME / ".claude" / "projects" / slug(project) / "memory"
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(project))
+    return HOME / ".claude" / "projects" / slug / "memory"
 
 
-def front(p: Path) -> tuple[str, str]:
-    text = p.read_text(errors="replace")[:1500]
-    name = re.search(r"^name:\s*(.+)$", text, re.M)
-    desc = re.search(r"^description:\s*(.+)$", text, re.M)
-    return (
-        name.group(1).strip().strip('"') if name else p.stem,
-        desc.group(1).strip().strip('"') if desc else "",
-    )
-
-
-def linked(p: Path) -> set[str]:
-    return set(LINK.findall(p.read_text(errors="replace"))) if p.exists() else set()
-
-
-def add_pointer(memory_md: Path) -> None:
-    lines = (
-        memory_md.read_text().splitlines(keepends=True) if memory_md.exists() else []
-    )
-    if not any("(merged-index.md)" in x for x in lines):
-        memory_md.write_text("".join(lines[:1] + [POINTER] + lines[1:]))
+def settings_for(project: Path) -> tuple[Path, dict]:
+    folder = project / ".claude"
+    if os.path.lexists(folder):
+        directory(folder)
+    path = folder / "settings.local.json"
+    raw = path.read_text() if regular(path) else ""
+    data = json.loads(raw) if raw.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"expected a settings object in {path}")
+    return path, data
 
 
 def drain(key: str, project: Path) -> int:
-    old, dst = old_dir(project), SHARED / "projects" / key
-    if not old.is_dir() or old.is_symlink() or not dst.is_dir():
+    """Commit a checkpoint once, after publishing the notes, index and pointer.
+
+    A retry before that point can rebuild any missing links from the same
+    input. A later delete on a peer must not resurrect an unchanged old note.
+    """
+    old = old_dir(project)
+    target = SHARED / "projects" / component(key)
+    if not os.path.lexists(old) or not os.path.lexists(target):
         return 0
-    # Notes copied but not yet indexed survive a failed run in this pending list.
-    pending_file = BACKUP / f"pending-{key}.json"
-    pending: set[str] = (
-        set(json.loads(pending_file.read_text())) if pending_file.exists() else set()
-    )
+    directory(target)
+    checkpoint = BACKUP / f"drain-{key}.json"
+    previous = json.loads(checkpoint.read_text()) if regular(checkpoint) else {}
+    if not isinstance(previous, dict):
+        raise ValueError(f"invalid checkpoint {checkpoint}")
+    # Older installs could have an interrupted pending list. Only paths
+    # actually found under the old project are eligible for indexing.
+    legacy = BACKUP / f"pending-{key}.json"
+    seen = {}
+    changed = set()
     copied = 0
-    for p in old.rglob("*"):
-        rel = p.relative_to(old).as_posix()
-        if not p.is_file() or rel == "MEMORY.md" or p.name == ".DS_Store":
+    for rel, src in notes(old):
+        if rel in (PRIMARY, INDEX):
             continue
-        q = dst / rel
-        if q.exists() and q.stat().st_mtime >= p.stat().st_mtime:
+        st = src.stat()
+        seen[rel] = [st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino]
+        if previous.get(rel) == seen[rel]:
             continue
-        if not q.exists() and rel.endswith(".md"):
-            pending.add(rel)
-            BACKUP.mkdir(parents=True, exist_ok=True)
-            pending_file.write_text(json.dumps(sorted(pending)))
-        q.parent.mkdir(parents=True, exist_ok=True)
-        tmp = q.with_name(f".{q.name}.memsync-tmp")
-        shutil.copy2(p, tmp)
-        os.replace(tmp, q)
+        dst = target / rel
+        directory(dst.parent, create=True)
+        changed.add(rel)
+        if regular(dst):
+            if dst.stat().st_mtime_ns >= st.st_mtime_ns or digest(dst) == digest(src):
+                continue
+            preserve(BACKUP / "conflicts" / key / "before-drain" / rel, dst)
+        write(dst, src)
         copied += 1
-    idx, mem = dst / "merged-index.md", dst / "MEMORY.md"
-    known = linked(mem) | linked(idx)
-    rows = []
-    for rel in sorted(pending):
-        if rel in known or not (dst / rel).exists():
-            continue
-        name, desc = front(dst / rel)
-        rows.append(
-            f"- [{name}]({rel})"
-            + (f" — {desc}" if desc else "")
-            + f" ({HOST}, {time.strftime('%Y-%m-%d')})"
-        )
-    if rows:
-        head = (
-            idx.read_text()
-            if idx.exists()
-            else "# Notes merged from other machines\n\n"
-        )
-        idx.write_text(head.rstrip("\n") + "\n" + "\n".join(rows) + "\n")
-        add_pointer(mem)
-    if pending_file.exists():
-        pending_file.unlink()
+    if changed or regular(legacy):
+        index_notes(target, changed)
+    if previous != seen:
+        write(checkpoint, json.dumps(seen, sort_keys=True))
+    if regular(legacy):
+        legacy.unlink()
     return copied
 
 
 def link(key: str, project: Path) -> None:
-    target = SHARED / "projects" / key
+    target = SHARED / "projects" / component(key)
+    settings, data = settings_for(project)
     old = old_dir(project)
-    if not target.exists() or not any(target.iterdir()):
-        target.mkdir(parents=True, exist_ok=True)
-        if old.is_dir():
-            shutil.copytree(old, target, dirs_exist_ok=True)
-            print(f"  {key}: seeded shared memory from {old}")
-    settings = project / ".claude" / "settings.local.json"
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    raw = settings.read_text() if settings.exists() else ""
-    data = json.loads(raw) if raw.strip() else {}
+    # An empty project after a successful import may reflect a peer's deletion.
+    if not os.path.lexists(target) or not any(directory(target).iterdir()):
+        directory(target.parent, create=True)
+        if os.path.lexists(old) and not regular(BACKUP / f"drain-{key}.json"):
+            with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+                seed = Path(stage) / key
+                seed.mkdir(mode=0o700)
+                for rel, source in notes(old):
+                    write(seed / rel, source)
+                os.replace(seed, target)
+        else:
+            directory(target, create=True)
     if data.get("autoMemoryDirectory") != str(target):
-        if settings.exists():
-            shutil.copy2(
-                settings, settings.with_name("settings.local.json.bak-memsync")
-            )
+        if regular(settings):
+            preserve(BACKUP / "settings" / key / "settings.local.json", settings)
         data["autoMemoryDirectory"] = str(target)
-        settings.write_text(json.dumps(data, indent=2) + "\n")
-    print(f"  {key}: {settings} -> {target}")
+        write(settings, json.dumps(data, indent=2) + "\n")
+    print(f"{key}: {settings} -> {target}")
 
 
 def link_claude_md() -> None:
     live, shared = HOME / ".claude" / "CLAUDE.md", SHARED / "CLAUDE.md"
-    if not shared.exists():
-        print("  CLAUDE.md: shared copy missing, skipped")
+    if not regular(shared):
+        print("CLAUDE.md: shared copy missing, skipped")
         return
-    if not (live.is_symlink() and os.readlink(live) == str(shared)):
-        if live.exists() or live.is_symlink():
-            BACKUP.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(
-                live,
-                BACKUP / f"CLAUDE.md.{HOST}.{time.strftime('%Y%m%d%H%M%S')}",
-                follow_symlinks=True,
-            )
-            live.unlink()
-        live.parent.mkdir(parents=True, exist_ok=True)
-        live.symlink_to(shared)
-    print(f"  CLAUDE.md -> {shared}")
-    # Extra Claude accounts (~/.claude-<name>) read their own CLAUDE.md.
-    for prof in sorted(HOME.glob(".claude-*")):
-        if not (prof.is_dir() and (prof / ".claude.json").exists()):
+    directory(live.parent, create=True)
+    if live.is_symlink() and live.resolve() != shared:
+        raise ValueError(f"{live} points elsewhere, review it before linking")
+    if not live.is_symlink():
+        if regular(live):
+            preserve(BACKUP / "CLAUDE.md", live)
+        # Replacing a regular file must not leave the live rules absent on error.
+        with tempfile.TemporaryDirectory(dir=live.parent) as stage:
+            tmp = Path(stage) / "CLAUDE.md"
+            tmp.symlink_to(shared)
+            os.replace(tmp, live)
+    for profile in sorted(HOME.glob(".claude-*")):
+        if profile.is_symlink() or not (profile / ".claude.json").is_file():
             continue
-        pc = prof / "CLAUDE.md"
-        if pc.is_symlink() and Path(os.path.realpath(pc)) == shared.resolve():
+        extra = profile / "CLAUDE.md"
+        if extra.is_symlink() and extra.resolve() == shared:
             continue
-        if pc.exists() or pc.is_symlink():
+        if os.path.lexists(extra):
             print(
-                f"  WARNING {pc} is its own file or points elsewhere; left as is, merge it by hand"
+                f"WARNING {extra} points elsewhere or has its own instructions, left unchanged"
             )
-            continue
-        pc.symlink_to(live)
+        else:
+            extra.symlink_to(live)
+
+
+def projects(args: list[str]) -> dict[str, Path]:
+    result = {}
+    used = set()
+    for arg in args:
+        key, _, name = arg.partition("=")
+        if not name or component(key) in result:
+            raise ValueError("use distinct KEY=PROJECT arguments")
+        project = directory(Path(name))
+        if old_dir(project) in used:
+            raise ValueError("two projects would share a legacy memory directory")
+        if any(
+            project.is_relative_to(p) or p.is_relative_to(project)
+            for p in (SHARED, BACKUP)
+        ):
+            raise ValueError("keep the memory and backup folders outside projects")
+        result[key] = project
+        used.add(old_dir(project))
+    return result
 
 
 def main() -> None:
-    mode, pairs = sys.argv[1], [a.split("=", 1) for a in sys.argv[2:]]
-    if mode not in ("link", "drain"):
-        sys.exit(__doc__)
-    for key, proj in pairs:
-        project = Path(os.path.expanduser(proj))
+    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "drain", "plan", "scheduled"):
+        raise ValueError("usage: memory_link.py link|drain KEY=PROJECT ...")
+    mode, args = sys.argv[1], sys.argv[2:]
+    if mode == "scheduled":
+        if args or not regular(PLAN):
+            raise ValueError("expected a local drain plan")
+        args = json.loads(PLAN.read_bytes())
+        if not isinstance(args, list) or not all(isinstance(s, str) for s in args):
+            raise ValueError("invalid drain plan")
+    if not args and mode not in ("plan", "scheduled"):
+        raise ValueError("supply at least one KEY=PROJECT")
+    mapping = projects(args)
+    if mode == "plan":
+        write(PLAN, json.dumps([f"{k}={p}" for k, p in mapping.items()]))
+        return
+    with lock(BACKUP):
+        for key, project in mapping.items():
+            if mode == "scheduled":
+                _, settings = settings_for(project)
+                if settings.get("autoMemoryDirectory") != str(
+                    SHARED / "projects" / key
+                ):
+                    continue  # Joining machine still waiting for the initial sync.
+            if mode == "link":
+                link(key, project)
+            count = drain(key, project)
+            if count or mode == "link":
+                print(f"{key}: drained {count} notes")
         if mode == "link":
-            link(key, project)
-        n = drain(key, project)
-        if n or mode == "link":
-            print(f"  {key}: drained {n} notes from the old folder")
-    if mode == "link":
-        link_claude_md()
+            link_claude_md()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

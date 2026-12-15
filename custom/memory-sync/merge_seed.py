@@ -1,151 +1,118 @@
-"""Build <out_root>/<key> from several machines' Claude memory folders, once, before sync starts.
+"""Merge memory folders once. Run before starting synchronization."""
 
-The first source is the base and keeps its MEMORY.md. A file in another source is added when
-new. For a same-name file with different bytes the newest copy wins, whatever the source order,
-and every losing copy is kept under <backup_root>/conflicts/. Notes the base index does not
-list go into merged-index.md, linked by one line near the top of MEMORY.md, so the pointer stays
-inside Claude's 200-line / 25 KB load limit. Sources are never modified.
-
-usage: merge_seed.py <out_root> <backup_root> <key> <base_host>=<dir> [<host>=<dir> ...]
-"""
-
-import hashlib
-import re
-import shutil
+import os
 import sys
+import tempfile
 from pathlib import Path
 
-LINK = re.compile(r"\]\(([^)\s]+\.md)\)")
-POINTER = "- [More notes merged from other machines](merged-index.md) — {n} notes not listed here\n"
-LIMIT_LINES, LIMIT_BYTES = 200, 25_000
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from memory_files import (
+    INDEX,
+    LIMIT_BYTES,
+    LIMIT_LINES,
+    PRIMARY,
+    component,
+    digest,
+    directory,
+    index_notes,
+    links,
+    lock,
+    notes,
+    preserve,
+    regular,
+    write,
+)
 
 
-def files(root: Path) -> dict[str, Path]:
-    return {
-        p.relative_to(root).as_posix(): p
-        for p in root.rglob("*")
-        if p.is_file() and p.name != ".DS_Store"
-    }
-
-
-def digest(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def index_lines(memory_md: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
-    if memory_md.exists():
-        for line in memory_md.read_text(errors="replace").splitlines():
-            for target in LINK.findall(line):
-                out.setdefault(target, line.strip())
-    return out
-
-
-def front(p: Path) -> tuple[str, str]:
-    text = p.read_text(errors="replace")[:1500]
-    name = re.search(r"^name:\s*(.+)$", text, re.M)
-    desc = re.search(r"^description:\s*(.+)$", text, re.M)
-    return (
-        name.group(1).strip().strip('"') if name else p.stem,
-        desc.group(1).strip().strip('"') if desc else "",
-    )
-
-
-def add_pointer(memory_md: Path, line: str) -> None:
-    """Put the pointer second, so it loads even when the index is near Claude's limit."""
-    lines = (
-        memory_md.read_text().splitlines(keepends=True) if memory_md.exists() else []
-    )
-    if any("(merged-index.md)" in x for x in lines):
-        return
-    memory_md.write_text("".join(lines[:1] + [line] + lines[1:]))
-
-
-def main() -> None:
-    out_root, backup_root, key = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-    sources = [(s.split("=", 1)[0], Path(s.split("=", 1)[1])) for s in sys.argv[4:]]
-    base_host, base_dir = sources[0]
-    if not base_dir.is_dir():
-        sys.exit(f"base source {base_dir} is missing; refusing to merge without it")
-    out = out_root / key
-    if out.exists() and any(out.iterdir()):
-        sys.exit(f"{out} is not empty; refusing to overwrite")
-    out.mkdir(parents=True, exist_ok=True)
-    backup_root.mkdir(parents=True, exist_ok=True)
-
+def merge(out: Path, backup: Path, key: str, sources: dict[str, Path]) -> None:
+    base = next(iter(sources))
     candidates: dict[str, list[tuple[str, Path]]] = {}
-    for host, d in sources:
-        if not d.is_dir():
-            print(f"{key}: source {host}={d} missing, skipped")
-            continue
-        for rel, p in files(d).items():
-            if rel == "MEMORY.md" and host != base_host:
-                continue
-            candidates.setdefault(rel, []).append((host, p))
+    hints: dict[str, str] = {}
+    for host, folder in sources.items():
+        for rel, path in notes(folder):
+            candidates.setdefault(rel, []).append((host, path))
+            if rel == PRIMARY and host != base:
+                for line in path.read_text(errors="replace").splitlines():
+                    for target in links(line):
+                        hints.setdefault(target, line.strip())
 
-    base_files = set(files(base_dir))
-    added: list[str] = []
-    replaced: list[str] = []
-    for rel, copies in candidates.items():
-        host, winner = max(copies, key=lambda c: c[1].stat().st_mtime)
-        if rel == "MEMORY.md":
-            host, winner = next(c for c in copies if c[0] == base_host)
-        win_hash = digest(winner)
-        for lose_host, p in copies:
-            if p is not winner and digest(p) != win_hash:
-                dst = backup_root / "conflicts" / key / lose_host / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
-        if rel not in base_files:
-            added.append(rel)
-        elif host != base_host:
-            replaced.append(f"{host}:{rel}")
-        dst = out / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(winner, dst)
-
-    base_index = index_lines(base_dir / "MEMORY.md")
-    other_lines: dict[str, str] = {}
-    for _, d in sources[1:]:
-        for target, line in index_lines(d / "MEMORY.md").items():
-            other_lines.setdefault(target, line)
-    unlisted = sorted(r for r in added if r.endswith(".md") and r not in base_index)
-    if unlisted:
-        rows = []
-        for rel in unlisted:
-            line = other_lines.get(rel)
-            if not line:
-                name, desc = front(out / rel)
-                line = f"- [{name}]({rel})" + (f" — {desc}" if desc else "")
-            rows.append(line if line.startswith("-") else f"- {line}")
-        (out / "merged-index.md").write_text(
-            "# Notes merged from other machines\n\n"
-            "These notes exist only in another machine's memory and are not listed in MEMORY.md.\n"
-            "Read the ones that match the task. Move a note's line into MEMORY.md when it matters often.\n\n"
-            + "\n".join(rows)
-            + "\n"
+    added, replaced = [], []
+    for rel, copies in sorted(candidates.items()):
+        # Preserve the base's index and use a stable tie break for equal timestamps.
+        host, winner = max(
+            copies, key=lambda pair: (pair[1].stat().st_mtime_ns, pair[0])
         )
-        add_pointer(out / "MEMORY.md", POINTER.format(n=len(unlisted)))
+        if rel in (PRIMARY, INDEX):
+            host, winner = next(
+                (pair for pair in copies if pair[0] == base), (host, winner)
+            )
+        if len(copies) > 1 or (rel == PRIMARY and host != base):
+            win_hash = digest(winner)
+            for other, source in copies:
+                if (rel == PRIMARY and host != base) or (
+                    other != host and digest(source) != win_hash
+                ):
+                    preserve(backup / "conflicts" / key / other / rel, source)
+        if rel == PRIMARY and host != base:
+            continue
+        if not any(other == base for other, _ in copies):
+            added.append(rel)
+        elif host != base:
+            replaced.append(f"{host}:{rel}")
+        write(out / rel, winner)
 
-    mem = out / "MEMORY.md"
-    size = mem.stat().st_size if mem.exists() else 0
+    count = index_notes(out, set(candidates), hints)
+    mem = out / PRIMARY
+    size = mem.stat().st_size if regular(mem) else 0
     lines = len(mem.read_text().splitlines()) if size else 0
-    (backup_root / f"report-{key}.txt").write_text(
+    write(
+        backup / f"report-{key}.txt",
         f"added {len(added)}\n  "
         + "\n  ".join(added)
         + f"\nnewer copy from another machine {len(replaced)}\n  "
         + "\n  ".join(replaced)
-        + "\n"
+        + "\n",
     )
     print(
         f"{key}: files={len(candidates)} added={len(added)} replaced={len(replaced)} "
-        f"unlisted={len(unlisted)} MEMORY.md={lines} lines/{size} bytes"
+        f"unlisted={count} MEMORY.md={lines} lines/{size} bytes"
     )
     if lines > LIMIT_LINES or size > LIMIT_BYTES:
-        print(
-            f"WARNING {key}: MEMORY.md is over Claude's load limit; trim it before linking"
-        )
+        print(f"WARNING {key}: trim the oversized MEMORY.md before linking")
+
+
+def main() -> None:
+    if len(sys.argv) < 5:
+        raise ValueError("usage: merge_seed.py OUT BACKUP KEY HOST=DIR [HOST=DIR ...]")
+    out_root, backup_root = (Path(s).expanduser().absolute() for s in sys.argv[1:3])
+    key = component(sys.argv[3])
+    sources: dict[str, Path] = {}
+    for pair in sys.argv[4:]:
+        host, _, path = pair.partition("=")
+        if not path or component(host) in sources:
+            raise ValueError("use distinct HOST=DIR sources")
+        sources[host] = directory(Path(path))
+    out = out_root / key
+    for folder in sources.values():
+        for dest in (out, backup_root):
+            if folder.is_relative_to(dest) or dest.is_relative_to(folder):
+                raise ValueError("source and destination overlap")
+    if backup_root.is_relative_to(out_root) or out_root.is_relative_to(backup_root):
+        raise ValueError("keep backups outside the shared projects tree")
+    directory(out_root, create=True)
+    with lock(backup_root):
+        if os.path.lexists(out) and any(directory(out).iterdir()):
+            raise ValueError(f"{out} is not empty, refusing to overwrite")
+        # A failed merge cannot leave a partial project for another machine to see.
+        with tempfile.TemporaryDirectory(dir=out_root) as stage:
+            project = Path(stage) / key
+            project.mkdir(mode=0o700)
+            merge(project, backup_root, key, sources)
+            os.replace(project, out)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))
