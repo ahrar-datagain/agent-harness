@@ -1,0 +1,4 @@
+{
+  "laptop": {"id": "<laptop device ID>", "address": "<laptop tailnet IP>"},
+  "server-a": {"id": "<server device ID>", "address": "<server tailnet IP>"}
+}
