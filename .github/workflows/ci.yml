@@ -76,5 +76,8 @@ jobs:
             cat tests/check_video_frames.py
           } | uv run --python 3.12 --script -
 
+      - name: Check delivery routing without a live agent
+        run: node --test integrations/t3-delivery/route.test.mjs
+
       - name: Tests
         run: uv run --no-sync pytest

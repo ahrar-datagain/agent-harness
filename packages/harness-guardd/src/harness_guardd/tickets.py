@@ -11,7 +11,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any, Never
+from typing import Any
 from urllib.parse import urlsplit
 
 from harness_core import leak, paths, project
@@ -20,10 +20,24 @@ from harness_host.accounts.proc import http_request
 from harness_host.accounts.sources.usage_cache import read_key
 from harness_host.accounts.sources.usage_doc import MAX_DOCUMENT_BYTES
 from harness_tickets.cli import ISSUE, PAGES, unique
-from harness_tickets.contract import Document, Problem, features, plan
+from harness_tickets.contract import (
+    PAGE_BYTES,
+    Document,
+    Operation,
+    Problem,
+    features,
+    invalid_number,
+    plan,
+)
+
+from .ticket_files import TicketFiles
 
 _HINTS = {
-    "unconfigured": "Set up [tickets] in your private user.toml.",
+    "request_pending": "Another worker is handling this request. Wait for its result before retrying with the same ID.",
+    "unconfigured": "Set up [tickets] in your private user.toml. Without a service, tk create saves private text locally.",
+    "local_storage": "Could not verify the local ticket file. Check private storage permissions and free space. Retain the request ID.",
+    "local_missing": "No such local ticket in this workspace. Use --local offline for tickets saved before setup.",
+    "local_only": "Saved locally by request.",
     "invalid_settings": "Check the ticket service settings and file permissions.",
     "server_unavailable": "This server does not offer ticket contract 1. No credential was sent.",
     "unsupported_contract": "The server and client need the same ticket contract.",
@@ -65,10 +79,6 @@ _REFUSALS = {
     (422, "bad_cursor"): "bad_cursor",
     (422, "feature_unavailable"): "feature_unavailable",
 }
-# A contract-sized page of 200 comments at the 256 KiB text allowance
-# measured 52,447,226 bytes. Two times that leaves room for metadata
-# and escaping, while limiting memory held by a faulty service response.
-PAGE_BYTES = 2 * 52_447_226
 _STATUS = {
     401: "key_refused",
     403: "access_denied",
@@ -84,9 +94,11 @@ def settings(loc: paths.HarnessPaths) -> Document:
     if conf is None:
         raise Problem("unconfigured")
     doc = tomllib.loads(conf.raw.decode("utf-8"))
-    data: Document = doc.get("tickets", {})
-    if type(data) is not dict or data.get("backend") != "service":
+    if "tickets" not in doc:
         raise Problem("unconfigured")
+    data: Document = doc["tickets"]
+    if type(data) is not dict or data.get("backend") != "service":
+        raise Problem("invalid_settings")
     if set(data) - {
         "backend",
         "base_url",
@@ -145,10 +157,6 @@ def actor(settings: Document) -> str:
     return result
 
 
-def invalid_number(_: str) -> Never:
-    raise Problem("invalid_response")
-
-
 class Service:
     def __init__(self, url: str, response_bytes: int = PAGE_BYTES):
         origin = urlsplit(url)
@@ -174,6 +182,9 @@ class Service:
         self.headers: dict[str, str] = {"Accept": "application/json"}
         self.deadline = time.monotonic() + 90
         self.response_bytes = response_bytes
+        self.write_started = False
+        self.etag: str | None = None
+        self.not_modified = False
 
     def send(
         self,
@@ -190,6 +201,8 @@ class Service:
             if route in ("/capabilities", "/whoami")
             else self.response_bytes
         )
+        if method != "GET":
+            self.write_started = True
         response = http_request(
             self.host,
             self.port,
@@ -217,10 +230,23 @@ class Service:
                 ),
                 file=sys.stderr,
             )
+        self.etag = response.etag
+        self.not_modified = False
+        if (
+            status == 304
+            and method == "GET"
+            and headers
+            and headers.get("If-None-Match") == self.etag
+            and self.etag
+        ):
+            self.not_modified = True
+            return {}
         if status == 404 and route == "/capabilities":
             raise Problem("server_unavailable", status=status)
         if status == 202:
             raise Problem("action_pending", status=status)
+        if 200 <= status < 300 and status not in (200, 201):
+            raise Problem("invalid_response", status=status)
         if status not in (200, 201):
             retry = response.retry_after or ""
             delay = int(retry) if retry.isascii() and retry.isdecimal() else None
@@ -259,6 +285,19 @@ class Service:
         return data
 
 
+def confirmed_key(issue: Document, project_key: str) -> str:
+    """Only an issue key in the requested project proves a creation."""
+    key = issue.get("key")
+    if (
+        type(key) is not str
+        or not re.fullmatch(ISSUE, key)
+        or key.partition("-")[0] != project_key
+        or issue.get("project", project_key) != project_key
+    ):
+        raise Problem("invalid_response")
+    return key
+
+
 def create_pages(
     service: Service, body: Document, headers: dict[str, str], size: int
 ) -> Document:
@@ -266,6 +305,7 @@ def create_pages(
     rows: list[Document] = body["issues"]
     root = uuid.UUID(headers["Idempotency-Key"])
     results: list[Document] = []
+    confirmed: set[str] = set()
     replays = 0
     for offset in range(0, len(rows), size):
         page = rows[offset : offset + size]
@@ -278,17 +318,21 @@ def create_pages(
                 headers=headers | {"Idempotency-Key": str(request)},
             )
             made: list[Document] = answer.get("issues", [])
-            if type(made) is not list or len(made) != len(page):
+            if (
+                type(made) is not list
+                or len(made) != len(page)
+                or any(type(row) is not dict for row in made)
+            ):
                 raise Problem("invalid_response")
+            keys = {confirmed_key(row, body["project"]) for row in made}
+            if len(keys) != len(page) or not confirmed.isdisjoint(keys):
+                raise Problem("invalid_response")
+            confirmed.update(keys)
             results.extend(made)
             replays += int(answer.get("replayed") is True)
         except Problem as exc:
             exc.completed = len(results)
-            exc.confirmed = [
-                row["key"]
-                for row in results
-                if type(row.get("key")) is str and re.fullmatch(ISSUE, row["key"])
-            ]
+            exc.confirmed = [row["key"] for row in results]
             if exc.completed and exc.status == 413:
                 exc.code = "partial_rejection"
             raise
@@ -304,10 +348,26 @@ def execute(job: Document) -> Document:
         offered = features(target.send("/capabilities"))
         return {"contract": "1", "features": sorted(offered), "authenticated": False}
     loc = paths.resolve()
-    cfg = settings(loc)
+    action = job["action"]
+    local = job.get("local")
+    create = action == "create" and not job.get("require_service")
+    try:
+        cfg = settings(loc)
+    except Problem as exc:
+        if exc.code != "unconfigured" or not (
+            create or action == "list" or local and action in ("view", "projects")
+        ):
+            raise
+        cfg = {}
+    if action == "projects" and local:
+        return TicketFiles(loc, cfg, job).projects()
+    if action == "list" and (local or not cfg):
+        return TicketFiles(loc, cfg, job).listing()
+    if action == "view" and local:
+        return TicketFiles(loc, cfg, job).view()
     tag = actor(cfg)
-    op = None if job["action"] == "doctor" else plan(job)
-    headers = {cfg["agent_header"]: tag}
+    op = None if action == "doctor" else plan(job)
+    headers: dict[str, str] = {}
     if op is not None:
         # Project/issue identifiers and cursors have a defined wire format.
         # Apply the private text policy to labels and content, not protocol words.
@@ -328,16 +388,79 @@ def execute(job: Document) -> Document:
             text["input"] = op.body
         if job.get("name"):
             text["name"] = job["name"]
+        prefixes = cfg.get("token_prefixes", [])
+        encoded = json.dumps(text, ensure_ascii=False) if prefixes else ""
         if (
             not leak.scan_fields(rules, text).ok
             or not leak.scan_fields(leak.Ruleset.local(), job.get("cursor", "")).ok
-            or any(
-                p in json.dumps(text, ensure_ascii=False)
-                for p in cfg.get("token_prefixes", [])
-            )
+            or any(p in encoded for p in prefixes)
         ):
             raise Problem("private_data")
+    # The same input screening above applies even with no configured service.
+    # An existing record is a local receipt, never permission to upload it.
+    fallback = TicketFiles(loc, cfg, job) if create else None
+    if fallback and cfg:
+        with fallback.attempt() as interrupted:
+            if interrupted:
+                recovered = fallback.create(tag, Problem("outcome_unknown"), sent=True)
+                assert recovered is not None
+                return recovered
+            return submit(job, loc, cfg, op, headers, tag, fallback)
+    return submit(job, loc, cfg, op, headers, tag, fallback)
+
+
+def submit(
+    job: Document,
+    loc: paths.HarnessPaths,
+    cfg: Document,
+    op: Operation | None,
+    headers: dict[str, str],
+    tag: str,
+    fallback: TicketFiles | None,
+) -> Document:
+    local = job.get("local")
+    if fallback:
+        reason = (
+            Problem("local_only") if local else None if cfg else Problem("unconfigured")
+        )
+        saved = fallback.create(tag, reason)
+        if saved is not None:
+            return saved
     service = Service(cfg["base_url"], cfg.get("response_bytes", PAGE_BYTES))
+    headers[cfg["agent_header"]] = tag
+    try:
+        return remote(job, loc, cfg, op, headers, service)
+    except Problem as exc:
+        if not fallback or not (
+            exc.code
+            in (
+                "server_unavailable",
+                "unsupported_contract",
+                "unreachable",
+                "server_busy",
+                "outcome_unknown",
+                "action_pending",
+            )
+            or service.write_started
+            and exc.code in ("response_too_large", "invalid_response")
+        ):
+            raise
+        try:
+            saved = fallback.create(tag, exc, sent=service.write_started)
+        except Problem as local_error:
+            if local_error.code == "local_storage":
+                # Losing the local copy cannot undo a confirmed remote page.
+                local_error.completed = exc.completed
+                local_error.confirmed = exc.confirmed
+            raise
+        assert saved is not None
+        return saved
+
+
+def identify(
+    loc: paths.HarnessPaths, cfg: Document, service: Service
+) -> tuple[Document, frozenset[str]]:
+    """Negotiate the public contract before opening the user's configured personal key."""
     offered = features(service.send("/capabilities"))
     key_path = Path(cfg.get("key_file", loc.tickets_key)).expanduser()
     if not key_path.is_absolute() or key_path.resolve() != key_path:
@@ -357,6 +480,18 @@ def execute(job: Document) -> Document:
     if who.get("key", {}).get("personal") is not True:
         raise Problem("personal_key_required")
     available = features(who.get("tickets", {})).intersection(offered)
+    return who, available
+
+
+def remote(
+    job: Document,
+    loc: paths.HarnessPaths,
+    cfg: Document,
+    op: Operation | None,
+    headers: dict[str, str],
+    service: Service,
+) -> Document:
+    _, available = identify(loc, cfg, service)
     if op is None:
         if not available:
             raise Problem("feature_unavailable")
@@ -393,6 +528,8 @@ def execute(job: Document) -> Document:
             raise Problem("invalid_response")
     elif job["action"] not in PAGES and type(reply[op.expects]) is not dict:
         raise Problem("invalid_response")
+    if job["action"] == "create":
+        confirmed_key(reply["issue"], job["key"])
     if job["action"] in PAGES:
         if (
             type(reply[op.expects]) is not list
@@ -418,10 +555,18 @@ def main() -> int:
             error["status"] = exc.status
         if exc.retry is not None:
             error["retry_after_seconds"] = exc.retry
+        result: Document = {}
         if exc.completed is not None:
             error["confirmed_issues"] = exc.completed
             if exc.confirmed:
-                print(json.dumps({"confirmed_keys": exc.confirmed}))
+                result["confirmed_keys"] = exc.confirmed
+        if exc.local is not None:
+            result["local"] = exc.local
+            error["hint"] = (
+                "Unconfirmed rows saved locally. Check the remote outcome before retrying an unchanged request with the same ID."
+            )
+        if result:
+            print(json.dumps(result, allow_nan=False), flush=True)
         if exc.code == "invalid_input":
             print(json.dumps(error), file=sys.stderr)
             return 2

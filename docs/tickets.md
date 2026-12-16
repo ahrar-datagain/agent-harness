@@ -1,9 +1,73 @@
-# Use a project ticket service
+# Create and find tickets
 
-Tickets stay in the team's existing workspace. The harness speaks version 1
-of the ticket API. The service supplies the project preset, current roles,
-allowed transitions and version numbers. Running the harness installer does
-not sign you in, create a project or upload any files.
+Use `harness tk create` to file a ticket. An agent needs to call this command
+explicitly. A compaction or a new conversation does not file a ticket.
+When a service is connected, it supplies the workflow and official issue keys.
+Without a connection, Harness can keep a private text record on this machine.
+
+Projects can [require a fresh ticket before each agent write](ticket-guard.md).
+Use `harness tk refresh ISSUE` in the editing session after an assignment,
+comment or scope change. An offline draft cannot authorize an edit.
+
+## Save a ticket during an outage
+
+From the harness checkout, use the same command with or without a service.
+Replace `EX` with the project key. The summary is the title. Keep details in
+the description and any project fields. Standard input keeps them out of
+command arguments.
+
+```sh
+printf '%s\n' '{"summary":"Check the import","description":"Compare the rows with the source file.","type":"task"}' | uv run harness tk create EX
+```
+
+- With no configured service, an unreachable service, or a missing ticket API,
+  the result includes `storage: local`, `delivery: not_sent`, a local issue key,
+  the request ID and the exact file path. Exit 0 confirms a **local save**.
+  Report the local ID and location to the person who requested the ticket.
+- If a write might already have reached the service, exit 3 remains an error.
+  The `local` object identifies the saved copy with `delivery: unconfirmed`.
+  For a failed batch, the file includes only rows whose creation is still
+  uncertain or outstanding. The confirmed count and available server keys
+  are recorded separately. Keep the original request for reconciliation.
+- Permission failures, missing keys, mismatched workspaces, rejected input
+  and failed privacy checks still return errors. A local write failure also
+  returns an error. Never report an official ticket without server confirmation.
+
+Use `create EX --local` to stay offline explicitly, or `create EX --require-service`
+to require a remote result and disable the fallback. These options are mutually
+exclusive. Saved tickets are never sent automatically. Repeating an unchanged
+request with the same `--request-id` in the same project and workspace returns
+its local receipt. Reusing the ID with different content fails. A new invocation
+without an ID is a new request.
+
+## Read the text files
+
+```sh
+uv run harness tk projects --local
+uv run harness tk list EX --local
+uv run harness tk list EX --local --date 2026-12-15 --zone Asia/Kolkata
+uv run harness tk view EX-LOCAL-00000000000000000000000000000001-1
+```
+
+Replace the example ID with a key from the list. `view` returns the full
+submitted details. The calendar filter uses the system time zone unless
+`--zone` names an IANA zone. Continue with the same flags and `--cursor`
+when `next` is present. Use `--local offline` on these read commands to
+find pre-setup records after connecting to a workspace.
+
+The default location is
+`~/.local/state/agent-harness/tickets/offline/<PROJECT>/<UTC-date>/`.
+With a configured service, a digest of its origin and workspace replaces
+`offline`. A custom `XDG_STATE_HOME` replaces `~/.local/state`. The first
+save creates the directories with mode 0700 and the files with mode 0600.
+Each submission produces one UTF-8 `.txt` file with readable, indented JSON.
+A batch shares a file and every issue has its own ID. Keep the hidden
+`.requests` receipts alongside the files. Manual edits invalidate checksums.
+
+The records are snapshots. They contain the submitted details and an opaque
+agent label. They do not capture chats, screenshots, credentials or raw session
+IDs from the agent. Edits, comments, transitions and links still need the
+service. Verify any uncertain outcome there before submitting anything again.
 
 ## Check the service first
 
@@ -143,16 +207,18 @@ For a lost response or a server error the outcome may be unknown. Do not
 change the page size or the input on an exact retry.
 
 Each write prints a request UUID on standard error. If the response is lost,
-retry the original request with `--request-id` and the **same UUID, input,
-session and batch size** within the service's replay window. Do not retry
+check the remote result. To retry a creation that has a local record,
+use `--require-service` after reconciling the original request. Repeat
+`--request-id` and the **same UUID, input, session and batch size** within
+the service's replay window. Do not retry
 with a new ID until you know what committed. A version conflict requires a
 fresh read and a new decision. The client never forces a stale write.
 A busy response includes the server's wait in seconds when available.
 
 An exit of 0 means the request completed. Exit 2 means invalid input. Exit 3
 means the service could not confirm the requested result. Commands do not
-follow redirects or queue writes for later. Ticket descriptions, comments
-and fields go through the local leak check. Add the optional private-name
+follow redirects or upload local records in the background. Ticket descriptions,
+comments and fields go through the local leak check. Add the optional private-name
 list described in [the skills guide](adding-a-skill.md#check-for-private-names).
 The list must be a regular file. It applies to free text and write content,
 including project names. Project selectors in read-only lookups are validated

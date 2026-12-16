@@ -75,9 +75,9 @@
     ],
     "hook-adapter": [
       {
-        "bytes": 3044,
+        "bytes": 3996,
         "path": "SKILL.md",
-        "sha256": "d5a68ef82dfc9275c9f1de66398571cec04bce3922445d7e164f7d3febb08a97"
+        "sha256": "a0b6807935af3352f83ac495fbacf8aa06dd6d293e7d6663f4d397f46751f8e3"
       },
       {
         "bytes": 429,

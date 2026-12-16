@@ -20,7 +20,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from . import guard, rules
+from . import guard, hooks, rules, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
@@ -377,6 +377,18 @@ def run(command: str, argv: Sequence[str]) -> int:
         default=-1,
     )
     result.checks.insert(last_agent + 1, guard.note())
+    inbox_checks, repaired = hooks.inspect(
+        paths.resolve(),
+        repair=command == "onboard" and bool(result.root and result.agents),
+    )
+    ticket_checks, ticket_repairs = ticket_hooks.inspect_all(
+        paths.resolve(),
+        repair=command == "onboard" and bool(result.root and result.agents),
+    )
+    result.checks.extend(ticket_checks)
+    changes.extend(ticket_repairs)
+    result.checks.extend(inbox_checks)
+    changes.extend(repaired)
     status = result.status()
     if argv:
         print(

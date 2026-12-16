@@ -1,0 +1,112 @@
+/** Deliver to one explicitly selected live project thread. No idle starts or restarts. */
+import { createHash } from "node:crypto";
+
+function requireState(ok) {
+  if (!ok) throw new Error("Cannot verify the active destination");
+}
+
+export async function deliver(call, input) {
+  const { threadId, projectId, batch, text, inspect } = input;
+  requireState(
+    [threadId, projectId].every((v) => typeof v === "string" && v.trim()),
+  );
+  const read = () =>
+    call("t3_thread_read", {
+      threadId,
+      limit: 1,
+      maxCharsPerItem: 32,
+      runLimit: 1,
+    });
+  const { thread } = await read();
+  requireState(
+    thread.threadId === threadId &&
+      thread.projectId === projectId &&
+      !thread.settled &&
+      !thread.archived &&
+      thread.status === "running" &&
+      thread.activeRunId,
+  );
+  if (inspect === true) return { verified: true, status: "running" };
+  requireState(
+    typeof batch === "string" &&
+      batch.trim() &&
+      typeof text === "string" &&
+      text.trim(),
+  );
+  const clientRequestId =
+    "inbox-" +
+    createHash("sha256")
+      .update(JSON.stringify([projectId, threadId, batch]))
+      .digest("hex");
+  const receipt = await call("t3_thread_send", {
+    threadId,
+    mode: "steer",
+    message: text,
+    clientRequestId,
+  });
+  requireState(
+    receipt.threadId === threadId &&
+      typeof receipt.runId === "string" &&
+      receipt.runId &&
+      typeof receipt.messageId === "string" &&
+      receipt.messageId &&
+      ["queued", "steered"].includes(receipt.delivery),
+  );
+  const result = {
+    threadId,
+    runId: receipt.runId,
+    messageId: receipt.messageId,
+    delivery: receipt.delivery,
+  };
+  if (receipt.delivery === "steered") {
+    requireState(receipt.runId === thread.activeRunId);
+    return result;
+  }
+  // A queue receipt alone is not delivery. Re-read before promotion so a
+  // concurrent operator promotion never leads to a second submission.
+  try {
+    const { thread: current } = await read();
+    if (
+      current.threadId !== threadId ||
+      current.projectId !== projectId ||
+      current.activeRunId !== thread.activeRunId ||
+      current.status !== "running" ||
+      current.settled ||
+      current.archived
+    )
+      return result;
+    // T3 pages queues in send order. Do not lose the last receipt of a long queue.
+    let cursor;
+    const visited = new Set();
+    do {
+      const queued = await call("t3_queue", {
+        action: "list",
+        threadId,
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (queued.items.some((item) => item.queuedRunId === receipt.runId)) {
+        const moved = await call("t3_queue", {
+          action: "promote_to_steer",
+          threadId,
+          queuedRunId: receipt.runId,
+          targetRunId: thread.activeRunId,
+        });
+        if (
+          moved.delivery === "steered" &&
+          moved.runId === thread.activeRunId
+        ) {
+          result.runId = thread.activeRunId;
+          result.delivery = "steered";
+        }
+        break;
+      }
+      cursor = queued.nextCursor;
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+    } while (cursor);
+  } catch {
+    // Preserve the receipt. The caller follows the message across a promotion.
+  }
+  return result;
+}
