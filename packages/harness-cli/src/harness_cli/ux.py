@@ -4,6 +4,7 @@ import argparse
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Never
 
 from harness_core import paths
 from harness_core.errors import HarnessError
@@ -23,10 +24,13 @@ def entry(
     return review_hooks.entry("ux", event, root, is_codex, acp)
 
 
+class UXParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise HarnessError("ux_arguments")
+
+
 def parser() -> argparse.ArgumentParser:
-    cli = argparse.ArgumentParser(
-        prog="harness ux", description=__doc__, allow_abbrev=False
-    )
+    cli = UXParser(prog="harness ux", description=__doc__, allow_abbrev=False)
     modes = cli.add_subparsers(dest="action", required=True)
     manage = modes.add_parser(
         "hooks",
@@ -264,12 +268,27 @@ def run(argv: Sequence[str]) -> int:
         HarnessError,
         RuntimeError,
     ) as exc:
-        reason = (
-            "pin"
-            if isinstance(exc, HarnessError) and exc.code == "ux_pin"
-            else "invalid"
+        code = exc.code if isinstance(exc, HarnessError) else ""
+        advice = {
+            "ux_arguments": "Check the command's --help for the required inputs.",
+            "ux_pin": "Check the independently approved digests against these exact inputs.",
+            "ux_session_unknown": "Run the command inside the agent session doing the work.",
+            "ux_not_enabled": "This workspace is not enabled. Inspect harness ux hooks show before choosing a root.",
+            "ux_ticket_changed": "An edit or plan change replaced the reminder. Read harness ux pending again.",
+        }
+        reason = code.removeprefix("ux_") if code in advice else "invalid"
+        print(
+            json.dumps(
+                {
+                    "status": "invalid",
+                    "reason": reason,
+                    "next": advice.get(
+                        code,
+                        "Check the file, schema and permissions against the guide in docs/ux.md.",
+                    ),
+                }
+            )
         )
-        print(json.dumps({"status": "invalid", "reason": reason}))
         return 2
     print(json.dumps(data, ensure_ascii=True, sort_keys=True, allow_nan=False))
     return 3 if data.get("status") in ("incomplete", "hold") else 0

@@ -295,3 +295,17 @@ def test_untrusted_event_and_foreign_paths(home: Path) -> None:
     (hooks.workspace(state, root) / "policy.json").write_text("null")
     assert "deny" in str(hooks.respond("PreToolUse", event, state))
     assert not (root / "Panel.tsx").exists()
+
+
+def test_off_and_invalid_arguments_are_actionable_and_private(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness_cli.main(["ux", "pending"]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "not_enabled"
+    assert (
+        harness_cli.main(["ux", "inspect", "--plan", "hidden text", "--private-value"])
+        == 2
+    )
+    msg, err = capsys.readouterr()
+    assert not err and "private-value" not in msg and "hidden text" not in msg
+    assert json.loads(msg)["reason"] == "arguments"

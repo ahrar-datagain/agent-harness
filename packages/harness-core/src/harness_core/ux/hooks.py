@@ -156,7 +156,7 @@ def update(
         value = _record(data)
         if ack is not None:
             if value.get("ticket") != ack:
-                raise ValueError
+                raise HarnessError("ux_ticket_changed")
             return {}
         signal = edit and not value.get("pending")
         return {
@@ -176,10 +176,12 @@ def local(
 ) -> dict[str, files.JSON]:
     folder = locate(state, root.resolve())
     if not folder:
-        raise ValueError
+        raise HarnessError("ux_not_enabled")
     mode, slot = session(folder, {})
-    if mode == "off" or slot is None:
-        raise ValueError
+    if mode == "off":
+        raise HarnessError("ux_not_enabled")
+    if slot is None:
+        raise HarnessError("ux_session_unknown")
     if plan is not None or ack is not None:
         update(slot, plan=plan, ack=ack)
     data = _record(files.read_state(slot, default={}))

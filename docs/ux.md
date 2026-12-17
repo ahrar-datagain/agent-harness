@@ -67,7 +67,8 @@ rules and who verified them in the private project record.
 The [pattern catalog](../skills/workflow-ux/references/example/patterns.json)
 classifies each component name as approved, specialized, legacy or deprecated.
 The inventory counts files in plan order, including a file once per matching
-pattern. One file can contain multiple signals. Add `--paths` for a private
+pattern. One file can contain multiple signals. Use `--include-scripts` for
+JavaScript and TypeScript helpers. Add `--paths` for a private
 list with names and migration guidance. Source matching uses tags and
 filename extensions. It can miss aliases, composed controls and generated
 markup, and mistake a comment for a component. Symlinks and common build
