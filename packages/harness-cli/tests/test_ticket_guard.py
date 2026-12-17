@@ -43,6 +43,19 @@ for line in sys.stdin:
         elif name=="get_issue":
             assert args["key"] in ("EX-1","EX-2")
             result=data["row"]
+        elif name in ("get_issue_context", "list_issue_work"):
+            assert args["key"]=="EX-1" and args["issue_version"]==data["row"]["version"]
+            result=data[name][args.get("cursor","first")]
+            if data.get("revoke"):
+                data["row"]["context_summary"]["visibility_hash"]="access-changed"
+                (home/"server").write_text(json.dumps(data))
+        elif name=="update_issue_context":
+            assert args["key"]=="EX-1" and args["expected_version"]==data["row"]["version"]
+            assert args["idempotency_key"]=="00000000-0000-4000-9000-000000000022"
+            (home/"sent").write_text(json.dumps(args))
+            data["row"]["version"]+=1
+            (home/"server").write_text(json.dumps(data))
+            result={"key":"EX-1","issue_version":data["row"]["version"],"changed":True}
         elif name=="list_decisions":
             assert args["issue"]=="EX-1"
             result={"decisions":[{"id":"d","issue_key":"EX-1","state":"answered","question":"Which owner?","answer":"Revised owner","version":2}],"next":None}
@@ -156,6 +169,295 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.setattr(codex, "listings", listing)
     return root
+
+
+def ticket_id(n: int) -> str:
+    return f"00000000-0000-4000-9000-{n:012d}"
+
+
+def delivery(home: Path) -> Obj:
+    summary = {
+        "issue_version": 3,
+        "updated_at": "2030-01-03T08:20:00Z",
+        "artifact_count": 2,
+        "artifacts_visible": True,
+        "visibility_hash": "visible",
+    }
+    work = {
+        "todo_count": 1,
+        "todo_done": 0,
+        "criterion_count": 1,
+        "criterion_met": 0,
+        "missing_definition": False,
+        "blocked_reasons": ["Review required"],
+    }
+    doc = simulate(home, work=work, context_summary=summary)
+    doc["who"]["tickets"]["features"] += [
+        "issues.context",
+        "issues.artifacts",
+        "issues.work",
+    ]
+    doc["who"]["can_call"] = [
+        "get_issue_context",
+        "update_issue_context",
+        "list_issue_work",
+        "get_issue",
+        "get_project",
+        "list_issue_comments",
+        "list_decisions",
+    ]
+    base: Obj = {"key": "EX-1", "issue_version": 4}
+    card = {
+        "objective": "Verify the imported amounts",
+        "in_progress": "Comparing rows",
+        "next_action": "Check the rounded total",
+        "issue_version": 3,
+        "updated_at": summary["updated_at"],
+        "source": {"id": "internal-source", "revision": 2},
+    }
+    first = {
+        "id": ticket_id(2),
+        "available": True,
+        "site_id": ticket_id(3),
+        "version_id": ticket_id(4),
+        "purpose": "Approved example",
+        "path": "report/index.html",
+        "name": "Report",
+        "newer_version": True,
+        "open_url": "https://example.org/view/approved",
+    }
+    context = {
+        **base,
+        "context": card,
+        "summary": summary,
+        "history": [{"private": "history-private"}],
+    }
+    doc["get_issue_context"] = {
+        "first": {**context, "artifacts": [first], "next": "later"},
+        "later": {
+            **context,
+            "artifacts": [
+                {
+                    "id": ticket_id(5),
+                    "available": False,
+                    "name": "unavailable-private",
+                    "open_url": "private-link",
+                }
+            ],
+            "next": None,
+        },
+    }
+    doc["list_issue_work"] = {
+        "first": {
+            **base,
+            "work": work,
+            "items": [
+                {
+                    "id": ticket_id(6),
+                    "kind": "criterion",
+                    "position": 1,
+                    "title": "Correct total",
+                    "state": "open",
+                    "human_required": True,
+                    "conversation": {"thread_id": "private-thread"},
+                }
+            ],
+            "next": "second",
+        },
+        "second": {
+            **base,
+            "work": work,
+            "items": [
+                {
+                    "id": ticket_id(7),
+                    "kind": "todo",
+                    "position": 1,
+                    "title": "Check invoice",
+                    "state": "in_progress",
+                }
+            ],
+            "next": None,
+        },
+    }
+    (home / "server").write_text(json.dumps(doc))
+    return doc
+
+
+def test_read_context_and_each_page_without_retaining_private_details(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    register(project)
+    home = project.parent
+    delivery(home)
+    capsys.readouterr()
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    out = capsys.readouterr().out
+    for yes in (
+        "Check the rounded total",
+        "Check invoice",
+        "Correct total",
+        "Approved example",
+        "https://example.org/view/approved",
+        '"newer_version": true',
+        '"available": false',
+        '"human_required": true',
+    ):
+        assert yes in out
+    for no in (
+        "internal-source",
+        "private-thread",
+        "history-private",
+        "unavailable-private",
+        "private-link",
+    ):
+        assert no not in out
+    assert (home / "calls").read_text().splitlines().count("get_issue_context") == 2
+    slot = gate.session(paths.resolve())
+    assert all(
+        v not in slot.read_text()
+        for v in (
+            "Check invoice",
+            "Approved example",
+            "rounded total",
+            "https://",
+            "visible",
+        )
+    )
+    before = (home / "calls").read_text()
+    assert not run("codex", project, "apply_patch")
+    assert (home / "calls").read_text()[len(before) :].splitlines() == [
+        "whoami",
+        "get_project",
+        "get_issue",
+    ]
+
+
+def test_brief_is_available_to_a_reader_and_never_arms_a_hook(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    register(project)
+    home = project.parent
+    data = delivery(home)
+    data["project"]["permissions"]["edit"] = False
+    data["row"]["permissions"]["edit"] = False
+    data["row"]["assignee"] = None
+    (home / "server").write_text(json.dumps(data))
+    capsys.readouterr()
+    assert harness_cli.main(["tk", "brief", "EX-1"]) == 0
+    out = capsys.readouterr().out
+    assert "Check the rounded total" in out and "Approved example" in out
+    assert "older comment" not in out and '"more"' in out
+    assert "private-thread" not in out
+    assert "get_issue_context" in (home / "calls").read_text()
+    assert "refresh" in str(run("claude", project, "Edit"))
+    assert harness_cli.main(["tk", "brief", "EX-1", "--full"]) == 0
+    assert "older comment" in capsys.readouterr().out
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+    assert read_command("harness tk brief EX-1")
+    assert not read_command(
+        "harness tk brief EX-1 --mcp-client /tmp/program --tenant example"
+    )
+    assert read_only("mcp__test__get_issue_context", {}) and read_only(
+        "mcp__test__list_issue_work", {}
+    )
+    assert not read_only("mcp__test__update_issue_context", {})
+    assert not read_command("harness tk handoff EX-1 --version 4")
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "version",
+        "scope",
+        "revoked",
+        "short",
+        "duplicate",
+        "loop",
+        "work_count",
+        "link",
+        "hidden",
+        "omitted",
+        "capability",
+        "unknown",
+    ],
+)
+def test_changed_or_partial_delivery_cannot_authorize(
+    project: Path, reason: str
+) -> None:
+    register(project)
+    home = project.parent
+    data = delivery(home)
+    last = data["get_issue_context"]["later"]
+    if reason == "version":
+        last["issue_version"] = 3
+    if reason == "scope":
+        last["key"] = "EX-9"
+    if reason == "revoked":
+        data["revoke"] = True
+    if reason == "short":
+        last["artifacts"] = []
+    if reason == "duplicate":
+        last["artifacts"][0]["id"] = ticket_id(2)
+    if reason == "loop":
+        last["next"] = "later"
+    if reason == "work_count":
+        data["list_issue_work"]["second"]["items"] = []
+    if reason == "link":
+        data["get_issue_context"]["first"]["artifacts"][0]["open_url"] = (
+            "https://example.org/?token=test"
+        )
+    if reason == "hidden":
+        data["row"]["context_summary"]["artifacts_visible"] = False
+    if reason == "omitted":
+        del data["row"]["context_summary"]
+    if reason == "capability":
+        data["who"]["can_call"].remove("list_issue_work")
+    if reason == "unknown":
+        data["list_issue_work"]["second"]["items"][0]["kind"] = "unexpected"
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
+    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+
+
+def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    register(project)
+    home = project.parent
+    delivery(home)
+    capsys.readouterr()
+    payload = {
+        "context": {"next_action": "Review the results"},
+        "artifacts": [
+            {
+                "id": ticket_id(2),
+                "site_id": ticket_id(3),
+                "version_id": ticket_id(4),
+                "path": "report/index.html",
+                "purpose": "Approved example",
+            }
+        ],
+    }
+    args = ["tk", "handoff", "EX-1", "--version", "4", "--request-id", ticket_id(22)]
+
+    def send() -> int:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        return harness_cli.main(args)
+
+    assert send() == 3 and not (home / "sent").exists()
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    capsys.readouterr()
+    assert send() == 0
+    sent = json.loads((home / "sent").read_bytes())
+    assert sent == dict(
+        payload, key="EX-1", expected_version=4, idempotency_key=ticket_id(22)
+    )
+    assert "Review the results" not in capsys.readouterr().out
+    assert "changed since v4" in str(run("antigravity", project, "write_file"))
+    assert send() == 3
+    assert (home / "calls").read_text().splitlines().count("update_issue_context") == 1
 
 
 def register(root: Path) -> list[str]:
