@@ -1,11 +1,13 @@
 """One private service fixture, three provider adapters, no live writes."""
 
+import io
 import json
 import os
 import shlex
 import signal
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +45,26 @@ for line in sys.stdin:
         elif name=="get_issue":
             assert args["key"] in ("EX-1","EX-2")
             result=data["row"]
+        elif name=="find_issue_artifacts":
+            assert args["key"]=="EX-1"
+            assert args.get("url")=="https://example.org/plan/" or args.get("q")=="plan"
+            result=data["targets"]
+        elif name=="search_issues":
+            assert args["fields"]==[] and args["limit"]==200
+            assert args["tql"].startswith('project = "EX" AND statusCategory != done AND ')
+            assert "ORDER BY due ASC, key ASC" in args["tql"]
+            assert "assignee.person = currentUser()" in args["tql"]
+            assert "due IS EMPTY" in args["tql"]
+            result=data["issues"][args.get("cursor","first")]
         elif name in ("get_issue_context", "list_issue_work"):
             assert args["key"]=="EX-1" and args["issue_version"]==data["row"]["version"]
             result=data[name][args.get("cursor","first")]
+            if name=="get_issue_context":
+                for which in ("feedback","history"):
+                    if which+"_cursor" in args:
+                        later=data[which][args[which+"_cursor"]]
+                        result[which]=later["items"]
+                        result[which+"_next"]=later["next"]
             if data.get("revoke"):
                 data["row"]["context_summary"]["visibility_hash"]="access-changed"
                 (home/"server").write_text(json.dumps(data))
@@ -422,8 +441,6 @@ def test_changed_or_partial_delivery_cannot_authorize(
 def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
     project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import io
-
     register(project)
     home = project.parent
     delivery(home)
@@ -458,6 +475,338 @@ def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
     assert "changed since v4" in str(run("antigravity", project, "write_file"))
     assert send() == 3
     assert (home / "calls").read_text().splitlines().count("update_issue_context") == 1
+
+
+def test_feedback_and_history_keep_independent_positions(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    register(project)
+    home = project.parent
+    data = delivery(home)
+    note = {
+        "id": ticket_id(91),
+        "artifact_id": ticket_id(2),
+        "version_id": ticket_id(4),
+        "kind": "comment",
+        "body": "Not a decision",
+        "current": True,
+        "private": "private-thread",
+    }
+    first = data["get_issue_context"]["first"]
+    first.update(
+        feedback=[note],
+        feedback_next="feedback-2",
+        history=[{"issue_version": 4, "context": None}],
+        history_next="history-2",
+    )
+    data["feedback"] = {
+        "feedback-2": {
+            "items": [
+                dict(
+                    note,
+                    id=ticket_id(92),
+                    kind="finding",
+                    body="Check the original row",
+                    current=False,
+                    version_id=ticket_id(56),
+                )
+            ],
+            "next": "feedback-3",
+        },
+        "feedback-3": {
+            "items": [
+                dict(
+                    note,
+                    id=ticket_id(93),
+                    kind="instruction",
+                    body="Review the example",
+                )
+            ],
+            "next": None,
+        },
+    }
+    data["history"] = {
+        "history-2": {
+            "items": [
+                {
+                    "issue_version": 3,
+                    "context": {
+                        "objective": "Previous handoff",
+                        "source": "internal-source",
+                    },
+                }
+            ],
+            "next": None,
+        }
+    }
+    (home / "server").write_text(json.dumps(data))
+    capsys.readouterr()
+    assert harness_cli.main(["tk", "brief", "EX-1", "--history", "--full"]) == 0
+    out = capsys.readouterr().out
+    rows = [json.loads(line) for line in out.splitlines()]
+    assert len([r for r in rows if "artifact" in r]) == 2
+    assert [r["feedback"]["kind"] for r in rows if "feedback" in r] == [
+        "comment",
+        "finding",
+        "instruction",
+    ]
+    assert [
+        r["previous_change"]["issue_version"] for r in rows if "previous_change" in r
+    ] == [4, 3]
+    assert (
+        "Previous handoff" in out
+        and "internal-source" not in out
+        and "private-thread" not in out
+    )
+    assert (home / "calls").read_text().splitlines().count("get_issue_context") == 3
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert "Previous handoff" not in capsys.readouterr().out
+
+
+def test_artifact_picker_is_read_only_scoped_and_omits_service_extras(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(project)
+    home = project.parent
+    data = delivery(home)
+    data["who"]["can_call"].append("find_issue_artifacts")
+    data["targets"] = {
+        "targets": [
+            {
+                "site_id": ticket_id(3),
+                "version_id": ticket_id(4),
+                "path": "report/index.html",
+                "visibility": "private",
+                "opaque": "private-link",
+            }
+        ],
+        "next": None,
+    }
+    (home / "server").write_text(json.dumps(data))
+    capsys.readouterr()
+    assert harness_cli.main(["tk", "artifacts", "EX-1", "--query", "plan"]) == 0
+    a = capsys.readouterr().out
+    assert ticket_id(4) in a and "private-link" not in a
+    monkeypatch.setattr(sys, "stdin", io.StringIO("https://example.org/plan/"))
+    assert harness_cli.main(["tk", "artifacts", "EX-1", "--link"]) == 0
+    assert capsys.readouterr().out == a
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("https://example.org/plan/?token=private-input")
+    )
+    assert harness_cli.main(["tk", "artifacts", "EX-1", "--link"]) == 2
+    assert "private-input" not in str(capsys.readouterr())
+    assert (home / "calls").read_text().splitlines().count("find_issue_artifacts") == 2
+    assert not (home / "sent").exists()
+    assert not read_command("harness tk artifacts EX-1 --mcp-client=/tmp/bad")
+    assert read_only("mcp__test__find_issue_artifacts", {})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"context": {"conversation": "private-input"}},
+        {"context": {"update": "https://example.org/?sig=private-input"}},
+        {"context": {"next_owner": "not-an-id"}},
+        {
+            "artifacts": [
+                {
+                    "site_id": ticket_id(3),
+                    "version_id": ticket_id(4),
+                    "path": "../other",
+                    "purpose": "private-input",
+                }
+            ]
+        },
+        {
+            "artifacts": [
+                {"id": ticket_id(2), "remove": True, "purpose": "private-input"}
+            ]
+        },
+        {"artifacts": [{"id": ticket_id(2), "remove": True}] * 2},
+        {
+            "feedback": [
+                {
+                    "version_id": ticket_id(9),
+                    "artifact_id": ticket_id(2),
+                    "kind": "instruction",
+                    "body": "private-input",
+                }
+            ]
+        },
+        {
+            "feedback": [{"id": ticket_id(9), "action": "recheck"}],
+            "artifacts": [{"id": ticket_id(2), "remove": True}],
+        },
+        {"feedback": [{"action": "resolve"}]},
+    ],
+)
+def test_unapproved_or_ambiguous_handoffs_stay_local(
+    project: Path,
+    body: Obj,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register(project)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(body)))
+    assert harness_cli.main(["tk", "handoff", "EX-1", "--version", "4"]) in (2, 3)
+    assert not (project.parent / "calls").exists()
+    assert "private-input" not in str(capsys.readouterr())
+
+
+def test_legacy_and_read_only_session_can_see_a_brief_without_approval(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = project.parent
+    args = ["--tenant", "example", "--mcp-client", str(home / "reader")]
+    assert harness_cli.main(["tk", "brief", "EX-1", *args]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "feature_unavailable" in out and PRIVATE in out and "private-thread" not in out
+    )
+    assert not gate.session(paths.resolve()).exists()
+    assert (
+        harness_cli.main(
+            [
+                "tk",
+                "brief",
+                "EX-1",
+                "--tenant",
+                "elsewhere",
+                "--mcp-client",
+                str(home / "reader"),
+            ]
+        )
+        == 3
+    )
+    assert "get_issue_context" not in (home / "calls").read_text()
+
+
+@pytest.mark.parametrize(
+    "provider,tool",
+    [("codex", "apply_patch"), ("claude", "Edit"), ("antigravity", "write_file")],
+)
+def test_provider_deadline_notice_never_overrides_another_check(
+    project: Path, provider: str, tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    register(project)
+    home = project.parent
+    simulate(home, due_at="2025-03-10T00:01:00Z", due="2025-03-10")
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert '"state": "overdue"' in capsys.readouterr().out
+    calls = (home / "calls").read_text().splitlines()
+    result = run(provider, project, tool)
+    assert (
+        "Overdue" in str(result)
+        and "deny" not in str(result)
+        and "permissionDecision" not in str(result)
+    )
+    assert ("injectSteps" in result) == (provider == "antigravity")
+    assert (home / "calls").read_text().splitlines()[len(calls) :] == [
+        "whoami",
+        "get_project",
+        "get_issue",
+    ]
+    assert not run(provider, project, tool)
+    simulate(home, version=5, due_at=None, due=None)
+    assert "changed since v4" in str(run(provider, project, tool))
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    assert "No deadline" in str(run(provider, project, tool))
+    assert not run(provider, project, tool)
+    simulate(home, version=6, assignee=None)
+    assert "deny" in str(run(provider, project, tool))
+
+
+def test_deadlines_in_one_workspace_across_pages(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = project.parent
+    data = simulate(home)
+    data["who"]["tickets"]["features"].append("tql")
+    row = {
+        "project": "EX",
+        "status_category": "todo",
+        "status": "backlog",
+        "version": 2,
+    }
+    data["issues"] = {
+        "first": {
+            "issues": [
+                dict(row, key="EX-1", due_at="2025-03-16T18:35:00Z", due="2025-03-16")
+            ],
+            "next": "page2",
+        },
+        "page2": {"issues": [dict(row, key="EX-2", due=None)], "next": None},
+    }
+    (home / "server").write_text(json.dumps(data))
+    args = [
+        "tk",
+        "deadlines",
+        "EX",
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+        "--mine",
+        "--zone",
+        "Asia/Kolkata",
+        "--include-unscheduled",
+    ]
+    assert harness_cli.main(args) == 0
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert out[0]["deadline"]["display"] == "2025-03-17T00:05:00+05:30"
+    assert out[-1]["counts"] == {"overdue": 1, "unscheduled": 1}
+    assert (home / "calls").read_text().splitlines() == [
+        "whoami",
+        "search_issues",
+        "search_issues",
+    ]
+    assert not gate.session(paths.resolve()).exists()
+    data["issues"]["page2"]["issues"][0]["project"] = "OTHER"
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(args) == 3
+    assert "EX-2" not in capsys.readouterr().out
+    assert read_command("harness tk deadlines EX --mine")
+
+
+def test_configured_warning_windows_are_bound_to_plan_and_deduplicated(
+    project: Path,
+) -> None:
+    home = project.parent
+    cfg = paths.resolve()
+    settings = ticket_hooks.plan(
+        cfg, project, [], "EX", "example", ["working"], home / "reader", [120, 15, 120]
+    )
+    assert settings["warning_minutes"] == [15, 120]
+    with pytest.raises(ValueError):
+        ticket_hooks.plan(
+            cfg, project, [], "EX", "example", ["working"], home / "reader", [-1]
+        )
+    slot = gate.session(cfg)
+    cfg.ensure_state_dir(slot.parent)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    saved = {
+        "scope": "scope",
+        "key": "EX-1",
+        "due_instant": (now + timedelta(hours=2)).isoformat(),
+    }
+    slot.write_text(json.dumps(saved))
+    for minutes, expected in [
+        (-1, None),
+        (0, "Due at"),
+        (1, None),
+        (105, "Due at"),
+        (106, None),
+        (120, None),
+        (121, "Overdue"),
+        (122, None),
+    ]:
+        shown = gate.notice(slot, saved, settings, now + timedelta(minutes=minutes))
+        assert expected in shown if expected and shown else shown == expected
+    assert slot.read_text() == json.dumps(saved)
+    assert all(
+        value not in slot.with_suffix(".notice").read_text()
+        for value in ["EX-1", "scope", "2026"]
+    )
 
 
 def register(root: Path) -> list[str]:

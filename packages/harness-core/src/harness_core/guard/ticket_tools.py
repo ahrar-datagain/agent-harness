@@ -54,6 +54,7 @@ MCP_READS = frozenset(
         "get_project",
         "get_issue",
         "get_issue_context",
+        "find_issue_artifacts",
         "list_issue_work",
         "search_issues",
         "list_issue_history",
@@ -193,7 +194,7 @@ def read_program(words: list[str]) -> bool:
                 and set(args[3:]) <= {"--full", "--history"}
                 and bool(re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*", args[2]))
             )
-        if args[:2] == ["tk", "deadlines"]:
+        if args[:2] in (["tk", "deadlines"], ["tk", "artifacts"]):
             return not any(x.startswith("--mcp-client") for x in args[2:])
         return len(args) >= 2 and (
             (args[0] == "tk" and args[1] in TICKET_READS)

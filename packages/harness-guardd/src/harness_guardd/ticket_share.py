@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness_core import files, paths
@@ -24,7 +24,7 @@ from . import ticket_gate as gate
 from .ticket_reader import HttpReader, Reader, StdioReader, connect, obj, require, stamp
 
 
-def parse_body() -> Document:
+def parse_body(request_id: str) -> Document:
     """Only the chosen description and exact pointers may leave the machine."""
     try:
         if sys.stdin.isatty():
@@ -35,6 +35,7 @@ def parse_body() -> Document:
             )
         )
         require(body and not body.keys() - {"context", "artifacts", "feedback"})
+        require("feedback" not in body or "artifacts" not in body)
         if "context" in body:
             card = obj(body["context"])
             require(card and not card.keys() - set(ticket_context.CONTEXT_FIELDS))
@@ -48,8 +49,12 @@ def parse_body() -> Document:
             entries = body[field]
             require(type(entries) is list and entries)
             seen: set[str] = set()
-            for item in cast(list[Any], entries):
+            for index, item in enumerate(cast(list[Any], entries)):
                 ref = obj(item)
+                if "id" not in ref and "remove" not in ref and "action" not in ref:
+                    ref["id"] = str(
+                        uuid.uuid5(uuid.UUID(request_id), f"{field}/{index}")
+                    )
                 identifier = ticket_context.identifier(ref["id"])
                 require(identifier not in seen)
                 seen.add(identifier)
@@ -66,7 +71,7 @@ def parse_body() -> Document:
                         )
                         ticket_context.identifier(ref["artifact_id"])
                         ticket_context.identifier(ref["version_id"])
-                        require(ref["kind"] in ("finding", "instruction", "comment"))
+                        require(ref["kind"] in ("finding", "comment"))
                         require(type(ref["body"]) is str and ref["body"].strip())
                     continue
                 if ref.get("remove") is True:
@@ -78,7 +83,7 @@ def parse_body() -> Document:
                 )
                 for k in ("site_id", "version_id"):
                     ticket_context.identifier(ref[k])
-                if "work_id" in ref:
+                if ref.get("work_id") is not None:
                     ticket_context.identifier(ref["work_id"])
                 path = ref["path"]
                 require(
@@ -232,6 +237,78 @@ def handoff(
     }
 
 
+def targets(
+    reader: Reader, policy: Document, args: argparse.Namespace, loc: paths.HarnessPaths
+) -> Document:
+    """Resolve on the service. This command never opens a source or changes its audience."""
+    opts: Document = {"limit": args.page_size}
+    for k in ("q", "site_id", "cursor"):
+        value = getattr(args, k)
+        if value is not None:
+            if not value.strip():
+                raise Usage
+            opts[k] = value
+    if args.site_id:
+        try:
+            ticket_context.identifier(args.site_id)
+        except ValueError:
+            raise Usage from None
+    if args.link:
+        if args.site_id or args.cursor or args.q or sys.stdin.isatty():
+            raise Usage
+        try:
+            opts["url"] = ticket_context.link(sys.stdin.read().strip())
+        except ValueError:
+            raise Usage from None
+    tickets.check_outgoing(
+        loc,
+        {} if policy["client"] else tickets.settings(loc),
+        ticket_context.select(opts, "url", "q"),
+        opts.get("cursor", ""),
+    )
+    who, _, offered = gate.identity(reader, policy)
+    if "issues.artifacts" not in offered:
+        raise Problem("feature_unavailable")
+    if isinstance(reader, StdioReader) and "find_issue_artifacts" in who.get(
+        "can_call", []
+    ):
+        response = reader.call("find_issue_artifacts", key=args.key, **opts)
+    elif isinstance(reader, HttpReader):
+        response = reader.service.send(
+            "/issues/" + args.key + "/artifact-targets?" + urlencode(opts)
+        )
+    else:
+        raise Problem("feature_unavailable")
+    rows = response["targets"]
+    cursor = response["next"]
+    require(
+        type(rows) is list
+        and (cursor is None or type(cursor) is str and cursor and cursor != args.cursor)
+    )
+    result: list[Document] = []
+    for raw in cast(list[Any], rows):
+        item = obj(raw)
+        for field in ("site_id", "version_id"):
+            ticket_context.identifier(item[field])
+        require(type(item["path"]) is str and item["path"])
+        if args.site_id:
+            require(item["site_id"] == args.site_id)
+        result.append(
+            ticket_context.select(
+                item,
+                "site_id",
+                "version_id",
+                "path",
+                "name",
+                "content_type",
+                "visibility",
+                "source_updated_at",
+                "newer_version",
+            )
+        )
+    return {"key": args.key, "targets": result, "next": cursor}
+
+
 def deadlines(
     reader: Reader, policy: Document, args: argparse.Namespace, now: datetime
 ) -> None:
@@ -333,6 +410,9 @@ def command(argv: Sequence[str]) -> int:
     )
     cli.set_defaults(action=action)
     listing = action == "deadlines"
+    finding = action == "artifacts"
+    if finding:
+        cli.description = "Find an authorized site, exact file or existing link to attach. Does not publish or edit."
     if listing:
         cli.description = (
             "Show unfinished issues due within a time window, including overdue issues."
@@ -346,7 +426,21 @@ def command(argv: Sequence[str]) -> int:
         type=Path,
         help="Existing signed-in CLI supporting mcp --workspace",
     )
-    if listing:
+    if finding:
+        cli.add_argument(
+            "--query", dest="q", help="Search accessible site or file names"
+        )
+        cli.add_argument(
+            "--link",
+            action="store_true",
+            help="Resolve an approved permanent HTTPS link from stdin",
+        )
+        cli.add_argument("--site-id", help="Browse one site's exact file paths")
+        cli.add_argument("--cursor", help="Continue a previous result")
+        cli.add_argument(
+            "--page-size", type=int, default=25, help="1 to 200 targets per page"
+        )
+    elif listing:
         cli.add_argument(
             "--within-hours",
             type=int,
@@ -396,14 +490,16 @@ def command(argv: Sequence[str]) -> int:
             or not re.fullmatch(PROJECT if listing else ISSUE, args.key)
             or listing
             and args.within_hours < 0
+            or finding
+            and not 1 <= args.page_size <= 200
             or writing
             and args.version < 1
         ):
             raise Usage
         loc = paths.resolve()
         policy, slot = connection(args, loc)
-        body = parse_body() if writing else {}
         request_id = str(args.request_id or uuid.uuid4()) if writing else ""
+        body = parse_body(request_id) if writing else {}
         if writing:
             cfg = {} if policy["client"] else tickets.settings(loc)
             tickets.check_outgoing(
@@ -411,7 +507,9 @@ def command(argv: Sequence[str]) -> int:
             )
             print("Request ID", request_id, file=sys.stderr, flush=True)
         with connect(loc, policy, time.monotonic() + gate.REFRESH_SECONDS) as reader:
-            if listing:
+            if finding:
+                print(json.dumps(targets(reader, policy, args, loc), allow_nan=False))
+            elif listing:
                 deadlines(reader, policy, args, datetime.now(UTC))
             elif writing:
                 result = handoff(
