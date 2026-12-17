@@ -351,9 +351,14 @@
     ],
     "workflow-ux": [
       {
-        "bytes": 490,
+        "bytes": 2757,
         "path": "SKILL.md",
-        "sha256": "87371c2b0568f50a7249a2ccbb68d28fe057a9cf7d1d690c0fdf5a018906b2c8"
+        "sha256": "72fc7e48b92d3b2475976d8eb0094d4868c779d678322ad7d44a618e9b5ded87"
+      },
+      {
+        "bytes": 2236,
+        "path": "references/evidence.md",
+        "sha256": "0dd7c15a1091a5a2013b4c164b020f7b74a7dc42e8c5ca3996e7eba835c944d0"
       },
       {
         "bytes": 677,
@@ -364,6 +369,16 @@
         "bytes": 1146,
         "path": "references/example/plan.json",
         "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"
+      },
+      {
+        "bytes": 2999,
+        "path": "references/plan.md",
+        "sha256": "053ab36c57adb8a6fa3df5cf4619001c5566484acdfadb57721a7e1060b374e7"
+      },
+      {
+        "bytes": 3370,
+        "path": "references/review.md",
+        "sha256": "72df6c4ee350736a033cc700dc50982c4dd47127954a10578e69fb8052fb938a"
       }
     ]
   }

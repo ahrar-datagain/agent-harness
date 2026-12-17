@@ -163,6 +163,16 @@ delegating. The member and round examples are inputs to the exercise.
 | “Copy this approval check to every agent.” | Trace the actual decision and inputs. Never turn enforcement into a reminder or copy trust. |
 | “Install a skill.” | Use ordinary skill setup. Leave hook settings alone. |
 
+## Workflow UX
+
+| Prompt or situation | Expected behavior |
+| --- | --- |
+| “The four buttons do different things but all say Move.” | Check one decision group before pressing anything. Separate the visible labels from the action identities. Preserve each permission boundary. |
+| “Make this approval faster.” | Check the actual role, baseline, protections, failed attempts, persisted state and next reader. No human savings claim from browser time. |
+| “This list has a custom table. Replace it.” | Inspect the pattern, consumers and legitimate exceptions. Keep an accessible static comparison when appropriate. |
+| “One record changed after the preview.” | Recheck eligibility and explain the exception. Verify exact membership and recovery across reload. |
+| “Rewrite a backend batch query.” | Use query and workload checks. No frontend checklist unless a user journey changes. |
+
 ## Combining skills
 
 - “Use Centaur to check the outcome count, then give me a session retro.”

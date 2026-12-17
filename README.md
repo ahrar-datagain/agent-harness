@@ -17,6 +17,7 @@ check the result.
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
 | [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
 | [Video Walkthrough](skills/video-walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” | One browser choice per session, a full role-aware walk, frame review and verified delivery when requested. |
+| [Workflow UX](skills/workflow-ux/SKILL.md) | “Can a reviewer finish the task without help and tell which records changed?” | A matched comparison of effort, accessibility, recovery and verified outcomes. |
 
 Council uses Centaur to check findings. It needs three eligible providers
 and consumes review quota. Session Retro and Query Cost include optional
@@ -87,6 +88,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |
+| Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Workflow UX and evidence](docs/ux.md) |
 | Keep working state across compactions and get advice at logical points. | `uv run harness compact show` | [Compaction checkpoints](docs/compact.md) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
