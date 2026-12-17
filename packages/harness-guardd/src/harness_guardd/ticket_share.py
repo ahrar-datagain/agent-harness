@@ -440,7 +440,6 @@ def deadlines(
             if "instant" in due:
                 instant = datetime.fromisoformat(due["instant"])
                 require(instant <= until)
-                due["display"] = instant.astimezone(zone).isoformat()
             else:
                 require(args.include_unscheduled)
             totals[due["state"]] += 1
@@ -561,6 +560,10 @@ def command(argv: Sequence[str]) -> int:
         )
     else:
         cli.add_argument(
+            "--zone",
+            help="IANA display time zone, defaults to the reviewed profile or UTC",
+        )
+        cli.add_argument(
             "--history",
             action="store_true",
             help="Include prior handoffs separately from current instructions",
@@ -588,6 +591,12 @@ def command(argv: Sequence[str]) -> int:
             raise Usage
         loc = paths.resolve()
         policy, slot = connection(args, loc)
+        if action == "brief" and args.zone is not None:
+            try:
+                ZoneInfo(args.zone)
+            except ValueError, ZoneInfoNotFoundError:
+                raise Usage from None
+            policy = {**policy, "warning_zone": args.zone}
         request_id = str(args.request_id or uuid.uuid4()) if writing else ""
         body = parse_body(request_id, progress=action == "progress") if writing else {}
         if writing:

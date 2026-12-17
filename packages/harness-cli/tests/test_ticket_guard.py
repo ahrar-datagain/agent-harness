@@ -684,6 +684,15 @@ def test_legacy_and_read_only_session_can_see_a_brief_without_approval(
     assert (
         "feature_unavailable" in out and PRIVATE in out and "private-thread" not in out
     )
+    assert (
+        harness_cli.main(
+            ["tk", "brief", "EX-1", "--full", "--zone", "Asia/Kolkata", *args]
+        )
+        == 0
+    )
+    details = capsys.readouterr().out
+    assert "feature_unavailable" in details and "2031-02-02T03:30:00+05:30" in details
+    assert read_command("harness tk brief EX-1 --zone Asia/Kolkata")
     assert not gate.session(paths.resolve()).exists()
     assert (
         harness_cli.main(

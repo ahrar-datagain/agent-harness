@@ -193,13 +193,12 @@ def read_program(words: list[str]) -> bool:
         )
     if name == "harness":
         # A caller-supplied executable isn't a read exception.
-        if args[:2] == ["tk", "brief"]:
-            return (
-                len(args) >= 3
-                and set(args[3:]) <= {"--full", "--history"}
-                and bool(re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*", args[2]))
-            )
-        if args[:2] in (["tk", "deadlines"], ["tk", "artifacts"], ["tk", "inbox"]):
+        if args[:2] in (
+            ["tk", "brief"],
+            ["tk", "deadlines"],
+            ["tk", "artifacts"],
+            ["tk", "inbox"],
+        ):
             return not any(x.startswith("--mcp-client") for x in args[2:])
         return len(args) >= 2 and (
             (args[0] == "tk" and args[1] in TICKET_READS)

@@ -456,7 +456,9 @@ def read_issue(
         again is not None and (stamp(again) != stamp(row) or tag != second)
     ):
         raise Problem("changed_during_read")
-    due = ticket_context.deadline(row, datetime.now(UTC))
+    due = ticket_context.deadline(
+        row, datetime.now(ZoneInfo(policy.get("warning_zone", "UTC")))
+    )
     print(
         json.dumps(
             {

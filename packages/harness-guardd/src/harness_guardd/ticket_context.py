@@ -50,7 +50,12 @@ def deadline(row: Document, now: datetime) -> Document:
         state = "due_today"
     else:
         state = "upcoming"
-    return {"state": state, "instant": instant.isoformat(), "date_only": not at}
+    return {
+        "state": state,
+        "instant": instant.isoformat(),
+        "date_only": not at,
+        "display": instant.astimezone(now.tzinfo).isoformat(),
+    }
 
 
 def select(row: Document, *keys: str) -> Document:
@@ -368,7 +373,7 @@ def sections(
 ) -> Iterator[Document]:
     if offered.intersection({"issues.context", "issues.artifacts"}):
         yield from section(reader, row, "context", full, history)
-    elif not full or history:
+    else:
         yield {
             "context": None,
             "artifacts_visible": False,
