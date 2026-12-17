@@ -21,6 +21,7 @@ Check = Literal[
     "persisted",
     "denied",
     "choice",
+    "members",
     "keyboard",
     "focus",
     "recovery",
@@ -111,6 +112,8 @@ class Case(Context):
         super().validate()
         text(self.variant)
         require(self.expected.completed + self.expected.held == self.items)
+        if self.items > 1:
+            require("members" in self.checks)
         require(
             len(self.checks) == len(set(self.checks))
             and not set(self.checks).intersection(STEPS)

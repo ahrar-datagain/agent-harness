@@ -34,10 +34,24 @@ def concerns(case: Case, row: Observation) -> list[str]:
         reasons.append("context")
     if row.belief == "abandoned":
         reasons.append("abandoned")
+    if row.belief == "unsure":
+        reasons.append("uncertain_completion")
     if row.visible != case.expected or row.persisted != case.expected:
         reasons.append("false_completion" if row.belief == "done" else "wrong_outcome")
     if set(STEPS + case.checks).difference(row.passed + row.failed):
         reasons.append("incomplete")
+    elif (
+        not set(STEPS).intersection(row.failed)
+        and tuple(phase for phase in row.passed if phase in STEPS[:-1]) != STEPS[:-1]
+    ):
+        reasons.append("step_order")
+    if (
+        "members" in case.checks
+        and "members" in row.failed
+        and row.belief == "done"
+        and "false_completion" not in reasons
+    ):
+        reasons.append("false_completion")
     reasons.extend("failed_" + check for check in row.failed)
     if "choice" in case.checks and not row.groups:
         reasons.append("missing_choice")
@@ -119,8 +133,12 @@ def evaluate(
             or votes.keys() != required
         ):
             problems.append("stale_review")
-        elif review.reviewer == run.writer or (
-            before is not None and review.reviewer == before.writer
+        elif (
+            review.reviewer == run.writer
+            or (before is not None and review.reviewer == before.writer)
+            or any(
+                row.operator == review.reviewer for row in (*run.cases, *old.values())
+            )
         ):
             problems.append("self_review")
     proofs = (
@@ -135,12 +153,14 @@ def evaluate(
     ):
         problems.append("evidence")
     passed = 0
+    false_completions = 0
     for index, case in enumerate(plan.cases, 1):
         row = rows.get(case.id)
         if row is None:
             summary.append({"case": index, "issues": ["missing_case"]})
             continue
         issues = concerns(case, row)
+        false_completions += int("false_completion" in issues)
         if row.mode in {"human", "blind-agent"} and run.writer == row.operator:
             issues.append("self_evaluation")
         if row.mode in {"human", "blind-agent"} and row.belief == "unknown":
@@ -150,6 +170,8 @@ def evaluate(
             "case": index,
             "mode": case.mode,
             "items": row.items,
+            "belief": row.belief,
+            "groups": row.groups,
             **metrics,
             "completed": row.persisted.completed,
             "held": row.persisted.held,
@@ -165,16 +187,32 @@ def evaluate(
         if previous is not None:
             prior = concerns(case, previous)
             values["baseline_issues"] = prior
+            values["baseline_metrics"] = measures(previous)
             if (
                 not matched(case, previous)
                 or "incomplete" in prior
                 or "missing_choice" in prior
+                or "step_order" in prior
+                or (previous.mode != "scripted" and previous.belief == "unknown")
+                or "context" in issues
+                or "baseline_context" in problems
+                or "stale" in problems
+                or (
+                    before is not None
+                    and previous.mode != "scripted"
+                    and previous.operator == before.writer
+                )
             ):
                 issues.append("baseline_context")
             # Abandonment and incorrect results cannot establish a faster completion.
             elif (
                 previous.persisted == previous.visible == case.expected
-                and previous.belief != "abandoned"
+                and row.persisted == row.visible == case.expected
+                and previous.belief not in ("abandoned", "unsure")
+                and row.belief not in ("abandoned", "unsure")
+                and not (set(STEPS) & set(previous.failed + row.failed))
+                and "members" not in previous.failed + row.failed
+                and "step_order" not in issues
             ):
                 amounts = measures(previous)
                 delta = {key: metrics[key] - amounts[key] for key in metrics}
@@ -214,6 +252,8 @@ def evaluate(
         "status": "hold" if problems else "recorded" if is_baseline else "pass",
         "expected": len(plan.cases),
         "passed": passed,
+        "abandoned": sum(row.belief == "abandoned" for row in run.cases),
+        "false_completions": false_completions,
         "issues": problems,
         "cases": summary,
         "basis": plan.basis,
@@ -222,4 +262,5 @@ def evaluate(
         "plan_sha256": plan_pin,
         "run_sha256": run_pin,
         "baseline_sha256": baseline_pin,
+        "authority": "independent_job_required" if stage == "verify" else "advisory",
     }

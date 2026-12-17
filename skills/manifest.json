@@ -356,9 +356,9 @@
         "sha256": "87371c2b0568f50a7249a2ccbb68d28fe057a9cf7d1d690c0fdf5a018906b2c8"
       },
       {
-        "bytes": 1127,
+        "bytes": 1146,
         "path": "references/example/plan.json",
-        "sha256": "78ec311ffef6801fec93623e434150407dfce37a52212bac9085aa0a32ddc4e8"
+        "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"
       }
     ]
   }

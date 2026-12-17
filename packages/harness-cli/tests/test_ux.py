@@ -194,3 +194,186 @@ def test_pins_and_files(project: Path, capsys: pytest.CaptureFixture[str]) -> No
     evidence.write_bytes(b"private sentence")
     assert harness_cli.main(args) != 0
     assert "private sentence" not in str(capsys.readouterr())
+
+
+def test_private_brief_hides_the_solution(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness_cli.main(command("inspect") + ["--brief"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert set(data) == {"task", "before", "participants"}
+    assert not any(
+        token in str(data)
+        for token in (
+            "eligible",
+            "candidate",
+            "completed",
+            "increase",
+            "reviewer notes",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "author",
+        "operator",
+        "unseen",
+        "reused",
+        "missing",
+        "stale",
+        "revealed",
+        "fixture",
+        "symlink",
+        "duplicate",
+        "baseline",
+        "steps",
+        "false-success",
+        "evidence",
+    ],
+)
+def test_verify_requires_provenance(
+    project: Path, capsys: pytest.CaptureFixture[str], defect: str
+) -> None:
+    review = json.loads(Path("review").read_bytes())
+    report = json.loads(Path("after").read_bytes())
+    item = report["cases"][0]
+    rating = review["cases"][0]
+    if defect == "author":
+        review["reviewer"] = report["writer"]
+    if defect == "operator":
+        review["reviewer"] = item["operator"]
+    if defect == "unseen":
+        rating["hierarchy"] = "unseen"
+    if defect == "reused":
+        rating["evidence"] = item["evidence"]
+    if defect == "missing":
+        review["cases"] = []
+    if defect == "stale":
+        review["revision"] = "5" * 40
+    if defect == "revealed":
+        rating["goal_only"] = False
+    if defect == "fixture":
+        report["venue"] = "fixture"
+    if defect == "duplicate":
+        report["cases"].append(item)
+    if defect == "steps":
+        item["passed"].reverse()
+    if defect == "baseline":
+        review["baseline"] = None
+    if defect == "false-success":
+        item["passed"].remove("members")
+        item["failed"].append("members")
+    if defect == "evidence":
+        (project / "proof" / rating["evidence"]).unlink()
+    if defect == "symlink":
+        target = project / "proof" / rating["evidence"]
+        backup = target.rename(project / "elsewhere")
+        target.symlink_to(backup)
+    review["run"] = write(Path("after"), report)
+    write(Path("review"), review)
+    assert harness_cli.main(command("verify")) in (2, 3)
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] != "pass"
+    if defect == "false-success":
+        assert result["false_completions"] == 1 and "delta" not in result["cases"][0]
+
+
+def test_bad_baseline_can_be_recorded_but_not_turned_into_savings(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    baseline = json.loads(Path("before").read_bytes())
+    baseline["cases"][0]["belief"] = "abandoned"
+    write(Path("before"), baseline)
+    assert harness_cli.main(command("baseline")) == 0
+    assert json.loads(capsys.readouterr().out)["abandoned"] == 1
+    assert harness_cli.main(command("compare")) == 3
+    r = json.loads(capsys.readouterr().out)["cases"][0]
+    assert "delta" not in r and "unmeasured_clicks" in r["issues"]
+
+
+def test_pattern_inventory_is_advisory_and_private(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = project / "source"
+    root.mkdir()
+    (root / "Panel.tsx").write_text("<Old/><New /> <Old/><dialog>")
+    (root / "linked.tsx").symlink_to(root / "Panel.tsx")
+    (root / "node_modules").mkdir()
+    (root / "node_modules/w.tsx").write_text("<Old />")
+    write(
+        project / "patterns",
+        {
+            "schema": "harness-ux-patterns/1",
+            "patterns": [
+                {"component": "New", "status": "approved", "direction": "Reuse"},
+                {
+                    "component": "Old",
+                    "status": "legacy",
+                    "direction": "Migrate when touched",
+                },
+            ],
+        },
+    )
+    args = ["ux", "inventory", "--root", "source", "--patterns", "patterns"]
+    assert harness_cli.main(args) == 0
+    default = capsys.readouterr().out
+    assert "Panel" not in default and "Migrate" not in default
+    assert json.loads(default)["pattern_files"] == [1, 1]
+    assert harness_cli.main(args + ["--paths"]) == 0
+    private = json.loads(capsys.readouterr().out)
+    assert private["files"][0]["file"] == "Panel.tsx" and private["skipped_links"] == 1
+    assert private["directions"][1]["status"] == "legacy"
+    (root / "bad.html").write_bytes(b"\xff")
+    assert harness_cli.main(args) == 3
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_batch_with_skew_and_no_per_item_reader(
+    project: Path, capsys: pytest.CaptureFixture[str], size: int
+) -> None:
+    plan = json.loads(Path("plan").read_bytes())
+    start = plan["cases"][0]
+    plan["cases"] = [
+        {
+            **start,
+            "id": str(i),
+            "items": 1000 if i == 0 else 1,
+            "expected": {"completed": 1000 if i == 0 else 1, "held": 0},
+        }
+        for i in range(size)
+    ]
+    plan_hash = write(Path("plan"), plan)
+    report = json.loads(Path("after").read_bytes())
+    report["plan"] = plan_hash
+    one = report["cases"][0]
+    report["cases"] = [
+        {
+            **one,
+            "id": case["id"],
+            "items": case["items"],
+            "visible": case["expected"],
+            "persisted": case["expected"],
+            "evidence": hashlib.sha256(case["id"].encode()).hexdigest(),
+        }
+        for case in reversed(plan["cases"])
+    ]
+    write(Path("after"), report)
+    assert harness_cli.main(command("walk")) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["passed"] == size and result["cases"][0]["active_ms_per_item"] == 0.75
+    if size > 1:
+        report["cases"][0]["id"] = "unexpected"
+        write(Path("after"), report)
+        assert harness_cli.main(command("walk")) == 3
+        assert "coverage" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "raw", ['{"schema":"A","schema":"B"}', '{"id":NaN}', '{"plan":"private sentence"}']
+)
+def test_bad_json(project: Path, capsys: pytest.CaptureFixture[str], raw: str) -> None:
+    Path("plan").write_text(raw)
+    assert harness_cli.main(command("plan")) == 2
+    assert "private sentence" not in str(capsys.readouterr())

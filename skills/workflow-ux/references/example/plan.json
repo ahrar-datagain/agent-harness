@@ -23,6 +23,7 @@
       },
       "checks": [
         "choice",
+        "members",
         "keyboard",
         "focus",
         "recovery",

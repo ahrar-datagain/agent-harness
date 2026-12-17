@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +28,6 @@ OMIT = {
     "build",
 }
 TAG = re.compile(r"<([a-zA-Z][\w.-]*)(?=[\s/>])")
-type Counts = dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -80,8 +80,6 @@ def inventory(
                     name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd
                 )
                 with os.fdopen(handle, "r", encoding="utf-8") as f:
-                    import stat
-
                     if not stat.S_ISREG(os.fstat(handle).st_mode):
                         unknown += 1
                         continue
@@ -128,4 +126,6 @@ def inventory(
     }
     if include_paths:
         result["files"] = details
+        if patterns:
+            result["directions"] = [rule.to_dict() for rule in patterns.patterns]
     return result

@@ -12,6 +12,7 @@ from harness_core.ux import hooks
 from harness_core.ux.evaluate import evaluate
 from harness_core.ux.inventory import Patterns, inventory
 from harness_core.ux.model import Plan, Review, Run, read
+from harness_core.ux.release import Pinned, Release
 
 from . import review_hooks
 
@@ -44,6 +45,11 @@ def parser() -> argparse.ArgumentParser:
         )
         if action == "enable":
             local.add_argument("--require-plan", action="store_true")
+            local.add_argument(
+                "--include-scripts",
+                action="store_true",
+                help="Include JavaScript and TypeScript helpers under a frontend root.",
+            )
         if action == "acknowledge":
             local.add_argument("ticket")
     index = modes.add_parser(
@@ -103,7 +109,9 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
                 else "advisory"
             )
             cfg.ensure_state_dir(state)
-            hooks.enable(state, opts.root, mode)
+            hooks.enable(
+                state, opts.root, mode, scripts=getattr(opts, "include_scripts", False)
+            )
             return {
                 "status": "configured",
                 "mode": mode,
@@ -119,7 +127,19 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
     if stage == "inventory":
         patterns = read(opts.patterns, Patterns)[0] if opts.patterns else None
         return inventory(opts.root, patterns, opts.paths)
-    plan, digest = read(opts.plan, Plan, getattr(opts, "plan_sha256", None))
+    if stage == "verify":
+        if (opts.baseline is None) != (opts.baseline_sha256 is None):
+            raise HarnessError("ux_pin")
+        release = Release(
+            opts.revision,
+            Pinned(opts.plan, opts.plan_sha256),
+            Pinned(opts.run, opts.run_sha256),
+            Pinned(opts.review, opts.review_sha256),
+            Pinned(opts.baseline, opts.baseline_sha256) if opts.baseline else None,
+            opts.evidence_dir,
+        )
+        return release.assess()[0]
+    plan, digest = read(opts.plan, Plan)
     if stage in ("plan", "inspect"):
         data: dict[str, object] = {
             "stage": stage,
@@ -148,18 +168,14 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
                 ],
             }
         return data
-    run, run_pin = read(opts.run, Run, getattr(opts, "run_sha256", None))
+    run, run_pin = read(opts.run, Run)
     baseline = None
     baseline_pin = None
     review = None
-    if stage == "verify" and bool(opts.baseline) != bool(opts.baseline_sha256):
-        raise HarnessError("ux_pin")
     if getattr(opts, "baseline", None):
-        baseline, baseline_pin = read(
-            opts.baseline, Run, getattr(opts, "baseline_sha256", None)
-        )
+        baseline, baseline_pin = read(opts.baseline, Run)
     if getattr(opts, "review", None):
-        review, _ = read(opts.review, Review, getattr(opts, "review_sha256", None))
+        review, _ = read(opts.review, Review)
     return evaluate(
         stage,
         plan,
@@ -170,7 +186,6 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
         baseline_pin=baseline_pin,
         review=review,
         revision=opts.revision,
-        evidence_dir=getattr(opts, "evidence_dir", None),
     )
 
 

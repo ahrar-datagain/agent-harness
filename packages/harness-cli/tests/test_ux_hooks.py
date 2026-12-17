@@ -119,9 +119,7 @@ def test_cycles(
             return {
                 "tool_name": "apply_patch",
                 "tool_input": {
-                    "command": f"*** Begin Patch\\n*** Update File: {path}\\n+private\\n*** End Patch".replace(
-                        "\\n", "\n"
-                    )
+                    "command": f"*** Begin Patch\n*** Update File: {path}\n+private\n*** End Patch"
                 },
             }
         return {
@@ -200,3 +198,51 @@ def test_isolated_projects_across_edits(home: Path) -> None:
     with ThreadPoolExecutor(4) as threads:
         assert sum(threads.map(mark, range(12))) == 1
     assert files.read_state(slot) and "private-thread" not in slot.read_text()
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_bulk_paths_one_reminder_and_unrelated_traffic(
+    home: Path, size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = paths.resolve().state / "ux"
+    project = home / "one"
+    project.mkdir()
+    hooks.enable(state, project, "advisory")
+    data: dict[str, Any] = {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "apply_patch",
+        "tool_input": {
+            "patch": "\n".join(
+                f"*** Update File: {project}/widget{n}.tsx" for n in range(size)
+            )
+        },
+    }
+    initial = hooks.locate
+    count = 0
+
+    def locate(state: Path, where: Path) -> Path | None:
+        nonlocal count
+        count += 1
+        return initial(state, where)
+
+    monkeypatch.setattr(hooks, "locate", locate)
+    assert hooks.respond("PostToolUse", data, state)
+    assert count == 1
+    assert not hooks.respond("PostToolUse", data, state)
+    assert count == 2
+    assert not hooks.respond(
+        "SessionStart", {"hook_event_name": "SessionStart", "cwd": str(home)}, state
+    )
+    assert hooks.respond(
+        "SessionStart", {"hook_event_name": "SessionStart", "cwd": str(project)}, state
+    )
+    hooks.enable(state, project, "require")
+    data["hook_event_name"] = "PreToolUse"
+    data["tool_input"] = {"command": f"*** Add File: {project}/view.ts"}
+    assert not hooks.respond("PreToolUse", data, state)
+    hooks.enable(state, project, "require", scripts=True)
+    assert "deny" in str(hooks.respond("PreToolUse", data, state))
+    data["tool_input"] = {
+        "command": f"*** Update File: {home}/notes.md\n*** Move to: {project}/view.tsx"
+    }
+    assert "deny" in str(hooks.respond("PreToolUse", data, state))

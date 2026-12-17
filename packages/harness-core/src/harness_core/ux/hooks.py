@@ -31,6 +31,7 @@ SESSION_VARS = (
 )
 CHILD_VARS = ("CLAUDE_CODE_AGENT_ID", "CLAUDE_CODE_SUBAGENT_ID", "CODEX_SUBAGENT_ID")
 type Payload = dict[str, Any]
+SCRIPTS = frozenset({".js", ".ts", ".mjs", ".mts", ".cjs", ".cts"})
 
 
 def workspace(state: Path, root: Path) -> Path:
@@ -48,21 +49,28 @@ def locate(state: Path, where: Path) -> Path | None:
     return None
 
 
-def enable(state: Path, root: Path, policy: str) -> None:
+def enable(state: Path, root: Path, policy: str, *, scripts: bool = False) -> None:
     if not root.is_dir() or policy not in ("advisory", "require", "off"):
         raise ValueError
     folder = workspace(state, root)
     files.ensure_private_dir(folder, base=state)
 
     def change(value: files.JSON) -> files.JSON:
-        if isinstance(value, dict) and value.get("mode") == policy:
+        if (
+            isinstance(value, dict)
+            and value.get("mode") == policy
+            and value.get("scripts") == scripts
+            and re.fullmatch("[0-9a-f]{24}", str(value.get("generation")))
+        ):
             return value
-        return {"mode": policy, "generation": secrets.token_hex(12)}
+        return {"mode": policy, "generation": secrets.token_hex(12), "scripts": scripts}
 
     files.update_state(folder / "policy.json", change, timeout_s=1)
 
 
-def session(folder: Path, event: Payload) -> tuple[str, Path | None]:
+def session(
+    folder: Path, event: Payload, *, scripts_only: bool = False
+) -> tuple[str, Path | None]:
     policy = files.read_state(folder / "policy.json")
     if not isinstance(policy, dict):
         raise ValueError
@@ -71,8 +79,12 @@ def session(folder: Path, event: Payload) -> tuple[str, Path | None]:
         not isinstance(mode, str)
         or mode not in ("require", "advisory", "off")
         or not isinstance(generation, str)
+        or not re.fullmatch("[0-9a-f]{24}", generation)
+        or type(policy.get("scripts")) is not bool
     ):
         raise ValueError
+    if scripts_only and not policy["scripts"]:
+        return "off", None
     ids = {
         k: os.environ[k] for k in SESSION_VARS + CHILD_VARS if os.getenv(k, "").strip()
     }
@@ -202,7 +214,7 @@ def targets(data: Payload, acp: bool, cwd: Path) -> set[Path]:
     return {
         cwd / str(p).strip()
         for p in paths
-        if Path(str(p).strip()).suffix.lower() in EXTENSIONS
+        if Path(str(p).strip()).suffix.lower() in (EXTENSIONS | SCRIPTS)
     }
 
 
@@ -214,18 +226,37 @@ def respond(event: str, data: Payload, state: Path, *, acp: bool = False) -> Pay
         if event == "PostToolUse" and (data.get("error") or data.get("is_error")):
             return {}
         touched = targets(data, acp, cwd)
-        scopes = {s for p in touched if (s := locate(state, p.parent))}
+        # A patch can touch thousands of siblings. Resolve each directory once and
+        # perform at most one update per affected root, even across a rename.
+        dirs: dict[Path, bool] = {}
+        for path in touched:
+            dirs[path.parent] = (
+                dirs.get(path.parent, True) and path.suffix.lower() in SCRIPTS
+            )
+        scopes: dict[Path, bool] = {}
+        for parent, only_scripts in dirs.items():
+            folder = locate(state, parent)
+            if folder:
+                scopes[folder] = scopes.get(folder, True) and only_scripts
         remind = False
-        for folder in scopes:
-            mode, slot = session(folder, data)
+        for folder, only_scripts in scopes.items():
+            try:
+                mode, slot = session(folder, data, scripts_only=only_scripts)
+            except OSError, ValueError, KeyError, HarnessError:
+                if event == "PreToolUse":
+                    return inbox.deny(acp, FAULT)
+                raise
             if mode == "off":
                 continue
             if event == "PreToolUse":
-                if mode == "require" and (
-                    not slot
-                    or not _record(files.read_state(slot, default={})).get("plan")
-                ):
-                    return inbox.deny(acp, NEED)
+                if mode == "require":
+                    try:
+                        if not slot or not _record(
+                            files.read_state(slot, default={})
+                        ).get("plan"):
+                            return inbox.deny(acp, NEED)
+                    except OSError, ValueError, HarnessError:
+                        return inbox.deny(acp, FAULT)
                 continue
             if not slot or update(slot, edit=True, defer=acp):
                 remind = True
@@ -290,8 +321,9 @@ def hook() -> None:
     if not (state / "workspaces").is_dir():
         print("{}")
         return
+    payload: object = None
     try:
-        payload: object = json.load(sys.stdin.buffer)
+        payload = json.load(sys.stdin.buffer)
         if not isinstance(payload, dict):
             raise ValueError
         output = respond(event, cast(Payload, payload), state, acp=acp)
@@ -309,7 +341,17 @@ def hook() -> None:
         output = {}
         if event == "PreToolUse":
             try:
-                root = locate(state, Path.cwd())
+                candidate = (
+                    cast(Payload, payload).get("cwd")
+                    if isinstance(payload, dict)
+                    else None
+                )
+                root = locate(
+                    state,
+                    Path(candidate)
+                    if isinstance(candidate, str) and Path(candidate).is_absolute()
+                    else Path.cwd(),
+                )
                 if root and session(root, {})[0] == "require":
                     output = inbox.deny(acp, FAULT)
             except OSError, ValueError, KeyError, HarnessError:
