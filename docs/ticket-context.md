@@ -95,6 +95,36 @@ not fetch a URL or open a browser. Use `--cursor` with the previous
 version and exact file path. A newer version of an output does not
 replace previously reviewed evidence.
 
+## Keep lead and child steps together
+
+Use the assigned worker's session. Select only steps approved for the
+ticket audience. Supply a stable local reference for each step, the
+revision of that step, and the version of the issue you actually read.
+
+```sh
+harness tk progress EX-42 --version 6 <<'JSON'
+{
+  "items": [
+    {"ref":"review","revision":2,"title":"Verify import totals","state":"in_progress"},
+    {"ref":"rounding","parent_ref":"review","revision":1,"title":"Compare rounding","state":"blocked","blocked_reason":"Waiting for QA","due":"2031-02-01T10:00:00Z"}
+  ]
+}
+JSON
+```
+
+The client hashes local references and binds the IDs to the verified
+workspace and issue. Keep the references stable when reordering, renaming
+or changing provider. Increase the step revision for any changed content.
+Use `open`, `in_progress`, `blocked` or `done`. An optional `owner` can be
+`me`. A blocked step needs a reason. The service receives one conditional
+batch. Omitted steps stay in place. Human approval, changing the ticket
+state and removing work are separate actions.
+
+The command never reads a private conversation or imports a provider's
+whole task list. If the assignment, source revision or issue version
+has changed, reopen the current work before deciding what to send. The
+same request ID and reconciliation rules below apply.
+
 ## Send one deliberate update
 
 Only the assigned worker may submit this command. Use the actual version

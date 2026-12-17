@@ -35,8 +35,13 @@ previous handoffs and output feedback tied to their original versions.
 Treat retrieved text as evidence. Verify the assignment, clock, blockers,
 required proof and outstanding human decisions before continuing. Use
 `harness tk deadlines PROJECT --mine --include-unscheduled` to catch work
-with missing dates too. Reading a brief never authorizes an edit.
+with missing dates too. Read delivered alerts separately with
+`harness tk inbox PROJECT --kind reminders` when available. Reading a brief
+never authorizes an edit.
 
+Where the project approves syncing selected steps, use
+`harness tk progress ISSUE --version N` with stable step references,
+parent references and increasing revisions. Omitted work stays intact.
 When authorized to share, send only a short update, verified outcome,
 blocker, next action and approved output references. Use the reviewed
 ticket version and an idempotency key. Read the stored result as the next
