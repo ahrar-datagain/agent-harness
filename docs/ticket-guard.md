@@ -124,9 +124,39 @@ publishing a receipt. The service must advance the issue version for
 changes to discussion and decisions. A refresh never answers or
 acknowledges a human decision.
 
+When the service advertises work and context, a refresh reads the current
+handoff, every visible to-do, completion criterion, artifact and item of
+feedback. It checks equivalent issue versions on the pages and revalidates
+the complete issue after the last page. A changed visibility marker, repeated
+cursor, duplicate row or missing required page prevents a receipt. A write
+checks the detail again without transferring all the work pages.
+
+## Deadline notices
+
+The approved hook checks the ticket deadline and the earliest unfinished
+to-do with a due date. It reports a missing ticket date, upcoming deadlines
+and overdue work. By default an active session gets a heads-up within one
+day and another within an hour. Passing a deadline changes the warning even
+when the issue version stays the same. A notice cannot override any other
+permission check. It never silently moves a deadline or blocks recovery
+just because work is late.
+
+To choose different windows, append `--warn-before-minutes 120
+--warn-before-minutes 15 --zone Europe/London` to the add command in the
+preview and again when applying its digest. An interval of zero means the
+deadline itself. The zone changes the display only. Re-preview and review
+the provider hooks after an upgrade to the checked code.
+
+Notices arrive on a covered write or session start after validating the
+selection. Inspection stays available. This hook cannot wake an idle agent.
+Use [the deadlines command](ticket-context.md) for a project or a team
+member, and the project's own notification service for unattended delivery.
+
 The local harness config directory stores approved scopes in
 `ticket-gates/`. The state directory's `ticket-gates/` holds private
-receipts with the key, version, opaque fingerprints and optional validator.
+receipts with the key, version, opaque fingerprints, optional validator and
+those two UTC deadline instants when present. A separate fingerprint per
+session suppresses repeat notices in the same warning window.
 It holds no issue text, agent prompts or raw conversation IDs.
 
 ## Limits and verification
