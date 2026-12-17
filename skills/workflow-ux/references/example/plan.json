@@ -1,0 +1,47 @@
+{
+  "schema": "harness-ux/1",
+  "workflow": "Review a mixed selection",
+  "basis": "inferred",
+  "before": "A reviewer has filtered a queue and selected records across pages.",
+  "task": "Send the ready items to the next team. Find out which items still need your attention.",
+  "after": "The receiving team can locate the completed items and the reviewer can return to the rest.",
+  "baseline": true,
+  "cases": [
+    {
+      "id": "mixed",
+      "role": "reviewer",
+      "scope": "own-queue",
+      "fixture": "four-groups",
+      "variant": "mixed-selection",
+      "width": 1440,
+      "height": 900,
+      "mode": "scripted",
+      "items": 14,
+      "expected": {
+        "completed": 10,
+        "held": 4
+      },
+      "checks": [
+        "choice",
+        "keyboard",
+        "focus",
+        "recovery",
+        "next_role",
+        "scope",
+        "retry"
+      ],
+      "limits": [
+        {
+          "metric": "clicks",
+          "maximum": 6,
+          "increase": 0
+        },
+        {
+          "metric": "repeated_entries",
+          "maximum": 0,
+          "increase": null
+        }
+      ]
+    }
+  ]
+}

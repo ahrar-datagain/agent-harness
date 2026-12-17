@@ -1,0 +1,201 @@
+"""Plan a user task, measure it in a browser and check its outcome and effort."""
+
+import argparse
+import json
+from collections.abc import Sequence
+from pathlib import Path
+
+from harness_core import paths
+from harness_core.errors import HarnessError
+from harness_core.guard import settings
+from harness_core.ux import hooks
+from harness_core.ux.evaluate import evaluate
+from harness_core.ux.inventory import Patterns, inventory
+from harness_core.ux.model import Plan, Review, Run, read
+
+from . import review_hooks
+
+
+def entry(
+    event: str, root: Path, is_codex: bool, acp: bool = False
+) -> settings.Registration:
+    return review_hooks.entry("ux", event, root, is_codex, acp)
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(
+        prog="harness ux", description=__doc__, allow_abbrev=False
+    )
+    modes = cli.add_subparsers(dest="action", required=True)
+    manage = modes.add_parser(
+        "hooks",
+        help="Preview or manage user-level hooks. Requires separate workspace activation.",
+    )
+    manage.add_argument("operation", choices=["show", "add", "status", "remove"])
+    manage.add_argument("--agent", choices=("claude", "codex", "antigravity"))
+    manage.add_argument("--dry-run", action="store_true")
+    for action in ("enable", "disable", "pending", "acknowledge"):
+        local = modes.add_parser(action, allow_abbrev=False)
+        local.add_argument(
+            "--root",
+            type=Path,
+            required=action in ("enable", "disable"),
+            default=Path.cwd(),
+        )
+        if action == "enable":
+            local.add_argument("--require-plan", action="store_true")
+        if action == "acknowledge":
+            local.add_argument("ticket")
+    index = modes.add_parser(
+        "inventory",
+        help="Find migration candidates without executing project code.",
+        allow_abbrev=False,
+    )
+    index.add_argument("--root", type=Path, default=Path.cwd())
+    index.add_argument("--patterns", type=Path)
+    index.add_argument(
+        "--paths",
+        action="store_true",
+        help="Include private relative paths and pattern names.",
+    )
+    for name in ("plan", "inspect", "baseline", "walk", "compare", "review", "verify"):
+        cmd = modes.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--plan", required=True, type=Path)
+        if name == "plan":
+            cmd.add_argument(
+                "--bind",
+                action="store_true",
+                help="Bind the validated plan to this session and enabled workspace.",
+            )
+            cmd.add_argument("--root", type=Path, default=Path.cwd())
+        if name == "inspect":
+            cmd.add_argument(
+                "--brief",
+                action="store_true",
+                help="Show the private task and roles for an evaluator.",
+            )
+        if name in ("plan", "inspect"):
+            continue
+        cmd.add_argument("--run", required=True, type=Path)
+        if name not in ("baseline", "walk"):
+            cmd.add_argument("--baseline", type=Path)
+        if name in ("review", "verify"):
+            cmd.add_argument("--review", required=True, type=Path)
+        cmd.add_argument("--revision", required=name == "verify")
+        if name == "verify":
+            for key in ("plan", "run", "review", "baseline"):
+                cmd.add_argument("--" + key + "-sha256", required=key != "baseline")
+            cmd.add_argument("--evidence-dir", type=Path, required=True)
+    return cli
+
+
+def report(opts: argparse.Namespace) -> dict[str, object]:
+    stage = opts.action
+    if stage in ("enable", "disable", "pending", "acknowledge"):
+        cfg = paths.resolve()
+        state = cfg.state / "ux"
+        if stage in ("enable", "disable"):
+            mode = (
+                "off"
+                if stage == "disable"
+                else "require"
+                if opts.require_plan
+                else "advisory"
+            )
+            cfg.ensure_state_dir(state)
+            hooks.enable(state, opts.root, mode)
+            return {
+                "status": "configured",
+                "mode": mode,
+                "registration": "check_separately",
+            }
+        state_info = hooks.local(state, opts.root, ack=getattr(opts, "ticket", None))
+        return {
+            "stage": stage,
+            "status": "incomplete" if state_info["pending"] else "clear",
+            "evidence": "not_checked",
+            **state_info,
+        }
+    if stage == "inventory":
+        patterns = read(opts.patterns, Patterns)[0] if opts.patterns else None
+        return inventory(opts.root, patterns, opts.paths)
+    plan, digest = read(opts.plan, Plan, getattr(opts, "plan_sha256", None))
+    if stage in ("plan", "inspect"):
+        data: dict[str, object] = {
+            "stage": stage,
+            "status": "valid",
+            "plan_sha256": digest,
+            "basis": plan.basis,
+            "cases": len(plan.cases),
+            "baseline": plan.baseline,
+        }
+        if getattr(opts, "bind", False):
+            data.update(
+                hooks.local(paths.resolve().state / "ux", opts.root, plan=digest)
+            )
+        if getattr(opts, "brief", False):
+            return {
+                "task": plan.task,
+                "before": plan.before,
+                "participants": [
+                    {
+                        "role": c.role,
+                        "scope": c.scope,
+                        "fixture": c.fixture,
+                        "mode": c.mode,
+                    }
+                    for c in plan.cases
+                ],
+            }
+        return data
+    run, run_pin = read(opts.run, Run, getattr(opts, "run_sha256", None))
+    baseline = None
+    baseline_pin = None
+    review = None
+    if stage == "verify" and bool(opts.baseline) != bool(opts.baseline_sha256):
+        raise HarnessError("ux_pin")
+    if getattr(opts, "baseline", None):
+        baseline, baseline_pin = read(
+            opts.baseline, Run, getattr(opts, "baseline_sha256", None)
+        )
+    if getattr(opts, "review", None):
+        review, _ = read(opts.review, Review, getattr(opts, "review_sha256", None))
+    return evaluate(
+        stage,
+        plan,
+        digest,
+        run,
+        run_pin,
+        before=baseline,
+        baseline_pin=baseline_pin,
+        review=review,
+        revision=opts.revision,
+        evidence_dir=getattr(opts, "evidence_dir", None),
+    )
+
+
+def run(argv: Sequence[str]) -> int:
+    try:
+        opts = parser().parse_args(argv)
+        if opts.action == "hooks":
+            opts.action = opts.operation
+            return review_hooks.manage("ux", entry, opts, paths.resolve())
+        data = report(opts)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        OverflowError,
+        HarnessError,
+        RuntimeError,
+    ) as exc:
+        reason = (
+            "pin"
+            if isinstance(exc, HarnessError) and exc.code == "ux_pin"
+            else "invalid"
+        )
+        print(json.dumps({"status": "invalid", "reason": reason}))
+        return 2
+    print(json.dumps(data, ensure_ascii=True, sort_keys=True, allow_nan=False))
+    return 3 if data.get("status") in ("incomplete", "hold") else 0

@@ -348,6 +348,18 @@
         "path": "scripts/record.py",
         "sha256": "3ee1c71d94d4631d992009547b2be7cd418cb84d4f81ca98533024b461310d70"
       }
+    ],
+    "workflow-ux": [
+      {
+        "bytes": 490,
+        "path": "SKILL.md",
+        "sha256": "87371c2b0568f50a7249a2ccbb68d28fe057a9cf7d1d690c0fdf5a018906b2c8"
+      },
+      {
+        "bytes": 1127,
+        "path": "references/example/plan.json",
+        "sha256": "78ec311ffef6801fec93623e434150407dfce37a52212bac9085aa0a32ddc4e8"
+      }
     ]
   }
 }

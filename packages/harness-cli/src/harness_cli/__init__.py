@@ -15,6 +15,7 @@ _COMMANDS = {
     "guard": ("harness_cli.guard", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "scale": ("harness_cli.scale", "run"),
+    "ux": ("harness_cli.ux", "run"),
     "compact": ("harness_cli.compact", "run"),
     "board": ("harness_core.publication", "board_main"),
     "decision": ("harness_cli.decision_verify", "run"),
