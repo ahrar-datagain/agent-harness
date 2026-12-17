@@ -128,7 +128,7 @@ def settings(loc: paths.HarnessPaths) -> Document:
     return data
 
 
-def actor(settings: Document) -> str:
+def agent_identity(settings: Document) -> dict[str, str]:
     """Use a stable opaque session label. The header never grants permissions."""
     provider = "human-cli"
     session = os.environ.get("T3CODE_THREAD_ID")
@@ -148,13 +148,23 @@ def actor(settings: Document) -> str:
         provider = "t3"
     opaque = hashlib.sha256(session.encode()).hexdigest()[:32]
     label = "t3" if os.environ.get("T3CODE_THREAD_ID") else "term"
-    result = f'provider="{provider}", session="{label}:{opaque}", harness="agent-harness/0.0.0"'
+    result = {
+        "provider": provider,
+        "session": f"{label}:{opaque}",
+        "harness": "agent-harness/0.0.0",
+    }
     if "host_label" in settings:
         host = settings["host_label"]
         if type(host) is not str or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", host):
             raise Problem("invalid_settings")
-        result += f', host="{host}"'
+        result["host"] = host
     return result
+
+
+def actor(settings: Document) -> str:
+    return ", ".join(
+        f'{key}="{value}"' for key, value in agent_identity(settings).items()
+    )
 
 
 class Service:

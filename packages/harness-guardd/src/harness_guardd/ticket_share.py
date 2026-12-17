@@ -207,6 +207,7 @@ def handoff(
         result = reader.call(
             "update_issue_context",
             key=key,
+            agent=tickets.agent_identity({}),
             expected_version=version,
             idempotency_key=request_id,
             **body,

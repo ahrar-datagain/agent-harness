@@ -186,6 +186,20 @@ def snapshot(
     if row is not None:
         require(row["key"] == key and row["project"] == policy["project"])
         require(type(row["version"]) is int and row["version"] > 0)
+        # A rolling upgrade can expose counters before it exposes the tools.
+        # Never turn known unread material into an approval for an edit.
+        if not viewing:
+            work = obj(row.get("work") or {})
+            handoff = obj(row.get("context_summary") or {})
+            if (
+                (work.get("todo_count") or work.get("criterion_count"))
+                and "issues.work" not in offered
+                or handoff.get("issue_version")
+                and "issues.context" not in offered
+                or handoff.get("artifact_count")
+                and "issues.artifacts" not in offered
+            ):
+                raise Problem("feature_unavailable")
     return (
         actor,
         stamp(

@@ -82,6 +82,7 @@ for line in sys.stdin:
             (home/"sent").write_text(json.dumps(args))
             data["row"]["version"]+=1
             (home/"server").write_text(json.dumps(data))
+            if data.get("lose_reply"):sys.exit(1)
             result={"key":"EX-1","issue_version":data["row"]["version"],"changed":True}
         elif name=="list_decisions":
             assert args["issue"]=="EX-1"
@@ -405,6 +406,7 @@ def test_brief_is_available_to_a_reader_and_never_arms_a_hook(
         "hidden",
         "omitted",
         "capability",
+        "partial_rollout",
         "unknown",
     ],
 )
@@ -439,6 +441,8 @@ def test_changed_or_partial_delivery_cannot_authorize(
         del data["row"]["context_summary"]
     if reason == "capability":
         data["who"]["can_call"].remove("list_issue_work")
+    if reason == "partial_rollout":
+        data["who"]["tickets"]["features"].remove("issues.work")
     if reason == "unknown":
         data["list_issue_work"]["second"]["items"][0]["kind"] = "unexpected"
     (home / "server").write_text(json.dumps(data))
@@ -476,6 +480,13 @@ def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
     capsys.readouterr()
     assert send() == 0
     sent = json.loads((home / "sent").read_bytes())
+    agent = sent.pop("agent")
+    assert (
+        agent["provider"] == "t3"
+        and agent["session"].startswith("t3:")
+        and len(agent["session"]) == 35
+    )
+    assert "fixture-lead" not in str(agent)
     assert sent == dict(
         payload, key="EX-1", expected_version=4, idempotency_key=ticket_id(22)
     )
@@ -888,6 +899,85 @@ def test_teams_and_personal_deadline_inboxes_are_distinct(
     assert read_command("harness tk inbox EX --mine")
     assert not read_command("harness tk inbox EX --mcp-client=/tmp/program")
     assert not gate.session(paths.resolve()).exists()
+
+
+def test_unknown_write_is_not_replayed_after_a_newer_issue_version(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = project.parent
+    data = delivery(home)
+    data["lose_reply"] = True
+    (home / "server").write_text(json.dumps(data))
+    args = [
+        "tk",
+        "handoff",
+        "EX-1",
+        "--version",
+        "4",
+        "--request-id",
+        ticket_id(22),
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+    ]
+    payload = {
+        "feedback": [
+            {
+                "artifact_id": ticket_id(2),
+                "version_id": ticket_id(4),
+                "kind": "finding",
+                "body": "Recheck totals",
+            }
+        ]
+    }
+    for _attempt in range(2):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert harness_cli.main(args) == 3
+        out = capsys.readouterr()
+        assert "Recheck totals" not in str(out) and ticket_id(22) in out.err
+    assert (home / "calls").read_text().splitlines().count("update_issue_context") == 1
+    sent = json.loads((home / "sent").read_bytes())
+    assert sent["feedback"][0]["id"] and sent["feedback"][0]["version_id"] == ticket_id(
+        4
+    )
+    assert "fixture-lead" not in str(sent)
+    assert not gate.session(paths.resolve()).exists()
+
+
+def test_start_rechecks_due_work_and_hides_a_revoked_ticket(project: Path) -> None:
+    import time
+
+    register(project)
+    home = project.parent
+    doc = delivery(home)
+    doc["list_issue_work"]["second"]["items"][0]["due"] = "2025-03-16T18:35:00Z"
+    (home / "server").write_text(json.dumps(doc))
+    cfg = paths.resolve()
+    policy = gate.locate(cfg, project)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
+    event = {"hook_event_name": "SessionStart", "cwd": str(project)}
+    warnings: list[str] = []
+    assert (
+        gate.decide(event, policy, cfg, False, time.monotonic() + 15, warnings) is None
+    )
+    assert (
+        len(warnings) == 1
+        and "unfinished to-do" in warnings[0]
+        and "Check invoice" not in warnings[0]
+    )
+    assert not run("codex", project, "apply_patch")
+    doc["row"]["version"] = 5
+    doc["row"]["assignee"] = None
+    (home / "server").write_text(json.dumps(doc))
+    warnings.clear()
+    assert "changed" in str(
+        gate.decide(event, policy, cfg, False, time.monotonic() + 15, warnings)
+    )
+    assert not warnings
+    assert "deny" in str(run("codex", project, "apply_patch"))
 
 
 def register(root: Path) -> list[str]:
