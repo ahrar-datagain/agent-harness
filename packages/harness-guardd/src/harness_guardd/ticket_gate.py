@@ -205,7 +205,9 @@ def snapshot(
     )
 
 
-def allowed(row: Document, key: str, actor: str, policy: Document) -> None:
+def allowed(
+    row: Document, key: str, actor: str, policy: Document, *, enrolled: bool = True
+) -> None:
     require(row["key"] == key and row["project"] == policy["project"])
     require(type(row["version"]) is int and row["version"] > 0)
     assignee = obj(row.get("assignee") or {})
@@ -214,7 +216,7 @@ def allowed(row: Document, key: str, actor: str, policy: Document) -> None:
     if (
         person.get("id") != actor
         or row.get("status_category") not in ("in_progress", "todo")
-        or row.get("status") not in policy["statuses"]
+        or (enrolled and row.get("status") not in policy["statuses"])
         or obj(row["permissions"]).get("edit") is not True
     ):
         raise Problem("ineligible")

@@ -177,7 +177,10 @@ def handoff(
     actor, scope, offered, row, tag = gate.snapshot(reader, policy, key)
     if row is None or row["version"] != version:
         raise Problem("version_changed")
-    gate.allowed(row, key, actor, policy if slot else {"statuses": [row["status"]]})
+    # Unenrolled clients still have to match the verified project, person,
+    # agent and a non-terminal category. Only an enrolled workspace has a
+    # narrower list of named workflow states.
+    gate.allowed(row, key, actor, policy, enrolled=slot is not None)
     if slot and (
         saved.get("scope") != scope
         or saved.get("projection") != stamp(row)
