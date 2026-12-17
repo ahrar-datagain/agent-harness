@@ -107,9 +107,9 @@
         "sha256": "772b5e7484b9c5f2ff674d5e49fa5dd583ae831413bdd6e0b9156f72d4ad0934"
       },
       {
-        "bytes": 1922,
+        "bytes": 2460,
         "path": "references/record.md",
-        "sha256": "92e85e4b5eb886523ac850d6bf17bf892bd2641fc75905fb1106a33c77f858d5"
+        "sha256": "77f8ead6726ef0deced4405db4dd20c565306aff48bf80d2df69404d7a05d347"
       }
     ],
     "query-cost": [
@@ -309,9 +309,9 @@
         "sha256": "07d9d7e4ca46e2bd11c3589585a181b8c89b090819b361998c30166e2d6c1abb"
       },
       {
-        "bytes": 4234,
+        "bytes": 4390,
         "path": "references/delivery.md",
-        "sha256": "50e7320eda33da759290f7ec6e230cf7ea597533640b64d4746496283ff447e7"
+        "sha256": "95394afb3b18bd92c2b01de88822c5f2683a878b24986e185a813529193cffba"
       },
       {
         "bytes": 3628,

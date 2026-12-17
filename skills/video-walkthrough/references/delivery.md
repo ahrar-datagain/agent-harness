@@ -52,6 +52,9 @@ Never substitute a gallery of clips for a full walk.
    the approved retention policy. Protect an unmatched original in the
    permitted durable location. Report any hold and the next safe action.
 
+For workspace files, run `harness records asset --id ID --version-id VERSION
+--compare FILE`. Pin defects to that version and the exact millisecond range.
+
 ## Optional local inventory check
 
 Use Python 3.11+ with a fresh listing of the submitted batch. Finish listing

@@ -1,12 +1,9 @@
 """Install a mandatory ticket check for edits in explicitly approved workspace roots."""
 
 import argparse
-import hashlib
 import json
-import os
 import re
 import shlex
-import shutil
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -14,6 +11,7 @@ from pathlib import Path
 
 from harness_core import files, inbox, paths
 from harness_core.guard import codex, settings
+from harness_guardd import mcp
 from harness_guardd import ticket_gate as gate
 from harness_guardd import ticket_reader as reader
 from harness_tickets.cli import PROJECT
@@ -50,27 +48,13 @@ def plan(
     targets = hooks.destinations(config)
     if not targets:
         raise ValueError
-    executable = ""
-    pin = ""
-    search = os.defpath
-    if client:
-        binary = client.resolve(strict=True)
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            raise ValueError
-        executable = str(binary)
-        with binary.open("rb") as f:
-            pin = hashlib.file_digest(f, "sha256").hexdigest()
-        if node := shutil.which("node"):
-            search = str(Path(node).resolve().parent) + os.pathsep + search
     return {
         "v": 1,
         "roots": list(map(str, roots)),
         "tenant": tenant,
         "project": project,
         "statuses": sorted(set(statuses)),
-        "client": executable,
-        "client_digest": pin,
-        "path": search,
+        **mcp.selected(client),
         "python": sys.executable,
         "runtime": gate.runtime_stamp(),
         "targets": [[t.provider, str(t.path)] for t in targets],

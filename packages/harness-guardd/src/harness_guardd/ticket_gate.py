@@ -19,7 +19,7 @@ from harness_core.guard.ticket_tools import read_only
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
-from . import ticket_reader
+from . import mcp, ticket_reader
 from .ticket_reader import Reader, connect, obj, stamp
 
 FEATURE = "ticket-gates"
@@ -38,7 +38,7 @@ def runtime_stamp() -> str:
         Path(__file__).with_name("tickets.py"),
         *(
             Path(module.__file__ or "")
-            for module in (ticket_reader, ticket_tools, shell)
+            for module in (ticket_reader, ticket_tools, shell, mcp)
         ),
     ]
     return stamp(

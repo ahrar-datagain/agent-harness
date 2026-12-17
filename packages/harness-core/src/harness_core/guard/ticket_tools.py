@@ -175,6 +175,14 @@ def read_program(words: list[str]) -> bool:
         return read_command(args[1])
     if name == "uv" and args[:2] == ["run", "--no-sync"] and len(args) > 2:
         return read_program(args[2:])
+    if name == "harness" and args[:1] == ["records"]:
+        return len(args) > 1 and args[1] in (
+            "status",
+            "list",
+            "resume",
+            "asset",
+            "files",
+        )
     if name == "harness":
         return len(args) >= 2 and (
             (args[0] == "tk" and args[1] in TICKET_READS)
