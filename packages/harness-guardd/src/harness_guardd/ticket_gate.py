@@ -393,23 +393,31 @@ def read_issue(
         again is not None and (stamp(again) != stamp(row) or tag != second)
     ):
         raise Problem("changed_during_read")
+    due = ticket_context.deadline(row, datetime.now(UTC))
     print(
         json.dumps(
             {
                 "verified": key,
                 "version": row["version"],
-                "deadline": ticket_context.deadline(row, datetime.now(UTC)),
+                "deadline": due,
             },
             allow_nan=False,
         ),
         flush=True,
     )
+    if viewing:
+        return {}
     return {
         "scope": scope,
         "version": row["version"],
         "projection": stamp(row),
         "etag": tag,
+        "due_instant": due.get("instant"),
     }
+
+
+def eligible_receipt(reader: Reader, policy: Document, key: str) -> Document:
+    return read_issue(reader, policy, key)
 
 
 def authorize(
@@ -455,7 +463,7 @@ def refresh(loc: paths.HarnessPaths, policy: Document, slot: Path, key: str) -> 
     # when the first client is still streaming a long discussion.
     files.update_state(slot, lambda _: attempt)
     with connect(loc, policy, time.monotonic() + REFRESH_SECONDS) as reader:
-        receipt = read_issue(reader, policy, key)
+        receipt = eligible_receipt(reader, policy, key)
 
     def commit(before: files.JSON) -> files.JSON:
         if before != attempt:

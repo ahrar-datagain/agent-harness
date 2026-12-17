@@ -32,10 +32,12 @@ def deadline(row: Document, now: datetime) -> Document:
         instant = datetime.fromisoformat(at)
         require(instant.utcoffset() is not None)
         instant = instant.astimezone(UTC)
-    else:
+    elif isinstance(day, str):
         instant = datetime.combine(
             date.fromisoformat(day), time(23, 59, 59, 999000), UTC
         )
+    else:
+        raise Problem("invalid_response")
     if row["status_category"] == "done":
         state = "closed"
     elif instant < now:

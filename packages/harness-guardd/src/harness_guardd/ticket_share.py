@@ -217,6 +217,7 @@ def command(argv: Sequence[str]) -> int:
         if writing
         else "Read a ticket without selecting it or granting edit rights. Output is JSON lines.",
     )
+    cli.set_defaults(action=action)
     cli.add_argument("key", metavar="ISSUE")
     cli.add_argument(
         "--tenant", help="Exact workspace of an existing trusted connection"
@@ -255,13 +256,13 @@ def command(argv: Sequence[str]) -> int:
             raise Usage
         loc = paths.resolve()
         policy, slot = connection(args, loc)
+        body = parse_body() if writing else {}
+        request_id = str(args.request_id or uuid.uuid4()) if writing else ""
         if writing:
-            body = parse_body()
             cfg = {} if policy["client"] else tickets.settings(loc)
             tickets.check_outgoing(
                 loc, cfg, {"input": body, "agent": tickets.actor(cfg)}
             )
-            request_id = str(args.request_id or uuid.uuid4())
             print("Request ID", request_id, file=sys.stderr, flush=True)
         with connect(loc, policy, time.monotonic() + gate.REFRESH_SECONDS) as reader:
             if writing:
@@ -287,7 +288,7 @@ def command(argv: Sequence[str]) -> int:
             "version_changed": "Read the new ticket and reconcile before sending a new update.",
             "changed_during_read": "Ticket changed during the read. Discard these results and read again.",
             "unconfigured": "Use an approved ticket profile or supply --tenant and --mcp-client.",
-        }.get(code, tickets._HINTS.get(code, "The ticket could not be verified."))
+        }.get(code, tickets.HINTS.get(code, "The ticket could not be verified."))
         if writing:
             hint += " Check the remote outcome before retrying. Reuse the same request ID and unchanged input."
         print(json.dumps({"code": code, "hint": hint}), file=sys.stderr)

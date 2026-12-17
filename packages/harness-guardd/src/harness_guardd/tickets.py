@@ -32,7 +32,7 @@ from harness_tickets.contract import (
 
 from .ticket_files import TicketFiles
 
-_HINTS = {
+HINTS = {
     "request_pending": "Another worker is handling this request. Wait for its result before retrying with the same ID.",
     "unconfigured": "Set up [tickets] in your private user.toml. Without a service, tk create saves private text locally.",
     "local_storage": "Could not verify the local ticket file. Check private storage permissions and free space. Retain the request ID.",
@@ -553,7 +553,7 @@ def main() -> int:
     except Problem as exc:
         error: Document = {
             "code": "tickets_" + exc.code,
-            "hint": _HINTS.get(exc.code, "Review the request and retry."),
+            "hint": HINTS.get(exc.code, "Review the request and retry."),
         }
         if exc.status is not None:
             error["status"] = exc.status
@@ -583,7 +583,7 @@ def main() -> int:
         RecursionError,
         HarnessError,
     ):
-        error = {"code": "tickets_invalid_settings", "hint": _HINTS["invalid_settings"]}
+        error = {"code": "tickets_invalid_settings", "hint": HINTS["invalid_settings"]}
     print(json.dumps(error), file=sys.stderr)
     return 3
 
