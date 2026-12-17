@@ -339,6 +339,25 @@ def create_pages(
     return {"issues": results, "replayed_pages": replays}
 
 
+def check_outgoing(
+    loc: paths.HarnessPaths, cfg: Document, text: Document, cursor: str = ""
+) -> None:
+    """Use one local disclosure check for ticket operations and shared handoffs."""
+    if loc.leak_denylist.is_symlink():
+        raise Problem("invalid_settings")
+    private = (
+        leak.Denylist.load(loc.leak_denylist) if loc.leak_denylist.exists() else None
+    )
+    prefixes = cfg.get("token_prefixes", [])
+    encoded = json.dumps(text, ensure_ascii=False) if prefixes else ""
+    if (
+        not leak.scan_fields(leak.Ruleset.local(private), text).ok
+        or not leak.scan_fields(leak.Ruleset.local(), cursor).ok
+        or any(p in encoded for p in prefixes)
+    ):
+        raise Problem("private_data")
+
+
 def execute(job: Document) -> Document:
     if job["action"] == "probe":
         try:
@@ -371,14 +390,6 @@ def execute(job: Document) -> Document:
     if op is not None:
         # Project/issue identifiers and cursors have a defined wire format.
         # Apply the private text policy to labels and content, not protocol words.
-        if loc.leak_denylist.is_symlink():
-            raise Problem("invalid_settings")
-        private = (
-            leak.Denylist.load(loc.leak_denylist)
-            if loc.leak_denylist.exists()
-            else None
-        )
-        rules = leak.Ruleset.local(private)
         if op.method != "GET":
             headers["Idempotency-Key"] = str(uuid.UUID(job["request_id"]))
         if op.match:
@@ -388,14 +399,7 @@ def execute(job: Document) -> Document:
             text["input"] = op.body
         if job.get("name"):
             text["name"] = job["name"]
-        prefixes = cfg.get("token_prefixes", [])
-        encoded = json.dumps(text, ensure_ascii=False) if prefixes else ""
-        if (
-            not leak.scan_fields(rules, text).ok
-            or not leak.scan_fields(leak.Ruleset.local(), job.get("cursor", "")).ok
-            or any(p in encoded for p in prefixes)
-        ):
-            raise Problem("private_data")
+        check_outgoing(loc, cfg, text, job.get("cursor", ""))
     # The same input screening above applies even with no configured service.
     # An existing record is a local receipt, never permission to upload it.
     fallback = TicketFiles(loc, cfg, job) if create else None

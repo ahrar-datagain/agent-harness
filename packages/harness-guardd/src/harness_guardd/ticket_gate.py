@@ -10,6 +10,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,8 +20,8 @@ from harness_core.guard.ticket_tools import read_only
 from harness_tickets.cli import ISSUE, unique
 from harness_tickets.contract import Document, Problem, features
 
-from . import mcp, ticket_reader
-from .ticket_reader import Reader, connect, obj, stamp
+from . import mcp, ticket_context, ticket_reader
+from .ticket_reader import Reader, connect, obj, require, stamp
 
 FEATURE = "ticket-gates"
 UNAVAILABLE = "The current ticket could not be verified. Keep edits paused and run harness tk refresh after checking the connection."
@@ -38,17 +39,12 @@ def runtime_stamp() -> str:
         Path(__file__).with_name("tickets.py"),
         *(
             Path(module.__file__ or "")
-            for module in (ticket_reader, ticket_tools, shell, mcp)
+            for module in (ticket_reader, ticket_context, ticket_tools, shell, mcp)
         ),
     ]
     return stamp(
         [hashlib.sha256(inbox.read_source(p.resolve())).hexdigest() for p in sources]
     )
-
-
-def require(ok: object) -> None:
-    if not ok:
-        raise Problem("invalid_response")
 
 
 def policy_file(config: paths.HarnessPaths, root: Path) -> Path:
@@ -142,8 +138,13 @@ def check_key(policy: Document, key: str) -> None:
 
 
 def snapshot(
-    reader: Reader, policy: Document, key: str, etag: str | None = None
-) -> tuple[str, str, bool, Document | None, str | None]:
+    reader: Reader,
+    policy: Document,
+    key: str,
+    etag: str | None = None,
+    *,
+    viewing: bool = False,
+) -> tuple[str, str, frozenset[str], Document | None, str | None]:
     who = reader.who()
     workspace = obj(who["workspace"])
     actor = obj(who["person"])["id"]
@@ -157,10 +158,24 @@ def snapshot(
     if policy["tenant"] not in (workspace["id"], workspace.get("subdomain")):
         raise Problem("workspace_mismatch")
     require("issues" in offered and "projects" in offered)
+    if "can_call" in who and isinstance(reader, ticket_reader.StdioReader):
+        require(type(who["can_call"]) is list)
+        if ("issues.work" in offered and "list_issue_work" not in who["can_call"]) or (
+            offered.intersection({"issues.context", "issues.artifacts"})
+            and "get_issue_context" not in who["can_call"]
+        ):
+            raise Problem("feature_unavailable")
     project, row, tag = reader.snapshot(policy["project"], key, etag)
-    require(project["key"] == policy["project"] and project["archived"] is False)
+    require(
+        project["key"] == policy["project"]
+        and (viewing or project["archived"] is False)
+    )
     require(type(project["config_version"]) is int and project["config_version"] > 0)
-    require(obj(project["permissions"]).get("edit") is True)
+    if not viewing:
+        require(obj(project["permissions"]).get("edit") is True)
+    if row is not None:
+        require(row["key"] == key and row["project"] == policy["project"])
+        require(type(row["version"]) is int and row["version"] > 0)
     return (
         actor,
         stamp(
@@ -174,7 +189,7 @@ def snapshot(
                 sorted(offered),
             ]
         ),
-        "decisions" in offered,
+        offered,
         row,
         tag,
     )
@@ -241,7 +256,14 @@ def pages(
         seen.add(cursor)
 
 
-def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None:
+def show_issue(
+    reader: Reader,
+    key: str,
+    row: Document,
+    offered: frozenset[str],
+    *,
+    full: bool = True,
+) -> None:
     # Output is for this reader only. Do not copy ticket bodies, identity
     # fields or origin links into the approval file or into hook diagnostics.
     visible = {
@@ -252,14 +274,30 @@ def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None
             "summary",
             "description",
             "status",
+            "status_category",
             "priority",
             "due_at",
             "due",
             "fields",
             "labels",
+            "updated_at",
         )
         if field in row
     }
+    if "issues.work" in offered:
+        visible["work"] = ticket_context.select(
+            obj(row["work"]),
+            "todo_count",
+            "todo_done",
+            "todo_blocked",
+            "criterion_count",
+            "criterion_met",
+            "missing_definition",
+            "blocked_reasons",
+            "failed_count",
+            "approval_pending",
+            "proof_missing",
+        )
     print(
         json.dumps(
             {
@@ -269,7 +307,39 @@ def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None
             allow_nan=False,
         )
     )
-    for comment in pages(reader, key, "comments", obj(row["comments"])):
+    for entry in ticket_context.sections(reader, row, offered, full):
+        print(json.dumps(entry, allow_nan=False))
+    comments = obj(row["comments"])
+    if not full:
+        items = comments["items"]
+        require(type(items) is list)
+        if items:
+            print(
+                json.dumps(
+                    {
+                        "latest_comment": ticket_context.select(
+                            obj(items[0]),
+                            "id",
+                            "kind",
+                            "body",
+                            "created_at",
+                            "edited_at",
+                        )
+                    },
+                    allow_nan=False,
+                )
+            )
+        if len(items) > 1 or comments["next"] is not None or "decisions" in offered:
+            print(
+                json.dumps(
+                    {
+                        "more": "Use tk brief ISSUE --full for the full discussion and any decisions."
+                    }
+                )
+            )
+        sys.stdout.flush()
+        return
+    for comment in pages(reader, key, "comments", comments):
         print(
             json.dumps(
                 {
@@ -281,7 +351,7 @@ def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None
                 allow_nan=False,
             )
         )
-    if decisions:
+    if "decisions" in offered:
         for record in pages(reader, key, "decisions"):
             print(
                 json.dumps(
@@ -304,17 +374,36 @@ def show_issue(reader: Reader, key: str, row: Document, decisions: bool) -> None
     sys.stdout.flush()
 
 
-def eligible_receipt(reader: Reader, policy: Document, key: str) -> Document:
-    actor, scope, decisions, row, tag = snapshot(reader, policy, key)
+def read_issue(
+    reader: Reader,
+    policy: Document,
+    key: str,
+    *,
+    viewing: bool = False,
+    full: bool = True,
+) -> Document:
+    actor, scope, offered, row, tag = snapshot(reader, policy, key, viewing=viewing)
     if row is None:
         raise Problem("invalid_response")
-    allowed(row, key, actor, policy)
-    show_issue(reader, key, row, decisions)
+    if not viewing:
+        allowed(row, key, actor, policy)
+    show_issue(reader, key, row, offered, full=full)
     again, second = reader.issue(key, tag)
     if (again is None and (not tag or tag != second)) or (
         again is not None and (stamp(again) != stamp(row) or tag != second)
     ):
         raise Problem("changed_during_read")
+    print(
+        json.dumps(
+            {
+                "verified": key,
+                "version": row["version"],
+                "deadline": ticket_context.deadline(row, datetime.now(UTC)),
+            },
+            allow_nan=False,
+        ),
+        flush=True,
+    )
     return {
         "scope": scope,
         "version": row["version"],
@@ -366,7 +455,7 @@ def refresh(loc: paths.HarnessPaths, policy: Document, slot: Path, key: str) -> 
     # when the first client is still streaming a long discussion.
     files.update_state(slot, lambda _: attempt)
     with connect(loc, policy, time.monotonic() + REFRESH_SECONDS) as reader:
-        receipt = eligible_receipt(reader, policy, key)
+        receipt = read_issue(reader, policy, key)
 
     def commit(before: files.JSON) -> files.JSON:
         if before != attempt:

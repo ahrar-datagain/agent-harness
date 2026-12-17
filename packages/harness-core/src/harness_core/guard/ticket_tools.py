@@ -53,6 +53,8 @@ MCP_READS = frozenset(
         "search_tools",
         "get_project",
         "get_issue",
+        "get_issue_context",
+        "list_issue_work",
         "search_issues",
         "list_issue_history",
         "list_issue_comments",
@@ -184,6 +186,13 @@ def read_program(words: list[str]) -> bool:
             "files",
         )
     if name == "harness":
+        # A caller-supplied executable isn't a read exception.
+        if args[:2] == ["tk", "brief"]:
+            return (
+                len(args) in (3, 4)
+                and (len(args) == 3 or args[3] == "--full")
+                and bool(re.fullmatch(r"[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*", args[2]))
+            )
         return len(args) >= 2 and (
             (args[0] == "tk" and args[1] in TICKET_READS)
             or args[:2] == ["hooks", "status"]

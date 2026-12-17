@@ -25,7 +25,14 @@ class Reader(Protocol):
     def issue(
         self, key: str, etag: str | None = None
     ) -> tuple[Document | None, str | None]: ...
-    def page(self, kind: str, key: str, cursor: str | None) -> Document: ...
+    def page(
+        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+    ) -> Document: ...
+
+
+def require(ok: object) -> None:
+    if not ok:
+        raise Problem("invalid_response")
 
 
 def stamp(value: object) -> str:
@@ -79,14 +86,21 @@ class HttpReader:
             raise Problem("invalid_response")
         return row, tag
 
-    def page(self, kind: str, key: str, cursor: str | None) -> Document:
+    def page(
+        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+    ) -> Document:
         query = {"limit": "100"}
         if cursor:
             query["cursor"] = cursor
         if kind == "decisions":
             query["issue"] = key
             path = "/decisions"
+        elif kind in ("context", "work"):
+            require(type(version) is int and version > 0)
+            query["issue_version"] = str(version)
+            path = f"/issues/{key}/{kind}"
         else:
+            require(kind == "comments")
             path = "/issues/" + key + "/comments"
         return self.service.send(path + "?" + urlencode(query))
 
@@ -114,12 +128,19 @@ class StdioReader(mcp.Client):
         # MCP has no conditional GET. Compare the entire visible projection.
         return self.call("get_issue", key=key), None
 
-    def page(self, kind: str, key: str, cursor: str | None) -> Document:
+    def page(
+        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+    ) -> Document:
         args: Document = {"limit": 100}
         if cursor:
             args["cursor"] = cursor
         if kind == "decisions":
             return self.call("list_decisions", issue=key, **args)
+        if kind in ("context", "work"):
+            require(type(version) is int and version > 0)
+            tool = "get_issue_context" if kind == "context" else "list_issue_work"
+            return self.call(tool, key=key, issue_version=version, **args)
+        require(kind == "comments")
         return self.call("list_issue_comments", key=key, **args)
 
 
