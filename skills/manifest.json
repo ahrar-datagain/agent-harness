@@ -107,9 +107,9 @@
         "sha256": "772b5e7484b9c5f2ff674d5e49fa5dd583ae831413bdd6e0b9156f72d4ad0934"
       },
       {
-        "bytes": 2460,
+        "bytes": 3411,
         "path": "references/record.md",
-        "sha256": "77f8ead6726ef0deced4405db4dd20c565306aff48bf80d2df69404d7a05d347"
+        "sha256": "36f90ee3850bd0ef0dfc24688f6a5bafcb51d85d9b6eb648993c788187fc835c"
       }
     ],
     "query-cost": [
