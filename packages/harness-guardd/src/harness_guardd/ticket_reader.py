@@ -19,6 +19,7 @@ from .mcp import obj as obj
 
 class Reader(Protocol):
     def who(self) -> Document: ...
+    def search(self, query: str, cursor: str | None) -> Document: ...
     def snapshot(
         self, project: str, key: str, etag: str | None
     ) -> tuple[Document, Document | None, str | None]: ...
@@ -26,7 +27,14 @@ class Reader(Protocol):
         self, key: str, etag: str | None = None
     ) -> tuple[Document | None, str | None]: ...
     def page(
-        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+        self,
+        kind: str,
+        key: str,
+        cursor: str | None,
+        *,
+        version: int | None = None,
+        feedback_cursor: str | None = None,
+        history_cursor: str | None = None,
     ) -> Document: ...
 
 
@@ -62,6 +70,12 @@ class HttpReader:
     def who(self) -> Document:
         return self.identity
 
+    def search(self, query: str, cursor: str | None) -> Document:
+        params = {"tql": query, "limit": "200"}
+        if cursor:
+            params["cursor"] = cursor
+        return self.service.send("/issues?" + urlencode(params))
+
     def snapshot(
         self, project: str, key: str, etag: str | None
     ) -> tuple[Document, Document | None, str | None]:
@@ -87,7 +101,14 @@ class HttpReader:
         return row, tag
 
     def page(
-        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+        self,
+        kind: str,
+        key: str,
+        cursor: str | None,
+        *,
+        version: int | None = None,
+        feedback_cursor: str | None = None,
+        history_cursor: str | None = None,
     ) -> Document:
         query = {"limit": "100"}
         if cursor:
@@ -97,6 +118,10 @@ class HttpReader:
             path = "/decisions"
         elif kind in ("context", "work"):
             require(type(version) is int and version > 0)
+            if feedback_cursor:
+                query["feedback_cursor"] = feedback_cursor
+            if history_cursor:
+                query["history_cursor"] = history_cursor
             query["issue_version"] = str(version)
             path = f"/issues/{key}/{kind}"
         else:
@@ -110,6 +135,15 @@ class StdioReader(mcp.Client):
 
     def who(self) -> Document:
         return self.call("whoami")
+
+    def search(self, query: str, cursor: str | None) -> Document:
+        return self.call(
+            "search_issues",
+            tql=query,
+            limit=200,
+            fields=[],
+            **({"cursor": cursor} if cursor else {}),
+        )
 
     def snapshot(
         self, project: str, key: str, etag: str | None
@@ -129,7 +163,14 @@ class StdioReader(mcp.Client):
         return self.call("get_issue", key=key), None
 
     def page(
-        self, kind: str, key: str, cursor: str | None, *, version: int | None = None
+        self,
+        kind: str,
+        key: str,
+        cursor: str | None,
+        *,
+        version: int | None = None,
+        feedback_cursor: str | None = None,
+        history_cursor: str | None = None,
     ) -> Document:
         args: Document = {"limit": 100}
         if cursor:
@@ -138,6 +179,10 @@ class StdioReader(mcp.Client):
             return self.call("list_decisions", issue=key, **args)
         if kind in ("context", "work"):
             require(type(version) is int and version > 0)
+            if feedback_cursor:
+                args["feedback_cursor"] = feedback_cursor
+            if history_cursor:
+                args["history_cursor"] = history_cursor
             tool = "get_issue_context" if kind == "context" else "list_issue_work"
             return self.call(tool, key=key, issue_version=version, **args)
         require(kind == "comments")

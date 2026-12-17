@@ -30,6 +30,9 @@ ELIGIBILITY = "The ticket is closed, unassigned, assigned elsewhere or outside a
 # Leave time for the provider wrapper to emit a refusal before its 20 s timeout.
 CHECK_SECONDS = 15
 REFRESH_SECONDS = 90
+# One working handoff the day before, then a short final window. A project
+# can replace these in its reviewed hook plan. A missed date is always shown.
+WARNING_MINUTES = (60, 1440)
 
 
 def runtime_stamp() -> str:
@@ -137,14 +140,7 @@ def check_key(policy: Document, key: str) -> None:
         raise Problem("wrong_project")
 
 
-def snapshot(
-    reader: Reader,
-    policy: Document,
-    key: str,
-    etag: str | None = None,
-    *,
-    viewing: bool = False,
-) -> tuple[str, str, frozenset[str], Document | None, str | None]:
+def identity(reader: Reader, policy: Document) -> tuple[Document, str, frozenset[str]]:
     who = reader.who()
     workspace = obj(who["workspace"])
     actor = obj(who["person"])["id"]
@@ -157,6 +153,19 @@ def snapshot(
     )
     if policy["tenant"] not in (workspace["id"], workspace.get("subdomain")):
         raise Problem("workspace_mismatch")
+    return who, actor, offered
+
+
+def snapshot(
+    reader: Reader,
+    policy: Document,
+    key: str,
+    etag: str | None = None,
+    *,
+    viewing: bool = False,
+) -> tuple[str, str, frozenset[str], Document | None, str | None]:
+    who, actor, offered = identity(reader, policy)
+    workspace = obj(who["workspace"])
     require("issues" in offered and "projects" in offered)
     if "can_call" in who and isinstance(reader, ticket_reader.StdioReader):
         require(type(who["can_call"]) is list)
@@ -263,6 +272,7 @@ def show_issue(
     offered: frozenset[str],
     *,
     full: bool = True,
+    history: bool = False,
 ) -> None:
     # Output is for this reader only. Do not copy ticket bodies, identity
     # fields or origin links into the approval file or into hook diagnostics.
@@ -307,7 +317,7 @@ def show_issue(
             allow_nan=False,
         )
     )
-    for entry in ticket_context.sections(reader, row, offered, full):
+    for entry in ticket_context.sections(reader, row, offered, full, history):
         print(json.dumps(entry, allow_nan=False))
     comments = obj(row["comments"])
     if not full:
@@ -381,13 +391,14 @@ def read_issue(
     *,
     viewing: bool = False,
     full: bool = True,
+    history: bool = False,
 ) -> Document:
     actor, scope, offered, row, tag = snapshot(reader, policy, key, viewing=viewing)
     if row is None:
         raise Problem("invalid_response")
     if not viewing:
         allowed(row, key, actor, policy)
-    show_issue(reader, key, row, offered, full=full)
+    show_issue(reader, key, row, offered, full=full, history=history)
     again, second = reader.issue(key, tag)
     if (again is None and (not tag or tag != second)) or (
         again is not None and (stamp(again) != stamp(row) or tag != second)
@@ -420,8 +431,61 @@ def eligible_receipt(reader: Reader, policy: Document, key: str) -> Document:
     return read_issue(reader, policy, key)
 
 
+def reminder(
+    saved: Document, policy: Document, now: datetime
+) -> tuple[str, str] | None:
+    """Evaluate the clock separately. It never grants or revokes permission."""
+    at = saved.get("due_instant")
+    if at is None:
+        return (
+            "missing",
+            "No deadline is recorded. Confirm timing and ownership in the ticket.",
+        )
+    due = datetime.fromisoformat(at)
+    remaining = (due - now).total_seconds()
+    display = due.strftime("%Y-%m-%d %H:%M:%S UTC")
+    if remaining < 0:
+        return (
+            "overdue",
+            f"Overdue since {display}. Review the blocker and share the next action. Do not silently move the deadline.",
+        )
+    for window in policy.get("warning_minutes", WARNING_MINUTES):
+        if remaining <= window * 60:
+            return (
+                str(window),
+                f"Due at {display}. Check remaining work, required evidence and any review still needed.",
+            )
+    return None
+
+
+def notice(slot: Path, saved: Document, policy: Document, now: datetime) -> str | None:
+    alert = reminder(saved, policy, now)
+    if not alert:
+        return None
+    level, message = alert
+    token = stamp([saved["scope"], saved["key"], saved.get("due_instant"), level])
+    path = slot.with_suffix(".notice")
+    if files.read_state(path) == token:
+        return None
+    sent = False
+
+    def claim(previous: files.JSON) -> files.JSON:
+        nonlocal sent
+        if previous == token or files.read_state(slot) != saved:
+            return previous
+        sent = True
+        return token
+
+    files.update_state(path, claim)
+    return f"{saved['key']} — {message}" if sent else None
+
+
 def authorize(
-    policy: Document, loc: paths.HarnessPaths, slot: Path, deadline: float
+    policy: Document,
+    loc: paths.HarnessPaths,
+    slot: Path,
+    deadline: float,
+    notices: list[str] | None = None,
 ) -> str | None:
     saved = obj(files.read_state(slot))
     if (
@@ -448,6 +512,14 @@ def authorize(
             allowed(row, key, actor, policy)
     if obj(files.read_state(slot)) != saved:
         return "The selected ticket changed during validation. Recheck before retrying."
+    if notices is not None:
+        try:
+            message = notice(slot, saved, policy, datetime.now(UTC))
+            if message:
+                notices.append(message)
+        except Exception:
+            # A local notice cannot override the verified permission decision.
+            notices.append("Deadline notice unavailable. Check the current ticket.")
     return None
 
 
@@ -532,6 +604,7 @@ def decide(
     loc: paths.HarnessPaths,
     acp: bool,
     deadline: float,
+    notices: list[str] | None = None,
 ) -> str | None:
     raw = event.get("cwd")
     if not isinstance(raw, str) or not os.path.isabs(raw):
@@ -577,12 +650,15 @@ def decide(
                 return MISSING
             return None
         if kind == "SessionStart":
-            return None if current.get("ready") else MISSING
+            if not current.get("ready"):
+                return MISSING
+            if notices is None or not reminder(current, policy, datetime.now(UTC)):
+                return None
         if reading:
             return None
         if policy["runtime"] != runtime_stamp():
             return "The installed ticket guard changed. Review harness hooks ticket status before editing."
-        return authorize(policy, loc, slot, deadline)
+        return authorize(policy, loc, slot, deadline, notices)
     except Problem as issue:
         if issue.code == "ineligible":
             return ELIGIBILITY
@@ -610,6 +686,7 @@ def main() -> None:
     kind = sys.argv[-1]
     signal.signal(signal.SIGALRM, abort)
     signal.alarm(CHECK_SECONDS)
+    notices: list[str] = []
     try:
         _, file, digest, _, _ = sys.argv
         policy = load(Path(file), digest)
@@ -617,16 +694,18 @@ def main() -> None:
         require(policy_file(loc, Path(policy["roots"][0])) == Path(file))
         event = obj(json.load(sys.stdin.buffer, object_pairs_hook=unique))
         require(event.get("hookEventName" if acp else "hook_event_name") == kind)
-        reason = decide(event, policy, loc, acp, time.monotonic() + CHECK_SECONDS)
+        reason = decide(
+            event, policy, loc, acp, time.monotonic() + CHECK_SECONDS, notices
+        )
     except Exception:
         reason = UNAVAILABLE
     finally:
         signal.alarm(0)
     # Success must leave subsequent permissions and other hooks intact.
-    if kind == "SessionStart":
-        print(json.dumps(inbox.context(kind, acp, reason or "")))
+    if kind == "PreToolUse" and reason:
+        print(json.dumps(inbox.deny(acp, reason)))
     else:
-        print(json.dumps(inbox.deny(acp, reason) if reason else {}))
+        print(json.dumps(inbox.context(kind, acp, reason or " ".join(notices))))
 
 
 if __name__ == "__main__":

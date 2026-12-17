@@ -7,13 +7,16 @@ import signal
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness_core import files, paths
-from harness_tickets.cli import ISSUE, Parser, Usage, unique
+from harness_tickets.cli import ISSUE, PROJECT, Parser, Usage, unique
 from harness_tickets.contract import Document, Problem, invalid_number
 
 from . import mcp, ticket_context, tickets
@@ -31,16 +34,18 @@ def parse_body() -> Document:
                 sys.stdin, object_pairs_hook=unique, parse_constant=invalid_number
             )
         )
-        require(body and not body.keys() - {"context", "artifacts"})
+        require(body and not body.keys() - {"context", "artifacts", "feedback"})
         if "context" in body:
             card = obj(body["context"])
             require(card and not card.keys() - set(ticket_context.CONTEXT_FIELDS))
             for value in card.values():
-                require(type(value) is str and value.strip())
-            if card.get("next_owner", "me") != "me":
+                require(value is None or type(value) is str and value.strip())
+            if card.get("next_owner") not in (None, "me"):
                 ticket_context.identifier(card["next_owner"])
-        if "artifacts" in body:
-            entries = body["artifacts"]
+        for field in ("artifacts", "feedback"):
+            if field not in body:
+                continue
+            entries = body[field]
             require(type(entries) is list and entries)
             seen: set[str] = set()
             for item in cast(list[Any], entries):
@@ -48,6 +53,22 @@ def parse_body() -> Document:
                 identifier = ticket_context.identifier(ref["id"])
                 require(identifier not in seen)
                 seen.add(identifier)
+                if field == "feedback":
+                    if "action" in ref:
+                        require(
+                            set(ref) == {"id", "action"}
+                            and ref["action"] in ("resolve", "recheck")
+                        )
+                    else:
+                        require(
+                            set(ref)
+                            == {"id", "artifact_id", "version_id", "kind", "body"}
+                        )
+                        ticket_context.identifier(ref["artifact_id"])
+                        ticket_context.identifier(ref["version_id"])
+                        require(ref["kind"] in ("finding", "instruction", "comment"))
+                        require(type(ref["body"]) is str and ref["body"].strip())
+                    continue
                 if ref.get("remove") is True:
                     require(set(ref) == {"id", "remove"})
                     continue
@@ -64,6 +85,9 @@ def parse_body() -> Document:
                     type(path) is str
                     and unquote(path) == path
                     and path.isprintable()
+                    and not path.startswith(
+                        ("_v/", "_grant/", "_comments/", "_review/")
+                    )
                     and not any(c in path for c in ("\\", "?", "#", ":"))
                     and not {"", ".", ".."}.intersection(path.split("/"))
                 )
@@ -104,7 +128,8 @@ def connection(
             if current or exc.code != "no_ticket_policy":
                 raise
         else:
-            gate.check_key(policy, args.key)
+            if policy["project"] != args.key.partition("-")[0]:
+                raise Problem("wrong_project")
             if policy["runtime"] != gate.runtime_stamp():
                 raise Problem("policy_changed")
             if explicit and (
@@ -155,7 +180,7 @@ def handoff(
     ):
         raise Problem("refresh_required")
     need = {"issues.context"}
-    if "artifacts" in body:
+    if "artifacts" in body or "feedback" in body:
         need.add("issues.artifacts")
     if not need <= offered:
         raise Problem("feature_unavailable")
@@ -207,6 +232,95 @@ def handoff(
     }
 
 
+def deadlines(
+    reader: Reader, policy: Document, args: argparse.Namespace, now: datetime
+) -> None:
+    """Keep the deadline cut fixed as the result crosses pages. No per-issue requests."""
+    who, _, offered = gate.identity(reader, policy)
+    if not {"issues", "tql"} <= offered or (
+        "can_call" in who
+        and isinstance(reader, StdioReader)
+        and "search_issues" not in who["can_call"]
+    ):
+        raise Problem("feature_unavailable")
+    try:
+        zone = ZoneInfo(args.zone)
+        until = now + timedelta(hours=args.within_hours)
+    except ValueError, ZoneInfoNotFoundError, OverflowError:
+        raise Usage from None
+    boundary = until.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    selection = f'due <= "{boundary}"'
+    if args.include_unscheduled:
+        selection = f"({selection} OR due IS EMPTY)"
+    query = f'project = "{args.key}" AND statusCategory != done AND {selection}'
+    if args.mine:
+        query += " AND assignee.person = currentUser()"
+    query += " ORDER BY due ASC, key ASC"
+    seen: set[str] = set()
+    cursors: set[str] = set()
+    cursor = None
+    totals: Counter[str] = Counter()
+    while True:
+        page = reader.search(query, cursor)
+        rows = page["issues"]
+        require(type(rows) is list)
+        for raw in cast(list[Any], rows):
+            row = obj(raw)
+            key = row["key"]
+            gate.check_key(policy, key)
+            require(
+                row["project"] == args.key
+                and key not in seen
+                and row["status_category"] != "done"
+            )
+            seen.add(key)
+            due = ticket_context.deadline(row, now)
+            if "instant" in due:
+                instant = datetime.fromisoformat(due["instant"])
+                require(instant <= until)
+                due["display"] = instant.astimezone(zone).isoformat()
+            else:
+                require(args.include_unscheduled)
+            totals[due["state"]] += 1
+            print(
+                json.dumps(
+                    {
+                        **ticket_context.select(
+                            row,
+                            "key",
+                            "version",
+                            "summary",
+                            "status",
+                            "priority",
+                            "due",
+                            "due_at",
+                        ),
+                        "deadline": due,
+                    },
+                    allow_nan=False,
+                )
+            )
+        cursor = page["next"]
+        if cursor is None:
+            break
+        require(type(cursor) is str and cursor and cursor not in cursors and rows)
+        cursors.add(cursor)
+    print(
+        json.dumps(
+            {
+                "project": args.key,
+                "as_of": now.isoformat(),
+                "through": boundary,
+                "zone": args.zone,
+                "mine": args.mine,
+                "include_unscheduled": args.include_unscheduled,
+                "total": len(seen),
+                "counts": totals,
+            }
+        )
+    )
+
+
 def command(argv: Sequence[str]) -> int:
     action = argv[0]
     writing = action == "handoff"
@@ -218,7 +332,12 @@ def command(argv: Sequence[str]) -> int:
         else "Read a ticket without selecting it or granting edit rights. Output is JSON lines.",
     )
     cli.set_defaults(action=action)
-    cli.add_argument("key", metavar="ISSUE")
+    listing = action == "deadlines"
+    if listing:
+        cli.description = (
+            "Show unfinished issues due within a time window, including overdue issues."
+        )
+    cli.add_argument("key", metavar="PROJECT" if listing else "ISSUE")
     cli.add_argument(
         "--tenant", help="Exact workspace of an existing trusted connection"
     )
@@ -227,7 +346,27 @@ def command(argv: Sequence[str]) -> int:
         type=Path,
         help="Existing signed-in CLI supporting mcp --workspace",
     )
-    if writing:
+    if listing:
+        cli.add_argument(
+            "--within-hours",
+            type=int,
+            default=24,
+            help="Hours ahead of now, default 24",
+        )
+        cli.add_argument(
+            "--include-unscheduled",
+            action="store_true",
+            help="Include open tickets without a date",
+        )
+        cli.add_argument(
+            "--mine",
+            action="store_true",
+            help="My work, including tickets assigned to my agents",
+        )
+        cli.add_argument(
+            "--zone", default="UTC", help="IANA display time zone (default UTC)"
+        )
+    elif writing:
         cli.add_argument(
             "--version", required=True, type=int, help="Exact reviewed issue version"
         )
@@ -237,6 +376,11 @@ def command(argv: Sequence[str]) -> int:
             help="Reuse the same UUID only for an unchanged retry",
         )
     else:
+        cli.add_argument(
+            "--history",
+            action="store_true",
+            help="Include prior handoffs separately from current instructions",
+        )
         cli.add_argument(
             "--full",
             action="store_true",
@@ -249,7 +393,9 @@ def command(argv: Sequence[str]) -> int:
         args = cli.parse_args(argv[1:])
         if (
             len(set(flags)) != len(flags)
-            or not re.fullmatch(ISSUE, args.key)
+            or not re.fullmatch(PROJECT if listing else ISSUE, args.key)
+            or listing
+            and args.within_hours < 0
             or writing
             and args.version < 1
         ):
@@ -265,13 +411,22 @@ def command(argv: Sequence[str]) -> int:
             )
             print("Request ID", request_id, file=sys.stderr, flush=True)
         with connect(loc, policy, time.monotonic() + gate.REFRESH_SECONDS) as reader:
-            if writing:
+            if listing:
+                deadlines(reader, policy, args, datetime.now(UTC))
+            elif writing:
                 result = handoff(
                     reader, loc, policy, slot, args.key, args.version, request_id, body
                 )
                 print(json.dumps(result, allow_nan=False))
             else:
-                gate.read_issue(reader, policy, args.key, viewing=True, full=args.full)
+                gate.read_issue(
+                    reader,
+                    policy,
+                    args.key,
+                    viewing=True,
+                    full=args.full,
+                    history=args.history,
+                )
         return 0
     except Usage:
         print(

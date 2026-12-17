@@ -33,6 +33,7 @@ def plan(
     tenant: str,
     statuses: list[str],
     client: Path | None,
+    warning_minutes: list[int] | None = None,
 ) -> Document:
     roots = [root, *sorted(set(d.resolve(strict=True) for d in extra))]
     if (
@@ -42,6 +43,13 @@ def plan(
         or not re.fullmatch(PROJECT, project)
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", tenant)
         or not statuses
+        or (
+            warning_minutes is not None
+            and (
+                not warning_minutes
+                or any(type(n) is not int or n < 0 for n in warning_minutes)
+            )
+        )
         or not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]*", s) for s in statuses)
     ):
         raise ValueError
@@ -54,6 +62,11 @@ def plan(
         "tenant": tenant,
         "project": project,
         "statuses": sorted(set(statuses)),
+        "warning_minutes": sorted(
+            set(
+                warning_minutes if warning_minutes is not None else gate.WARNING_MINUTES
+            )
+        ),
         **mcp.selected(client),
         "python": sys.executable,
         "runtime": gate.runtime_stamp(),
@@ -121,6 +134,7 @@ def registered(
             doc["tenant"],
             doc["statuses"],
             Path(doc["client"]) if doc["client"] else None,
+            doc.get("warning_minutes"),
         )
         if latest != doc:
             raise ValueError
@@ -267,6 +281,12 @@ def run(argv: Sequence[str]) -> int:
         if action == "add":
             sub.add_argument("--project", required=True)
             sub.add_argument(
+                "--warn-before-minutes",
+                action="append",
+                type=int,
+                help="Warn once per window on active work. Repeat to set several windows. Defaults to one day and one hour. 0 means at the deadline.",
+            )
+            sub.add_argument(
                 "--tenant",
                 required=True,
                 help="Exact service workspace ID or subdomain",
@@ -305,6 +325,7 @@ def run(argv: Sequence[str]) -> int:
                     args.tenant,
                     args.allow_status,
                     args.mcp_client,
+                    args.warn_before_minutes,
                 )
                 pin = reader.stamp(doc)
                 if not args.apply_sha256:
@@ -316,6 +337,10 @@ def run(argv: Sequence[str]) -> int:
                         doc["project"],
                         "allowed statuses",
                         ", ".join(doc["statuses"]),
+                    )
+                    print(
+                        "Deadline notices for missing and overdue dates, and minutes before due:",
+                        ", ".join(map(str, doc["warning_minutes"])),
                     )
                     print(
                         "Roots",

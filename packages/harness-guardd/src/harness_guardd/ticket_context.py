@@ -1,5 +1,6 @@
 """Read the material attached to a ticket, always at the same issue revision."""
 
+import re
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time
@@ -58,7 +59,7 @@ def identifier(value: Any) -> str:
     return value
 
 
-def link(url: str) -> str:
+def link(url: str, *, anchor: bool = False) -> str:
     # Only an access-checked HTTPS link is useful here. Never forward a bearer
     # query string or use a link from a ticket as a network request.
     require(type(url) is str and not any(c.isspace() or c in "\\\0" for c in url))
@@ -68,7 +69,13 @@ def link(url: str) -> str:
         and parsed.hostname
         and parsed.username is None
         and not parsed.query
-        and not parsed.fragment
+        and (
+            not parsed.fragment
+            or anchor
+            and not re.search(
+                "(?i)(?:token|secret|signature|password|credential)=", parsed.fragment
+            )
+        )
     )
     return url
 
@@ -96,6 +103,8 @@ def artifact(row: Document) -> Document:
         "source_updated_at",
         "work_id",
         "newer_version",
+        "visibility",
+        "contributor",
         "open_url",
     )
 
@@ -132,7 +141,9 @@ def work_item(row: Document) -> Document:
     evidence: list[Document] = []
     for value in row.get("evidence", []):
         proof = obj(value)
-        evidence.append({**select(proof, "kind", "label"), "url": link(proof["url"])})
+        evidence.append(
+            {**select(proof, "kind", "label"), "url": link(proof["url"], anchor=True)}
+        )
     if evidence:
         item["evidence"] = evidence
     return item
@@ -156,18 +167,104 @@ def expected(kind: str, summary: Document) -> dict[str, int]:
     return totals
 
 
-def section(reader: Reader, row: Document, kind: str, full: bool) -> Iterator[Document]:
-    """Stream at most one service page at a time. IDs and cursors detect omissions and repeats."""
+def current_context(page: Document, summary: Document, version: int) -> Document | None:
+    actual = obj(page["summary"])
+    # The detail read owns the access fence. Pages may omit the expensive
+    # visibility hash but cannot change counts or the handoff revision.
+    for field in (
+        "issue_version",
+        "updated_at",
+        "artifact_count",
+        "artifacts_visible",
+        "visibility_hash",
+    ):
+        if field != "visibility_hash" or field in actual:
+            require(stamp(actual[field]) == stamp(summary[field]))
+    context = page["context"]
+    saved = summary["issue_version"]
+    if context is None:
+        require(saved is None)
+        return None
+    context = obj(context)
+    require(
+        type(saved) is int
+        and 0 < saved <= version
+        and context["issue_version"] == saved
+    )
+    return select(
+        context,
+        *CONTEXT_FIELDS,
+        "updated_at",
+        "issue_version",
+        "next_owner_name",
+        "contributor",
+    )
+
+
+def feedback(row: Document) -> Document:
+    identifier(row["artifact_id"])
+    identifier(row["version_id"])
+    require(row["kind"] in ("comment", "finding", "instruction"))
+    require(type(row["current"]) is bool and type(row["body"]) is str)
+    return select(
+        row,
+        "id",
+        "artifact_id",
+        "version_id",
+        "kind",
+        "body",
+        "current",
+        "created_at",
+        "resolved_at",
+        "contributor",
+    )
+
+
+def historical(row: Document) -> Document:
+    entry = select(
+        row,
+        "issue_version",
+        "updated_at",
+        "contributor",
+        "added",
+        "repinned",
+        "removed",
+    )
+    if row.get("context") is not None:
+        entry["context"] = select(
+            obj(row["context"]), *CONTEXT_FIELDS, "next_owner_name"
+        )
+    return entry
+
+
+def section(
+    reader: Reader, row: Document, kind: str, full: bool, history: bool = False
+) -> Iterator[Document]:
+    """Advance independent cursors together. Skip a finished stream on further pages."""
     key, version = row["key"], row["version"]
     summary = obj(row["context_summary" if kind == "context" else "work"])
     totals = expected(kind, summary)
     counts: Counter[str] = Counter()
-    ids: set[str] = set()
-    cursors: set[str] = set()
-    cursor = None
+    streams = (
+        {"items": "next"}
+        if kind == "work"
+        else {"artifacts": "next", "feedback": "feedback_next"}
+    )
+    if kind == "context" and history:
+        streams["history"] = "history_next"
+    cursors: dict[str, str | None] = dict.fromkeys(streams)
+    ids: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
     context_hash = None
-    while True:
-        page = reader.page(kind, key, cursor, version=version)
+    while cursors:
+        page = reader.page(
+            kind,
+            key,
+            cursors.get("items" if kind == "work" else "artifacts"),
+            version=version,
+            feedback_cursor=cursors.get("feedback"),
+            history_cursor=cursors.get("history"),
+        )
         if (
             page["key"] != key
             or type(page["issue_version"]) is not int
@@ -175,69 +272,86 @@ def section(reader: Reader, row: Document, kind: str, full: bool) -> Iterator[Do
         ):
             raise Problem("changed_during_read")
         if kind == "context":
-            require(stamp(page["summary"]) == stamp(summary))
-            context = page["context"]
-            saved = summary["issue_version"]
-            if context is not None:
-                context = obj(context)
-                require(
-                    type(saved) is int
-                    and 0 < saved <= version
-                    and context["issue_version"] == saved
-                )
-                context = select(
-                    context, *CONTEXT_FIELDS, "updated_at", "issue_version"
-                )
-            else:
-                require(saved is None)
-            if cursor is None:
+            context = current_context(page, summary, version)
+            if context_hash is None:
                 context_hash = stamp(context)
                 yield {
                     "context": context,
                     "artifacts_visible": summary["artifacts_visible"],
-                    "activity_since_handoff": saved is not None and saved < version,
+                    "activity_since_handoff": context is not None
+                    and context["issue_version"] < version,
                 }
             else:
                 require(stamp(context) == context_hash)
-            entries = page["artifacts"]
-        else:
-            if "work" in page:
-                require(stamp(page["work"]) == stamp(summary))
-            entries = page["items"]
-        require(type(entries) is list)
-        for value in cast(list[Any], entries):
-            item = obj(value)
-            item_id = identifier(item["id"])
-            require(item_id not in ids)
-            ids.add(item_id)
-            label = "artifact" if kind == "context" else item["kind"]
-            require(label in totals)
-            counts[label] += 1
-            require(counts[label] <= totals[label])
-            yield {label: artifact(item) if kind == "context" else work_item(item)}
-        cursor = page["next"]
-        if cursor is None:
-            require(all(counts[label] == n for label, n in totals.items()))
-            return
-        require(
-            type(cursor) is str
-            and cursor
-            and cursor not in cursors
-            and entries
-            and len(ids) < sum(totals.values())
-        )
-        if not full:
-            yield {"more": kind, "remaining": sum(totals.values()) - len(ids)}
-            return
-        cursors.add(cursor)
+        elif "work" in page:
+            require(stamp(page["work"]) == stamp(summary))
+        following: dict[str, str | None] = {}
+        for stream in cursors:
+            material = stream in ("items", "artifacts")
+            if (
+                stream == "feedback"
+                and "feedback" not in page
+                and "feedback_next" not in page
+            ):
+                continue
+            entries = page[stream]
+            require(type(entries) is list)
+            for value in cast(list[Any], entries):
+                item = obj(value)
+                if stream == "history":
+                    previous = item["issue_version"]
+                    require(type(previous) is int and 0 < previous <= version)
+                    item_id = str(previous)
+                else:
+                    item_id = identifier(item["id"])
+                require((stream, item_id) not in ids)
+                ids.add((stream, item_id))
+                if stream == "history":
+                    yield {"previous_change": historical(item)}
+                elif stream == "feedback":
+                    require(summary["artifacts_visible"] is True)
+                    yield {"feedback": feedback(item)}
+                else:
+                    label = "artifact" if stream == "artifacts" else item["kind"]
+                    require(label in totals)
+                    counts[label] += 1
+                    require(counts[label] <= totals[label])
+                    yield {
+                        label: artifact(item)
+                        if stream == "artifacts"
+                        else work_item(item)
+                    }
+            cursor = page[streams[stream]]
+            if cursor is None:
+                if material:
+                    require(all(counts[label] == n for label, n in totals.items()))
+                continue
+            require(
+                type(cursor) is str
+                and cursor
+                and (stream, cursor) not in seen
+                and entries
+            )
+            seen.add((stream, cursor))
+            remaining = sum(totals.values()) - sum(counts.values())
+            require(not material or remaining > 0)
+            if full or stream == "history":
+                following[stream] = cursor
+            else:
+                yield {"more": stream, **({"remaining": remaining} if material else {})}
+        cursors = following
 
 
 def sections(
-    reader: Reader, row: Document, offered: frozenset[str], full: bool
+    reader: Reader,
+    row: Document,
+    offered: frozenset[str],
+    full: bool,
+    history: bool = False,
 ) -> Iterator[Document]:
-    if "issues.context" in offered or "issues.artifacts" in offered:
-        yield from section(reader, row, "context", full)
-    elif not full:
+    if offered.intersection({"issues.context", "issues.artifacts"}):
+        yield from section(reader, row, "context", full, history)
+    elif not full or history:
         yield {
             "context": None,
             "artifacts_visible": False,
