@@ -22,6 +22,21 @@ partial output on an error and re-read after a change.
 ## Review a queue
 
 ```sh
+harness tk inbox EX
+harness tk inbox EX --kind todos --view blocked --mine
+harness tk inbox EX --kind reminders
+```
+
+These are three separate views. The first shows issues needing attention,
+the second shows blocked steps for your assignments, and the third reads
+only reminders delivered to the signed-in person. An empty reminder inbox
+does not establish that nothing is overdue. Use the same options and
+`--cursor` with the returned `next` until it is null, even on an empty
+page. Reading does not acknowledge a decision, mark a visit or dismiss
+another person's alert. If the service lacks delivery views, the following
+queries still work with basic ticket search.
+
+```sh
 harness tk deadlines EX --within-hours 24 --zone Europe/London
 harness tk deadlines EX --mine --include-unscheduled
 ```
