@@ -552,7 +552,12 @@ def command(argv: Sequence[str]) -> int:
             "version_changed": "Read the new ticket and reconcile before sending a new update.",
             "changed_during_read": "Ticket changed during the read. Discard these results and read again.",
             "unconfigured": "Use an approved ticket profile or supply --tenant and --mcp-client.",
+            "wrong_project": "Use an issue or project key in the selected workspace.",
         }.get(code, tickets.HINTS.get(code, "The ticket could not be verified."))
+        if code == "feature_unavailable" and inbox:
+            hint = "This account or service does not expose that inbox. Use harness tk deadlines PROJECT --include-unscheduled to check the live ticket dates."
+        if code == "feature_unavailable" and finding:
+            hint = "Search for attachments needs ticket and site access on a service with artifact support. Use harness tk brief ISSUE to inspect existing evidence."
         if writing:
             hint += " Check the remote outcome before retrying. Reuse the same request ID and unchanged input."
         print(json.dumps({"code": code, "hint": hint}), file=sys.stderr)
