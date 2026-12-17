@@ -528,7 +528,7 @@ def notice(slot: Path, saved: Document, policy: Document, now: datetime) -> str 
     active = reminders(saved, policy, now)
     if not active:
         return None
-    tokens = [token for token, _ in active]
+    tokens: list[files.JSON] = [token for token, _ in active]
     path = slot.with_suffix(".notice")
     if files.read_state(path) == tokens:
         return None

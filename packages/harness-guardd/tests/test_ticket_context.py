@@ -199,13 +199,20 @@ def test_deadline_list_never_opens_each_ticket(
     args = argparse.Namespace(
         key="EX", mine=False, within_hours=24, zone="UTC", include_unscheduled=False
     )
-    share.deadlines(r, {"tenant": "demo"}, args, datetime(2026, 3, 11, tzinfo=UTC))
+    share.deadlines(
+        r, {"tenant": "demo", "project": "EX"}, args, datetime(2026, 3, 11, tzinfo=UTC)
+    )
     lines = capsys.readouterr().out.splitlines()
     assert json.loads(lines[-1])["counts"] == {"overdue": count}
     assert r.calls == {"whoami": 1, "search_issues": calls}
     r.pin = "wrong"
     with pytest.raises(Problem, match="workspace_mismatch"):
-        share.deadlines(r, {"tenant": "demo"}, args, datetime(2026, 3, 11, tzinfo=UTC))
+        share.deadlines(
+            r,
+            {"tenant": "demo", "project": "EX"},
+            args,
+            datetime(2026, 3, 11, tzinfo=UTC),
+        )
     assert r.calls["search_issues"] == calls
 
 

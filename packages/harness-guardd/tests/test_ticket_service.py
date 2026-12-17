@@ -57,6 +57,8 @@ class Fixture:
     public_status: int = 200
     user_status: int = 200
     workspace: str = "demo"
+    workspace_id: str = "tenant-id"
+    handoff: Document | None = None
     personal: bool = True
     permissions: list[str] = field(default_factory=FEATURES.copy)
     result: Document = field(
@@ -125,7 +127,10 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
             elif self.path == "/api/v1/whoami":
                 status = fixture.user_status
                 body = {
-                    "workspace": {"id": "tenant-id", "subdomain": fixture.workspace},
+                    "workspace": {
+                        "id": fixture.workspace_id,
+                        "subdomain": fixture.workspace,
+                    },
                     "key": {"personal": fixture.personal},
                     "person": {"id": fixture.identity},
                     "tickets": {"contract": "1", "features": fixture.permissions},
@@ -147,6 +152,11 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fixture
             ):
                 status = 304
                 body = {}
+            elif fixture.handoff and self.path.startswith(
+                "/api/v1/issues/EX-1/context"
+            ):
+                status = fixture.status
+                body = fixture.handoff
             elif self.path == "/api/v1/issues" and "issues" in fixture.requests[-1][3]:
                 page = len(fixture.requests) - 2
                 status = fixture.fail_status if fixture.fail_page == page else 201
@@ -1079,3 +1089,67 @@ def test_refresh_cannot_finish_after_a_newer_selection(
     with pytest.raises(Problem, match="changed_during_read"):
         gate.refresh(loc, policy, slot, "EX-1")
     assert files.read_state(slot) == {"key": "EX-2", "ready": False}
+
+
+def test_http_context_handoff_fences_workspace_version_and_retries(
+    service: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.tag = '"v8-example"'
+    service.permissions.append("issues.context")
+    monkeypatch.setattr(
+        sys.modules[__name__], "FEATURES", [*FEATURES, "issues.context"]
+    )
+    service.workspace_id = str(uuid.UUID(int=42))
+    summary = {
+        "artifact_count": None,
+        "artifacts_visible": False,
+        "visibility_hash": None,
+        "issue_version": 6,
+        "updated_at": "2026-03-16T08:30:00Z",
+    }
+    service.result = {
+        "issue": {
+            "key": "EX-1",
+            "version": 8,
+            "project": "EX",
+            "status_category": "in_progress",
+            "status": "working",
+            "assignee": {"person": {"id": "person"}},
+            "permissions": {"edit": True},
+            "comments": {"items": [], "next": None, "total": 0},
+            "context_summary": summary,
+        }
+    }
+    service.handoff = {
+        "key": "EX-1",
+        "issue_version": 8,
+        "context": {"objective": "Verify the totals", "issue_version": 6},
+        "artifacts": [],
+        "summary": summary,
+        "feedback": [],
+        "feedback_next": None,
+        "next": None,
+    }
+    assert "Verify the totals" in service.cli("tk", "brief", "EX-1")
+    assert [r[1] for r in service.requests[-2:]] == [
+        "/api/v1/issues/EX-1/context?limit=100&issue_version=8",
+        "/api/v1/issues/EX-1",
+    ]
+    assert service.requests[-1][2]["if-none-match"] == service.tag
+    service.handoff = {"key": "EX-1", "changed": True, "issue_version": 9}
+    args = ("tk", "handoff", "EX-1", "--version", "8", "--request-id", REQUEST)
+    body = json.dumps({"context": {"next_action": "Compare the rows"}})
+    out = service.cli(*args, data=body)
+    method, path, headers, sent = service.requests[-1]
+    assert method == "PATCH" and path == "/api/v1/issues/EX-1/context"
+    assert headers["if-match"] == '"v8"' and headers["idempotency-key"] == REQUEST
+    assert (
+        headers["example-workspace-id"] == service.workspace_id
+        and "example-agent" in headers
+    )
+    assert sent == json.loads(body) and "Compare the rows" not in out
+    service.handoff["issue_version"] = 10
+    assert "invalid_response" in service.cli(*args, data=body, expected=3)
+    service.result["issue"]["assignee"] = None
+    assert "ineligible" in service.cli(*args, data=body, expected=3)
+    assert sum(m == "PATCH" for m, _, _, _ in service.requests) == 2
