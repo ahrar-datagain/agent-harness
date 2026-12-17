@@ -79,5 +79,12 @@ jobs:
       - name: Check delivery routing without a live agent
         run: node --test integrations/t3-delivery/route.test.mjs
 
+      - name: Exercise browser journeys without live users
+        run: |
+          set -euo pipefail
+          npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
+          timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
+          timeout -k 5 120 bash integrations/playwright/check.sh
+
       - name: Tests
         run: uv run --no-sync pytest

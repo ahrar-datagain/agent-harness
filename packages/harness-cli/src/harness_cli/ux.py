@@ -64,8 +64,19 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include private relative paths and pattern names.",
     )
-    for name in ("plan", "inspect", "baseline", "walk", "compare", "review", "verify"):
-        cmd = modes.add_parser(name, allow_abbrev=False)
+    tasks = {
+        "plan": "Validate the role, goal, outcome and effort policy. Optionally bind it for edits.",
+        "inspect": "Inspect coverage or print a private goal-only brief.",
+        "baseline": "Record an earlier run without treating observed defects as a release failure.",
+        "walk": "Check a report from the browser collector against its plan.",
+        "compare": "Compare matched candidate and baseline observations.",
+        "review": "Apply independent ratings or prepare an unrated private form.",
+        "verify": "Require the externally pinned QA inputs and read back their evidence.",
+    }
+    for name, description in tasks.items():
+        cmd = modes.add_parser(
+            name, allow_abbrev=False, help=description, description=description
+        )
         cmd.add_argument("--plan", required=True, type=Path)
         if name == "plan":
             cmd.add_argument(
@@ -76,6 +87,11 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--root", type=Path, default=Path.cwd())
         if name == "inspect":
             cmd.add_argument(
+                "--case",
+                type=int,
+                help="Return only this one-based participant in the brief.",
+            )
+            cmd.add_argument(
                 "--brief",
                 action="store_true",
                 help="Show the private task and roles for an evaluator.",
@@ -85,7 +101,15 @@ def parser() -> argparse.ArgumentParser:
         cmd.add_argument("--run", required=True, type=Path)
         if name not in ("baseline", "walk"):
             cmd.add_argument("--baseline", type=Path)
-        if name in ("review", "verify"):
+        if name == "review":
+            mode = cmd.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--review", type=Path)
+            mode.add_argument(
+                "--template",
+                action="store_true",
+                help="Print a private unrated form after the task.",
+            )
+        if name == "verify":
             cmd.add_argument("--review", required=True, type=Path)
         cmd.add_argument("--revision", required=name == "verify")
         if name == "verify":
@@ -153,6 +177,11 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
             data.update(
                 hooks.local(paths.resolve().state / "ux", opts.root, plan=digest)
             )
+        case_number = getattr(opts, "case", None)
+        if case_number is not None and (
+            not opts.brief or not 1 <= case_number <= len(plan.cases)
+        ):
+            raise HarnessError("ux_invalid")
         if getattr(opts, "brief", False):
             return {
                 "task": plan.task,
@@ -164,7 +193,8 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
                         "fixture": c.fixture,
                         "mode": c.mode,
                     }
-                    for c in plan.cases
+                    for number, c in enumerate(plan.cases, 1)
+                    if case_number is None or case_number == number
                 ],
             }
         return data
@@ -176,8 +206,9 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
         baseline, baseline_pin = read(opts.baseline, Run)
     if getattr(opts, "review", None):
         review, _ = read(opts.review, Review)
-    return evaluate(
-        stage,
+    template = getattr(opts, "template", False)
+    result = evaluate(
+        "compare" if template else stage,
         plan,
         digest,
         run,
@@ -187,6 +218,29 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
         review=review,
         revision=opts.revision,
     )
+    if template:
+        from harness_core.ux.evaluate import RATINGS
+
+        if result["issues"] not in ([], ["cases"]):
+            return result
+        return {
+            "schema": "harness-ux-review/1",
+            "revision": run.revision,
+            "plan": digest,
+            "run": run_pin,
+            "baseline": baseline_pin,
+            "reviewer": None,
+            "cases": [
+                {
+                    "id": case.id,
+                    "evidence": None,
+                    "goal_only": False,
+                    **dict.fromkeys(RATINGS, "unseen"),
+                }
+                for case in plan.cases
+            ],
+        }
+    return result
 
 
 def run(argv: Sequence[str]) -> int:

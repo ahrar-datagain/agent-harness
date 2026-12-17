@@ -377,3 +377,34 @@ def test_bad_json(project: Path, capsys: pytest.CaptureFixture[str], raw: str) -
     Path("plan").write_text(raw)
     assert harness_cli.main(command("plan")) == 2
     assert "private sentence" not in str(capsys.readouterr())
+
+
+def test_unrated_template_requires_the_reviewer(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = command("review")[:-2] + ["--template"]
+    assert harness_cli.main(args) == 0
+    template = json.loads(capsys.readouterr().out)
+    assert template["reviewer"] is None
+    assert template["cases"][0]["goal_only"] is False
+    assert template["cases"][0]["understanding"] == "unseen"
+    assert template["baseline"] == pin(project / "before")
+    write(project / "review", template)
+    assert harness_cli.main(command("verify")) == 2
+    assert harness_cli.main(command("inspect") + ["--brief", "--case", "2"]) == 2
+    assert harness_cli.main(command("inspect") + ["--brief", "--case", "1"]) == 0
+
+
+def test_baseline_requires_comparable_success(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = json.loads((project / "before").read_text())
+    base["cases"][0]["clicks"] = 1
+    write(project / "before", base)
+    assert harness_cli.main(command("compare")) == 3
+    assert "regression_clicks" in capsys.readouterr().out
+    base["cases"][0]["scope"] = "different"
+    write(project / "before", base)
+    assert harness_cli.main(command("compare")) == 3
+    assert "delta" not in json.loads(capsys.readouterr().out)["cases"][0]
+    assert harness_cli.main(command("compare")[:-2]) == 3

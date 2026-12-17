@@ -356,6 +356,11 @@
         "sha256": "87371c2b0568f50a7249a2ccbb68d28fe057a9cf7d1d690c0fdf5a018906b2c8"
       },
       {
+        "bytes": 677,
+        "path": "references/example/patterns.json",
+        "sha256": "21121458fb0d20c362ab60d5498db5b2e1362ef991e88d778852fd62970a3bce"
+      },
+      {
         "bytes": 1146,
         "path": "references/example/plan.json",
         "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"

@@ -1,0 +1,25 @@
+{
+  "schema": "harness-ux-patterns/1",
+  "patterns": [
+    {
+      "component": "QueueGrid",
+      "status": "approved",
+      "direction": "Use for lists with selection, filtering and server paging."
+    },
+    {
+      "component": "Table",
+      "status": "specialized",
+      "direction": "Keep static comparisons. Check list behavior before adopting the shared grid."
+    },
+    {
+      "component": "OldPicker",
+      "status": "legacy",
+      "direction": "Migrate this family with its keyboard and empty states."
+    },
+    {
+      "component": "OneOffToolbar",
+      "status": "deprecated",
+      "direction": "Use the shared action group for new screens."
+    }
+  ]
+}

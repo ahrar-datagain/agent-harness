@@ -33,14 +33,13 @@ function auditGroup(root) {
   let examined = 0, ambiguous = 0, unnamed = 0;
   const selector = 'button, [role="button"], [role="menuitem"], a[href], input[type="button"], input[type="submit"]';
   for (const node of root.querySelectorAll(selector)) {
-    if (node.closest('[hidden], [inert], [aria-hidden="true"]') || !node.getClientRects().length ||
-        getComputedStyle(node).visibility !== "visible") continue;
+    if (!node.getClientRects().length || getComputedStyle(node).visibility !== "visible") continue;
     examined++;
     const label = clean(node instanceof HTMLInputElement ? node.value : node.innerText);
     const refs = (node.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
     const name = clean(refs.map(id => document.getElementById(id)?.textContent || "").join(" ")) ||
       clean(node.getAttribute("aria-label")) || label || clean(node.getAttribute("title"));
-    if (!name) unnamed++;
+    if (!name || node.closest('[aria-hidden="true"]')) unnamed++;
     if ((label && labels.has(label)) || (name && names.has(name))) ambiguous++;
     if (label) labels.add(label);
     if (name) names.add(name);
@@ -57,11 +56,11 @@ export async function beginTask(page, context) {
     groups:0, ambiguous:0, unnamed:0,
   };
   const observations = new Map();
-  let closed = false, waiting = false, waited = 0;
+  let closed = false, waiting = false, waited = 0, elapsed = null;
   const open = () => { if (closed) throw new Error("Task already finished."); };
   const binding = "observe" + randomUUID().replaceAll("-", "");
   await page.exposeBinding(binding, ({frame}, kind) => {
-    if (closed || frame !== page.mainFrame()) return;
+    if (closed || elapsed !== null || frame !== page.mainFrame()) return;
     if (kind === "click") metrics.clicks++;
     if (kind === "keydown") metrics.keystrokes++;
     if (kind === "change") metrics.repeated_entries++;
@@ -69,11 +68,26 @@ export async function beginTask(page, context) {
   await page.addInitScript(observeInputs, binding);
   await page.evaluate(observeInputs, binding);
   const started = performance.now();
+  const measuring = () => {
+    open();
+    if (elapsed !== null) throw new Error("Interaction measurement already ended.");
+  };
+  async function endInteraction() {
+    measuring();
+    if (waiting) throw new Error("Wait still running.");
+    if (page.isClosed()) throw new Error("Page closed before measurement finished.");
+    await page.evaluate(() => Promise.resolve());
+    const current = page.viewportSize();
+    if (current?.width!==viewport.width || current?.height!==viewport.height)
+      throw new Error("Viewport changed during task.");
+    elapsed = performance.now()-started;
+  }
 
   return {
+    endInteraction,
     // Mark only application waits. Do not wrap thinking, reading or typing here.
     async waitFor(condition) {
-      open();
+      measuring();
       if (waiting) throw new Error("Overlapping waits would count time twice.");
       waiting = true;
       const start = performance.now();
@@ -88,7 +102,7 @@ export async function beginTask(page, context) {
       metrics[event]++;
     },
     async choices(locator) {
-      open();
+      measuring();
       const result = await locator.evaluate(auditGroup);
       if (result.examined) metrics.groups++;
       metrics.ambiguous += result.ambiguous;
@@ -107,14 +121,8 @@ export async function beginTask(page, context) {
     },
     async finish({visible, persisted, belief, evidence}) {
       open();
-      if (waiting) throw new Error("Wait still running.");
-      // Drain binding calls from the last UI interaction before reading counts.
-      if (!page.isClosed()) await page.evaluate(() => Promise.resolve());
-      const elapsed = performance.now()-started;
+      if (elapsed === null) await endInteraction();
       closed = true;
-      const current = page.viewportSize();
-      if (current?.width!==viewport.width || current?.height!==viewport.height)
-        throw new Error("Viewport changed during task.");
       const outcome = o => ({completed:o.completed, held:o.held});
       return {
         id, role, scope, fixture, mode, items, operator, ...viewport, evidence,
