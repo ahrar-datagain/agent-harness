@@ -89,7 +89,11 @@ def test_cycles(
     )
     file.parent.mkdir(parents=True)
     file.write_bytes(b"{}" if acp else b'{"other":42}')
-    monkeypatch.setattr(codex, "listing", lambda _home: {"hooks": []})
+
+    def untrusted(_home: Path) -> dict[str, Any]:
+        return {"hooks": []}
+
+    monkeypatch.setattr(codex, "listing", untrusted)
     arg = ("--agent", agent)
     dry = ux("hooks", "add", *arg, "--dry-run")
     assert dry.count("would register") == 4
@@ -189,6 +193,10 @@ def test_isolated_projects_across_edits(home: Path) -> None:
     assert "deny" in str(hooks.respond("PreToolUse", payload([left]), state))
     slot = hooks.session(hooks.workspace(state, left), {})[1]
     assert slot
+
+    def mark(_: int) -> bool:
+        return hooks.update(slot, edit=True)
+
     with ThreadPoolExecutor(4) as threads:
-        assert sum(threads.map(lambda _: hooks.update(slot, edit=True), range(12))) == 1
+        assert sum(threads.map(mark, range(12))) == 1
     assert files.read_state(slot) and "private-thread" not in slot.read_text()
