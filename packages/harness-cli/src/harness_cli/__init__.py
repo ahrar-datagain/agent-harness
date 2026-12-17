@@ -42,7 +42,8 @@ def _dispatch(argv: Sequence[str]) -> int:
     if (
         argv[0] == "tk"
         and len(argv) > 1
-        and argv[1] in ("brief", "handoff", "deadlines", "artifacts", "inbox")
+        and argv[1]
+        in ("brief", "handoff", "deadlines", "artifacts", "inbox", "progress")
     ):
         module, function = "harness_guardd.ticket_share", "command"
     try:

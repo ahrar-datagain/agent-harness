@@ -76,7 +76,7 @@ for line in sys.stdin:
             if data.get("revoke"):
                 data["row"]["context_summary"]["visibility_hash"]="access-changed"
                 (home/"server").write_text(json.dumps(data))
-        elif name=="update_issue_context":
+        elif name in ("update_issue_context","update_issue_work"):
             assert args["key"]=="EX-1" and args["expected_version"]==data["row"]["version"]
             assert args["idempotency_key"]=="00000000-0000-4000-9000-000000000022"
             (home/"sent").write_text(json.dumps(args))
@@ -84,6 +84,8 @@ for line in sys.stdin:
             (home/"server").write_text(json.dumps(data))
             if data.get("lose_reply"):sys.exit(1)
             result={"key":"EX-1","issue_version":data["row"]["version"],"changed":True}
+            if name=="update_issue_work":
+                result["ids"]=[x["id"] for x in args["items"]]
         elif name=="list_decisions":
             assert args["issue"]=="EX-1"
             result={"decisions":[{"id":"d","issue_key":"EX-1","state":"answered","question":"Which owner?","answer":"Revised owner","version":2}],"next":None}
@@ -978,6 +980,111 @@ def test_start_rechecks_due_work_and_hides_a_revoked_ticket(project: Path) -> No
     )
     assert not warnings
     assert "deny" in str(run("codex", project, "apply_patch"))
+
+
+def test_progress_is_one_parent_and_child_batch_and_never_approves_outcomes(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = project.parent
+    data = delivery(home)
+    data["who"]["tickets"]["features"].append("issues.work.sync")
+    data["who"]["can_call"].append("update_issue_work")
+    (home / "server").write_text(json.dumps(data))
+    steps = [
+        {
+            "ref": "local-lead-ref",
+            "revision": 2,
+            "title": "Verify the batch",
+            "state": "in_progress",
+        },
+        {
+            "ref": "local-child-ref",
+            "parent_ref": "local-lead-ref",
+            "revision": 1,
+            "title": "Check rounding",
+            "state": "blocked",
+            "blocked_reason": "Waiting for QA",
+            "due": "2031-02-01",
+        },
+    ]
+    args = [
+        "tk",
+        "progress",
+        "EX-1",
+        "--version",
+        "4",
+        "--request-id",
+        ticket_id(22),
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+    ]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"items": steps})))
+    assert harness_cli.main(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    wire = json.loads((home / "sent").read_bytes())
+    first, last = wire["items"]
+    assert out["ids"] == [first["id"], last["id"]]
+    assert out["issue_version"] == 5
+    assert last["source"]["parent_id"] == first["source"]["id"]
+    assert all(r["kind"] == "todo" for r in wire["items"])
+    assert "local-lead-ref" not in str(wire) and "local-child-ref" not in str(wire)
+    assert (home / "calls").read_text().splitlines().count("update_issue_work") == 1
+    assert not read_command("harness tk progress EX-1 --version 5")
+    assert not read_only("mcp__test__update_issue_work", {})
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "cycle",
+        "same",
+        "repeat",
+        "approval",
+        "met",
+        "owner",
+        "omit",
+        "missing_reason",
+        "raw_target",
+        "bool_revision",
+    ],
+)
+def test_progress_rejects_bad_input_without_contact(
+    project: Path, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(project)
+    a: Obj = {"ref": "first", "revision": 2, "title": "QA", "state": "in_progress"}
+    b: Obj = {
+        "ref": "second",
+        "parent_ref": "first",
+        "revision": 1,
+        "title": "Review",
+        "state": "open",
+    }
+    if reason == "cycle":
+        a["parent_ref"] = "second"
+    if reason == "same":
+        b["parent_ref"] = "second"
+    if reason == "repeat":
+        b["ref"] = "first"
+    if reason == "approval":
+        a["review"] = "approve"
+    if reason == "met":
+        b["state"] = "met"
+    if reason == "owner":
+        b["owner"] = "other"
+    if reason == "omit":
+        del b["revision"]
+    if reason == "missing_reason":
+        b["state"] = "blocked"
+    if reason == "raw_target":
+        a["conversation"] = {"thread_id": "private-thread"}
+    if reason == "bool_revision":
+        a["revision"] = True
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"items": [a, b]})))
+    assert harness_cli.main(["tk", "progress", "EX-1", "--version", "4"]) == 2
+    assert not (project.parent / "calls").exists()
 
 
 def register(root: Path) -> list[str]:

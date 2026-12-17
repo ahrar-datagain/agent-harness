@@ -24,7 +24,75 @@ from . import ticket_gate as gate
 from .ticket_reader import HttpReader, Reader, StdioReader, connect, obj, require, stamp
 
 
-def parse_body(request_id: str) -> Document:
+def steps(body: Document) -> Document:
+    """Translate only approved steps. Never infer completion, removal or sign-off."""
+    require(set(body) == {"items"} and type(body["items"]) is list and body["items"])
+
+    def scoped(value: object) -> str:
+        if not isinstance(value, str) or not value.strip() or value != value.strip():
+            raise Usage
+        return stamp(["local-step", value])
+
+    items: list[Document] = []
+    seen: set[str] = set()
+    parents: dict[str, str] = {}
+    for raw in body["items"]:
+        part = obj(raw)
+        require(
+            not part.keys()
+            - {
+                "ref",
+                "parent_ref",
+                "revision",
+                "title",
+                "state",
+                "note",
+                "blocked_reason",
+                "due",
+                "position",
+                "owner",
+            }
+        )
+        ref = scoped(part.pop("ref"))
+        require(ref not in seen)
+        seen.add(ref)
+        rev = part.pop("revision")
+        require(type(rev) is int and 0 < rev <= 2**53 - 1)
+        source: Document = {"id": ref, "revision": rev}
+        if "parent_ref" in part:
+            parents[ref] = source["parent_id"] = scoped(part.pop("parent_ref"))
+        require(type(part["title"]) is str and part["title"].strip())
+        require(part["state"] in ("open", "in_progress", "blocked", "done"))
+        require((part["state"] == "blocked") == ("blocked_reason" in part))
+        require(part.get("owner", "me") == "me")
+        for field in ("blocked_reason", "note", "due"):
+            if field in part and not (field == "due" and part[field] is None):
+                require(type(part[field]) is str and part[field].strip())
+        if "position" in part:
+            require(type(part["position"]) is int and 0 <= part["position"] < 2**31)
+        items.append({**part, "kind": "todo", "source": source})
+    # Follow each submitted parent edge once. An already stored parent may
+    # be outside this partial batch.
+    for point in seen:
+        path: set[str] = set()
+        while point in parents:
+            path.add(point)
+            point = parents.pop(point)
+            require(point not in path)
+    return {"items": items}
+
+
+def bind_steps(body: Document, workspace: str, key: str) -> None:
+    """Use the verified immutable workspace ID even if the configured alias changed."""
+    for step in body["items"]:
+        source = step["source"]
+        for field in ("id", "parent_id"):
+            if field in source:
+                source[field] = stamp(["ticket-step", workspace, key, source[field]])
+        step["id"] = str(uuid.uuid5(uuid.NAMESPACE_OID, source["id"]))
+
+
+def parse_body(request_id: str, *, progress: bool) -> Document:
     """Only the chosen description and exact pointers may leave the machine."""
     try:
         if sys.stdin.isatty():
@@ -34,7 +102,10 @@ def parse_body(request_id: str) -> Document:
                 sys.stdin, object_pairs_hook=unique, parse_constant=invalid_number
             )
         )
-        require(body and not body.keys() - {"context", "artifacts", "feedback"})
+        if progress:
+            body = steps(body)
+        else:
+            require(body and not body.keys() - {"context", "artifacts", "feedback"})
         require("feedback" not in body or "artifacts" not in body)
         if "context" in body:
             card = obj(body["context"])
@@ -119,7 +190,7 @@ def connection(
         raise Usage
     if explicit and not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.tenant):
         raise Usage
-    if not explicit or args.action == "handoff":
+    if not explicit or args.action in ("handoff", "progress"):
         try:
             slot = gate.session(loc)
         except Problem as exc:
@@ -143,7 +214,7 @@ def connection(
                 and str(args.mcp_client.resolve()) != policy["client"]
             ):
                 raise Problem("workspace_mismatch")
-            if args.action == "handoff" and slot is None:
+            if args.action in ("handoff", "progress") and slot is None:
                 raise Problem("no_session")
             return policy, slot
     tenant = args.tenant if explicit else tickets.settings(loc)["workspace"]
@@ -187,7 +258,9 @@ def handoff(
         or saved.get("etag") != tag
     ):
         raise Problem("refresh_required")
-    need = {"issues.context"}
+    progress = "items" in body
+    need = {"issues.work", "issues.work.sync"} if progress else {"issues.context"}
+    tool = "update_issue_work" if progress else "update_issue_context"
     if "artifacts" in body or "feedback" in body:
         need.add("issues.artifacts")
     if not need <= offered:
@@ -201,11 +274,13 @@ def handoff(
         raise Problem("workspace_mismatch")
     if slot and files.read_state(slot) != saved:
         raise Problem("refresh_required")
+    if progress:
+        bind_steps(body, workspace["id"], key)
     if isinstance(reader, StdioReader):
-        if "update_issue_context" not in identity.get("can_call", []):
+        if tool not in identity.get("can_call", []):
             raise Problem("feature_unavailable")
         result = reader.call(
-            "update_issue_context",
+            tool,
             key=key,
             agent=tickets.agent_identity({}),
             expected_version=version,
@@ -224,7 +299,10 @@ def handoff(
             "Idempotency-Key": request_id,
         }
         result = reader.service.send(
-            "/issues/" + key + "/context", method="PATCH", body=body, headers=headers
+            "/issues/" + key + ("/work" if progress else "/context"),
+            method="PATCH",
+            body=body,
+            headers=headers,
         )
     else:
         raise Problem("feature_unavailable")
@@ -234,8 +312,11 @@ def handoff(
         and type(result["issue_version"]) is int
         and result["issue_version"] == version + int(result["changed"])
     )
+    if progress:
+        require(result["ids"] == [step["id"] for step in body["items"]])
     return {
         **ticket_context.select(result, "key", "changed", "issue_version"),
+        **({"ids": result["ids"]} if progress else {}),
         "request_id": request_id,
         "next": "Read the ticket again before acting. A handoff does not renew edit permission.",
     }
@@ -404,7 +485,7 @@ def deadlines(
 
 def command(argv: Sequence[str]) -> int:
     action = argv[0]
-    writing = action == "handoff"
+    writing = action in ("handoff", "progress")
     cli = Parser(
         prog=f"harness tk {action}",
         allow_abbrev=False,
@@ -413,6 +494,8 @@ def command(argv: Sequence[str]) -> int:
         else "Read a ticket without selecting it or granting edit rights. Output is JSON lines.",
     )
     cli.set_defaults(action=action)
+    if action == "progress":
+        cli.description = "Sync one batch of explicitly selected to-dos from JSON on stdin. No ticket movement or sign-off."
     listing = action == "deadlines"
     inbox = action == "inbox"
     finding = action == "artifacts"
@@ -506,7 +589,7 @@ def command(argv: Sequence[str]) -> int:
         loc = paths.resolve()
         policy, slot = connection(args, loc)
         request_id = str(args.request_id or uuid.uuid4()) if writing else ""
-        body = parse_body(request_id) if writing else {}
+        body = parse_body(request_id, progress=action == "progress") if writing else {}
         if writing:
             cfg = {} if policy["client"] else tickets.settings(loc)
             tickets.check_outgoing(

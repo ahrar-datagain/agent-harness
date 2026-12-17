@@ -265,3 +265,28 @@ def test_empty_visibility_and_permitted_public_references_are_distinct() -> None
     ):
         with pytest.raises(Problem):
             ctx.link(url, anchor=True)
+
+
+def test_step_identity_survives_reordering_and_has_workspace_and_issue_scope() -> None:
+    def batch(workspace: str, key: str, nums: range, revision: int) -> dict[int, str]:
+        r = share.steps(
+            {
+                "items": [
+                    {
+                        "ref": str(n),
+                        "revision": revision,
+                        "title": "Review",
+                        "state": "done",
+                    }
+                    for n in nums
+                ]
+            }
+        )
+        share.bind_steps(r, workspace, key)
+        return {n: item["id"] for n, item in zip(nums, r["items"], strict=True)}
+
+    original = batch("ws", "EX-1", range(1000), 1)
+    assert len(set(original.values())) == 1000
+    assert original == batch("ws", "EX-1", range(999, -1, -1), 2)
+    assert original[0] != batch("ws", "EX-2", range(1), 1)[0]
+    assert original[0] != batch("other", "EX-1", range(1), 1)[0]
