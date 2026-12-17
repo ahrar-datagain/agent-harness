@@ -58,7 +58,7 @@ clock when the enrolled agent works.
 ## Continue on another device or provider
 
 ```sh
-harness tk brief EX-42
+harness tk brief EX-42 --zone Europe/London
 harness tk brief EX-42 --full
 harness tk brief EX-42 --history
 ```
