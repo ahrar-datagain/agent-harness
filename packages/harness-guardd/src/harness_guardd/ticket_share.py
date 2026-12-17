@@ -19,7 +19,7 @@ from harness_core import files, paths
 from harness_tickets.cli import ISSUE, PROJECT, Parser, Usage, unique
 from harness_tickets.contract import Document, Problem, invalid_number
 
-from . import mcp, ticket_context, tickets
+from . import mcp, ticket_context, ticket_inbox, tickets
 from . import ticket_gate as gate
 from .ticket_reader import HttpReader, Reader, StdioReader, connect, obj, require, stamp
 
@@ -413,6 +413,7 @@ def command(argv: Sequence[str]) -> int:
     )
     cli.set_defaults(action=action)
     listing = action == "deadlines"
+    inbox = action == "inbox"
     finding = action == "artifacts"
     if finding:
         cli.description = "Find an authorized site, exact file or existing link to attach. Does not publish or edit."
@@ -420,7 +421,7 @@ def command(argv: Sequence[str]) -> int:
         cli.description = (
             "Show unfinished issues due within a time window, including overdue issues."
         )
-    cli.add_argument("key", metavar="PROJECT" if listing else "ISSUE")
+    cli.add_argument("key", metavar="PROJECT" if listing or inbox else "ISSUE")
     cli.add_argument(
         "--tenant", help="Exact workspace of an existing trusted connection"
     )
@@ -429,7 +430,9 @@ def command(argv: Sequence[str]) -> int:
         type=Path,
         help="Existing signed-in CLI supporting mcp --workspace",
     )
-    if finding:
+    if inbox:
+        ticket_inbox.options(cli)
+    elif finding:
         cli.add_argument(
             "--query", dest="q", help="Search accessible site or file names"
         )
@@ -490,7 +493,7 @@ def command(argv: Sequence[str]) -> int:
         args = cli.parse_args(argv[1:])
         if (
             len(set(flags)) != len(flags)
-            or not re.fullmatch(PROJECT if listing else ISSUE, args.key)
+            or not re.fullmatch(PROJECT if listing or inbox else ISSUE, args.key)
             or listing
             and args.within_hours < 0
             or finding
@@ -510,7 +513,11 @@ def command(argv: Sequence[str]) -> int:
             )
             print("Request ID", request_id, file=sys.stderr, flush=True)
         with connect(loc, policy, time.monotonic() + gate.REFRESH_SECONDS) as reader:
-            if finding:
+            if inbox:
+                print(
+                    json.dumps(ticket_inbox.read(reader, policy, args), allow_nan=False)
+                )
+            elif finding:
                 print(json.dumps(targets(reader, policy, args, loc), allow_nan=False))
             elif listing:
                 deadlines(reader, policy, args, datetime.now(UTC))

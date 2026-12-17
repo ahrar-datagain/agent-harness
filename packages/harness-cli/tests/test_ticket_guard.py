@@ -49,6 +49,14 @@ for line in sys.stdin:
             assert args["key"]=="EX-1"
             assert args.get("url")=="https://example.org/plan/" or args.get("q")=="plan"
             result=data["targets"]
+        elif name in ("list_delivery","list_todos","list_deadline_reminders"):
+            assert args["project"]=="EX" and args["limit"]==25
+            if name=="list_deadline_reminders":
+                assert "view" not in args and "mine" not in args
+                result=data[name][args.get("cursor","first")]
+            else:
+                assert args["mine"] is True
+                result=data[name]
         elif name=="search_issues":
             assert args["fields"]==[] and args["limit"]==200
             assert args["tql"].startswith('project = "EX" AND statusCategory != done AND ')
@@ -810,6 +818,76 @@ def test_configured_warning_windows_are_bound_to_plan_and_deduplicated(
         value not in slot.with_suffix(".notice").read_text()
         for value in ["EX-1", "scope", "2026"]
     )
+
+
+def test_teams_and_personal_deadline_inboxes_are_distinct(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = project.parent
+    data = simulate(home)
+    start = [
+        "tk",
+        "inbox",
+        "EX",
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+    ]
+    assert harness_cli.main(start) == 3
+    assert "feature_unavailable" in capsys.readouterr().err
+    data["who"]["tickets"]["features"] += ["deadlines", "delivery"]
+    data["who"]["can_call"] = ["list_delivery", "list_todos", "list_deadline_reminders"]
+    row: Obj = {
+        "key": "EX-1",
+        "project": "EX",
+        "agent": {"name": "QA", "model": "standard", "session": "internal-source"},
+        "title": "Verify the totals",
+        "hidden": "private-thread",
+    }
+    data["list_delivery"] = {
+        "issues": [dict(row, stale=True, needs_input=True)],
+        "next": None,
+        "view": "attention",
+    }
+    data["list_todos"] = {
+        "todos": [dict(row, issue_version=4, blocked_reason="Waiting for QA")],
+        "next": None,
+        "view": "blocked",
+    }
+    data["list_deadline_reminders"] = {
+        "first": {"reminders": [], "next": "newer"},
+        "newer": {
+            "reminders": [dict(row, key=None, kind="milestone", reason="escalation")],
+            "next": None,
+        },
+    }
+    (home / "server").write_text(json.dumps(data))
+    for opts, term in [
+        (["--mine"], "needs_input"),
+        (["--kind", "todos", "--mine", "--view", "blocked"], "Waiting for QA"),
+        (["--kind", "reminders"], "newer"),
+        (["--kind", "reminders", "--cursor", "newer"], "escalation"),
+    ]:
+        assert harness_cli.main([*start, *opts]) == 0
+        out = capsys.readouterr().out
+        assert (
+            term in out and "private-thread" not in out and "internal-source" not in out
+        )
+    assert harness_cli.main([*start, "--kind", "todos", "--view", "attention"]) == 2
+    assert harness_cli.main([*start, "--kind", "reminders", "--mine"]) == 2
+    row["project"] = "XX"
+    (home / "server").write_text(
+        json.dumps(
+            data
+            | {"list_delivery": {"issues": [row], "next": None, "view": "attention"}}
+        )
+    )
+    assert harness_cli.main([*start, "--mine"]) == 3
+    assert "Verify the totals" not in str(capsys.readouterr())
+    assert read_command("harness tk inbox EX --mine")
+    assert not read_command("harness tk inbox EX --mcp-client=/tmp/program")
+    assert not gate.session(paths.resolve()).exists()
 
 
 def register(root: Path) -> list[str]:
