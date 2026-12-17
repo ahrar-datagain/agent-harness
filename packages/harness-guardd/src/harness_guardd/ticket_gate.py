@@ -13,6 +13,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from harness_core import files, inbox, paths
 from harness_core.guard import shell, ticket_tools
@@ -273,7 +274,7 @@ def show_issue(
     *,
     full: bool = True,
     history: bool = False,
-) -> None:
+) -> str | None:
     # Output is for this reader only. Do not copy ticket bodies, identity
     # fields or origin links into the approval file or into hook diagnostics.
     visible = {
@@ -308,6 +309,13 @@ def show_issue(
             "approval_pending",
             "proof_missing",
         )
+    visible["comments"] = obj(row["comments"]).get("total")
+    visible["has_creator_link"] = bool(
+        obj(row.get("created_by") or {}).get("conversation")
+    )
+    visible["has_worker_link"] = bool(
+        obj(row.get("current_worker") or {}).get("conversation")
+    )
     print(
         json.dumps(
             {
@@ -317,7 +325,16 @@ def show_issue(
             allow_nan=False,
         )
     )
+    earliest = None
     for entry in ticket_context.sections(reader, row, offered, full, history):
+        if (
+            "todo" in entry
+            and (item_due := entry["todo"].get("deadline"))
+            and item_due["state"] != "closed"
+        ):
+            instant = datetime.fromisoformat(item_due["instant"])
+            if earliest is None or instant < earliest:
+                earliest = instant
         print(json.dumps(entry, allow_nan=False))
     comments = obj(row["comments"])
     if not full:
@@ -339,6 +356,24 @@ def show_issue(
                     allow_nan=False,
                 )
             )
+        if "decisions" in offered:
+            latest = reader.page("decisions", key, None)
+            choices = latest["decisions"]
+            require(type(choices) is list)
+            for value in cast(list[Any], choices):
+                decision = obj(value)
+                require(decision["issue_key"] == key)
+                if decision["state"] == "pending":
+                    print(
+                        json.dumps(
+                            {
+                                "pending_decision": ticket_context.select(
+                                    decision, "id", "version", "question", "choices"
+                                )
+                            },
+                            allow_nan=False,
+                        )
+                    )
         if len(items) > 1 or comments["next"] is not None or "decisions" in offered:
             print(
                 json.dumps(
@@ -348,7 +383,7 @@ def show_issue(
                 )
             )
         sys.stdout.flush()
-        return
+        return None
     for comment in pages(reader, key, "comments", comments):
         print(
             json.dumps(
@@ -382,6 +417,7 @@ def show_issue(
                 )
             )
     sys.stdout.flush()
+    return earliest.isoformat() if earliest is not None else None
 
 
 def read_issue(
@@ -398,7 +434,7 @@ def read_issue(
         raise Problem("invalid_response")
     if not viewing:
         allowed(row, key, actor, policy)
-    show_issue(reader, key, row, offered, full=full, history=history)
+    earliest = show_issue(reader, key, row, offered, full=full, history=history)
     again, second = reader.issue(key, tag)
     if (again is None and (not tag or tag != second)) or (
         again is not None and (stamp(again) != stamp(row) or tag != second)
@@ -424,6 +460,7 @@ def read_issue(
         "projection": stamp(row),
         "etag": tag,
         "due_instant": due.get("instant"),
+        "first_open_due": earliest,
     }
 
 
@@ -443,7 +480,13 @@ def reminder(
         )
     due = datetime.fromisoformat(at)
     remaining = (due - now).total_seconds()
-    display = due.strftime("%Y-%m-%d %H:%M:%S UTC")
+    zone = policy.get("warning_zone", "UTC")
+    display = (
+        due.astimezone(ZoneInfo(zone)).isoformat(timespec="milliseconds")
+        + " ("
+        + zone
+        + ")"
+    )
     if remaining < 0:
         return (
             "overdue",
@@ -458,26 +501,48 @@ def reminder(
     return None
 
 
+def reminders(
+    saved: Document, policy: Document, now: datetime
+) -> list[tuple[str, str]]:
+    result: list[tuple[str, str]] = []
+    for label, field in (
+        ("Ticket", "due_instant"),
+        ("First unfinished to-do", "first_open_due"),
+    ):
+        at = saved.get(field)
+        if field == "first_open_due" and not at:
+            continue
+        alert = reminder({"due_instant": at}, policy, now)
+        if alert:
+            level, message = alert
+            result.append(
+                (
+                    stamp([saved["scope"], saved["key"], field, at, level]),
+                    f"{label} — {message}",
+                )
+            )
+    return result
+
+
 def notice(slot: Path, saved: Document, policy: Document, now: datetime) -> str | None:
-    alert = reminder(saved, policy, now)
-    if not alert:
+    active = reminders(saved, policy, now)
+    if not active:
         return None
-    level, message = alert
-    token = stamp([saved["scope"], saved["key"], saved.get("due_instant"), level])
+    tokens = [token for token, _ in active]
     path = slot.with_suffix(".notice")
-    if files.read_state(path) == token:
+    if files.read_state(path) == tokens:
         return None
-    sent = False
+    messages: list[str] = []
 
     def claim(previous: files.JSON) -> files.JSON:
-        nonlocal sent
-        if previous == token or files.read_state(slot) != saved:
+        if previous == tokens or files.read_state(slot) != saved:
             return previous
-        sent = True
-        return token
+        known = previous if type(previous) is list else []
+        messages.extend(message for token, message in active if token not in known)
+        return tokens
 
     files.update_state(path, claim)
-    return f"{saved['key']} — {message}" if sent else None
+    return f"{saved['key']} · {' '.join(messages)}" if messages else None
 
 
 def authorize(
@@ -652,7 +717,7 @@ def decide(
         if kind == "SessionStart":
             if not current.get("ready"):
                 return MISSING
-            if notices is None or not reminder(current, policy, datetime.now(UTC)):
+            if notices is None or not reminders(current, policy, datetime.now(UTC)):
                 return None
         if reading:
             return None

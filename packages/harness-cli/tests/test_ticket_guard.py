@@ -761,7 +761,10 @@ def test_deadlines_in_one_workspace_across_pages(
         "search_issues",
     ]
     assert not gate.session(paths.resolve()).exists()
-    data["issues"]["page2"]["issues"][0]["project"] = "OTHER"
+    data["issues"]["page2"] = {
+        "issues": [dict(row, key="EX-2", project="OTHER", due=None)],
+        "next": None,
+    }
     (home / "server").write_text(json.dumps(data))
     assert harness_cli.main(args) == 3
     assert "EX-2" not in capsys.readouterr().out

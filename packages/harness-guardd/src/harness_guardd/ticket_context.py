@@ -27,13 +27,16 @@ CONTEXT_FIELDS = (
 def deadline(row: Document, now: datetime) -> Document:
     """Use the service's exact instant and UTC end of day for all-day issues."""
     at, day = row.get("due_at"), row.get("due")
-    if not at and not day:
+    if at is None and day is None:
         return {"state": "unscheduled"}
-    if at:
+    if at is not None:
+        require(isinstance(at, str) and "T" in at)
         instant = datetime.fromisoformat(at)
         require(instant.utcoffset() is not None)
         instant = instant.astimezone(UTC)
+        require(day is None or day == instant.date().isoformat())
     elif isinstance(day, str):
+        require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day))
         instant = datetime.combine(
             date.fromisoformat(day), time(23, 59, 59, 999000), UTC
         )
@@ -43,8 +46,8 @@ def deadline(row: Document, now: datetime) -> Document:
         state = "closed"
     elif instant < now:
         state = "overdue"
-    elif instant.date() == now.astimezone(UTC).date():
-        state = "due_today_utc"
+    elif instant.astimezone(now.tzinfo).date() == now.date():
+        state = "due_today"
     else:
         state = "upcoming"
     return {"state": state, "instant": instant.isoformat(), "date_only": not at}
@@ -138,6 +141,18 @@ def work_item(row: Document) -> Document:
     )
     # Keep evidence labels and permanent links. Agent identity, conversation
     # targets and the originating principal's private source ID stay out.
+    if row.get("due"):
+        due = row["due"]
+        require(type(due) is str)
+        item["deadline"] = deadline(
+            {
+                "due_at" if "T" in due else "due": due,
+                "status_category": "done"
+                if row["state"] in ("done", "met")
+                else "active",
+            },
+            datetime.now(UTC),
+        )
     evidence: list[Document] = []
     for value in row.get("evidence", []):
         proof = obj(value)
@@ -178,8 +193,10 @@ def current_context(page: Document, summary: Document, version: int) -> Document
         "artifacts_visible",
         "visibility_hash",
     ):
-        if field != "visibility_hash" or field in actual:
+        if field != "visibility_hash" or actual.get(field) is not None:
             require(stamp(actual[field]) == stamp(summary[field]))
+    if summary["artifact_count"]:
+        require(type(summary["visibility_hash"]) is str and summary["visibility_hash"])
     context = page["context"]
     saved = summary["issue_version"]
     if context is None:

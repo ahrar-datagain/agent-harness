@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from harness_core import files, inbox, paths
 from harness_core.guard import codex, settings
@@ -34,7 +35,12 @@ def plan(
     statuses: list[str],
     client: Path | None,
     warning_minutes: list[int] | None = None,
+    warning_zone: str = "UTC",
 ) -> Document:
+    try:
+        ZoneInfo(warning_zone)
+    except ZoneInfoNotFoundError as error:
+        raise ValueError from error
     roots = [root, *sorted(set(d.resolve(strict=True) for d in extra))]
     if (
         root in (config.home, Path("/"))
@@ -62,6 +68,7 @@ def plan(
         "tenant": tenant,
         "project": project,
         "statuses": sorted(set(statuses)),
+        "warning_zone": warning_zone,
         "warning_minutes": sorted(
             set(
                 warning_minutes if warning_minutes is not None else gate.WARNING_MINUTES
@@ -135,6 +142,7 @@ def registered(
             doc["statuses"],
             Path(doc["client"]) if doc["client"] else None,
             doc.get("warning_minutes"),
+            doc.get("warning_zone", "UTC"),
         )
         if latest != doc:
             raise ValueError
@@ -281,6 +289,9 @@ def run(argv: Sequence[str]) -> int:
         if action == "add":
             sub.add_argument("--project", required=True)
             sub.add_argument(
+                "--zone", default="UTC", help="IANA time zone for active-agent notices"
+            )
+            sub.add_argument(
                 "--warn-before-minutes",
                 action="append",
                 type=int,
@@ -326,6 +337,7 @@ def run(argv: Sequence[str]) -> int:
                     args.allow_status,
                     args.mcp_client,
                     args.warn_before_minutes,
+                    args.zone,
                 )
                 pin = reader.stamp(doc)
                 if not args.apply_sha256:
@@ -341,6 +353,7 @@ def run(argv: Sequence[str]) -> int:
                     print(
                         "Deadline notices for missing and overdue dates, and minutes before due:",
                         ", ".join(map(str, doc["warning_minutes"])),
+                        doc["warning_zone"],
                     )
                     print(
                         "Roots",

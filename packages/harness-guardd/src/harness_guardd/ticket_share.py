@@ -351,7 +351,7 @@ def deadlines(
                 and row["status_category"] != "done"
             )
             seen.add(key)
-            due = ticket_context.deadline(row, now)
+            due = ticket_context.deadline(row, now.astimezone(zone))
             if "instant" in due:
                 instant = datetime.fromisoformat(due["instant"])
                 require(instant <= until)
