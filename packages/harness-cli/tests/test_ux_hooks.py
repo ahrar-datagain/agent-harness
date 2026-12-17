@@ -220,10 +220,12 @@ def test_bulk_paths_one_reminder_and_unrelated_traffic(
     initial = hooks.locate
     count = 0
 
-    def locate(state: Path, where: Path) -> Path | None:
+    def locate(
+        state: Path, where: Path, ancestors: dict[Path, Path | None] | None = None
+    ) -> Path | None:
         nonlocal count
         count += 1
-        return initial(state, where)
+        return initial(state, where, ancestors)
 
     monkeypatch.setattr(hooks, "locate", locate)
     assert hooks.respond("PostToolUse", data, state)
@@ -246,3 +248,50 @@ def test_bulk_paths_one_reminder_and_unrelated_traffic(
         "command": f"*** Update File: {home}/notes.md\n*** Move to: {project}/view.tsx"
     }
     assert "deny" in str(hooks.respond("PreToolUse", data, state))
+
+
+def test_resolution_cache_does_not_cross_siblings_or_events(home: Path) -> None:
+    root = home / "site"
+    other = root / "embedded"
+    second = root / "two"
+    for folder in (other, second):
+        folder.mkdir(parents=True)
+    state = paths.resolve().state / "ux"
+    hooks.enable(state, root, "advisory")
+    hooks.enable(state, other, "require")
+    event = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "apply_patch",
+        "tool_input": {
+            "patch": "*** Add File: site/embedded/Panel.tsx\n*** Update File: site/two/Form.vue"
+        },
+    }
+    assert "deny" in str(hooks.respond("PreToolUse", event, state))
+    hooks.enable(state, other, "off")
+    assert not hooks.respond("PreToolUse", event, state)
+    hooks.enable(state, root, "require")
+    assert "deny" in str(hooks.respond("PreToolUse", event, state))
+
+
+def test_untrusted_event_and_foreign_paths(home: Path) -> None:
+    state = paths.resolve().state / "ux"
+    root = home / "one"
+    root.mkdir()
+    hooks.enable(state, root, "require")
+    event = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(home / "unrelated.tsx")},
+    }
+    assert not hooks.respond("PreToolUse", event, state)
+    assert not hooks.respond("PostToolUse", event, state)
+    prompt = {
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": str(root),
+        "prompt": "Fix worker retries",
+    }
+    assert not hooks.respond("UserPromptSubmit", prompt, state)
+    event["tool_input"] = {"file_path": str(root / "Panel.tsx")}
+    (hooks.workspace(state, root) / "policy.json").write_text("null")
+    assert "deny" in str(hooks.respond("PreToolUse", event, state))
+    assert not (root / "Panel.tsx").exists()

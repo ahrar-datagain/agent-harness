@@ -10,11 +10,9 @@ from typing import Literal
 
 from harness_core.decisions.model import Fact, require
 
+from . import EXTENSIONS, SCRIPTS
 from .model import text
 
-EXTENSIONS = frozenset(
-    ".jsx .tsx .vue .svelte .html .htm .astro .css .scss .sass .less .swift .dart".split()
-)
 OMIT = {
     ".git",
     ".next",
@@ -51,7 +49,7 @@ class Patterns(Fact):
 
 
 def inventory(
-    root: Path, patterns: Patterns | None, include_paths: bool
+    root: Path, patterns: Patterns | None, include_paths: bool, *, scripts: bool = False
 ) -> dict[str, object]:
     require(root.is_dir() and not root.is_symlink())
     kinds = {p.component: p.status for p in patterns.patterns} if patterns else {}
@@ -59,6 +57,7 @@ def inventory(
     categories: Counter[str] = Counter()
     details: list[dict[str, object]] = []
     examined = unknown = links = 0
+    extensions = EXTENSIONS | SCRIPTS if scripts else EXTENSIONS
 
     def failure(_: OSError) -> None:
         nonlocal unknown
@@ -69,7 +68,7 @@ def inventory(
     ):
         dirs[:] = sorted(set(dirs) - OMIT)
         for name in sorted(files):
-            if Path(name).suffix.lower() not in EXTENSIONS:
+            if Path(name).suffix.lower() not in extensions:
                 continue
             if (Path(folder) / name).is_symlink():
                 links += 1

@@ -60,6 +60,11 @@ def parser() -> argparse.ArgumentParser:
     index.add_argument("--root", type=Path, default=Path.cwd())
     index.add_argument("--patterns", type=Path)
     index.add_argument(
+        "--include-scripts",
+        action="store_true",
+        help="Include JavaScript and TypeScript helpers.",
+    )
+    index.add_argument(
         "--paths",
         action="store_true",
         help="Include private relative paths and pattern names.",
@@ -150,7 +155,7 @@ def report(opts: argparse.Namespace) -> dict[str, object]:
         }
     if stage == "inventory":
         patterns = read(opts.patterns, Patterns)[0] if opts.patterns else None
-        return inventory(opts.root, patterns, opts.paths)
+        return inventory(opts.root, patterns, opts.paths, scripts=opts.include_scripts)
     if stage == "verify":
         if (opts.baseline is None) != (opts.baseline_sha256 is None):
             raise HarnessError("ux_pin")

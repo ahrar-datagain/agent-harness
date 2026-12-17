@@ -12,7 +12,7 @@ from typing import Any, cast
 from harness_core import files, inbox
 from harness_core.errors import HarnessError
 
-from .inventory import EXTENSIONS
+from . import EXTENSIONS, SCRIPTS
 
 PROMPT = re.compile(
     r"\b(?:ux|ui|front[- ]?end|usability|accessibility|user journey|user interface|screen|wireframe|redesign|usability test|bulk actions?|data grid|checkout flow|modal|dialog|dropdown|toolbar)\b",
@@ -31,22 +31,34 @@ SESSION_VARS = (
 )
 CHILD_VARS = ("CLAUDE_CODE_AGENT_ID", "CLAUDE_CODE_SUBAGENT_ID", "CODEX_SUBAGENT_ID")
 type Payload = dict[str, Any]
-SCRIPTS = frozenset({".js", ".ts", ".mjs", ".mts", ".cjs", ".cts"})
+EDIT_PATHS = EXTENSIONS | SCRIPTS
 
 
 def workspace(state: Path, root: Path) -> Path:
     return state / "workspaces" / inbox.identity(root.resolve())
 
 
-def locate(state: Path, where: Path) -> Path | None:
+def locate(
+    state: Path, where: Path, ancestors: dict[Path, Path | None] | None = None
+) -> Path | None:
+    """Cache only within the current callback. Re-read policy on every new event."""
     if not where.is_absolute():
         raise ValueError
     current = where.resolve()
+    checked: list[Path] = []
+    match: Path | None = None
     for folder in (current, *current.parents):
+        if ancestors is not None and folder in ancestors:
+            match = ancestors[folder]
+            break
+        checked.append(folder)
         path = state / "workspaces" / inbox.identity(folder)
         if os.path.lexists(path / "policy.json"):
-            return path
-    return None
+            match = path
+            break
+    if ancestors is not None:
+        ancestors.update(dict.fromkeys(checked, match))
+    return match
 
 
 def enable(state: Path, root: Path, policy: str, *, scripts: bool = False) -> None:
@@ -214,7 +226,7 @@ def targets(data: Payload, acp: bool, cwd: Path) -> set[Path]:
     return {
         cwd / str(p).strip()
         for p in paths
-        if Path(str(p).strip()).suffix.lower() in (EXTENSIONS | SCRIPTS)
+        if Path(str(p).strip()).suffix.lower() in EDIT_PATHS
     }
 
 
@@ -234,8 +246,9 @@ def respond(event: str, data: Payload, state: Path, *, acp: bool = False) -> Pay
                 dirs.get(path.parent, True) and path.suffix.lower() in SCRIPTS
             )
         scopes: dict[Path, bool] = {}
+        ancestors: dict[Path, Path | None] = {}
         for parent, only_scripts in dirs.items():
-            folder = locate(state, parent)
+            folder = locate(state, parent, ancestors)
             if folder:
                 scopes[folder] = scopes.get(folder, True) and only_scripts
         remind = False
