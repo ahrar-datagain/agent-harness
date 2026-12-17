@@ -288,6 +288,7 @@ def show_issue(
     row: Document,
     offered: frozenset[str],
     *,
+    now: datetime,
     full: bool = True,
     history: bool = False,
 ) -> str | None:
@@ -342,7 +343,7 @@ def show_issue(
         )
     )
     earliest = None
-    for entry in ticket_context.sections(reader, row, offered, full, history):
+    for entry in ticket_context.sections(reader, row, offered, full, history, now=now):
         if (
             "todo" in entry
             and (item_due := entry["todo"].get("deadline"))
@@ -450,15 +451,16 @@ def read_issue(
         raise Problem("invalid_response")
     if not viewing:
         allowed(row, key, actor, policy)
-    earliest = show_issue(reader, key, row, offered, full=full, history=history)
+    observed = datetime.now(ZoneInfo(policy.get("warning_zone", "UTC")))
+    earliest = show_issue(
+        reader, key, row, offered, full=full, history=history, now=observed
+    )
     again, second = reader.issue(key, tag)
     if (again is None and (not tag or tag != second)) or (
         again is not None and (stamp(again) != stamp(row) or tag != second)
     ):
         raise Problem("changed_during_read")
-    due = ticket_context.deadline(
-        row, datetime.now(ZoneInfo(policy.get("warning_zone", "UTC")))
-    )
+    due = ticket_context.deadline(row, observed)
     print(
         json.dumps(
             {

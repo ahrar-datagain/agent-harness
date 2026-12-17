@@ -290,3 +290,31 @@ def test_step_identity_survives_reordering_and_has_workspace_and_issue_scope() -
     assert original == batch("ws", "EX-1", range(999, -1, -1), 2)
     assert original[0] != batch("ws", "EX-2", range(1), 1)[0]
     assert original[0] != batch("other", "EX-1", range(1), 1)[0]
+
+
+@pytest.mark.parametrize("mode", ["assigned", "inherited", "stale", "unassigned"])
+def test_step_owner_and_display_zone_follow_current_assignment(mode: str) -> None:
+    at = datetime(2026, 1, 1, 23, tzinfo=UTC).astimezone(ZoneInfo("Asia/Kolkata"))
+    visible = ctx.work_item(
+        {
+            "title": "Check totals",
+            "kind": "todo",
+            "state": "open",
+            "owner_mode": mode,
+            "owner": "person",
+            "owner_name": "Reviewer",
+            "due": "2026-01-02T02:30:00Z",
+            "conversation": {"thread_id": "private-thread"},
+        },
+        at,
+    )
+    assert visible["owner_mode"] == mode and "conversation" not in visible
+    assert (
+        ("owner" in visible)
+        == ("owner_name" in visible)
+        == (mode in ("assigned", "inherited"))
+    )
+    assert (
+        visible["deadline"]["state"] == "due_today"
+        and visible["deadline"]["display"] == "2026-01-02T08:00:00+05:30"
+    )

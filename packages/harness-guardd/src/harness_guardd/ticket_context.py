@@ -117,7 +117,7 @@ def artifact(row: Document) -> Document:
     )
 
 
-def work_item(row: Document) -> Document:
+def work_item(row: Document, now: datetime | None = None) -> Document:
     kind = row["kind"]
     require(kind in ("todo", "criterion"))
     require(type(row["title"]) is str and row["title"].strip())
@@ -134,8 +134,6 @@ def work_item(row: Document) -> Document:
         "title",
         "position",
         "state",
-        "owner",
-        "owner_name",
         "blocked_reason",
         "due",
         "note",
@@ -144,6 +142,12 @@ def work_item(row: Document) -> Document:
         "approved_by",
         "approved_at",
     )
+    mode = row.get("owner_mode")
+    if "owner_mode" in row:
+        require(mode in ("assigned", "inherited", "stale", "unassigned"))
+        item["owner_mode"] = mode
+    if mode not in ("stale", "unassigned"):
+        item.update(select(row, "owner", "owner_name"))
     # Keep evidence labels and permanent links. Agent identity, conversation
     # targets and the originating principal's private source ID stay out.
     if row.get("due"):
@@ -156,7 +160,7 @@ def work_item(row: Document) -> Document:
                 if row["state"] in ("done", "met")
                 else "active",
             },
-            datetime.now(UTC),
+            now or datetime.now(UTC),
         )
     evidence: list[Document] = []
     for value in row.get("evidence", []):
@@ -260,7 +264,13 @@ def historical(row: Document) -> Document:
 
 
 def section(
-    reader: Reader, row: Document, kind: str, full: bool, history: bool = False
+    reader: Reader,
+    row: Document,
+    kind: str,
+    full: bool,
+    history: bool = False,
+    *,
+    now: datetime | None = None,
 ) -> Iterator[Document]:
     """Advance independent cursors together. Skip a finished stream on further pages."""
     key, version = row["key"], row["version"]
@@ -341,7 +351,7 @@ def section(
                     yield {
                         label: artifact(item)
                         if stream == "artifacts"
-                        else work_item(item)
+                        else work_item(item, now)
                     }
             cursor = page[streams[stream]]
             if cursor is None:
@@ -370,6 +380,8 @@ def sections(
     offered: frozenset[str],
     full: bool,
     history: bool = False,
+    *,
+    now: datetime | None = None,
 ) -> Iterator[Document]:
     if offered.intersection({"issues.context", "issues.artifacts"}):
         yield from section(reader, row, "context", full, history)
@@ -380,4 +392,4 @@ def sections(
             "reason": "feature_unavailable",
         }
     if "issues.work" in offered:
-        yield from section(reader, row, "work", full)
+        yield from section(reader, row, "work", full, now=now)
