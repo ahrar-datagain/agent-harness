@@ -97,6 +97,8 @@ async function exercise(browser, old, size) {
     const row=await task.finish({visible,persisted,belief:"unknown",evidence:sha256(proof)});
     assert.equal(row.failed.length,old?1:0);
     assert.equal(row.keystrokes,2);
+    assert.equal(row.clicks,0);
+    assert.equal(row.navigations,1);
     console.log(JSON.stringify({size,actions:group.examined,ambiguous:group.ambiguous,calls,writes}));
     if (size===14){
       await save(row.evidence,proof);

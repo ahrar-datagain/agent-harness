@@ -57,6 +57,7 @@ test("an ambiguous group fails before any write, a named group recovers and surv
     task.check("reload",await page.locator("#result").innerText()==="10");
     task.check("persisted",saved===10);
     task.mark("backtracks");
+    task.mark("dialogs");
     await assert.rejects(task.waitFor(()=>task.waitFor(()=>Promise.resolve())),/Overlapping/);
     const outcome={completed:10,held:4};
     const row=await task.finish({visible:outcome,persisted:outcome,belief:"done",evidence:sha256("second")});
@@ -64,6 +65,9 @@ test("an ambiguous group fails before any write, a named group recovers and surv
     assert.equal(row.keystrokes,2);
     assert.equal(row.repeated_entries,1);
     assert.equal(row.backtracks,1);
+    assert.equal(row.navigations,2);
+    assert.equal(row.popups,0);
+    assert.equal(row.dialogs,1);
     assert.equal(row.groups,1);
     assert(row.waiting_ms>0 && row.elapsed_ms>=row.waiting_ms);
     assert.deepEqual(row.failed,[]);

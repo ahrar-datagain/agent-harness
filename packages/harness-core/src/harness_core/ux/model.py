@@ -50,6 +50,9 @@ STEPS = ("before", "action", "visible", "reload", "persisted", "denied")
 Metric = Literal[
     "clicks",
     "keystrokes",
+    "navigations",
+    "popups",
+    "dialogs",
     "repeated_entries",
     "backtracks",
     "mistakes",
@@ -148,6 +151,9 @@ class Observation(Context):
     waiting_ms: Count
     clicks: Count
     keystrokes: Count
+    navigations: Count
+    popups: Count
+    dialogs: Count
     repeated_entries: Count
     backtracks: Count
     mistakes: Count

@@ -15,9 +15,12 @@ function observeInputs(binding) {
   for (const type of ["click", "keydown", "change"]) {
     document.addEventListener(type, event => {
       if (!event.isTrusted) return;
+      // Keyboard activation dispatches a zero-detail click after the keydown.
+      if (type === "click" && event.detail === 0) return;
       if (type === "change") {
         const field = event.target;
         if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement)) return;
+        if (field instanceof HTMLInputElement && ["radio", "checkbox", "file", "password"].includes(field.type)) return;
         if (!edited.has(field)) { edited.add(field); return; }
       }
       void window[binding](type);
@@ -53,6 +56,7 @@ export async function beginTask(page, context) {
   if (!viewport) throw new Error("Run the task with a measured viewport.");
   const metrics = {
     clicks:0, keystrokes:0, repeated_entries:0, backtracks:0, mistakes:0, assists:0,
+    navigations:0, popups:0, dialogs:0,
     groups:0, ambiguous:0, unnamed:0,
   };
   const observations = new Map();
@@ -67,6 +71,10 @@ export async function beginTask(page, context) {
   });
   await page.addInitScript(observeInputs, binding);
   await page.evaluate(observeInputs, binding);
+  const navigate = frame => { if (frame === page.mainFrame()) metrics.navigations++; };
+  const popup = () => { metrics.popups++; };
+  page.on("framenavigated", navigate);
+  page.on("popup", popup);
   const started = performance.now();
   const measuring = () => {
     open();
@@ -81,6 +89,8 @@ export async function beginTask(page, context) {
     if (current?.width!==viewport.width || current?.height!==viewport.height)
       throw new Error("Viewport changed during task.");
     elapsed = performance.now()-started;
+    page.off("framenavigated", navigate);
+    page.off("popup", popup);
   }
 
   return {
@@ -98,7 +108,7 @@ export async function beginTask(page, context) {
     // not tell whether someone went back by mistake or on purpose.
     mark(event) {
       open();
-      if (!["backtracks", "mistakes", "assists"].includes(event)) throw new Error("Unknown observation.");
+      if (!["backtracks", "mistakes", "assists", "dialogs"].includes(event)) throw new Error("Unknown observation.");
       metrics[event]++;
     },
     async choices(locator) {

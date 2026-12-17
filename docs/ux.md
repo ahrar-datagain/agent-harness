@@ -105,9 +105,12 @@ without checking them. Retain the original application evidence privately.
    recovery, scope, membership, keyboard use, responsive layouts and other
    risks. An unknown check is invalid.
 4. Use `await task.waitFor(condition)` around application waits only. Nested
-   waits are refused. Call `task.mark("backtracks")`, `mark("mistakes")`
-   or `mark("assists")` when an observer sees them. Trusted click, keydown and
-   repeated committed change counts concern the top-level document. Repeated
+   waits are refused. Call `task.mark("backtracks")`, `mark("mistakes")`,
+   `mark("dialogs")` or `mark("assists")` when an observer sees them.
+   The helper counts main-frame navigations (including a page load or reload
+   inside the timed interval) and popups. It excludes zero-detail clicks
+   such as keyboard activations already counted by keydown. Trusted pointer
+   clicks, key presses and committed changes concern the top-level document. Repeated
    entries count the same element across changes. Remounts, separate frames,
    closed shadow roots and other tabs require project-specific checks.
 5. Call `await task.endInteraction()` at the user's stopping point before
