@@ -1,0 +1,180 @@
+"""Interpret only documented, literal tool fields for the coordination guard."""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+from pathlib import Path
+from typing import cast
+
+from harness_core.coordination import store
+from harness_core.coordination.store import Doc, require
+from harness_core.guard import shell, ticket_tools
+
+_PATCH = re.compile(
+    r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M
+)
+_WRAPPERS = {"call_mcp_tool", "tool_call", "call_tool", "mcp_call_tool"}
+_LAUNCH = {
+    "agent",
+    "task",
+    "spawn_agent",
+    "invoke_subagent",
+    "launch_agent",
+    "delegate_task",
+    "t3_thread_launch",
+    "create_threads",
+}
+
+
+def child(event: Doc, acp: bool) -> object:
+    if (
+        acp
+        and event.get("rootConversationId")
+        and event["rootConversationId"] != event.get("conversationId")
+    ):
+        return event.get("conversationId") or True
+    return event.get("agent_id")
+
+
+def tool(event: Doc, acp: bool) -> tuple[str, Doc]:
+    raw = event["toolCall"] if acp else event
+    name: str = raw["name" if acp else "tool_name"]
+    fields: Doc = raw.get("args" if acp else "tool_input", {})
+    require(type(name) is str and type(fields) is dict, "tool")
+    while name.rsplit("__", 1)[-1] in _WRAPPERS:
+        wrapped = (
+            fields.get("name")
+            or fields.get("tool")
+            or fields.get("toolName")
+            or fields.get("tool_name")
+        )
+        params = fields.get(
+            "arguments",
+            fields.get("args", fields.get("input", fields.get("parameters", {}))),
+        )
+        if type(params) is str:
+            params = json.loads(params, object_pairs_hook=store.unique)
+        require(type(wrapped) is str and type(params) is dict, "tool")
+        name, fields = cast(str, wrapped), cast(Doc, params)
+    return name, fields
+
+
+def launch(name: str) -> bool:
+    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1].lower() in _LAUNCH
+
+
+def delegate(name: str) -> bool:
+    return name.replace("-", "_") in {
+        "delegate_task",
+        "mcp__t3_code__delegate_task",
+        "mcp__t3_code_direct__delegate_task",
+        "mcp__t3_code.delegate_task",
+        "mcp__t3_code_direct.delegate_task",
+    }
+
+
+def _words(words: list[str]) -> list[str]:
+    if words[:1] == ["timeout"]:
+        words = words[1:]
+        if words[:1] in (["-k"], ["--kill-after"]):
+            words = words[2:]
+        if not words or not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?[smh]?", words[0]):
+            return []
+        words = words[1:]
+    if words[:3] == ["uv", "run", "--no-sync"]:
+        words = words[3:]
+    if not words or words[0] not in (
+        "harness",
+        str(Path(sys.executable).with_name("harness")),
+    ):
+        return []
+    args = words[1:]
+    if args[:2] == ["team", "--workspace"] and len(args) >= 4:
+        args = ["team", *args[3:]]
+    return args
+
+
+def control(name: str, fields: Doc, *, status_only: bool = False) -> bool:
+    """Reach recovery commands during a hold, without arbitrary shell side effects."""
+    if name not in ticket_tools.SHELL_TOOLS:
+        return False
+    command = fields.get("command") or fields.get("cmd") or fields.get("CommandLine")
+    if type(command) is not str:
+        return False
+    try:
+        parts = shell.literal_commands(command)
+    except ValueError, RecursionError:
+        return False
+    if not parts:
+        return False
+    words = _words(parts[-1])
+    if len(parts) == 1 and words[:3] == ["hooks", "team", "status"]:
+        return True
+    if status_only or len(words) < 2 or words[0] != "team" or "--operator" in words:
+        return False
+    return len(parts) == 1 or (
+        len(parts) == 2
+        and len(parts[0]) == 3
+        and parts[0][0] == "printf"
+        and parts[0][1] in ("%s", "%s\n", r"%s\n")
+        and words in (["team", "record"], ["team", "intake"])
+    )
+
+
+def targets(name: str, fields: Doc, cwd: Path, root: Path) -> bool:
+    """Find explicit destinations, including renames and literal shell paths.
+
+    Do not expand variables, interpret script bodies or read a file's contents.
+    A host-side workspace policy remains necessary for opaque commands.
+    """
+
+    def inside(path: str, base: Path = cwd) -> bool:
+        candidate = base / Path(path).expanduser()
+        # The link itself and its resolved destination can be distinct writes.
+        if ".." not in candidate.parts and candidate.is_relative_to(root):
+            return True
+        return candidate.resolve().is_relative_to(root)
+
+    for k in (
+        "file_path",
+        "TargetFile",
+        "Path",
+        "path",
+        "notebook_path",
+        "destination",
+        "new_path",
+        "target_file",
+        "filePath",
+    ):
+        value = fields.get(k)
+        if isinstance(value, str) and value and inside(value):
+            return True
+    wd = fields.get("workdir") or fields.get("Cwd") or fields.get("cwd")
+    base = cwd
+    if isinstance(wd, str):
+        if inside(wd):
+            return True
+        base = (cwd / wd).resolve()
+    cmd = fields.get("command") or fields.get("CommandLine") or fields.get("cmd")
+    if name == "apply_patch":
+        source = fields.get("patch") or fields.get("input") or cmd
+        if isinstance(source, str):
+            return any(inside(p.strip(), base) for p in _PATCH.findall(source))
+    if name in ticket_tools.SHELL_TOOLS and isinstance(cmd, str):
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            for word in lexer:
+                if "/" not in word:
+                    continue
+                candidate = word.split("=", 1)[-1] if word.startswith("-") else word
+                if inside(candidate, base):
+                    return True
+        except ValueError, RuntimeError, OSError:
+            # A syntactically incomplete shell command can still carry a path.
+            return str(root) in cmd
+    return False

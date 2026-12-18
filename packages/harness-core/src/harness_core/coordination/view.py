@@ -202,6 +202,48 @@ class View:
             if v.status != "current" or v.gaps
         }
 
+    def withheld(self, proposals: set[str]) -> set[str]:
+        """A simultaneous lead role or another visible task cannot reveal a proposal."""
+        if not proposals:
+            return set()
+        # Evaluate all reviewer tasks sharing these proposals together, using
+        # the same transitive versions as a task brief, even off this page.
+        query = """SELECT DISTINCT n.task FROM json_each(:topics) j
+            JOIN needs n ON n.topic=j.value JOIN tasks t ON t.id=n.task
+            WHERE t.reviewer=:me AND NOT t.cancelled"""
+        candidates = [
+            dict(t)
+            for t in self.db.execute(
+                _GRAPH.format(select_ids=query),
+                {"topics": canonical(sorted(proposals)), "me": self.actor},
+            )
+        ]
+        if not candidates:
+            return set()
+        stale = self._check_pins([t["id"] for t in candidates])
+        blocked = [
+            t["id"]
+            for t in candidates
+            if not t["assessment"]
+            or t["id"] in stale
+            or (t["proof_version"] != t["version"] and not self.failed_review(t))
+        ]
+        if not blocked:
+            return set()
+        return {
+            row[0]
+            for row in self.db.execute(
+                "SELECT DISTINCT topic FROM json_each(?) j JOIN needs n ON n.task=j.value",
+                (canonical(blocked),),
+            )
+        }
+
+    @staticmethod
+    def failed_review(row: Doc) -> bool:
+        # A return for changes increments the task revision. The rejected
+        # submission stays superseded while the finding applies to the new cut.
+        return row["verdict"] == "fail" and row["reviewed"] == row["version"]
+
     def rows(
         self,
         *,
@@ -234,8 +276,9 @@ class View:
             t["current_proof"] = (
                 t["proof_version"] == t["version"] and not t["stale_evidence"]
             )
+            t["active_failure"] = self.failed_review(t) and not t["stale_evidence"]
             t["blind"] = t["reviewer"] == self.actor and (
-                not t["current_proof"] or not t["assessment"]
+                not (t["current_proof"] or t["active_failure"]) or not t["assessment"]
             )
         for x in self.db.execute(
             """SELECT n.task,t.* FROM json_each(?) j JOIN needs n ON n.task=j.value
@@ -245,9 +288,17 @@ class View:
             t = grouped[x["task"]]
             item = dict(x)
             del item["task"]
-            if t["blind"] and item["origin"] == "proposal":
-                item = {"id": item["id"], "seq": item["seq"], "origin": "withheld"}
             t["needs"].append(item)
+        hidden = self.withheld(
+            {m["id"] for t in rows for m in t["needs"] if m["origin"] == "proposal"}
+        )
+        for t in rows:
+            t["needs"] = [
+                {"id": m["id"], "seq": m["seq"], "origin": "withheld"}
+                if m["origin"] == "proposal" and (t["blind"] or m["id"] in hidden)
+                else m
+                for m in t["needs"]
+            ]
         for x in self.db.execute(
             """SELECT r.task,r.upstream FROM json_each(?) j JOIN requires r ON r.task=j.value
              ORDER BY r.task,r.upstream""",
@@ -301,7 +352,7 @@ class View:
                     t[k] = [] if k in ("pending", "proposals") else None
             if t["note_version"] != t["version"]:
                 t["note_stale"] = t["note_version"] is not None
-            if not t["current_proof"]:
+            if not t["current_proof"] and not t["active_failure"]:
                 for k in ("assessment", "review_counter", "review_reconsider"):
                     t[k] = None
             t.pop("input_pins")
@@ -333,7 +384,7 @@ class View:
             return "refresh"
         if not t["applied"]:
             return "disputed" if t["disposition"] else "read"
-        if t["current_proof"] and t["verdict"] == "fail":
+        if t["active_failure"]:
             return "changes_requested"
         return "working"
 

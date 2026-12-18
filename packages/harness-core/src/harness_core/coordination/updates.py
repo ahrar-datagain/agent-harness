@@ -158,6 +158,8 @@ def topic(v: View, subject: str) -> Doc:
         ),
         "not_assigned",
     )
+    if row["origin"] == "proposal":
+        require(subject not in v.withheld({subject}), "assess_first")
     return dict(row)
 
 

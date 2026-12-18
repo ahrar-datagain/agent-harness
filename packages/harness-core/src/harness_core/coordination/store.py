@@ -205,9 +205,13 @@ def session(env: Mapping[str, str] | None = None, *, child: object = None) -> st
         )
         if e.get(k)
     ]
-    if child and child not in [v for _, v in children]:
-        require(child == e.get("ANTIGRAVITY_CONVERSATION_ID"), "unknown_child")
-        children.append(("ANTIGRAVITY_CONVERSATION_ID", str(child)))
+    # A CLI invoked by a child receives environment markers but no hook
+    # payload. Never let an unclassified conversation inherit a T3 lead ID.
+    conversation = e.get("ANTIGRAVITY_CONVERSATION_ID")
+    if conversation and conversation != e.get("ANTIGRAVITY_ROOT_CONVERSATION_ID"):
+        children.append(("ANTIGRAVITY_CONVERSATION_ID", conversation))
+    if child:
+        require(child in [v for _, v in children], "unknown_child")
     for k in names:
         if e.get(k, "").strip():
             if k == "T3CODE_THREAD_ID" and not children:

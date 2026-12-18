@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 from pathlib import Path
@@ -634,3 +635,240 @@ def test_one_batch_is_current_across_replayed_structured_input(
         assert data["replayed"] is repeated
     assert main(["team", "changes", "--after", "1"]) == 0
     assert len(json.loads(capsys.readouterr().out)["events"]) == 1
+
+
+def activate_task(s: Store, name: str = "job") -> str:
+    actor = actor_for_thread("alpha")
+    engine.execute(
+        s,
+        actor,
+        {
+            "op": "work",
+            "id": name,
+            "generation": 1,
+            "request": "work",
+            "owner": actor,
+            "objective": "Review local changes",
+            "done_when": "Readback complete",
+        },
+    )
+    version = engine.refresh(s, actor, name)["task"]["version"]
+    engine.execute(
+        s,
+        actor,
+        {
+            "generation": 1,
+            "id": name,
+            "op": "apply",
+            "note": "Reviewed",
+            "version": version,
+            "request": "apply",
+        },
+    )
+    return actor
+
+
+@pytest.mark.parametrize("mode", ["notify", "guard"])
+def test_two_projects_each_require_their_own_assignment(
+    folder: Path, mode: str
+) -> None:
+    a = setup(folder)
+    activate_task(a)
+    other = folder.parent / "other"
+    (other / ".git").mkdir(parents=True)
+    b = setup(other)
+    pa = team_hooks.plan(a.config, folder, [], mode)
+    pb = team_hooks.plan(b.config, other, [], "guard")
+    path = team_gate.policy_file(a.config, folder)
+    path.parent.mkdir(parents=True, mode=0o700)
+    path.write_text(json.dumps({"policy": pa, "sha256": hooks.sha(hooks.encode(pa))}))
+    team_gate.handle(
+        a,
+        {"hook_event_name": "SessionStart", "cwd": str(folder)},
+        pa,
+        "claude",
+        "SessionStart",
+    )
+
+    def denied(cwd: Path, target: Path) -> bool:
+        event = {
+            "cwd": str(cwd),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(target)},
+        }
+        return "deny" in str(team_gate.handle(b, event, pb, "claude", "PreToolUse"))
+
+    assert denied(other, other / "a.py")
+    assert denied(folder, other / "b.py")
+    assert not denied(folder, folder / "c.py")
+    path.unlink()
+    assert denied(other, other / "d.py")
+    activate_task(b)
+    assert not denied(other, other / "e.py")
+    assert (
+        b.config.state
+        / team_gate.FEATURE
+        / "sessions"
+        / (actor_for_thread("alpha") + ".json")
+    ).is_file()
+    assert denied(folder, folder / "c.py") is False
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "antigravity"])
+def test_absolute_target_from_outside_project(folder: Path, provider: str) -> None:
+    setup(folder)
+    install(folder, "guard")
+    target = folder / "inner" / "record.txt"
+    link = folder.parent / "link"
+    link.symlink_to(folder)
+    for tool, fields in [
+        ("Edit", {"file_path": str(target)}),
+        ("edit_file", {"Path": str(link / "file.py")}),
+        (
+            "apply_patch",
+            {
+                "input": f"*** Begin Patch\n*** Update File: elsewhere.txt\n*** Move to: {target}\n*** End Patch"
+            },
+        ),
+        ("exec_command", {"workdir": str(folder / "inner"), "cmd": "python worker.py"}),
+        ("Bash", {"command": "echo x > " + shlex.quote(str(target))}),
+    ]:
+        assert "deny" in str(
+            invoke(provider, "PreToolUse", folder.parent, tool=tool, fields=fields)
+        ), tool
+    assert (
+        invoke(
+            provider,
+            "PreToolUse",
+            folder.parent,
+            tool="Read",
+            fields={"file_path": str(target)},
+        )
+        == {}
+    )
+    assert (
+        invoke(
+            provider,
+            "PreToolUse",
+            folder.parent,
+            fields={"file_path": str(folder.parent / "unrelated")},
+        )
+        == {}
+    )
+
+
+def test_child_cli_and_hook_are_one_separate_participant(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.coordination.store import session
+    from harness_core.errors import HarnessError
+
+    s = setup(folder)
+    lead = activate_task(s)
+    install(folder, "guard")
+    child: Doc = {"conversationId": "child", "rootConversationId": "parent"}
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "child")
+    actor = session()
+    assert actor == session(child="child") and actor != lead
+    with pytest.raises(HarnessError):
+        engine.execute(
+            s,
+            actor,
+            {
+                "op": "work",
+                "id": "extra",
+                "generation": 1,
+                "request": "extra",
+                "objective": "Separate",
+                "done_when": "Proof",
+            },
+        )
+    assert invoke("antigravity", "PreToolUse", folder, **child)["decision"] == "deny"
+    assert (
+        invoke("antigravity", "PreToolUse", folder.parent, **child)["decision"]
+        == "deny"
+    )
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "parent")
+    assert actor == session(child="child") == session()
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "parent")
+    assert session() == lead
+    assert invoke("antigravity", "PreToolUse", folder, **child)["decision"] == "deny"
+
+
+def test_recovery_commands_and_wrapped_delegation(folder: Path) -> None:
+    import sys
+
+    s = setup(folder)
+    policy = team_hooks.plan(s.config, s.root, [], "guard")
+
+    def denied(tool: str, fields: Doc) -> bool:
+        event = {
+            "cwd": str(folder),
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": fields,
+        }
+        return "deny" in str(team_gate.handle(s, event, policy, "claude", "PreToolUse"))
+
+    for prefix in (
+        "harness",
+        shlex.quote(str(Path(sys.executable).with_name("harness"))),
+        "uv run --no-sync harness",
+    ):
+        assert not denied("Bash", {"command": f"{prefix} hooks team status"})
+        assert not denied(
+            "Bash",
+            {"command": f"printf '%s' '{{}}' | {prefix} team --workspace . intake"},
+        )
+        assert not denied(
+            "Bash", {"command": f"timeout -k 2 10 {prefix} team refresh one"}
+        )
+        assert denied(
+            "Bash", {"command": f"{prefix} team refresh one && python worker.py"}
+        )
+    actor = activate_task(s)
+    for name in (
+        "delegate_task",
+        "mcp__t3-code__delegate_task",
+        "Agent",
+        "spawn_agent",
+        "invoke_subagent",
+        "mcp__t3_code__t3_thread_launch",
+        "create_threads",
+    ):
+        assert denied(name, {"task": "No reservation"})
+    assert denied("tool_call", {"name": "delegate_task", "arguments": {}})
+    assert denied("call_mcp_tool", {"tool": "delegate_task", "args": {}})
+    assert not denied("Edit", {"file_path": "a.py"})
+    engine.execute(
+        s,
+        actor,
+        {
+            "op": "work",
+            "id": "child",
+            "generation": 1,
+            "request": "reserve",
+            "objective": "Separate",
+            "done_when": "Checked",
+        },
+    )
+    packet = engine.execute(
+        s,
+        actor,
+        {
+            "op": "dispatch",
+            "id": "child",
+            "version": 4,
+            "generation": 1,
+            "request": "send",
+        },
+        operator=True,
+    )["delegate_task"]
+    assert denied("delegate_task", {**packet, "target": {"model": "changed"}})
+    wrapped = {
+        "name": "mcp__t3-code__delegate_task",
+        "arguments": {**packet, "mode": "async"},
+    }
+    assert not denied("call_mcp_tool", wrapped)
+    assert denied("mcp__t3_code_direct__delegate_task", packet)

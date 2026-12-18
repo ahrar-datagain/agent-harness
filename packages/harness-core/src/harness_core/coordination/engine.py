@@ -58,7 +58,17 @@ class Change(View):
         if self.frozen and (op in ADMIN or self.lead or self.operator):
             require(op in CONTROL | {"pause", "finish", "dispute"}, "handover")
         if op in CONTROL:
-            require(m["updated"] == doc["position"], "changed")
+            # A status note changes no claim, authority, input or pending job.
+            # All other activity still invalidates the operator's previous cut.
+            position = doc["position"]
+            require(
+                position <= m["updated"]
+                and not self.db.execute(
+                    "SELECT 1 FROM events WHERE seq>? AND kind!='progress' LIMIT 1",
+                    (position,),
+                ).fetchone(),
+                "changed",
+            )
         target = doc.get("id", "project")
         # A failed check later in this transaction rolls the journal entry back.
         params = (
@@ -90,6 +100,8 @@ class Change(View):
         self.db.execute("UPDATE project SET updated=?, last_clock=?", (seq, self.now))
         receipt: Doc = {"position": seq, "request": tag, "replayed": False}
         if op in CONTROL:
+            if doc["position"] != m["updated"]:
+                receipt["progress_since"] = doc["position"]
             self.control(doc, op)
         elif op == "label":
             require(self.operator or self.lead, "lead_only")
@@ -159,7 +171,7 @@ class Change(View):
             expected = self.db.execute(
                 "SELECT handover FROM sessions WHERE actor=?", (self.actor,)
             ).fetchone()
-            require(expected and expected[0] == m["updated"], "inspect_first")
+            require(expected and expected[0] == d["position"], "inspect_first")
             self.db.execute(
                 "INSERT INTO retired VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET generation=excluded.generation",
                 (m["lead"], m["generation"]),
@@ -230,7 +242,7 @@ class Change(View):
         require((row["seq"] if row else 0) == d["version"], "stale")
         privileged = self.lead or self.operator
         require(privileged or (row and row["editor"] == self.actor), "topic_owner")
-        origin = d.get("origin", "observation")
+        origin = d.get("origin", row["origin"] if row else "observation")
         require(
             origin in ("direction", "interface", "observation", "proposal", "decision"),
             "origin",
@@ -240,6 +252,9 @@ class Change(View):
         require(privileged or "editor" not in d, "lead_only")
         if row and row["origin"] == "direction":
             require(self.operator, "operator")
+        if row and not privileged:
+            require(row["origin"] != "decision", "lead_only")
+            require(origin == row["origin"], "topic_origin")
         editor = d.get("editor", row["editor"] if row else None)
         if editor is not None:
             opaque(editor)
@@ -351,8 +366,19 @@ class Change(View):
 
     def amend(self, d: Doc, row: Doc, seq: int, op: str) -> None:
         name = row["id"]
+        # A reviewer may also be the lead. Masking the pending action in
+        # their briefing must never allow it to be discarded on reassignment.
+        if op in ("assign", "cancel") or (
+            op == "correct" and {"claims", "after", "needs"} & d.keys()
+        ):
+            require(
+                not self.db.execute(
+                    "SELECT 1 FROM effects WHERE task=? AND state='pending' LIMIT 1",
+                    (name,),
+                ).fetchone(),
+                "reconcile",
+            )
         if op == "assign":
-            require(not row["pending"], "reconcile")
             self.assign(d, row, seq)
         elif op == "correct":
             changes: Doc = {
@@ -365,10 +391,6 @@ class Change(View):
             if "pins" in d:
                 changes["input_pins"] = pins(d["pins"], self.meta)
             require(changes or {"claims", "after", "needs"} & d.keys(), "fields")
-            require(
-                not row["pending"] or not {"claims", "after", "needs"} & d.keys(),
-                "reconcile",
-            )
             changes["seq"] = seq
             self.db.execute(
                 "UPDATE tasks SET "
@@ -378,7 +400,6 @@ class Change(View):
             )
             self.links(d, name, seq)
         elif op == "cancel":
-            require(not row["pending"], "reconcile")
             self.db.execute(
                 "UPDATE tasks SET seq=?,cancelled=1 WHERE id=?", (seq, name)
             )
@@ -636,6 +657,12 @@ def refresh(
         v = View(store, db, who)
         row = v.one(key(name))
         require(row["owner"] == who or row["reviewer"] == who, "not_assigned")
+        require(not row["cancelled"], "cancelled")
+        require(
+            not db.execute("SELECT 1 FROM retired WHERE actor=?", (who,)).fetchone(),
+            "retired",
+        )
+        require(not v.lead or not v.frozen, "handover")
         if row["owner"] == who:
             require(
                 row["ticket"] == expected_ticket
@@ -708,13 +735,27 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
 
 def admit_launch(store: Store, who: str, packet: Doc) -> None:
     """Consume only the currently pending exact host call. Lost replies stay unresolved."""
+    # The host may spell out its defaults. Other modes, provider choices,
+    # authority, checkout and task fields remain bound to the reservation.
+    packet = dict(packet)
+    for field, default in (
+        ("mode", "async"),
+        ("runtimeMode", "inherit"),
+        ("interactionMode", "inherit"),
+    ):
+        if packet.get(field) == default:
+            packet.pop(field)
     eid = opaque(packet.get("clientRequestId"))
     with store.open(write=True) as db:
         v = View(store, db, who)
         require(not v.frozen and v.lead, "handover")
         slot = db.execute(
             """SELECT e.task,e.version,e.generation,l.signature,l.consumed
-         FROM effects e JOIN launches l ON l.id=e.id WHERE e.id=? AND e.state='pending' AND e.kind='launch'""",
+         FROM effects e JOIN launches l ON l.id=e.id WHERE e.id=? AND e.state='pending' AND e.kind='launch'
+         AND NOT EXISTS (SELECT 1 FROM events WHERE seq>e.seq AND kind='settings'
+            AND (json_type(detail,'$.routing') IS NOT NULL OR json_type(detail,'$.budget') IS NOT NULL
+                 OR json_type(detail,'$.model') IS NOT NULL OR json_type(detail,'$.provider') IS NOT NULL
+                 OR json_type(detail,'$.model_options') IS NOT NULL))""",
             (eid,),
         ).fetchone()
         require(

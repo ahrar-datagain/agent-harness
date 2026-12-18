@@ -317,7 +317,17 @@ def test_blind_assessment_and_scope_provenance(project: Project) -> None:
         verdict="fail",
     )
     assert p.task("edit")["status"] == "refresh"
+    rejected = p.task("edit", AUTHOR)
+    assert rejected["assessment"] == "Initial view"
+    assert (
+        rejected["review_counter"] == "Timing"
+        and rejected["review_reconsider"] == "Pending proof"
+    )
+    assert rejected["active_failure"] and not rejected["current_proof"]
+    p.apply("edit")
+    assert p.task("edit")["status"] == "changes_requested"
     p.verify("edit")
+    assert not p.task("edit")["active_failure"]
     assert p.task("edit")["status"] == "verified"
 
 
@@ -1014,3 +1024,143 @@ def test_batched_fanout_does_not_open_a_transport_per_task(project: Project) -> 
             updates.status(View(p.store, db, LEAD))["recipients"][0]["delivery"]
             == "steered"
         )
+
+
+def test_refresh_honors_cancel_and_lead_expiry(project: Project) -> None:
+    p = project
+    p.work("cancelled", ticket="EX-1")
+    p.send("cancel", "cancelled", version=2, reason="scope removed")
+    p.work("expired", owner=LEAD, ticket="EX-2")
+    engine.refresh(p.store, LEAD, "expired", expected_ticket="EX-2", ticket_receipt="A")
+    p.send("settings", who=OWNER, position=4, successor=NEXT)
+    p.timer.set(START + 86400 * 10**9)
+    first = engine.handover(p.store, NEXT)
+    for name, who, ticket, reason in [
+        ("cancelled", AUTHOR, "EX-1", "cancelled"),
+        ("expired", LEAD, "EX-2", "handover"),
+    ]:
+        with pytest.raises(HarnessError, match="team_" + reason):
+            engine.refresh(
+                p.store, who, name, expected_ticket=ticket, ticket_receipt="B"
+            )
+    p.send("accept", who=NEXT, position=first["position"])
+    with pytest.raises(HarnessError, match="team_retired"):
+        engine.refresh(
+            p.store, LEAD, "expired", expected_ticket="EX-2", ticket_receipt="C"
+        )
+    assert p.board(NEXT)["position"] == first["position"] + 1
+
+
+def test_masked_effect_still_protects_recovery(project: Project) -> None:
+    p = project
+    p.work("deliver", reviewer=LEAD)
+    stamp = p.apply("deliver")
+    ref = p.send(
+        "prepare", "deliver", AUTHOR, version=stamp, action="post", target="target-1"
+    )["effect"]
+    p.send("approve", "deliver", OWNER, version=stamp, effect=ref)
+    p.send("begin", "deliver", AUTHOR, version=stamp, effect=ref)
+    assert p.task("deliver")["pending"] == []
+    p.denied("reconcile", "assign", "deliver", owner=NEXT, version=stamp)
+    p.denied(
+        "reconcile",
+        "correct",
+        "deliver",
+        version=stamp,
+        reason="change",
+        claims=["other"],
+    )
+    p.denied("reconcile", "cancel", "deliver", version=stamp, reason="remove")
+    p.send("finish", "deliver", AUTHOR, effect=ref, receipt="absent", outcome="absent")
+    p.send("assign", "deliver", owner=NEXT, version=stamp)
+
+
+def test_scoped_proposal_and_decision_visibility(project: Project) -> None:
+    p = project
+    p.send(
+        "topic",
+        "rule",
+        origin="decision",
+        version=0,
+        editor=AUTHOR,
+        source="meeting",
+        note="Keep",
+    )
+    p.denied(
+        "lead_only", "topic", "rule", AUTHOR, version=2, source="late", note="Replace"
+    )
+    p.send(
+        "topic",
+        "idea",
+        origin="proposal",
+        version=0,
+        editor=AUTHOR,
+        source="review",
+        note="A theory",
+    )
+    p.denied(
+        "topic_origin",
+        "topic",
+        "idea",
+        AUTHOR,
+        version=3,
+        origin="interface",
+        source="meeting",
+        note="A fact",
+    )
+    p.send(
+        "topic", "idea", AUTHOR, version=3, source="correction", note="Updated theory"
+    )
+    p.work("record", reviewer=LEAD, needs=["idea"])
+    p.work("related", reviewer=NEXT, needs=["idea"])
+    assert "Updated theory" not in json.dumps(p.board())
+    with p.store.open() as db:
+        with pytest.raises(HarnessError, match="assess_first"):
+            updates.topic(View(p.store, db, LEAD), "idea")
+    stamp = p.apply("record")
+    sub = p.submit("record", stamp)
+    p.send(
+        "assess",
+        "record",
+        LEAD,
+        version=stamp,
+        submission=sub,
+        note="Checked",
+        counterexample="Counter",
+        reconsider="Condition",
+    )
+    with p.store.open() as db:
+        assert (
+            updates.topic(View(p.store, db, LEAD), "idea")["note"] == "Updated theory"
+        )
+
+
+def test_notice_only_progress_during_handover(project: Project) -> None:
+    p = project
+    p.work("live")
+    stamp = p.apply("live")
+    pos = p.board()["position"]
+    p.send("progress", "live", AUTHOR, note="First", version=stamp)
+    p.send("settings", who=OWNER, position=pos, successor=NEXT)
+    p.send("handover", position=p.board()["position"], successor=NEXT)
+    preview = engine.handover(p.store, NEXT)
+    p.send("progress", "live", AUTHOR, note="Second", version=stamp)
+    transfer = p.send("accept", who=NEXT, position=preview["position"])
+    assert transfer["generation"] == 2
+    assert transfer["progress_since"] == preview["position"]
+    assert p.task("live", NEXT)["note"] == "Second"
+
+
+def test_dispatch_withdrawal_prevents_late_host_launch(project: Project) -> None:
+    p = project
+    p.work("child", owner=None)
+    p.send("settings", who=OWNER, position=2, routing="linked", budget=2)
+    original = p.send("dispatch", "child", version=2)
+    p.send("settings", who=OWNER, position=4, routing="manual", budget=0)
+    with pytest.raises(HarnessError, match="team_launch"):
+        engine.admit_launch(p.store, LEAD, original["delegate_task"])
+    assert p.task("child")["status"] == "reconcile"
+    p.send(
+        "finish", "child", effect=original["effect"], receipt="absent", outcome="absent"
+    )
+    assert p.task("child")["status"] == "unassigned"
