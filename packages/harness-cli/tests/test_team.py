@@ -438,6 +438,8 @@ def test_override_policy_is_explicit_and_saved(
             actor_for_thread("replacement"),
             "3",
             "sample",
+            "host",
+            '{"thought_level":"high"}',
             "yes",
             "no",
         ],
@@ -872,3 +874,114 @@ def test_recovery_commands_and_wrapped_delegation(folder: Path) -> None:
     }
     assert not denied("call_mcp_tool", wrapped)
     assert denied("mcp__t3_code_direct__delegate_task", packet)
+
+
+def test_operator_can_export_but_cannot_approve_with_redirection(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    setup(folder)
+    for k in (
+        "AI_AGENT",
+        "T3CODE_THREAD_ID",
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CODEX_THREAD_ID",
+        "CODEX_SHELL",
+    ):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert main(["team", "--operator", "board", "--html"]) == 0
+    assert "html" in capsys.readouterr().out
+    assert (
+        main(
+            [
+                "team",
+                "--operator",
+                "settings",
+                "--generation",
+                "1",
+                "--position",
+                "1",
+                "--term-hours",
+                "48",
+            ]
+        )
+        == 3
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", "other")
+    assert main(["team", "--operator", "board", "--json"]) == 3
+
+
+def test_failed_review_and_deep_reconnect_are_injected_only_once(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup(folder)
+    worker = actor_for_thread("alpha")
+    reviewer = actor_for_thread("beta")
+
+    def submit(who: str, op: str, **fields: Any) -> Doc:
+        return engine.execute(
+            s, who, dict(op=op, id="fix", generation=1, request=op, **fields)
+        )
+
+    submit(
+        worker,
+        "work",
+        owner=worker,
+        reviewer=reviewer,
+        objective="Reconcile",
+        done_when="The next read agrees",
+    )
+    engine.refresh(s, worker, "fix")
+    submit(worker, "apply", version=2, note="Applied")
+    submission = submit(worker, "submit", version=2, evidence="run", result="OK")[
+        "position"
+    ]
+    submit(
+        reviewer,
+        "assess",
+        version=2,
+        submission=submission,
+        note="Checked",
+        counterexample="A delayed write",
+        reconsider="Correct reply",
+    )
+    submit(
+        reviewer,
+        "review",
+        version=2,
+        submission=submission,
+        verdict="fail",
+        reason="A late correction is missing",
+    )
+    policy = team_hooks.plan(s.config, s.root, [], "notify", "summary")
+
+    def notice() -> str:
+        return json.dumps(
+            team_gate.handle(
+                s,
+                {"hook_event_name": "PostToolUse", "cwd": str(folder)},
+                policy,
+                "codex",
+                "PostToolUse",
+            )
+        )
+
+    assert "A late correction is missing" in notice()
+    with s.open(write=True) as db:
+        db.execute(
+            """WITH RECURSIVE n(i) AS (SELECT 7 UNION ALL SELECT i+1 FROM n WHERE i<5007)
+               INSERT INTO events SELECT i,1,?,1,'label','project','e'||i,'f','{}' FROM n""",
+            (worker,),
+        )
+        db.execute("UPDATE project SET updated=5007")
+    assert "More pages remain" in notice() and notice() == "{}"
+    with s.open() as db:
+        hinted, acknowledged = db.execute(
+            "SELECT hinted,announced FROM sessions WHERE actor=?", (worker,)
+        ).fetchone()
+        assert (hinted, acknowledged) == (5007, 0)

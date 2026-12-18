@@ -16,7 +16,9 @@ from .view import View, when
 # may point at a private task. Notify the consumer by its own name only.
 IMPACT = """
 WITH RECURSIVE window AS MATERIALIZED (
- SELECT seq,kind,target,actor,ts FROM events WHERE seq>:after AND seq<=:through
+ SELECT seq,kind,target,actor,ts,
+   CASE WHEN kind IN ('assign','topic') THEN json_extract(detail,'$.removed') END AS removed
+ FROM events WHERE seq>:after AND seq<=:through
  ORDER BY seq LIMIT :size
 ), changed(seq,task) AS (
  SELECT w.seq,t.id FROM window w JOIN tasks t ON w.target=t.id
@@ -33,8 +35,21 @@ WITH RECURSIVE window AS MATERIALIZED (
  UNION ALL SELECT w.seq,t.editor,NULL FROM window w JOIN topics t ON w.target=t.id WHERE w.kind='topic' AND t.editor IS NOT NULL
  UNION ALL SELECT w.seq,:lead,NULL FROM window w
  UNION ALL SELECT w.seq,:next,NULL FROM window w WHERE :next IS NOT NULL AND w.kind IN ('handover','settings')
+ UNION ALL SELECT w.seq,j.value,'' FROM window w JOIN json_each(w.removed) j
+ UNION ALL SELECT w.seq,:me,NULL FROM window w WHERE w.kind IN ('accept','extend')
+ UNION ALL SELECT w.seq,r.actor,NULL FROM window w CROSS JOIN routes r
+            WHERE :relay AND w.kind IN ('accept','extend')
 )
 """
+
+
+# Identical current-membership check at selection, reservation and reporting.
+# Only substitute a table alias from this module or delivery.py.
+def member(alias: str) -> str:
+    return f"""{alias}.actor NOT IN (SELECT actor FROM retired)
+          AND ({alias}.actor IN (SELECT lead FROM project UNION SELECT successor FROM project)
+            OR EXISTS(SELECT 1 FROM tasks WHERE owner={alias}.actor OR reviewer={alias}.actor)
+            OR EXISTS(SELECT 1 FROM topics WHERE editor={alias}.actor))"""
 
 
 def _args(v: View, after: int, limit: int, through: int | None = None) -> Doc:
@@ -48,6 +63,7 @@ def _args(v: View, after: int, limit: int, through: int | None = None) -> Doc:
         "lead": v.meta["lead"],
         "next": v.meta["successor"],
         "me": v.actor,
+        "relay": False,
     }
 
 
@@ -57,6 +73,21 @@ def _cursor(db: sqlite3.Connection, args: Doc) -> int:
         (SELECT seq FROM events WHERE seq>:after AND seq<=:through ORDER BY seq LIMIT :size)""",
         args,
     ).fetchone()[0]
+
+
+def hint(v: View, after: int) -> tuple[bool, bool]:
+    """Hints concern the current snapshot. The inbox owns ordered catch-up."""
+    head = v.meta["updated"]
+    if after == head:
+        return False, False
+    args = _args(v, after, 50)
+    if head - after > args["size"]:
+        # A long absence needs an explicit catch-up, not a crawl at one
+        # historical event page per subsequent tool call.
+        return True, True
+    return v.wide or v.db.execute(
+        IMPACT + "SELECT 1 FROM affected WHERE recipient=:me LIMIT 1", args
+    ).fetchone() is not None, False
 
 
 def changes(
@@ -72,9 +103,11 @@ def changes(
         query = (
             IMPACT
             + """
-         SELECT DISTINCT w.seq,CASE WHEN w.kind='topic' THEN 'input_changed'
+         SELECT DISTINCT w.seq,CASE WHEN a.task='' THEN 'assignment_changed'
+           WHEN w.kind IN ('accept','extend') THEN w.kind
+           WHEN w.kind='topic' THEN 'input_changed'
            WHEN w.target=a.task THEN w.kind ELSE 'dependency_changed' END kind,
-           coalesce(a.task,w.target) target,w.ts
+           CASE WHEN a.task='' THEN 'project' ELSE coalesce(a.task,w.target) END target,w.ts
          FROM affected a JOIN window w ON w.seq=a.seq WHERE a.recipient=:me ORDER BY w.seq,target"""
         )
     items = [
@@ -185,7 +218,7 @@ def acknowledgements(v: View, through: int) -> None:
     )
     v.db.execute("DELETE FROM outbox WHERE actor=? AND upto<=?", (v.actor, through))
     v.db.execute(
-        """UPDATE outbox SET status='ready',batch=NULL,through=NULL,receipt=NULL
+        """UPDATE outbox SET status='ready',batch=NULL,through=NULL,receipt=NULL,retry=0
                 WHERE actor=? AND through<=?""",
         (v.actor, through),
     )
@@ -217,6 +250,7 @@ def prepare_outbox(v: View, limit: int) -> int:
     end = _cursor(v.db, args)
     if end == after:
         return end
+    args["relay"] = True
     v.db.execute(
         IMPACT
         + """
@@ -227,8 +261,10 @@ def prepare_outbox(v: View, limit: int) -> int:
         LEFT JOIN retired old ON old.actor=a.recipient
         WHERE old.actor IS NULL AND a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
         GROUP BY a.recipient
-        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),
-            status=CASE WHEN outbox.status='deferred' THEN 'ready' ELSE outbox.status END""",
+        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,
+            status=CASE WHEN outbox.status='deferred' OR
+                 (outbox.status='steered' AND excluded.upto>outbox.through)
+                 THEN 'ready' ELSE outbox.status END""",
         args,
     )
     v.db.execute("UPDATE relay SET cursor=?", (end,))
@@ -245,11 +281,11 @@ def status(v: View, *, after: str = "", limit: int = 50) -> Doc:
     rows = [
         dict(r)
         for r in v.db.execute(
-            """SELECT r.actor, l.label,
+            f"""SELECT r.actor, l.label,
           coalesce(q.status,'quiet') as delivery, q.upto as queued_through, q.through as attempted_through,
           q.receipt,coalesce(s.announced,0) as acknowledged_through
           FROM routes r LEFT JOIN labels l ON l.actor=r.actor LEFT JOIN sessions s ON s.actor=r.actor
-          LEFT JOIN outbox q ON q.actor=r.actor WHERE r.actor>? ORDER BY r.actor LIMIT ?""",
+          LEFT JOIN outbox q ON q.actor=r.actor WHERE r.actor>? AND {member("r")} ORDER BY r.actor LIMIT ?""",
             (after, limit + 1),
         )
     ]

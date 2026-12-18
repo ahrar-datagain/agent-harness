@@ -164,7 +164,8 @@ def _notice(s: Store, who: str, event: str, *, summary: bool = False) -> str:
             "SELECT hinted,last_hint FROM sessions WHERE actor=?", (who,)
         ).fetchone()
         cursor = entry["hinted"] if entry else 0
-        page = updates.changes(v, cursor)
+        changed, backlog = updates.hint(v, cursor)
+        position = v.meta["updated"]
         signature = digest(
             [
                 v.meta["generation"],
@@ -179,23 +180,23 @@ def _notice(s: Store, who: str, event: str, *, summary: bool = False) -> str:
             event == "SessionStart"
             or not entry
             or entry["last_hint"] != signature
-            or bool(page["events"])
+            or changed
         )
-        if not show and cursor == page["position"]:
+        if not show and cursor == position:
             return ""
         db.execute(
             """INSERT INTO sessions(actor,hinted,last_hint) VALUES(?,?,?)
                 ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint""",
-            (who, page["position"], signature),
+            (who, position, signature),
         )
         if not show:
             return ""
-        if page["events"]:
-            greeting.append(f"Changes through position {page['position']}.")
+        if changed:
+            greeting.append(f"Current snapshot at position {position}.")
             greeting.append(
-                "Read harness team inbox for new updates. Confirm application separately."
+                "Read harness team inbox --ack for new updates. Confirm application separately."
             )
-            if page["more"]:
+            if backlog:
                 greeting.append("More pages remain.")
         if summary and row:
             packet = {

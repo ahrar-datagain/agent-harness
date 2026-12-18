@@ -21,7 +21,7 @@ from harness_core import clock, files, inbox, paths
 from harness_core.errors import HarnessError
 
 type Doc = dict[str, Any]
-SCHEMA = 1
+SCHEMA = 2
 DATABASE = "work.sqlite3"
 DAY = 86400
 # A private stream uses a different schema and lifetime from formal decisions.
@@ -122,6 +122,23 @@ CREATE INDEX ready_notices ON outbox(status,upto,actor);
 CREATE TABLE relay(singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL) STRICT;
 INSERT INTO relay VALUES(1,0);
 """
+
+
+def _upgrade(db: sqlite3.Connection) -> None:
+    """Apply the additive v1 upgrade in the caller's transaction, including fresh installs."""
+    for statement in (
+        "ALTER TABLE project ADD COLUMN provider TEXT",
+        "ALTER TABLE project ADD COLUMN model_options TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE outbox ADD COLUMN retry INTEGER NOT NULL DEFAULT 0",
+        "DROP INDEX ready_notices",
+        "CREATE INDEX ready_notices ON outbox(status DESC,retry,upto,actor)",
+        "DROP INDEX outstanding",
+        "CREATE INDEX outstanding ON effects(task,state,generation,version,seq)",
+        "CREATE INDEX control_changes ON events(seq) WHERE kind!='progress'",
+        "CREATE INDEX setting_changes ON events(seq) WHERE kind='settings'",
+        f"PRAGMA user_version={SCHEMA}",
+    ):
+        db.execute(statement)
 
 
 def require(ok: object, reason: str = "invalid") -> None:
@@ -303,13 +320,16 @@ class Store:
             row = db.execute(
                 "SELECT root,instance FROM project WHERE singleton=1"
             ).fetchone()
+            version = db.execute("PRAGMA user_version").fetchone()[0]
             require(
-                db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
+                version in (1, SCHEMA)
                 and row
                 and row["root"] == identity(self.root)
                 and row["instance"] == inbox.read_source(folder / "created").decode(),
                 "state",
             )
+            if version == 1 and write:
+                _upgrade(db)
             yield db
             db.commit()
         finally:
@@ -346,9 +366,9 @@ class Store:
             try:
                 _secure(db)
                 db.executescript(DDL)
-                db.execute(f"PRAGMA user_version={SCHEMA}")
                 db.execute("BEGIN IMMEDIATE")
                 yield db
+                _upgrade(db)
                 token = db.execute("SELECT instance FROM project").fetchone()[0]
                 db.commit()
             finally:

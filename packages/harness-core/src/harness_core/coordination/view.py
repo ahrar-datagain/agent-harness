@@ -128,6 +128,8 @@ class View:
             "routing": m["routing"],
             "review_required": bool(m["review"]),
             "model": m["model"],
+            "provider": m.get("provider"),
+            "model_options": json.loads(m.get("model_options", "{}")),
             "budget": m["budget"],
             "delivery": bool(m["delivery"]),
         }
@@ -311,18 +313,20 @@ class View:
         ):
             grouped[x["task"]]["claims"].append(x["name"])
         for x in self.db.execute(
-            """SELECT e.task,e.id,e.kind,e.state,e.version,e.generation,e.target FROM json_each(?) j
-              CROSS JOIN effects e INDEXED BY outstanding
-              ON e.task=j.value AND e.state IN ('pending','approved','proposed') ORDER BY e.task,e.seq""",
-            (batch,),
+            """WITH page AS MATERIALIZED (SELECT key AS id,value AS version FROM json_each(?))
+              SELECT e.task,e.id,e.kind,e.state,e.version,e.generation,e.target,e.seq FROM page
+              CROSS JOIN effects e INDEXED BY outstanding ON e.task=page.id AND e.state='pending'
+              UNION ALL
+              SELECT e.task,e.id,e.kind,e.state,e.version,e.generation,e.target,e.seq FROM page
+              CROSS JOIN effects e INDEXED BY outstanding ON e.task=page.id AND e.state IN ('approved','proposed')
+                AND e.generation=? AND e.version=page.version
+              ORDER BY 1,8""",
+            (canonical({t["id"]: t["version"] for t in rows}), self.meta["generation"]),
         ):
             entry = grouped[x["task"]]
             if x["state"] == "pending":
                 entry["pending"].append(dict(x))
-            elif (
-                x["version"] == entry["version"]
-                and x["generation"] == self.meta["generation"]
-            ):
+            else:
                 entry["proposals"].append(dict(x))
         for t in rows:
             if not self.wide and t["parent"] and t["owner"] != self.actor:

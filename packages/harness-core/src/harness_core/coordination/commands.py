@@ -60,7 +60,7 @@ OPS: dict[str, tuple[str, str]] = {
     "accept": ("position", ""),
     "settings": (
         "position",
-        "term_hours routing model budget review delivery successor",
+        "term_hours routing model provider model_options budget review delivery successor",
     ),
     "extend": ("position reason", ""),
 }

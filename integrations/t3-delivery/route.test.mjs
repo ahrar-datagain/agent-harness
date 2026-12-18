@@ -69,16 +69,16 @@ for (const choice of ["promote", "moved", "lost", "changed"]) {
         return {
           items: choice === "moved" ? [] : [{ queuedRunId: "waiting" }],
         };
-      assert.equal(body.targetRunId, "turn");
+      assert.equal(body.targetRunId, choice === "changed" ? "new" : "turn");
       assert.equal(body.queuedRunId, "waiting");
       promotes++;
       if (choice === "lost") throw new Error();
-      return receipt;
+      return { ...receipt, runId: body.targetRunId };
     };
     const r = await deliver(call, args);
     assert.equal(sends, 1);
-    assert.equal(promotes, ["promote", "lost"].includes(choice) ? 1 : 0);
-    assert.equal(r.delivery, choice === "promote" ? "steered" : "queued");
+    assert.equal(promotes, choice === "moved" ? 0 : 1);
+    assert.equal(r.delivery, ["promote","changed"].includes(choice) ? "steered" : "queued");
     assert.equal(r.messageId, "message");
   });
 }
@@ -141,10 +141,39 @@ test("page delivery isolates failures, preserves order and bounds concurrent RPC
   const next=await deliverPage(call,{...page,inspect:false});
   assert.equal(peak,4);
   assert.equal(sent.size,999);
+  assert.equal(next.items[12].delivery,"deferred");
   assert.equal(next.items[17].delivery,"uncertain");
   assert.equal(next.items[998].threadId,"998");
   assert.equal(next.items[999].delivery,"steered");
   assert.deepEqual(next.items.map(x=>x.threadId),notices.map(x=>x.threadId));
+});
+
+test("a steered receipt after a turn change needs a matching live read", async () => {
+  let reads = 0;
+  const next = { ...receipt, runId: "new" };
+  const call = async name => name === "t3_thread_read"
+    ? {thread: reads++ ? {...thread, activeRunId: "new"} : thread}
+    : next;
+  assert.deepEqual(await deliver(call,args),next);
+  assert.equal(reads,2);
+});
+
+test("an early confirmation survives a slower final recipient", async () => {
+  const output = [];
+  let resume;
+  const first = new Promise(resolve => { resume = resolve; });
+  const call = async (name, body) => {
+    if (name === "t3_thread_read") return {thread:{...thread,threadId:body.threadId}};
+    if (body.threadId === "last") await first;
+    return {...receipt,threadId:body.threadId};
+  };
+  const page = { ...args, inspect:false, notices:[args,{...args,threadId:"last"}] };
+  const result = deliverPage(call, page, (i,row) => output.push([i,row]));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(output,[[0,receipt]]);
+  resume();
+  await result;
+  assert.equal(output.length,2);
 });
 
 test("reject malformed or duplicate page before any contact",async()=>{

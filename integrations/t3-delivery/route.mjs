@@ -17,15 +17,11 @@ export async function deliver(call, input) {
       maxCharsPerItem: 32,
       runLimit: 1,
     });
+  const live = (row) => row?.threadId === threadId &&
+    row.projectId === projectId && !row.settled && !row.archived &&
+    row.status === "running" && row.activeRunId;
   const { thread } = await read();
-  requireState(
-    thread.threadId === threadId &&
-      thread.projectId === projectId &&
-      !thread.settled &&
-      !thread.archived &&
-      thread.status === "running" &&
-      thread.activeRunId,
-  );
+  requireState(live(thread));
   if (inspect === true) return { verified: true, status: "running" };
   requireState(
     typeof batch === "string" &&
@@ -59,22 +55,17 @@ export async function deliver(call, input) {
     delivery: receipt.delivery,
   };
   if (receipt.delivery === "steered") {
-    requireState(receipt.runId === thread.activeRunId);
+    if (receipt.runId !== thread.activeRunId) {
+      const { thread: current } = await read();
+      requireState(live(current) && current.activeRunId === receipt.runId);
+    }
     return result;
   }
   // A queue receipt alone is not delivery. Re-read before promotion so a
   // concurrent operator promotion never leads to a second submission.
   try {
     const { thread: current } = await read();
-    if (
-      current.threadId !== threadId ||
-      current.projectId !== projectId ||
-      current.activeRunId !== thread.activeRunId ||
-      current.status !== "running" ||
-      current.settled ||
-      current.archived
-    )
-      return result;
+    if (!live(current)) return result;
     // T3 pages queues in send order. Do not lose the last receipt of a long queue.
     let cursor;
     const visited = new Set();
@@ -90,11 +81,11 @@ export async function deliver(call, input) {
           action: "promote_to_steer",
           threadId,
           queuedRunId: receipt.runId,
-          targetRunId: thread.activeRunId,
+          targetRunId: current.activeRunId,
         });
         if (
           moved.delivery === "steered" &&
-          moved.runId === thread.activeRunId
+          moved.runId === current.activeRunId
         ) {
           result.runId = thread.activeRunId;
           result.delivery = "steered";
@@ -114,7 +105,7 @@ export async function deliver(call, input) {
 // Use one authenticated connection for the entire page. The host still needs
 // one identity check and one steer per distinct live destination. Keep the
 // existing single-message protocol for approved workspace relays.
-export async function deliverPage(call, input) {
+export async function deliverPage(call, input, onResult) {
   if (!Object.hasOwn(input, "notices")) return deliver(call, input);
   const { projectId, notices, inspect, text } = input;
   requireState(Array.isArray(notices) && notices.length > 0);
@@ -132,14 +123,20 @@ export async function deliverPage(call, input) {
     while (next < notices.length) {
       const index = next++;
       const { threadId, batch } = notices[index];
+      let attempted = false;
+      const tracked = (name, args) => {
+        if (name === "t3_thread_send") attempted = true;
+        return call(name, args);
+      };
       try {
         items[index] = {
           threadId,
-          ...await deliver(call, { projectId, threadId, batch, text, inspect }),
+          ...await deliver(tracked, { projectId, threadId, batch, text, inspect }),
         };
       } catch {
-        items[index] = {threadId, delivery: inspect ? "deferred" : "uncertain"};
+        items[index] = {threadId, delivery: attempted ? "uncertain" : "deferred"};
       }
+      onResult?.(index, items[index]);
     }
   }
   // Limit in-flight RPCs per client, independently of page length. Every

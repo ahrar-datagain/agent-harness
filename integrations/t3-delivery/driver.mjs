@@ -14,6 +14,10 @@ import { deliverPage } from "harness-route";
 import { readFileSync } from "node:fs";
 
 async function run(input) {
+  const stream = input.stream === true && Array.isArray(input.notices);
+  const progress = stream
+    ? (index, item) => process.stdout.write(JSON.stringify({ index, item }) + "\n")
+    : undefined;
   const program = Command.make("deliver").pipe(
     Command.withHandler(() =>
       withThreadTools(
@@ -31,11 +35,12 @@ async function run(input) {
                     signal,
                   }),
                 input,
+                progress,
               ),
             catch: () => new Error("Delivery unavailable"),
           }).pipe(
             Effect.map((value) => {
-              process.stdout.write(JSON.stringify(value) + "\n");
+              if (!stream) process.stdout.write(JSON.stringify(value) + "\n");
             }),
           ),
       ),

@@ -183,7 +183,7 @@ def parser() -> argparse.ArgumentParser:
                 kw.update(type=int)
             elif field in ("review", "delivery"):
                 kw.update(action=argparse.BooleanOptionalAction, default=None)
-            elif field in ("counts", "pins"):
+            elif field in ("counts", "pins", "model_options"):
                 kw.update(type=json.loads)
             elif field == "routing":
                 kw.update(choices=["manual", "linked"])
@@ -220,10 +220,13 @@ def request(options: argparse.Namespace) -> Doc:
     return d
 
 
-def principal(operator: bool) -> str:
+def principal(operator: bool, *, export: bool = False) -> str:
     if operator:
         require(
-            terminal.person_present()
+            (
+                terminal.person_present()
+                or (export and terminal.refusal(output_redirected=True) is None)
+            )
             and not any(
                 os.getenv(k)
                 for k in (
@@ -231,6 +234,9 @@ def principal(operator: bool) -> str:
                     "CLAUDE_CODE_SESSION_ID",
                     "CODEX_SESSION_ID",
                     "ANTIGRAVITY_CONVERSATION_ID",
+                    "CLAUDE_CODE_AGENT_ID",
+                    "CLAUDE_CODE_SUBAGENT_ID",
+                    "CODEX_SUBAGENT_ID",
                 )
             ),
             "operator",
@@ -253,6 +259,8 @@ def configure(v: View) -> Doc:
         ("successor", "Successor identity"),
         ("budget", "Concurrent pending launch allowance"),
         ("model", "Requested model"),
+        ("provider", "Provider instance ID"),
+        ("model_options", "Provider options as a JSON object"),
         ("review", "Require independent review (yes or no)"),
         ("delivery", "Send private T3 notices (yes or no)"),
     )
@@ -270,8 +278,10 @@ def configure(v: View) -> Doc:
         value = input().strip()
         if not value:
             continue
-        if value == "-" and field in ("successor", "budget", "model"):
+        if value == "-" and field in ("successor", "budget", "model", "provider"):
             change[field] = None
+        elif field == "model_options":
+            change[field] = {} if value == "-" else commands.decode(value)
         elif field in ("budget", "term_hours"):
             change[field] = int(value)
         elif field in ("review", "delivery"):
@@ -294,7 +304,11 @@ def run(argv: Sequence[str]) -> int:
                 else principal(args.operator)
             )
             return 0
-        who = principal(args.operator)
+        who = principal(
+            args.operator,
+            export=cmd
+            in {"board", "brief", "changes", "history", "receipts", "read-topic"},
+        )
         conf = paths.resolve()
         root = (args.workspace or Path.cwd()).resolve(strict=True)
         if cmd != "init" and args.workspace is None:
@@ -411,7 +425,7 @@ def run(argv: Sequence[str]) -> int:
                         return 0
         print(canonical(result))
         if cmd == "deliver" and any(
-            result[k] for k in ("queued", "deferred", "uncertain")
+            result[k] for k in ("queued", "deferred", "uncertain", "more", "pending")
         ):
             return 3
         return 0

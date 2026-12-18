@@ -30,6 +30,7 @@ def verify_bundle(executable: Path, thread: str, project: str) -> None:
     for packet, expected in (
         (request, ok),
         (page, {"items": [{"threadId": thread, **ok}]}),
+        ({**page, "stream": True}, {"index": 0, "item": {"threadId": thread, **ok}}),
     ):
         raw = probe(
             ["node", "--no-warnings", str(executable)], json.dumps(packet).encode()
@@ -92,7 +93,7 @@ def main() -> None:
         verify_bundle(candidate, args.thread_id, args.project_id)
     if args.verify_sha256:
         print(
-            "Verified both read-only delivery contracts. No installation or message sent."
+            "Verified single, page and streamed read-only delivery. No installation or message sent."
         )
         return
     p = paths.resolve()

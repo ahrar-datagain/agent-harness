@@ -401,6 +401,8 @@ def test_exactly_one_reservation_and_handoff_winner(project: Project) -> None:
         routing="linked",
         budget=1,
         model="example",
+        provider="provider-id",
+        model_options={"thought_level": "high"},
         successor=NEXT,
     )
 
@@ -419,7 +421,11 @@ def test_exactly_one_reservation_and_handoff_winner(project: Project) -> None:
         "dispatch", "api", request=win["request"], version=v
     )
     assert win["delegate_task"]["clientRequestId"] == win["effect"]
-    assert win["delegate_task"]["target"] == {"model": "example"}
+    assert win["delegate_task"]["target"] == {
+        "model": "example",
+        "providerInstanceId": "provider-id",
+        "options": {"thought_level": "high"},
+    }
     p.send(
         "bind",
         "api",
@@ -1164,3 +1170,166 @@ def test_dispatch_withdrawal_prevents_late_host_launch(project: Project) -> None
         "finish", "child", effect=original["effect"], receipt="absent", outcome="absent"
     )
     assert p.task("child")["status"] == "unassigned"
+
+
+def test_relay_delivers_newer_change_even_before_ack_or_during_send(
+    project: Project,
+) -> None:
+    p = project
+    p.work("one")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    sent: list[str] = []
+
+    def transport(body: Doc) -> Doc:
+        if body.get("inspect"):
+            return {"verified": True, "status": "running"}
+        sent.append(body["batch"])
+        if len(sent) == 2:
+            p.send("pause", "one", version=4, reason="Stop here")
+            # An unrelated relay can observe the newer event before our earlier receipt.
+            assert delivery.relay(p.store, LEAD, transport=send)["steered"] == 0
+        return {"delivery": "steered", "runId": "r", "messageId": f"m{len(sent)}"}
+
+    send = single_receiver(transport)
+    assert delivery.relay(p.store, LEAD, transport=send)["steered"] == 1
+    assert updates.inbox_page(p.store, AUTHOR)["events"]
+    p.send("correct", "one", version=2, objective="Review again", reason="change")
+    assert delivery.relay(p.store, LEAD, transport=send)["steered"] == 1
+    assert delivery.relay(p.store, LEAD, transport=send)["steered"] == 1
+    assert delivery.relay(p.store, LEAD, transport=send)["steered"] == 0
+    assert len(set(sent)) == 3
+    assert "--ack" in delivery.NOTICE
+    assert (
+        updates.inbox_page(p.store, AUTHOR, consume=True)["events"][-1]["event"]
+        == "pause"
+    )
+
+
+def test_relay_round_robin_and_wording_for_backlog(project: Project) -> None:
+    p = project
+    p.work("one")
+    p.work("two", owner=NEXT)
+    p.send("settings", who=OWNER, position=3, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    updates.connect(p.store, NEXT, "delta")
+    inspected: list[str] = []
+
+    def inactive(body: Doc) -> Doc:
+        assert body["inspect"]
+        inspected.append(body["threadId"])
+        return {"verified": False, "status": "idle"}
+
+    send = single_receiver(inactive)
+    first = delivery.relay(p.store, LEAD, limit=1, transport=send)
+    assert first["more"] and first["through"] == 1 and first["position"] == 4
+    for _ in range(6):
+        result = delivery.relay(p.store, LEAD, limit=1, transport=send)
+        assert result["deferred"] == 1
+    assert sorted(inspected[-2:]) == ["beta", "delta"]
+
+
+def test_relay_pre_send_refusal_and_withdrawn_member(project: Project) -> None:
+    p = project
+    p.work("private")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+
+    def inactive(body: Doc) -> Doc:
+        if body["inspect"]:
+            return {"verified": True, "status": "running"}
+        return {"delivery": "deferred"}
+
+    result = delivery.relay(p.store, LEAD, transport=single_receiver(inactive))
+    assert result["uncertain"] == 0 and result["deferred"] == 1
+    p.send("assign", "private", owner=NEXT, version=2)
+    with p.store.open() as db:
+        assert updates.status(View(p.store, db, LEAD))["recipients"] == []
+    assert not delivery.relay(p.store, LEAD, transport=single_receiver(inactive))[
+        "deferred"
+    ]
+
+
+def test_reassignment_and_new_lead_are_visible_without_former_work(
+    project: Project,
+) -> None:
+    p = project
+    p.work("private")
+    p.work("remain")
+    updates.inbox_page(p.store, AUTHOR, consume=True)
+    p.send("assign", "private", owner=NEXT, version=2)
+    reassigned = updates.inbox_page(p.store, AUTHOR, consume=True)
+    assert [r["event"] for r in reassigned["events"]] == ["assignment_changed"]
+    assert "private" not in json.dumps(reassigned)
+    p.send("settings", who=OWNER, position=4, successor=NEXT)
+    p.send("handover", position=5, successor=NEXT)
+    p.send("accept", who=NEXT, position=engine.handover(p.store, NEXT)["position"])
+    assert "accept" in [
+        r["event"] for r in updates.inbox_page(p.store, AUTHOR, consume=True)["events"]
+    ]
+    p.send("extend", who=OWNER, generation=2, position=7, reason="Operator extended")
+    assert "extend" in [
+        r["event"] for r in updates.inbox_page(p.store, AUTHOR)["events"]
+    ]
+
+
+def test_partial_transport_keeps_only_complete_matching_receipts() -> None:
+    import sys
+
+    notices = [{"threadId": "first"}, {"threadId": "second"}]
+    item = {"threadId": "second", "delivery": "steered", "runId": "r", "messageId": "m"}
+    confirmed = json.dumps({"index": 1, "item": item}) + "\n"
+    command = [
+        sys.executable,
+        "-I",
+        "-c",
+        "import sys,time; sys.stdout.write("
+        + repr(confirmed + '{"index":0')
+        + ");sys.stdout.flush();time.sleep(20)",
+    ]
+    output = delivery.invoke_client(command, stream=True, timeout=2)
+    assert delivery.receipts(output, notices)["items"] == [
+        {"threadId": "first", "delivery": "uncertain"},
+        item,
+    ]
+    for bad in (
+        confirmed + confirmed,
+        confirmed.replace("second", "wrong"),
+        confirmed.replace('"index": 1', '"index": -1'),
+    ):
+        with pytest.raises(HarnessError, match="team_receipt"):
+            delivery.receipts(bad.encode(), notices)
+
+
+def test_upgrade_keeps_earlier_assignments_and_rolls_back_on_invalid_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from harness_core.coordination import store as state
+
+    with monkeypatch.context() as legacy:
+
+        def old(db: sqlite3.Connection) -> None:
+            db.execute("PRAGMA user_version=1")
+
+        legacy.setattr(state, "_upgrade", old)
+        p = Project(tmp_path)
+        p.work("one")
+    assert p.task("one")["owner"] == AUTHOR
+    p.denied("stale", "pause", "one", version=99, reason="Stale")
+    with p.store.open() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+    p.send(
+        "settings",
+        who=OWNER,
+        position=2,
+        provider="example",
+        model_options={"option": True},
+    )
+    with p.store.open() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == state.SCHEMA
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert p.board()["model_options"] == {"option": True}
+    assert p.task("one")["version"] == 2

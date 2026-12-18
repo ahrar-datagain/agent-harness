@@ -29,14 +29,20 @@ from .store import (
     require,
     unique,
 )
-from .updates import prepare_outbox
+from .updates import member, prepare_outbox
 from .view import View
 
-NOTICE = "A shared Harness input changed. Run harness team inbox and harness team brief. Recheck affected work before acting. A notice grants no authority."
+NOTICE = "A shared Harness input changed. Read harness team inbox --ack through the last page, then harness team brief. Recheck affected work before acting. A notice grants no authority."
 type Transport = Callable[[Doc], Doc]
 
 
-def invoke_client(command: list[str], payload: bytes = b"") -> bytes:
+def invoke_client(
+    command: list[str],
+    payload: bytes = b"",
+    *,
+    stream: bool = False,
+    timeout: float = 30,
+) -> bytes:
     with subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -60,11 +66,48 @@ def invoke_client(command: list[str], payload: bytes = b"") -> bytes:
         },
     ) as child:
         try:
-            output, _ = child.communicate(payload, timeout=30)
+            output, _ = child.communicate(payload, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            if not stream:
+                raise
+            # Only newline-terminated, individually validated receipts count.
+            return exc.output or b""
         finally:
             finish_group(child)
+        if stream and output:
+            return output
         require(child.returncode == 0, "transport")
         return output.strip()
+
+
+def receipts(output: bytes, notices: list[Doc]) -> Doc:
+    """Keep earlier receipts when a later destination stalls. Never infer success."""
+    items: list[Doc] = [
+        {"threadId": n["threadId"], "delivery": "uncertain"} for n in notices
+    ]
+    seen: set[int] = set()
+    for line in output.splitlines(keepends=True):
+        if not line.endswith(b"\n"):
+            continue
+        row: Doc = json.loads(line, object_pairs_hook=unique)
+        require(type(row) is dict, "receipt")
+        if "items" in row:
+            # An older approved client may still return one ordered page.
+            require(not seen and line == output, "receipt")
+            return row
+        index = row["index"]
+        item: Doc = row["item"]
+        require(
+            type(index) is int and 0 <= index < len(items) and index not in seen,
+            "receipt",
+        )
+        require(
+            type(item) is dict and item.get("threadId") == notices[index]["threadId"],
+            "receipt",
+        )
+        items[index] = item
+        seen.add(index)
+    return {"items": items}
 
 
 def client(store: Store, project: str) -> Transport:
@@ -85,12 +128,15 @@ def client(store: Store, project: str) -> Transport:
     require(invoke_client(["t3", "--version"]) == f"t3 v{version}".encode(), "version")
 
     def send(data: Doc) -> Doc:
-        reply = json.loads(
-            invoke_client(
-                ["node", "--no-warnings", str(target)], canonical(data).encode()
-            ),
-            object_pairs_hook=unique,
+        stream = data.get("inspect") is False
+        raw = invoke_client(
+            ["node", "--no-warnings", str(target)],
+            canonical({**data, "stream": stream}).encode(),
+            stream=stream,
         )
+        if stream:
+            return receipts(raw, data["notices"])
+        reply: Doc = json.loads(raw, object_pairs_hook=unique)
         require(type(reply) is dict, "transport")
         return reply
 
@@ -108,13 +154,10 @@ def _ready(
         items = [
             dict(row)
             for row in db.execute(
-                """SELECT b.actor,b.upto,r.thread FROM outbox b
+                f"""SELECT b.actor,b.upto,r.thread FROM outbox b INDEXED BY ready_notices
             JOIN routes r ON r.actor=b.actor WHERE b.status IN ('ready','deferred')
-            AND b.actor NOT IN (SELECT actor FROM retired)
-            AND (b.actor IN (SELECT lead FROM project UNION SELECT successor FROM project)
-              OR EXISTS(SELECT 1 FROM tasks WHERE owner=b.actor OR reviewer=b.actor)
-              OR EXISTS(SELECT 1 FROM topics WHERE editor=b.actor))
-            ORDER BY b.status DESC,b.upto,b.actor LIMIT ?""",
+            AND {member("b")}
+            ORDER BY b.status DESC,b.retry,b.upto,b.actor LIMIT ?""",
                 (limit,),
             )
         ]
@@ -131,19 +174,18 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> list[Doc]:
         # Recheck both membership and the exact outstanding position. A
         # transport response cannot create a new destination or a grant.
         rows = db.execute(
-            """WITH
+            f"""WITH
           candidates AS MATERIALIZED (
              SELECT j.value->>'actor' actor,j.value->>'thread' thread,
                  j.value->>'upto' upto,j.value->>'batch' batch,j.value->>'active' active FROM json_each(?) j
           ), eligible AS (
              SELECT c.* FROM candidates c JOIN routes r ON r.actor=c.actor AND r.thread=c.thread
-             WHERE c.actor NOT IN (SELECT actor FROM retired)
-               AND (c.actor IN (SELECT lead FROM project UNION SELECT successor FROM project)
-                OR EXISTS (SELECT 1 FROM tasks WHERE owner=c.actor OR reviewer=c.actor)
-                OR EXISTS (SELECT 1 FROM topics WHERE editor=c.actor))
+             WHERE {member("c")}
+          ), turn AS MATERIALIZED (
+            SELECT coalesce(max(retry),0)+1 AS n FROM outbox WHERE status='deferred'
           )
           UPDATE outbox SET status=CASE WHEN e.active THEN 'uncertain' ELSE 'deferred' END,
-            through=e.upto,batch=e.batch
+            retry=(SELECT n FROM turn), receipt=NULL, through=e.upto,batch=e.batch
           FROM eligible e WHERE outbox.actor=e.actor AND outbox.upto=e.upto
             AND outbox.status IN ('ready','deferred')
           RETURNING actor,status""",
@@ -187,6 +229,22 @@ def _page(
         return [{} for _ in entries]
 
 
+def _backlog(store: Store, summary: Doc) -> Doc:
+    """A drained page does not mean that all newer events were delivered."""
+    with store.open() as db:
+        row = db.execute(
+            f"""SELECT updated, cursor,
+             EXISTS(SELECT 1 FROM outbox q WHERE q.status='ready' AND {member("q")}) AS ready,
+             EXISTS(SELECT 1 FROM outbox q WHERE q.status IN ('deferred','uncertain','queued')
+                                           AND {member("q")}) AS pending
+             FROM project CROSS JOIN relay"""
+        ).fetchone()
+        summary["position"] = row["updated"]
+        summary["more"] = row["cursor"] < row["updated"] or bool(row["ready"])
+        summary["pending"] = bool(row["pending"])
+        return summary
+
+
 def relay(
     store: Store,
     who: str,
@@ -204,7 +262,7 @@ def relay(
         "deferred": 0,
     }
     if not items:
-        return summary
+        return _backlog(store, summary)
     send = transport or client(store, project)
     for entry in items:
         require(actor_for_thread(entry["thread"]) == entry["actor"], "identity")
@@ -217,13 +275,17 @@ def relay(
     ready = _reserve(store, project, items)
     summary["deferred"] = len(items) - len(ready)
     if not ready:
-        return summary
+        return _backlog(store, summary)
     delivered = _page(send, project, ready, inspect=False)
     confirmed: list[Doc] = []
     for entry, reply in zip(ready, delivered, strict=True):
         try:
-            require(reply["delivery"] in ("queued", "steered"), "receipt")
-            receipt = digest([clean(reply["runId"]), clean(reply["messageId"])])
+            require(reply["delivery"] in ("queued", "steered", "deferred"), "receipt")
+            receipt = (
+                None
+                if reply["delivery"] == "deferred"
+                else digest([clean(reply["runId"]), clean(reply["messageId"])])
+            )
         except KeyError, TypeError, ValueError, HarnessError:
             summary["uncertain"] += 1
             continue
@@ -239,9 +301,13 @@ def relay(
     if confirmed:
         with store.open(write=True) as db:
             db.execute(
-                """UPDATE outbox SET status=j.value->>'status',receipt=j.value->>'receipt'
+                """UPDATE outbox SET
+                status=CASE WHEN upto>through AND j.value->>'status' IN ('steered','deferred')
+                        THEN 'ready' ELSE j.value->>'status' END,
+                retry=CASE WHEN upto>through THEN 0 ELSE retry END,
+                receipt=j.value->>'receipt'
                 FROM json_each(?) j WHERE actor=j.value->>'actor' AND batch=j.value->>'batch'
                 AND status='uncertain'""",
                 (canonical(confirmed),),
             )
-    return summary
+    return _backlog(store, summary)
