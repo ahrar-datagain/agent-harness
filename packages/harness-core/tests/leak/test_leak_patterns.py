@@ -159,7 +159,8 @@ def test_ipv4_target_only_in_address_positions() -> None:
 
 
 GREEN = [
-    word(4) + "_live_<token>",
+    # Keep the sample random without changing the case ID on each collection.
+    pytest.param(word(4) + "_live_<token>", id="generated-live-placeholder"),
     "check_live_reload_works_2024 and is_test_case_for_the_parser_v2",
     "unit_test_ab12cd unit_test_ab12cd34ef56gh unit_test_ParseJsonBody2Quickly",
     "s" + "k-ant-<your key>",
