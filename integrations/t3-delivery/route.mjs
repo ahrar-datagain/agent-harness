@@ -87,7 +87,7 @@ export async function deliver(call, input) {
           moved.delivery === "steered" &&
           moved.runId === current.activeRunId
         ) {
-          result.runId = thread.activeRunId;
+          result.runId = moved.runId;
           result.delivery = "steered";
         }
         break;

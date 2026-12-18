@@ -37,7 +37,7 @@ OPS: dict[str, tuple[str, str]] = {
         "id version reason",
         "objective done_when needs after claims due ticket pins",
     ),
-    "assign": ("id version owner", "reviewer"),
+    "assign": ("id version owner", "reviewer previous_reviewer"),
     "pause": ("id version reason", ""),
     "resume": ("id version reason", ""),
     "cancel": ("id version reason", ""),

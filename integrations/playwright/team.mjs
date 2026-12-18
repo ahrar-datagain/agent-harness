@@ -32,9 +32,24 @@ async function check(browser, width, report) {
     await page.setContent(report);
     const list = page.locator("#list button");
     assert.equal(await list.count(), 3);
-    assert.match(await page.locator("#policy").innerText(), /Manual routing.*Live notices off/);
+    assert.match(
+      await page.locator("#policy").innerText(),
+      /Manual routing.*Direct T3 notices off.*2 unconnected/,
+    );
+    assert.match(await page.locator("#subtitle").innerText(), /Snapshot/);
+    if (width <= 720) {
+      assert.equal(await page.locator("#list").isVisible(), false);
+      assert((await page.locator("#details .prompt").boundingBox()).y < 740);
+      await page.getByRole("button", { name: /^Show tasks/ }).click();
+      assert(await page.locator("#list").isVisible());
+    }
     await page.locator("#policy").click();
     assert.match(await page.locator("#coverage").innerText(), /0 unresolved actions/);
+    assert.match(await page.locator("#coverage").innerText(), /No T3 route/);
+    assert.match(await page.locator("#coverage").innerText(), /Decisions and shared interfaces/);
+    assert.match(await page.locator("#coverage").innerText(), /Reserved work/);
+    assert.match(await page.locator('[data-key="check"]').innerText(), /Due/);
+    await page.locator("#policy").click();
     assert.match(await page.locator('[data-key="map"]').innerText(), /Blocks 1 task/);
     await page.getByRole("button", { name: /^Waiting/ }).click();
     await page.getByRole("searchbox").fill("deployment");
@@ -62,6 +77,10 @@ async function check(browser, width, report) {
     assert.equal(await list.count(), 1);
     assert.equal(await details.locator("h2").innerText(), "Remove verified test copies");
     assert.match(await details.innerText(), /Owner has 3 open tasks/);
+    await page.getByRole("button", { name: "Also assigned · map" }).click();
+    assert.match(await details.innerText(), /Three groups/);
+    await page.getByRole("button", { name: /Back to cleanup/ }).click();
+    assert.match(await details.innerText(), /Remove verified test copies/);
     await page.getByRole("searchbox").fill("does-not-exist");
     assert.equal(await list.count(), 0);
     await page.getByRole("searchbox").fill("");
@@ -85,6 +104,8 @@ try {
     "lead",
     "topic",
     "mapping",
+    "--origin",
+    "interface",
     "--version",
     "0",
     "--note",
@@ -94,8 +115,8 @@ try {
     ...g,
   );
   for (const [id, title, options] of [
-    ["map", "Confirm the changed contract", ["--needs", "mapping"]],
-    ["check", "Verify the deployment", ["--after", "map"]],
+    ["map", "Confirm the changed contract", ["--needs", "mapping", "--claims", "planning"]],
+    ["check", "Verify the deployment", ["--after", "map", "--due", "2045-01-02"]],
     ["cleanup", "Remove verified test copies", ["--parent", "map"]],
   ]) {
     team(

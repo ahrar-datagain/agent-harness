@@ -80,6 +80,7 @@ for (const choice of ["promote", "moved", "lost", "changed"]) {
     assert.equal(promotes, choice === "moved" ? 0 : 1);
     assert.equal(r.delivery, ["promote","changed"].includes(choice) ? "steered" : "queued");
     assert.equal(r.messageId, "message");
+    if (choice === "changed") assert.equal(r.runId, "new");
   });
 }
 for (const bad of [

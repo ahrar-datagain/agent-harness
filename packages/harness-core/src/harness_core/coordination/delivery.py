@@ -175,12 +175,12 @@ def _ready(
         return v.meta["host_project"], items, pos
 
 
-def _reserve(store: Store, project: str, entries: list[Doc]) -> list[Doc]:
+def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc], int]:
     """Reserve one page after the preflight. A new revocation wins the race."""
     with store.open(write=True) as db:
         state = db.execute("SELECT delivery,host_project FROM project").fetchone()
         if not state["delivery"] or state["host_project"] != project:
-            return []
+            return [], 0
         wanted = canonical(entries)
         # Recheck both membership and the exact outstanding position. A
         # transport response cannot create a new destination or a grant.
@@ -202,8 +202,9 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> list[Doc]:
           RETURNING actor,status""",
             (wanted,),
         )
-        active = {r["actor"] for r in rows if r["status"] == "uncertain"}
-        return [r for r in entries if r["actor"] in active]
+        saved = {r["actor"]: r["status"] for r in rows}
+        active = [r for r in entries if saved.get(r["actor"]) == "uncertain"]
+        return active, len(saved) - len(active)
 
 
 def _page(
@@ -271,6 +272,7 @@ def relay(
         "queued": 0,
         "uncertain": 0,
         "deferred": 0,
+        "superseded": 0,
     }
     if not items:
         return _backlog(store, summary)
@@ -283,8 +285,9 @@ def relay(
         entry["active"] = (
             record.get("verified") is True and record.get("status") == "running"
         )
-    ready = _reserve(store, project, items)
-    summary["deferred"] = len(items) - len(ready)
+    ready, count = _reserve(store, project, items)
+    summary["deferred"] = count
+    summary["superseded"] = len(items) - len(ready) - count
     if not ready:
         return _backlog(store, summary)
     delivered = _page(send, project, ready, inspect=False)

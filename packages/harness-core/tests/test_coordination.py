@@ -960,7 +960,8 @@ def test_one_batch_per_phase_with_mixed_delivery_and_revalidation(
         }
 
     counts = delivery.relay(p.store, LEAD, transport=transport)
-    assert counts["steered"] == 1 and counts["deferred"] == 1 and len(sent) == 2
+    assert counts["steered"] == 1 and counts["superseded"] == 1 and len(sent) == 2
+    assert counts["deferred"] == 0
 
 
 def test_bad_delivery_page_never_gets_delivery_credit(project: Project) -> None:
@@ -1384,3 +1385,166 @@ def test_team_client_is_distinct_from_existing_inbox(
         delivery.client(p.store, "project")
     assert calls == ["t3", "node"]
     assert original.read_bytes() == b'{"legacy":"single"}'
+
+
+def test_review_role_can_move_without_discarding_work(project: Project) -> None:
+    p = project
+    p.work("review")
+    stamp = p.apply("review")
+    p.send(
+        "assign",
+        "review",
+        version=stamp,
+        owner=AUTHOR,
+        reviewer=NEXT,
+        previous_reviewer=JUDGE,
+    )
+    assert p.task("review")["status"] == "working"
+    p.denied(
+        "reviewer_changed",
+        "assign",
+        "review",
+        version=stamp,
+        owner=AUTHOR,
+        reviewer=LEAD,
+        previous_reviewer=JUDGE,
+    )
+    sub = p.submit("review", stamp)
+    p.send(
+        "assign",
+        "review",
+        version=stamp,
+        owner=AUTHOR,
+        reviewer=JUDGE,
+        previous_reviewer=NEXT,
+    )
+    assert p.task("review")["submitted"] == sub
+    assert p.task("review")["status"] == "review" and p.task("review", JUDGE)["blind"]
+    with pytest.raises(HarnessError):
+        p.task("review", NEXT)
+    p.send(
+        "assess",
+        "review",
+        JUDGE,
+        version=stamp,
+        submission=sub,
+        note="Prior evidence",
+        counterexample="One missed case",
+        reconsider="Stronger proof",
+    )
+    p.send(
+        "review",
+        "review",
+        JUDGE,
+        version=stamp,
+        submission=sub,
+        reason="Missing case",
+        verdict="fail",
+    )
+    v = p.task("review")["version"]
+    p.send(
+        "correct",
+        "review",
+        version=v,
+        objective="Change the scope",
+        reason="Still required",
+    )
+    p.send(
+        "assign",
+        "review",
+        version=p.task("review")["version"],
+        owner=NEXT,
+        reviewer=LEAD,
+    )
+    current = engine.refresh(p.store, NEXT, "review")["task"]
+    assert current["active_failure"] and current["review_counter"] == "One missed case"
+    assert p.task("review", LEAD)["assessment"] is None
+    p.send("apply", "review", NEXT, version=current["version"], note="Fix missed case")
+    assert p.task("review", NEXT)["status"] == "changes_requested"
+
+
+def test_reviewer_retirement_preserves_active_worker_and_pending_submit(
+    project: Project,
+) -> None:
+    p = project
+    p.work("owned", owner=LEAD, reviewer=JUDGE)
+    old = engine.refresh(p.store, LEAD, "owned")["task"]["version"]
+    p.send("apply", "owned", version=old, note="Ready")
+    proof = p.send("submit", "owned", version=old, result="One", evidence="r1")[
+        "position"
+    ]
+    p.work("work", reviewer=LEAD)
+    v = p.apply("work")
+    p.send("handover", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.send("accept", who=NEXT, position=engine.handover(p.store, NEXT)["position"])
+    assert p.task("work", AUTHOR)["status"] == "working"
+    assert p.task("owned", JUDGE)["status"] == "review"
+    p.send(
+        "assess",
+        "owned",
+        JUDGE,
+        version=old,
+        submission=proof,
+        generation=2,
+        note="Read",
+        counterexample="One",
+        reconsider="Two",
+    )
+    p.send(
+        "review",
+        "owned",
+        JUDGE,
+        version=old,
+        submission=proof,
+        generation=2,
+        reason="Checked",
+        verdict="pass",
+    )
+    assert p.task("owned", NEXT)["status"] == "verified"
+    p.send(
+        "submit", "work", AUTHOR, version=v, generation=2, result="Two", evidence="r2"
+    )
+    assert p.task("work", NEXT)["status"] == "reassign"
+    p.send(
+        "assign",
+        "work",
+        NEXT,
+        version=v,
+        generation=2,
+        owner=AUTHOR,
+        reviewer=JUDGE,
+        previous_reviewer=LEAD,
+    )
+    assert p.task("work", JUDGE)["status"] == "review"
+
+
+def test_explicit_empty_claims_and_reviewer_reads(project: Project) -> None:
+    p = project
+    p.send("topic", "info", note="Shared observation", source="signal", version=0)
+    p.work("task", needs=["info"], claims=["shared"])
+    with p.store.open() as db:
+        assert (
+            updates.topic(View(p.store, db, JUDGE), "info")["note"]
+            == "Shared observation"
+        )
+    p.verify("task")
+    p.send("release", "task", version=3)
+    p.send("correct", "task", version=3, claims=[], reason="Review only")
+    assert not p.task("task")["claims_released"]
+    p.apply("task")
+    assert p.task("task")["status"] == "working"
+
+
+def test_relay_connect_after_an_earlier_scan(project: Project) -> None:
+    p = project
+    p.work("late")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    assert delivery.relay(p.store, LEAD)["through"] == 3
+    updates.connect(p.store, AUTHOR, "beta")
+    with p.store.open() as db:
+        c = updates.coverage(View(p.store, db, LEAD))
+        assert c["recipients"][0]["delivery"] == "ready"
+        assert any(person["actor"] == JUDGE for person in c["unconnected"])
+    assert updates.inbox_page(p.store, AUTHOR, consume=True)["events"]
+    updates.connect(p.store, AUTHOR, "beta")
+    assert not delivery.relay(p.store, LEAD)["pending"]

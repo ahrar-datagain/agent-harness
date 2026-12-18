@@ -399,6 +399,43 @@
           padding: 12px;
         }
       }
+      #picker {
+        display: none;
+      }
+      #coverage {
+        display: grid;
+        gap: 7px;
+        margin-top: 8px;
+      }
+      #coverage ul {
+        margin-block: 0;
+      }
+      #coverage h3 {
+        margin-top: 5px;
+        color: var(--ink);
+      }
+      #coverage p {
+        white-space: pre-wrap;
+      }
+      #coverage .connection button,
+      .prompt .connection button {
+        padding: 5px 9px;
+        font-size: 13px;
+      }
+      @media (max-width: 720px) {
+        #picker {
+          display: block;
+          width: 100%;
+          margin-bottom: 6px;
+          min-height: 44px;
+        }
+        #picker[aria-expanded="false"] ~ #list {
+          display: none;
+        }
+        #picker[aria-expanded="true"] ~ #list {
+          max-height: 370px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -419,6 +456,9 @@
       <nav class="tabs" aria-label="Work status" id="tabs"></nav>
       <div class="grid">
         <aside>
+          <button type="button" id="picker" aria-controls="list" aria-expanded="false">
+            Show tasks
+          </button>
           <input type="search" id="search" placeholder="Search work or inputs" aria-label="Find work" />
           <div id="list"></div>
         </aside>
@@ -460,12 +500,17 @@
           x === p.actor
             ? "You"
             : x === p.lead
-              ? "Project lead"
+              ? label || "Project lead"
               : label || (x ? "Session " + x.slice(0, 8) : "Unassigned");
-      const date = (v) =>
-        new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
-          new Date(v),
-        );
+      const localTime = new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      });
+      const date = (v) => localTime.format(new Date(v));
       const friendly = {
         read: "Read, awaiting action",
         refresh: "Update pending",
@@ -474,7 +519,18 @@
         verified: "Verified",
         working: "In progress",
         reported: "Reported only",
+        waiting: "Waiting",
+        paused: "Paused",
+        cancelled: "Cancelled",
+        disputed: "Disputed",
+        changes_requested: "Changes requested",
+        evidence_changed: "Evidence changed",
+        reassign: "Reassign work",
+        reclaim: "Reclaim resources",
+        unassigned: "Unassigned",
       };
+      const statusText = (t) =>
+        t.status === "refresh" && t.read_at === null ? "Unread" : friendly[t.status] || words(t.status);
       function el(tag, txt = "", cls = "") {
         let e = document.createElement(tag);
         e.className = cls;
@@ -491,7 +547,7 @@
         let x = t.status;
         return el(
           "span",
-          friendly[x] || words(x),
+          statusText(t),
           "chip " + (x === "verified" || x === "working" ? "ok" : x === "cancelled" ? "" : "hold"),
         );
       }
@@ -539,6 +595,7 @@
       }
       $("title").textContent = p.workspace;
       $("subtitle").textContent = tasks.length + " visible tasks · Project position " + p.position;
+      $("subtitle").append(el("br"), el("small", "Snapshot · " + date(p.observed_at)));
       $("term").classList.toggle("hold", p.state !== "active");
       $("term").append(
         el("strong", "Lead " + p.generation + " · " + words(p.state)),
@@ -556,7 +613,7 @@
       );
       $("policy").textContent = [
         p.routing === "linked" ? "Linked routing" : "Manual routing",
-        p.delivery ? "Live notices enabled" : "Live notices off",
+        p.delivery ? "Direct T3 notices on" : "Direct T3 notices off",
         p.review_required ? "Independent review required" : "Review per task",
       ].join(" · ");
       const policyRows = [
@@ -570,6 +627,22 @@
       if (p.coverage) {
         const c = p.coverage,
           box = $("coverage");
+        $("policy").append(
+          el(
+            "span",
+            " · Handover" + (c.unconnected.length ? " · " + c.unconnected.length + " unconnected" : ""),
+            c.unconnected.length ? "emphasis" : "",
+          ),
+        );
+        box.append(el("small", "Lead term began " + date(p.since)));
+        if (c.unconnected.length)
+          box.append(
+            el(
+              "p",
+              "No T3 route · " + c.unconnected.map((r) => member(r.actor, r.label)).join(", "),
+              "emphasis",
+            ),
+          );
         box.append(
           el(
             "p",
@@ -593,12 +666,31 @@
                 member(r.actor, r.label) +
                   " · " +
                   words(r.delivery) +
-                  " · acknowledged through " +
+                  " · inbox acknowledged through " +
                   r.acknowledged_through +
                   (r.queued_through ? " · notice through " + r.queued_through : ""),
               ),
             );
           box.append(list);
+        }
+        box.append(
+          el(
+            "small",
+            "Inbox receipts track notice delivery. Each task records its own read and application separately.",
+          ),
+        );
+        if (c.shared.length) box.append(el("h3", "Decisions and shared interfaces"));
+        for (const m of c.shared)
+          box.append(
+            el("p", m.id + " · " + m.origin + " · v" + m.seq + " · " + m.source),
+            el("p", m.note),
+          );
+        const claims = tasks.filter((t) => t.claims.length);
+        if (claims.length) {
+          const owners = el("div", "", "connection");
+          for (const t of claims)
+            owners.append(btn(t.id + " · " + t.claims.join(", "), () => select(t.id)));
+          box.append(el("h3", "Reserved work"), owners);
         }
         box.append(
           el(
@@ -634,7 +726,7 @@
           b.className = blocking ? "blocking" : "done";
           b.append(el("span", blocking ? "Blocking" : "Satisfied", blocking ? "emphasis" : "caption"));
         }
-        b.append(el("span", friendly[t.status] || words(t.status), "caption"));
+        b.append(el("span", statusText(t), "caption"));
         if (phase(t) !== "Closed") b.append(el("span", actor(t), "person"));
         if (t.reviewer && t.status !== "review")
           b.append(el("span", "Review · " + who(t.reviewer, t.reviewer_label), "caption"));
@@ -694,16 +786,25 @@
           n.append(
             el(
               "p",
-              (t.owner_retired ? "Owner" : "Reviewer") +
-                " has retired. The lead must check the assignment.",
+              (t.owner_retired && t.judge_retired
+                ? "Owner and reviewer have"
+                : t.owner_retired
+                  ? "Owner has"
+                  : "Reviewer has") + " retired. The lead must check the assignment.",
               "emphasis",
             ),
           );
         if (t.active_failure && t.reason)
           n.append(el("p", "Changes requested · " + t.reason, "emphasis"));
         const others = workload.get(t.owner) || [];
-        if (others.length > 1 && phase(t) !== "Closed")
+        if (others.length > 1 && phase(t) !== "Closed") {
           n.append(el("small", "Owner has " + others.length + " open tasks in this view."));
+          const related = el("div", "", "connection");
+          for (const other of others)
+            if (t.id !== other.id)
+              related.append(btn("Also assigned · " + other.id, () => select(other.id)));
+          n.append(related);
+        }
         if (t.proposals.length)
           n.append(el("p", "An external action requires a separate operator decision."));
         for (const a of t.proposals)
@@ -721,7 +822,13 @@
           if (t.parent && byId.has(t.parent))
             sides.append(btn("↑ " + t.parent, () => select(t.parent)));
           for (let c of children.get(t.id) || []) sides.append(btn("↳ " + c.id, () => select(c.id)));
-          title.append(sides);
+          title.append(
+            sides,
+            el(
+              "small",
+              "Related tasks share an outcome. Only listed prerequisites can block this task.",
+            ),
+          );
         }
         const flow = block(),
           graph = el("div", "", "routes"),
@@ -858,9 +965,9 @@
             el("strong", t.objective),
             el(
               "small",
-              (t.parent ? "↳ " + t.parent + " · " : "") +
+              (t.parent ? "Part of " + t.parent + " · " : "") +
                 who(t.owner, t.owner_label) +
-                (t.overdue ? " · Overdue" : ""),
+                (t.due ? (t.overdue ? " · Overdue · " : " · Due ") + date(t.due) : ""),
             ),
           );
           if (t.waiting.length)
@@ -877,11 +984,24 @@
         if (!visible.length) list.append(el("p", "No matching tasks.", "dim"));
         detail(byId.get(chosen));
       }
+      function toggleTasks(open) {
+        const control = $("picker");
+        control.setAttribute("aria-expanded", String(open));
+        control.textContent =
+          (open ? "Hide tasks" : "Show tasks") + " · " + $("list").querySelectorAll("button").length;
+      }
+      $("picker").addEventListener("click", () =>
+        toggleTasks($("picker").getAttribute("aria-expanded") !== "true"),
+      );
+      $("list").addEventListener("click", () => toggleTasks(false));
+      $("tabs").addEventListener("click", () => toggleTasks(true));
       $("search").addEventListener("input", (e) => {
         query = e.target.value.toLowerCase().trim();
         draw();
+        toggleTasks(true);
       });
       draw();
+      toggleTasks(false);
     </script>
   </body>
 </html>

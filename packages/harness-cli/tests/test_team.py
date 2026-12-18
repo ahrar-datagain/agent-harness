@@ -274,6 +274,13 @@ def test_cli_handoff_ticket_and_board(
         and "Project work" in page
     )
     assert cli("brief")["task"]["objective"] == "</script><img src=x>"
+    assert main(["team", "board", "--save"]) == 0
+    saved = Path(capsys.readouterr().out.strip())
+    assert (
+        saved.is_relative_to(paths.resolve().state)
+        and saved.stat().st_mode & 0o777 == 0o600
+    )
+    assert "</script><img" not in saved.read_text()
     assert (
         cli(
             "work",
@@ -773,6 +780,20 @@ def test_child_cli_and_hook_are_one_separate_participant(
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "child")
     actor = session()
     assert actor == session(child="child") and actor != lead
+    engine.execute(
+        s,
+        lead,
+        {
+            "generation": 1,
+            "id": "sub",
+            "op": "work",
+            "request": "sub",
+            "owner": actor,
+            "objective": "Read separately",
+            "done_when": "Complete",
+        },
+    )
+    engine.refresh(s, actor, "sub")
     with pytest.raises(HarnessError):
         engine.execute(
             s,
@@ -1046,3 +1067,242 @@ for m in ('harness_core.decisions','harness_core.leak','harness_guardd.ticket_ga
             finish_group(proc)
     assert proc.returncode == 0 and not err
     assert out.decode().strip() == team_gate.runtime_stamp()
+
+
+def test_guard_keeps_current_workspace_after_an_unrelated_reassignment(
+    folder: Path,
+) -> None:
+    from harness_core import files
+
+    home = folder.parent
+    other = home / "two"
+    (other / ".git").mkdir(parents=True)
+    a = setup(folder)
+    b = setup(other)
+    lead = activate_task(a)
+    activate_task(b)
+
+    def register_policy(s: Store, mode: str) -> Doc:
+        policy = team_hooks.plan(s.config, s.root, [], mode)
+        path = team_gate.policy_file(s.config, s.root)
+        s.config.ensure_config_dir(path.parent)
+        files.atomic_write(
+            path,
+            hooks.encode({"policy": policy, "sha256": hooks.sha(hooks.encode(policy))}),
+        )
+        return policy
+
+    def allowed(
+        s: Store, policy: Doc, cwd: Path, tool: str = "Edit", **fields: Any
+    ) -> bool:
+        event = {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(cwd),
+            "tool_name": tool,
+            "tool_input": fields,
+        }
+        return not team_gate.handle(s, event, policy, "claude", "PreToolUse")
+
+    pa = register_policy(a, "guard")
+    pb = register_policy(b, "guard")
+    assert allowed(a, pa, folder)
+    engine.execute(
+        a,
+        lead,
+        {
+            "generation": 1,
+            "id": "job",
+            "version": 2,
+            "op": "assign",
+            "owner": actor_for_thread("new"),
+            "request": "reassign",
+        },
+    )
+    assert allowed(a, pa, other) and allowed(a, pa, home)
+    assert not allowed(a, pa, other, file_path=str(folder / "inside.py"))
+    assert allowed(b, pb, other)
+    engine.execute(
+        b,
+        lead,
+        {
+            "generation": 1,
+            "op": "pause",
+            "id": "job",
+            "version": 2,
+            "reason": "Paused",
+            "request": "hold",
+        },
+    )
+    assert not allowed(b, pb, home, "Bash", command="run_job")
+    assert allowed(b, pb, folder, file_path="other.py")
+    assert not allowed(a, pa, folder)
+    notification = register_policy(a, "notify")
+    team_gate.handle(
+        a,
+        {"hook_event_name": "SessionStart", "cwd": str(folder)},
+        notification,
+        "claude",
+        "SessionStart",
+    )
+    assert not allowed(b, pb, other)
+    assert not allowed(b, pb, home, "Bash", command="run_job")
+
+
+def test_guard_reads_wrapped_metadata_and_literal_targets(folder: Path) -> None:
+    from harness_guardd import team_tools
+
+    s = setup(folder)
+    policy = team_hooks.plan(s.config, s.root, [], "guard")
+    target = shlex.quote(str(folder))
+    for command in [
+        f"cd {shlex.quote(folder.name)} && build",
+        f"git -C{target} add .",
+        f"tool of={target}/out",
+        f"WORK={target} run",
+    ]:
+        assert team_tools.targets(
+            "Bash", {"command": command}, folder.parent, folder
+        ), command
+    for fields in (
+        {"src": str(folder)},
+        {"old_path": str(folder)},
+        {"files": [{"path": str(folder / "entry")}]},
+        {"source": str(folder)},
+    ):
+        assert team_tools.targets("move", fields, folder.parent, folder)
+    for name in (
+        "t3_thread_read",
+        "orchestrator_capabilities",
+        "task_status",
+        "tool_search",
+    ):
+        event: Doc = {
+            "cwd": str(folder),
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {"ToolName": name, "Arguments": {}},
+            },
+        }
+        assert not team_gate.handle(s, event, policy, "antigravity", "PreToolUse")
+    event["toolCall"]["args"] = {"ToolName": "delegate_task", "Arguments": "{}"}
+    assert (
+        team_gate.handle(s, event, policy, "antigravity", "PreToolUse")["decision"]
+        == "deny"
+    )
+
+
+def test_reloading_hook_mode_and_explicit_removal(folder: Path) -> None:
+    setup(folder)
+    install(folder, "notify")
+    conf = paths.resolve()
+    target = next(t for t in hooks.destinations(conf) if t.provider == "claude")
+
+    def installed() -> str:
+        e = json.loads(target.path.read_bytes())["hooks"]["PreToolUse"]
+        return next(r["hooks"][0]["command"] for r in e if team_hooks.MARKER in str(r))
+
+    def run(command: str, tool: str) -> Doc:
+        from harness_core.processes import finish_group
+
+        payload = {
+            "cwd": str(folder),
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {"file_path": "file.py"},
+        }
+        with subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as proc:
+            try:
+                out, err = proc.communicate(json.dumps(payload).encode(), timeout=12)
+            finally:
+                finish_group(proc)
+        assert not err and proc.returncode == 0
+        return json.loads(out)
+
+    old = installed()
+    assert run(old, "Edit") == {}
+    policy = team_hooks.plan(conf, folder, [folder / "inner"], "guard")
+    with patch.object(codex, "listings", return_value=[]):
+        team_hooks.registered(conf, policy, "add")
+    guarded = installed()
+    assert "deny" in str(run(old, "Edit"))
+    assert "deny" in str(run(guarded, "Edit"))
+    assert not run(old, "Read")
+    assert main(["hooks", "team", "remove", "--workspace", str(folder), "--apply"]) == 0
+    assert not run(guarded, "Edit")
+    assert not run(old, "Read")
+
+
+def test_antigravity_native_root_is_proven_before_inheriting_parent(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.coordination.store import session
+
+    s = setup(folder)
+    lead = activate_task(s)
+    policy = team_hooks.plan(s.config, s.root, [], "guard")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "primary")
+    assert session() != lead
+    event = {
+        "hookEventName": "SessionStart",
+        "cwd": str(folder),
+        "conversationId": "primary",
+        "rootConversationId": "primary",
+    }
+    assert "working" in str(
+        team_gate.handle(s, event, policy, "antigravity", "SessionStart")
+    )
+    assert session() == lead
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "sub")
+    child = team_gate.handle(
+        s, {**event, "conversationId": "sub"}, policy, "antigravity", "SessionStart"
+    )
+    assert session() != lead and session() == session(child="sub")
+    assert "working" not in str(child)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "primary")
+    assert session() == lead
+    monkeypatch.setenv("T3CODE_THREAD_ID", "other")
+    assert session() != actor_for_thread("other")
+
+
+def test_lead_can_coordinate_with_members_without_gaining_a_release_override(
+    folder: Path,
+) -> None:
+    s = setup(folder)
+    worker = actor_for_thread("beta")
+    engine.execute(
+        s,
+        actor_for_thread("alpha"),
+        {
+            "generation": 1,
+            "id": "check",
+            "op": "work",
+            "request": "assign",
+            "owner": worker,
+            "objective": "Inspect",
+            "done_when": "Confirmed",
+        },
+    )
+    doc = team_hooks.plan(s.config, s.root, [], "guard")
+
+    def denied(name: str, **fields: Any) -> bool:
+        event = {
+            "cwd": str(folder),
+            "hook_event_name": "PreToolUse",
+            "tool_name": name,
+            "tool_input": fields,
+        }
+        return "deny" in str(team_gate.handle(s, event, doc, "claude", "PreToolUse"))
+
+    assert not denied("mcp__t3_code__t3_thread_send", mode="steer", threadId="beta")
+    assert denied("mcp__t3_code__t3_thread_send", mode="auto", threadId="beta")
+    assert denied("mcp__t3_code__t3_thread_send", mode="steer", threadId="other")
+    assert denied("Edit", file_path="generated.ts")
+    activate_task(s, "integration")
+    assert not denied("Edit", file_path="generated.ts")

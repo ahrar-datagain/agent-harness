@@ -50,16 +50,36 @@ def tool(event: Doc, acp: bool) -> tuple[str, Doc]:
             or fields.get("tool")
             or fields.get("toolName")
             or fields.get("tool_name")
+            or fields.get("ToolName")
         )
         params = fields.get(
             "arguments",
-            fields.get("args", fields.get("input", fields.get("parameters", {}))),
+            fields.get(
+                "Arguments",
+                fields.get("args", fields.get("input", fields.get("parameters", {}))),
+            ),
         )
         if type(params) is str:
             params = json.loads(params, object_pairs_hook=store.unique)
         require(type(wrapped) is str and type(params) is dict, "tool")
         name, fields = cast(str, wrapped), cast(Doc, params)
     return name, fields
+
+
+def read_only(name: str, fields: Doc) -> bool:
+    # Some hosts pass the short tool name inside an MCP wrapper.
+    verb = name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+    return (
+        ticket_tools.read_only(name, fields)
+        or verb in ticket_tools.MCP_READS
+        or verb
+        in {
+            "orchestrator_capabilities",
+            "task_status",
+            "tool_search",
+            "t3_thread_search",
+        }
+    )
 
 
 def launch(name: str) -> bool:
@@ -138,7 +158,13 @@ def targets(name: str, fields: Doc, cwd: Path, root: Path) -> bool:
             return True
         return candidate.resolve().is_relative_to(root)
 
-    for k in (
+    wd = fields.get("workdir") or fields.get("Cwd") or fields.get("cwd")
+    base = cwd
+    if isinstance(wd, str):
+        if inside(wd):
+            return True
+        base = (cwd / Path(wd).expanduser()).resolve()
+    names = (
         "file_path",
         "TargetFile",
         "Path",
@@ -148,16 +174,29 @@ def targets(name: str, fields: Doc, cwd: Path, root: Path) -> bool:
         "new_path",
         "target_file",
         "filePath",
-    ):
-        value = fields.get(k)
-        if isinstance(value, str) and value and inside(value):
-            return True
-    wd = fields.get("workdir") or fields.get("Cwd") or fields.get("cwd")
-    base = cwd
-    if isinstance(wd, str):
-        if inside(wd):
-            return True
-        base = (cwd / wd).resolve()
+        "src",
+        "old_path",
+        "source",
+        "to",
+        "from",
+        "dest",
+        "oldPath",
+        "newPath",
+    )
+    targets = [fields]
+    for k in ("files", "paths", "edits", "changes", "operations"):
+        entries = fields.get(k)
+        if isinstance(entries, list):
+            for entry in cast(list[object], entries):
+                if isinstance(entry, dict):
+                    targets.append(cast(Doc, entry))
+                elif isinstance(entry, str) and inside(entry, base):
+                    return True
+    for entry in targets:
+        for k in names:
+            value = entry.get(k)
+            if isinstance(value, str) and value and inside(value, base):
+                return True
     cmd = fields.get("command") or fields.get("CommandLine") or fields.get("cmd")
     if name == "apply_patch":
         source = fields.get("patch") or fields.get("input") or cmd
@@ -169,9 +208,15 @@ def targets(name: str, fields: Doc, cwd: Path, root: Path) -> bool:
         lexer.commenters = ""
         try:
             for word in lexer:
-                if "/" not in word:
+                candidate = word.split("=", 1)[-1]
+                if candidate[:2] in ("-C", "-o", "-f") and len(candidate) > 2:
+                    candidate = candidate[2:]
+                if not candidate or (
+                    "/" not in candidate
+                    and candidate != root.name
+                    and not (base / candidate).is_symlink()
+                ):
                     continue
-                candidate = word.split("=", 1)[-1] if word.startswith("-") else word
                 if inside(candidate, base):
                     return True
         except ValueError, RuntimeError, OSError:

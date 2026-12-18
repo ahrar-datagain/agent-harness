@@ -16,7 +16,6 @@ from harness_core import inbox
 from harness_core.coordination import store
 from harness_core.coordination.store import Doc, Store, digest, require, session
 from harness_core.errors import HarnessError
-from harness_core.guard import ticket_tools
 
 from . import team_tools
 
@@ -69,6 +68,10 @@ def runtime_stamp() -> str:
 
 def policy_file(conf: paths.HarnessPaths, root: Path) -> Path:
     return conf.config / FEATURE / (inbox.identity(root) + ".json")
+
+
+def transition_path(conf: paths.HarnessPaths, root: Path) -> Path:
+    return conf.state / FEATURE / inbox.identity(root) / "transition.json"
 
 
 def load(path: Path, pin: str | None = None) -> Doc:
@@ -143,8 +146,21 @@ def ticket_pin(
     return ticket, pin
 
 
+def _remember(s: Store, who: str, row: Doc | None) -> None:
+    """Only a currently selected writer can carry a guard outside a workspace."""
+    if not row or row["owner"] != who or row["owner_retired"] or row["cancelled"]:
+        return
+    from harness_core import files
+
+    binding = s.config.state / FEATURE / "sessions" / (who + ".json")
+    bound = {"root": str(s.root)}
+    if files.read_state(binding) != bound:
+        s.config.ensure_state_dir(binding.parent)
+        files.update_state(binding, lambda _: {"root": str(s.root)})
+
+
 def _notice(
-    s: Store, who: str, event: str, *, summary: bool = False, instance: str
+    s: Store, who: str, event: str, *, summary: bool = False, instance: str, guard: bool
 ) -> str:
     from harness_core.coordination import updates
     from harness_core.coordination.view import View
@@ -158,8 +174,13 @@ def _notice(
             return MISSING if event == "SessionStart" else ""
         task = v.current()
         row = v.one(task) if task else None
+        if guard:
+            _remember(s, who, row)
         greeting = [f"Harness lead generation {v.meta['generation']}."]
         if event == "SessionStart" and v.lead:
+            greeting.append(
+                f"Lead term ends {v.overview()['due']}. Check the successor and unresolved actions before transfer."
+            )
             greeting.append(
                 "Resume current assignments with harness team board. Answer questions directly. Route separate outcomes with harness team intake only when authorized. Preserve the source of each instruction and reconcile pending actions before retrying."
             )
@@ -252,7 +273,12 @@ def _notice(
 
 
 def before(
-    s: Store, who: str, child: object = None, *, instance: str | None = None
+    s: Store,
+    who: str,
+    child: object = None,
+    *,
+    instance: str | None = None,
+    origin: bool = False,
 ) -> None:
     from harness_core.coordination.view import View
 
@@ -263,7 +289,10 @@ def before(
         task = v.current()
         if not task:
             raise HarnessError("team_not_assigned")
-        row = v.writable(v.one(task))
+        row = v.one(task)
+        if origin:
+            _remember(s, who, row)
+        v.writable(row)
         version = row["version"]
     if row["ticket"]:
         ticket, pin = ticket_pin(s, task, who, child=child)
@@ -301,10 +330,15 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
         if not guard:
             return {}
         name, fields = team_tools.tool(event, acp)
-        if ticket_tools.read_only(name, fields):
+        if team_tools.read_only(name, fields):
             return {}
         visible = visible or team_tools.targets(name, fields, cwd, s.root)
     child = team_tools.child(event, acp)
+    if acp and origin and kind in ("SessionStart", "PreInvocation") and not child:
+        require(policy["runtime"] == runtime_stamp(), "policy")
+        store.remember_root(
+            s.config, event.get("conversationId"), event.get("rootConversationId")
+        )
     try:
         who = session(child=child)
     except HarnessError:
@@ -315,32 +349,26 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
         return inbox.context(kind, acp, MISSING) if kind == "SessionStart" else {}
     if guard and team_tools.control(name, fields):
         return {}
-    # A binding adds the original project's protections outside its root.
-    # It never suppresses a destination project's own independent check.
-    binding = s.config.state / FEATURE / "sessions" / (who + ".json")
-    state = files.read_state(binding)
-    if origin:
-        s.config.ensure_state_dir(binding.parent)
-
-        def bind(previous: files.JSON) -> files.JSON:
-            require(isinstance(previous, dict), "policy")
-            if isinstance(previous, dict) and previous:
-                original = previous.get("root")
-                if (
-                    isinstance(original, str)
-                    and policy_file(s.config, Path(original)).is_file()
-                ):
-                    return previous
-            return {"root": policy["roots"][0]}
-
-        if bind(state) != state:
-            state = files.update_state(binding, bind)
-    elif not visible and (
-        not guard
-        or not isinstance(state, dict)
-        or state.get("root") != policy["roots"][0]
-    ):
-        return {}
+    if not visible:
+        if not guard:
+            return {}
+        binding = s.config.state / FEATURE / "sessions" / (who + ".json")
+        state = files.read_state(binding)
+        if not isinstance(state, dict) or state.get("root") != str(s.root):
+            return {}
+        # The destination checks its own writes. A previous assignment may
+        # only guard opaque calls if it is still selected and authorized.
+        for folder in (cwd, *cwd.parents):
+            if folder != s.root and policy_file(s.config, folder).is_file():
+                return {}
+        with s.open() as db:
+            if not db.execute(
+                """SELECT 1 FROM sessions s JOIN tasks t ON s.task=t.id
+                 WHERE s.actor=? AND t.owner=s.actor AND t.cancelled=0
+                 AND s.actor NOT IN (SELECT actor FROM retired)""",
+                (who,),
+            ).fetchone():
+                return {}
     require(policy["runtime"] == runtime_stamp(), "policy")
     if kind != "PreToolUse":
         return inbox.context(
@@ -352,6 +380,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 kind,
                 summary=policy["context"] == "summary",
                 instance=policy["instance"],
+                guard=policy["mode"] == "guard",
             ),
         )
     try:
@@ -361,7 +390,21 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             require(team_tools.delegate(name), "launch")
             engine.admit_launch(s, who, fields, instance=policy["instance"])
             return {}
-        before(s, who, child, instance=policy["instance"])
+        if (
+            name.rsplit("__", 1)[-1] == "t3_thread_send"
+            and fields.get("mode") == "steer"
+        ):
+            from harness_core.coordination.view import View
+
+            target = store.actor_for_thread(fields.get("threadId", ""))
+            with s.open() as db:
+                v = View(s, db, who)
+                require(v.meta["instance"] == policy["instance"], "policy")
+                if v.lead and not v.frozen:
+                    receiver = View(s, db, target)
+                    if receiver.wide or receiver.meta["member"]:
+                        return {}
+        before(s, who, child, instance=policy["instance"], origin=origin)
     except HarnessError as exc:
         msg = {
             "team_handover": DUE,
@@ -370,6 +413,9 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             "team_ticket_refresh": "Run harness tk refresh for the selected ticket, then harness team refresh TASK.",
             "team_reconcile": "An earlier action is unresolved. Verify its receipt before another write.",
             "team_retired": "The previous lead has retired. Read the current assignment.",
+            "team_verified": "This work is verified. For a separate release use a current, authorized integration task.",
+            "team_review": "The submission is awaiting review. Use a separate current assignment for other changes.",
+            "team_reported": "This result has been reported. Refresh the authorized integration assignment for release work.",
         }.get(exc.code, "The selected task cannot proceed. " + MISSING)
         return inbox.deny(acp, msg)
     return {}
@@ -381,24 +427,43 @@ def _timeout(*_: object) -> None:
 
 def main() -> None:
     _, raw, path, pin, provider, kind, mode = sys.argv
-    if kind == "PreToolUse" and mode == "notify":
-        print("{}")
-        return
     acp = provider == "antigravity"
     signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(BUDGET)
     root = Path(raw)
     # Missing/corrupt approval for one project must never block unrelated
     # sessions. Preserve protection if this session started in that project.
-    relevant = Path.cwd().is_relative_to(root)
+    relevant = Path.cwd().resolve().is_relative_to(root)
     try:
         data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
+        name = ""
+        fields: Doc = {}
         if isinstance(data.get("cwd"), str) and os.path.isabs(data["cwd"]):
             cwd = Path(data["cwd"]).resolve()
             relevant = cwd.is_relative_to(root)
             if kind == "PreToolUse":
-                name, fields = team_tools.tool(data, acp)
-                if ticket_tools.read_only(name, fields) or team_tools.control(
+                try:
+                    name, fields = team_tools.tool(data, acp)
+                except ValueError, TypeError, KeyError, HarnessError:
+                    if not relevant:
+                        from harness_core import files, paths
+
+                        relevant = str(root) in store.canonical(
+                            data.get("toolCall" if acp else "tool_input", {})
+                        )
+                        if not relevant:
+                            caller = session(child=team_tools.child(data, acp))
+                            state = files.read_state(
+                                paths.resolve().state
+                                / FEATURE
+                                / "sessions"
+                                / (caller + ".json")
+                            )
+                            relevant = (
+                                isinstance(state, dict) and state.get("root") == raw
+                            )
+                    raise
+                if team_tools.read_only(name, fields) or team_tools.control(
                     name, fields, status_only=True
                 ):
                     print("{}")
@@ -423,7 +488,44 @@ def main() -> None:
                 print("{}")
                 return
             relevant = True
-        policy = load(Path(path), pin)
+        if kind == "PreToolUse" and team_tools.control(name, fields):
+            session(child=team_tools.child(data, acp))
+            print("{}")
+            return
+        saved = Path(path)
+        # A cached registration can outlive an explicit removal or mode
+        # change. Only the completed, exact transition can retire its pin.
+        try:
+            policy = load(saved, pin)
+        except FileNotFoundError, HarnessError:
+            receipt = files.read_state(transition_path(conf, root))
+            require(
+                isinstance(receipt, dict) and receipt.get("previous") == pin, "policy"
+            )
+            if not isinstance(receipt, dict):
+                raise ValueError
+            replacement = receipt.get("current")
+            if replacement is None and not os.path.lexists(saved):
+                print("{}")
+                return
+            if not isinstance(replacement, str):
+                raise ValueError
+            policy = load(saved, replacement)
+            mode = policy["mode"]
+            if kind != "PreToolUse":
+                # Never inject a newly approved summary into an old session.
+                print(
+                    json.dumps(
+                        inbox.context(
+                            kind,
+                            acp,
+                            "Harness settings changed. Reload this session to receive the new notices.",
+                        )
+                        if kind == "SessionStart"
+                        else {}
+                    )
+                )
+                return
         require(
             policy_file(conf, root) == Path(path)
             and policy["roots"][0] == raw

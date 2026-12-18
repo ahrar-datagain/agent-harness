@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
-from harness_core import inbox, paths
+from harness_core import files, inbox, paths
 from harness_core.coordination.store import Doc, Store, require
 from harness_core.guard import settings
 from harness_guardd import team_gate as gate
@@ -106,7 +106,8 @@ def registered(
     def events(t: hooks.Destination) -> tuple[str, ...]:
         return inbox.ACP_EVENTS if t.provider == "antigravity" else inbox.EVENTS
 
-    return exchange(
+    previous = gate.load(policy) if policy.exists() and action == "add" else doc
+    result = exchange(
         config,
         doc,
         action,
@@ -117,6 +118,14 @@ def registered(
         event_names=events,
         spec=spec,
     )
+    if action == "remove" or (action == "add" and previous != doc):
+        config.ensure_state_dir(base)
+        change = {
+            "previous": hooks.sha(hooks.encode(previous)),
+            "current": None if action == "remove" else hooks.sha(hooks.encode(doc)),
+        }
+        files.atomic_write(gate.transition_path(config, root), hooks.encode(change))
+    return result
 
 
 def inspect_all(

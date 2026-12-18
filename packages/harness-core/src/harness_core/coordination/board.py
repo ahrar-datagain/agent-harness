@@ -44,8 +44,11 @@ def text(state: Doc) -> str:
             lines.append("    Return for changes · " + row["reason"])
         if row["waiting"]:
             lines.append("    Waiting for · " + ", ".join(row["waiting"]))
-        if row["status"] == "review" and row["reviewer_label"]:
-            lines.append("    Reviewer · " + row["reviewer_label"])
+        if row["status"] == "review":
+            reviewer = row["reviewer_label"] or "Session " + row["reviewer"][:8]
+            lines.append("    Reviewer · " + reviewer)
+        if row["due"]:
+            lines.append("    Due · " + row["due"])
     if not state["tasks"]:
         lines.append("No tasks on this page.")
     if state["next"] is not None:

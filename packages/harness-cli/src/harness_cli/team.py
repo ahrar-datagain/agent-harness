@@ -68,6 +68,7 @@ SUGGESTIONS = {
     "stale": "Review harness team refresh TASK before continuing.",
     "handover": "The project needs a handover. Inspect the current lead and successor.",
     "reconcile": "Inspect pending effects and verify their outcome at the destination.",
+    "reviewer_changed": "Read the current reviewer in the task brief. Use --previous-reviewer with that identity when changing only the evaluator.",
     "changed": "Read the latest view before updating. A successor must inspect it again.",
     "operator": "Use an interactive operator terminal outside agent sessions.",
     "uncertain": "Check the original request in the project history before retrying.",
@@ -119,6 +120,11 @@ def parser() -> argparse.ArgumentParser:
         help="Print a self-contained, private interactive report to stdout.",
     )
     formats.add_argument("--json", action="store_true")
+    formats.add_argument(
+        "--save",
+        action="store_true",
+        help="Save the current private HTML board in your local state directory.",
+    )
     brief = add("brief", "Read a current task or resume your project.")
     brief.add_argument("id", nargs="?")
     changes = add("changes", "Read visible changes in a stable window.")
@@ -265,7 +271,7 @@ def configure(v: View) -> Doc:
         ("delivery", "Send private T3 notices (yes or no)"),
     )
     print(
-        "Press Enter to keep a setting. Use - to clear a successor, model or budget.",
+        "Press Enter to keep a setting. Use - to clear a successor, model, provider, provider options or budget.",
         file=sys.stderr,
     )
     for field, label in options:
@@ -419,7 +425,17 @@ def run(argv: Sequence[str]) -> int:
                 else:
                     from harness_core.coordination import board
 
-                    result = v.board(args.after, args.limit, complete=args.html)
+                    result = v.board(
+                        args.after, args.limit, complete=args.html or args.save
+                    )
+                    if args.save:
+                        from harness_core import files
+
+                        directory = conf.ensure_state_dir(store.file.parent / "boards")
+                        saved = directory / (who + ".html")
+                        files.atomic_write(saved, board.html(result).encode())
+                        print(saved)
+                        return 0
                     if not args.json:
                         print(board.html(result) if args.html else board.text(result))
                         return 0

@@ -61,7 +61,7 @@ SELECT t.*,coalesce(b.waiting,'[]') waiting,v.version,v.proved,p.version proof_v
  LEFT JOIN events pr ON pr.seq=p.submitted
  LEFT JOIN seen s ON s.actor=t.owner AND s.task=t.id
  LEFT JOIN activity a ON a.task=t.id
- LEFT JOIN review_notes n ON n.task=t.id AND n.submission=p.submitted AND n.actor=t.reviewer
+ LEFT JOIN review_notes n ON n.task=t.id AND n.submission=p.submitted AND n.actor=coalesce(p.judge,t.reviewer)
  ORDER BY t.created
 """
 
@@ -122,6 +122,7 @@ class View:
             else "preparing"
             if self.frozen
             else "active",
+            "observed_at": when(self.now),
             "since": when(m["started"]),
             "due": when(m["started"] + m["term"]),
             "position": m["updated"],
@@ -230,6 +231,7 @@ class View:
             t["id"]
             for t in candidates
             if not t["assessment"]
+            or t["judge"] not in (None, self.actor)
             or t["id"] in stale
             or (t["proof_version"] != t["version"] and not self.failed_review(t))
         ]
@@ -245,9 +247,9 @@ class View:
 
     @staticmethod
     def failed_review(row: Doc) -> bool:
-        # A return for changes increments the task revision. The rejected
-        # submission stays superseded while the finding applies to the new cut.
-        return row["verdict"] == "fail" and row["reviewed"] == row["version"]
+        # A newer input cannot resolve a finding. Rework stays open until
+        # the worker submits fresh evidence or the task is cancelled.
+        return row["verdict"] == "fail" and not row["cancelled"]
 
     def rows(
         self,
@@ -281,9 +283,11 @@ class View:
             t["current_proof"] = (
                 t["proof_version"] == t["version"] and not t["stale_evidence"]
             )
-            t["active_failure"] = self.failed_review(t) and not t["stale_evidence"]
+            t["active_failure"] = self.failed_review(t)
             t["blind"] = t["reviewer"] == self.actor and (
-                not (t["current_proof"] or t["active_failure"]) or not t["assessment"]
+                not (t["current_proof"] or t["active_failure"])
+                or not t["assessment"]
+                or t["judge"] not in (None, self.actor)
             )
         for x in self.db.execute(
             """SELECT n.task,t.* FROM json_each(?) j JOIN needs n ON n.task=j.value
@@ -359,7 +363,7 @@ class View:
                     t[k] = [] if k in ("pending", "proposals") else None
             if t["note_version"] != t["version"]:
                 t["note_stale"] = t["note_version"] is not None
-            if not t["current_proof"] and not t["active_failure"]:
+            if t["blind"] or (not t["current_proof"] and not t["active_failure"]):
                 for k in ("assessment", "review_counter", "review_reconsider"):
                     t[k] = None
             t.pop("input_pins")
@@ -381,12 +385,12 @@ class View:
             return "waiting"
         if t["current_proof"] and t["verdict"] == "pass":
             return "verified" if t["judge"] else "reported"
-        if t["owner_retired"] or t["judge_retired"]:
+        if t["current_proof"] and not t["verdict"]:
+            return "reassign" if t["judge_retired"] or not t["reviewer"] else "review"
+        if t["owner_retired"]:
             return "reassign"
         if t["claims_released"]:
             return "reclaim"
-        if t["current_proof"] and not t["verdict"]:
-            return "review"
         if t["read_at"] != t["version"]:
             return "refresh"
         if not t["applied"]:

@@ -74,7 +74,7 @@ class Change(View):
         # A participant still working on another task gets a content-free
         # loss-of-assignment notice. Former members cannot read the stream.
         removed: list[str] = []
-        if op == "assign":
+        if op in ("assign", "bind"):
             prior = self.db.execute(
                 "SELECT owner,reviewer FROM tasks WHERE id=?", (target,)
             ).fetchone()
@@ -272,14 +272,8 @@ class Change(View):
                     require(type(fields[k]) is bool)
             if fields.get("delivery"):
                 require(m["host_project"], "host_project")
-            if fields.get("review") and not m["review"]:
-                # Changing policy cannot silently certify previous unreviewed output.
-                require(
-                    not self.db.execute(
-                        "SELECT 1 FROM tasks WHERE reviewer IS NULL AND NOT cancelled LIMIT 1"
-                    ).fetchone(),
-                    "reviewer_missing",
-                )
+            # The submission gate applies the current review requirement.
+            # Previous self-reports keep their original, unverified status.
             updates = ",".join(f"{k}=?" for k in fields)
             self.db.execute(f"UPDATE project SET {updates}", list(fields.values()))
 
@@ -340,7 +334,7 @@ class Change(View):
                 (name, name),
             ).fetchone()
             require(not cycle, "cycle")
-        if "claims" in d and d["claims"]:
+        if "claims" in d:
             self.db.execute("DELETE FROM released WHERE task=?", (name,))
 
     def members(self, owner: object, reviewer: object) -> tuple[str | None, str | None]:
@@ -401,13 +395,30 @@ class Change(View):
                 ).fetchone(),
                 "self_review",
             )
-        self.db.execute("INSERT OR IGNORE INTO contributors VALUES(?,?)", (name, owner))
+        if owner == row["owner"]:
+            # Replacing a judge changes who can review this submission, not
+            # the input version or the writer's accepted evidence.
+            if reviewer != row["reviewer"]:
+                require(
+                    d.get("previous_reviewer") == row["reviewer"], "reviewer_changed"
+                )
+                require(
+                    reviewer is not None or not self.meta["review"], "reviewer_missing"
+                )
+            self.db.execute("UPDATE tasks SET reviewer=? WHERE id=?", (reviewer, name))
+        else:
+            if "previous_reviewer" in d:
+                require(d["previous_reviewer"] == row["reviewer"], "reviewer_changed")
+            self.db.execute(
+                "INSERT OR IGNORE INTO contributors VALUES(?,?)", (name, owner)
+            )
+            self.db.execute(
+                "UPDATE tasks SET seq=?,owner=?,reviewer=? WHERE id=?",
+                (seq, owner, reviewer, name),
+            )
         self.db.execute(
-            "UPDATE tasks SET seq=?,owner=?,reviewer=? WHERE id=?",
-            (seq, owner, reviewer, name),
-        )
-        self.db.execute(
-            "UPDATE sessions SET task=NULL WHERE task=? AND actor!=?", (name, owner)
+            "UPDATE sessions SET task=NULL WHERE task=? AND actor!=? AND actor IS NOT ?",
+            (name, owner, reviewer),
         )
 
     def amend(self, d: Doc, row: Doc, seq: int, op: str) -> None:

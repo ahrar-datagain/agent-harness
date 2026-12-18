@@ -29,7 +29,10 @@ provider. A missing or unreadable project must be reconciled before resuming.
 A T3 session normally keeps its identity across a model change in the same thread.
 Identifiable native child agents have separate identities. An Antigravity
 conversation with no matching root marker gets a separate identity to
-avoid inheriting the parent’s permissions. Each participant
+avoid inheriting the parent’s permissions. When a top-level provider
+event confirms the same conversation and root, the CLI and the hook
+can share that T3 identity again. Only a digest of that association is kept.
+Each participant
 runs `harness team identity` and gives the lead its opaque value. A lead
 can also derive a T3 identity with `harness team identity --thread THREAD`.
 Check the actual project and session before binding it. In a separate
@@ -136,8 +139,12 @@ harness team review schedule --generation 1 --version 3 --submission "$submissio
 ```
 
 A former writer cannot review their own task. A failed review requires
-refresh and fresh evidence. The finding and counterexample remain visible
-after refresh and application until a new submission or input replaces them.
+refresh and fresh evidence. The finding and counterexample stay with the
+rework through corrections and reassignment until another submission.
+To change only the reviewer, keep the same owner and include
+`--previous-reviewer` with the prior reviewer's identity on `assign`.
+The writer keeps their revision and the new reviewer sees the existing
+submission. A retired reviewer can be replaced while work continues.
 A project may waive independent review for
 work where its rules permit that choice. The result then says reported.
 Release authorization stays separate. Use `release` after completion to
@@ -153,7 +160,13 @@ harness team inbox --ack
 harness team changes --after 0 --limit 50
 ```
 
-For a private, interactive report, redirect `harness team board --html`
+Use `harness team board --save` to print the path of a private interactive
+snapshot. A later save by the same participant replaces it. The report
+includes the time zone, unresolved work and delivery gaps. An open task
+and an inbox acknowledgement describe different actions. Local hooks
+can restore a current brief even when direct T3 delivery is off.
+
+For a separate export, redirect `harness team board --html`
 to a new private file outside any repository with a restrictive umask.
 For a human at the terminal, `harness team --operator board --html`
 allows that output redirect while input and diagnostics remain interactive.
@@ -256,9 +269,16 @@ in its native interface if requested. Do not edit trust records by hand.
   exactly. Destination projects check their own assignment for explicit
   paths, patch moves and visible working directories, even if the session
   started under a different policy. A removed policy cannot authorize a
-  new project. Use a separate session for a different starting project.
+  new project. Only a selected writer carries a guard outside a working
+  root. A reassignment clears the old selection. Use a separate session
+  for a different starting project.
   Shell expansion, remote paths and tools without visible target metadata
   require their own checks. Review any overlapping native hooks.
+  Keep release work in a separate, current integration assignment.
+  A submitted, verified or closed task cannot authorize a release.
+  The lead can inspect host status and steer an active member even when
+  the lead has no open implementation task. Existing release approvals
+  and host permissions still apply.
 - For near-real-time notices, first approve a [local T3 delivery client](../integrations/t3-delivery/README.md)
   for this workspace with the installer's `--team` option. Initialize
   the workspace with its exact `--host-project` first. Opt in
@@ -273,6 +293,15 @@ in its native interface if requested. Do not edit trust records by hand.
   drain fresh changes. For `pending`, reconcile the retained receipts.
   Never busy-loop an unavailable recipient. A committed task update keeps its own success
   receipt even if the notification fails. Check delivery separately.
+
+Provider sessions may cache registrations. A successful local mode change
+or removal records the previous pin, so the matching old command can
+respect that transition. Reload the provider to receive new notices or
+changed commands. A missing or corrupt policy without a removal receipt
+holds covered writes. Inspection and `harness hooks team status` remain
+available. Remove overlapping registrations in reverse installation order
+for an exact restoration. Otherwise some providers retain empty slots to
+preserve the positions of unrelated trusted handlers.
 
 ## Boundaries and storage
 

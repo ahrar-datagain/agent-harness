@@ -185,8 +185,8 @@ def topic(v: View, subject: str) -> Doc:
             or row["editor"] == v.actor
             or v.db.execute(
                 """SELECT 1 FROM needs n JOIN tasks t ON t.id=n.task
-        WHERE n.topic=? AND t.owner=? AND NOT t.cancelled LIMIT 1""",
-                (subject, v.actor),
+        WHERE n.topic=? AND (t.owner=? OR t.reviewer=?) AND NOT t.cancelled LIMIT 1""",
+                (subject, v.actor, v.actor),
             ).fetchone()
         ),
         "not_assigned",
@@ -202,9 +202,18 @@ def connect(store: Store, who: str, thread: str) -> None:
         v = View(store, db, who)
         v.allowed()
         require(v.meta["host_project"], "host_project")
-        db.execute(
+        registered = db.execute(
             "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
         )
+        if registered.rowcount:
+            # New recipients may have joined after the relay passed their
+            # event. Offer one catch-up hint without replaying older sends.
+            db.execute(
+                """INSERT OR IGNORE INTO outbox(actor,upto,status)
+                  SELECT ?,cursor,'ready' FROM relay
+                  WHERE cursor>coalesce((SELECT announced FROM sessions WHERE actor=?),0)""",
+                (who, who),
+            )
 
 
 def acknowledgements(v: View, through: int) -> None:
@@ -283,6 +292,24 @@ def coverage(v: View) -> Doc:
         ).fetchone()
     )
     summary["recipients"] = _recipients(v, "", -1)
+    summary["shared"] = [
+        dict(t)
+        for t in v.db.execute("""
+        SELECT id,origin,seq,note,source FROM topics
+        WHERE origin IN ('direction','decision','interface') ORDER BY seq DESC""")
+    ]
+    summary["unconnected"] = [
+        dict(r)
+        for r in v.db.execute("""
+        WITH active(actor) AS (
+           SELECT owner FROM tasks WHERE NOT cancelled UNION
+           SELECT reviewer FROM tasks WHERE NOT cancelled UNION
+           SELECT editor FROM topics UNION SELECT successor FROM project
+        ) SELECT a.actor,l.label FROM active a LEFT JOIN labels l ON l.actor=a.actor
+          LEFT JOIN routes r ON r.actor=a.actor LEFT JOIN retired o ON o.actor=a.actor
+          WHERE a.actor IS NOT NULL AND r.actor IS NULL AND o.actor IS NULL ORDER BY a.actor
+        """)
+    ]
     return summary
 
 
