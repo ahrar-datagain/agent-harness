@@ -786,7 +786,9 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
         return report
 
 
-def admit_launch(store: Store, who: str, packet: Doc) -> None:
+def admit_launch(
+    store: Store, who: str, packet: Doc, *, instance: str | None = None
+) -> None:
     """Consume only the currently pending exact host call. Lost replies stay unresolved."""
     # The host may spell out its defaults. Other modes, provider choices,
     # authority, checkout and task fields remain bound to the reservation.
@@ -801,6 +803,7 @@ def admit_launch(store: Store, who: str, packet: Doc) -> None:
     eid = opaque(packet.get("clientRequestId"))
     with store.open(write=True) as db:
         v = View(store, db, who)
+        require(instance is None or instance == v.meta["instance"], "policy")
         require(not v.frozen and v.lead, "handover")
         slot = db.execute(
             """SELECT e.task,e.version,e.generation,l.signature,l.consumed

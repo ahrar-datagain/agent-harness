@@ -985,3 +985,64 @@ def test_failed_review_and_deep_reconnect_are_injected_only_once(
             "SELECT hinted,announced FROM sessions WHERE actor=?", (worker,)
         ).fetchone()
         assert (hinted, acknowledged) == (5007, 0)
+
+
+def test_guard_uses_one_local_snapshot_and_rejects_replaced_store(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    from collections.abc import Generator
+    from contextlib import contextmanager
+
+    s = setup(folder)
+    activate_task(s)
+    policy = team_hooks.plan(s.config, s.root, [], "guard")
+    event = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(folder),
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "note.py"},
+    }
+    original = s.open
+    queries: list[str] = []
+
+    @contextmanager
+    def observed(*, write: bool = False) -> Generator[sqlite3.Connection]:
+        with original(write=write) as db:
+            queries.append("open")
+            db.set_trace_callback(queries.append)
+            yield db
+
+    monkeypatch.setattr(s, "open", observed)
+    assert not team_gate.handle(s, event, policy, "claude", "PreToolUse")
+    assert queries.count("open") == 1
+    assert sum("WITH RECURSIVE page" in q for q in queries) == 1
+    changed = {**policy, "instance": "different"}
+    assert "deny" in str(team_gate.handle(s, event, changed, "claude", "PreToolUse"))
+
+
+def test_runtime_stamp_does_not_import_optional_engines(folder: Path) -> None:
+    import sys
+
+    from harness_core.processes import finish_group
+
+    code = """import sys
+from harness_guardd import team_gate
+from harness_core.coordination import view, updates
+print(team_gate.runtime_stamp())
+for m in ('harness_core.decisions','harness_core.leak','harness_guardd.ticket_gate','harness_core.coordination.engine'):
+    assert m not in sys.modules, m
+"""
+    with subprocess.Popen(
+        [sys.executable, "-IB", "-c", code],
+        cwd=folder,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=10)
+        finally:
+            finish_group(proc)
+    assert proc.returncode == 0 and not err
+    assert out.decode().strip() == team_gate.runtime_stamp()

@@ -57,7 +57,11 @@ A page supplies one project ID, an ordered list of unique destinations
 in `notices`, and an explicit `inspect` boolean. Inspection contains no
 message. Sending adds a stable batch key per destination and a single
 fixed notice. One client connection serves each phase, with up to four
-active requests and one result per recipient. Check delivery and read
+active requests and one result per recipient. A caller requesting
+`stream: true` gets one JSON line per completed recipient with the input
+index and result. Keep verified lines across an interruption. If a
+recipient becomes idle before any send, the client can defer it safely.
+Check delivery and read
 receipts independently. Unavailable recipients remain deferred. A lost
 reply remains uncertain until the recipient catches up.
 
@@ -72,8 +76,9 @@ Use a bounded process with a private stdin pipe. Supply one JSON object
 with `threadId`, `projectId`, a stable `batch` identity and `text`.
 Never log the body or put it in command arguments. The preflight form
 uses `inspect: true` and omits the body and batch. On a send, the client
-uses `mode: steer` and a stable request ID. It can promote its own queued
-submission only while the same run remains active.
+uses `mode: steer` and a stable request ID. If the run changes, the client
+rechecks the same thread and project before accepting the new receipt or
+promoting the original queue entry to the current running turn.
 
 The JSON response identifies the thread, run and message. A queued
 response remains pending. Save the receipt before any retry and follow

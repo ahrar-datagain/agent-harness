@@ -6,8 +6,6 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
-from harness_core import decisions, leak
-
 from .store import Doc, Store, canonical, key, positive, require
 
 # Compute revisions from authoritative inputs at read time. A publication is one
@@ -169,6 +167,8 @@ class View:
     def _check_pins(self, roots: list[str]) -> set[str]:
         if not self.meta["tenant"]:
             return set()
+        from harness_core import decisions, leak
+
         # Independently recorded evidence may be invalidated in the formal
         # decision store without a task edit. Re-read all pins in one snapshot.
         records = self.db.execute(
@@ -426,8 +426,12 @@ class View:
 
     def authorize(self, task: str, version: int) -> Doc:
         row = self.one(task)
-        require(row["owner"] == self.actor, "not_owner")
         require(row["version"] == version, "stale")
+        return self.writable(row)
+
+    def writable(self, row: Doc) -> Doc:
+        """Check the selected row while the current snapshot is still open."""
+        require(row["owner"] == self.actor, "not_owner")
         require(not self.clock_wrong, "clock_changed")
         require(
             not self.db.execute(

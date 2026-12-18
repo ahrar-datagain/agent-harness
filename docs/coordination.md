@@ -26,8 +26,10 @@ inspect the existing root before enrolling a nested repository. Initialization
 creates a local project only. It never writes to the repository or contacts a
 provider. A missing or unreadable project must be reconciled before resuming.
 
-A T3 session keeps its identity across a model change in the same thread.
-Identifiable native child agents have separate identities. Each participant
+A T3 session normally keeps its identity across a model change in the same thread.
+Identifiable native child agents have separate identities. An Antigravity
+conversation with no matching root marker gets a separate identity to
+avoid inheriting the parent’s permissions. Each participant
 runs `harness team identity` and gives the lead its opaque value. A lead
 can also derive a T3 identity with `harness team identity --thread THREAD`.
 Check the actual project and session before binding it. In a separate
@@ -134,7 +136,9 @@ harness team review schedule --generation 1 --version 3 --submission "$submissio
 ```
 
 A former writer cannot review their own task. A failed review requires
-refresh and fresh evidence. A project may waive independent review for
+refresh and fresh evidence. The finding and counterexample remain visible
+after refresh and application until a new submission or input replaces them.
+A project may waive independent review for
 work where its rules permit that choice. The result then says reported.
 Release authorization stays separate. Use `release` after completion to
 free resource claims. Reclaim them before revising that work.
@@ -151,8 +155,13 @@ harness team changes --after 0 --limit 50
 
 For a private, interactive report, redirect `harness team board --html`
 to a new private file outside any repository with a restrictive umask.
+For a human at the terminal, `harness team --operator board --html`
+allows that output redirect while input and diagnostics remain interactive.
 It is an offline snapshot. Search by task, participant, input or ticket,
-filter the queue and follow links between tasks. Regenerate after a change.
+filter the queue and follow links between tasks. Back returns to the
+original selection with filters intact. Expand the policy summary to
+check delivery coverage and unresolved actions before a handover.
+Regenerate after a change.
 It makes no remote requests. A previously exported file cannot be revoked.
 
 The CLI pages by stable positions. Follow `next` with `--after` on boards
@@ -170,6 +179,11 @@ successor, model choice, simultaneous pending launches, independent review
 and active delivery. Changes use the project position displayed on read.
 A stale configuration form cannot overwrite a newer decision.
 `harness team --operator settings --help` shows individual controls.
+Choose the exact model and provider instance offered by the host.
+Use `--model-options` with a JSON object of supported strings and booleans.
+A changed provider, model, options, routing or budget invalidates an
+unconsumed launch packet. Confirm the original attempt at the host before
+releasing the reservation. Only a fresh authorization allows another start.
 
 The default term is 24 hours from appointment. A provider restart or
 compaction never resets it. At expiry the next covered action holds new
@@ -182,7 +196,10 @@ An operator can explicitly `extend` the term with a reason.
 1. The successor runs `harness team inspect` and reconciles pending jobs,
    claims, unfinished reviews, scope changes and personal permissions.
 2. Run `harness team accept --generation N --position P` as that successor.
-   Any change since inspection requires another read. Exactly one
+   Changes to ownership, evidence, assignments, settings or jobs since
+   inspection require another read. Ordinary progress alone can proceed.
+   When the receipt contains `progress_since`, use that position with
+   `changes --after` to catch up on those notes. Exactly one
    acceptance can advance the generation. The old lead loses write
    authority. Reassign work it personally held after resolving pending
    effects. Other workers keep their valid assignments.
@@ -236,8 +253,12 @@ in its native interface if requested. Do not edit trust records by hand.
   and `apply`, on a changed dependency or ticket, at a lead handover, and
   during an unresolved action. It lets agents inspect work and call the
   coordination CLI. A host-exposed delegation must match the pending packet
-  exactly. The guard follows the starting session. Use a separate session
-  for a different starting project. Review any overlapping native hooks.
+  exactly. Destination projects check their own assignment for explicit
+  paths, patch moves and visible working directories, even if the session
+  started under a different policy. A removed policy cannot authorize a
+  new project. Use a separate session for a different starting project.
+  Shell expansion, remote paths and tools without visible target metadata
+  require their own checks. Review any overlapping native hooks.
 - For near-real-time notices, first approve a [local T3 delivery client](../integrations/t3-delivery/README.md)
   for this workspace. Initialize with its exact `--host-project`, opt in
   through operator settings and have each verified T3 participant run
@@ -246,8 +267,10 @@ in its native interface if requested. Do not edit trust records by hand.
   `harness team receipts` shows the processing and acknowledgement positions.
   A queue receipt remains pending. A lost response stays uncertain until
   the receiver catches up. The client never launches an idle recipient.
-  An explicit delivery window returns exit 3 if any target remains queued,
-  deferred or uncertain. A committed task update keeps its own success
+  An explicit delivery window returns exit 3 for remaining pages or if
+  any target remains queued, deferred or uncertain. Follow `more` to
+  drain fresh changes. For `pending`, reconcile the retained receipts.
+  Never busy-loop an unavailable recipient. A committed task update keeps its own success
   receipt even if the notification fails. Check delivery separately.
 
 ## Boundaries and storage

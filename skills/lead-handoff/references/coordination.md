@@ -53,7 +53,9 @@ receipt of delivery, applied work, review and release are separate.
 A due or preparing lead stops taking new commitments. Existing workers keep
 their own current assignments. A nominated successor reads `harness team
 inspect`, checks each open item and running job, and accepts at that exact
-generation and position. A changed position requires a new inspection.
+generation and position. Reinspect changed work, ownership and actions.
+If the acceptance receipt reports only intervening progress notes, use
+`harness team changes --after` with the returned `progress_since` position.
 Confirm the new lead and old lead retirement. Reassign work held personally
 by the retired lead only with current authority. Never transfer a personal
 approval or silently redirect a private reply.

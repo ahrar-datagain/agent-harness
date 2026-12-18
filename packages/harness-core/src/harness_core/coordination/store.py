@@ -15,10 +15,13 @@ import stat
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from harness_core import clock, files, inbox, paths
+from harness_core import inbox
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core import clock, paths
 
 type Doc = dict[str, Any]
 SCHEMA = 2
@@ -258,6 +261,8 @@ def locate(config: paths.HarnessPaths, path: Path) -> Path:
 
 
 def _safe(p: Path, *, directory: bool = False) -> None:
+    from harness_core import files
+
     info = p.lstat()
     require(
         info.st_uid == os.geteuid()
@@ -285,15 +290,19 @@ class Store:
         config: paths.HarnessPaths,
         root: Path,
         *,
-        timer: clock.Clock = clock.SYSTEM,
+        timer: clock.Clock | None = None,
     ):
+        from harness_core.clock import SYSTEM
+
         self.config = config
         self.root = root.resolve(strict=True)
         self.file = location(config, self.root)
-        self.timer = timer
+        self.timer = SYSTEM if timer is None else timer
 
     def now(self) -> int:
-        return clock.read_ns(clock=self.timer) // 1_000_000_000
+        from harness_core.clock import read_ns
+
+        return read_ns(clock=self.timer) // 1_000_000_000
 
     @contextmanager
     def open(self, *, write: bool = False) -> Generator[sqlite3.Connection]:
@@ -338,6 +347,8 @@ class Store:
     @contextmanager
     def initialize(self) -> Generator[sqlite3.Connection]:
         """Publish the new database only once the project record has committed."""
+        from harness_core import files
+
         folder = self.file.parent
         require(
             self.root not in (self.config.home, Path("/"))

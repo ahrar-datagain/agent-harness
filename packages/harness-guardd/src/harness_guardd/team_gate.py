@@ -8,15 +8,20 @@ import os
 import signal
 import sys
 import time
+from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from harness_core import files, inbox, paths
+from harness_core import inbox
 from harness_core.coordination import store
 from harness_core.coordination.store import Doc, Store, digest, require, session
 from harness_core.errors import HarnessError
-from harness_core.guard import shell, ticket_tools
+from harness_core.guard import ticket_tools
 
 from . import team_tools
+
+if TYPE_CHECKING:
+    from harness_core import paths
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
@@ -31,31 +36,35 @@ CONTEXT_LIMIT = 10_000
 
 
 def runtime_stamp() -> str:
-    from harness_core.coordination import commands, engine, updates, view
-
-    from . import ticket_gate, ticket_reader
-
-    return digest(
-        [
-            hashlib.sha256(
-                inbox.read_source(Path(module.__file__ or "").resolve())
-            ).hexdigest()
-            for module in (
-                commands,
-                engine,
-                store,
-                updates,
-                view,
-                sys.modules[__name__],
-                inbox,
-                shell,
-                ticket_tools,
-                team_tools,
-                ticket_gate,
-                ticket_reader,
-            )
-        ]
+    # Hash the actual installed sources on each covered action. Importing the
+    # writer, decision ledger and service clients just to discover their paths
+    # previously dominated even a no-change local check.
+    sources = (
+        "harness_core.coordination.commands",
+        "harness_core.coordination.engine",
+        "harness_core.coordination.store",
+        "harness_core.coordination.updates",
+        "harness_core.coordination.view",
+        "harness_guardd.team_gate",
+        "harness_core.inbox",
+        "harness_core.guard.shell",
+        "harness_core.guard.ticket_tools",
+        "harness_guardd.team_tools",
+        "harness_guardd.ticket_gate",
+        "harness_guardd.ticket_reader",
+        "harness_core.files",
+        "harness_core.paths",
+        "harness_core.clock",
     )
+    pins: list[str] = []
+    for name in sources:
+        spec = find_spec(name)
+        if not spec or not spec.origin:
+            raise HarnessError("team_policy")
+        pins.append(
+            hashlib.sha256(inbox.read_source(Path(spec.origin).resolve())).hexdigest()
+        )
+    return digest(pins)
 
 
 def policy_file(conf: paths.HarnessPaths, root: Path) -> Path:
@@ -83,6 +92,7 @@ def ticket_pin(
     s: Store, task: str, who: str, *, child: object = None, select: bool = False
 ) -> tuple[str | None, str | None]:
     """Fetch outside the work transaction. A different receipt requires another read."""
+    from harness_core import files
     from harness_core.coordination.view import View
 
     from . import ticket_gate
@@ -133,12 +143,15 @@ def ticket_pin(
     return ticket, pin
 
 
-def _notice(s: Store, who: str, event: str, *, summary: bool = False) -> str:
+def _notice(
+    s: Store, who: str, event: str, *, summary: bool = False, instance: str
+) -> str:
     from harness_core.coordination import updates
     from harness_core.coordination.view import View
 
     with s.open(write=True) as db:
         v = View(s, db, who)
+        require(v.meta["instance"] == instance, "policy")
         try:
             v.allowed()
         except HarnessError:
@@ -238,22 +251,25 @@ def _notice(s: Store, who: str, event: str, *, summary: bool = False) -> str:
         return " ".join(greeting)
 
 
-def before(s: Store, who: str, child: object = None) -> None:
+def before(
+    s: Store, who: str, child: object = None, *, instance: str | None = None
+) -> None:
     from harness_core.coordination.view import View
 
     with s.open() as db:
         v = View(s, db, who)
+        require(instance is None or v.meta["instance"] == instance, "policy")
         require(not v.lead or not v.frozen, "handover")
         task = v.current()
         if not task:
             raise HarnessError("team_not_assigned")
-        row = v.one(task)
+        row = v.writable(v.one(task))
         version = row["version"]
-        v.authorize(task, version)
     if row["ticket"]:
         ticket, pin = ticket_pin(s, task, who, child=child)
         with s.open() as db:
             v = View(s, db, who)
+            require(instance is None or v.meta["instance"] == instance, "policy")
             require(
                 v.current() == task and v.authorize(task, version)["ticket"] == ticket,
                 "stale",
@@ -268,6 +284,8 @@ def before(s: Store, who: str, child: object = None) -> None:
 
 
 def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
+    from harness_core import files
+
     acp = provider == "antigravity"
     guard = kind == "PreToolUse" and policy["mode"] == "guard"
     raw = event.get("cwd")
@@ -324,24 +342,26 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
     ):
         return {}
     require(policy["runtime"] == runtime_stamp(), "policy")
-    with s.open() as db:
-        require(
-            db.execute("SELECT instance FROM project").fetchone()[0]
-            == policy["instance"],
-            "policy",
-        )
     if kind != "PreToolUse":
         return inbox.context(
-            kind, acp, _notice(s, who, kind, summary=policy["context"] == "summary")
+            kind,
+            acp,
+            _notice(
+                s,
+                who,
+                kind,
+                summary=policy["context"] == "summary",
+                instance=policy["instance"],
+            ),
         )
     try:
         if team_tools.launch(name):
             from harness_core.coordination import engine
 
             require(team_tools.delegate(name), "launch")
-            engine.admit_launch(s, who, fields)
+            engine.admit_launch(s, who, fields, instance=policy["instance"])
             return {}
-        before(s, who, child)
+        before(s, who, child, instance=policy["instance"])
     except HarnessError as exc:
         msg = {
             "team_handover": DUE,
@@ -372,30 +392,37 @@ def main() -> None:
     # sessions. Preserve protection if this session started in that project.
     relevant = Path.cwd().is_relative_to(root)
     try:
-        conf = paths.resolve()
         data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
         if isinstance(data.get("cwd"), str) and os.path.isabs(data["cwd"]):
             cwd = Path(data["cwd"]).resolve()
             relevant = cwd.is_relative_to(root)
             if kind == "PreToolUse":
                 name, fields = team_tools.tool(data, acp)
-                if team_tools.control(name, fields, status_only=True):
+                if ticket_tools.read_only(name, fields) or team_tools.control(
+                    name, fields, status_only=True
+                ):
                     print("{}")
                     return
                 relevant = relevant or team_tools.targets(name, fields, cwd, root)
-            if not relevant:
-                try:
-                    who = session(child=team_tools.child(data, acp))
-                except HarnessError:
-                    print("{}")
-                    return
-                member = files.read_state(
-                    conf.state / FEATURE / "sessions" / (who + ".json")
-                )
-                if not isinstance(member, dict) or member.get("root") != raw:
-                    print("{}")
-                    return
-                relevant = True
+        if not relevant and kind != "PreToolUse":
+            print("{}")
+            return
+        from harness_core import files, paths
+
+        conf = paths.resolve()
+        if not relevant:
+            try:
+                who = session(child=team_tools.child(data, acp))
+            except HarnessError:
+                print("{}")
+                return
+            member = files.read_state(
+                conf.state / FEATURE / "sessions" / (who + ".json")
+            )
+            if not isinstance(member, dict) or member.get("root") != raw:
+                print("{}")
+                return
+            relevant = True
         policy = load(Path(path), pin)
         require(
             policy_file(conf, root) == Path(path)
