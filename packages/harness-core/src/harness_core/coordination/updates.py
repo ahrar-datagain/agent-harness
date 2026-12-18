@@ -225,7 +225,8 @@ def prepare_outbox(v: View, limit: int) -> int:
         LEFT JOIN retired old ON old.actor=a.recipient
         WHERE old.actor IS NULL AND a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
         GROUP BY a.recipient
-        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto)""",
+        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),
+            status=CASE WHEN outbox.status='deferred' THEN 'ready' ELSE outbox.status END""",
         args,
     )
     v.db.execute("UPDATE relay SET cursor=?", (end,))

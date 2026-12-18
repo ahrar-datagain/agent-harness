@@ -22,7 +22,13 @@ MARKER = "agent-harness-team-v1"
 ERRORS = (*hooks.ERRORS, sqlite3.Error)
 
 
-def plan(config: paths.HarnessPaths, root: Path, extra: list[Path], mode: str) -> Doc:
+def plan(
+    config: paths.HarnessPaths,
+    root: Path,
+    extra: list[Path],
+    mode: str,
+    context: str = "signals",
+) -> Doc:
     roots = [root, *sorted(set(d.resolve(strict=True) for d in extra))]
     targets = hooks.destinations(config)
     require(
@@ -30,7 +36,8 @@ def plan(config: paths.HarnessPaths, root: Path, extra: list[Path], mode: str) -
         and len(roots) == len(set(roots))
         and all(p.is_dir() and p.is_relative_to(root) for p in roots)
         and targets
-        and mode in ("notify", "guard"),
+        and mode in ("notify", "guard")
+        and context in ("signals", "summary"),
         "workspace",
     )
     with Store(config, root).open() as db:
@@ -39,6 +46,7 @@ def plan(config: paths.HarnessPaths, root: Path, extra: list[Path], mode: str) -
         "v": 1,
         "roots": list(map(str, roots)),
         "mode": mode,
+        "context": context,
         "instance": instance,
         "python": sys.executable,
         "runtime": gate.runtime_stamp(),
@@ -75,6 +83,8 @@ def spec(
     fallback_shell = f"""case "$PWD" in {here}|{here}/*) printf '%s\\n' {shlex.quote(json.dumps(fallback))} ;; *) printf '%s\\n' '{{}}' ;; esac"""
     command = f"# {marker}\n" + shlex.join(argv) + " || " + fallback_shell
     handler: Doc = {"type": "command", "command": command, "timeout": gate.BUDGET + 5}
+    if target.provider == "codex" and event != "PreToolUse":
+        handler["additionalContextLimit"] = gate.CONTEXT_LIMIT
     group: Doc = handler if acp and event != "PreToolUse" else {"hooks": [handler]}
     if event == "PreToolUse":
         group["matcher"] = ".*"
@@ -91,7 +101,7 @@ def registered(
     if action == "remove":
         targets = [hooks.Destination(p, Path(path), p) for p, path in doc["targets"]]
     else:
-        require(plan(config, root, extra, doc["mode"]) == doc, "policy")
+        require(plan(config, root, extra, doc["mode"], doc["context"]) == doc, "policy")
 
     def events(t: hooks.Destination) -> tuple[str, ...]:
         return inbox.ACP_EVENTS if t.provider == "antigravity" else inbox.EVENTS
@@ -150,6 +160,12 @@ def run(argv: Sequence[str]) -> int:
         if op == "add":
             p.add_argument("--include-root", type=Path, action="append", default=[])
             p.add_argument("--mode", choices=("guard", "notify"), default="notify")
+            p.add_argument(
+                "--context",
+                choices=("signals", "summary"),
+                default="signals",
+                help="Include approved current task summaries in provider context, or only status hints.",
+            )
             p.add_argument("--apply-sha256")
         if op == "remove":
             p.add_argument("--apply", action="store_true", required=True)
@@ -163,7 +179,7 @@ def run(argv: Sequence[str]) -> int:
         else:
             root = args.workspace.resolve(strict=args.action == "add")
             if args.action == "add":
-                doc = plan(config, root, args.include_root, args.mode)
+                doc = plan(config, root, args.include_root, args.mode, args.context)
                 pin = hooks.sha(hooks.encode(doc))
                 if args.apply_sha256 is None:
                     print(
@@ -175,6 +191,12 @@ def run(argv: Sequence[str]) -> int:
                     )
                     for t in hooks.destinations(config):
                         print(t.name, "existing user profile.")
+                    print(
+                        "Provider context:",
+                        "approved current task and inputs"
+                        if args.context == "summary"
+                        else "status hints only",
+                    )
                     print(
                         "The guard mode holds covered writes until a task is current. Notification mode sends context only."
                     )

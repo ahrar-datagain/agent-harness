@@ -110,3 +110,40 @@ export async function deliver(call, input) {
   }
   return result;
 }
+
+// Use one authenticated connection for the entire page. The host still needs
+// one identity check and one steer per distinct live destination. Keep the
+// existing single-message protocol for approved workspace relays.
+export async function deliverPage(call, input) {
+  if (!Object.hasOwn(input, "notices")) return deliver(call, input);
+  const { projectId, notices, inspect, text } = input;
+  requireState(Array.isArray(notices) && notices.length > 0);
+  requireState(new Set(notices.map(row => row.threadId)).size === notices.length);
+  requireState(typeof projectId === "string" && projectId.trim());
+  requireState(inspect === true || (inspect === false && typeof text === "string" && text.trim()));
+  for (const row of notices) {
+    requireState(typeof row.threadId === "string" && row.threadId.trim());
+    if (!inspect) requireState(typeof row.batch === "string" && row.batch.trim());
+  }
+
+  const items = new Array(notices.length);
+  let next = 0;
+  async function worker() {
+    while (next < notices.length) {
+      const index = next++;
+      const { threadId, batch } = notices[index];
+      try {
+        items[index] = {
+          threadId,
+          ...await deliver(call, { projectId, threadId, batch, text, inspect }),
+        };
+      } catch {
+        items[index] = {threadId, delivery: inspect ? "deferred" : "uncertain"};
+      }
+    }
+  }
+  // Limit in-flight RPCs per client, independently of page length. Every
+  // destination drains, with at most one promotion in flight per worker.
+  await Promise.all(Array.from({length: Math.min(4, notices.length)}, worker));
+  return { items };
+}

@@ -465,6 +465,15 @@ def test_empty_event_pages_and_no_cross_project_or_revoked_reads(
         assert not View(second, db, LEAD).board()["tasks"]
 
 
+def single_receiver(fn: delivery.Transport) -> delivery.Transport:
+    def process(packet: Doc) -> Doc:
+        assert len(packet["notices"]) == 1
+        data = {**packet, **packet["notices"][0]}
+        return {"items": [{"threadId": data["threadId"], **fn(data)}]}
+
+    return process
+
+
 def test_delivery_lost_reply_is_not_sent_twice(project: Project) -> None:
     p = project
     p.work("one")
@@ -487,18 +496,24 @@ def test_delivery_lost_reply_is_not_sent_twice(project: Project) -> None:
             "messageId": "m1",
         }
 
-    first = delivery.relay(p.store, LEAD, transport=transport)
+    first = delivery.relay(p.store, LEAD, transport=single_receiver(transport))
     assert first["uncertain"] == 1
     assert (
-        delivery.relay(p.store, LEAD, transport=transport)["steered"] == 0
+        delivery.relay(p.store, LEAD, transport=single_receiver(transport))["steered"]
+        == 0
         and len(attempts) == 1
     )
     assert "Check the release" not in json.dumps(attempts[0])
     assert updates.inbox_page(p.store, AUTHOR, consume=True)["events"]
     p.send("correct", "one", version=2, reason="Change", objective="Amended")
-    assert delivery.relay(p.store, LEAD, transport=transport)["steered"] == 1
+    assert (
+        delivery.relay(p.store, LEAD, transport=single_receiver(transport))["steered"]
+        == 1
+    )
     assert len(attempts) == 2 and attempts[0]["batch"] != attempts[1]["batch"]
-    assert not delivery.relay(p.store, LEAD, transport=transport)["steered"]
+    assert not delivery.relay(p.store, LEAD, transport=single_receiver(transport))[
+        "steered"
+    ]
     assert p.task("one")["status"] == "refresh"
 
 
@@ -529,14 +544,18 @@ def test_relay_coalesces_and_retains_disconnected_and_queued(project: Project) -
         }
 
     assert (
-        delivery.relay(p.store, LEAD, transport=lambda _: {"status": "idle"})[
-            "deferred"
-        ]
+        delivery.relay(
+            p.store, LEAD, transport=single_receiver(lambda _: {"status": "idle"})
+        )["deferred"]
         == 1
     )
-    assert delivery.relay(p.store, LEAD, transport=queued)["queued"] == 1
+    assert (
+        delivery.relay(p.store, LEAD, transport=single_receiver(queued))["queued"] == 1
+    )
     assert len(calls) == 1
-    assert delivery.relay(p.store, LEAD, transport=queued)["queued"] == 0
+    assert (
+        delivery.relay(p.store, LEAD, transport=single_receiver(queued))["queued"] == 0
+    )
     assert len(calls) == 1
     assert len(updates.inbox_page(p.store, AUTHOR)["events"]) == 6
 
@@ -751,7 +770,7 @@ def test_offline_delivery_and_rollback_failures_stay_explicit(project: Project) 
             observed.append(body)
         return {"verified": True, "status": "running"}
 
-    delivery.relay(p.store, LEAD, transport=transport)
+    delivery.relay(p.store, LEAD, transport=single_receiver(transport))
     assert not observed
 
 
@@ -887,3 +906,111 @@ def test_reviewer_visibility_and_relay_positions(project: Project) -> None:
             == 4
         )
     assert p.task("one")["status"] == "refresh"
+
+
+def test_one_batch_per_phase_with_mixed_delivery_and_revalidation(
+    project: Project,
+) -> None:
+    p = project
+    p.work("one")
+    p.work("two", owner=NEXT)
+    p.send("settings", who=OWNER, position=3, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    updates.connect(p.store, NEXT, "delta")
+    sent: list[Doc] = []
+
+    def transport(body: Doc) -> Doc:
+        sent.append(body)
+        if body["inspect"]:
+            assert len(body["notices"]) == 2 and "text" not in body
+            # A different transaction can revoke this recipient during inspection.
+            p.send("assign", "two", owner=AUTHOR, version=3)
+            return {
+                "items": [
+                    {**i, "verified": True, "status": "running"}
+                    for i in body["notices"]
+                ]
+            }
+        assert [x["threadId"] for x in body["notices"]] == ["beta"]
+        return {
+            "items": [
+                {
+                    "threadId": "beta",
+                    "delivery": "steered",
+                    "runId": "r",
+                    "messageId": "m",
+                }
+            ]
+        }
+
+    counts = delivery.relay(p.store, LEAD, transport=transport)
+    assert counts["steered"] == 1 and counts["deferred"] == 1 and len(sent) == 2
+
+
+def test_bad_delivery_page_never_gets_delivery_credit(project: Project) -> None:
+    p = project
+    p.work("one")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    with pytest.raises(HarnessError):
+        delivery.relay(p.store, LEAD, transport=lambda _: {"items": []})
+
+    def wrong(body: Doc) -> Doc:
+        if body["inspect"]:
+            return {
+                "items": [{"threadId": "beta", "verified": True, "status": "running"}]
+            }
+        return {
+            "items": [
+                {
+                    "threadId": "wrong",
+                    "delivery": "steered",
+                    "runId": "r",
+                    "messageId": "m",
+                }
+            ]
+        }
+
+    assert delivery.relay(p.store, LEAD, transport=wrong)["uncertain"] == 1
+    assert delivery.relay(p.store, LEAD, transport=wrong)["steered"] == 0
+
+
+def test_batched_fanout_does_not_open_a_transport_per_task(project: Project) -> None:
+    from .test_coordination_cost import seed
+
+    p = project
+    p.send("topic", "shared", source="experiment", note="initial", version=0)
+    seed(p.store, 1000, AUTHOR)
+    p.send("settings", who=OWNER, position=1002, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    updates.inbox_page(p.store, AUTHOR, limit=1100, consume=True)
+    p.send("topic", "shared", source="new-record", note="revised", version=2)
+    attempts: list[bool] = []
+
+    def transport(body: Doc) -> Doc:
+        attempts.append(body["inspect"])
+        assert len(body["notices"]) == 1
+        if body["inspect"]:
+            return {
+                "items": [{"threadId": "beta", "verified": True, "status": "running"}]
+            }
+        return {
+            "items": [
+                {
+                    "threadId": "beta",
+                    "delivery": "steered",
+                    "runId": "x",
+                    "messageId": "m",
+                }
+            ]
+        }
+
+    assert (
+        delivery.relay(p.store, LEAD, limit=1100, transport=transport)["steered"] == 1
+    )
+    assert attempts == [True, False]
+    with p.store.open() as db:
+        assert (
+            updates.status(View(p.store, db, LEAD))["recipients"][0]["delivery"]
+            == "steered"
+        )

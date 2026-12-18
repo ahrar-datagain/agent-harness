@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deliver } from "./route.mjs";
+import { deliver, deliverPage } from "./route.mjs";
 const args = {
   projectId: "scope",
   threadId: "target",
@@ -114,4 +114,45 @@ test("find a queued receipt beyond the first page", async () => {
   }, args);
   assert.deepEqual(calls, ["list", "second", "promote_to_steer"]);
   assert.deepEqual(r, receipt);
+});
+
+test("page delivery isolates failures, preserves order and bounds concurrent RPCs", async () => {
+  let active=0, peak=0;
+  const sent=new Set();
+  const notices=Array.from({length:1000},(_,i)=>({threadId:String(i),batch:"change-"+i}));
+  const call=async(name,body)=>{
+    if(name==="t3_thread_read"){
+      peak=Math.max(peak,++active);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;
+      return {thread:{...thread,threadId:body.threadId,settled:body.threadId==="12"}};
+    }
+    assert.equal(name,"t3_thread_send");
+    assert.equal(body.mode,"steer");
+    assert.equal(sent.has(body.threadId),false);
+    sent.add(body.threadId);
+    if(body.threadId==="17")throw Error("lost reply");
+    return {...receipt,threadId:body.threadId};
+  };
+  const page={notices,projectId:"scope",text:"A new input"};
+  const first=await deliverPage(call,{...page,inspect:true});
+  assert.equal(first.items[12].delivery,"deferred");
+  assert.equal(sent.size,0);
+  const next=await deliverPage(call,{...page,inspect:false});
+  assert.equal(peak,4);
+  assert.equal(sent.size,999);
+  assert.equal(next.items[17].delivery,"uncertain");
+  assert.equal(next.items[998].threadId,"998");
+  assert.equal(next.items[999].delivery,"steered");
+  assert.deepEqual(next.items.map(x=>x.threadId),notices.map(x=>x.threadId));
+});
+
+test("reject malformed or duplicate page before any contact",async()=>{
+  let called=false;
+  const call=async()=>{called=true};
+  for(const notices of [[args,args],[args,{}],[]]){
+    await assert.rejects(deliverPage(call,{...args,notices,inspect:false}));
+  }
+  assert.equal(called,false);
+  assert.deepEqual(await deliverPage(async name=>name==="t3_thread_read"?{thread}:receipt,args),receipt);
 });

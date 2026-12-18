@@ -88,7 +88,8 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Local interactive operator control. Unavailable in agent sessions.",
     )
-    sub = root.add_subparsers(dest="command", required=True)
+    root.epilog = "Start with init. On return, read brief and inbox. For a graph, use board --html."
+    sub = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name: str, help_text: str) -> argparse.ArgumentParser:
         return sub.add_parser(
@@ -409,6 +410,10 @@ def run(argv: Sequence[str]) -> int:
                         print(board.html(result) if args.html else board.text(result))
                         return 0
         print(canonical(result))
+        if cmd == "deliver" and any(
+            result[k] for k in ("queued", "deferred", "uncertain")
+        ):
+            return 3
         return 0
     except (
         sqlite3.Error,

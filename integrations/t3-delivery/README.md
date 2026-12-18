@@ -9,7 +9,10 @@ relay owns the durable queue, retry identity and receipt checks.
 
 The CLI's TypeScript client is an internal interface. Use the source and
 installed dependencies for the release reported by `t3 --version`. This
-integration was exercised with T3 0.1.16, Node 24 and esbuild 0.28.2.
+integration was exercised with the exact T3 v0.1.16 release tag, Node 24 and esbuild 0.28.2.
+Verify the release commit. The same package version can appear on development
+commits with an incompatible client. If the server reports that it owns its
+database, leave the server and database intact and check the build revision.
 Run from this directory. Set `T3` to the prepared T3 source directory and
 `ESBUILD` to the absolute path of its esbuild executable. Keep the output
 in a private build directory outside the repository.
@@ -35,13 +38,28 @@ uv run python -I -B integrations/t3-delivery/install.py \
   --bundle "$OUT/deliver.mjs" --license "$T3/LICENSE" --version 0.1.16
 ```
 
-After reviewing the build, repeat with `--apply-sha256` and the digest.
+After reviewing the build, repeat with `--verify-sha256` and the digest to
+exercise single and page reads without installation or sending a message.
+Repeat with `--apply-sha256` and the reviewed digest to activate.
 Installation probes the target with a read only. It refuses to activate
 on version mismatch or a missing, idle, archived, settled or foreign
 thread. A local build includes T3 code under its MIT license. Keep its
 license beside the bundle. Do not commit generated bundles.
 
 ## Relay contract
+
+The project coordinator uses the page form of this protocol. Rebuild and
+review the current bundle before enabling team delivery. A previous client
+that does not support pages fails inspection before any send. Single-thread
+relays keep their original interface.
+
+A page supplies one project ID, an ordered list of unique destinations
+in `notices`, and an explicit `inspect` boolean. Inspection contains no
+message. Sending adds a stable batch key per destination and a single
+fixed notice. One client connection serves each phase, with up to four
+active requests and one result per recipient. Check delivery and read
+receipts independently. Unavailable recipients remain deferred. A lost
+reply remains uncertain until the recipient catches up.
 
 Read the binding under the harness config directory at
 `delivery/<sha256 of the canonical workspace path>.json`. Verify its

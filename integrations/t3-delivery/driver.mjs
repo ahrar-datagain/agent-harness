@@ -10,7 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Fetch from "effect/http/FetchHttpClient";
 import * as Net from "@t3tools/shared/Net";
-import { deliver } from "harness-route";
+import { deliverPage } from "harness-route";
 import { readFileSync } from "node:fs";
 
 async function run(input) {
@@ -25,7 +25,7 @@ async function run(input) {
         (tools) =>
           Effect.tryPromise({
             try: (signal) =>
-              deliver(
+              deliverPage(
                 (name, args) =>
                   Effect.runPromise(tools.call(name, args, Schema.Unknown), {
                     signal,

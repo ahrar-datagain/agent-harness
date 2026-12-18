@@ -5,33 +5,43 @@ import hashlib
 import json
 import os
 import re
-import signal
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
+from harness_core.coordination.delivery import invoke_client
+from harness_core.errors import HarnessError
 
 
 def probe(command: list[str], payload: bytes = b"") -> bytes:
-    with subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    ) as child:
+    try:
+        return invoke_client(command, payload)
+    except OSError, ValueError, subprocess.SubprocessError, HarnessError:
+        raise SystemExit(
+            "Local client probe failed. Check the exact release tag and the running T3 version. No activation."
+        ) from None
+
+
+def verify_bundle(executable: Path, thread: str, project: str) -> None:
+    request = {"projectId": project, "threadId": thread, "inspect": True}
+    page = {"projectId": project, "notices": [{"threadId": thread}], "inspect": True}
+    ok = {"verified": True, "status": "running"}
+    for packet, expected in (
+        (request, ok),
+        (page, {"items": [{"threadId": thread, **ok}]}),
+    ):
+        raw = probe(
+            ["node", "--no-warnings", str(executable)], json.dumps(packet).encode()
+        )
         try:
-            output, _ = child.communicate(payload, timeout=30)
-        except BaseException:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait()
-            raise
-        if child.returncode:
-            raise SystemExit("Local client probe failed. No activation.")
-        return output.strip()
+            if json.loads(raw) == expected:
+                continue
+        except ValueError:
+            pass
+        raise SystemExit(
+            "Cannot verify single and page delivery on the active target. No activation."
+        )
 
 
 def main() -> None:
@@ -48,7 +58,12 @@ def main() -> None:
     parser.add_argument(
         "--version", required=True, help="Matching T3 version, for example 0.1.16"
     )
-    parser.add_argument(
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument(
+        "--verify-sha256",
+        help="Verify this approved bundle without installing or sending",
+    )
+    actions.add_argument(
         "--apply-sha256", help="Reviewed bundle digest, required to activate"
     )
     args = parser.parse_args()
@@ -57,12 +72,13 @@ def main() -> None:
         parser.error("Choose a project folder.")
     bundle = args.bundle.read_bytes()
     digest = hashlib.sha256(bundle).hexdigest()
-    if args.apply_sha256 is None:
+    reviewed = args.apply_sha256 or args.verify_sha256
+    if reviewed is None:
         print(
             f"Preview only. Review the build, then apply with --apply-sha256 {digest}"
         )
         return
-    if args.apply_sha256 != digest or not bundle:
+    if reviewed != digest or not bundle:
         parser.error("Client bytes differ from the approved digest.")
     version = args.version
     if (
@@ -70,21 +86,20 @@ def main() -> None:
         or probe(["t3", "--version"]) != f"t3 v{version}".encode()
     ):
         parser.error("Build for the installed T3 release.")
+    with TemporaryDirectory() as work:
+        candidate = Path(work) / "deliver.mjs"
+        files.atomic_write(candidate, bundle)
+        verify_bundle(candidate, args.thread_id, args.project_id)
+    if args.verify_sha256:
+        print(
+            "Verified both read-only delivery contracts. No installation or message sent."
+        )
+        return
     p = paths.resolve()
     target = files.ensure_private_dir(p.data / "t3-client" / digest, base=p.data)
     files.atomic_write(target / "LICENSE", args.license.read_bytes())
     executable = target / "deliver.mjs"
     files.atomic_write(executable, bundle)
-    request = {
-        "threadId": args.thread_id,
-        "projectId": args.project_id,
-        "inspect": True,
-    }
-    result = json.loads(
-        probe(["node", "--no-warnings", str(executable)], json.dumps(request).encode())
-    )
-    if result != {"verified": True, "status": "running"}:
-        parser.error("The destination could not be verified. No activation.")
     binding = {
         "workspace": str(root),
         "projectId": args.project_id,

@@ -15,6 +15,10 @@ from harness_core import paths, terminal
 from harness_core.coordination import commands, engine
 from harness_core.coordination.store import Doc, Store, actor_for_thread
 from harness_core.guard import codex
+from harness_guardd import team_gate
+
+from .test_ticket_guard import project as project
+from .test_ticket_guard import register, simulate
 
 
 @pytest.fixture
@@ -320,3 +324,313 @@ def test_cli_handoff_ticket_and_board(
     assert cli("brief")["lead"] == actor_for_thread("beta")
     assert main(["team", "identity"]) == 0
     assert capsys.readouterr().out.strip() == actor_for_thread("beta")
+
+
+def test_live_ticket_fence_between_team_reads(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The actual isolated ticket client and real team gate share the same session."""
+    from harness_core.errors import HarnessError
+
+    home = project.parent
+    register(project)
+    assert main(["team", "init", "--name", "Example"]) == 0
+    assert (
+        main(
+            [
+                "team",
+                "work",
+                "unit",
+                "--owner",
+                "self",
+                "--objective",
+                "Handle a corrected request",
+                "--done-when",
+                "Assignee verified",
+                "--generation",
+                "1",
+                "--ticket",
+                "EX-1",
+            ]
+        )
+        == 0
+    )
+    s = Store(paths.resolve(), project)
+    who = actor_for_thread("fixture-lead")
+    assert main(["team", "refresh", "unit"]) == 3
+    assert main(["tk", "refresh", "EX-1"]) == 0
+    assert main(["team", "refresh", "unit"]) == 0
+    assert (
+        main(
+            [
+                "team",
+                "apply",
+                "unit",
+                "--generation",
+                "1",
+                "--version",
+                "2",
+                "--note",
+                "Current",
+            ]
+        )
+        == 0
+    )
+    assert team_gate.before(s, who) is None
+    simulate(home, version=5, description="changed recipient")
+    with pytest.raises(HarnessError):
+        team_gate.before(s, who)
+    assert main(["tk", "refresh", "EX-1"]) == 0
+    with pytest.raises(HarnessError):
+        team_gate.before(s, who)
+    assert main(["team", "refresh", "unit"]) == 0
+    with pytest.raises(HarnessError):
+        team_gate.before(s, who)
+    assert (
+        main(
+            [
+                "team",
+                "apply",
+                "unit",
+                "--generation",
+                "1",
+                "--version",
+                "2",
+                "--note",
+                "Old",
+            ]
+        )
+        == 3
+    )
+    assert (
+        main(
+            [
+                "team",
+                "apply",
+                "unit",
+                "--generation",
+                "1",
+                "--version",
+                "4",
+                "--note",
+                "Current again",
+            ]
+        )
+        == 0
+    )
+    assert team_gate.before(s, who) is None
+    assert b"changed recipient" not in s.file.read_bytes()
+    capsys.readouterr()
+
+
+def test_override_policy_is_explicit_and_saved(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup(folder)
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.setattr(terminal, "person_present", lambda: True)
+    with patch(
+        "builtins.input",
+        side_effect=[
+            "12",
+            "linked",
+            actor_for_thread("replacement"),
+            "3",
+            "sample",
+            "yes",
+            "no",
+        ],
+    ):
+        assert main(["team", "--operator", "configure"]) == 0
+    capsys.readouterr()
+    assert main(["team", "--operator", "board", "--json"]) == 0
+    state = json.loads(capsys.readouterr().out)
+    assert (
+        state["term_hours"],
+        state["routing"],
+        state["budget"],
+        state["delivery"],
+    ) == (12, "linked", 3, False)
+    assert state["successor"] == actor_for_thread("replacement")
+    assert (
+        main(
+            [
+                "team",
+                "--operator",
+                "settings",
+                "--generation",
+                "1",
+                "--position",
+                "1",
+                "--term-hours",
+                "9",
+            ]
+        )
+        == 3
+    )
+    assert "team_changed" in capsys.readouterr().err
+
+
+def test_unidentified_children_can_inspect_but_never_write(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup(folder)
+    doc = team_hooks.plan(s.config, s.root, [], "guard")
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    for tool in ("Read", "Write"):
+        result = team_gate.handle(
+            s,
+            {
+                "hook_event_name": "PreToolUse",
+                "agent_id": "child",
+                "cwd": str(folder),
+                "tool_name": tool,
+            },
+            doc,
+            "claude",
+            "PreToolUse",
+        )
+        assert ("deny" in str(result)) == (tool == "Write")
+
+
+def test_only_authorized_current_context_reaches_recipient(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup(folder)
+    lead = actor_for_thread("alpha")
+    worker = actor_for_thread("beta")
+    for doc in [
+        {
+            "op": "topic",
+            "id": "map",
+            "version": 0,
+            "note": "Old mapping",
+            "source": "design",
+        },
+        {
+            "op": "work",
+            "id": "unit",
+            "owner": worker,
+            "objective": "Run once",
+            "done_when": "Confirmed",
+            "needs": ["map"],
+        },
+        {
+            "op": "work",
+            "id": "other",
+            "owner": lead,
+            "objective": "Unrelated work",
+            "done_when": "Elsewhere",
+        },
+    ]:
+        engine.execute(s, lead, {"generation": 1, "request": doc["id"], **doc})
+    engine.refresh(s, worker, "unit")
+    signals = team_hooks.plan(s.config, s.root, [], "notify")
+    summary = team_hooks.plan(s.config, s.root, [], "notify", "summary")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "beta")
+
+    def message(doc: Doc, kind: str) -> str:
+        return json.dumps(
+            team_gate.handle(
+                s,
+                {
+                    "hook_event_name": kind,
+                    "cwd": str(folder),
+                    "prompt": "Incoming private message",
+                },
+                doc,
+                "claude",
+                kind,
+            )
+        )
+
+    assert "Run once" not in message(signals, "SessionStart")
+    assert "Old mapping" in message(summary, "SessionStart")
+    engine.execute(
+        s,
+        lead,
+        {
+            "op": "topic",
+            "generation": 1,
+            "request": "edit",
+            "id": "map",
+            "version": 2,
+            "note": "Corrected mapping",
+            "source": "new-design",
+        },
+    )
+    changed = message(summary, "PostToolUse")
+    assert "Corrected mapping" in changed and "Old mapping" not in changed
+    assert "Unrelated work" not in changed and "Incoming private" not in changed
+    assert message(summary, "PostToolUse") == "{}"
+    engine.execute(
+        s,
+        lead,
+        {
+            "op": "topic",
+            "generation": 1,
+            "request": "large",
+            "id": "map",
+            "version": 5,
+            "note": "Private description " + ("a " * team_gate.CONTEXT_LIMIT),
+            "source": "confirmed",
+        },
+    )
+    overflow = message(summary, "PostToolUse")
+    assert "inline budget" in overflow and "Private description" not in overflow
+    engine.execute(
+        s,
+        lead,
+        {
+            "op": "assign",
+            "generation": 1,
+            "request": "transfer",
+            "id": "unit",
+            "version": 6,
+            "owner": lead,
+        },
+    )
+    assert "Run once" not in message(summary, "SessionStart")
+
+
+def test_guard_accepts_only_the_fixed_stdin_form_during_a_hold(folder: Path) -> None:
+    s = setup(folder)
+    policy = team_hooks.plan(s.config, s.root, [], "guard")
+
+    def held(command: str) -> bool:
+        req = {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(folder),
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }
+        return "deny" in str(team_gate.handle(s, req, policy, "claude", "PreToolUse"))
+
+    assert not held("""printf '%s\\n' '{"intent":"question"}' | harness team intake""")
+    assert held("""printf '%s\\n' '{}' | harness team intake && touch other""")
+    assert held("""printf '%s\\n' '{}' | harness team intake > report""")
+    assert held("""printf '%s\\n' '{}' | harness team --operator configure""")
+
+
+def test_one_batch_is_current_across_replayed_structured_input(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    import sys
+
+    setup(folder)
+    item = {
+        "intent": "new",
+        "id": "child",
+        "request": "message-1",
+        "generation": 1,
+        "objective": "Inventory the workflow",
+        "done_when": "Count the affected steps",
+    }
+    for repeated in (False, True):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(item)))
+        assert main(["team", "intake"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["replayed"] is repeated
+    assert main(["team", "changes", "--after", "1"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["events"]) == 1

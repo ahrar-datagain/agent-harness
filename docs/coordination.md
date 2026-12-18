@@ -227,6 +227,11 @@ in its native interface if requested. Do not edit trust records by hand.
   provider events. Claude Code and Codex also use prompt and post-tool
   events. Antigravity uses the next pre-invocation event. The hook never
   stores the raw prompt or command.
+- Use `--context summary` in the preview and approval only if those providers
+  may receive the selected task's current objective, inputs, due date and
+  progress. The default `signals` mode sends task and status hints. Oversized
+  summaries prompt a full read, without including partial facts. Neither
+  mode streams chats or private reasoning.
 - Guard mode additionally holds covered writes before a current assignment
   and `apply`, on a changed dependency or ticket, at a lead handover, and
   during an unresolved action. It lets agents inspect work and call the
@@ -241,6 +246,9 @@ in its native interface if requested. Do not edit trust records by hand.
   `harness team receipts` shows the processing and acknowledgement positions.
   A queue receipt remains pending. A lost response stays uncertain until
   the receiver catches up. The client never launches an idle recipient.
+  An explicit delivery window returns exit 3 if any target remains queued,
+  deferred or uncertain. A committed task update keeps its own success
+  receipt even if the notification fails. Check delivery separately.
 
 ## Boundaries and storage
 
