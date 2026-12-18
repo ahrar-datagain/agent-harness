@@ -753,3 +753,137 @@ def test_offline_delivery_and_rollback_failures_stay_explicit(project: Project) 
 
     delivery.relay(p.store, LEAD, transport=transport)
     assert not observed
+
+
+def test_sealed_input_is_rechecked_after_assignment(tmp_path: Path) -> None:
+    from harness_core import decisions as d
+    from harness_core import leak
+    from harness_core.coordination.store import digest
+
+    timer = clock.ManualClock(START)
+    config = paths.resolve({"HOME": str(tmp_path)})
+    root = tmp_path / "example"
+    root.mkdir()
+    t = Store(config, root, timer=timer)
+    k = d.DecisionKey(
+        digest("tenant"), digest("proj"), digest("unit"), "edit", 1, digest("identity")
+    )
+    commands.initialize(t, LEAD, name="example", tenant=k.tenant, project_key=k.project)
+    facts = d.DecisionStore(
+        config, k.tenant, k.project, clock=timer, denylist=leak.Denylist.empty()
+    )
+    record = d.RecordRef(k, "scope", digest("scope"))
+    source = d.Provenance(
+        "person", digest("request"), digest("source"), LEAD, "person", digest("run")
+    )
+    body = d.Scope(
+        1,
+        digest("workflow"),
+        AUTHOR,
+        "writer",
+        LEAD,
+        ("edit",),
+        (digest("dest"),),
+        (),
+        (),
+        clock.utc_stamp(START + 10**13),
+    )
+    pin = facts.append(
+        d.Event(record, digest("event")[:32], 1, source, body), expected_revision=0
+    ).version
+    engine.execute(
+        t,
+        LEAD,
+        {
+            "op": "work",
+            "id": "a",
+            "generation": 1,
+            "request": "start",
+            "objective": "Check A",
+            "done_when": "Read",
+            "owner": AUTHOR,
+            "pins": [pin.to_dict()],
+        },
+    )
+    engine.refresh(t, AUTHOR, "a")
+    engine.execute(
+        t,
+        AUTHOR,
+        {
+            "op": "apply",
+            "id": "a",
+            "version": 2,
+            "generation": 1,
+            "request": "applied",
+            "note": "Reviewed",
+        },
+    )
+    with t.open() as db:
+        assert View(t, db, AUTHOR).authorize("a", 2)["status"] == "working"
+    facts.invalidate(
+        record,
+        "revoked",
+        expected_revision=1,
+        event_id=digest("withdraw")[:32],
+        sequence=2,
+        provenance=source,
+    )
+    with t.open() as db:
+        v = View(t, db, AUTHOR)
+        assert v.one("a")["status"] == "evidence_changed"
+        with pytest.raises(HarnessError):
+            v.authorize("a", 2)
+
+
+def test_successor_reconciles_old_launch_without_another_dispatch(
+    project: Project,
+) -> None:
+    p = project
+    p.work("new", owner=None)
+    p.send("settings", who=OWNER, position=2, routing="linked", successor=NEXT)
+    start = p.send("dispatch", "new", version=2)
+    p.send("handover", position=4, successor=NEXT)
+    assert (
+        engine.handover(p.store, NEXT)["tasks"][0]["pending"][0]["id"]
+        == start["effect"]
+    )
+    p.send("accept", who=NEXT, position=5)
+    with pytest.raises(HarnessError):
+        engine.admit_launch(p.store, LEAD, start["delegate_task"])
+    p.denied("assigned", "dispatch", "new", NEXT, version=2, generation=2)
+    p.send(
+        "bind",
+        "new",
+        NEXT,
+        version=2,
+        generation=2,
+        owner=AUTHOR,
+        effect=start["effect"],
+        receipt="same-job",
+    )
+    assert p.task("new", NEXT)["status"] == "refresh"
+
+
+def test_reviewer_visibility_and_relay_positions(project: Project) -> None:
+    p = project
+    p.work("one")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    p.send("label", member=AUTHOR, label="Investigator")
+    updates.connect(p.store, AUTHOR, "beta")
+    assert p.task("one")["owner_label"] == "Investigator"
+    with p.store.open() as db:
+        with pytest.raises(HarnessError):
+            updates.status(View(p.store, db, AUTHOR))
+        assert (
+            updates.status(View(p.store, db, LEAD))["recipients"][0]["delivery"]
+            == "quiet"
+        )
+    updates.inbox_page(p.store, AUTHOR, consume=True)
+    with p.store.open() as db:
+        assert (
+            updates.status(View(p.store, db, LEAD))["recipients"][0][
+                "acknowledged_through"
+            ]
+            == 4
+        )
+    assert p.task("one")["status"] == "refresh"

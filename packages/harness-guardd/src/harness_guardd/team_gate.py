@@ -18,6 +18,7 @@ from harness_core.errors import HarnessError
 from harness_core.guard import shell, ticket_tools
 
 from . import ticket_gate
+from .ticket_reader import stamp
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
@@ -56,7 +57,7 @@ def load(path: Path, pin: str | None = None) -> Doc:
     body = json.loads(inbox.read_source(path), object_pairs_hook=store.unique)
     policy: Doc = body["policy"]
     require(
-        body["sha256"] == ticket_gate.stamp(policy)
+        body["sha256"] == stamp(policy)
         and (pin is None or pin == body["sha256"])
         and policy["v"] == 1
         and policy["mode"] in ("guard", "notify")
