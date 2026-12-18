@@ -86,7 +86,14 @@ class View:
         self.actor = actor
         self.operator = operator
         self.meta: Doc = dict(
-            db.execute("SELECT * FROM project WHERE singleton=1").fetchone()
+            db.execute(
+                """SELECT *,EXISTS(
+              SELECT 1 FROM tasks WHERE owner=:actor UNION ALL
+              SELECT 1 FROM tasks WHERE reviewer=:actor UNION ALL
+              SELECT 1 FROM topics WHERE editor=:actor
+            ) AS member FROM project WHERE singleton=1""",
+                {"actor": actor},
+            ).fetchone()
         )
         self.now = store.now()
         self.lead = self.meta["lead"] == actor
@@ -96,14 +103,7 @@ class View:
         self.frozen = self.clock_wrong or self.due or bool(self.meta["preparing"])
 
     def allowed(self) -> None:
-        if not self.wide:
-            require(
-                self.db.execute(
-                    "SELECT 1 FROM tasks WHERE owner=? OR reviewer=? UNION ALL SELECT 1 FROM topics WHERE editor=? LIMIT 1",
-                    (self.actor, self.actor, self.actor),
-                ).fetchone(),
-                "not_assigned",
-            )
+        require(self.wide or self.meta["member"], "not_assigned")
 
     def overview(self) -> Doc:
         self.allowed()
@@ -260,7 +260,8 @@ class View:
         ):
             grouped[x["task"]]["claims"].append(x["name"])
         for x in self.db.execute(
-            """SELECT e.task,e.id,e.kind,e.state,e.version,e.generation,e.target FROM json_each(?) j JOIN effects e
+            """SELECT e.task,e.id,e.kind,e.state,e.version,e.generation,e.target FROM json_each(?) j
+              CROSS JOIN effects e INDEXED BY outstanding
               ON e.task=j.value AND e.state IN ('pending','approved','proposed') ORDER BY e.task,e.seq""",
             (batch,),
         ):

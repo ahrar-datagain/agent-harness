@@ -41,6 +41,13 @@ def seed(store: Store, amount: int, who: str) -> None:
             (start,),
         )
         db.execute("UPDATE project SET updated=?", (stop,))
+        if who == OTHER:
+            db.execute(
+                """INSERT INTO effects
+               SELECT id,id,seq,1,owner,'publish',id,'pending',seq,NULL
+               FROM tasks WHERE created>=?""",
+                (start,),
+            )
 
 
 def measure(
