@@ -10,12 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import signal
 import subprocess
 from collections.abc import Callable
 
 from harness_core import files, inbox
 from harness_core.errors import HarnessError
+from harness_core.processes import finish_group
 
 from .store import (
     Doc,
@@ -61,13 +61,8 @@ def invoke_client(command: list[str], payload: bytes = b"") -> bytes:
     ) as child:
         try:
             output, _ = child.communicate(payload, timeout=30)
-        except BaseException:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait()
-            raise
+        finally:
+            finish_group(child)
         require(child.returncode == 0, "transport")
         return output.strip()
 

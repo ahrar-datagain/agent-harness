@@ -133,7 +133,10 @@ def _record(value: files.JSON) -> dict[str, files.JSON]:
     ):
         raise ValueError
     ticket = value["ticket"]
-    if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{24}", ticket):
+    if ticket is None:
+        if value["pending"] is not True:
+            raise ValueError
+    elif not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{24}", ticket):
         raise ValueError
     if type(value["pending"]) is not bool or type(value["notify"]) is not bool:
         raise ValueError
@@ -148,7 +151,7 @@ def update(
     edit: bool = False,
     defer: bool = False,
 ) -> bool:
-    """Rotate the acknowledgement on each edit. A new plan cannot erase earlier work."""
+    """Invalidate every issued ticket. Unread edits share one durable reminder."""
     signal = False
 
     def transition(data: files.JSON) -> files.JSON:
@@ -161,7 +164,9 @@ def update(
         signal = edit and not value.get("pending")
         return {
             "plan": plan or value.get("plan"),
-            "ticket": secrets.token_hex(12),
+            # Only a reader needs a token. Consecutive edits before that read
+            # leave identical state, so update_state skips the fsync and rename.
+            "ticket": None if edit else secrets.token_hex(12),
             "pending": bool(edit or value.get("pending")),
             "notify": bool(value.get("notify") or signal and defer),
         }
@@ -185,6 +190,16 @@ def local(
     if plan is not None or ack is not None:
         update(slot, plan=plan, ack=ack)
     data = _record(files.read_state(slot, default={}))
+    if data.get("pending") and data.get("ticket") is None:
+
+        def issue(value: files.JSON) -> files.JSON:
+            current = _record(value)
+            # Another reader may already have issued or acknowledged it.
+            if current.get("pending") and current.get("ticket") is None:
+                current["ticket"] = secrets.token_hex(12)
+            return current
+
+        data = _record(files.update_state(slot, issue, timeout_s=1))
     return {
         "mode": mode,
         "pending": bool(data.get("pending")),

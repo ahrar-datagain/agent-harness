@@ -3,7 +3,6 @@
 import os
 import re
 import shutil
-import signal
 import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
+from harness_core.processes import finish_group
 from harness_core.skills import Home
 
 from .discovery import agent_home
@@ -76,17 +76,11 @@ def run(
     except subprocess.TimeoutExpired:
         return Result(None, reason="timed out")
     finally:
-        # A wrapper may exit while its child is still running or holding the pipe.
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError, PermissionError:
-            # macOS can return EPERM for a group of already exited children.
-            if process.poll() is None:
-                process.kill()
-        if process.stdout:
-            process.stdout.close()
-        if process.returncode is None:
-            process.wait(timeout=TIMEOUT)
+            finish_group(process, timeout=TIMEOUT)
+        finally:
+            if process.stdout:
+                process.stdout.close()
 
 
 def git_checks(root: Path) -> Iterator[Check]:

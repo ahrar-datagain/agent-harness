@@ -1,10 +1,12 @@
 """Simulated homes for preview, opt-in, trust, removal and exceptions."""
 
+import fcntl
 import json
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -442,8 +444,8 @@ def test_rpc(home: Path, stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
     killpg = os.killpg
 
     def record(pid: int, sig: int) -> None:
-        signals.append(sig)
         killpg(pid, sig)
+        signals.append(sig)
 
     monkeypatch.setattr(os, "killpg", record)
     monkeypatch.setenv("STOP", stop)
@@ -453,6 +455,10 @@ def test_rpc(home: Path, stop: str, monkeypatch: pytest.MonkeyPatch) -> None:
         + """
 import sys,json,signal,os
 stop = os.environ["STOP"]
+assert os.environ["GIT_ALLOW_PROTOCOL"] == ""
+assert os.environ["GIT_NO_LAZY_FETCH"] == "1"
+assert os.environ["GIT_TERMINAL_PROMPT"] == "0"
+assert os.environ["GIT_OPTIONAL_LOCKS"] == "0"
 if stop == "kill":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 for line in sys.stdin:
@@ -478,6 +484,49 @@ if stop != "eof":
     )
     program.write_text("#!/bin/sh\nexit 1\n")
     assert not (home / ".codex/hooks.json").exists()
+
+
+def test_rpc_reaps_child_after_successful_reply(home: Path) -> None:
+    # A launcher can exit cleanly while its helper closed all three pipes.
+    # The helper inherits the file lock, so this also detects a still-live child.
+    (home / "codex").write_text(
+        f"#!{sys.executable}\n"
+        + """
+import fcntl, json, os, signal, subprocess, sys
+f = open("held", "w")
+fcntl.flock(f, fcntl.LOCK_EX)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+    pass_fds=(f.fileno(),), stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open("group", "w") as g:
+    g.write(str(os.getpgrp()))
+for line in sys.stdin:
+    call = json.loads(line)
+    if "id" not in call: continue
+    result = {"data": [{"hooks": [{}]}]}
+    print(json.dumps({"id": call["id"], "result": result}), flush=True)
+"""
+    )
+    try:
+        assert codex.listing(home / ".codex")["hooks"]
+        end = time.monotonic() + 2
+        with (home / "held").open() as marker:
+            while True:
+                try:
+                    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    assert time.monotonic() < end, "provider helper still running"
+                    time.sleep(0.01)
+    finally:
+        if (home / "group").is_file():
+            group = int((home / "group").read_text())
+            assert group != os.getpgrp()
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_explain_why_no_edit(home: Path, capsys: pytest.CaptureFixture[str]) -> None:

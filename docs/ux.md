@@ -215,8 +215,9 @@ a bound plan. This checks for a valid written plan, not human approval.
 Use `--include-scripts` on a frontend-only root to cover JavaScript and
 TypeScript helpers too. Other projects stay quiet. A more specific root
 wins. A single patch spanning multiple configured roots needs a plan in each
-required scope. Rebinding and editing replace the reminder ticket. Acknowledging
-the latest ticket closes the reminder and clears the binding. It changes no
+required scope. Repeated edits share one unread reminder. Reading it with
+`ux pending` issues a ticket. Rebinding or editing invalidates that ticket.
+Acknowledging the latest ticket closes the reminder and clears the binding. It changes no
 verification result. Rebind when starting a different task.
 
 Claude Code and Codex use session start, prompt submission and before/after

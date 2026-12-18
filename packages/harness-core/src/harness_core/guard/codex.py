@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from harness_core.processes import finish_group
+
 from .launcher import MARKER, command
 from .settings import Change
 
@@ -26,7 +28,16 @@ def listings(
     with (
         subprocess.Popen(
             ["codex", "app-server", "--listen", "stdio://"],
-            env={**os.environ, "CODEX_HOME": str(home)},
+            # Hook inspection needs local configuration only. Keep provider
+            # startup from fetching remote plugin catalogs through Git.
+            env={
+                **os.environ,
+                "CODEX_HOME": str(home),
+                "GIT_OPTIONAL_LOCKS": "0",
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_ALLOW_PROTOCOL": "",
+                "GIT_TERMINAL_PROMPT": "0",
+            },
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -97,16 +108,17 @@ def listings(
         finally:
             # communicate closes stdin and drains any remaining notifications.
             # Give Codex time to finish its own cleanup before escalating.
-            for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
                 try:
                     proc.communicate(timeout=1)
-                    break
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(proc.pid, sig)
-                    except ProcessLookupError:
-                        break
-            proc.wait()
+                        os.killpg(proc.pid, signal.SIGTERM)
+                        proc.communicate(timeout=1)
+                    except ProcessLookupError, subprocess.TimeoutExpired:
+                        pass
+            finally:
+                finish_group(proc)
 
 
 def trust(change: Change, *, timeout: float = 15) -> str:

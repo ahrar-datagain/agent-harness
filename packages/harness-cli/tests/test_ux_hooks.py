@@ -12,6 +12,7 @@ import pytest
 
 import harness_cli
 from harness_core import files, paths
+from harness_core.errors import HarnessError
 from harness_core.guard import codex
 from harness_core.ux import hooks
 
@@ -198,6 +199,37 @@ def test_isolated_projects_across_edits(home: Path) -> None:
     with ThreadPoolExecutor(4) as threads:
         assert sum(threads.map(mark, range(12))) == 1
     assert files.read_state(slot) and "private-thread" not in slot.read_text()
+
+
+def test_unread_edits_share_one_write_until_review(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = paths.resolve().state / "ux"
+    hooks.enable(state, home, "require")
+    hooks.local(state, home, plan="c" * 64)
+    _, slot = hooks.session(hooks.workspace(state, home), {})
+    assert slot
+    written: list[bytes] = []
+    original = files.atomic_write
+
+    def track(path: str, data: bytes, **kw: Any) -> None:
+        written.append(data)
+        original(path, data, **kw)
+
+    monkeypatch.setattr(files, "atomic_write", track)
+    assert hooks.update(slot, edit=True, defer=True)
+    assert not any(hooks.update(slot, edit=True, defer=True) for _ in range(11))
+    assert len(written) == 1
+    first = hooks.local(state, home)
+    assert first["pending"] and isinstance(first["ticket"], str)
+    assert hooks.local(state, home) == first
+    assert not hooks.update(slot, edit=True)
+    with pytest.raises(HarnessError, match="ux_ticket_changed"):
+        hooks.local(state, home, ack=first["ticket"])
+    second = hooks.local(state, home)
+    assert second["plan_sha256"] == "c" * 64
+    assert isinstance(second["ticket"], str) and second["ticket"] != first["ticket"]
+    assert not hooks.local(state, home, ack=second["ticket"])["pending"]
 
 
 @pytest.mark.parametrize("size", [1, 1000])
