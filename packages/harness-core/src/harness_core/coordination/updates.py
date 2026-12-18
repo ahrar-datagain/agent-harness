@@ -271,14 +271,23 @@ def prepare_outbox(v: View, limit: int) -> int:
     return end
 
 
-def status(v: View, *, after: str = "", limit: int = 50) -> Doc:
-    """Expose delivery coverage separately from read, application and proof."""
-    v.allowed()
+def coverage(v: View) -> Doc:
+    """Include notice coverage in a complete takeover. Never export raw thread IDs."""
     require(v.wide, "lead_only")
-    if after:
-        key(after)
-    require(positive(limit) < 2**63 - 1, "number")
-    rows = [
+    summary = dict(
+        v.db.execute(
+            """SELECT cursor AS processed_through,
+         (SELECT count(*) FROM effects WHERE state='pending') AS unresolved,
+         (SELECT count(*) FROM tasks WHERE hold IS NOT NULL AND cancelled=0) AS paused
+         FROM relay"""
+        ).fetchone()
+    )
+    summary["recipients"] = _recipients(v, "", -1)
+    return summary
+
+
+def _recipients(v: View, after: str, limit: int) -> list[Doc]:
+    return [
         dict(r)
         for r in v.db.execute(
             f"""SELECT r.actor, l.label,
@@ -286,9 +295,19 @@ def status(v: View, *, after: str = "", limit: int = 50) -> Doc:
           q.receipt,coalesce(s.announced,0) as acknowledged_through
           FROM routes r LEFT JOIN labels l ON l.actor=r.actor LEFT JOIN sessions s ON s.actor=r.actor
           LEFT JOIN outbox q ON q.actor=r.actor WHERE r.actor>? AND {member("r")} ORDER BY r.actor LIMIT ?""",
-            (after, limit + 1),
+            (after, limit),
         )
     ]
+
+
+def status(v: View, *, after: str = "", limit: int = 50) -> Doc:
+    """Expose delivery coverage separately from read, application and proof."""
+    v.allowed()
+    require(v.wide, "lead_only")
+    if after:
+        key(after)
+    require(positive(limit) < 2**63 - 1, "number")
+    rows = _recipients(v, after, limit + 1)
     more = len(rows) > limit
     if more:
         rows.pop()

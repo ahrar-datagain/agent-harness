@@ -38,6 +38,14 @@ def text(state: Doc) -> str:
             f"{parent}{row['id']}  v{row['version']}  {label}  {row['objective']}"
         )
         lines.append("    " + STEPS[label] + (" Overdue." if row["overdue"] else ""))
+        if row["hold"]:
+            lines.append("    Hold · " + row["hold"])
+        if row["active_failure"] and row["reason"]:
+            lines.append("    Return for changes · " + row["reason"])
+        if row["waiting"]:
+            lines.append("    Waiting for · " + ", ".join(row["waiting"]))
+        if row["status"] == "review" and row["reviewer_label"]:
+            lines.append("    Reviewer · " + row["reviewer_label"])
     if not state["tasks"]:
         lines.append("No tasks on this page.")
     if state["next"] is not None:

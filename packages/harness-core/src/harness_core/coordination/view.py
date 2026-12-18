@@ -87,11 +87,12 @@ class View:
         self.operator = operator
         self.meta: Doc = dict(
             db.execute(
-                """SELECT *,EXISTS(
+                """SELECT project.*,l.label AS lead_name,n.label AS successor_name,EXISTS(
               SELECT 1 FROM tasks WHERE owner=:actor UNION ALL
               SELECT 1 FROM tasks WHERE reviewer=:actor UNION ALL
               SELECT 1 FROM topics WHERE editor=:actor
-            ) AS member FROM project WHERE singleton=1""",
+            ) AS member FROM project LEFT JOIN labels l ON l.actor=project.lead
+            LEFT JOIN labels n ON n.actor=project.successor WHERE project.singleton=1""",
                 {"actor": actor},
             ).fetchone()
         )
@@ -113,7 +114,9 @@ class View:
             "actor": self.actor,
             "generation": m["generation"],
             "lead": m["lead"],
+            "lead_label": m["lead_name"],
             "successor": m["successor"] if self.wide else None,
+            "successor_label": m["successor_name"] if self.wide else None,
             "state": "clock_changed"
             if self.clock_wrong
             else "transfer_due"
@@ -405,6 +408,10 @@ class View:
 
     def board(self, after: int = 0, limit: int = 50, *, complete: bool = False) -> Doc:
         meta = self.overview()
+        if complete and self.wide:
+            from .updates import coverage
+
+            meta["coverage"] = coverage(self)
         require(limit < 2**63 - 1, "number")
         rows = self.rows(after=after, limit=limit + 1, all_tasks=complete)
         more = not complete and len(rows) > limit
