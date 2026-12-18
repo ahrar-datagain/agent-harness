@@ -436,6 +436,82 @@
           max-height: 370px;
         }
       }
+
+      .arrow {
+        pointer-events: none;
+        justify-self: center;
+        align-self: center;
+        inline-size: 1em;
+      }
+      .window {
+        display: grid;
+        min-width: 0;
+        width: 100%;
+        gap: 7px;
+      }
+      .window .slice {
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+      }
+      .window input {
+        width: 100%;
+        min-width: 0;
+        font-size: 13px;
+        padding: 8px;
+      }
+      .pager {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 4px;
+      }
+      .pager .count {
+        font-size: 12px;
+        color: var(--quiet);
+        text-align: center;
+        flex: 1;
+      }
+      .pager button,
+      .routes .pager button,
+      .prompt .pager button {
+        display: block;
+        padding: 5px 8px;
+        min-width: 32px;
+        text-align: center;
+        line-height: 1.4;
+      }
+      .pager button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .routes .pager .count {
+        order: -1;
+        flex: 0 0 100%;
+      }
+      .routes .pager button {
+        flex: 1;
+      }
+      .routes > div {
+        min-width: 0;
+      }
+      #queue-pages {
+        margin-top: 7px;
+      }
+      #queue-pages:empty {
+        display: none;
+      }
+      @media (max-width: 720px) {
+        #picker[aria-expanded="false"] ~ #queue-pages {
+          display: none;
+        }
+        .pager button,
+        .routes .pager button,
+        .prompt .pager button {
+          min-height: 44px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -460,6 +536,7 @@
             Show tasks
           </button>
           <input type="search" id="search" placeholder="Search work or inputs" aria-label="Find work" />
+          <div id="queue-pages"></div>
           <div id="list"></div>
         </aside>
         <article id="details" tabindex="-1" aria-live="polite"></article>
@@ -551,6 +628,93 @@
           "chip " + (x === "verified" || x === "working" ? "ok" : x === "cancelled" ? "" : "hold"),
         );
       }
+      // Bound the visible rows while keeping every matching task reachable.
+      const pages = new Map();
+      function controls(host, label, start, size, count, move) {
+        const nav = el("div", "", "pager");
+        const prev = btn("‹", () => move(start - size, "previous"));
+        const next = btn("›", () => move(start + size, "next"));
+        prev.setAttribute("aria-label", "Previous " + label);
+        next.setAttribute("aria-label", "Next " + label);
+        prev.disabled = start === 0;
+        next.disabled = start + size >= count;
+        const range = el(
+          "span",
+          count ? start + 1 + "–" + Math.min(count, start + size) + " of " + count : "No matches",
+          "count",
+        );
+        range.setAttribute("aria-live", "polite");
+        nav.append(prev, range, next);
+        host.append(nav);
+      }
+      function focusPage(parent, dir) {
+        const buttons = parent.querySelectorAll(".pager button");
+        const b = buttons[dir === "next" ? 1 : 0];
+        (b?.disabled ? parent.querySelector(".pager button:enabled") : b)?.focus({
+          preventScroll: true,
+        });
+      }
+      function segment(host, label, items, append, scope = chosen) {
+        const size = 4;
+        if (items.length <= size) {
+          for (const item of items) append(host, item);
+          return;
+        }
+        const key = JSON.stringify([scope, label]);
+        const page = pages.get(key) || { offset: 0, term: "" };
+        pages.set(key, page);
+        const box = el("div", "", "window"),
+          search = el("input"),
+          pager = el("div"),
+          slice = el("div", "", "slice");
+        box.setAttribute("role", "group");
+        box.setAttribute("aria-label", label);
+        search.type = "search";
+        search.placeholder = "Find " + label;
+        search.setAttribute("aria-label", search.placeholder);
+        search.value = page.term;
+        box.append(search, pager, slice);
+        host.append(box);
+        function show() {
+          const term = page.term.toLowerCase().trim();
+          const matching = term
+            ? items.filter((item) => {
+                const fields =
+                  typeof item === "string"
+                    ? [item]
+                    : [
+                        item.id,
+                        item.label,
+                        item.objective,
+                        item.source,
+                        item.note,
+                        item.owner_label,
+                        item.reviewer_label,
+                        ...(item.claims || []),
+                      ];
+                return fields.filter(Boolean).join(" ").toLowerCase().includes(term);
+              })
+            : items;
+          if (page.offset >= matching.length) page.offset = 0;
+          pager.replaceChildren();
+          slice.replaceChildren();
+          controls(pager, label, page.offset, size, matching.length, (offset, dir) => {
+            page.offset = offset;
+            show();
+            focusPage(pager, dir);
+          });
+          for (const row of matching.slice(page.offset, page.offset + size)) append(slice, row);
+        }
+        search.oninput = () => {
+          page.term = search.value;
+          page.offset = 0;
+          show();
+        };
+        show();
+      }
+      function blockers(t) {
+        return t.waiting.length > 4 ? t.waiting.length + " prerequisites" : t.waiting.join(", ");
+      }
       function phase(t) {
         if (["verified", "reported", "cancelled"].includes(t.status)) return "Closed";
         if (
@@ -577,6 +741,7 @@
         chosen = p.current,
         query = "";
       const trail = [];
+      let matched = 0;
       const member = (id, label) =>
         id === p.actor ? "You" : label || (id ? "Session " + id.slice(0, 8) : "Unassigned");
       function actor(t) {
@@ -586,7 +751,7 @@
         return who(t.owner, t.owner_label);
       }
       function nextAction(t) {
-        if (t.status === "waiting") return steps.waiting + " Still blocking · " + t.waiting.join(", ");
+        if (t.status === "waiting") return steps.waiting + " Still blocking · " + blockers(t);
         if (t.status === "paused") return t.hold || steps.paused;
         if (["verified", "reported", "cancelled"].includes(t.status)) return steps[t.status];
         if (t.status === "review" && t.assessment)
@@ -635,14 +800,16 @@
           ),
         );
         box.append(el("small", "Lead term began " + date(p.since)));
-        if (c.unconnected.length)
-          box.append(
-            el(
-              "p",
-              "No T3 route · " + c.unconnected.map((r) => member(r.actor, r.label)).join(", "),
-              "emphasis",
-            ),
+        if (c.unconnected.length) {
+          box.append(el("h3", "No T3 route"));
+          segment(
+            box,
+            "unconnected participants",
+            c.unconnected,
+            (host, r) => host.append(el("p", member(r.actor, r.label), "emphasis")),
+            "@team",
           );
+        }
         box.append(
           el(
             "p",
@@ -658,20 +825,24 @@
           box.append(el("p", "Relay processed through " + c.processed_through + " of " + p.position));
         else box.append(el("p", "Use the team inbox or contact the assigned person directly."));
         if (c.recipients.length) {
-          const list = el("ul");
-          for (const r of c.recipients)
-            list.append(
-              el(
-                "li",
-                member(r.actor, r.label) +
-                  " · " +
-                  words(r.delivery) +
-                  " · inbox acknowledged through " +
-                  r.acknowledged_through +
-                  (r.queued_through ? " · notice through " + r.queued_through : ""),
+          segment(
+            box,
+            "connected participants",
+            c.recipients,
+            (host, r) =>
+              host.append(
+                el(
+                  "p",
+                  member(r.actor, r.label) +
+                    " · " +
+                    words(r.delivery) +
+                    " · inbox acknowledged through " +
+                    r.acknowledged_through +
+                    (r.queued_through ? " · notice through " + r.queued_through : ""),
+                ),
               ),
-            );
-          box.append(list);
+            "@team",
+          );
         }
         box.append(
           el(
@@ -680,16 +851,27 @@
           ),
         );
         if (c.shared.length) box.append(el("h3", "Decisions and shared interfaces"));
-        for (const m of c.shared)
-          box.append(
-            el("p", m.id + " · " + m.origin + " · v" + m.seq + " · " + m.source),
-            el("p", m.note),
-          );
+        segment(
+          box,
+          "decisions",
+          c.shared,
+          (host, m) =>
+            host.append(
+              el("p", m.id + " · " + m.origin + " · v" + m.seq + " · " + m.source),
+              el("p", m.note),
+            ),
+          "@team",
+        );
         const claims = tasks.filter((t) => t.claims.length);
         if (claims.length) {
           const owners = el("div", "", "connection");
-          for (const t of claims)
-            owners.append(btn(t.id + " · " + t.claims.join(", "), () => select(t.id)));
+          segment(
+            owners,
+            "reserved work",
+            claims,
+            (box, t) => box.append(btn(t.id + " · " + t.claims.join(", "), () => select(t.id))),
+            "@team",
+          );
           box.append(el("h3", "Reserved work"), owners);
         }
         box.append(
@@ -721,6 +903,7 @@
       }
       function linked(box, t, blocking = null) {
         let b = btn("", () => select(t.id));
+        b.dataset.link = t.id;
         b.append(el("strong", t.id));
         if (blocking !== null) {
           b.className = blocking ? "blocking" : "done";
@@ -800,28 +983,37 @@
         if (others.length > 1 && phase(t) !== "Closed") {
           n.append(el("small", "Owner has " + others.length + " open tasks in this view."));
           const related = el("div", "", "connection");
-          for (const other of others)
-            if (t.id !== other.id)
-              related.append(btn("Also assigned · " + other.id, () => select(other.id)));
+          segment(
+            related,
+            "other assignments",
+            others.filter((other) => t.id !== other.id),
+            (box, other) => box.append(btn("Also assigned · " + other.id, () => select(other.id))),
+          );
           n.append(related);
         }
         if (t.proposals.length)
           n.append(el("p", "An external action requires a separate operator decision."));
-        for (const a of t.proposals)
-          n.append(el("p", words(a.state) + " · " + a.kind + " · " + a.target + " · " + a.id, "mono"));
+        segment(n, "proposals", t.proposals, (host, a) =>
+          host.append(
+            el("p", words(a.state) + " · " + a.kind + " · " + a.target + " · " + a.id, "mono"),
+          ),
+        );
         if (t.change_reason && t.change_reason !== t.hold)
           n.append(el("p", words(t.change_kind) + " · " + t.change_origin + " · " + t.change_reason));
         if (t.disposition && t.read_at === t.version)
           n.append(el("p", "Worker update · " + t.disposition, "dim"));
-        for (const action of t.pending)
-          n.append(el("p", "Unresolved " + action.kind + " · " + action.id, "mono"));
+        segment(n, "open actions", t.pending, (host, action) =>
+          host.append(el("p", "Unresolved " + action.kind + " · " + action.id, "mono")),
+        );
         title.append(n);
         title.append(card("Definition of done", t.done_when));
         if (t.parent || children.has(t.id)) {
           let sides = el("div", "", "connection");
           if (t.parent && byId.has(t.parent))
             sides.append(btn("↑ " + t.parent, () => select(t.parent)));
-          for (let c of children.get(t.id) || []) sides.append(btn("↳ " + c.id, () => select(c.id)));
+          segment(sides, "child tasks", children.get(t.id) || [], (box, c) =>
+            box.append(btn("↳ " + c.id, () => select(c.id))),
+          );
           title.append(
             sides,
             el(
@@ -840,33 +1032,40 @@
           el("p", "Select a connected task to follow its evidence.", "dim"),
         );
         left.append(el("span", "Requires", "caption"));
-        for (let a of t.after)
-          if (byId.has(a)) linked(left, byId.get(a), waits.get(t.id).has(a));
-          else
-            left.append(
-              el("div", a + " · " + (waits.get(t.id).has(a) ? "Blocking" : "Satisfied"), "node"),
-            );
-        for (let a of t.needs) left.append(el("div", a.id + " · v" + a.seq, "node"));
+        const required = t.after.map((a) => byId.get(a) || { id: a, hidden: true });
+        required.sort((a, b) => Number(waits.get(t.id).has(b.id)) - Number(waits.get(t.id).has(a.id)));
+        segment(left, "prerequisites", required, (box, a) => {
+          const blocking = waits.get(t.id).has(a.id);
+          if (a.hidden)
+            box.append(el("div", a.id + " · " + (blocking ? "Blocking" : "Satisfied"), "node"));
+          else linked(box, a, blocking);
+        });
+        segment(left, "input versions", t.needs, (box, a) =>
+          box.append(el("div", a.id + " · v" + a.seq, "node")),
+        );
         if (left.childElementCount === 1) left.append(el("div", "No inputs", "node"));
         center.append(el("span", "Selected", "caption"), el("div", t.id, "node now"));
         right.append(el("span", "Used by", "caption"));
-        for (let c of downstream.get(t.id) || []) linked(right, c);
+        segment(right, "dependents", downstream.get(t.id) || [], (box, c) => linked(box, c));
         if (right.childElementCount === 1) right.append(el("div", "No visible dependents", "node"));
         graph.append(left, el("span", "→", "arrow"), center, el("span", "→", "arrow"), right);
         flow.append(graph);
-        if (t.claims.length) flow.append(el("div", "Claims · " + t.claims.join(" · "), "dim"));
+        if (t.claims.length) {
+          flow.append(el("h3", "Claims"));
+          segment(flow, "claims", t.claims, (host, c) => host.append(el("div", c, "dim")));
+        }
         if (t.needs.length) {
           const inputs = block();
           inputs.append(el("h3", "Shared inputs"));
-          for (let m of t.needs) {
+          segment(inputs, "shared inputs", t.needs, (box, m) => {
             let d = card(
               m.id + " · " + words(m.origin) + " · v" + m.seq,
               m.note || "Hidden until the first assessment.",
               t.read_at === t.version && t.applied ? "ready" : "changed",
             );
             if (m.source) d.append(el("small", m.source));
-            inputs.append(d);
-          }
+            box.append(d);
+          });
         }
         const findings = block();
         findings.append(el("h3", "Evidence and judgment"));
@@ -949,7 +1148,22 @@
               String(a.due || "z").localeCompare(b.due || "z"),
           );
         if (!visible.some((t) => t.id === chosen)) chosen = visible[0]?.id || null;
-        for (const t of visible) {
+        matched = visible.length;
+        const pageSize = 20;
+        const start = Math.max(
+          0,
+          Math.floor(visible.findIndex((t) => t.id === chosen) / pageSize) * pageSize,
+        );
+        const queue = $("queue-pages");
+        queue.replaceChildren();
+        if (matched > pageSize)
+          controls(queue, "tasks", start, pageSize, matched, (offset, dir) => {
+            chosen = visible[offset].id;
+            draw();
+            list.scrollTop = 0;
+            focusPage(queue, dir);
+          });
+        for (const t of visible.slice(start, start + pageSize)) {
           let b = btn("", () => {
             chosen = t.id;
             draw();
@@ -970,8 +1184,7 @@
                 (t.due ? (t.overdue ? " · Overdue · " : " · Due ") + date(t.due) : ""),
             ),
           );
-          if (t.waiting.length)
-            b.append(el("span", "Waiting for " + t.waiting.join(", "), "dependencies"));
+          if (t.waiting.length) b.append(el("span", "Waiting for " + blockers(t), "dependencies"));
           if (t.reviewer && t.status === "review")
             b.append(el("span", "Review · " + actor(t), "dependencies"));
           const blocking = (downstream.get(t.id) || []).filter((x) => waits.get(x.id).has(t.id)).length;
@@ -987,8 +1200,7 @@
       function toggleTasks(open) {
         const control = $("picker");
         control.setAttribute("aria-expanded", String(open));
-        control.textContent =
-          (open ? "Hide tasks" : "Show tasks") + " · " + $("list").querySelectorAll("button").length;
+        control.textContent = (open ? "Hide tasks" : "Show tasks") + " · " + matched;
       }
       $("picker").addEventListener("click", () =>
         toggleTasks($("picker").getAttribute("aria-expanded") !== "true"),

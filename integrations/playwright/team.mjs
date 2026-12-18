@@ -1,7 +1,7 @@
 // Exercise a snapshot produced by the real CLI. No server, customer data or network access.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -60,8 +60,11 @@ async function check(browser, width, report) {
       await details.locator(".routes button").first().innerText(),
       /Blocking[\s\S]*Quality review/,
     );
-    await details.locator(".routes button").first().focus();
-    await page.keyboard.press("Enter");
+    if (width <= 720) await details.locator(".routes button").first().click();
+    else {
+      await details.locator(".routes button").first().focus();
+      await page.keyboard.press("Enter");
+    }
     assert.equal(await details.locator("h2").innerText(), "Confirm the changed contract");
     assert.match(await details.innerText(), /Three groups/);
     assert.equal(await page.getByRole("searchbox").inputValue(), "deployment");
@@ -90,6 +93,92 @@ async function check(browser, width, report) {
     assert.deepEqual(errors, []);
     assert.equal(calls, 0);
     console.log("Private task graph, keyboard navigation, filters and layout passed at", width);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function largeGraph() {
+  // Use the same signed-in role projection and skewed dependency fixture as the
+  // storage tests. A single prerequisite has 999 consumers, plus unrelated work.
+  const source = `
+import os,runpy
+from pathlib import Path
+from harness_core import paths,files
+from harness_core.coordination import board,engine,commands
+from harness_core.coordination.store import Store
+from harness_core.coordination.view import View
+test=runpy.run_path("packages/harness-core/tests/test_coordination_cost.py")
+home=Path.home()
+root=home/"full"
+root.mkdir()
+s=Store(paths.resolve({"HOME":str(home)}),root)
+commands.initialize(s,test["LEAD"],name="Release checks")
+engine.execute(s,test["LEAD"],dict(op="topic",id="shared",version=0,source="abc",note="Shared input",request="root",generation=1))
+test["seed"](s,1000,test["WRITER"])
+test["seed"](s,10000,test["OTHER"])
+with s.open() as db:
+    doc=View(s,db,test["WRITER"]).board(complete=True)
+assert len(doc["tasks"])==1000
+assert all(t["owner"]==test["WRITER"] for t in doc["tasks"])
+files.atomic_write(home/"many.html",board.html(doc).encode())
+`;
+  execFileSync(resolve(".venv/bin/python"), ["-IB", "-c", source], {
+    env: { HOME: home, PATH: process.env.PATH },
+    timeout: 30000,
+  });
+  return readFile(join(home, "many.html"), "utf8");
+}
+
+async function checkFanout(browser, width, report) {
+  const ctx = await browser.newContext({
+    viewport: { width, height: 900 },
+    hasTouch: width < 720,
+    serviceWorkers: "block",
+  });
+  try {
+    let calls = 0;
+    await ctx.route("**/*", (route) => {
+      calls++;
+      return route.abort();
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.setDefaultTimeout(7500);
+    await page.setContent(report);
+    const links = page.locator(".routes [data-link]");
+    const height = await page.evaluate(() => document.documentElement.scrollHeight);
+    // A 999-item edge used to make the page more than 100,000 pixels high.
+    assert(height < 5 * 900);
+    assert.equal(await links.count(), 4);
+    assert.equal(await page.locator("#list [data-key]").count(), 20);
+    if (width < 720) await page.locator("#picker").click();
+    await page.getByRole("button", { name: "Next tasks", exact: true }).click();
+    assert.equal(await page.locator("#list [data-key]").first().getAttribute("data-key"), "n23");
+    await page.getByRole("button", { name: "Previous tasks", exact: true }).click();
+    await page.getByRole("button", { name: "Next dependents", exact: true }).click();
+    assert.equal(await links.first().getAttribute("data-link"), "n8");
+    await page.getByRole("searchbox", { name: "Find dependents" }).fill("n1002");
+    assert.equal(await links.count(), 1);
+    const follow = async () => (width < 720 ? links.first().tap() : links.first().click());
+    await follow();
+    assert.match(await page.locator("#details .prompt").innerText(), /Still blocking/);
+    await page.locator("#back").click();
+    assert.equal(await page.getByRole("searchbox", { name: "Find dependents" }).inputValue(), "n1002");
+    await page.locator("#search").fill("n1002");
+    assert.equal(await page.locator("#list [data-key]").count(), 1);
+    await follow();
+    await page.locator("#back").click();
+    assert.equal(await page.locator("#search").inputValue(), "n1002");
+    await page.locator("#search").fill("n1003");
+    assert.equal(await page.locator("#list [data-key]").count(), 0);
+    assert.equal(calls, 0);
+    assert.deepEqual(errors, []);
+    console.log("1,000-task graph, 10,000 unrelated tasks, lookup and return verified", {
+      width,
+      height,
+    });
   } finally {
     await ctx.close();
   }
@@ -154,9 +243,11 @@ try {
     ...g,
   );
   const report = team("lead", "board", "--html");
+  const many = await largeGraph();
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     for (const width of [1280, 728, 390, 320]) await check(browser, width, report);
+    for (const width of [1280, 390]) await checkFanout(browser, width, many);
   } finally {
     await browser.close();
   }
