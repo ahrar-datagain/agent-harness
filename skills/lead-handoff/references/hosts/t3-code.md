@@ -24,3 +24,12 @@
 - Retain the host's exact `link` when referring to a thread in a reply.
   Keep a pending transfer pending until both acceptance and ownership are
   confirmed. Delivery alone establishes neither.
+
+## Linked assignments
+
+On T3 Code, a returned `delegate_task` packet is a reservation. Follow the
+host rules above, current provider availability, model choice,
+budget and user authority. Only the active authorized lead submits the
+matching host request. Verify the destination project, parent, actual session
+and model. Bind its receipt with `harness team bind`. If a response was lost,
+reconcile the original request first. Never launch a replacement as a retry.

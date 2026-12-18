@@ -444,6 +444,12 @@ def inspect(
                     "Review the scripts, profile settings and hook registrations before approving a new digest.",
                 )
             )
+    if (config.config / "team-gates").is_dir():
+        from . import team_hooks
+
+        extra, edits = team_hooks.inspect_all(config, workspace, repair)
+        checks.extend(extra)
+        changes.extend(edits)
     return checks, changes
 
 
@@ -459,6 +465,10 @@ def provider_hint() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
+    if argv and argv[0] == "team":
+        from . import team_hooks
+
+        return team_hooks.run(argv[1:])
     if argv and argv[0] == "ticket":
         from . import ticket_hooks
 
@@ -466,6 +476,7 @@ def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
     modes.add_parser("ticket", help="Require a current ticket before agent edits")
+    modes.add_parser("team", help="Restore current work and hold stale assignments")
     for action in ("add", "status", "sync", "remove"):
         sub = modes.add_parser(action)
         sub.add_argument("--workspace", type=Path, required=action in ("add", "remove"))

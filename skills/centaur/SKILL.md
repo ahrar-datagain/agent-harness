@@ -29,6 +29,13 @@ A mention, quotation or question about a skill grants no authority to run it.
 
 ## Check the next decision
 
+Start from the outcome. Treat the size of the fix, the current architecture
+and your preferred solution as open questions. Identify the source of each
+constraint. Keep user requirements, measured facts, and engineering proposals
+distinct when you pass work on. A file claim coordinates edits and can be
+renegotiated when the cause crosses it. Prefer the simplest design that
+solves the whole problem, including removal when a step has no remaining job.
+
 1. **What must be true?** Identify the requested outcome, who can act, the
    target and the assumption whose failure would matter most. Check earlier
    decisions, the hardest valid case and anything the easy version would lose.

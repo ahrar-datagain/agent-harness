@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Project work · Harness</title>
+<style>
+:root{color-scheme:light dark;--paper:var(--background,light-dark(#fff,#181a1d));--ink:var(--foreground,light-dark(#172325,#eef2f3));--quiet:var(--muted-foreground,light-dark(#536568,#a8b7b9));--rule:var(--border,light-dark(#dce5e4,#353b3d));--accent:var(--chart-2,light-dark(#006a62,#65dec9));--gold:var(--warning,light-dark(#995106,#ffbd77));--shade:var(--secondary,light-dark(#eef5f3,#222b2c));--mono:ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.53 system-ui,sans-serif}
+main{max-width:1260px;margin:auto;padding-block:26px}
+button,input,select{background:var(--paper);color:inherit;font:inherit;border:1px solid var(--rule);border-radius:8px;padding:8px 12px;max-width:100%}button{cursor:pointer;text-align:left}button:hover,button[aria-pressed=true]{background:var(--shade);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,3vw,34px);line-height:1.25;letter-spacing:-.7px;margin:6px 0}
+h2{font-size:20px;letter-spacing:-.3px;line-height:1.35}h3{font-size:14px}small,.dim{font-size:13px;color:var(--quiet)}.kicker{color:var(--quiet);font:600 11px/1.5 var(--mono);letter-spacing:1.1px;text-transform:uppercase}
+.top,.stack,.line,.tabs,.connection{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top,.line{justify-content:space-between}.top{align-items:flex-start;padding-bottom:22px;border-bottom:1px solid var(--rule)}
+.top>div{min-width:0}.blurb{margin-top:5px;color:var(--quiet)}.term{border-left:3px solid var(--accent);padding-left:12px;display:grid;align-content:center;gap:3px}
+.term.hold{border-color:var(--gold)}.tabs{margin:18px 0;gap:6px}.tabs button{border:1px solid transparent;font-size:13px;font-weight:580;display:flex;gap:9px;min-height:40px;align-items:center}.tabs button span{font:12px var(--mono);color:var(--quiet)}
+.grid{display:grid;grid-template-columns:minmax(255px, .87fr) minmax(0,1.8fr);gap:clamp(16px,3vw,38px)}aside{min-width:0}#list{display:grid;gap:6px;max-height:650px;overflow-y:auto;padding:5px;margin:5px -5px}
+#search{width:100%;font-size:14px}#list button{width:100%;padding:12px;display:grid;gap:6px}#list strong{font-size:14px;line-height:1.35;font-weight:560}
+#list .id,.mono{font:12px var(--mono);color:var(--quiet)}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:560}
+.chip:before{content:"";width:7px;height:7px;border-radius:100%;background:var(--quiet)}
+.chip.ok:before{background:var(--accent)}.chip.hold:before{background:var(--gold)}.emphasis{color:var(--gold);font-weight:600}
+#details{min-width:0}.section{border-bottom:1px solid var(--rule);padding:17px 0;display:grid;gap:10px}
+.section:first-child{padding-top:0}.prompt{padding:12px 14px;border-radius:8px;background:var(--shade);display:grid;gap:5px}
+.mid{display:flex;align-items:center;gap:7px;font-size:13px}
+.badge{font-size:12px;line-height:1.3;color:var(--quiet)}.card{padding:9px 0 9px 13px;border-left:2px solid var(--rule);display:grid;gap:5px}
+.card.changed{border-color:var(--gold)}.card.ready{border-color:var(--accent)}
+.routes{display:grid;grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr) 22px minmax(0,1fr);align-items:center;gap:5px}
+.routes>div{display:grid;gap:8px}.routes button,.routes .node{padding:10px;font-size:13px;border-radius:7px;line-height:1.35}
+.routes .node{border:1px solid var(--rule)}.node.now{background:var(--shade);border-color:var(--accent)}.arrow{text-align:center;color:var(--quiet)}
+.caption{color:var(--quiet);font-size:12px}.section p{white-space:pre-wrap}main *{overflow-wrap:anywhere}
+.footer{font-size:12px;color:var(--quiet);border-top:1px solid var(--rule);padding-top:13px;margin-top:24px}
+@media(max-width:720px){main{padding-top:16px}.tabs{gap:2px}.tabs button{padding:7px 8px;font-size:12px}.grid{grid-template-columns:1fr}#list{max-height:253px}#list button{padding:10px}.term{margin-top:5px}.routes{grid-template-columns:minmax(0,1fr);gap:7px}.routes>div{gap:5px}.arrow{transform:rotate(90deg)}.routes .caption{text-align:left}.top{padding-bottom:12px}.tabs{margin:12px 0}}
+html.standalone main{padding-inline:clamp(16px,4vw,48px)}
+</style></head>
+<body><main>
+<header class="top"><div><div class="kicker">Harness / Private snapshot</div><h1 id="title"></h1><p id="subtitle" class="blurb"></p></div><div class="term" id="term"></div></header>
+<nav class="tabs" aria-label="Work status" id="tabs"></nav>
+<div class="grid"><aside><input type="search" id="search" placeholder="Find work, tickets or dependencies" aria-label="Find work"><div id="list"></div></aside>
+<article id="details" tabindex="-1" aria-live="polite"></article></div>
+<p class="footer">This private snapshot cannot approve an action. Open a current brief before working. Keep the report in the approved workspace.</p>
+</main>
+<script type="application/json" id="payload">__PROJECT_DATA__</script>
+<script>
+"use strict";
+if(!getComputedStyle(document.documentElement).getPropertyValue("--foreground")) document.documentElement.classList.add("standalone");
+const $=id=>document.getElementById(id);
+const {state:p,steps}=JSON.parse($("payload").textContent);
+const tasks=p.tasks, byId=new Map(tasks.map(t=>[t.id,t])), downstream=new Map(), children=new Map();
+function group(map,key,task){if(!map.has(key))map.set(key,[]);map.get(key).push(task)}
+for(const t of tasks){for(const id of t.after)group(downstream,id,t);if(t.parent)group(children,t.parent,t)}
+const words=x=>x.replaceAll('_',' '), who=(x,label)=>x===p.actor?'You':x===p.lead?'Project lead':label|| (x?'Session '+x.slice(0,8):'Unassigned');
+const date=v=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(v));
+const friendly={read:'Read, awaiting action',refresh:'Update pending',review:'Awaiting review',reconcile:'Check receipt',verified:'Verified',working:'In progress',reported:'Reported only'};
+function el(tag,txt='',cls=''){let e=document.createElement(tag);e.className=cls;e.textContent=txt;return e}
+function btn(txt,action){let b=el('button',txt);b.type='button';b.onclick=action;return b}
+function chip(t){let x=t.status;return el('span',friendly[x]||words(x), 'chip '+(x==='verified'||x==='working'?'ok':x==='cancelled'?'':'hold'))}
+function phase(t){if(['verified','reported','cancelled'].includes(t.status))return 'Closed';if(t.overdue||t.proposals.length||['read','refresh','disputed','reconcile','unassigned','changes_requested','evidence_changed','reassign','reclaim'].includes(t.status))return 'Needs attention';if(['paused','waiting'].includes(t.status))return 'Waiting';if(t.status==='review')return 'Review';return 'Working'}
+let section="All",chosen=p.current,query="";
+$('title').textContent=p.workspace;
+$('subtitle').textContent=tasks.length+' visible tasks · Project position '+p.position;
+$('term').classList.toggle('hold',p.state!=='active');
+$('term').append(el('strong','Lead '+p.generation+' · '+words(p.state)),el('small','Transfer due '+date(p.due)),el('small',p.successor?'Successor selected':(p.actor===p.lead?'You own coordination':'Lead session · '+p.lead.slice(0,8))));
+function select(id){section='All';query='';$('search').value='';chosen=id;draw();$('details').focus({preventScroll:true});if(innerWidth<=720)$('details').scrollIntoView({block:'start'})}
+function card(label,description,kind=''){let d=el('div','','card '+kind);d.append(el('h3',label),el('p',description));return d}
+function block(){let x=el('div','','section');$('details').append(x);return x}
+function linked(box,t){let b=btn(t.id,()=>select(t.id));b.append(el('div',words(t.status),'caption'));box.append(b)}
+function detail(t){
+ $('details').replaceChildren();if(!t){block().append(el('h2',tasks.length?'No matching work':'No assignments yet'),el('p',tasks.length?'Clear the search or choose a different status.':'Add an objective and its completion criteria to begin.','dim'));return}
+ let title=block(),row=el('div','','line');
+ row.append(el('span',t.id+'  ·  revision '+t.version+(t.ticket?'  ·  '+t.ticket:''),'mono'),chip(t));title.append(row,el('h2',t.objective));
+ let owner=el('div','','stack');owner.append(el('span','Owner · '+who(t.owner,t.owner_label),'dim'),el('span','Reviewer · '+who(t.reviewer,t.reviewer_label),'dim'));
+ if(t.due)owner.append(el('span',(t.overdue?'Overdue · ':'Due · ')+date(t.due),t.overdue?'emphasis':'dim'));title.append(owner);
+ const n=el('div','','prompt');n.append(el('h3','Next action'),el('p',t.status==='review'&&t.reviewer!==p.actor?'Awaiting an independent assessment from '+who(t.reviewer,t.reviewer_label)+'.':steps[t.status]));
+ for(const a of t.proposals)n.append(el('p',words(a.state)+' · '+a.kind+' · '+a.target+' · '+a.id,'mono'));
+ if(t.change_reason)n.append(el('p',words(t.change_kind)+' · '+t.change_origin+' · '+t.change_reason));
+ if(t.disposition&&t.read_at===t.version)n.append(el('p','Worker update · '+t.disposition,'dim'));
+ for(const action of t.pending)n.append(el('p','Unresolved '+action.kind+' · '+action.id,'mono'));title.append(n);
+ title.append(card('Definition of done',t.done_when));
+ if(t.parent||children.has(t.id)){let sides=el('div','','connection');if(t.parent&&byId.has(t.parent))sides.append(btn('↑ '+t.parent,()=>select(t.parent)));for(let c of children.get(t.id)||[])sides.append(btn('↳ '+c.id,()=>select(c.id)));title.append(sides)}
+ const flow=block(),graph=el('div','','routes'),left=el('div'),center=el('div'),right=el('div');
+ flow.append(el('h3','Dependencies'),el('p','Select a connected task to follow its evidence.','dim'));
+ left.append(el('span','Requires','caption'));for(let a of t.after)if(byId.has(a))linked(left,byId.get(a));else left.append(el('div',a,'node'));
+ for(let a of t.needs)left.append(el('div',a.id+' · v'+a.seq,'node'));
+ if(left.childElementCount===1)left.append(el('div','No inputs','node'));
+ center.append(el('span','Selected','caption'),el('div',t.id,'node now'));
+ right.append(el('span','Used by','caption'));for(let c of downstream.get(t.id)||[])linked(right,c);
+ if(right.childElementCount===1)right.append(el('div','No visible dependents','node'));
+ graph.append(left,el('span','→','arrow'),center,el('span','→','arrow'),right);flow.append(graph);
+ if(t.claims.length)flow.append(el('div','Claims · '+t.claims.join(' · '),'dim'));
+ if(t.needs.length){const inputs=block();inputs.append(el('h3','Shared inputs'));for(let m of t.needs){let d=card(m.id+' · '+words(m.origin)+' · v'+m.seq,m.note||'Hidden until the first assessment.',t.read_at===t.version&&t.applied?'ready':'changed');if(m.source)d.append(el('small',m.source));inputs.append(d)}}
+ const findings=block();findings.append(el('h3','Evidence and judgment'));
+ if(t.blind)findings.append(el('p','Record an independent assessment before reading the author’s conclusions.','dim'));
+ for(let [label,body] of [['Progress',t.note],['Counterexample',t.counterexample],['Reconsider if',t.reconsider],['Supporting record',t.note_evidence]])if(body)findings.append(card((t.note_stale?'Earlier · ':'')+label,body));
+ if(t.evidence)findings.append(card((t.current_proof?'Submitted':'Superseded')+' evidence',t.evidence,t.current_proof?'ready':'changed'));
+ if(t.result)findings.append(card(t.current_proof?'Author’s result':'Earlier result',t.result));if(t.assessment)findings.append(card('Independent assessment',t.assessment));
+ if(t.counts)findings.append(card(t.current_proof?'Test outcomes':'Earlier test outcomes',t.counts.passed+' of '+t.counts.total+' passed · '+t.counts.skipped+' skipped'));
+ if(t.reason)findings.append(card('Reviewer’s decision',t.reason));
+ if(findings.childElementCount===1)findings.append(el('p','No evidence yet.','dim'))
+}
+function draw(){
+ const nav=$('tabs'),list=$('list');nav.replaceChildren();list.replaceChildren();
+ const filtered=tasks.filter(t=>[t.id,t.objective,t.ticket,t.parent,t.owner_label,t.reviewer_label,t.done_when,...t.after,...t.needs.map(a=>a.id)].filter(Boolean).join(' ').toLowerCase().includes(query));
+ const groups=['All','Needs attention','Review','Working','Waiting','Closed'];
+ for(const g of groups){let count=g==='All'?filtered.length:filtered.filter(t=>phase(t)===g).length;
+ const button=btn(g,()=>{section=g;chosen=null;draw();[...nav.children][groups.indexOf(g)].focus()});button.append(el('span',String(count)));button.setAttribute('aria-pressed',String(g===section));nav.append(button)}
+ const visible=filtered.filter(t=>section==='All'||phase(t)===section).sort((a,b)=>groups.indexOf(phase(a))-groups.indexOf(phase(b))||String(a.due||'z').localeCompare(b.due||'z'));
+ if(!visible.some(t=>t.id===chosen))chosen=visible[0]?.id||null;
+ for(const t of visible){let b=btn('',()=>{chosen=t.id;draw();$('details').focus({preventScroll:true});if(innerWidth<=720)$('details').scrollIntoView({block:'start'})});b.dataset.key=t.id;b.setAttribute('aria-pressed',String(t.id===chosen));let l=el('div','','line');l.append(el('span',t.id,'id'),chip(t));b.append(l,el('strong',t.objective),el('small',(t.parent?'↳ '+t.parent+' · ':'')+who(t.owner,t.owner_label)+(t.overdue?' · Overdue':'')));list.append(b)}
+ if(!visible.length)list.append(el('p','No matching tasks.','dim'));
+ detail(byId.get(chosen));
+}
+$('search').addEventListener('input',e=>{query=e.target.value.toLowerCase().trim();draw()});draw()
+</script></body></html>

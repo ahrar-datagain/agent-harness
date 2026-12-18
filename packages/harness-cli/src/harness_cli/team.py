@@ -1,0 +1,441 @@
+"""Harness project coordination. Shared work survives provider and lead changes."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from harness_core import paths, terminal
+from harness_core.coordination import commands, delivery, engine, intake, updates
+from harness_core.coordination.store import (
+    Doc,
+    Store,
+    actor_for_thread,
+    canonical,
+    digest,
+    key,
+    locate,
+    require,
+    session,
+)
+from harness_core.coordination.view import View
+from harness_core.errors import HarnessError
+from harness_guardd import team_gate
+
+HELP = {
+    "label": "Give a session a short display name without changing its permissions.",
+    "topic": "Publish a versioned decision, observation, proposal or interface.",
+    "work": "Create one independently finishable task or linked child.",
+    "correct": "Correct an existing task or its dependency list.",
+    "assign": "Bind a worker and independent reviewer.",
+    "pause": "Pause this task and invalidate dependent results.",
+    "resume": "Resume a paused task after checking its scope.",
+    "cancel": "Cancel and release its claims, preserving evidence.",
+    "apply": "Record how the current inputs changed the chosen work.",
+    "dispute": "Hold work and challenge an assumption with a reason.",
+    "investigate": "Share the observation, counterexample and reversal condition.",
+    "progress": "Leave a concise update for the next participant.",
+    "submit": "Submit a result and evidence for this exact input version.",
+    "assess": "Record the independent first assessment before opening author notes.",
+    "review": "Pass or return this exact submission for changes.",
+    "prepare": "Propose a specific external action. Never executes it.",
+    "approve": "Operator approval for an exact proposed action.",
+    "withdraw": "Withdraw an action before its first attempt.",
+    "release": "Release a completed task's resource claims.",
+    "begin": "Reserve once before issuing an approved action.",
+    "finish": "Reconcile an existing attempt using its destination receipt.",
+    "dispatch": "Reserve one child and return a host delegation request.",
+    "bind": "Confirm a reserved launch with its receipt and actual worker.",
+    "handover": "Begin transfer to the named successor.",
+    "accept": "Accept leadership at the inspected position.",
+    "settings": "Change policy from a local operator terminal.",
+    "extend": "Explicit operator extension after a blocked transfer.",
+}
+SUGGESTIONS = {
+    "ticket_refresh": "Run harness tk refresh ISSUE in the assigned session, then harness team refresh TASK.",
+    "no_session": "Use your agent session or a normal terminal with --operator.",
+    "not_initialized": "Run harness team init from the project root first.",
+    "refresh": "Run harness team refresh TASK and read the changed inputs.",
+    "read": "Run harness team apply after reviewing the current task.",
+    "generation": "Read harness team brief for the current lead generation.",
+    "stale": "Review harness team refresh TASK before continuing.",
+    "handover": "The project needs a handover. Inspect the current lead and successor.",
+    "reconcile": "Inspect pending effects and verify their outcome at the destination.",
+    "changed": "Read the latest view before updating. A successor must inspect it again.",
+    "operator": "Use an interactive operator terminal outside agent sessions.",
+    "uncertain": "Check the original request in the project history before retrying.",
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="harness team", description=__doc__, allow_abbrev=False
+    )
+    root.add_argument(
+        "--workspace",
+        type=Path,
+        help="Starting workspace. Defaults to the nearest enrolled parent.",
+    )
+    root.add_argument(
+        "--operator",
+        action="store_true",
+        help="Local interactive operator control. Unavailable in agent sessions.",
+    )
+    sub = root.add_subparsers(dest="command", required=True)
+
+    def add(name: str, help_text: str) -> argparse.ArgumentParser:
+        return sub.add_parser(
+            name, help=help_text, description=help_text, allow_abbrev=False
+        )
+
+    ident = add(
+        "identity",
+        "Print this session's opaque identity or derive one for a T3 thread.",
+    )
+    ident.add_argument("--thread")
+    init = add(
+        "init",
+        "Create a private project under the current identity. No hooks or network.",
+    )
+    init.add_argument("--name", required=True)
+    init.add_argument("--lead")
+    init.add_argument("--term-hours", type=int, default=24)
+    init.add_argument("--host-project")
+    init.add_argument("--tenant")
+    init.add_argument("--project-key")
+    board = add("board", "Show the dependency and ownership view.")
+    formats = board.add_mutually_exclusive_group()
+    formats.add_argument(
+        "--html",
+        action="store_true",
+        help="Print a self-contained, private interactive report to stdout.",
+    )
+    formats.add_argument("--json", action="store_true")
+    brief = add("brief", "Read a current task or resume your project.")
+    brief.add_argument("id", nargs="?")
+    changes = add("changes", "Read visible changes in a stable window.")
+    history = add("history", "Read one task's investigation and decision trail.")
+    history.add_argument("id")
+    changes.add_argument("--through", type=int)
+    for p in (changes, board, history, brief):
+        p.add_argument("--after", type=int, default=0)
+        p.add_argument("--limit", type=int, default=50)
+    for op, help_text in (
+        ("read-topic", "Read the current version of a shared fact."),
+        ("refresh", "Select a task and read its inputs."),
+        ("check", "Check readiness for an assigned task."),
+    ):
+        p = add(op, help_text)
+        p.add_argument("id")
+        if op == "check":
+            p.add_argument("--version", required=True, type=int)
+    add("inspect", "Read the handover and pin its position for acceptance.")
+    add("connect", "Register the current T3 session for the approved project relay.")
+    add("configure", "Edit project settings interactively in an operator terminal.")
+    inbox = add(
+        "inbox", "Read a page of notices. Use --ack to confirm receipt of that page."
+    )
+    inbox.add_argument("--ack", action="store_true")
+    inbox.add_argument("--limit", type=int, default=50)
+    send = add("deliver", "Drain an event window through the approved active T3 relay.")
+    send.add_argument("--limit", type=int, default=50)
+    receipts = add(
+        "receipts",
+        "Check delivery and acknowledgement positions without opening a conversation.",
+    )
+    receipts.add_argument("--after", default="")
+    receipts.add_argument("--limit", type=int, default=50)
+    add("record", "Read a single typed command as JSON on stdin. No raw prompts.")
+    add(
+        "intake",
+        "Route a structured question, continuation, new outcome, hold or correction from stdin.",
+    )
+    for op, (required, optional) in commands.OPS.items():
+        p = add(op, HELP[op])
+        p.add_argument(
+            "--request",
+            help="Stable operation key. Defaults to the request fingerprint.",
+        )
+        p.add_argument(
+            "--generation",
+            type=int,
+            required=True,
+            help="Current lead generation from brief.",
+        )
+        if "id" in required.split():
+            p.add_argument("id")
+        for field in (required + " " + optional).split():
+            if field == "id":
+                continue
+            arg = "--" + field.replace("_", "-")
+            kw: dict[str, Any] = {"required": field in required.split()}
+            if field in ("after", "needs", "claims"):
+                kw.update(nargs="*", metavar="KEY")
+            elif field in ("term_hours", "version", "submission", "position", "budget"):
+                kw.update(type=int)
+            elif field in ("review", "delivery"):
+                kw.update(action=argparse.BooleanOptionalAction, default=None)
+            elif field in ("counts", "pins"):
+                kw.update(type=json.loads)
+            elif field == "routing":
+                kw.update(choices=["manual", "linked"])
+            elif field == "origin":
+                kw.update(
+                    choices=[
+                        "observation",
+                        "proposal",
+                        "direction",
+                        "interface",
+                        "decision",
+                    ]
+                )
+            elif field == "verdict":
+                kw.update(choices=["pass", "fail"])
+            elif field == "outcome":
+                kw.update(choices=["complete", "failed", "absent"])
+            p.add_argument(arg, **kw)
+    return root
+
+
+def request(options: argparse.Namespace) -> Doc:
+    if options.command == "record":
+        d = commands.decode(sys.stdin.read())
+    else:
+        d = {
+            k: v
+            for k, v in vars(options).items()
+            if v is not None and k not in {"workspace", "operator", "command"}
+        }
+        d["op"] = options.command
+    if "request" not in d:
+        d["request"] = digest(d)
+    return d
+
+
+def principal(operator: bool) -> str:
+    if operator:
+        require(
+            terminal.person_present()
+            and not any(
+                os.getenv(k)
+                for k in (
+                    "T3CODE_THREAD_ID",
+                    "CLAUDE_CODE_SESSION_ID",
+                    "CODEX_SESSION_ID",
+                    "ANTIGRAVITY_CONVERSATION_ID",
+                )
+            ),
+            "operator",
+        )
+        return digest(["operator", os.geteuid()])
+    return session()
+
+
+def configure(v: View) -> Doc:
+    require(v.operator, "operator")
+    state = v.overview()
+    change: Doc = {
+        "op": "settings",
+        "generation": state["generation"],
+        "position": state["position"],
+    }
+    options = (
+        ("term_hours", "Lead term in hours"),
+        ("routing", "Linked work routing (manual or linked)"),
+        ("successor", "Successor identity"),
+        ("budget", "Concurrent pending launch allowance"),
+        ("model", "Requested model"),
+        ("review", "Require independent review (yes or no)"),
+        ("delivery", "Send private T3 notices (yes or no)"),
+    )
+    print(
+        "Press Enter to keep a setting. Use - to clear a successor, model or budget.",
+        file=sys.stderr,
+    )
+    for field, label in options:
+        print(
+            f"{label} [{state[field if field != 'review' else 'review_required']}] ",
+            file=sys.stderr,
+            end="",
+            flush=True,
+        )
+        value = input().strip()
+        if not value:
+            continue
+        if value == "-" and field in ("successor", "budget", "model"):
+            change[field] = None
+        elif field in ("budget", "term_hours"):
+            change[field] = int(value)
+        elif field in ("review", "delivery"):
+            require(value in ("yes", "no"))
+            change[field] = value == "yes"
+        else:
+            change[field] = value
+    change["request"] = digest(change)
+    return change
+
+
+def run(argv: Sequence[str]) -> int:
+    args = parser().parse_args(argv)
+    cmd = args.command
+    try:
+        if cmd == "identity":
+            print(
+                actor_for_thread(args.thread)
+                if args.thread
+                else principal(args.operator)
+            )
+            return 0
+        who = principal(args.operator)
+        conf = paths.resolve()
+        root = (args.workspace or Path.cwd()).resolve(strict=True)
+        if cmd != "init" and args.workspace is None:
+            root = locate(conf, root)
+        store = Store(conf, root)
+        result: Doc
+        if cmd == "init":
+            require(args.lead is None or args.operator, "operator")
+            result = commands.initialize(
+                store,
+                args.lead or who,
+                name=args.name,
+                term_hours=args.term_hours,
+                host_project=args.host_project,
+                tenant=args.tenant,
+                project_key=args.project_key,
+            )
+        elif cmd == "refresh":
+            ticket, pin = team_gate.ticket_pin(store, key(args.id), who, select=True)
+            result = engine.refresh(
+                store, who, args.id, expected_ticket=ticket, ticket_receipt=pin
+            )
+        elif cmd == "inspect":
+            result = engine.handover(store, who, operator=args.operator)
+        elif cmd == "connect":
+            updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
+            result = {"registered": True}
+        elif cmd == "deliver":
+            result = delivery.relay(
+                store, who, limit=args.limit, operator=args.operator
+            )
+        elif cmd == "inbox":
+            result = updates.inbox_page(
+                store, who, limit=args.limit, consume=args.ack, operator=args.operator
+            )
+        elif cmd in commands.OPS or cmd in ("record", "configure", "intake"):
+            if cmd == "configure":
+                with store.open() as db:
+                    snapshot = View(store, db, who, operator=args.operator)
+                d = configure(snapshot)
+            elif cmd == "intake":
+                d = commands.decode(sys.stdin.read())
+            else:
+                d = request(args)
+            if d.get("op") in (
+                "apply",
+                "submit",
+                "begin",
+                "prepare",
+                "progress",
+                "investigate",
+            ):
+                team_gate.ticket_pin(store, key(d.get("id")), who)
+            result = (
+                intake.route(store, who, d, operator=args.operator)
+                if cmd == "intake"
+                else engine.execute(store, who, d, operator=args.operator)
+            )
+            if not result.get("unchanged") and not result["replayed"]:
+                with store.open() as db:
+                    enabled = db.execute("SELECT delivery FROM project").fetchone()[0]
+                if enabled:
+                    # Preserve the committed receipt even on transport failure.
+                    print(canonical(result), flush=True)
+                    try:
+                        feedback = delivery.relay(store, who, operator=args.operator)
+                        print(canonical({"relay": feedback}), file=sys.stderr)
+                    except (
+                        HarnessError,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        subprocess.SubprocessError,
+                        sqlite3.Error,
+                    ):
+                        print(
+                            "Delivery pending. Reconcile with harness team inbox.",
+                            file=sys.stderr,
+                        )
+                    return 0
+        else:
+            if cmd == "check":
+                team_gate.ticket_pin(store, key(args.id), who)
+            with store.open() as db:
+                v = View(store, db, who, operator=args.operator)
+                if cmd == "check":
+                    row = v.authorize(key(args.id), args.version)
+                    result = {
+                        "status": row["status"],
+                        "version": row["version"],
+                        "generation": v.meta["generation"],
+                    }
+                elif cmd == "history":
+                    result = updates.history(v, args.id, args.after, args.limit)
+                elif cmd == "receipts":
+                    result = updates.status(v, after=args.after, limit=args.limit)
+                elif cmd == "changes":
+                    result = updates.changes(v, args.after, args.limit, args.through)
+                elif cmd == "read-topic":
+                    result = updates.topic(v, args.id)
+                elif cmd == "brief":
+                    name = args.id or v.current()
+                    result = (
+                        {**v.overview(), "task": v.one(name)}
+                        if name
+                        else v.board(args.after, args.limit)
+                    )
+                else:
+                    from harness_core.coordination import board
+
+                    result = v.board(args.after, args.limit, complete=args.html)
+                    if not args.json:
+                        print(board.html(result) if args.html else board.text(result))
+                        return 0
+        print(canonical(result))
+        return 0
+    except (
+        sqlite3.Error,
+        subprocess.SubprocessError,
+        ValueError,
+        OSError,
+        KeyError,
+        OverflowError,
+        TypeError,
+        EOFError,
+        RecursionError,
+        HarnessError,
+    ) as exc:
+        code = (
+            exc.code
+            if isinstance(exc, HarnessError) and exc.code.startswith("team_")
+            else "team_invalid"
+        )
+        print(
+            canonical(
+                {
+                    "code": code,
+                    "hint": SUGGESTIONS.get(
+                        code[5:], "Check the project, assignment and command fields."
+                    ),
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 3

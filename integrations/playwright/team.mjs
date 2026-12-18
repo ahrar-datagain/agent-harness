@@ -1,0 +1,69 @@
+// Exercise a snapshot produced by the real CLI. No server, customer data or network access.
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const home = await mkdtemp(join(tmpdir(), "harness-team-"));
+const cwd = join(home, "example");
+const cli = resolve(".venv/bin/harness");
+function team(thread, ...args) {
+  return execFileSync(cli, ["team", ...args], {
+    cwd, timeout: 15000, encoding: "utf8",
+    env: { HOME: home, T3CODE_THREAD_ID: thread, PATH: process.env.PATH },
+  });
+}
+async function check(browser, width, report) {
+  const ctx = await browser.newContext({viewport: {width, height: 850}, serviceWorkers:"block"});
+  try {
+    let calls=0;
+    await ctx.route("**/*",route=>{calls++;return route.abort()});
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on("pageerror",err=>errors.push(err.message));
+    await page.setContent(report);
+    const list=page.locator("#list button");
+    assert.equal(await list.count(),3);
+    await page.locator('[data-key="check"]').click();
+    const details=page.locator("#details");
+    assert.match(await details.innerText(),/Wait for the required tasks/);
+    await details.locator(".routes button").first().focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await details.locator("h2").innerText(),"Confirm the changed contract");
+    assert.match(await details.innerText(),/Three groups/);
+    await page.getByRole("searchbox").fill("cleanup");
+    assert.equal(await list.count(),1);
+    assert.equal(await details.locator("h2").innerText(),"Remove verified test copies");
+    await page.getByRole("searchbox").fill("does-not-exist");
+    assert.equal(await list.count(),0);
+    await page.getByRole("searchbox").fill("");
+    await page.getByRole("button",{name:/^Waiting/}).click();
+    assert.equal(await list.count(),1);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.deepEqual(errors,[]);
+    assert.equal(calls,0);
+    console.log("Private task graph, keyboard navigation, filters and layout passed at",width);
+  } finally { await ctx.close() }
+}
+try {
+  await mkdir(cwd);
+  team("lead","init","--name","Example release");
+  const owner=team("author","identity").trim();
+  const g=["--generation","1"];
+  team("lead","topic","mapping","--version","0","--note","Three groups","--source","verified-7",...g);
+  for(const [id,title,options] of [
+      ["map","Confirm the changed contract",["--needs","mapping"]],
+      ["check","Verify the deployment",["--after","map"]],
+      ["cleanup","Remove verified test copies",["--parent","map"]]]){
+    team("lead","work",id,"--objective",title,"--owner",owner,"--done-when","Confirmed",...options,...g);
+  }
+  team("author","refresh","cleanup");
+  team("author","apply","cleanup","--version","5","--note","Reviewed",...g);
+  const report=team("lead","board","--html");
+  const browser=await chromium.launch({channel:"chrome",headless:true});
+  try {for(const width of [1280,390])await check(browser,width,report)}
+  finally {await browser.close()}
+} finally {await rm(home,{recursive:true,force:true})}

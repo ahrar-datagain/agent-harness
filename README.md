@@ -78,6 +78,11 @@ one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-pr
 
 ## Optional checks and shared rules
 
+For ongoing work with several agents, [set up project coordination](docs/coordination.md).
+`harness team board` groups tasks, shared inputs, owners and open decisions.
+The optional workspace hooks restore context and can pause edits on stale work.
+Lead terms default to 24 hours. An accepted handover keeps existing job identities.
+
 Choose each separately. Run `uv run` commands in the harness folder.
 For project commands, [put the command on your path](docs/protect-a-repository.md) and open your project.
 

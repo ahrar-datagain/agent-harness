@@ -209,6 +209,11 @@ class HarnessPaths:
     def decisions_dir(self) -> Path:
         return self.state / "decisions"
 
+    @property
+    def teams_dir(self) -> Path:
+        """Local work projections and receipts, isolated from the sealed decision log."""
+        return self.state / "teams"
+
     def evidence_dir(self, stream: str) -> Path:
         return self.state / "evidence" / safe_name(stream, what="stream")
 

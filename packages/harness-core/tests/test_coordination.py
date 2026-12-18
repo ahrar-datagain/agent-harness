@@ -1,0 +1,755 @@
+"""Acceptance checks use private workspace state, synthetic actors and a deterministic clock."""
+
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from itertools import count
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import clock, paths
+from harness_core.coordination import board, commands, delivery, engine, updates
+from harness_core.coordination.store import (
+    Doc,
+    Store,
+    actor_for_thread,
+    session,
+)
+from harness_core.coordination.view import View
+from harness_core.errors import HarnessError
+
+LEAD = actor_for_thread("alpha")
+AUTHOR = actor_for_thread("beta")
+JUDGE = actor_for_thread("gamma")
+NEXT = actor_for_thread("delta")
+OWNER = actor_for_thread("operator")
+START = 1_800_000_000_000_000_000
+
+
+class Project:
+    def __init__(self, home: Path):
+        self.home = home
+        self.root = home / "scope"
+        self.root.mkdir()
+        self.timer = clock.ManualClock(START)
+        self.store = Store(
+            paths.resolve({"HOME": str(home)}), self.root, timer=self.timer
+        )
+        commands.initialize(self.store, LEAD, name="example", host_project="project")
+        self.ids = count()
+
+    def send(
+        self, op: str, name: str | None = None, who: str = LEAD, **fields: Any
+    ) -> Doc:
+        d: Doc = {
+            "op": op,
+            "generation": 1,
+            "request": f"op-{next(self.ids)}",
+            **fields,
+        }
+        if name is not None:
+            d["id"] = name
+        return engine.execute(self.store, who, d, operator=who == OWNER)
+
+    def task(self, name: str, who: str = LEAD) -> Doc:
+        with self.store.open() as db:
+            return View(self.store, db, who).one(name)
+
+    def board(self, who: str = LEAD, **kw: Any) -> Doc:
+        with self.store.open() as db:
+            return View(self.store, db, who).board(**kw)
+
+    def work(self, name: str, **fields: Any) -> int:
+        opts = {
+            "objective": "Check the release",
+            "done_when": "The real outcome matches",
+            "owner": AUTHOR,
+            "reviewer": JUDGE,
+        }
+        return self.send("work", name, **{**opts, **fields})["version"]
+
+    def apply(self, name: str) -> int:
+        version = engine.refresh(self.store, AUTHOR, name)["task"]["version"]
+        self.send(
+            "apply", name, AUTHOR, note="Checked the actual scope", version=version
+        )
+        return version
+
+    def submit(self, name: str, version: int) -> int:
+        return self.send(
+            "submit",
+            name,
+            AUTHOR,
+            version=version,
+            result="Author conclusion",
+            evidence="run-19",
+            counts={"total": 8, "passed": 8, "failed": 0, "errors": 0, "skipped": 0},
+        )["position"]
+
+    def verify(self, name: str) -> None:
+        v = self.apply(name)
+        oid = self.submit(name, v)
+        self.send(
+            "assess",
+            name,
+            JUDGE,
+            version=v,
+            submission=oid,
+            note="Reproduced",
+            counterexample="A delayed update",
+            reconsider="Wrong revision",
+        )
+        self.send(
+            "review",
+            name,
+            JUDGE,
+            version=v,
+            submission=oid,
+            reason="Verified",
+            verdict="pass",
+        )
+
+    def denied(
+        self,
+        expected: str,
+        op: str,
+        name: str | None = None,
+        who: str = LEAD,
+        **kw: Any,
+    ) -> None:
+        with pytest.raises(HarnessError) as err:
+            self.send(op, name, who, **kw)
+        assert err.value.code == "team_" + expected
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Project:
+    return Project(tmp_path)
+
+
+def test_scope_and_claim_ids(project: Project) -> None:
+    p = project
+    p.work("cap", claims=["api.records"])
+    p.denied(
+        "claim_conflict",
+        "work",
+        "collision",
+        objective="Read",
+        done_when="Done",
+        claims=["api.records"],
+    )
+    p.work("unrelated", parent="cap", claims=["api.deadlines"], owner=NEXT)
+    p.work("downstream", after=["cap"])
+    p.denied(
+        "cycle", "correct", "cap", version=2, reason="Reverse", after=["downstream"]
+    )
+    assert p.task("cap")["after"] == []
+    with pytest.raises(HarnessError):
+        p.task("unrelated", AUTHOR)
+    assert [i["id"] for i in p.board(NEXT)["tasks"]] == ["unrelated"]
+    p.denied("self_review", "assign", "cap", version=2, owner=NEXT, reviewer=AUTHOR)
+    p.denied("self_review", "assign", "cap", version=2, owner=NEXT, reviewer=NEXT)
+    p.send("cancel", "cap", version=2, reason="Retired")
+    p.work("replacement", claims=["api.records"])
+    assert p.task("unrelated")["status"] == "refresh"
+    assert p.task("downstream")["status"] == "waiting"
+
+
+def test_invalidates_only_consumers_with_direct_and_transitive_edges(
+    project: Project,
+) -> None:
+    p = project
+    s = p.send(
+        "topic",
+        "map",
+        note="One group",
+        source="record-1",
+        version=0,
+        origin="interface",
+        editor=AUTHOR,
+    )["version"]
+    p.work("schedule", needs=["map"])
+    p.work("recover", needs=["map"])
+    p.work("joint", after=["schedule", "recover"])
+    p.work("deploy", after=["joint"])
+    p.work("elsewhere", parent="schedule")
+    for item in ("schedule", "recover", "joint", "deploy", "elsewhere"):
+        p.verify(item)
+    assert all(t["status"] == "verified" for t in p.board()["tasks"])
+    old = p.task("schedule")["version"]
+    before = p.task("elsewhere")
+    latest = p.send(
+        "topic",
+        "map",
+        AUTHOR,
+        note="Three groups",
+        source="record-2",
+        version=s,
+        origin="interface",
+    )["version"]
+    assert p.task("elsewhere") == before
+    assert [
+        p.task(x)["status"] for x in ("schedule", "recover", "joint", "deploy")
+    ] == ["refresh", "refresh", "waiting", "waiting"]
+    assert p.task("deploy")["version"] == latest
+    p.denied(
+        "stale",
+        "submit",
+        "schedule",
+        AUTHOR,
+        evidence="run-19",
+        result="ok",
+        version=old,
+    )
+    assert p.task("schedule")["current_proof"] is False
+    assert engine.refresh(p.store, AUTHOR, "schedule")["task"]["status"] == "read"
+    p.denied("read", "progress", "schedule", AUTHOR, version=latest, note="ignored")
+    p.send("dispute", "schedule", AUTHOR, version=latest, note="Unresolved")
+    assert p.task("schedule")["status"] == "disputed"
+    p.verify("schedule")
+    assert p.task("joint")["waiting"] == ["recover"]
+    p.verify("recover")
+    assert p.task("joint")["status"] == "refresh"
+    p.verify("joint")
+    assert p.task("deploy")["status"] == "refresh"
+
+
+def test_blind_assessment_and_scope_provenance(project: Project) -> None:
+    p = project
+    p.denied(
+        "operator",
+        "topic",
+        "scope",
+        note="Made up",
+        origin="direction",
+        source="writer",
+        version=0,
+    )
+    p.send(
+        "topic",
+        "suggestion",
+        origin="proposal",
+        note="Keep the old process",
+        source="lead",
+        version=0,
+    )
+    p.work("edit", needs=["suggestion"])
+    v = p.apply("edit")
+    p.send(
+        "investigate",
+        "edit",
+        AUTHOR,
+        note="An early theory",
+        evidence="artifact-1",
+        counterexample="conflict",
+        reconsider="new build",
+        version=v,
+    )
+    p.denied(
+        "counts",
+        "submit",
+        "edit",
+        AUTHOR,
+        version=v,
+        result="passes",
+        evidence="test",
+        counts={"total": 193, "passed": 192, "failed": 0, "skipped": 4, "errors": 0},
+    )
+    p.denied(
+        "incomplete_checks",
+        "submit",
+        "edit",
+        AUTHOR,
+        version=v,
+        result="passes",
+        evidence="test",
+        counts={"total": 193, "passed": 192, "failed": 0, "skipped": 1, "errors": 0},
+    )
+    oid = p.submit("edit", v)
+    pending = p.task("edit", JUDGE)
+    assert pending["evidence"] == "run-19" and pending["blind"]
+    assert "An early theory" not in json.dumps(pending)
+    assert "Author conclusion" not in board.html(p.board(JUDGE))
+    assert "Keep the old process" not in board.html(p.board(JUDGE))
+    with p.store.open() as db:
+        with pytest.raises(HarnessError):
+            updates.history(View(p.store, db, JUDGE), "edit")
+    p.denied(
+        "assess_first",
+        "review",
+        "edit",
+        JUDGE,
+        version=v,
+        submission=oid,
+        reason="Approved",
+        verdict="pass",
+    )
+    p.send(
+        "assess",
+        "edit",
+        JUDGE,
+        note="Initial view",
+        counterexample="Timing",
+        reconsider="Pending proof",
+        submission=oid,
+        version=v,
+    )
+    assert p.task("edit", JUDGE)["result"] == "Author conclusion"
+    p.denied(
+        "submission",
+        "review",
+        "edit",
+        JUDGE,
+        version=v,
+        submission=oid + 1,
+        reason="Approved",
+        verdict="pass",
+    )
+    p.send(
+        "review",
+        "edit",
+        JUDGE,
+        version=v,
+        submission=oid,
+        reason="Failure reproduced",
+        verdict="fail",
+    )
+    assert p.task("edit")["status"] == "refresh"
+    p.verify("edit")
+    assert p.task("edit")["status"] == "verified"
+
+
+def test_transfer_clock_late_evidence_and_live_job_identity(project: Project) -> None:
+    p = project
+    p.work("a")
+    stamp = p.apply("a")
+    ref = p.send(
+        "prepare", "a", AUTHOR, version=stamp, action="deliver", target="target-1"
+    )["effect"]
+    p.denied("operator", "approve", "a", version=stamp, effect=ref)
+    p.send("approve", "a", OWNER, version=stamp, effect=ref)
+    attempt = p.send("begin", "a", AUTHOR, version=stamp, effect=ref, request="send")
+    assert attempt["target"] == "target-1"
+    assert p.send("begin", "a", AUTHOR, version=stamp, effect=ref, request="send") == {
+        "replayed": True,
+        "position": attempt["position"],
+        "request": "send",
+    }
+    p.denied(
+        "request_reused",
+        "begin",
+        "a",
+        AUTHOR,
+        version=stamp + 1,
+        effect=ref,
+        request="send",
+    )
+    p.denied("reconcile", "assign", "a", owner=NEXT, version=stamp)
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.timer.set(START + 86400 * 10**9)
+    assert p.board()["state"] == "transfer_due"
+    p.denied("handover", "work", "late", objective="a", done_when="a")
+    p.denied("inspect_first", "accept", who=NEXT, position=p.board()["position"])
+    report = engine.handover(p.store, NEXT)
+    assert report["tasks"][0]["pending"][0]["id"] == ref
+    p.send("finish", "a", AUTHOR, effect=ref, receipt="receipt-31", outcome="complete")
+    p.denied("changed", "accept", who=NEXT, position=report["position"])
+    after = engine.handover(p.store, NEXT)
+    assert not after["tasks"][0]["pending"]
+    p.send("accept", who=NEXT, position=after["position"])
+    assert p.board(NEXT)["generation"] == 2
+    with pytest.raises(HarnessError):
+        p.board()
+    p.send("work", "new", NEXT, generation=2, objective="read latest", done_when="done")
+    assert p.task("a", NEXT)["status"] == "working"
+    p.denied(
+        "generation", "progress", "a", AUTHOR, note="Old generation", version=stamp
+    )
+    p.timer.set(START)
+    assert p.board(NEXT)["state"] == "clock_changed"
+    p.denied(
+        "clock_changed",
+        "work",
+        "another",
+        NEXT,
+        generation=2,
+        objective="late",
+        done_when="hold",
+    )
+
+
+def test_exactly_one_reservation_and_handoff_winner(project: Project) -> None:
+    p = project
+    v = p.work("api", owner=None)
+    p.denied("manual", "dispatch", "api", version=v)
+    p.send(
+        "settings",
+        who=OWNER,
+        position=2,
+        routing="linked",
+        budget=1,
+        model="example",
+        successor=NEXT,
+    )
+
+    def launch(n: int) -> Doc:
+        try:
+            return p.send("dispatch", "api", request=f"launch-{n}", version=v)
+        except HarnessError as err:
+            return {"code": err.code}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(launch, [1, 2])
+    success = [r for r in (a, b) if "effect" in r]
+    assert len(success) == 1
+    win = success[0]
+    assert "delegate_task" not in p.send(
+        "dispatch", "api", request=win["request"], version=v
+    )
+    assert win["delegate_task"]["clientRequestId"] == win["effect"]
+    assert win["delegate_task"]["target"] == {"model": "example"}
+    p.send(
+        "bind",
+        "api",
+        version=v,
+        owner=AUTHOR,
+        effect=win["effect"],
+        receipt="confirmed-worker",
+    )
+    assert p.task("api", AUTHOR)["owner"] == AUTHOR
+    p.send("handover", position=p.board()["position"], successor=NEXT)
+    hand = engine.handover(p.store, NEXT)
+
+    def accept(n: int) -> bool:
+        try:
+            return bool(
+                p.send(
+                    "accept", who=NEXT, position=hand["position"], request=f"take-{n}"
+                )
+            )
+        except HarnessError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sum(pool.map(accept, [1, 2])) == 1
+    assert p.board(NEXT)["generation"] == 2
+
+
+def test_empty_event_pages_and_no_cross_project_or_revoked_reads(
+    project: Project, tmp_path: Path
+) -> None:
+    p = project
+    p.work("hidden", owner=NEXT, objective="Unrelated approval")
+    p.work("active")
+    page = updates.inbox_page(p.store, AUTHOR, limit=2, consume=True)
+    assert page["events"] == [] and page["more"] and page["position"] == 2
+    assert (
+        updates.inbox_page(p.store, AUTHOR, consume=True)["events"][0]["subject"]
+        == "active"
+    )
+    assert not updates.inbox_page(p.store, AUTHOR)["events"]
+    with p.store.open() as db:
+        with pytest.raises(HarnessError):
+            updates.changes(View(p.store, db, AUTHOR), 0, 100, 99999)
+    p.send("assign", "active", owner=NEXT, version=3)
+    with pytest.raises(HarnessError):
+        updates.inbox_page(p.store, AUTHOR)
+    assert "Unrelated approval" not in json.dumps(p.task("active", NEXT))
+    other = tmp_path / "neighbor"
+    other.mkdir()
+    second = Store(p.store.config, other, timer=p.timer)
+    commands.initialize(second, LEAD, name="other")
+    with second.open() as db:
+        assert not View(second, db, LEAD).board()["tasks"]
+
+
+def test_delivery_lost_reply_is_not_sent_twice(project: Project) -> None:
+    p = project
+    p.work("one")
+    p.send("settings", who=OWNER, position=p.board()["position"], delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    with pytest.raises(HarnessError):
+        updates.connect(p.store, AUTHOR, "alpha")
+    attempts: list[Doc] = []
+
+    def transport(body: Doc) -> Doc:
+        if body.get("inspect"):
+            return {"verified": True, "status": "running"}
+        attempts.append(body)
+        if len(attempts) == 1:
+            raise TimeoutError
+        return {
+            "threadId": "beta",
+            "delivery": "steered",
+            "runId": "live",
+            "messageId": "m1",
+        }
+
+    first = delivery.relay(p.store, LEAD, transport=transport)
+    assert first["uncertain"] == 1
+    assert (
+        delivery.relay(p.store, LEAD, transport=transport)["steered"] == 0
+        and len(attempts) == 1
+    )
+    assert "Check the release" not in json.dumps(attempts[0])
+    assert updates.inbox_page(p.store, AUTHOR, consume=True)["events"]
+    p.send("correct", "one", version=2, reason="Change", objective="Amended")
+    assert delivery.relay(p.store, LEAD, transport=transport)["steered"] == 1
+    assert len(attempts) == 2 and attempts[0]["batch"] != attempts[1]["batch"]
+    assert not delivery.relay(p.store, LEAD, transport=transport)["steered"]
+    assert p.task("one")["status"] == "refresh"
+
+
+def test_relay_coalesces_and_retains_disconnected_and_queued(project: Project) -> None:
+    p = project
+    p.send("topic", "limit", note="Original", source="experiment", version=0)
+    p.work("one", needs=["limit"])
+    p.work("two", needs=["limit"])
+    p.send("settings", who=OWNER, position=p.board()["position"], delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    updates.inbox_page(p.store, AUTHOR, consume=True)
+    v = 2
+    for i in range(3):
+        v = p.send(
+            "topic", "limit", note=f"Update {i}", source="experiment", version=v
+        )["version"]
+    calls: list[Doc] = []
+
+    def queued(body: Doc) -> Doc:
+        if body.get("inspect"):
+            return {"verified": True, "status": "running"}
+        calls.append(body)
+        return {
+            "threadId": "beta",
+            "delivery": "queued",
+            "runId": "queued1",
+            "messageId": "id",
+        }
+
+    assert (
+        delivery.relay(p.store, LEAD, transport=lambda _: {"status": "idle"})[
+            "deferred"
+        ]
+        == 1
+    )
+    assert delivery.relay(p.store, LEAD, transport=queued)["queued"] == 1
+    assert len(calls) == 1
+    assert delivery.relay(p.store, LEAD, transport=queued)["queued"] == 0
+    assert len(calls) == 1
+    assert len(updates.inbox_page(p.store, AUTHOR)["events"]) == 6
+
+
+def test_session_and_storage_isolation(project: Project, tmp_path: Path) -> None:
+    t = {"T3CODE_THREAD_ID": "same", "CODEX_THREAD_ID": "other"}
+    assert session(t) == session(
+        {"T3CODE_THREAD_ID": "same", "CLAUDE_CODE_SESSION_ID": "new"}
+    )
+    assert session(t) != session({**t, "CODEX_SUBAGENT_ID": "child"})
+    with pytest.raises(HarnessError):
+        session(t, child="child")
+    with pytest.raises(HarnessError):
+        session({})
+    p = project
+    assert (p.store.file.stat().st_mode & 0o777) == 0o600
+    root = p.store.file.parent
+    assert (root.stat().st_mode & 0o777) == 0o700
+    with pytest.raises(HarnessError):
+        commands.initialize(p.store, AUTHOR, name="overwritten")
+    os.link(p.store.file, tmp_path / "other")
+    with pytest.raises(HarnessError):
+        p.board()
+    (tmp_path / "other").unlink()
+    p.store.file.rename(tmp_path / "moved")
+    p.store.file.symlink_to(tmp_path / "moved")
+    with pytest.raises(HarnessError):
+        p.board()
+    p.store.file.unlink()
+    with pytest.raises(HarnessError):
+        commands.initialize(p.store, AUTHOR, name="recovered")
+
+
+def test_typed_input_and_atomic_rejection(project: Project) -> None:
+    p = project
+    for raw in ('{"op":"work","op":"pause"}', '{"id":"a","nested":{"b":1,"b":2}}'):
+        with pytest.raises(HarnessError):
+            commands.decode(raw)
+    p.denied("fields", "work", "private", objective="safe", done_when="ok", secret="No")
+    p.denied("number", "topic", "topic", version=False, note="x", source="y")
+    p.denied(
+        "private",
+        "topic",
+        "bad",
+        version=0,
+        note="https://example.test/x?sig=private",
+        source="y",
+    )
+    p.denied(
+        "dependency",
+        "work",
+        "one",
+        objective="safe",
+        done_when="ok",
+        needs=["missing"],
+        claims=["unit"],
+    )
+    assert p.board()["position"] == 1
+    p.work("one", claims=["unit"], due="2026-03-01T04:30:00+05:30")
+    assert (
+        p.task("one")["overdue"] and p.task("one")["due"] == "2026-02-28T23:00:00+00:00"
+    )
+    with p.store.open() as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_typed_intake_launch_checks_and_resume(project: Project) -> None:
+    from harness_core.coordination import intake
+
+    p = project
+    p.work("root")
+    p.send("settings", who=OWNER, position=2, routing="linked", budget=1)
+    new: Doc = {
+        "intent": "new",
+        "id": "child",
+        "parent": "root",
+        "objective": "Investigate a separate outcome",
+        "done_when": "Independent evidence",
+        "request": "turn-a",
+        "generation": 1,
+    }
+    with pytest.raises(HarnessError):
+        intake.route(
+            p.store, LEAD, {"intent": "question", "id": "root", "op": "dispatch"}
+        )
+    assert intake.route(p.store, LEAD, {"intent": "question", "id": "root"})[
+        "unchanged"
+    ]
+    assert intake.route(p.store, LEAD, {"intent": "continue"})["position"] == 3
+    r = intake.route(p.store, LEAD, new)
+    assert r["position"] == 5
+    assert "launch" not in intake.route(p.store, LEAD, new)
+    packet = r["launch"]["delegate_task"]
+    with pytest.raises(HarnessError):
+        engine.admit_launch(p.store, AUTHOR, packet)
+    with pytest.raises(HarnessError):
+        engine.admit_launch(p.store, LEAD, {**packet, "task": "Changed"})
+    engine.admit_launch(p.store, LEAD, packet)
+    with pytest.raises(HarnessError):
+        engine.admit_launch(p.store, LEAD, packet)
+    with pytest.raises(HarnessError):
+        intake.route(p.store, LEAD, {**new, "request": "turn-b", "id": "another"})
+    assert [t["id"] for t in p.board()["tasks"]] == ["root", "child"]
+    p.send(
+        "bind",
+        "child",
+        version=4,
+        effect=r["launch"]["effect"],
+        owner=AUTHOR,
+        receipt="run-1",
+    )
+    assert p.task("child")["parent"] == "root"
+    assert p.task("root")["version"] == 2
+    intake.route(
+        p.store,
+        LEAD,
+        {
+            "intent": "correction",
+            "id": "child",
+            "generation": 1,
+            "version": 6,
+            "request": "update",
+            "objective": "Corrected",
+            "reason": "New direction",
+        },
+    )
+    assert p.task("child")["change_origin"] == "lead"
+    assert p.task("child")["change_reason"] == "New direction"
+
+
+def test_released_claim_cannot_be_reused_after_invalidation(project: Project) -> None:
+    p = project
+    p.send("topic", "map", version=0, note="Original", source="record-1")
+    p.work("one", needs=["map"], claims=["shared"])
+    p.verify("one")
+    p.send("release", "one", version=3)
+    p.work("two", claims=["shared"])
+    p.send("topic", "map", version=2, note="Updated", source="record-2")
+    assert p.task("one")["status"] == "reclaim"
+    p.denied(
+        "claim_conflict",
+        "correct",
+        "one",
+        version=p.task("one")["version"],
+        reason="Retry",
+        claims=["shared"],
+    )
+    assert p.task("two")["claims"] == ["shared"]
+
+
+def test_ticket_replacement_revokes_dependent_approval(project: Project) -> None:
+    p = project
+    p.work("case", ticket="EX-1")
+    with pytest.raises(HarnessError):
+        engine.refresh(p.store, AUTHOR, "case")
+    for idx in [1, 2]:
+        selected = engine.refresh(
+            p.store,
+            AUTHOR,
+            "case",
+            expected_ticket="EX-1",
+            ticket_receipt=f"version{idx}",
+        )
+        assert selected["task"]["status"] == "read"
+        if idx == 1:
+            assert selected["task"]["version"] == 2
+            p.send("apply", "case", AUTHOR, version=2, note="Reviewed")
+            assert (
+                engine.refresh(
+                    p.store,
+                    AUTHOR,
+                    "case",
+                    expected_ticket="EX-1",
+                    ticket_receipt="version1",
+                )["task"]["status"]
+                == "working"
+            )
+        else:
+            assert selected["task"]["version"] > 2
+            p.denied("stale", "progress", "case", AUTHOR, version=2, note="stale")
+
+
+def test_outstanding_approvals_and_changed_scope(project: Project) -> None:
+    p = project
+    p.work("a")
+    v = p.apply("a")
+    prepare = {"version": v, "action": "publish", "target": "report-1"}
+    ref = p.send("prepare", "a", AUTHOR, **prepare)["effect"]
+    assert p.task("a")["proposals"][0]["id"] == ref
+    p.denied("reconcile", "prepare", "a", AUTHOR, **prepare)
+    p.send("approve", "a", OWNER, version=v, effect=ref)
+    p.send("pause", "a", version=v, reason="New instructions")
+    p.denied("stale", "begin", "a", AUTHOR, version=p.task("a")["version"], effect=ref)
+    assert not p.task("a")["proposals"]
+    assert p.task("a")["status"] == "paused"
+
+
+def test_offline_delivery_and_rollback_failures_stay_explicit(project: Project) -> None:
+    p = project
+    p.work("one")
+    p.send("settings", who=OWNER, position=2, delivery=True)
+    updates.connect(p.store, AUTHOR, "beta")
+    with pytest.raises(HarnessError):
+        delivery.relay(p.store, LEAD)
+    with p.store.open() as db:
+        assert db.execute("SELECT status FROM outbox").fetchone()[0] == "ready"
+    p.send("assign", "one", version=2, owner=NEXT)
+    observed: list[Doc] = []
+
+    def transport(body: Doc) -> Doc:
+        if not body.get("inspect"):
+            observed.append(body)
+        return {"verified": True, "status": "running"}
+
+    delivery.relay(p.store, LEAD, transport=transport)
+    assert not observed

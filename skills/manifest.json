@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 6955,
+        "bytes": 7409,
         "path": "SKILL.md",
-        "sha256": "9bccb2a6b0fe6c0a2d0f74a5a0bd8a2092b16c5a86b2da9dc7551e9e6af024e4"
+        "sha256": "50a9e95b563a68cf61418546ba0542ed554733e012fe92c3852c698c8558476b"
       },
       {
         "bytes": 6212,
@@ -24,9 +24,9 @@
         "sha256": "2c938409d8310a415fbf8297b918035c708d0610270ee040a3725e66469184db"
       },
       {
-        "bytes": 8933,
+        "bytes": 9741,
         "path": "references/lead-playbook.md",
-        "sha256": "852769d57b458eac70505949fdc6944c4155aacf80735ce91c52534b1b2a3795"
+        "sha256": "b206d7089b0b1fbba554b29d03c45072844dbd096cacbd65c0768a2940967e12"
       },
       {
         "bytes": 4543,
@@ -97,14 +97,19 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 3702,
+        "bytes": 3998,
         "path": "SKILL.md",
-        "sha256": "504482384e0cb6eca5b85b07d3761f53a9b20e8a3f1f3ccd505e5e536f703731"
+        "sha256": "aef048b13e51a5b531e40093e2ad3728f7d180afd17288786dead6bb1342c9f2"
       },
       {
-        "bytes": 1623,
+        "bytes": 3202,
+        "path": "references/coordination.md",
+        "sha256": "9180e1f3207083a117436fe4f36bc5eaa4b4779b16dea5f1469704c66d0236a8"
+      },
+      {
+        "bytes": 2089,
         "path": "references/hosts/t3-code.md",
-        "sha256": "772b5e7484b9c5f2ff674d5e49fa5dd583ae831413bdd6e0b9156f72d4ad0934"
+        "sha256": "3151ff6d6cb36509961921723fbefa8d0a47f3c96ac16af0620ebe973155318c"
       },
       {
         "bytes": 3704,

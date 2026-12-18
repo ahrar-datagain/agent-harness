@@ -1,0 +1,56 @@
+"""Readable private snapshots. All untrusted fields are rendered as text nodes."""
+
+from __future__ import annotations
+
+from importlib.resources import files
+
+from .store import Doc, canonical
+
+STEPS = {
+    "refresh": "Read the latest inputs.",
+    "read": "Apply the change or challenge the premise.",
+    "disputed": "Resolve the worker's objection.",
+    "review": "Record an independent assessment, then check the evidence.",
+    "verified": "Current evidence accepted. Release is separate.",
+    "reported": "Worker result recorded without independent review.",
+    "changes_requested": "Address the finding and submit fresh evidence.",
+    "paused": "A decision is holding this task.",
+    "unassigned": "Choose a worker or dispatch a linked child.",
+    "waiting": "Wait for the required tasks to pass.",
+    "evidence_changed": "Recheck the linked decision records.",
+    "reconcile": "Inspect the outstanding action at its destination before retrying.",
+    "working": "Continue with the current inputs.",
+    "cancelled": "No further actions.",
+    "reassign": "The earlier lead retired. Reassign this work.",
+    "reclaim": "Reserve the resources again before continuing.",
+}
+
+
+def text(state: Doc) -> str:
+    lines = [
+        f"{state['workspace']}   ·   Lead {state['generation']}   ·   {state['state']}   ·   Due {state['due']}",
+        f"Project position {state['position']}",
+    ]
+    for row in state["tasks"]:
+        label = row["status"]
+        parent = f"  ↳ {row['parent']} / " if row["parent"] else ""
+        lines.append(
+            f"{parent}{row['id']}  v{row['version']}  {label}  {row['objective']}"
+        )
+        lines.append("    " + STEPS[label] + (" Overdue." if row["overdue"] else ""))
+    if not state["tasks"]:
+        lines.append("No tasks on this page.")
+    if state["next"] is not None:
+        lines.append(f"Continue with harness team board --after {state['next']}")
+    return "\n".join(lines)
+
+
+def html(state: Doc) -> str:
+    data = (
+        canonical({"state": state, "steps": STEPS})
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    page = files(__package__).joinpath("board.html").read_text(encoding="utf-8")
+    return page.replace("__PROJECT_DATA__", data)

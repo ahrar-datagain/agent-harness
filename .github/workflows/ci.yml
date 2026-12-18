@@ -85,6 +85,7 @@ jobs:
           npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
           timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
           timeout -k 5 120 bash integrations/playwright/check.sh
+          timeout -k 5 120 node integrations/playwright/team.mjs
 
       - name: Tests
         run: uv run --no-sync pytest

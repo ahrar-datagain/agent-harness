@@ -1,9 +1,14 @@
 ---
 name: "lead-handoff"
-description: "Use when transferring leadership, taking over paused work or resuming after an interruption. Reconcile ownership and unfinished work. A late notification alone never restarts work."
+description: "Use to coordinate linked tasks, route a changed decision to affected teammates, transfer leadership or resume after an interruption. Reconcile owners, pending actions and evidence."
 ---
 
 # Lead handoff
+
+In an enrolled project start with `harness team brief` and
+`harness team inbox`. Follow the [coordination workflow](references/coordination.md)
+when the team command is available. If project state is unavailable, state
+the gap and recover it before issuing another assignment or repeating work.
 
 Leave the next authorized lead able to act without guessing or duplicating
 work. Start with the requested action. Preparing a handoff produces a draft.

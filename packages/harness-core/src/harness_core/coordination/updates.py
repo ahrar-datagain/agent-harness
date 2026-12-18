@@ -1,0 +1,262 @@
+"""One event cursor per stream. Re-evaluate visibility at read and before delivery.
+
+A notification contains no project text. Events are immutable, the queue is a
+coalesced wake-up hint. Reading a hint never updates a task's application receipt.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+
+from .store import Doc, Store, actor_for_thread, key, positive, require
+from .view import View, when
+
+# Bound the *event window* first. Empty visible pages advance too. A dependency
+# may point at a private task. Notify the consumer by its own name only.
+IMPACT = """
+WITH RECURSIVE window AS MATERIALIZED (
+ SELECT seq,kind,target,actor,ts FROM events WHERE seq>:after AND seq<=:through
+ ORDER BY seq LIMIT :size
+), changed(seq,task) AS (
+ SELECT w.seq,t.id FROM window w JOIN tasks t ON w.target=t.id
+ WHERE w.kind NOT IN ('topic','settings','init','handover','accept','extend','label')
+ UNION
+ SELECT w.seq,n.task FROM window w JOIN needs n ON n.topic=w.target WHERE w.kind='topic'
+ UNION
+ SELECT c.seq,r.task FROM changed c JOIN requires r ON c.task=r.upstream
+ JOIN window w ON w.seq=c.seq
+ WHERE w.kind IN ('topic','ticket','assign','bind','correct','pause','resume','cancel','submit','review')
+), affected(seq,recipient,task) AS (
+ SELECT c.seq,t.owner,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.owner IS NOT NULL
+ UNION ALL SELECT c.seq,t.reviewer,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.reviewer IS NOT NULL
+ UNION ALL SELECT w.seq,t.editor,NULL FROM window w JOIN topics t ON w.target=t.id WHERE w.kind='topic' AND t.editor IS NOT NULL
+ UNION ALL SELECT w.seq,:lead,NULL FROM window w
+ UNION ALL SELECT w.seq,:next,NULL FROM window w WHERE :next IS NOT NULL AND w.kind IN ('handover','settings')
+)
+"""
+
+
+def _args(v: View, after: int, limit: int, through: int | None = None) -> Doc:
+    head = v.meta["updated"]
+    end = head if through is None else positive(through, zero=True)
+    require(positive(after, zero=True) <= end <= head, "cursor")
+    return {
+        "after": after,
+        "size": positive(limit),
+        "through": end,
+        "lead": v.meta["lead"],
+        "next": v.meta["successor"],
+        "me": v.actor,
+    }
+
+
+def _cursor(db: sqlite3.Connection, args: Doc) -> int:
+    return db.execute(
+        """SELECT coalesce(max(seq),:after) FROM
+        (SELECT seq FROM events WHERE seq>:after AND seq<=:through ORDER BY seq LIMIT :size)""",
+        args,
+    ).fetchone()[0]
+
+
+def changes(
+    v: View, after: int = 0, limit: int = 50, through: int | None = None
+) -> Doc:
+    v.allowed()
+    args = _args(v, after, limit, through)
+    end = _cursor(v.db, args)
+    if v.wide:
+        query = """SELECT seq,kind,target,ts FROM events
+          WHERE seq>:after AND seq<=:through ORDER BY seq LIMIT :size"""
+    else:
+        query = (
+            IMPACT
+            + """
+         SELECT DISTINCT w.seq,CASE WHEN w.kind='topic' THEN 'input_changed'
+           WHEN w.target=a.task THEN w.kind ELSE 'dependency_changed' END kind,
+           coalesce(a.task,w.target) target,w.ts
+         FROM affected a JOIN window w ON w.seq=a.seq WHERE a.recipient=:me ORDER BY w.seq,target"""
+        )
+    items = [
+        {
+            "position": r["seq"],
+            "event": r["kind"],
+            "subject": r["target"],
+            "at": when(r["ts"]),
+        }
+        for r in v.db.execute(query, args)
+    ]
+    return {
+        "events": items,
+        "position": end,
+        "through": args["through"],
+        "more": end < args["through"],
+    }
+
+
+def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
+    """Task-scoped notes. Never return another assignee's private review draft."""
+    row = v.one(key(task))
+    require(not row["blind"], "assess_first")
+    args = _args(v, after, limit)
+    args["id"] = task
+    args["size"] += 1
+    entries: list[Doc] = []
+    for event in v.db.execute(
+        """SELECT seq,actor,kind,ts,detail FROM events
+       WHERE target=:id AND seq>:after AND seq<=:through
+       AND kind IN ('work','assign','correct','ticket','progress','dispute','investigate','submit','review','apply','pause','resume','cancel','finish','withdraw','release')
+       ORDER BY seq LIMIT :size""",
+        args,
+    ):
+        d = json.loads(event["detail"])
+        entries.append(
+            {
+                "at": when(event["ts"]),
+                "position": event["seq"],
+                "actor": event["actor"],
+                "event": event["kind"],
+                **{
+                    k: d[k]
+                    for k in (
+                        "note",
+                        "result",
+                        "source",
+                        "counterexample",
+                        "reconsider",
+                        "reason",
+                        "evidence",
+                        "verdict",
+                        "outcome",
+                        "counts",
+                        "recorded_by",
+                        "receipt",
+                        "version",
+                    )
+                    if k in d
+                },
+            }
+        )
+    more = len(entries) > limit
+    if more:
+        entries.pop()
+    return {"events": entries, "next": entries[-1]["position"] if more else None}
+
+
+def topic(v: View, subject: str) -> Doc:
+    row = v.db.execute("SELECT * FROM topics WHERE id=?", (key(subject),)).fetchone()
+    require(
+        row
+        and (
+            v.wide
+            or row["editor"] == v.actor
+            or v.db.execute(
+                """SELECT 1 FROM needs n JOIN tasks t ON t.id=n.task
+        WHERE n.topic=? AND t.owner=? AND NOT t.cancelled LIMIT 1""",
+                (subject, v.actor),
+            ).fetchone()
+        ),
+        "not_assigned",
+    )
+    return dict(row)
+
+
+def connect(store: Store, who: str, thread: str) -> None:
+    require(actor_for_thread(thread) == who, "identity")
+    with store.open(write=True) as db:
+        v = View(store, db, who)
+        v.allowed()
+        require(v.meta["host_project"], "host_project")
+        db.execute(
+            "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
+        )
+
+
+def acknowledgements(v: View, through: int) -> None:
+    # Called only by an explicit receiver action. This is a notice receipt,
+    # never evidence that an agent reviewed or applied a decision.
+    require(0 <= through <= v.meta["updated"], "cursor")
+    v.db.execute(
+        """INSERT INTO sessions(actor,announced,generation) VALUES(?,?,?)
+      ON CONFLICT(actor) DO UPDATE SET announced=max(announced,excluded.announced),generation=excluded.generation""",
+        (v.actor, through, v.meta["generation"]),
+    )
+    v.db.execute("DELETE FROM outbox WHERE actor=? AND upto<=?", (v.actor, through))
+    v.db.execute(
+        """UPDATE outbox SET status='ready',batch=NULL,through=NULL,receipt=NULL
+                WHERE actor=? AND through<=?""",
+        (v.actor, through),
+    )
+
+
+def inbox_page(
+    store: Store,
+    who: str,
+    *,
+    limit: int = 50,
+    consume: bool = False,
+    operator: bool = False,
+) -> Doc:
+    with store.open(write=consume) as db:
+        v = View(store, db, who, operator=operator)
+        current = db.execute(
+            "SELECT announced FROM sessions WHERE actor=?", (who,)
+        ).fetchone()
+        data = changes(v, current[0] if current else 0, limit)
+        data["generation"] = v.meta["generation"]
+        if consume:
+            acknowledgements(v, data["position"])
+        return data
+
+
+def prepare_outbox(v: View, limit: int) -> int:
+    after = v.db.execute("SELECT cursor FROM relay").fetchone()[0]
+    args = _args(v, after, limit)
+    end = _cursor(v.db, args)
+    if end == after:
+        return end
+    v.db.execute(
+        IMPACT
+        + """
+        INSERT INTO outbox(actor,upto,status)
+        SELECT a.recipient,max(a.seq),'ready' FROM affected a
+        JOIN window w ON w.seq=a.seq JOIN routes b ON b.actor=a.recipient
+        LEFT JOIN sessions s ON s.actor=a.recipient
+        LEFT JOIN retired old ON old.actor=a.recipient
+        WHERE old.actor IS NULL AND a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
+        GROUP BY a.recipient
+        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto)""",
+        args,
+    )
+    v.db.execute("UPDATE relay SET cursor=?", (end,))
+    return end
+
+
+def status(v: View, *, after: str = "", limit: int = 50) -> Doc:
+    """Expose delivery coverage separately from read, application and proof."""
+    v.allowed()
+    require(v.wide, "lead_only")
+    if after:
+        key(after)
+    require(positive(limit) < 2**63 - 1, "number")
+    rows = [
+        dict(r)
+        for r in v.db.execute(
+            """SELECT r.actor, l.label,
+          coalesce(q.status,'quiet') as delivery, q.upto as queued_through, q.through as attempted_through,
+          q.receipt,coalesce(s.announced,0) as acknowledged_through
+          FROM routes r LEFT JOIN labels l ON l.actor=r.actor LEFT JOIN sessions s ON s.actor=r.actor
+          LEFT JOIN outbox q ON q.actor=r.actor WHERE r.actor>? ORDER BY r.actor LIMIT ?""",
+            (after, limit + 1),
+        )
+    ]
+    more = len(rows) > limit
+    if more:
+        rows.pop()
+    return {
+        "enabled": bool(v.meta["delivery"]),
+        "position": v.meta["updated"],
+        "processed_through": v.db.execute("SELECT cursor FROM relay").fetchone()[0],
+        "recipients": rows,
+        "next": rows[-1]["actor"] if more else None,
+    }

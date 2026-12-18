@@ -1,0 +1,353 @@
+"""One private work projection per workspace. The sealed decision store stays independent.
+
+A write, its receipt and the intent to notify commit together. Only human-readable,
+approved summaries enter this store. Providers keep their own transcripts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import clock, files, inbox, paths
+from harness_core.errors import HarnessError
+
+type Doc = dict[str, Any]
+SCHEMA = 1
+DATABASE = "work.sqlite3"
+DAY = 86400
+# A private stream uses a different schema and lifetime from formal decisions.
+# Edges always reference an existing producer. Revisions are journal positions.
+DDL = """
+CREATE TABLE project(
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1), root TEXT NOT NULL, instance TEXT NOT NULL,
+  name TEXT NOT NULL, lead TEXT NOT NULL, generation INTEGER NOT NULL,
+  started INTEGER NOT NULL, term INTEGER NOT NULL, successor TEXT, preparing INTEGER NOT NULL,
+  updated INTEGER NOT NULL, last_clock INTEGER NOT NULL, routing TEXT NOT NULL, model TEXT,
+  budget INTEGER, review INTEGER NOT NULL, delivery INTEGER NOT NULL,
+  host_project TEXT, tenant TEXT, project_key TEXT
+) STRICT;
+CREATE TABLE events(
+  seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL,
+  generation INTEGER NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  request TEXT NOT NULL, digest TEXT NOT NULL, detail TEXT NOT NULL,
+  UNIQUE(actor,request)
+) STRICT;
+CREATE INDEX by_subject ON events(target,seq);
+CREATE TABLE retired(actor TEXT PRIMARY KEY, generation INTEGER NOT NULL) STRICT;
+CREATE TABLE labels(actor TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE topics(
+  id TEXT PRIMARY KEY, seq INTEGER NOT NULL REFERENCES events(seq),
+  origin TEXT NOT NULL, publisher TEXT NOT NULL, editor TEXT, note TEXT NOT NULL, source TEXT NOT NULL
+) STRICT;
+CREATE INDEX by_editor ON topics(editor);
+CREATE TABLE tasks(
+  id TEXT PRIMARY KEY, created INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq),
+  parent TEXT REFERENCES tasks(id), owner TEXT, reviewer TEXT, objective TEXT NOT NULL,
+  done_when TEXT NOT NULL, ticket TEXT, due INTEGER, hold TEXT, cancelled INTEGER NOT NULL,
+  input_pins TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX task_position ON tasks(created);
+CREATE INDEX by_owner ON tasks(owner,created);
+CREATE INDEX by_reviewer ON tasks(reviewer,created);
+CREATE INDEX by_parent ON tasks(parent,created);
+CREATE TABLE resources(
+  name TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id)
+) STRICT;
+CREATE INDEX by_task ON resources(task);
+CREATE TABLE released(task TEXT PRIMARY KEY REFERENCES tasks(id)) STRICT;
+CREATE TABLE launches(id TEXT PRIMARY KEY REFERENCES effects(id), signature TEXT NOT NULL, consumed INTEGER NOT NULL) STRICT;
+CREATE TABLE contributors(
+  task TEXT NOT NULL REFERENCES tasks(id), actor TEXT NOT NULL, PRIMARY KEY(task,actor)
+) STRICT;
+CREATE TABLE needs(
+  task TEXT NOT NULL REFERENCES tasks(id), topic TEXT NOT NULL REFERENCES topics(id),
+  PRIMARY KEY(task,topic)
+) STRICT;
+CREATE INDEX by_topic ON needs(topic,task);
+CREATE TABLE requires(
+  task TEXT NOT NULL REFERENCES tasks(id), upstream TEXT NOT NULL REFERENCES tasks(id),
+  PRIMARY KEY(task,upstream), CHECK(task!=upstream)
+) STRICT;
+CREATE INDEX by_upstream ON requires(upstream,task);
+CREATE TABLE activity(
+  task TEXT PRIMARY KEY REFERENCES tasks(id), version INTEGER NOT NULL, seq INTEGER NOT NULL,
+  author TEXT NOT NULL, kind TEXT NOT NULL, note TEXT NOT NULL, evidence TEXT,
+  counterexample TEXT, reconsider TEXT
+) STRICT;
+CREATE TABLE proofs(
+  task TEXT PRIMARY KEY REFERENCES tasks(id), version INTEGER NOT NULL, submitted INTEGER NOT NULL,
+  author TEXT NOT NULL, evidence TEXT NOT NULL, result TEXT NOT NULL,
+  reviewed INTEGER, verdict TEXT, judge TEXT, reason TEXT
+) STRICT;
+CREATE TABLE review_notes(
+  task TEXT NOT NULL REFERENCES tasks(id), submission INTEGER NOT NULL, actor TEXT NOT NULL,
+  assessment TEXT NOT NULL, counterexample TEXT NOT NULL, reconsider TEXT NOT NULL,
+  PRIMARY KEY(task,submission,actor)
+) STRICT;
+CREATE TABLE seen(
+  actor TEXT NOT NULL, task TEXT NOT NULL REFERENCES tasks(id),
+  version INTEGER NOT NULL, applied INTEGER NOT NULL, disposition TEXT, ticket_receipt TEXT,
+  PRIMARY KEY(actor,task)
+) STRICT;
+CREATE TABLE sessions(
+  actor TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), announced INTEGER NOT NULL DEFAULT 0,
+  generation INTEGER NOT NULL DEFAULT 0, handover INTEGER, hinted INTEGER NOT NULL DEFAULT 0, last_hint TEXT
+) STRICT;
+CREATE TABLE effects(
+  id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL,
+  generation INTEGER NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  state TEXT NOT NULL, seq INTEGER NOT NULL, receipt TEXT
+) STRICT;
+CREATE INDEX outstanding ON effects(task,state,id);
+CREATE INDEX by_effect ON effects(task,kind,target,state);
+CREATE INDEX effect_state ON effects(state,seq);
+CREATE UNIQUE INDEX one_launch ON effects(task) WHERE kind='launch' AND state='pending';
+CREATE TABLE routes(
+  actor TEXT PRIMARY KEY, thread TEXT NOT NULL UNIQUE
+) STRICT;
+CREATE TABLE outbox(
+  actor TEXT PRIMARY KEY, upto INTEGER NOT NULL, status TEXT NOT NULL, batch TEXT,
+  through INTEGER, receipt TEXT
+) STRICT;
+CREATE INDEX ready_notices ON outbox(status,upto,actor);
+CREATE TABLE relay(singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL) STRICT;
+INSERT INTO relay VALUES(1,0);
+"""
+
+
+def require(ok: object, reason: str = "invalid") -> None:
+    if not ok:
+        raise HarnessError("team_" + reason)
+
+
+def canonical(value: object) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def digest(value: object) -> str:
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def unique(pairs: list[tuple[str, Any]]) -> Doc:
+    result: Doc = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate_key")
+        result[key] = value
+    return result
+
+
+def opaque(value: object) -> str:
+    require(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value), "identity")
+    return cast(str, value)
+
+
+def key(value: object) -> str:
+    require(
+        isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value),
+        "key",
+    )
+    return cast(str, value)
+
+
+def positive(value: object, *, zero: bool = False) -> int:
+    require(type(value) is int and int(zero is False) <= value < 2**63, "number")
+    return cast(int, value)
+
+
+def clean(value: object) -> str:
+    require(
+        isinstance(value, str)
+        and value.strip()
+        and all(c.isprintable() or c == "\n" for c in value),
+        "text",
+    )
+    return cast(str, value).strip()
+
+
+def actor_for_thread(thread: str) -> str:
+    require(
+        clean(thread) == thread and not any(c.isspace() for c in thread), "identity"
+    )
+    return digest(["t3", thread])
+
+
+def session(env: Mapping[str, str] | None = None, *, child: object = None) -> str:
+    """A provider restart in the same T3 thread keeps its identity. Native children do not."""
+    e = os.environ if env is None else env
+    names = (
+        "T3CODE_THREAD_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    )
+    children = [
+        (k, e[k])
+        for k in (
+            "CLAUDE_CODE_AGENT_ID",
+            "CLAUDE_CODE_SUBAGENT_ID",
+            "CODEX_SUBAGENT_ID",
+        )
+        if e.get(k)
+    ]
+    if child and child not in [v for _, v in children]:
+        require(child == e.get("ANTIGRAVITY_CONVERSATION_ID"), "unknown_child")
+        children.append(("ANTIGRAVITY_CONVERSATION_ID", str(child)))
+    for k in names:
+        if e.get(k, "").strip():
+            if k == "T3CODE_THREAD_ID" and not children:
+                return actor_for_thread(e[k])
+            return digest([k, e[k], children])
+    raise HarnessError("team_no_session")
+
+
+def identity(root: Path) -> str:
+    require(
+        root.is_absolute() and root.is_dir() and root.resolve(strict=True) == root,
+        "workspace",
+    )
+    return inbox.identity(root)
+
+
+def location(config: paths.HarnessPaths, root: Path) -> Path:
+    return config.teams_dir / identity(root) / DATABASE
+
+
+def locate(config: paths.HarnessPaths, path: Path) -> Path:
+    cwd = path.resolve(strict=True)
+    for folder in (cwd, *cwd.parents):
+        if os.path.lexists(config.teams_dir / inbox.identity(folder)):
+            return folder
+    raise HarnessError("team_not_initialized")
+
+
+def _safe(p: Path, *, directory: bool = False) -> None:
+    info = p.lstat()
+    require(
+        info.st_uid == os.geteuid()
+        and stat.S_IMODE(info.st_mode)
+        == (files.DIR_MODE if directory else files.FILE_MODE)
+        and (
+            stat.S_ISDIR(info.st_mode)
+            if directory
+            else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        ),
+        "unsafe_state",
+    )
+
+
+def _secure(db: sqlite3.Connection) -> None:
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA synchronous=FULL")
+
+
+class Store:
+    def __init__(
+        self,
+        config: paths.HarnessPaths,
+        root: Path,
+        *,
+        timer: clock.Clock = clock.SYSTEM,
+    ):
+        self.config = config
+        self.root = root.resolve(strict=True)
+        self.file = location(config, self.root)
+        self.timer = timer
+
+    def now(self) -> int:
+        return clock.read_ns(clock=self.timer) // 1_000_000_000
+
+    @contextmanager
+    def open(self, *, write: bool = False) -> Generator[sqlite3.Connection]:
+        """No implicit initialization, even on a missing or corrupted existing project."""
+        path = self.file
+        folder = path.parent
+        for directory in (self.config.state, self.config.teams_dir, folder):
+            _safe(directory, directory=True)
+        _safe(folder / "created")
+        _safe(path)
+        for suffix in ("-wal", "-shm", "-journal"):
+            other = path.with_name(path.name + suffix)
+            if os.path.lexists(other):
+                try:
+                    _safe(other)
+                except FileNotFoundError:
+                    pass
+        db = sqlite3.connect(
+            path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=3
+        )
+        try:
+            _secure(db)
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            row = db.execute(
+                "SELECT root,instance FROM project WHERE singleton=1"
+            ).fetchone()
+            require(
+                db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
+                and row
+                and row["root"] == identity(self.root)
+                and row["instance"] == inbox.read_source(folder / "created").decode(),
+                "state",
+            )
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    @contextmanager
+    def initialize(self) -> Generator[sqlite3.Connection]:
+        """Publish the new database only once the project record has committed."""
+        folder = self.file.parent
+        require(
+            self.root not in (self.config.home, Path("/"))
+            and not folder.is_relative_to(self.root),
+            "workspace",
+        )
+        self.config.ensure_state_dir(folder)
+        with files.exclusive_lock(folder / "bootstrap"):
+            require(
+                not os.path.lexists(self.file)
+                and not os.path.lexists(folder / "created"),
+                "already_initialized",
+            )
+            staging = folder / "setup"
+            if os.path.lexists(staging):
+                _safe(staging)
+                staging.unlink()
+            os.close(
+                os.open(
+                    staging,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    files.FILE_MODE,
+                )
+            )
+            db = sqlite3.connect(staging, isolation_level=None)
+            try:
+                _secure(db)
+                db.executescript(DDL)
+                db.execute(f"PRAGMA user_version={SCHEMA}")
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+                token = db.execute("SELECT instance FROM project").fetchone()[0]
+                db.commit()
+            finally:
+                db.close()
+            os.rename(staging, self.file)
+            files.atomic_write(folder / "created", token.encode())
