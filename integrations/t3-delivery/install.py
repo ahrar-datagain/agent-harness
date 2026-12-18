@@ -10,7 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
-from harness_core.coordination.delivery import invoke_client
+from harness_core.coordination.delivery import invoke_client, team_binding
+from harness_core.coordination.store import Store
 from harness_core.errors import HarnessError
 
 
@@ -48,6 +49,11 @@ def verify_bundle(executable: Path, thread: str, project: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument(
+        "--team",
+        action="store_true",
+        help="Verify and install the project coordination client separately from the workspace inbox",
+    )
     parser.add_argument("--project-id", required=True)
     parser.add_argument(
         "--thread-id",
@@ -71,6 +77,15 @@ def main() -> None:
     root = args.workspace.resolve(strict=True)
     if not root.is_dir() or root in (Path.home(), Path("/")):
         parser.error("Choose a project folder.")
+    p = paths.resolve()
+    if args.team:
+        store = Store(p, root)
+        with store.open() as db:
+            if (
+                db.execute("SELECT host_project FROM project").fetchone()[0]
+                != args.project_id
+            ):
+                parser.error("The team has a different host project.")
     bundle = args.bundle.read_bytes()
     digest = hashlib.sha256(bundle).hexdigest()
     reviewed = args.apply_sha256 or args.verify_sha256
@@ -96,7 +111,6 @@ def main() -> None:
             "Verified single, page and streamed read-only delivery. No installation or message sent."
         )
         return
-    p = paths.resolve()
     target = files.ensure_private_dir(p.data / "t3-client" / digest, base=p.data)
     files.atomic_write(target / "LICENSE", args.license.read_bytes())
     executable = target / "deliver.mjs"
@@ -107,12 +121,25 @@ def main() -> None:
         "digest": digest,
         "version": version,
     }
-    name = hashlib.sha256(os.fsencode(root)).hexdigest() + ".json"
-    directory = p.ensure_config_dir(p.config / "delivery")
-    files.atomic_write(
-        directory / name, (json.dumps(binding, sort_keys=True) + "\n").encode()
-    )
-    print("Verified the live project and activated this workspace. No message sent.")
+    if args.team:
+        binding["protocol"] = "team-v1"
+        path = team_binding(Store(p, root))
+    else:
+        path = (
+            p.config
+            / "delivery"
+            / (hashlib.sha256(os.fsencode(root)).hexdigest() + ".json")
+        )
+    p.ensure_config_dir(path.parent)
+    files.atomic_write(path, (json.dumps(binding, sort_keys=True) + "\n").encode())
+    if args.team:
+        print(
+            "Verified the team client. The workspace inbox and project policy are unchanged. No message sent."
+        )
+    else:
+        print(
+            "Verified the live project and activated this workspace. No message sent."
+        )
 
 
 if __name__ == "__main__":

@@ -31,6 +31,9 @@ src="$PWD"
 
 From the harness root, preview the build digest. Supply the actual target
 workspace, project ID and an existing running thread for verification.
+For project coordination add `--team` to each installer command. That
+requires the enrolled host project to match. It leaves the original
+workspace inbox and its client approval unchanged.
 
 ```sh
 uv run python -I -B integrations/t3-delivery/install.py \
@@ -66,7 +69,9 @@ receipts independently. Unavailable recipients remain deferred. A lost
 reply remains uncertain until the recipient catches up.
 
 Read the binding under the harness config directory at
-`delivery/<sha256 of the canonical workspace path>.json`. Verify its
+`delivery/<sha256 of the canonical workspace path>.json`. Project
+coordination uses `delivery/teams/<same hash>.json` with protocol
+`team-v1`. Verify its
 workspace, installed T3 version and bundle digest before sending.
 The private bundle lives in the harness data directory under
 `t3-client/<digest>/deliver.mjs`. Removing the workspace binding disables

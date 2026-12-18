@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 
 from harness_core import files, inbox
 from harness_core.errors import HarnessError
@@ -110,14 +111,24 @@ def receipts(output: bytes, notices: list[Doc]) -> Doc:
     return {"items": items}
 
 
+def team_binding(store: Store) -> Path:
+    """Keep the original workspace inbox client and its approval independent."""
+    return (
+        store.config.config
+        / "delivery"
+        / "teams"
+        / (inbox.identity(store.root) + ".json")
+    )
+
+
 def client(store: Store, project: str) -> Transport:
     config = store.config
-    binding_path = config.config / "delivery" / (inbox.identity(store.root) + ".json")
-    binding = files.read_state(binding_path)
+    binding = files.read_state(team_binding(store))
     if not isinstance(binding, dict):
         raise HarnessError("team_binding")
     require(
-        binding.get("workspace") == str(store.root)
+        binding.get("protocol") == "team-v1"
+        and binding.get("workspace") == str(store.root)
         and binding.get("projectId") == project,
         "binding",
     )

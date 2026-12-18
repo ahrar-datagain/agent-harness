@@ -260,7 +260,8 @@ in its native interface if requested. Do not edit trust records by hand.
   Shell expansion, remote paths and tools without visible target metadata
   require their own checks. Review any overlapping native hooks.
 - For near-real-time notices, first approve a [local T3 delivery client](../integrations/t3-delivery/README.md)
-  for this workspace. Initialize with its exact `--host-project`, opt in
+  for this workspace with the installer's `--team` option. Initialize
+  the workspace with its exact `--host-project` first. Opt in
   through operator settings and have each verified T3 participant run
   `harness team connect`. A successful change then attempts a bounded
   delivery window. `harness team deliver` drains further windows.

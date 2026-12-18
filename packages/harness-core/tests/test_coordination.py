@@ -1333,3 +1333,54 @@ def test_upgrade_keeps_earlier_assignments_and_rolls_back_on_invalid_write(
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     assert p.board()["model_options"] == {"option": True}
     assert p.task("one")["version"] == 2
+
+
+def test_team_client_is_distinct_from_existing_inbox(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from harness_core import files
+
+    p = project
+    cfg = p.store.config
+    path = delivery.team_binding(p.store)
+    original = cfg.config / "delivery" / path.name
+    cfg.ensure_config_dir(original.parent)
+    files.atomic_write(original, b'{"legacy":"single"}')
+    calls: list[str] = []
+
+    def probe(argv: list[str], payload: bytes = b"", *, stream: bool = False) -> bytes:
+        calls.append(argv[0])
+        if argv == ["t3", "--version"]:
+            return b"t3 v1.2.3"
+        assert not stream
+        assert json.loads(payload)["inspect"] is True
+        return b'{"items":[]}'
+
+    monkeypatch.setattr(delivery, "invoke_client", probe)
+    with pytest.raises(HarnessError, match="team_binding"):
+        delivery.client(p.store, "project")
+    assert not calls
+    digest = hashlib.sha256(b"example").hexdigest()
+    directory = files.ensure_private_dir(cfg.data / "t3-client" / digest, base=cfg.data)
+    files.atomic_write(directory / "deliver.mjs", b"example")
+    cfg.ensure_config_dir(path.parent)
+    binding = {
+        "workspace": str(p.root),
+        "version": "1.2.3",
+        "digest": digest,
+        "projectId": "project",
+        "protocol": "team-v1",
+    }
+    files.atomic_write(path, json.dumps(binding).encode())
+    with pytest.raises(HarnessError, match="team_binding"):
+        delivery.client(p.store, "other")
+    assert not calls
+    assert delivery.client(p.store, "project")({"inspect": True}) == {"items": []}
+    assert calls == ["t3", "node"]
+    files.atomic_write(directory / "deliver.mjs", b"changed")
+    with pytest.raises(HarnessError, match="team_bundle"):
+        delivery.client(p.store, "project")
+    assert calls == ["t3", "node"]
+    assert original.read_bytes() == b'{"legacy":"single"}'
