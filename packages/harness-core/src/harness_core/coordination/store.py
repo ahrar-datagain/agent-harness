@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from harness_core import clock, paths
 
 type Doc = dict[str, Any]
-SCHEMA = 3
+SCHEMA = 4
 DATABASE = "work.sqlite3"
 DAY = 86400
 # A private stream uses a different schema and lifetime from formal decisions.
@@ -188,12 +188,62 @@ def _upgrade_v3(db: sqlite3.Connection) -> None:
         "CREATE INDEX reviewer_task_key ON tasks(reviewer,id) WHERE cancelled=0",
         "CREATE INDEX by_guarded_ticket ON tasks(ticket,id) WHERE ticket IS NOT NULL",
         "CREATE INDEX standing_directions ON topics(seq) WHERE origin='direction'",
-        f"PRAGMA user_version={SCHEMA}",
     ):
         db.execute(sql)
+    _upgrade_v4(db)
+
+
+def _upgrade_v4(db: sqlite3.Connection, *, preview: bool = False) -> None:
+    """Recognize both preview layouts by their columns, never by folder name."""
     from . import focus
 
-    focus.rebuild(db)
+    modern = bool(
+        db.execute(
+            "SELECT 1 FROM pragma_table_info('mandates') WHERE name='finding_version'"
+        ).fetchone()
+    )
+    if not modern:
+        for statement in (
+            "ALTER TABLE mandates ADD COLUMN finding_version INTEGER",
+            "ALTER TABLE mandates ADD COLUMN measurement INTEGER REFERENCES events(seq)",
+            "ALTER TABLE mandates ADD COLUMN lead_duty INTEGER NOT NULL DEFAULT 0 CHECK(lead_duty=0 OR workflow='cleanup')",
+            "CREATE INDEX lead_duties ON mandates(task) WHERE lead_duty=1",
+            """CREATE TABLE question_reads(actor TEXT NOT NULL,task TEXT NOT NULL REFERENCES tasks(id),
+              version INTEGER NOT NULL,seq INTEGER NOT NULL REFERENCES events(seq),PRIMARY KEY(actor,task)) STRICT""",
+            "ALTER TABLE tasks ADD COLUMN handback INTEGER REFERENCES events(seq)",
+            "CREATE INDEX owner_task_key ON tasks(owner,id) WHERE cancelled=0",
+            "CREATE INDEX reviewer_task_key ON tasks(reviewer,id) WHERE cancelled=0",
+            "CREATE INDEX by_guarded_ticket ON tasks(ticket,id) WHERE ticket IS NOT NULL",
+            "CREATE INDEX standing_directions ON topics(seq) WHERE origin='direction'",
+            "DROP INDEX task_due",
+            "DROP INDEX owner_due",
+            "DROP INDEX reviewer_due",
+            """UPDATE mandates SET finding_version=json_extract(e.detail,'$.version') FROM events e WHERE e.seq=mandates.finding""",
+            """UPDATE tasks SET handback=seq WHERE hold IS NOT NULL AND seq IN (SELECT seq FROM events WHERE kind='return')""",
+            """UPDATE tasks SET due=m.next_due FROM mandates m WHERE m.task=tasks.id AND m.next_due IS NOT NULL""",
+            """INSERT INTO topics(id,seq,origin,publisher,editor,note,source)
+              SELECT 'goal.'||t.id,t.seq,'outcome',e.actor,NULL,
+                json_object('task',t.id,'objective',t.objective,'done_when',t.done_when,
+                   'metric',json(m.metric),'held',t.cancelled OR t.hold IS NOT NULL OR q.task IS NOT NULL),m.source
+              FROM mandates m JOIN tasks t ON t.id=m.task JOIN events e ON e.seq=t.seq
+              LEFT JOIN (SELECT DISTINCT task FROM objections WHERE closed IS NULL) q ON t.id=q.task""",
+        ):
+            db.execute(statement)
+    db.execute(
+        """CREATE TABLE prior_access(actor TEXT PRIMARY KEY, through INTEGER NOT NULL) STRICT"""
+    )
+    db.execute("""INSERT INTO prior_access
+       SELECT actor,max(through) FROM (
+         SELECT json_extract(detail,'$.successor') AS actor,
+           lead(seq,1,(SELECT updated FROM project)) OVER (ORDER BY seq) AS through
+         FROM events WHERE kind IN ('handover','accept','extend')
+           OR (kind='settings' AND json_type(detail,'$.successor') IS NOT NULL))
+       WHERE actor IS NOT NULL GROUP BY actor""")
+    db.execute("DROP INDEX assessor_event")
+    db.execute("""CREATE INDEX task_exposure ON events(target,actor,seq) WHERE
+        kind IN ('challenge','answer','resolve','examine','assess','apply','investigate')""")
+    focus.rebuild(db, existing=preview and modern)
+    db.execute(f"PRAGMA user_version={SCHEMA}")
 
 
 def require(ok: object, reason: str = "invalid") -> None:
@@ -419,7 +469,7 @@ class Store:
             ).fetchone()
             version = db.execute("PRAGMA user_version").fetchone()[0]
             require(
-                version in (1, 2, SCHEMA)
+                version in (1, 2, 3, SCHEMA)
                 and row
                 and row["root"] == identity(self.root)
                 and row["instance"] == inbox.read_source(folder / "created").decode(),
@@ -429,6 +479,9 @@ class Store:
                 _upgrade(db)
             elif version == 2 and write:
                 _upgrade_v3(db)
+            elif version == 3:
+                require(write, "upgrade")
+                _upgrade_v4(db, preview=True)
             yield db
             db.commit()
         finally:

@@ -1529,3 +1529,65 @@ def test_typed_clock_and_receipt_roundtrip_in_the_real_cli(
     assert '"open_only":true' in capsys.readouterr().out
     assert main(["team", "board", "--html", "--include-closed"]) == 0
     assert '"open_only":false' in capsys.readouterr().out
+
+
+def test_guard_scope_is_current_during_selection_and_peer_steers(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core.coordination.view import View
+
+    s = setup(folder)
+    lead = actor_for_thread("alpha")
+
+    def work(name: str, owner: str) -> int:
+        return engine.execute(
+            s,
+            lead,
+            {
+                "generation": 1,
+                "id": name,
+                "op": "work",
+                "request": name,
+                "owner": actor_for_thread(owner),
+                "objective": "Review one change",
+                "done_when": "Confirmed",
+            },
+        )["position"]
+
+    work("current", "alpha")
+    work("next", "alpha")
+    other = work("former", "reviewer")
+    doc = team_hooks.plan(s.config, s.root, [], "guard", "summary")
+
+    def can_send() -> bool:
+        event = {
+            "cwd": str(folder),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "mcp__t3_code.t3_thread_send",
+            "tool_input": {"mode": "steer", "threadId": "reviewer"},
+        }
+        return not team_gate.handle(s, event, doc, "codex", "PreToolUse")
+
+    assert can_send()
+    engine.execute(
+        s,
+        lead,
+        dict(
+            generation=1,
+            request="gone",
+            op="cancel",
+            id="former",
+            version=other,
+            reason="Retired",
+        ),
+    )
+    assert not can_send()
+    install(folder, "guard")
+    assert main(["team", "refresh", "current"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(team_gate, "runtime_stamp", lambda: "stale")
+    assert main(["team", "refresh", "next"]) == 3
+    assert "team_policy" in capsys.readouterr().err
+    with s.open() as db:
+        assert View(s, db, lead).current() == "current"
+        assert not db.execute("SELECT 1 FROM seen WHERE task='next'").fetchone()

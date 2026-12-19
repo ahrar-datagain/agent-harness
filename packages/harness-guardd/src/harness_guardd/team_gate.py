@@ -514,7 +514,14 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             engine.admit_launch(s, who, fields, instance=policy["instance"])
             return {}
         if (
-            name.rsplit("__", 1)[-1] == "t3_thread_send"
+            name
+            in (
+                "t3_thread_send",
+                "mcp__t3_code__t3_thread_send",
+                "mcp__t3_code.t3_thread_send",
+                "mcp__t3_code_direct__t3_thread_send",
+                "mcp__t3_code_direct.t3_thread_send",
+            )
             and fields.get("mode") == "steer"
         ):
             from harness_core.coordination.view import View
@@ -524,9 +531,17 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 v = View(s, db, who)
                 require(v.meta["instance"] == policy["instance"], "policy")
                 if v.lead and not v.frozen:
-                    receiver = View(s, db, target)
-                    if (receiver.wide or receiver.meta["member"]) and not db.execute(
-                        "SELECT 1 FROM retired WHERE actor=?", (target,)
+                    if db.execute(
+                        """SELECT 1 WHERE :target!=:lead AND
+                        NOT EXISTS(SELECT 1 FROM retired WHERE actor=:target)
+                        AND (:target=:successor OR EXISTS(SELECT 1 FROM tasks WHERE
+                            (owner=:target OR reviewer=:target) AND cancelled=0)
+                            OR EXISTS(SELECT 1 FROM topics WHERE editor=:target))""",
+                        {
+                            "target": target,
+                            "lead": v.actor,
+                            "successor": v.meta["successor"],
+                        },
                     ).fetchone():
                         return {}
                 if not v.lead:

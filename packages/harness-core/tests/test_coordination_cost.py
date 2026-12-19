@@ -350,3 +350,35 @@ def test_closed_history_does_not_hide_the_first_overdue_work(tmp_path: Path) -> 
             t["version"] == result["position"]
             for t in attention.catch_up(View(store, db, WRITER), 0, 10)["work"]
         )
+
+    # A single change reopens eleven thousand consumers. Bound the page
+    # after invalidation too, across owners, the lead and an unrelated actor.
+    for person in (WRITER, LEAD, OTHER):
+        with store.open() as db:
+            v = View(store, db, person)
+            costs: list[int] = []
+            statements: list[str] = []
+
+            def sample() -> int:
+                costs.append(1)
+                return 0
+
+            db.set_trace_callback(statements.append)
+            db.set_progress_handler(sample, 100)
+            try:
+                work = attention.catch_up(v, 0, 20)["work"]
+                due = attention.deadlines(v, "", 20)["alerts"]
+                attention.crossings(v, 1)
+            finally:
+                db.set_trace_callback(None)
+                db.set_progress_handler(None, 0)
+            assert len(work) == len(due) == (1 if person == OTHER else 20)
+            # Even one full scan would exceed 110,000 operations on this
+            # fixture. Include both projections with slack for planner changes.
+            assert len(costs) * 100 < 100_000
+            plans = [
+                e[3] for q in statements for e in db.execute("EXPLAIN QUERY PLAN " + q)
+            ]
+            assert any("awake_" in t for t in plans)
+            assert not any("SCAN watched" in t for t in plans)
+            assert len({item["id"] for item in due}) == len(due)

@@ -30,7 +30,7 @@ versions(id,version) AS (
  GROUP BY r.root
 ),
 ready(id,version,proved) AS MATERIALIZED (
- SELECT v.id,v.version,coalesce(p.version=v.version AND p.verdict='pass' AND p.judge IS NOT NULL
+ SELECT v.id,v.version,coalesce(p.version=v.version AND p.verdict='pass' AND p.judge IS NOT NULL AND p.author=t.owner
     AND t.hold IS NULL AND NOT t.cancelled,0)
  FROM versions v JOIN tasks t ON t.id=v.id LEFT JOIN proofs p ON p.task=v.id
 ),
@@ -295,7 +295,7 @@ class View:
         if self.meta["workflows"]:
             query += """ UNION SELECT n.task FROM json_each(:topics) j
                 JOIN needs n ON n.topic=j.value JOIN tasks t ON t.id=n.task
-                JOIN mandates w ON w.task=t.id WHERE t.owner=:me AND NOT t.cancelled"""
+                JOIN mandates w ON w.task=t.id WHERE t.owner=:me AND NOT t.cancelled AND w.next_due IS NULL"""
         candidates = [
             dict(t)
             for t in self.db.execute(
@@ -360,8 +360,9 @@ class View:
         t["gathering"] = bool(
             t["workflow"]
             and t["owner"] == self.actor
+            and t["next_due"] is None
             and not t["investigated"]
-            and not t["proof_version"] == t["version"]
+            and not (t["proof_version"] == t["version"] and t["author"] == t["owner"])
         )
         t["read_only"] = t["workflow"] in ("diagnosis", "cleanup")
         if not t["workflow"]:
@@ -394,7 +395,7 @@ class View:
         if self.meta["workflows"]:
             statement += """
               UNION ALL SELECT q.task,NULL,q.opened,e.actor,e.detail,q.reply,a.detail,a.actor,
-                seen.version,author.label,respondent.label,retired.actor IS NOT NULL
+                CASE WHEN seen.seq>=q.opened THEN seen.version END,author.label,respondent.label,retired.actor IS NOT NULL
               FROM json_each(:page) j CROSS JOIN objections q INDEXED BY open_questions
                 ON q.task=j.value AND q.closed IS NULL
               CROSS JOIN events e ON e.seq=q.opened LEFT JOIN events a ON a.seq=q.reply
@@ -480,7 +481,9 @@ class View:
             t["counts"] = json.loads(t["counts"]) if t["counts"] else None
             t["stale_evidence"] = t["id"] in stale
             t["current_proof"] = (
-                t["proof_version"] == t["version"] and not t["stale_evidence"]
+                t["proof_version"] == t["version"]
+                and t["author"] == t["owner"]
+                and not t["stale_evidence"]
             )
             t["active_failure"] = self.failed_review(t)
             t["blind"] = t["reviewer"] == self.actor and (
@@ -666,7 +669,11 @@ class View:
             return "goal_held"
         if t.get("questions"):
             return "challenged"
-        if t["workflow"] == "cleanup" and (t["owner_retired"] or t["judge_retired"]):
+        if t["workflow"] == "cleanup" and (
+            t["owner_retired"]
+            or t["judge_retired"]
+            or (t.get("next_due") is not None and not t["reviewer"])
+        ):
             return "reassign"
         if t.get("next_due") is not None:
             return "cleanup_due" if t["cycle_due"] else "scheduled"

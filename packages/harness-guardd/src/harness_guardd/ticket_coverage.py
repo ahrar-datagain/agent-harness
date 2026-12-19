@@ -192,6 +192,7 @@ def read(
                     "key",
                     "status_category",
                     "deadline",
+                    "due",
                     "due_at",
                     "date",
                     "due_today",

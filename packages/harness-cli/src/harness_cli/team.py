@@ -77,6 +77,7 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "upgrade": "The workspace has an older preview schema. The lead can run harness team upgrade.",
     "metric_boundary": "Use the original start and end events with timestamp sources. Do not substitute a faster interval.",
     "timestamp": "Use ISO timestamps with offsets, and keep each stage inside the measured interval.",
     "measure_first": "Use team measure to save the current release timing and submit its position as --measurement.",
@@ -219,6 +220,10 @@ def parser() -> argparse.ArgumentParser:
                 help="Verify a report-only assignment without requesting write clearance.",
             )
     add("inspect", "Read the handover and pin its position for acceptance.")
+    add(
+        "upgrade",
+        "Upgrade a local project from a preview. Preserves assignments and history.",
+    )
     from harness_core.coordination import workflows
 
     requirements = add(
@@ -462,12 +467,26 @@ def run(argv: Sequence[str]) -> int:
                 tenant=args.tenant,
                 project_key=args.project_key,
             )
+        elif cmd == "upgrade":
+            with store.open(write=True) as db:
+                v = View(store, db, who, operator=args.operator)
+                require(v.lead or v.operator, "lead_only")
+                result = {
+                    "schema": db.execute("PRAGMA user_version").fetchone()[0],
+                    "position": v.meta["updated"],
+                }
         elif cmd == "refresh":
             ticket, pin = team_gate.ticket_pin(store, key(args.id), who, select=True)
             result = engine.refresh(
-                store, who, args.id, expected_ticket=ticket, ticket_receipt=pin
+                store,
+                who,
+                args.id,
+                expected_ticket=ticket,
+                ticket_receipt=pin,
+                before_commit=lambda result: team_gate.remember_selection(
+                    store, who, result
+                ),
             )
-            team_gate.remember_selection(store, who, result)
             notify = bool(result.get("ticket_changed"))
         elif cmd == "inspect":
             result = engine.handover(store, who, operator=args.operator)

@@ -40,6 +40,12 @@ interactive terminal with no agent markers, use `harness team --operator`
 before commands that require operator control. For example, an operator
 can initialize a project with an explicit `--lead ID`.
 
+Older stable projects retain their assignments and upgrade on the first
+successful local change. If a development preview asks for an upgrade,
+the existing lead can run `harness team upgrade`. It rebuilds the open-work
+index and keeps the original event positions. Check the same assignment
+afterwards. Do not initialize a new project to bypass a version warning.
+
 ## Protect a requested outcome
 
 On return run `harness team catch-up`, `harness team deadlines` and
@@ -87,8 +93,11 @@ harness team check release --version 2
 The original finding survives later progress. Declare `informed` when you
 already saw advice. Harness can withhold proposed solutions and check known
 prior exposure in this project. It cannot establish what someone learned
-elsewhere. A constraint needs an observation and a condition for revisiting
-it. A provider preference or elapsed time supplies no release authority.
+elsewhere. A current or former nominee with access during this assignment,
+a lead, a prior contributor to the discussion or someone who examined an
+objection must declare an informed view. A constraint needs an observation
+and a condition for revisiting it. A provider preference or elapsed time
+supplies no release authority.
 
 Keep the stage explicit. `progress` accepts `--stage` with `--revision`
 and `--evidence`. The available stages are prototype, source, tested,
@@ -152,7 +161,10 @@ when the repository requires independent evidence.
   with both `--challenge` and the exact `--reply` position, reason and
   evidence. Other open objections survive. Recheck replies after an
   input change. An operator can resolve an orphaned objection. A successor
-  may resolve a retired lead's objection if someone else supplied the answer.
+  may resolve an inherited project objection raised by a retired lead only
+  when the successor is independent of the task and the reply. A personal
+  objection does not transfer with the role. Never remove a challenger to
+  dispose of an unresolved finding.
 - While other interpretations are hidden, `examine` records a first
   assessment and opens the questions for that actor. This makes later
   review informed. Use `history TASK` to trace evidence within your role.

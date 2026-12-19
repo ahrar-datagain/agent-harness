@@ -1564,14 +1564,16 @@ def plan_outcome(p: Project, kind: str = "change", **fields: Any) -> int:
     )["version"]
 
 
-def independent(p: Project, version: int, name: str = "release") -> None:
+def independent(
+    p: Project, version: int, name: str = "release", *, exposure: str = "fresh"
+) -> None:
     engine.refresh(p.store, AUTHOR, name)
     p.send(
         "investigate",
         name,
         AUTHOR,
         version=version,
-        exposure="fresh",
+        exposure=exposure,
         note="The transfer dominates",
         evidence="sample-1",
         counterexample="A long idle phase",
@@ -1722,7 +1724,7 @@ def test_protected_goal_survives_lead_redirection_and_progress(
     assert "Build succeeds" in str(active["questions"])
     assert "Build succeeds" not in str(p.task("release", AUTHOR))
     ref = r["version"]
-    independent(p, ref)
+    independent(p, ref, exposure="informed")
     reply = p.send(
         "answer",
         "release",
@@ -2773,3 +2775,517 @@ def test_self_report_cannot_satisfy_an_independent_prerequisite(
         reason="Checked",
     )
     assert p.task("outcome")["status"] == "refresh"
+
+
+def transfer_to(p: Project, incoming: str) -> int:
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=incoming)
+    p.timer.set(START + 86400 * 10**9)
+    view = engine.handover(p.store, incoming)
+    return p.send(
+        "accept",
+        who=incoming,
+        position=view["position"],
+        cut=view["transfer"]["cut"],
+        note="Check live workload",
+        counterexample="Old worker",
+    )["position"]
+
+
+def test_transferred_inventory_never_accepts_a_prior_attempt(project: Project) -> None:
+    p = project
+    v = p.send(
+        "plan",
+        "inventory",
+        owner="lead",
+        reviewer=JUDGE,
+        source="r1",
+        workflow="cleanup",
+        cadence_hours=24,
+        due="2027-01-16",
+        objective="Review historical kits",
+        done_when="Account for all copies",
+    )["version"]
+    engine.refresh(p.store, LEAD, "inventory")
+    p.send(
+        "investigate",
+        "inventory",
+        LEAD,
+        version=v,
+        exposure="informed",
+        note="Shared path",
+        evidence="r1",
+        counterexample="Local work",
+        reconsider="Process check",
+        trace={"producer": "builder", "consumer": "test", "test": "scan"},
+    )
+    p.send(
+        "apply",
+        "inventory",
+        LEAD,
+        version=v,
+        stance="retain",
+        evidence="r1",
+        note="Verified",
+    )
+    receipt: Doc = {
+        "revision": "kit-1",
+        "producer": "script",
+        "inventory": "list",
+        "callers": "none",
+        "retention": "hold",
+        "next_action": "review",
+        "total": 1,
+        "keep": 1,
+        "uncertain": 0,
+        "candidates": 0,
+    }
+    proposal = p.send(
+        "submit",
+        "inventory",
+        LEAD,
+        version=v,
+        evidence="r1",
+        result="Counted",
+        outcome_proof=receipt,
+    )["position"]
+    seq = transfer_to(p, NEXT)
+    inherited = p.task("inventory", NEXT)
+    assert (
+        inherited["version"] == seq
+        and inherited["status"] == "refresh"
+        and not inherited["current_proof"]
+    )
+    p.denied(
+        "stale",
+        "assess",
+        "inventory",
+        JUDGE,
+        generation=2,
+        version=v,
+        submission=proposal,
+        exposure="fresh",
+        evidence="r1",
+        note="Approved",
+        counterexample="unconfirmed",
+        reconsider="old",
+    )
+    with p.store.open() as db:
+        events = updates.history(View(p.store, db, OWNER, operator=True), "inventory")[
+            "events"
+        ]
+        assert [e["event"] for e in events] == [
+            "plan",
+            "investigate",
+            "apply",
+            "submit",
+        ]
+
+
+def test_former_lead_challenge_cannot_be_inherited_by_its_subject(
+    project: Project,
+) -> None:
+    p = project
+    v = plan_outcome(p)
+    q = p.send(
+        "challenge",
+        "release",
+        version=v,
+        reason="Missing proof",
+        evidence="r1",
+        reconsider="r2",
+    )["position"]
+    p.send(
+        "examine",
+        "release",
+        JUDGE,
+        version=q,
+        note="Assessment",
+        exposure="fresh",
+        evidence="r2",
+        reconsider="r3",
+        counterexample="Old",
+    )
+    a = p.send(
+        "answer", "release", JUDGE, version=q, challenge=q, note="Checks", evidence="r3"
+    )["position"]
+    transfer_to(p, AUTHOR)
+    p.denied(
+        "challenger",
+        "resolve",
+        "release",
+        AUTHOR,
+        generation=2,
+        version=q,
+        challenge=q,
+        reply=a,
+        reason="Accept",
+        evidence="r3",
+    )
+    p.send(
+        "resolve",
+        "release",
+        OWNER,
+        generation=2,
+        version=q,
+        challenge=q,
+        reply=a,
+        reason="Checked",
+        evidence="r4",
+    )
+
+
+def test_second_objection_needs_its_own_first_read(project: Project) -> None:
+    p = project
+    v = plan_outcome(p)
+    q = p.send(
+        "challenge",
+        "release",
+        version=v,
+        reason="First",
+        evidence="r1",
+        reconsider="r2",
+    )["position"]
+    independent(p, q)
+    p.send(
+        "examine",
+        "release",
+        JUDGE,
+        version=q,
+        note="First",
+        exposure="fresh",
+        evidence="r2",
+        reconsider="r3",
+        counterexample="Old",
+    )
+    q2 = p.send(
+        "challenge",
+        "release",
+        version=q,
+        reason="Second",
+        evidence="r3",
+        reconsider="r4",
+    )["position"]
+    assert not p.task("release", JUDGE)["examined"]
+    assert not p.task("release", AUTHOR)["investigated"]
+    p.denied(
+        "assess_first",
+        "answer",
+        "release",
+        JUDGE,
+        version=q,
+        challenge=q2,
+        note="Too early",
+        evidence="r3",
+    )
+    p.send(
+        "examine",
+        "release",
+        JUDGE,
+        version=q,
+        note="Another check",
+        exposure="informed",
+        evidence="r3",
+        reconsider="r4",
+        counterexample="Old",
+    )
+    p.send(
+        "answer",
+        "release",
+        JUDGE,
+        version=q,
+        challenge=q2,
+        note="Second",
+        evidence="r3",
+    )
+
+
+@pytest.mark.parametrize("route", ["challenger", "nominee", "examined"])
+def test_known_prior_input_cannot_be_declared_fresh(
+    project: Project, route: str
+) -> None:
+    p = project
+    v = plan_outcome(p)
+    if route == "nominee":
+        p.send("settings", who=OWNER, position=p.board()["position"], successor=JUDGE)
+        p.send("settings", who=OWNER, position=p.board()["position"], successor=None)
+    else:
+        q = p.send(
+            "challenge",
+            "release",
+            JUDGE,
+            version=v,
+            reason="Mismatch",
+            evidence="r1",
+            reconsider="check",
+        )["position"]
+        if route == "examined":
+            p.send(
+                "examine",
+                "release",
+                AUTHOR,
+                version=q,
+                exposure="fresh",
+                note="First",
+                evidence="r2",
+                counterexample="wrong",
+                reconsider="r3",
+            )
+            with pytest.raises(HarnessError, match="team_informed"):
+                independent(p, q)
+            return
+        a = p.send(
+            "answer",
+            "release",
+            LEAD,
+            version=q,
+            challenge=q,
+            note="Checked",
+            evidence="visible",
+        )["position"]
+        assert "visible" in str(p.task("release", JUDGE))
+        v = p.send(
+            "resolve",
+            "release",
+            JUDGE,
+            version=q,
+            challenge=q,
+            reply=a,
+            reason="Accept",
+            evidence="r3",
+        )["version"]
+    compare_sources(p, v)
+    submitted = p.send(
+        "submit",
+        "release",
+        AUTHOR,
+        version=v,
+        result="Observed",
+        evidence="record",
+        outcome_proof={
+            "revision": "r1",
+            "regression": "checked",
+            "observed": "ok",
+            "next_reader": "other",
+        },
+    )["position"]
+    p.denied(
+        "informed",
+        "assess",
+        "release",
+        JUDGE,
+        version=v,
+        submission=submitted,
+        note="claim",
+        exposure="fresh",
+        evidence="r1",
+        counterexample="delay",
+        reconsider="retry",
+    )
+
+
+def test_contributor_cannot_remove_an_open_challenger_or_vote_after_nomination(
+    project: Project,
+) -> None:
+    p = project
+    v = plan_outcome(p)
+    q = p.send(
+        "challenge",
+        "release",
+        JUDGE,
+        version=v,
+        reason="Mismatch",
+        evidence="probe",
+        reconsider="Measure",
+    )["position"]
+    p.denied(
+        "unresolved",
+        "assign",
+        "release",
+        version=q,
+        owner=AUTHOR,
+        previous_reviewer=JUDGE,
+        reviewer=NEXT,
+    )
+    assert p.task("release")["reviewer"] == JUDGE
+    answer = p.send(
+        "answer",
+        "release",
+        version=q,
+        challenge=q,
+        note="Reader verified",
+        evidence="probe-2",
+    )["position"]
+    new = p.send(
+        "resolve",
+        "release",
+        JUDGE,
+        version=q,
+        challenge=q,
+        reply=answer,
+        reason="Reproduced",
+        evidence="probe-3",
+    )["version"]
+    p.send(
+        "assign",
+        "release",
+        version=new,
+        owner=AUTHOR,
+        previous_reviewer=JUDGE,
+        reviewer=NEXT,
+    )
+    compare_sources(p, new)
+    submitted = p.send(
+        "submit",
+        "release",
+        AUTHOR,
+        version=new,
+        result="Observed",
+        evidence="record",
+        outcome_proof={
+            "revision": "r1",
+            "regression": "checked",
+            "observed": "ok",
+            "next_reader": "other",
+        },
+    )["position"]
+    p.send(
+        "assess",
+        "release",
+        NEXT,
+        version=new,
+        submission=submitted,
+        note="Verified",
+        exposure="fresh",
+        evidence="r1",
+        counterexample="delay",
+        reconsider="retry",
+    )
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.denied(
+        "informed",
+        "review",
+        "release",
+        NEXT,
+        version=new,
+        submission=submitted,
+        stance="retain",
+        evidence="record",
+        reason="Checked",
+        verdict="pass",
+    )
+
+
+def test_scheduled_duty_keeps_cadence_but_replaces_conflicted_reviewer(
+    project: Project,
+) -> None:
+    p = project
+    p.send(
+        "topic",
+        "idea",
+        version=0,
+        origin="proposal",
+        source="lead",
+        note="consider retiring",
+    )
+    v = p.send(
+        "plan",
+        "release",
+        owner="lead",
+        reviewer=NEXT,
+        source="r1",
+        workflow="cleanup",
+        cadence_hours=24,
+        due="2027-01-16",
+        objective="Review historical kits",
+        done_when="Account for all copies",
+        needs=["idea"],
+    )["version"]
+    engine.refresh(p.store, LEAD, "release")
+    p.send(
+        "investigate",
+        "release",
+        LEAD,
+        version=v,
+        exposure="informed",
+        note="Shared path",
+        evidence="r1",
+        counterexample="Local work",
+        reconsider="Process check",
+        trace={"producer": "builder", "consumer": "test", "test": "scan"},
+    )
+    p.send(
+        "apply",
+        "release",
+        LEAD,
+        version=v,
+        stance="retain",
+        evidence="r1",
+        note="Verified",
+    )
+    receipt: Doc = {
+        "revision": "kit-1",
+        "producer": "script",
+        "inventory": "list",
+        "callers": "none",
+        "retention": "hold",
+        "next_action": "review",
+        "total": 1,
+        "keep": 1,
+        "uncertain": 0,
+        "candidates": 0,
+    }
+    proposal = p.send(
+        "submit",
+        "release",
+        LEAD,
+        version=v,
+        evidence="r1",
+        result="Counted",
+        outcome_proof=receipt,
+    )["position"]
+    verdict(p, v, proposal, NEXT)
+    previous_due = p.task("release")["due"]
+    seq = transfer_to(p, NEXT)
+    t = p.task("release", NEXT)
+    assert (
+        t["version"] == seq and t["status"] == "reassign" and t["next_due"] is not None
+    )
+    assert (
+        t["due"] == previous_due
+        and t["last_inventory"] == receipt
+        and not t["current_proof"]
+    )
+    with p.store.open() as db:
+        assert (
+            updates.topic(View(p.store, db, NEXT), "idea")["note"]
+            == "consider retiring"
+        )
+    p.send(
+        "assign", "release", NEXT, generation=2, version=seq, owner=NEXT, reviewer=JUDGE
+    )
+    assert p.task("release", NEXT)["status"] == "scheduled"
+
+
+def test_reviewer_change_updates_reopened_page_visibility(project: Project) -> None:
+    from harness_core.coordination import attention
+
+    p = project
+    p.send("topic", "shared", source="a", note="one", version=0)
+    stamp = p.work("one", needs=["shared"])
+    p.verify("one")
+    p.send(
+        "assign",
+        "one",
+        version=stamp,
+        owner=AUTHOR,
+        previous_reviewer=JUDGE,
+        reviewer=NEXT,
+    )
+    p.send("topic", "shared", version=2, source="b", note="two")
+    with p.store.open() as db:
+        assert [
+            x["id"] for x in attention.catch_up(View(p.store, db, NEXT), 0, 20)["work"]
+        ] == ["one"]
+        assert not db.execute(
+            "SELECT 1 FROM watched WHERE reviewer=?", (JUDGE,)
+        ).fetchall()

@@ -1716,6 +1716,7 @@ def test_coverage_and_local_references_are_scoped_read_only(
         and "deadline" not in guarded["missing"]
     )
     assert "reference_changed" not in guarded["alerts"]
+    assert guarded["due"] == "2031-02-01"
 
 
 def test_investigation_inspection_only_uses_authorized_metadata(

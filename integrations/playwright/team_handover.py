@@ -187,8 +187,7 @@ def sample(home: Path) -> str:
         position = View(store, db, lead).meta["updated"]
     send("settings", who=person, successor=successor, position=position)
     timer.set(start + 86400 * 10**9)
-    with store.open() as db:
-        return board.html(View(store, db, successor).board(complete=True))
+    return board.html(engine.handover(store, successor))
 
 
 if __name__ == "__main__":

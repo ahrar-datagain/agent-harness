@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 
 from . import focus, measurement, workflows
 from .commands import (
@@ -103,6 +104,16 @@ class Change(View):
                     for member in prior
                     if member and member not in (writer, judge)
                 ]
+                if m["workflows"] and removed and not self.operator:
+                    require(
+                        not self.db.execute(
+                            """SELECT 1 FROM objections q JOIN events e ON e.seq=q.opened
+                         WHERE q.task=? AND q.closed IS NULL AND e.actor IN (SELECT value FROM json_each(?))
+                         LIMIT 1""",
+                            (target, canonical(removed)),
+                        ).fetchone(),
+                        "unresolved",
+                    )
         if op == "topic" and "editor" in doc:
             previous_editor = self.db.execute(
                 "SELECT editor FROM topics WHERE id=?", (target,)
@@ -114,6 +125,13 @@ class Change(View):
             ):
                 removed.append(previous_editor[0])
         # A failed check later in this transaction rolls the journal entry back.
+        acting_for_project = self.lead
+        if self.lead and op == "challenge":
+            acting_for_project = not self.db.execute(
+                """SELECT 1 FROM contributors WHERE task=? AND actor=?
+                UNION ALL SELECT 1 FROM tasks WHERE id=? AND reviewer=?""",
+                (target, self.actor, target, self.actor),
+            ).fetchone()
         params = (
             self.now,
             self.actor,
@@ -129,7 +147,7 @@ class Change(View):
                     "recorded_by": "operator"
                     if self.operator
                     else "lead"
-                    if self.lead
+                    if acting_for_project
                     else "participant",
                 }
             ),
@@ -253,6 +271,16 @@ class Change(View):
 
     def control(self, d: Doc, op: str) -> None:
         m = self.meta
+        if (
+            m["workflows"]
+            and m["successor"]
+            and (op in ("extend", "accept") or "successor" in d)
+        ):
+            self.db.execute(
+                """INSERT INTO prior_access SELECT ?,updated FROM project WHERE singleton=1
+                ON CONFLICT(actor) DO UPDATE SET through=excluded.through""",
+                (m["successor"],),
+            )
         if op == "accept":
             require(self.actor == m["successor"] and self.frozen, "successor")
             expected = self.db.execute(
@@ -511,6 +539,10 @@ class Change(View):
                     reviewer is not None or not self.meta["review"], "reviewer_missing"
                 )
             self.db.execute("UPDATE tasks SET reviewer=? WHERE id=?", (reviewer, name))
+            if self.meta["workflows"] and row.get("settled"):
+                self.db.execute(
+                    "UPDATE watched SET reviewer=? WHERE task=?", (reviewer, name)
+                )
             if reviewer and row["status"] == "reported":
                 # Bringing a separate reviewer onto an existing self-report
                 # opens that exact submission. It cannot certify itself.
@@ -611,28 +643,7 @@ class Change(View):
                 require(not t["assessment"], "already_assessed")
                 if t["workflow"]:
                     require(d.get("exposure") and d.get("evidence"), "exposure")
-                    if d["exposure"] == "fresh":
-                        require(
-                            not self.operator
-                            and not self.lead
-                            and self.actor != self.meta["successor"],
-                            "informed",
-                        )
-                        require(
-                            not self.db.execute(
-                                "SELECT 1 FROM question_reads WHERE actor=? AND task=? AND seq>?",
-                                (self.actor, name, t["last_pass"] or 0),
-                            ).fetchone(),
-                            "informed",
-                        )
-                        require(
-                            not self.db.execute(
-                                """SELECT 1 FROM events
-                        WHERE target=? AND actor=? AND kind='assess' AND seq>? AND seq<? LIMIT 1""",
-                                (name, self.actor, t["last_pass"] or 0, seq),
-                            ).fetchone(),
-                            "informed",
-                        )
+                    workflows.exposure(self, t, d, seq)
                 self.db.execute(
                     "INSERT INTO review_notes VALUES(?,?,?,?,?,?,?)",
                     (
@@ -652,6 +663,7 @@ class Change(View):
                     workflows.compare(d)
                     if d["verdict"] == "pass":
                         require(t["review_exposure"] == "fresh", "informed")
+                        workflows.check_role(self, t)
                         workflows.record_pass(self, t, seq)
                 self.db.execute(
                     "UPDATE proofs SET reviewed=?,verdict=?,judge=?,reason=? WHERE task=?",
@@ -897,6 +909,7 @@ def refresh(
     *,
     ticket_receipt: str | None = None,
     expected_ticket: str | None = None,
+    before_commit: Callable[[Doc], None] | None = None,
 ) -> Doc:
     """Bind the session to a reviewed task, never infer application from a read."""
     with store.open(write=True) as db:
@@ -965,7 +978,7 @@ def refresh(
             ON CONFLICT(actor) DO UPDATE SET task=excluded.task""",
             (who, name),
         )
-        return {
+        result: Doc = {
             **v.overview(),
             "task": v.one(name),
             **(
@@ -974,6 +987,9 @@ def refresh(
                 else {}
             ),
         }
+        if before_commit is not None:
+            before_commit(result)
+        return result
 
 
 def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
@@ -982,6 +998,7 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
         v = View(store, db, who, operator=operator)
         require(v.wide, "successor")
         report = v.board(complete=True, active=True)
+        report["open_only"] = True
         report["transfer"] = workflows.transfer(report)
         if who == v.meta["successor"] and v.frozen:
             db.execute(

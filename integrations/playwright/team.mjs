@@ -44,7 +44,7 @@ async function check(browser, width, report) {
       assert(await page.locator("#list").isVisible());
     }
     await page.locator("#policy").click();
-    assert.match(await page.locator("#coverage").innerText(), /0 unresolved actions/);
+    assert.match(await page.locator("#coverage").innerText(), /0 external actions to reconcile/);
     assert.match(await page.locator("#coverage").innerText(), /No T3 route/);
     assert.match(await page.locator("#coverage").innerText(), /Decisions and shared interfaces/);
     assert.match(await page.locator("#coverage").innerText(), /Reserved work/);
@@ -204,7 +204,10 @@ async function checkTransfer(browser, width, report) {
       return page.keyboard.press("Enter");
     };
     const fits = async () => assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), true);
-    assert.match(await controls.innerText(),/1 unresolved action · 1 challenged/);
+    assert.match(await controls.innerText(),/1 external action to reconcile · 1 challenged/);
+    assert.match(await page.locator("#handover").innerText(),/Overdue/);
+    assert.match(await page.locator("#handover").innerText(),/Due now/);
+    assert.equal(await page.getByRole("button",{name:/^Closed/}).count(),0);
     assert.match(await page.locator("#term").innerText(),/transfer due/);
     assert(await page.locator("#takeover").evaluate(e=>e.open));
     await act(page.locator("#policy"));
@@ -241,6 +244,7 @@ async function checkTransfer(browser, width, report) {
     await act(controls);
     await act(page.locator('[data-open="measure"]').first());
     assert.match(await detail.innerText(),/Verify the saved record from another account/);
+    assert.match(await detail.innerText(),/outgoing lead owns this work/);
     await act(controls);
     await act(page.locator('[data-open="inventory"]').last());
     assert.match(await detail.innerText(),/Read-only inventory/);

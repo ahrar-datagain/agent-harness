@@ -560,7 +560,8 @@
       .evidence-list dd { margin: 0; white-space: pre-line; font-variant-numeric: tabular-nums; }
       #takeover summary, .receipt summary { cursor: pointer; min-height: 44px; padding: 12px 0; font-weight: 600; }
       .receipt { overflow-wrap: anywhere; font-size: 14px; }
-      .receipt summary { color: var(--accent); }
+      .receipt summary { color: var(--ink); }
+      .receipt summary:hover { text-decoration: underline; }
       .receipt summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
       #takeover { padding-block: 0; }
       .steps li, .ledger > div, .prompt, .section, .evidence-list { overflow-wrap: anywhere; }
@@ -926,7 +927,7 @@
         box.append(
           el(
             "p",
-            c.unresolved + (c.unresolved === 1 ? " unresolved action · " : " unresolved actions · ") +
+            c.unresolved + (c.unresolved === 1 ? " external action to reconcile · " : " external actions to reconcile · ") +
               c.paused + (c.paused === 1 ? " paused task · " : " paused tasks · ") +
               c.returned + " handed back · " + c.recipients.length +
               (c.recipients.length === 1 ? " connected session" : " connected sessions"),
@@ -1005,7 +1006,7 @@
         $("takeover").hidden = false;
         $("takeover").open = p.state !== "active";
         $("takeover-title").textContent = "Handover · " + open.length + " open · " +
-          p.health.jobs_to_reconcile + (p.health.jobs_to_reconcile === 1 ? " unresolved action" : " unresolved actions") +
+          p.health.jobs_to_reconcile + (p.health.jobs_to_reconcile === 1 ? " external action to reconcile" : " external actions to reconcile") +
           " · " + questions.length + " challenged";
         host.append(el("p", p.successor
           ? "Next lead · " + member(p.successor, p.successor_label) + ". Review open actions before accepting."
@@ -1032,7 +1033,8 @@
         lane("Open objections", questions, t => t.questions[0].reason || "Review evidence");
         lane("Missing handoffs", needs, t => t.next_action || (!t.owner || t.owner_retired
           ? "Assign an owner" : "Choose an independent reviewer"));
-        lane("Deadlines", dates, t => date(t.due) + " · " + actor(t));
+        lane("Deadlines", dates, t => (t.overdue ? "Overdue · " : t.due === p.observed_at ?
+          "Due now · " : t.due_soon ? "Due soon · " : "") + date(t.due) + " · " + actor(t));
         lane("Cleanup reviews", duties, t => actor(t) + " · " + date(t.due));
         host.append(lanes,
           el("p","Read harness team inbox and harness team inspect before taking over."),
@@ -1212,6 +1214,8 @@
         if (t.read_only)
           n.append(el("p", t.workflow === "cleanup" ? "Read-only inventory. Removal requires separate approval." : "Read-only investigation.","dim"));
         if (t.lead_duty) n.append(el("p","This responsibility passes to the next lead.","dim"));
+        else if(p.state!=="active" && t.owner===p.lead && phase(t)!=="Closed")
+          n.append(el("p","The outgoing lead owns this work. Confirm a new owner after transfer.","emphasis"));
         if (t.linked_issue)
           n.append(el("p",t.linked_issue + " · last observed v" + t.linked_revision + ". Recheck ticket coverage before relying on it.","dim"));
         if (t.sample && t.sample.version === t.version) {
@@ -1368,7 +1372,8 @@
         const findings = el("details","","receipt");
         findings.open = t.status === "review" || t.status === "changes_requested";
         findings.append(el("summary", "Evidence and judgment" +
-          (t.first_assessment ? " · " + (t.application?.stance === "revise" ? "Assessment revised" : "Assessment recorded") : "")));
+            (t.first_assessment ? " · " + (!t.investigated ? "Earlier assessment" :
+              t.application?.stance === "revise" ? "Assessment revised" : "Assessment recorded") : "")));
         evidence.append(findings);
         if(t.stage) findings.append(card((t.note_stale ? "Earlier stage" : "Last reported stage") + " · " + t.stage,t.stage_revision));
         if(t.sample) {

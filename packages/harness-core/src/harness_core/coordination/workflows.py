@@ -234,18 +234,42 @@ def transfer_duties(v: View) -> None:
         (v.actor,),
     )
     v.db.execute(
-        """UPDATE tasks SET owner=:lead,reviewer=CASE WHEN reviewer=:lead THEN NULL ELSE reviewer END
+        """UPDATE tasks SET owner=:lead,seq=(SELECT updated FROM project),
+        reviewer=CASE WHEN reviewer=:lead THEN NULL ELSE reviewer END
         WHERE id IN (SELECT task FROM mandates WHERE lead_duty=1) AND NOT cancelled""",
         {"lead": v.actor},
     )
-    # A previous assignment of this role must not revive its application.
-    v.db.execute(
-        """UPDATE seen SET applied=0,version=0,disposition=NULL WHERE actor=? AND task IN
-        (SELECT task FROM mandates WHERE lead_duty=1)""",
-        (v.actor,),
+    # Keep the prior author's record. The acceptance event is a new revision,
+    # so no previous read, judgment, grant or submission can be reused.
+
+
+def exposure(v: View, t: Doc, d: Doc, seq: int) -> None:
+    """Reject known conflicts even if the participant labels their view fresh."""
+    require(d.get("exposure") in ("fresh", "informed"), "exposure")
+    if d["exposure"] == "informed":
+        return
+    check_role(v, t)
+    boundary = max(t["created"], t.get("last_pass") or 0)
+    require(
+        not v.db.execute(
+            """SELECT 1 FROM events WHERE target=:task AND actor=:actor AND seq>=:first AND seq<:current
+            AND kind IN ('challenge','answer','resolve','examine','assess','apply','investigate')
+        LIMIT 1""",
+            {"actor": v.actor, "first": boundary, "task": t["id"], "current": seq},
+        ).fetchone(),
+        "informed",
     )
-    v.db.execute("""UPDATE mandates SET finding=NULL,applied_at=NULL
-        WHERE lead_duty=1 AND next_due IS NULL""")
+
+
+def check_role(v: View, t: Doc) -> None:
+    require(
+        not v.wide
+        and not v.db.execute(
+            "SELECT 1 FROM prior_access WHERE actor=? AND through>=?",
+            (v.actor, max(t["created"], t.get("last_pass") or 0)),
+        ).fetchone(),
+        "informed",
+    )
 
 
 def amend(v: View, t: Doc, d: Doc, op: str) -> None:
@@ -284,6 +308,7 @@ def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
     if op == "examine":
         require(t["questions"] and v.actor in (t["owner"], t["reviewer"]), "challenge")
         require(not t["examined"], "already_assessed")
+        exposure(v, t, d, seq)
         v.db.execute(
             """INSERT INTO question_reads VALUES(?,?,?,?)
            ON CONFLICT(actor,task) DO UPDATE SET version=excluded.version,seq=excluded.seq""",
@@ -297,6 +322,11 @@ def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
         )
         v.db.execute("INSERT INTO objections(opened,task) VALUES(?,?)", (seq, name))
         if t["questions"]:
+            # A second question must be examined on its own merits. Keep
+            # existing replies valid for the version they actually address.
+            v.db.execute(
+                "UPDATE mandates SET finding_version=NULL WHERE task=?", (name,)
+            )
             return
     else:
         item = v.db.execute(
@@ -327,6 +357,11 @@ def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
             and item["role"] == "lead"
             and item["former"]
             and item["respondent"] != v.actor
+            and v.actor not in (t["owner"], t["reviewer"])
+            and not v.db.execute(
+                "SELECT 1 FROM contributors WHERE task=? AND actor IN (?,?) LIMIT 1",
+                (name, v.actor, item["actor"]),
+            ).fetchone()
         )
         require(v.operator or item["actor"] == v.actor or inherited, "challenger")
         require(
@@ -395,7 +430,7 @@ def investigate(v: View, t: Doc, d: Doc, seq: int) -> None:
     require(not t.get("next_due"), "cycle")
     require(not t["investigated"], "already_assessed")
     require(not t["current_proof"] and not t["waiting"], "held")
-    require(d.get("exposure") in ("fresh", "informed"), "exposure")
+    exposure(v, t, d, seq)
     record(d.get("trace"), TRACES)
     v.db.execute(
         "UPDATE mandates SET finding=?,finding_version=?,applied_at=NULL WHERE task=?",
