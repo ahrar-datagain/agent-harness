@@ -267,52 +267,221 @@ def peer(v: View, receiver: str) -> bool:
     )
 
 
+def format_deltas(
+    v: View,
+    requests: list[tuple[str, int, int]],
+    *,
+    limit: int = 8,
+) -> dict[str, str]:
+    """Batch concise, leak-screened, role-aware deltas in constant SQL queries.
+
+    Never exposes raw objective prose, private notes, or an author's conclusion
+    to a blind independent reviewer. Statement count stays O(1) regardless of
+    recipient count.
+    """
+    head = v.meta["updated"]
+    size = positive(limit)
+    valid: dict[str, tuple[int, int]] = {}
+    for recipient, since, through in requests:
+        if 0 <= since < through <= head:
+            valid[recipient] = (since, through)
+    if not valid:
+        return {}
+
+    lead = v.meta["lead"]
+    successor = v.meta["successor"]
+    op_actor = v.actor if v.operator else None
+
+    # Query 1: resolve membership, visibility width, and blind-review status for all recipients at once.
+    eligible: list[Doc] = []
+    meta_by_actor: dict[str, tuple[bool, bool, int, int]] = {}
+    for row in v.db.execute(
+        """SELECT
+             j.value AS actor,
+             (
+               j.value = :lead
+               OR (:next IS NOT NULL AND j.value = :next)
+               OR (:op_actor IS NOT NULL AND j.value = :op_actor)
+             ) AS wide,
+             (
+               EXISTS(SELECT 1 FROM tasks WHERE owner = j.value)
+               OR EXISTS(SELECT 1 FROM tasks WHERE reviewer = j.value)
+               OR EXISTS(SELECT 1 FROM topics WHERE editor = j.value)
+             ) AS member,
+             EXISTS(
+               SELECT 1
+               FROM tasks t
+               JOIN proofs p ON p.task = t.id
+               LEFT JOIN review_notes n
+                 ON n.task = t.id AND n.submission = p.submitted AND n.actor = j.value
+               WHERE t.reviewer = j.value
+                 AND t.cancelled = 0
+                 AND p.verdict IS NULL
+                 AND n.actor IS NULL
+             ) AS needs_blind
+           FROM json_each(:actors) j""",
+        {
+            "actors": json.dumps(list(valid.keys())),
+            "lead": lead,
+            "next": successor,
+            "op_actor": op_actor,
+        },
+    ):
+        wide = bool(row["wide"])
+        if not (wide or row["member"]):
+            continue
+        actor = str(row["actor"])
+        since, through = valid[actor]
+        meta_by_actor[actor] = (
+            wide,
+            (not wide) and bool(row["needs_blind"]),
+            since,
+            through,
+        )
+        eligible.append(
+            {
+                "actor": actor,
+                "since": since,
+                "through": through,
+                "wide": 1 if wide else 0,
+            }
+        )
+    if not eligible:
+        return {}
+
+    # Query 2: loose-index-scan each distinct (since, through) window (at most :size PK seeks per window),
+    # compute IMPACT once over the distinct window events, and emit scoped deltas per recipient.
+    rows_by_actor: dict[str, list[tuple[str, str]]] = {}
+    end_by_actor: dict[str, int] = {}
+    for row in v.db.execute(
+        """WITH RECURSIVE
+           reqs(actor, since, through, wide) AS MATERIALIZED (
+             SELECT
+               j.value->>'actor',
+               CAST(j.value->>'since' AS INTEGER),
+               CAST(j.value->>'through' AS INTEGER),
+               CAST(j.value->>'wide' AS INTEGER)
+             FROM json_each(:reqs) j
+           ),
+           win(since, through) AS MATERIALIZED (
+             SELECT DISTINCT since, through FROM reqs
+           ),
+           step(since, through, n, seq) AS (
+             SELECT w.since, w.through, 1,
+                    (SELECT e.seq FROM events e WHERE e.seq > w.since AND e.seq <= w.through ORDER BY e.seq LIMIT 1)
+             FROM win w
+             UNION ALL
+             SELECT s.since, s.through, s.n + 1,
+                    (SELECT e.seq FROM events e WHERE e.seq > s.seq AND e.seq <= s.through ORDER BY e.seq LIMIT 1)
+             FROM step s
+             WHERE s.seq IS NOT NULL AND s.n < :size
+           ),
+           win_events(since, through, seq) AS MATERIALIZED (
+             SELECT since, through, seq FROM step WHERE seq IS NOT NULL
+           ),
+           win_end(since, through, end_pos) AS MATERIALIZED (
+             SELECT since, through, max(seq) FROM win_events GROUP BY since, through
+           ),
+           window AS MATERIALIZED (
+             SELECT e.seq, e.kind, e.target, e.actor, e.ts,
+                    CASE WHEN e.kind IN ('assign','topic') THEN json_extract(e.detail,'$.removed') END AS removed
+             FROM (SELECT DISTINCT seq FROM win_events) ds
+             JOIN events e ON e.seq = ds.seq
+           ),
+           changed(seq, task) AS (
+             SELECT w.seq, t.id FROM window w JOIN tasks t ON w.target = t.id
+             WHERE w.kind NOT IN ('topic','settings','init','handover','accept','extend','label')
+             UNION
+             SELECT w.seq, n.task FROM window w JOIN needs n ON n.topic = w.target WHERE w.kind = 'topic'
+             UNION
+             SELECT w.seq, n.task FROM window w JOIN topics g ON g.id = 'goal.' || w.target AND g.origin = 'outcome'
+             JOIN needs n ON n.topic = g.id WHERE w.kind IN ('correct','pause','resume','return','cancel','challenge','resolve')
+             UNION
+             SELECT c.seq, r.task FROM changed c JOIN requires r ON c.task = r.upstream
+             JOIN window w ON w.seq = c.seq
+             WHERE w.kind IN ('topic','ticket','assign','bind','correct','pause','resume','cancel','submit','review',
+                              'plan','protect','reference','challenge','resolve','return','renew')
+           ),
+           affected(seq, recipient, task) AS (
+             SELECT c.seq, t.owner, c.task FROM changed c JOIN tasks t ON t.id = c.task WHERE t.owner IS NOT NULL
+             UNION ALL SELECT c.seq, t.reviewer, c.task FROM changed c JOIN tasks t ON t.id = c.task WHERE t.reviewer IS NOT NULL
+             UNION ALL SELECT w.seq, t.editor, NULL FROM window w JOIN topics t ON w.target = t.id WHERE w.kind = 'topic' AND t.editor IS NOT NULL
+             UNION ALL SELECT w.seq, :next, NULL FROM window w WHERE :next IS NOT NULL AND w.kind IN ('handover','settings')
+             UNION ALL SELECT w.seq, j.value, '' FROM window w JOIN json_each(w.removed) j
+           ),
+           scoped(actor, seq, kind, target, end_pos) AS (
+             SELECT r.actor, w.seq, w.kind, w.target, we_end.end_pos
+             FROM reqs r
+             JOIN win_events we ON we.since = r.since AND we.through = r.through
+             JOIN win_end we_end ON we_end.since = r.since AND we_end.through = r.through
+             JOIN window w ON w.seq = we.seq
+             WHERE r.wide = 1
+             UNION
+             SELECT r.actor, w.seq,
+                    CASE WHEN a.task = '' THEN 'assignment_changed'
+                         WHEN w.kind IN ('accept','extend') THEN w.kind
+                         WHEN w.kind = 'topic' THEN 'input_changed'
+                         WHEN w.target = a.task THEN w.kind ELSE 'dependency_changed' END,
+                    CASE WHEN a.task = '' THEN 'project' ELSE coalesce(a.task, w.target) END,
+                    we_end.end_pos
+             FROM reqs r
+             JOIN win_events we ON we.since = r.since AND we.through = r.through
+             JOIN win_end we_end ON we_end.since = r.since AND we_end.through = r.through
+             JOIN window w ON w.seq = we.seq
+             JOIN affected a ON a.seq = w.seq AND a.recipient = r.actor
+             WHERE r.wide = 0
+             UNION
+             SELECT r.actor, w.seq, w.kind, w.target, we_end.end_pos
+             FROM reqs r
+             JOIN win_events we ON we.since = r.since AND we.through = r.through
+             JOIN win_end we_end ON we_end.since = r.since AND we_end.through = r.through
+             JOIN window w ON w.seq = we.seq
+             WHERE r.wide = 0 AND w.kind IN ('accept', 'extend')
+           )
+           SELECT actor, seq, kind, target, end_pos
+           FROM scoped
+           ORDER BY actor, seq, target""",
+        {"reqs": json.dumps(eligible), "size": size, "next": successor},
+    ):
+        actor = str(row["actor"])
+        rows_by_actor.setdefault(actor, []).append(
+            (str(row["kind"]), str(row["target"]))
+        )
+        end_by_actor[actor] = int(row["end_pos"])
+
+    generation = v.meta["generation"]
+    out: dict[str, str] = {}
+    for actor, events in rows_by_actor.items():
+        _wide, needs_blind, since, through = meta_by_actor[actor]
+        end_pos = end_by_actor[actor]
+        seen_pairs: list[str] = []
+        for kind, subject in events:
+            label = f"{kind} on {subject}"
+            if label not in seen_pairs:
+                seen_pairs.append(label)
+            if len(seen_pairs) >= 5:
+                break
+        summary = ", ".join(seen_pairs)
+        if end_pos < through or len(events) > len(seen_pairs):
+            summary += " (+more)"
+        guidance = (
+            "Assess independently before opening author notes, then run harness team inbox --ack."
+            if needs_blind
+            else "Run harness team inbox --ack then harness team brief."
+        )
+        out[actor] = (
+            f"Harness delta (g{generation}, pos {since + 1}..{end_pos}): {summary}. {guidance}"
+        )
+    return out
+
+
 def format_delta(
     v: View, recipient: str, since: int, through: int, *, limit: int = 8
 ) -> str:
-    """Concise, leak-screened, role-aware delta for authorized participants.
-
-    Never exposes raw objective prose, private notes, or an author's conclusion
-    to a blind independent reviewer.
-    """
-    if through <= since:
-        return ""
-    target_view = v if recipient == v.actor else View(v.store, v.db, recipient)
-    try:
-        target_view.allowed()
-    except Exception:
-        return ""
-    page = changes(target_view, since, limit, through)
-    events: list[Doc] = page["events"]
-    if not events:
-        return ""
-    seen_pairs: list[str] = []
-    for ev in events:
-        label = f"{ev['event']} on {ev['subject']}"
-        if label not in seen_pairs:
-            seen_pairs.append(label)
-        if len(seen_pairs) >= 5:
-            break
-    summary = ", ".join(seen_pairs)
-    if page["more"] or len(events) > len(seen_pairs):
-        summary += " (+more)"
-    # Role-aware next hint: preserve blind-review separation for unassessed reviewers.
-    needs_blind = False
-    if not target_view.wide:
-        needs_blind = bool(
-            v.db.execute(
-                """SELECT 1 FROM tasks t JOIN proofs p ON p.task=t.id
-                LEFT JOIN review_notes n ON n.task=t.id AND n.submission=p.submitted AND n.actor=:me
-                WHERE t.reviewer=:me AND t.cancelled=0 AND p.verdict IS NULL AND n.actor IS NULL LIMIT 1""",
-                {"me": recipient},
-            ).fetchone()
-        )
-    guidance = (
-        "Assess independently before opening author notes, then run harness team inbox --ack."
-        if needs_blind
-        else "Run harness team inbox --ack then harness team brief."
+    """Concise, leak-screened, role-aware delta for one authorized participant."""
+    return format_deltas(v, [(recipient, since, through)], limit=limit).get(
+        recipient, ""
     )
-    return f"Harness delta (g{target_view.meta['generation']}, pos {since + 1}..{page['position']}): {summary}. {guidance}"
 
 
 def auto_register(v: View, thread: str) -> bool:

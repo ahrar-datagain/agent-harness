@@ -382,3 +382,197 @@ def test_closed_history_does_not_hide_the_first_overdue_work(tmp_path: Path) -> 
             assert any("awake_" in t for t in plans)
             assert not any("SCAN watched" in t for t in plans)
             assert len({item["id"] for item in due}) == len(due)
+
+
+def test_format_deltas_batched_constant_sql_and_outside_write_txn(
+    tmp_path: Path,
+) -> None:
+    from contextlib import contextmanager
+
+    from harness_core.coordination import delivery
+    from harness_core.coordination.store import actor_for_thread
+
+    root = tmp_path / "work"
+    root.mkdir()
+    store = Store(paths.resolve({"HOME": str(tmp_path)}), root)
+    lead_thread = "t3-lead"
+    lead_actor = actor_for_thread(lead_thread)
+    writer_thread = "t3-writer"
+    writer_actor = actor_for_thread(writer_thread)
+    reviewer_thread = "t3-reviewer"
+    reviewer = actor_for_thread(reviewer_thread)
+    commands.initialize(store, lead_actor, name="example", host_project="proj-1")
+    engine.execute(
+        store,
+        lead_actor,
+        {
+            "op": "settings",
+            "generation": 1,
+            "position": 1,
+            "request": "enable-delivery",
+            "delivery": True,
+        },
+    )
+    # Create one submitted task with an unassessed blind reviewer and one regular task.
+    engine.execute(
+        store,
+        lead_actor,
+        {
+            "op": "work",
+            "id": "blind-task",
+            "generation": 1,
+            "request": "w-blind",
+            "objective": "SECRET_OBJECTIVE_DO_NOT_LEAK",
+            "done_when": "Tests pass",
+            "owner": writer_actor,
+            "reviewer": reviewer,
+        },
+    )
+    with store.open(write=True) as db:
+        head = db.execute("SELECT updated FROM project").fetchone()[0]
+        db.execute(
+            """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+               VALUES('blind-task',?,?,?,'ev','SECRET_AUTHOR_CONCLUSION',NULL,NULL,NULL)""",
+            (head, head, writer_actor),
+        )
+        # Seed 1,000 distinct routed recipients with their own tasks and events.
+        start = head + 1
+        recipients: list[tuple[str, str, int, int]] = [
+            (lead_actor, lead_thread, 0, head),
+            (writer_actor, writer_thread, 0, head),
+            (reviewer, reviewer_thread, 0, head),
+        ]
+        for idx in range(997):
+            thread_id = f"t3-worker-{idx}"
+            actor = actor_for_thread(thread_id)
+            seq = start + idx
+            recipients.append((actor, thread_id, seq - 1, seq))
+            tid = f"bulk-{idx}"
+            db.execute(
+                "INSERT INTO events VALUES(?,1,?,1,'work',?,?,?,?)",
+                (seq, lead_actor, tid, f"req-bulk-{idx}", "fp", "{}"),
+            )
+            db.execute(
+                """INSERT INTO tasks(id,created,seq,parent,owner,reviewer,objective,done_when,ticket,due,hold,cancelled,input_pins)
+                   VALUES(?,?,?,NULL,?,NULL,'Task','Done',NULL,NULL,NULL,0,'[]')""",
+                (tid, seq, seq, actor),
+            )
+        final_head = start + 997 - 1
+        db.execute("UPDATE project SET updated=?", (final_head,))
+        db.execute("UPDATE relay SET cursor=?", (final_head,))
+        for actor, thread_id, since, _through in recipients[:60]:
+            db.execute(
+                "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)",
+                (actor, thread_id),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO sessions(actor,announced,generation,hinted) VALUES(?,?,1,?)",
+                (actor, since, since),
+            )
+
+    def measure_batch(reqs: list[tuple[str, int, int]]) -> tuple[int, dict[str, str]]:
+        sql: list[str] = []
+        with store.open() as db:
+            v = View(store, db, lead_actor)
+            db.set_trace_callback(sql.append)
+            try:
+                out = updates.format_deltas(v, reqs)
+            finally:
+                db.set_trace_callback(None)
+        return len(sql), out
+
+    one_sql, one_out = measure_batch([(writer_actor, 0, final_head)])
+    two_sql, two_out = measure_batch(
+        [(writer_actor, 0, final_head), (reviewer, 0, final_head)]
+    )
+    skew_sql, skew_out = measure_batch(
+        [(actor, 0, final_head) for actor, _, _, _ in recipients]
+        + [(digest("outsider"), 0, final_head)]
+    )
+    distinct_sql, distinct_out = measure_batch(
+        [(actor, since, through) for actor, _, since, through in recipients]
+        + [(digest("outsider"), 0, final_head)]
+    )
+    assert one_sql == two_sql == skew_sql == distinct_sql == 2
+    assert len(distinct_out) == 1000
+    assert digest("outsider") not in distinct_out
+    assert one_out[writer_actor] == two_out[writer_actor] == skew_out[writer_actor]
+    assert "Assess independently before opening author notes" in distinct_out[reviewer]
+    assert "SECRET_OBJECTIVE_DO_NOT_LEAK" not in distinct_out[reviewer]
+    assert "SECRET_AUTHOR_CONCLUSION" not in distinct_out[reviewer]
+    assert "(+more)" in skew_out[lead_actor]
+
+    with store.open() as db:
+        v = View(store, db, lead_actor)
+        for actor, _, since, through in recipients[:5]:
+            assert updates.format_delta(v, actor, since, through) == distinct_out[actor]
+
+    # Verify public delivery.relay runs zero delta SQL inside any write transaction and
+    # constant SQL across 1 recipient vs 50 recipients.
+    orig_open = store.open
+
+    def measure_relay(limit: int) -> tuple[int, int, list[Doc]]:
+        with store.open(write=True) as db:
+            db.execute("DELETE FROM outbox")
+            for actor, _, _, through in recipients[:60]:
+                db.execute(
+                    "INSERT INTO outbox(actor,upto,status,retry,next_retry_at) VALUES(?,?,'ready',0,0)",
+                    (actor, through),
+                )
+        write_sql: list[str] = []
+        read_sql: list[str] = []
+        delivered_notices: list[Doc] = []
+
+        @contextmanager
+        def tracked(*, write: bool = False):
+            with orig_open(write=write) as db:
+                sink = write_sql if write else read_sql
+                db.set_trace_callback(sink.append)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+
+        def fake_transport(payload: Doc) -> Doc:
+            if payload.get("inspect"):
+                return {
+                    "items": [
+                        {
+                            "threadId": n["threadId"],
+                            "verified": True,
+                            "status": "running",
+                        }
+                        for n in payload["notices"]
+                    ]
+                }
+            delivered_notices.extend(payload["notices"])
+            return {
+                "items": [
+                    {
+                        "threadId": n["threadId"],
+                        "delivery": "steered",
+                        "runId": "run-1",
+                        "messageId": f"msg-{i}",
+                    }
+                    for i, n in enumerate(payload["notices"])
+                ]
+            }
+
+        store.open = tracked  # type: ignore[method-assign]
+        try:
+            summary = delivery.relay(
+                store, lead_actor, limit=limit, transport=fake_transport
+            )
+        finally:
+            store.open = orig_open  # type: ignore[method-assign]
+        assert summary["steered"] == limit
+        return len(write_sql), len(read_sql), delivered_notices
+
+    w1, r1, notices1 = measure_relay(1)
+    w50, r50, notices50 = measure_relay(50)
+    assert len(notices1) == 1 and len(notices50) == 50
+    assert r1 == r50  # constant read-only SQL (1 View + 2 format_deltas + 1 backlog)
+    assert w50 == w1  # constant write-txn SQL regardless of recipient count
+    assert all(
+        str(n.get("text", "")).startswith("Harness delta (g1,") for n in notices50
+    )

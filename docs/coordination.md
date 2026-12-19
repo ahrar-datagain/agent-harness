@@ -475,24 +475,30 @@ acting, even after reading a notice.
 
 ## Lead terms and project settings
 
-Run `harness team --operator configure` to change the term, advance notice, routing,
-successor, model choice, simultaneous pending launches, independent review
-and active delivery. Changes use the project position displayed on read.
-A stale configuration form cannot overwrite a newer decision.
-`harness team --operator settings --help` shows individual controls.
-Choose the exact model and provider instance offered by the host.
-Use `--model-options` with a JSON object of supported strings and booleans.
-A changed provider, model, options, routing or budget invalidates an
+An active lead can update settings directly (`harness team settings --help`),
+register a verified standby (`harness team standby --thread THREAD`),
+initiate a `handover`, refresh an expired term (`check-in` or `extend`),
+and `approve` effects without requiring an external `--operator` terminal.
+Use `harness team --operator configure` or `harness team --operator settings`
+when an operator explicitly overrides configuration, rotates generation with
+`--operator extend`, or updates settings out of band. Changes use the project
+position displayed on read so a stale configuration form cannot overwrite a
+newer decision. Choose the exact model and provider instance offered by the
+host, and use `--model-options` with a JSON object of supported strings and
+booleans. A changed provider, model, options, routing or budget invalidates an
 unconsumed launch packet. Confirm the original attempt at the host before
 releasing the reservation. Only a fresh authorization allows another start.
 
-The default term is 24 hours from appointment. A provider restart or
-compaction never resets it. At expiry the next covered action holds new
-lead commitments. It does not kill a running job, automatically assign
-another person or wake a settled thread. An operator can name a successor
-before expiry. A lead can initiate an early transfer to that nominee with
-`handover`. If no successor is available, the project reports the hold.
-An operator can explicitly `extend` the term with a reason.
+The default review term is 24 hours from appointment. A provider restart or
+compaction never resets it. Reaching the review date (`transfer_due`) does
+**not** freeze ongoing work or block lead commitments, and never requires
+asking the owner to open a terminal for `--operator extend`. When the review
+window elapses while the incumbent remains active, `harness team check-in`
+refreshes the review window at the same generation while preserving open jobs,
+claims, approvals and any verified standby. Only an explicit in-flight
+`handover` (`state=preparing`) holds new outgoing-lead commitments until the
+nominated successor completes `inspect` and `accept`. An operator can still
+run `--operator extend` explicitly to advance generation with a reason.
 By default the next covered provider event warns one hour before a lead or
 task deadline. Use `settings --notice-hours` to adjust the warning. Overdue
 tasks name the lead as escalation contact. A dormant provider needs an
@@ -519,9 +525,9 @@ external event before it can display a new warning.
 
 ## External actions
 
-Use `prepare` with a stable action and exact target. The operator reads
-the proposal on the current task and approves that exact effect using
-`--operator approve`. The worker runs `begin` with the effect ID before
+Use `prepare` with a stable action and exact target. The lead or operator reads
+the proposal on the current task and approves that exact effect using `approve`
+(or `--operator approve`). The worker runs `begin` with the effect ID before
 submitting the operation once through its approved destination. Only the
 first reservation supplies the action. The destination must enforce its
 own current permission, version and idempotency key. A reservation is a

@@ -31,7 +31,7 @@ from .store import (
     require,
     unique,
 )
-from .updates import format_delta, member, prepare_outbox
+from .updates import format_deltas, member, prepare_outbox
 from .view import View
 
 NOTICE = "A shared Harness input changed. Read harness team inbox --ack through the last page, then harness team brief. Recheck affected work before acting. A notice grants no authority."
@@ -201,10 +201,17 @@ def _ready(
                 params,
             )
         ]
+        host_project = v.meta["host_project"]
+    if items:
+        with store.open() as db:
+            rv = View(store, db, who, operator=operator)
+            deltas = format_deltas(
+                rv,
+                [(e["actor"], e["announced"], e["upto"]) for e in items],
+            )
         for entry in items:
-            delta = format_delta(v, entry["actor"], entry["announced"], entry["upto"])
-            entry["text"] = delta or NOTICE
-        return v.meta["host_project"], items, pos
+            entry["text"] = deltas.get(entry["actor"]) or NOTICE
+    return host_project, items, pos
 
 
 def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc], int]:
