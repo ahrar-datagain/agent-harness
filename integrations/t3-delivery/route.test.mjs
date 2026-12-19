@@ -338,3 +338,29 @@ test("distinguish the saved model from a different active model",async()=>{
   assert.equal(observed.requestedModel,"first-request");
   assert.equal(observed.model,"model-a");
 });
+
+test("verify personal work from the active human request by attribution only", async()=>{
+  const direct={...proof,purpose:"direct"};
+  const personal={...root,createdBy:"user",creationSource:"web"};
+  const source={...opening,createdBy:"user",senderThreadId:undefined,creationSource:"web",messageId:"private-id",runId:"turn",text:"X"};
+  const response=await deliverPage(async(name,d)=>{
+    assert.equal(name,"t3_thread_read");
+    assert.equal(d.maxCharsPerItem,1);
+    return {thread:personal,items:[{...source,messageId:"older"},source,opening]};
+  },direct);
+  assert.equal(response.direct,keyOf("private-id"));
+  assert.equal(JSON.stringify(response).includes("private-id"),false);
+  for (const [thread,first] of [[root,source],[personal,opening],[personal,{...source,runId:"previous"}],
+    [personal,{...source,visibility:"inherited"}],[personal,{...source,senderThreadId:"partner"}],
+    [{...personal,relationshipToParent:"subagent"},source],[{...personal,worktreePath:"/other"},source]]) {
+    await assert.rejects(deliverPage(async()=>({thread,items:[first]}),direct));
+  }
+  let reads=0;
+  const continued=await deliverPage(async(name,d)=>{
+    reads++;
+    return {thread:personal,items:d.beforePosition===10?[source]:[{...source,createdBy:"agent"}],
+      earlierPosition:reads===1?10:null};
+  },direct);
+  assert.equal(continued.direct,response.direct);
+  assert.equal(reads,2);
+});

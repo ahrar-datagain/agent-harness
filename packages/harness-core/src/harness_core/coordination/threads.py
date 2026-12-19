@@ -755,3 +755,83 @@ def roster(store: Store, who: str, after: int, limit: int, position: int | None)
         "lead_owned": [t["id"] for t in rows if t["owner"] == v.meta["lead"]],
         "note": "Host presence and task status are separate. Pending host matches are hints only. Verify an original attempt before replacing anyone.",
     }
+
+
+def take(
+    store: Store,
+    who: str,
+    objective: str,
+    done_when: str,
+    claims: list[str],
+    workflow: str,
+) -> Doc:
+    """Start work in a human-created thread without impersonating the project lead.
+
+    Prove the actor and source independently of tool input. Do not copy any
+    prompt. A worker already under an assignment cannot discard its limits.
+    """
+    from .commands import check_fields, names
+    from .engine import Change
+
+    require(workflow in ("change", "journey", "diagnosis"), "workflow")
+    require((workflow == "diagnosis") == (not claims), "claims")
+    with store.open() as db:
+        initial = View(store, db, who)
+        require(not initial.wide and enabled(initial), "thread_origin")
+        project = initial.meta["host_project"]
+    proof = _verify(store, project, who, "direct")
+    source = opaque(proof.get("direct"))
+    tag = digest(["direct", initial.meta["instance"], who, source])
+    name = "direct-" + tag[:20]
+    with store.open(write=True) as db:
+        v = Change(store, db, who)
+        require(
+            not v.wide
+            and enabled(v)
+            and v.meta["instance"] == initial.meta["instance"]
+            and v.meta["generation"] == initial.meta["generation"],
+            "changed",
+        )
+        doc: Doc = {
+            "op": "plan",
+            "workflow": workflow,
+            "generation": v.meta["generation"],
+            "source": "T3 user request " + source[:20],
+            "id": name,
+            "request": tag,
+            "objective": objective,
+            "done_when": done_when,
+            "owner": "self",
+            "claims": names(claims),
+        }
+        check_fields(doc)
+        if v.meta["member"]:
+            prior = db.execute(
+                """SELECT 1 FROM tasks t JOIN events e ON e.seq=t.created
+                WHERE t.id=? AND t.owner=? AND e.actor=? AND e.request=? AND NOT t.cancelled""",
+                (name, who, who, tag),
+            ).fetchone()
+            if not prior:
+                # A non-urgent claim never displaces a current assignment or
+                # reviewer. A completed personal submission can await review.
+                require(
+                    not db.execute(
+                        """SELECT 1 FROM tasks t
+                  LEFT JOIN proofs p ON p.task=t.id JOIN events origin ON origin.seq=t.created
+                  WHERE t.owner=? AND t.cancelled=0 AND t.settled=0 AND NOT (
+                    json_extract(origin.detail,'$.recorded_by') IS 'direct'
+                    AND p.version IS NOT NULL AND p.version=t.seq AND p.author=t.owner
+                    AND p.verdict IS NOT 'fail' AND t.hold IS NULL)
+                  UNION ALL SELECT 1 FROM tasks WHERE reviewer=? AND NOT cancelled AND NOT settled LIMIT 1""",
+                        (who, who),
+                    ).fetchone()
+                    and not db.execute(
+                        """SELECT 1 FROM watched w JOIN invalidated i ON i.epoch=w.epoch
+                        WHERE w.owner=? OR w.reviewer=? LIMIT 1""",
+                        (who, who),
+                    ).fetchone(),
+                    "already_assigned",
+                )
+        result = v.execute(doc, "plan", direct=True)
+        updates.register(v, _thread(who))
+        return {**result, "id": name, "generation": v.meta["generation"]}

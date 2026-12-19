@@ -811,3 +811,184 @@ def test_join_acknowledges_only_its_own_start_and_never_steers_itself(
         "extend", operator=True, position=h.snapshot()["position"], reason="new term"
     )
     assert threads.join(h.store, who, pkt["effects"][0])["replayed"]
+
+
+def test_owner_started_design_needs_no_lead_assignment(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = host
+    monkeypatch.setenv("T3CODE_THREAD_ID", "personal")
+    who = actor_for_thread("personal")
+    h.origins["personal"] = {"direct": digest("person-message")}
+
+    def cli(*args: str, exit: int = 0) -> Doc:
+        assert main(["team", *args]) == exit
+        capture = capsys.readouterr()
+        return json.loads(capture.err if exit else capture.out)
+
+    def denied(name: str, fields: Doc) -> bool:
+        return "deny" in str(h.hook("PreToolUse", tool_name=name, tool_input=fields))
+
+    for tool in (
+        "ask_question",
+        "Run ask_question",
+        "Run html_preview",
+        "Run html_render",
+        "t3-code.html_preview",
+        "mcp__t3_code__html_render",
+    ):
+        assert not denied(tool, {})
+    assert not denied(
+        "call_mcp_tool",
+        {"ServerName": "t3-code", "ToolName": "ask_question", "Arguments": "{}"},
+    )
+    assert denied("Edit", {"file_path": "private.ts"})
+    assert "team take" in str(h.hook("SessionStart"))
+    args = [
+        "take",
+        "--workflow",
+        "journey",
+        "--claims",
+        "independent.draft",
+        "--objective",
+        "Design a private UI",
+        "--done-when",
+        "Verify the document on a fresh read",
+    ]
+    before = h.snapshot()["position"]
+    result = cli(*args)
+    assert result["generation"] == 1 and result["position"] == before + 1
+    task = result["id"]
+    row = result["assignment"]["task"]
+    assert (
+        row["owner"] == who
+        and row["change_origin"] == "direct"
+        and row["status"] == "investigate"
+    )
+    assert row["claims"] == ["independent.draft"] and result["replayed"] is False
+    assert (
+        cli(*args)["replayed"]
+        and cli("brief", "release", exit=3)["code"] == "team_not_assigned"
+    )
+    assert {t["id"] for t in cli("board", "--json")["tasks"]} == {task}
+    assert (
+        cli(*args[:-1], "Changed requirement", exit=3)["code"] == "team_request_reused"
+    )
+    h.origins["personal"]["direct"] = digest("different-request")
+    assert cli(*args, exit=3)["code"] == "team_already_assigned"
+
+    def change(op: str, **fields: Any) -> Doc:
+        return engine.execute(
+            h.store,
+            who,
+            dict(
+                op=op,
+                id=task,
+                generation=1,
+                request=op,
+                version=row["version"],
+                **fields,
+            ),
+        )
+
+    change(
+        "investigate",
+        note="Observed missing interactions",
+        exposure="fresh",
+        evidence="Visible flow",
+        counterexample="Existing form",
+        reconsider="Clickable output",
+        trace={"producer": "saved design", "consumer": "reviewer", "test": "reload"},
+    )
+    change(
+        "apply",
+        note="Check a private version",
+        evidence="user request",
+        stance="retain",
+    )
+    assert not denied("write_file", {"file_path": "draft.html"})
+    assert not denied("run_command", {"CommandLine": "colophon site publish --help"})
+    assert denied("create_threads", {"threads": []})
+    perf = dict(active_ms=1, wait_ms=2, actions=3, reentries=0, backtracks=0)
+    change(
+        "submit",
+        evidence="checked",
+        result="Reviewed preview",
+        outcome_proof={
+            "revision": "draft-1",
+            "persona": "design reviewer",
+            "task": "find a file",
+            "visible": "shown",
+            "persisted": "reloaded",
+            "next_reader": "another reviewer",
+            "failure": "offline",
+            "retry": "reconnected",
+            "denial": "private only",
+            "before": perf,
+            "after": perf,
+        },
+    )
+    completed = cli("brief", task)["task"]
+    assert (
+        completed["status"] == "reassign"
+        and not completed["proved"]
+        and not completed["verdict"]
+    )
+    assert denied("write_file", {"file_path": "second.html"})
+    assert (
+        cli(
+            "assign",
+            task,
+            "--version",
+            str(row["version"]),
+            "--owner",
+            "self",
+            "--generation",
+            "1",
+            exit=3,
+        )["code"]
+        == "team_lead_only"
+    )
+    assert h.snapshot()["tasks"][0]["owner"] == LEAD
+
+
+def test_a_delegation_or_conflicting_resource_cannot_become_personal_work(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    h.plan("active", workflow="change", claims=["shared.code"], owner=OTHER)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "another")
+    actor = actor_for_thread("another")
+
+    def take(name: str) -> Doc:
+        return threads.take(
+            h.store, actor, "Project work", "Verified", [name], "change"
+        )
+
+    with pytest.raises(HarnessError):
+        take("own")
+    h.origins["another"] = {"sender": LEAD}
+    with pytest.raises(HarnessError):
+        take("own")
+    h.origins["another"] = {"direct": digest("user")}
+    with pytest.raises(HarnessError, match="team_claim_conflict"):
+        take("shared.code")
+    assert h.snapshot()["position"] == 3
+    assert take("own")["position"] == 4
+    with pytest.raises(HarnessError):
+        engine.execute(
+            h.store,
+            actor,
+            dict(
+                op="plan",
+                direct=True,
+                id="untrusted",
+                generation=1,
+                request="bypass",
+                workflow="change",
+                objective="Claim",
+                owner="self",
+                source="user",
+                done_when="Proof",
+            ),
+        )

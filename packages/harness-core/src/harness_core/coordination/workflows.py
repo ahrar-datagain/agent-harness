@@ -517,13 +517,13 @@ def confirm_transfer(v: View, d: Doc) -> None:
     require(current["cut"] == d["cut"], "changed")
 
 
-def submit(t: Doc, d: Doc) -> None:
+def submit(t: Doc, d: Doc, *, awaiting_reviewer: bool = False) -> None:
     timed = measurement.temporal(t)
     require(timed or "measurement" not in d, "metric")
     if not t["workflow"]:
         require("outcome_proof" not in d, "workflow")
         return
-    require(t["reviewer"], "reviewer_missing")
+    require(t["reviewer"] or awaiting_reviewer, "reviewer_missing")
     kind = t["workflow"]
     fields: tuple[str, ...] = PROOFS[kind]
     extra: tuple[str, ...] = ("measured",) if t["metric"] and not timed else ()

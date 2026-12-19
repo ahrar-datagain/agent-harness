@@ -274,6 +274,36 @@ inspect the original host action. Do not start a replacement on a timeout.
 Use `dispatch` on an existing unassigned task when it becomes ready.
 `assign` binds an existing agent without launching one.
 
+### Work directly with the person who started your thread
+
+Answer questions and show in-thread previews without a task. When someone
+opens their own T3 project thread and asks you to do independent work, you
+can claim it yourself. In an enrolled project, first check `harness team
+refresh` for current assignments. If none covers the work, use the actual
+goal, observable result and resource keys. For example, an agent preparing
+a design can run the following command.
+
+```sh
+harness team take --workflow journey --claims design.registry \
+  --objective 'Prepare the requested interactive registry design and guide' \
+  --done-when 'A separate reader can open the approved version and follow each role'
+```
+
+The approved client verifies the running top-level thread, the current user
+request and the enrolled project. The tool records a source fingerprint,
+checks resource ownership and returns the selected task and version. No
+lead action, pre-existing task ID or copied conversation is needed. A second
+call for the same request reuses the assignment. A different scope under
+the same request is refused. A conflict names the need to coordinate that
+resource. A post from another agent cannot issue a personal request.
+
+Record your own investigation and apply the inputs as usual. The result can
+be submitted while an independent reviewer is still needed. That submission
+stays unverified. Publication, sharing, repository access and release
+authorization keep their normal controls. Use the existing assignment for
+delegated work. A personal claim cannot discard a hold, active assignment
+or read-only role.
+
 ### Split active work across project threads
 
 The [scoped T3 binding](../integrations/t3-delivery/README.md) with
@@ -522,7 +552,8 @@ in its native interface if requested. Do not edit trust records by hand.
   progress. The default `signals` mode sends task and status hints. Oversized
   summaries prompt a full read, without including partial facts. Neither
   mode streams chats or private reasoning.
-- Guard mode additionally holds covered writes before a current assignment
+- Questions and inline previews remain available without an assignment.
+  Guard mode holds covered writes before a current assignment
   and `apply`, on a changed dependency or ticket, at a lead handover, and
   during an unresolved action. It lets agents inspect work and call the
   coordination CLI. A host-exposed delegation must match the pending packet

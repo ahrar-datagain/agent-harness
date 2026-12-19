@@ -10,6 +10,9 @@ In an enrolled project start with `harness team brief` and
 `harness team deadlines` for obligations outside the last conversation.
 Protect the whole user outcome before assigning work. Keep an investigator's
 first assessment independent of recommendations from the lead.
+In an unassigned thread the user opened, take independent work directly
+with `harness team take` when available. Do not route ordinary user requests
+through the lead for permission. Respect active claims and existing controls.
 When the user authorizes project threads for separate outcomes, check the
 live owners on each request. Route independent work to them or start the
 new linked threads yourself through the [T3 host procedure](references/hosts/t3-code.md).

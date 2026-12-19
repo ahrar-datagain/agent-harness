@@ -78,6 +78,9 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
+    "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
+    "claim_conflict": "An active task holds a requested resource. Coordinate the overlap with its owner before editing. Unrelated work can continue.",
     "transport": "The local T3 client could not confirm the project, running role or assignment. Check the matching client version and the original start before retrying.",
     "thread_role": "Use TASK@VERSION for an unassigned worker, TASK@VERSION:reviewer for an independent reviewer, or TASK@VERSION:replace after a verified handback.",
     "role_changed": "The task has a different owner or reviewer. Recheck the assignment and reconcile its existing start.",
@@ -249,6 +252,16 @@ def parser() -> argparse.ArgumentParser:
     )
     requirements.add_argument("workflow", choices=workflows.KINDS)
     add("connect", "Register the current T3 session for the approved project relay.")
+    take = add(
+        "take",
+        "Claim the user's independent request in this T3 project thread. No lead action or prior task ID required.",
+    )
+    take.add_argument("--objective", required=True)
+    take.add_argument("--done-when", required=True)
+    take.add_argument("--claims", nargs="+", default=[])
+    take.add_argument(
+        "--workflow", default="change", choices=["change", "journey", "diagnosis"]
+    )
     roster = add(
         "roster",
         "Check current owners and live T3 presence without reading chats or waking workers.",
@@ -535,6 +548,24 @@ def run(argv: Sequence[str]) -> int:
             result = {"registered": True}
         elif cmd == "roster":
             result = threads.roster(store, who, args.after, args.limit, args.position)
+        elif cmd == "take":
+            result = threads.take(
+                store, who, args.objective, args.done_when, args.claims, args.workflow
+            )
+            result["assignment"] = engine.refresh(
+                store,
+                who,
+                result["id"],
+                before_commit=lambda body: team_gate.remember_selection(
+                    store, who, body
+                ),
+            )
+            result["next"] = (
+                "Use team requirements "
+                + args.workflow
+                + " to record your own investigation and apply the inputs. You own this task."
+            )
+            notify = not result["replayed"]
         elif cmd == "split":
             tasks: list[tuple[str, int]] = []
             roles: dict[str, str] = {}

@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
-MISSING = "Run harness team refresh to find your assignments. Select with harness team refresh TASK. Check harness team brief and apply the current inputs before editing."
+MISSING = "Run harness team refresh to find your assignments. Select with harness team refresh TASK. Apply the current inputs before editing."
+DIRECT = "For separate work the user requested in this project thread, claim it yourself with harness team take --objective GOAL --done-when PROOF --claims RESOURCE. No existing task ID or lead approval is needed. Use team join for a launched assignment. Never ask the user to relay a task ID."
 DUE = "A lead handover is due. Keep observing running work. Use harness team inspect before accepting the next term."
 # Leave the linked ticket check its 15 s deadline plus local SQLite admission.
 # Keep unrelated workspace events off the optional provider and service imports.
@@ -196,6 +197,15 @@ def _notice(
         try:
             v.allowed()
         except HarnessError:
+            if new_turn and event in (
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreInvocation",
+            ):
+                from harness_core.coordination import threads
+
+                if threads.enabled(v):
+                    return MISSING + " " + DIRECT
             return MISSING if event == "SessionStart" else ""
         task = v.current()
         row = v.one(task) if task else None
@@ -602,7 +612,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             "team_challenged": "The current outcome has an open objection. Check the evidence with harness team brief.",
             "team_returned": "This work was handed back unfinished. Confirm its current owner and next action.",
             "team_launch": "Use the exact reserved call from harness team split for project threads or dispatch for delegation. Reconcile any previous attempt first.",
-            "team_not_assigned": MISSING,
+            "team_not_assigned": MISSING + " " + DIRECT,
             "team_ticket_refresh": "Run harness tk refresh for the selected ticket, then harness team refresh TASK.",
             "team_reconcile": "An earlier action is unresolved. Verify its receipt before another write.",
             "team_retired": "The previous lead has retired. Read the current assignment.",

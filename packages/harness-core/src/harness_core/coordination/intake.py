@@ -6,6 +6,8 @@ cannot trigger a launch. A host must still apply its native delegation policy.
 
 from __future__ import annotations
 
+import subprocess
+
 from harness_core.errors import HarnessError
 
 from . import threads
@@ -147,7 +149,13 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
                 [(doc["id"], task["version"])],
             )
             result["position"] = result["launch"]["position"]
-        except (HarnessError, OSError, TimeoutError, ValueError, TypeError) as exc:
+        except (
+            HarnessError,
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            TypeError,
+        ) as exc:
             result["pending"] = (
                 exc.code.removeprefix("team_")
                 if isinstance(exc, HarnessError)

@@ -98,7 +98,19 @@ def tool(event: Doc, acp: bool) -> tuple[str, Doc]:
 
 
 def read_only(name: str, fields: Doc) -> bool:
+    if name in ("Run ask_question", "Run html_preview", "Run html_render"):
+        return True
     verb = _verb(name)
+    if verb in (
+        "ask_question",
+        "html_preview",
+        "html_render",
+        "request_user_input_async",
+        "request_user_input",
+    ):
+        # A question or in-thread preview does not edit the project. Its own
+        # provider still enforces the normal permission and privacy checks.
+        return native(name) is not None
     if verb.startswith("t3_") or verb in ("task_status", "orchestrator_capabilities"):
         return native(name) is not None and (
             verb in ticket_tools.MCP_READS

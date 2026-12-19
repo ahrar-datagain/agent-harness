@@ -20,6 +20,13 @@ When priorities change, preserve unresolved work with `team return`,
 its owner, evidence and next action.
 
 - Answer a question from the relevant facts. Do not turn it into a new job.
+- In a user-created project thread with an independent request and no active
+  assignment, use `harness team take --objective GOAL --done-when PROOF --claims RESOURCE`
+  on versions with `take`. Add `--workflow journey` for a UX task or
+  `--workflow diagnosis` without any claims for read-only analysis.
+  The agent owns this step. Do not ask the user to find an ID or contact a
+  lead. Coordinate an actual collision directly with the resource owner.
+  Keep the original boundaries for publication, sharing and repository work.
 - Continue by reconciling prior attempts, including jobs still running.
 - A clarification, correction or pause changes the existing work. Link
   affected tasks to one versioned topic. Preserve the source of each fact.

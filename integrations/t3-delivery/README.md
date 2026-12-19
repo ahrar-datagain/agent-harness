@@ -55,7 +55,10 @@ An operator's explicit manual routing decision takes precedence.
 
 Only the active provider uses the native launch tools. The local client
 verifies the originating project, identity and first assignment, then returns
-the identity hashes and the selected provider and model. The first message
+the identity hashes and the selected provider and model. For a direct
+personal claim, the client checks the attribution of user messages in the
+current run. It requests the smallest text window and processes metadata
+only. The first message
 is used only for matching the generated assignment. No chat is saved.
 For presence it pages the active roster and returns statuses for requested
 actors only. See the [provider procedure](../../skills/lead-handoff/references/hosts/t3-code.md).

@@ -37,8 +37,28 @@ ADMIN = {
 
 
 class Change(View):
-    def execute(self, doc: Doc, op: str) -> Doc:
-        self.allowed()
+    def execute(self, doc: Doc, op: str, *, direct: bool = False) -> Doc:
+        if direct:
+            require(
+                op == "plan"
+                and doc.get("owner") == "self"
+                and not self.wide
+                and not (
+                    {
+                        "reviewer",
+                        "parent",
+                        "after",
+                        "needs",
+                        "pins",
+                        "ticket",
+                        "contributes",
+                    }
+                    & doc.keys()
+                ),
+                "thread_origin",
+            )
+        else:
+            self.allowed()
         m = self.meta
         tag = doc["request"]
         fp = digest(doc)
@@ -69,8 +89,8 @@ class Change(View):
             "retired",
         )
         if op in ADMIN:
-            require(self.lead or self.operator, "lead_only")
-        if self.frozen and (op in ADMIN or self.lead or self.operator):
+            require(self.lead or self.operator or direct, "lead_only")
+        if self.frozen and not direct and (op in ADMIN or self.lead or self.operator):
             require(
                 op in CONTROL | {"pause", "finish", "dispute", "challenge", "return"},
                 "handover",
@@ -146,6 +166,8 @@ class Change(View):
                     **({"removed": removed} if removed else {}),
                     "recorded_by": "operator"
                     if self.operator
+                    else "direct"
+                    if direct
                     else "lead"
                     if acting_for_project
                     else "participant",
@@ -186,6 +208,10 @@ class Change(View):
             self.topic(doc, target, seq)
         elif op in ("work", "plan"):
             self.create(doc, target, seq)
+            if direct:
+                # The new role exists in this transaction. It confers no
+                # visibility into the lead's board or other people's work.
+                self.meta["member"] = True
             if op == "plan":
                 workflows.protect(self, self.one(target), doc, seq)
                 if doc.get("contributes"):
@@ -734,10 +760,26 @@ class Change(View):
             require(not t["proposals"], "approval_pending")
             if "counts" in d:
                 check_counts(d["counts"])
-            workflows.submit(t, d)
+            # Independently requested work can leave a handoff without a
+            # preassigned judge. Never record a pass or release on that basis.
+            unreviewed = (
+                not t["reviewer"]
+                and t["workflow"]
+                and bool(
+                    self.db.execute(
+                        """SELECT 1 FROM events WHERE seq=? AND actor=? AND kind='plan'
+                   AND json_extract(detail,'$.recorded_by')='direct'""",
+                        (t["created"], self.actor),
+                    ).fetchone()
+                )
+            )
+            workflows.submit(t, d, awaiting_reviewer=bool(unreviewed))
             workflows.integrated(t, d)
-            require(not self.meta["review"] or t["reviewer"], "reviewer_missing")
-            direct = t["reviewer"] is None
+            require(
+                not self.meta["review"] or t["reviewer"] or unreviewed,
+                "reviewer_missing",
+            )
+            direct = t["reviewer"] is None and not unreviewed
             self.db.execute(
                 """INSERT INTO proofs VALUES(?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(task) DO UPDATE SET version=excluded.version,submitted=excluded.submitted,

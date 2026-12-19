@@ -67,13 +67,15 @@ async function projectThreads(call, input) {
     }
     return {states,...(input.starts ? {starts} : {})};
   }
-  requireState((purpose === "lead" || purpose === "join") &&
+  requireState((purpose === "lead" || purpose === "join" || purpose === "direct") &&
     typeof threadId === "string" && threadId.trim());
   const joining = purpose === "join";
-  const {thread, items, recentRuns} = await call("t3_thread_read", {
-    threadId, view: "messages", limit: 1, runLimit: 1,
+  const direct = purpose === "direct";
+  const page = await call("t3_thread_read", {
+    threadId, view: "messages", limit: direct ? 100 : 1, runLimit: 1,
     ...(joining ? {afterPosition: -1, maxCharsPerItem: 20000} : {maxCharsPerItem: 1}),
   });
+  const {thread, items, recentRuns}=page;
   requireState(thread?.threadId === threadId && thread.projectId === projectId &&
     thread.status === "running" && thread.activeRunId && !thread.settled && !thread.archived &&
     thread.worktreePath === null && thread.relationshipToParent === null &&
@@ -82,6 +84,27 @@ async function projectThreads(call, input) {
   const result = {actor: actor(threadId), projectId, run: hash(thread.activeRunId),
     model: thread.model, provider:thread.providerInstanceId,
     ...(current ? {executedModel:current.executedModel||null, requestedModel:current.model} : {})};
+  if (direct) {
+    // Check attribution only. Never return message bodies, and never turn
+    // an agent launch, steer, inherited item or rerouted worker into a user.
+    requireState(thread.createdBy==="user" && !thread.parentThreadId);
+    let slice=page;
+    for (;;) {
+      const source=slice.items.findLast(item => item.runId===thread.activeRunId &&
+        item.type==="user_message" && item.createdBy==="user" && !item.senderThreadId &&
+        item.visibility==="local" && item.sourceThreadId===threadId && item.messageId);
+      if (source) return {...result, direct:hash(source.messageId)};
+      const before=slice.earlierPosition;
+      requireState(slice.items.length && Number.isSafeInteger(before) &&
+        before>0 && !slice.items.some(item=>item.runId && item.runId!==thread.activeRunId));
+      slice=await call("t3_thread_read",{threadId,view:"messages",limit:100,runLimit:1,
+        maxCharsPerItem:1,beforePosition:before});
+      requireState(slice.thread.threadId===threadId && slice.thread.projectId===projectId &&
+        slice.thread.activeRunId===thread.activeRunId && slice.thread.status==="running" &&
+        !slice.thread.settled && !slice.thread.archived &&
+        (slice.earlierPosition==null || slice.earlierPosition<before));
+    }
+  }
   if (!joining) return result;
   const first = items?.[0];
   requireState(thread.createdBy === "agent" && thread.creationSource === "mcp" &&
