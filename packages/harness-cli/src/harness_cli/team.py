@@ -252,6 +252,10 @@ def parser() -> argparse.ArgumentParser:
     )
     requirements.add_argument("workflow", choices=workflows.KINDS)
     add("connect", "Register the current T3 session for the approved project relay.")
+    add(
+        "check-in",
+        "Confirm the same active T3 lead when a review date passes without a successor. Keeps assignments, roles and jobs in place.",
+    )
     take = add(
         "take",
         "Claim the user's independent request in this T3 project thread. No lead action or prior task ID required.",
@@ -543,6 +547,10 @@ def run(argv: Sequence[str]) -> int:
             notify = bool(result.get("ticket_changed"))
         elif cmd == "inspect":
             result = engine.handover(store, who, operator=args.operator)
+        elif cmd == "check-in":
+            from harness_core.coordination import continuity
+
+            result = continuity.check_in(store, who)
         elif cmd == "connect":
             updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
             result = {"registered": True}

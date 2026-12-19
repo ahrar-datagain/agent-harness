@@ -1060,3 +1060,38 @@ def test_a_completed_legacy_assignment_can_report_before_reviewer_selection(
         # The author's conclusion remains hidden until the first assessment.
         assert item["blind"] and not item["result"] and item["evidence"] == "Version 1"
     assert h.snapshot()["tasks"][2]["waiting"] == ["design"]
+
+
+def test_same_incumbent_at_unattended_review(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.coordination import continuity
+
+    h = host
+    before = h.snapshot()
+    assert not continuity.check_in(h.store, LEAD)["changed"]
+    now = h.store.now()
+    monkeypatch.setattr(h.store, "now", lambda: now + 86400)
+    assert h.snapshot()["state"] == "transfer_due"
+    monkeypatch.setenv("T3CODE_THREAD_ID", "other")
+    with pytest.raises(HarnessError, match="team_lead_only"):
+        continuity.check_in(h.store, OTHER)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+
+    def check(_: int) -> Doc:
+        return continuity.check_in(h.store, LEAD)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(check, range(3)))
+    assert sum(r["changed"] for r in results) == 1
+    after = h.snapshot()
+    assert after["state"] == "active" and after["generation"] == before["generation"]
+    assert after["position"] == before["position"] + 1
+    assert [(t["id"], t["version"], t["owner"]) for t in after["tasks"]] == [
+        (t["id"], t["version"], t["owner"]) for t in before["tasks"]
+    ]
+    h.send("settings", operator=True, position=after["position"], successor=OTHER)
+    monkeypatch.setattr(h.store, "now", lambda: now + 172801)
+    with pytest.raises(HarnessError, match="team_handover"):
+        check(0)
+    assert h.snapshot()["successor"] == OTHER
