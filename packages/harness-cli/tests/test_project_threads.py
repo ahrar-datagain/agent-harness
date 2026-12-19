@@ -1056,5 +1056,7 @@ def test_a_completed_legacy_assignment_can_report_before_reviewer_selection(
     with h.store.open() as db:
         item = View(h.store, db, reviewer).one("design")
         assert item["status"] == "review" and item["submitted"] == result["position"]
-        assert item["blind"] and not item["result"] and not item["evidence"]
+        # A reviewer needs the source receipt to check it independently.
+        # The author's conclusion remains hidden until the first assessment.
+        assert item["blind"] and not item["result"] and item["evidence"] == "Version 1"
     assert h.snapshot()["tasks"][2]["waiting"] == ["design"]
