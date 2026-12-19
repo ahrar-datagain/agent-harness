@@ -84,7 +84,7 @@ _PROJECTION = """
  ref.issue linked_issue,ref.scope linked_scope,ref.revision linked_revision,
  first_read.detail first_assessment, first_read.actor investigator, applied_event.detail application,
  w.measurement,sample_event.detail sample,w.lead_duty,w.finding_version,
- json_extract(handback_event.detail,'$.next_action') returned_next,
+ handback_event.actor returned_by,json_extract(handback_event.detail,'$.next_action') returned_next,
  json_extract(handback_event.detail,'$.evidence') returned_evidence,
  inventory.detail last_inventory,
  json_extract(ar.detail,'$.exposure') review_exposure,
@@ -592,6 +592,7 @@ class View:
             )
             t["due"] = when(t["due"]) if t["due"] is not None else None
             if t["blind"] or t["gathering"]:
+                own_return = t.get("returned_by") == self.actor
                 for k in (
                     "result",
                     "sample",
@@ -621,9 +622,12 @@ class View:
                 ):
                     if t["gathering"] and k in ("pending", "proposals"):
                         continue
+                    if own_return and k in ("next_action", "returned_evidence"):
+                        continue
                     t[k] = [] if k in ("pending", "proposals") else None
                 if t["workflow"]:
-                    t["hold"] = "On hold" if t["hold"] else None
+                    if t["hold"] and not own_return:
+                        t["hold"] = "On hold"
                     t["outcome_proof"] = None
                 t["questions"] = [
                     q

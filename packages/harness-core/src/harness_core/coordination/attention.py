@@ -97,7 +97,7 @@ def concise(t: Doc, meta: Doc) -> Doc:
         "attention": gaps(t, meta),
         "next": t["next_action"] or STEPS[state],
         "update": None if t.get("note_stale") else t["note"],
-        "evidence": t["evidence"] if t["current_proof"] else None,
+        "evidence": t["evidence"] if t["current_proof"] else t.get("returned_evidence"),
         "jobs": t["job_ids"],
         "open_questions": [q["opened"] for q in t["questions"]],
         "waiting": t["waiting"],

@@ -3289,3 +3289,33 @@ def test_reviewer_change_updates_reopened_page_visibility(project: Project) -> N
         assert not db.execute(
             "SELECT 1 FROM watched WHERE reviewer=?", (JUDGE,)
         ).fetchall()
+
+
+def test_return_author_can_resume_without_disclosing_a_review_draft(
+    project: Project,
+) -> None:
+    from harness_core.coordination import attention
+
+    p = project
+    version = plan_outcome(p, "journey")
+    p.send(
+        "return",
+        "release",
+        AUTHOR,
+        version=version,
+        reason="Preview only",
+        evidence="saved-1",
+        next_action="Verify on reload",
+    )
+    author = p.task("release", AUTHOR)
+    assert (author["hold"], author["next_action"], author["returned_evidence"]) == (
+        "Preview only",
+        "Verify on reload",
+        "saved-1",
+    )
+    with p.store.open() as db:
+        item = attention.catch_up(View(p.store, db, AUTHOR), 0, 1)["work"][0]
+        assert item["next"] == "Verify on reload" and item["evidence"] == "saved-1"
+    for hidden in ("Preview only", "saved-1", "Verify on reload"):
+        assert hidden not in str(p.task("release", JUDGE))
+    assert p.task("release", LEAD)["next_action"] == "Verify on reload"

@@ -331,6 +331,7 @@ def _notice(
                     "read_only",
                     "questions",
                     "next_action",
+                    "returned_evidence",
                     "job_ids",
                 )
             }
