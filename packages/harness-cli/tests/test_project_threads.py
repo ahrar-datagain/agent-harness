@@ -863,7 +863,7 @@ def test_owner_started_design_needs_no_lead_assignment(
     assert (
         row["owner"] == who
         and row["change_origin"] == "direct"
-        and row["status"] == "investigate"
+        and row["status"] == "working"
     )
     assert row["claims"] == ["independent.draft"] and result["replayed"] is False
     assert (
@@ -875,7 +875,7 @@ def test_owner_started_design_needs_no_lead_assignment(
         cli(*args[:-1], "Changed requirement", exit=3)["code"] == "team_request_reused"
     )
     h.origins["personal"]["direct"] = digest("different-request")
-    assert cli(*args, exit=3)["code"] == "team_already_assigned"
+    assert cli(*args, exit=3)["code"] == "team_claim_conflict"
 
     def change(op: str, **fields: Any) -> Doc:
         return engine.execute(
@@ -1092,6 +1092,11 @@ def test_same_incumbent_at_unattended_review(
     ]
     h.send("settings", operator=True, position=after["position"], successor=OTHER)
     monkeypatch.setattr(h.store, "now", lambda: now + 172801)
+    kept = check(0)
+    assert kept["changed"] is True and kept["generation"] == before["generation"]
+    assert h.snapshot()["successor"] == OTHER
+    h.send("handover", position=h.snapshot()["position"], successor=OTHER)
+    monkeypatch.setattr(h.store, "now", lambda: now + 260000)
     with pytest.raises(HarnessError, match="team_handover"):
         check(0)
     assert h.snapshot()["successor"] == OTHER

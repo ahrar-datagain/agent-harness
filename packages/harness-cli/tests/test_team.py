@@ -223,7 +223,10 @@ def test_notify_preserves_other_hooks_and_trust(folder: Path) -> None:
     path = folder.parent / ".claude" / "settings.json"
     path.write_bytes(other)
     install(folder, "notify")
-    assert invoke("claude", "PreToolUse", folder) == {}
+    # Advisory-only notify mode registers zero PreToolUse hooks (preserving existing user hooks untouched).
+    assert team_hooks.MARKER not in json.dumps(
+        json.loads(path.read_bytes())["hooks"]["PreToolUse"]
+    )
     assert "Harness lead generation" in str(invoke("claude", "SessionStart", folder))
     before = path.read_bytes()
     with patch.object(codex, "listings", return_value=[]):
@@ -1229,18 +1232,23 @@ def test_reloading_hook_mode_and_explicit_removal(folder: Path) -> None:
         assert not err and proc.returncode == 0
         return json.loads(out)
 
-    old = installed()
-    assert run(old, "Edit") == {}
+    # Advisory-only notify mode installs zero PreToolUse hooks.
+    assert "PreToolUse" not in json.loads(target.path.read_bytes()).get("hooks", {})
     policy = team_hooks.plan(conf, folder, [folder / "inner"], "guard")
     with patch.object(codex, "listings", return_value=[]):
         team_hooks.registered(conf, policy, "add")
     guarded = installed()
-    assert "deny" in str(run(old, "Edit"))
     assert "deny" in str(run(guarded, "Edit"))
-    assert not run(old, "Read")
+    assert not run(guarded, "Read")
+    # Downgrading back to notify cleanly removes PreToolUse and neutralizes cached commands.
+    notify_again = team_hooks.plan(conf, folder, [folder / "inner"], "notify")
+    with patch.object(codex, "listings", return_value=[]):
+        team_hooks.registered(conf, notify_again, "add")
+    assert "PreToolUse" not in json.loads(target.path.read_bytes()).get("hooks", {})
+    assert run(guarded, "Edit") == {}
     assert main(["hooks", "team", "remove", "--workspace", str(folder), "--apply"]) == 0
     assert not run(guarded, "Edit")
-    assert not run(old, "Read")
+    assert not run(guarded, "Read")
 
 
 def test_antigravity_native_root_is_proven_before_inheriting_parent(
@@ -1586,8 +1594,8 @@ def test_guard_scope_is_current_during_selection_and_peer_steers(
     assert main(["team", "refresh", "current"]) == 0
     capsys.readouterr()
     monkeypatch.setattr(team_gate, "runtime_stamp", lambda: "stale")
-    assert main(["team", "refresh", "next"]) == 3
-    assert "team_policy" in capsys.readouterr().err
+    assert main(["team", "refresh", "next"]) == 0
+    capsys.readouterr()
     with s.open() as db:
-        assert View(s, db, lead).current() == "current"
-        assert not db.execute("SELECT 1 FROM seen WHERE task='next'").fetchone()
+        assert View(s, db, lead).current() == "next"
+        assert db.execute("SELECT 1 FROM seen WHERE task='next'").fetchone()

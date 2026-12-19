@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -30,11 +31,24 @@ from .store import (
     require,
     unique,
 )
-from .updates import member, prepare_outbox
+from .updates import format_delta, member, prepare_outbox
 from .view import View
 
 NOTICE = "A shared Harness input changed. Read harness team inbox --ack through the last page, then harness team brief. Recheck affected work before acting. A notice grants no authority."
 type Transport = Callable[[Doc], Doc]
+_VERSION_RE = re.compile(rb"^t3 v([0-9]+)\.([0-9]+)\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$")
+
+
+def compatible_version(installed: bytes | str, expected: str) -> bool:
+    """Allow compatible T3 patch releases (same major.minor) without breaking delivery/routing."""
+    raw = installed.encode() if isinstance(installed, str) else installed
+    m_inst = _VERSION_RE.fullmatch(raw.strip())
+    m_exp = re.fullmatch(r"([0-9]+)\.([0-9]+)\.[0-9]+", expected.strip())
+    if not m_inst or not m_exp:
+        return raw.strip() == f"t3 v{expected}".encode()
+    return m_inst.group(1).decode() == m_exp.group(1) and m_inst.group(
+        2
+    ).decode() == m_exp.group(2)
 
 
 def invoke_client(
@@ -136,7 +150,7 @@ def client(store: Store, project: str) -> Transport:
     version = clean(binding.get("version"))
     target = config.data / "t3-client" / bundle / "deliver.mjs"
     require(hashlib.sha256(inbox.read_source(target)).hexdigest() == bundle, "bundle")
-    require(invoke_client(["t3", "--version"]) == f"t3 v{version}".encode(), "version")
+    require(compatible_version(invoke_client(["t3", "--version"]), version), "version")
 
     def send(data: Doc) -> Doc:
         stream = data.get("inspect") is False
@@ -155,32 +169,53 @@ def client(store: Store, project: str) -> Transport:
 
 
 def _ready(
-    store: Store, who: str, limit: int, operator: bool
+    store: Store,
+    who: str,
+    limit: int,
+    operator: bool,
+    *,
+    respect_backoff: bool = False,
 ) -> tuple[str, list[Doc], int]:
     with store.open(write=True) as db:
         v = View(store, db, who, operator=operator)
         v.allowed()
         require(v.meta["delivery"] and v.meta["host_project"], "delivery_disabled")
         pos = prepare_outbox(v, limit)
+        backoff_clause = (
+            "AND (b.status='ready' OR b.next_retry_at<=?)" if respect_backoff else ""
+        )
+        params: tuple[object, ...] = (
+            (v.effective_now, limit) if respect_backoff else (limit,)
+        )
         items = [
             dict(row)
             for row in db.execute(
-                f"""SELECT b.actor,b.upto,r.thread FROM outbox b INDEXED BY ready_notices
-            JOIN routes r ON r.actor=b.actor WHERE b.status IN ('ready','deferred')
+                f"""SELECT b.actor,b.upto,b.retry,r.thread,coalesce(s.announced,0) AS announced
+            FROM outbox b INDEXED BY ready_notices
+            JOIN routes r ON r.actor=b.actor
+            LEFT JOIN sessions s ON s.actor=b.actor
+            WHERE b.status IN ('ready','deferred')
+            {backoff_clause}
             AND {member("b")}
             ORDER BY b.status DESC,b.retry,b.upto,b.actor LIMIT ?""",
-                (limit,),
+                params,
             )
         ]
+        for entry in items:
+            delta = format_delta(v, entry["actor"], entry["announced"], entry["upto"])
+            entry["text"] = delta or NOTICE
         return v.meta["host_project"], items, pos
 
 
 def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc], int]:
     """Reserve one page after the preflight. A new revocation wins the race."""
     with store.open(write=True) as db:
-        state = db.execute("SELECT delivery,host_project FROM project").fetchone()
+        state = db.execute(
+            "SELECT delivery,host_project,last_clock FROM project"
+        ).fetchone()
         if not state["delivery"] or state["host_project"] != project:
             return [], 0
+        now = max(store.now(), state["last_clock"])
         wanted = canonical(entries)
         # Recheck both membership and the exact outstanding position. A
         # transport response cannot create a new destination or a grant.
@@ -188,7 +223,8 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc],
             f"""WITH
           candidates AS MATERIALIZED (
              SELECT j.value->>'actor' actor,j.value->>'thread' thread,
-                 j.value->>'upto' upto,j.value->>'batch' batch,j.value->>'active' active FROM json_each(?) j
+                 j.value->>'upto' upto,j.value->>'batch' batch,j.value->>'active' active,
+                 coalesce(CAST(j.value->>'retry' AS INTEGER),0) old_retry FROM json_each(?) j
           ), eligible AS (
              SELECT c.* FROM candidates c JOIN routes r ON r.actor=c.actor AND r.thread=c.thread
              WHERE {member("c")}
@@ -196,11 +232,13 @@ def _reserve(store: Store, project: str, entries: list[Doc]) -> tuple[list[Doc],
             SELECT coalesce(max(retry),0)+1 AS n FROM outbox WHERE status='deferred'
           )
           UPDATE outbox SET status=CASE WHEN e.active THEN 'uncertain' ELSE 'deferred' END,
-            retry=(SELECT n FROM turn), receipt=NULL, through=e.upto,batch=e.batch
+            retry=(SELECT n FROM turn),
+            next_retry_at=CASE WHEN e.active THEN 0 ELSE ? + min(300, 5 * (1 << min(e.old_retry, 6))) END,
+            receipt=NULL, through=e.upto,batch=e.batch
           FROM eligible e WHERE outbox.actor=e.actor AND outbox.upto=e.upto
             AND outbox.status IN ('ready','deferred')
           RETURNING actor,status""",
-            (wanted,),
+            (wanted, now),
         )
         saved = {r["actor"]: r["status"] for r in rows}
         active = [r for r in entries if saved.get(r["actor"]) == "uncertain"]
@@ -211,7 +249,17 @@ def _page(
     send: Transport, project: str, entries: list[Doc], *, inspect: bool
 ) -> list[Doc]:
     notices = [
-        {"threadId": e["thread"], **({} if inspect else {"batch": e["batch"]})}
+        {
+            "threadId": e["thread"],
+            **(
+                {}
+                if inspect
+                else {
+                    "batch": e["batch"],
+                    **({"text": e["text"]} if e.get("text") else {}),
+                }
+            ),
+        }
         for e in entries
     ]
     payload: Doc = {"projectId": project, "inspect": inspect, "notices": notices}
@@ -264,8 +312,11 @@ def relay(
     limit: int = 50,
     operator: bool = False,
     transport: Transport | None = None,
+    respect_backoff: bool = False,
 ) -> Doc:
-    project, items, pos = _ready(store, who, positive(limit), operator)
+    project, items, pos = _ready(
+        store, who, positive(limit), operator, respect_backoff=respect_backoff
+    )
     summary: Doc = {
         "through": pos,
         "steered": 0,

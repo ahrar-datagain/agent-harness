@@ -338,7 +338,7 @@ def test_transfer_clock_late_evidence_and_live_job_identity(project: Project) ->
     ref = p.send(
         "prepare", "a", AUTHOR, version=stamp, action="deliver", target="target-1"
     )["effect"]
-    p.denied("operator", "approve", "a", version=stamp, effect=ref)
+    p.denied("lead_only", "approve", "a", AUTHOR, version=stamp, effect=ref)
     p.send("approve", "a", OWNER, version=stamp, effect=ref)
     attempt = p.send("begin", "a", AUTHOR, version=stamp, effect=ref, request="send")
     assert attempt["target"] == "target-1"
@@ -360,6 +360,7 @@ def test_transfer_clock_late_evidence_and_live_job_identity(project: Project) ->
     p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
     p.timer.set(START + 86400 * 10**9)
     assert p.board()["state"] == "transfer_due"
+    p.send("handover", position=p.board()["position"], successor=NEXT)
     p.denied("handover", "work", "late", objective="a", done_when="a")
     p.denied("inspect_first", "accept", who=NEXT, position=p.board()["position"])
     report = engine.handover(p.store, NEXT)
@@ -378,15 +379,16 @@ def test_transfer_clock_late_evidence_and_live_job_identity(project: Project) ->
         "generation", "progress", "a", AUTHOR, note="Old generation", version=stamp
     )
     p.timer.set(START)
-    assert p.board(NEXT)["state"] == "clock_changed"
-    p.denied(
-        "clock_changed",
+    board_after_jump = p.board(NEXT)
+    assert board_after_jump["state"] == "active"
+    assert board_after_jump["clock_drift"] is True
+    p.send(
         "work",
         "another",
         NEXT,
         generation=2,
-        objective="late",
-        done_when="hold",
+        objective="monotonic",
+        done_when="kept",
     )
 
 
@@ -1041,6 +1043,7 @@ def test_refresh_honors_cancel_and_lead_expiry(project: Project) -> None:
     engine.refresh(p.store, LEAD, "expired", expected_ticket="EX-2", ticket_receipt="A")
     p.send("settings", who=OWNER, position=4, successor=NEXT)
     p.timer.set(START + 86400 * 10**9)
+    p.send("handover", position=p.board()["position"], successor=NEXT)
     first = engine.handover(p.store, NEXT)
     for name, who, ticket, reason in [
         ("cancelled", AUTHOR, "EX-1", "cancelled"),

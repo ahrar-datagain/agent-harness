@@ -280,7 +280,7 @@ def amend(v: View, t: Doc, d: Doc, op: str) -> None:
     if op == "cancel":
         require(v.operator, "protected")
     if op == "correct":
-        protected = {"objective", "done_when", "ticket", "pins"}
+        protected = {"objective", "done_when", "pins"}
         require(v.operator or not protected.intersection(d), "protected")
         if t["read_only"]:
             require(not d.get("claims"), "read_only")
@@ -474,7 +474,11 @@ def integrated(t: Doc, d: Doc) -> None:
 
 
 def transfer(report: Doc) -> Doc:
-    """Pin the live obligations, including in-flight identities, across a change of lead."""
+    """Pin structural live obligations (owners, jobs, questions, tickets) across a lead transfer.
+
+    Volatile status/version changes from concurrent worker progress or submissions
+    do not invalidate an in-flight handover cut.
+    """
     obligations: list[Doc] = []
     for t in report["tasks"]:
         if t["status"] in ("verified", "cancelled") and not t["pending"]:
@@ -482,8 +486,6 @@ def transfer(report: Doc) -> Doc:
         obligations.append(
             {
                 "task": t["id"],
-                "version": t["version"],
-                "status": t["status"],
                 "owner": t["owner"],
                 "reviewer": t["reviewer"],
                 "due": t["due"],
@@ -497,9 +499,8 @@ def transfer(report: Doc) -> Doc:
                 "after": t["after"],
                 "inputs": {x["id"]: x["seq"] for x in t["needs"]},
                 "jobs": t["job_ids"],
-                "prior_proposals": t["proposal_ids"],
                 "questions": [x["opened"] for x in t["questions"]],
-                "next_action": t.get("next_action"),
+                "hold": bool(t.get("hold")),
                 "last_pass": t.get("last_pass"),
             }
         )

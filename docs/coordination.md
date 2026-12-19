@@ -542,14 +542,30 @@ harness hooks team status --workspace /work/example
 harness hooks team remove --workspace /work/example --apply
 ```
 
-The first command is a preview. Review the profiles and mode, then repeat
-the same add command with the printed `--apply-sha256` value to install.
+Hooks are strictly opt-in and respect explicit removal. The first command is
+a preview. Review the profiles and mode (`notify` by default; optional
+`conflict` or `guard` only when explicitly requested), then repeat the same
+add command with the printed `--apply-sha256` value to install.
 List additional nested repository roots with repeated `--include-root`.
-Each command is pinned to the reviewed policy and runtime. Re-preview after
-a change. Sync only repairs a previously approved setup. Review Codex trust
-in its native interface if requested. Do not edit trust records by hand.
+The provider registration installs one immutable global dispatcher per active
+event (`agent-harness-team-v1-global-*`) so adding projects, switching modes,
+or updating the local policy never rotates the registered command string.
+In the default advisory-only `notify` mode, `PreToolUse` is not registered at
+all — only non-blocking context hooks (`SessionStart`, `UserPromptSubmit`,
+`PostToolUse`, and `PreInvocation`) are installed, and downgrading or removing
+the last `conflict`/`guard` workspace cleanly vacates `PreToolUse`. Review
+Codex trust in its native `/hooks` interface once for those entries if
+requested. Do not edit trust records by hand.
 
-- Notify mode injects a short context hint on session start and relevant
+- `conflict` mode scopes `PreToolUse` intervention to real conflicts and
+  safety boundaries: it blocks overlapping path/resource claims (naming the
+  holding task, owner and peer thread to steer), superseded/paused/challenged
+  or read-only tasks, retired leads, unreserved launches and unauthorized
+  native children. Unclaimed file edits auto-claim their relative path;
+  outside-workspace scratch files, questions, previews, web search,
+  browser/device tools and independent follow-up work while an earlier task
+  awaits a reviewer proceed without ceremony.
+- `notify` mode injects a short context hint on session start and relevant
   provider events. Claude Code and Codex also use prompt and post-tool
   events. Antigravity uses the next pre-invocation event. The hook never
   stores the raw prompt or command.
@@ -599,6 +615,30 @@ holds covered writes. Inspection and `harness hooks team status` remain
 available. Remove overlapping registrations in reverse installation order
 for an exact restoration. Otherwise some providers retain empty slots to
 preserve the positions of unrelated trusted handlers.
+
+## Continuity, standby and credentials
+
+- **Unattended deadlines never freeze work.** When a 24-hour review term
+  elapses while the incumbent remains active, `harness team check-in`
+  refreshes the review window at the same generation while preserving open
+  jobs, claims, assignments and any verified standby. Backward system clock
+  jumps record `clock_drift` and use monotonic timestamps instead of halting
+  writes.
+- **Verified standby without premature authority.** Register a non-executing
+  standby with `harness team standby --thread THREAD` (or `--actor ID`,
+  `--clear`). With an active T3 binding, Harness verifies the candidate
+  read-only without waking it and transfers zero release authority until the
+  standby explicitly completes `inspect` and `accept`. Concurrent worker
+  progress and submissions between `inspect` and `accept` do not invalidate
+  an orderly transfer. Run `harness team status` for a compact overview of
+  generation, standby, claims and pending deliveries.
+- **Scoped credential vault (`harness creds`).** Store user-supplied secrets
+  once via approved OS keyring backends (`macos-keychain`, `secret-service`),
+  authenticated `openssl-sealed` storage (`0600` key and blobs), or external
+  vault URI references (`--ref`). Secret bytes are never printed to stdout or
+  stored in metadata, and `harness creds exec` injects them via an ephemeral
+  `0600` file shredded on exit. Harness-managed entries inactive for 90 days
+  are pruned automatically on access without touching unrelated credentials.
 
 ## Boundaries and storage
 

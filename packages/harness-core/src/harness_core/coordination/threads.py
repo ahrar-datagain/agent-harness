@@ -18,6 +18,7 @@ from .store import (
     Store,
     actor_for_thread,
     canonical,
+    claim_key,
     digest,
     key,
     opaque,
@@ -153,7 +154,45 @@ def _prompt(store: Store, effect: str, read_only: bool, role: str = "owner") -> 
     )
 
 
-def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str, Doc]:
+def role_target(
+    meta: Doc, role: str, writer_target: tuple[str | None, str | None] | None = None
+) -> Doc:
+    """Resolve provider/model/options respecting project role_policy and cross-provider review."""
+    policy: Doc = json.loads(meta.get("role_policy") or "{}")
+    allowed: list[Doc] = policy.get("allowed_models") or []
+    role_models: Doc = policy.get("role_models") or {}
+    cross = policy.get("cross_provider_review", True)
+
+    def build_from(spec: Doc) -> Doc:
+        out: Doc = {}
+        if spec.get("provider"):
+            out["providerInstanceId"] = spec["provider"]
+        if spec.get("model"):
+            out["model"] = spec["model"]
+        if spec.get("options"):
+            out["options"] = spec["options"]
+        return out
+
+    # Explicit role override in project role_policy takes precedence when allowed.
+    if role in role_models:
+        chosen = build_from(role_models[role])
+        if role == "reviewer" and cross and writer_target and allowed:
+            if (chosen.get("providerInstanceId"), chosen.get("model")) == writer_target:
+                for alt in allowed:
+                    if (alt.get("provider"), alt.get("model")) != writer_target:
+                        return build_from(alt)
+        if chosen:
+            return chosen
+
+    # Cross-provider reviewer selection from project allowed_models when available.
+    if role == "reviewer" and cross and allowed and writer_target:
+        for alt in allowed:
+            if alt.get("provider") != writer_target[0]:
+                return build_from(alt)
+        for alt in allowed:
+            if (alt.get("provider"), alt.get("model")) != writer_target:
+                return build_from(alt)
+
     target: Doc = {}
     if meta["provider"]:
         target["providerInstanceId"] = meta["provider"]
@@ -161,17 +200,43 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
         target["model"] = meta["model"]
     if options := json.loads(meta["model_options"]):
         target["options"] = options
+    if not target and allowed:
+        return build_from(allowed[0])
+    return target
+
+
+def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str, Doc]:
     batch = slots[0]["effect"]
-    items: list[Doc] = [
-        {
-            "title": "Project · " + slot["id"] + " · " + slot["effect"][:16],
-            "prompt": _prompt(store, slot["effect"], slot["read_only"], slot["role"]),
-            **({"target": target} if target else {}),
-        }
-        for slot in slots
-    ]
+    writer_spec = role_target(meta, "writer")
+    writer_default = (
+        writer_spec.get("providerInstanceId")
+        or meta["provider"]
+        or host.get("provider"),
+        writer_spec.get("model") or meta["model"] or host.get("model"),
+    )
+    items: list[Doc] = []
+    slot_targets: list[Doc] = []
+    for slot in slots:
+        target = role_target(
+            meta,
+            slot["role"],
+            writer_target=slot.get("writer_target") or writer_default,
+        )
+        slot["expected_provider"] = target.get("providerInstanceId") or meta["provider"]
+        slot["expected_model"] = target.get("model") or meta["model"]
+        slot_targets.append(target)
+        items.append(
+            {
+                "title": "Project · " + slot["id"] + " · " + slot["effect"][:16],
+                "prompt": _prompt(
+                    store, slot["effect"], slot["read_only"], slot["role"]
+                ),
+                **({"target": target} if target else {}),
+            }
+        )
     if len(items) > 1:
         return BATCH, {"clientRequestId": batch, "threads": items}
+    target = dict(slot_targets[0])
     single: Doc = {
         "clientRequestId": batch,
         "notifyOnCompletion": True,
@@ -179,6 +244,7 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
         "message": items[0]["prompt"],
     }
     if target:
+        options = target.get("options")
         if "model" not in target and target.get(
             "providerInstanceId", host.get("provider")
         ) == host.get("provider"):
@@ -187,6 +253,8 @@ def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str,
         require(
             target.get("providerInstanceId") and target.get("model"), "single_target"
         )
+        slots[0]["expected_provider"] = target.get("providerInstanceId")
+        slots[0]["expected_model"] = target.get("model")
         single["modelSelection"] = {
             "instanceId": target["providerInstanceId"],
             "model": target["model"],
@@ -353,6 +421,16 @@ def reserve(
                 "role": slot["role"],
                 "batch": effects[0],
                 "index": i,
+                **(
+                    {"expected_provider": slot["expected_provider"]}
+                    if slot.get("expected_provider")
+                    else {}
+                ),
+                **(
+                    {"expected_model": slot["expected_model"]}
+                    if slot.get("expected_model")
+                    else {}
+                ),
                 **({"effects": effects} if not i else {}),
             }
         )
@@ -509,20 +587,26 @@ def join(store: Store, who: str, effect: str) -> Doc:
             and who != m["successor"],
             "thread_origin",
         )
-        require(not actor.frozen, "handover")
         issuer = View(store, db, m["lead"])
         slot = _reserved(issuer, [effect])[0]
         record = json.loads(slot["detail"])
         t = slot["task_row"]
         role = record.get("role", "owner")
+        if "expected_provider" in record or "expected_model" in record:
+            exp_provider = record.get("expected_provider")
+            exp_model = record.get("expected_model")
+        else:
+            expected_target = role_target(m, role)
+            exp_model = expected_target.get("model") or m["model"]
+            exp_provider = expected_target.get("providerInstanceId") or m["provider"]
         require(
             record.get("host") in (BATCH, SINGLE)
             and proof.get("prompt")
             == digest(
                 _prompt(store, effect, t["read_only"] or role == "reviewer", role)
             )
-            and (not m["model"] or m["model"] == proof.get("model"))
-            and (not m["provider"] or m["provider"] == proof.get("provider")),
+            and (not exp_model or exp_model == proof.get("model"))
+            and (not exp_provider or exp_provider == proof.get("provider")),
             "thread_origin",
         )
         if record["host"] == BATCH:
@@ -773,7 +857,7 @@ def take(
     Prove the actor and source independently of tool input. Do not copy any
     prompt. A worker already under an assignment cannot discard its limits.
     """
-    from .commands import check_fields, names
+    from .commands import check_fields
     from .engine import Change
 
     require(workflow in ("change", "journey", "diagnosis"), "workflow")
@@ -805,7 +889,7 @@ def take(
             "objective": objective,
             "done_when": done_when,
             "owner": "self",
-            "claims": names(claims),
+            "claims": sorted({claim_key(c) for c in claims}),
         }
         check_fields(doc)
         if v.meta["member"]:
@@ -815,26 +899,32 @@ def take(
                 (name, who, who, tag),
             ).fetchone()
             if not prior:
-                # A non-urgent claim never displaces a current assignment or
-                # reviewer. A completed personal submission can await review.
+                # Independent user work proceeds even when an earlier assigned or direct
+                # task awaits a reviewer or holds disjoint claims. Only block if the same
+                # thread has an unresolved external effect on an active task.
                 require(
                     not db.execute(
-                        """SELECT 1 FROM tasks t
-                  LEFT JOIN proofs p ON p.task=t.id JOIN events origin ON origin.seq=t.created
-                  WHERE t.owner=? AND t.cancelled=0 AND t.settled=0 AND NOT (
-                    json_extract(origin.detail,'$.recorded_by') IS 'direct'
-                    AND p.version IS NOT NULL AND p.version=t.seq AND p.author=t.owner
-                    AND p.verdict IS NOT 'fail' AND t.hold IS NULL)
-                  UNION ALL SELECT 1 FROM tasks WHERE reviewer=? AND NOT cancelled AND NOT settled LIMIT 1""",
-                        (who, who),
-                    ).fetchone()
-                    and not db.execute(
-                        """SELECT 1 FROM watched w JOIN invalidated i ON i.epoch=w.epoch
-                        WHERE w.owner=? OR w.reviewer=? LIMIT 1""",
-                        (who, who),
+                        """SELECT 1 FROM tasks t JOIN effects e ON e.task=t.id
+                        WHERE t.owner=? AND t.cancelled=0 AND e.state='pending' AND e.kind!='launch'
+                        LIMIT 1""",
+                        (who,),
                     ).fetchone(),
-                    "already_assigned",
+                    "reconcile",
                 )
         result = v.execute(doc, "plan", direct=True)
+        # Mark direct user work immediately read and applied so independent requests
+        # proceed without mandatory pre-edit ceremony, while preserving review & claim gates.
+        version = result["position"]
+        if not result["replayed"]:
+            db.execute(
+                """INSERT INTO seen(actor,task,version,applied,disposition) VALUES(?,?,?,1,'direct')
+                ON CONFLICT(actor,task) DO UPDATE SET version=excluded.version,applied=1,disposition='direct'""",
+                (who, name, version),
+            )
+            db.execute(
+                """INSERT INTO sessions(actor,task) VALUES(?,?)
+                ON CONFLICT(actor) DO UPDATE SET task=excluded.task""",
+                (who, name),
+            )
         updates.register(v, _thread(who))
         return {**result, "id": name, "generation": v.meta["generation"]}

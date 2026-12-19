@@ -67,8 +67,30 @@ async function projectThreads(call, input) {
     }
     return {states,...(input.starts ? {starts} : {})};
   }
-  requireState((purpose === "lead" || purpose === "join" || purpose === "direct") &&
-    typeof threadId === "string" && threadId.trim());
+  requireState(
+    (purpose === "lead" || purpose === "join" || purpose === "direct" || purpose === "standby") &&
+    typeof threadId === "string" && threadId.trim()
+  );
+  if (purpose === "standby") {
+    // Verify a non-executing standby candidate without waking it or reading conversation text.
+    const page = await call("t3_thread_read", {
+      threadId, view: "messages", limit: 1, runLimit: 1, maxCharsPerItem: 1,
+    });
+    const { thread } = page;
+    requireState(
+      thread?.threadId === threadId && thread.projectId === projectId &&
+      !thread.settled && !thread.archived &&
+      thread.worktreePath === null && thread.relationshipToParent === null &&
+      !thread.delegatedFrom && !thread.readOnly
+    );
+    return {
+      actor: actor(threadId),
+      projectId,
+      status: thread.status,
+      model: thread.model,
+      provider: thread.providerInstanceId,
+    };
+  }
   const joining = purpose === "join";
   const direct = purpose === "direct";
   const page = await call("t3_thread_read", {
@@ -224,10 +246,19 @@ export async function deliverPage(call, input, onResult) {
   requireState(Array.isArray(notices) && notices.length > 0);
   requireState(new Set(notices.map(row => row.threadId)).size === notices.length);
   requireState(typeof projectId === "string" && projectId.trim());
-  requireState(inspect === true || (inspect === false && typeof text === "string" && text.trim()));
+  requireState(
+    inspect === true ||
+    (inspect === false &&
+      ((typeof text === "string" && text.trim()) ||
+        notices.every(row => typeof row.text === "string" && row.text.trim())))
+  );
   for (const row of notices) {
     requireState(typeof row.threadId === "string" && row.threadId.trim());
-    if (!inspect) requireState(typeof row.batch === "string" && row.batch.trim());
+    if (!inspect) {
+      requireState(typeof row.batch === "string" && row.batch.trim());
+      const body = row.text ?? text;
+      requireState(typeof body === "string" && body.trim());
+    }
   }
 
   const items = new Array(notices.length);
@@ -235,7 +266,7 @@ export async function deliverPage(call, input, onResult) {
   async function worker() {
     while (next < notices.length) {
       const index = next++;
-      const { threadId, batch } = notices[index];
+      const { threadId, batch, text: noticeText } = notices[index];
       let attempted = false;
       const tracked = (name, args) => {
         if (name === "t3_thread_send") attempted = true;
@@ -244,7 +275,7 @@ export async function deliverPage(call, input, onResult) {
       try {
         items[index] = {
           threadId,
-          ...await deliver(tracked, { projectId, threadId, batch, text, inspect }),
+          ...await deliver(tracked, { projectId, threadId, batch, text: noticeText ?? text, inspect }),
         };
       } catch {
         items[index] = {threadId, delivery: attempted ? "uncertain" : "deferred"};

@@ -267,6 +267,74 @@ def peer(v: View, receiver: str) -> bool:
     )
 
 
+def format_delta(
+    v: View, recipient: str, since: int, through: int, *, limit: int = 8
+) -> str:
+    """Concise, leak-screened, role-aware delta for authorized participants.
+
+    Never exposes raw objective prose, private notes, or an author's conclusion
+    to a blind independent reviewer.
+    """
+    if through <= since:
+        return ""
+    target_view = v if recipient == v.actor else View(v.store, v.db, recipient)
+    try:
+        target_view.allowed()
+    except Exception:
+        return ""
+    page = changes(target_view, since, limit, through)
+    events: list[Doc] = page["events"]
+    if not events:
+        return ""
+    seen_pairs: list[str] = []
+    for ev in events:
+        label = f"{ev['event']} on {ev['subject']}"
+        if label not in seen_pairs:
+            seen_pairs.append(label)
+        if len(seen_pairs) >= 5:
+            break
+    summary = ", ".join(seen_pairs)
+    if page["more"] or len(events) > len(seen_pairs):
+        summary += " (+more)"
+    # Role-aware next hint: preserve blind-review separation for unassessed reviewers.
+    needs_blind = False
+    if not target_view.wide:
+        needs_blind = bool(
+            v.db.execute(
+                """SELECT 1 FROM tasks t JOIN proofs p ON p.task=t.id
+                LEFT JOIN review_notes n ON n.task=t.id AND n.submission=p.submitted AND n.actor=:me
+                WHERE t.reviewer=:me AND t.cancelled=0 AND p.verdict IS NULL AND n.actor IS NULL LIMIT 1""",
+                {"me": recipient},
+            ).fetchone()
+        )
+    guidance = (
+        "Assess independently before opening author notes, then run harness team inbox --ack."
+        if needs_blind
+        else "Run harness team inbox --ack then harness team brief."
+    )
+    return f"Harness delta (g{target_view.meta['generation']}, pos {since + 1}..{page['position']}): {summary}. {guidance}"
+
+
+def auto_register(v: View, thread: str) -> bool:
+    """Automatically bind an active T3 participant route without resending historical noise."""
+    who, db = v.actor, v.db
+    if not thread or not v.meta["host_project"] or actor_for_thread(thread) != who:
+        return False
+    inserted = db.execute(
+        "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
+    )
+    if inserted.rowcount:
+        # Anchor new auto-registered routes at the current head so historical noise is never re-sent.
+        head = v.meta["updated"]
+        db.execute(
+            """INSERT INTO sessions(actor,announced,generation,hinted) VALUES(?,?,?,?)
+            ON CONFLICT(actor) DO UPDATE SET announced=max(announced,excluded.announced),generation=excluded.generation""",
+            (who, head, v.meta["generation"], head),
+        )
+        return True
+    return False
+
+
 def connect(store: Store, who: str, thread: str) -> None:
     require(actor_for_thread(thread) == who, "identity")
     with store.open(write=True) as db:
@@ -350,14 +418,14 @@ def prepare_outbox(v: View, limit: int) -> int:
     v.db.execute(
         IMPACT
         + """
-        INSERT INTO outbox(actor,upto,status)
-        SELECT a.recipient,max(a.seq),'ready' FROM affected a
+        INSERT INTO outbox(actor,upto,status,next_retry_at)
+        SELECT a.recipient,max(a.seq),'ready',0 FROM affected a
         JOIN window w ON w.seq=a.seq JOIN routes b ON b.actor=a.recipient
         LEFT JOIN sessions s ON s.actor=a.recipient
         LEFT JOIN retired old ON old.actor=a.recipient
         WHERE old.actor IS NULL AND a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
         GROUP BY a.recipient
-        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,
+        ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,next_retry_at=0,
             status=CASE WHEN outbox.status='deferred' OR
                  (outbox.status='steered' AND excluded.upto>outbox.through)
                  THEN 'ready' ELSE outbox.status END""",

@@ -364,3 +364,52 @@ test("verify personal work from the active human request by attribution only", a
   assert.equal(continued.direct,response.direct);
   assert.equal(reads,2);
 });
+
+test("verify standby candidate without waking it and reject ineligible threads", async()=>{
+  const req={purpose:"standby",inspect:true,projectId:"scope",threadId:"backup"};
+  const calls=[];
+  const idle={...root,threadId:"backup",status:"idle",activeRunId:null,settled:false,archived:false,readOnly:false};
+  const verified=await deliverPage(async(name,d)=>{
+    calls.push(name);
+    assert.equal(name,"t3_thread_read");
+    assert.equal(d.threadId,"backup");
+    return {thread:idle,items:[]};
+  },req);
+  assert.deepEqual(calls,["t3_thread_read"]);
+  assert.equal(verified.actor,keyOf(["t3","backup"]));
+  assert.equal(verified.projectId,"scope");
+  assert.equal(verified.status,"idle");
+  for (const bad of [
+    {...idle,settled:true},
+    {...idle,archived:true},
+    {...idle,readOnly:true},
+    {...idle,relationshipToParent:"subagent"},
+    {...idle,worktreePath:"/wt"},
+    {...idle,projectId:"other"},
+    {...idle,threadId:"mismatch"},
+  ]) {
+    await assert.rejects(deliverPage(async()=>({thread:bad,items:[]}),req));
+  }
+});
+
+test("deliverPage supports per-notice tailored text", async()=>{
+  const sent=[];
+  const result=await deliverPage(async(name,d)=>{
+    if (name==="t3_thread_read") return {thread:{...root,threadId:d.threadId}};
+    sent.push({threadId:d.threadId,message:d.message});
+    return {threadId:d.threadId,runId:"turn",messageId:"m-"+d.threadId,delivery:"steered",state:"running"};
+  },{
+    projectId:"scope",
+    inspect:false,
+    text:"fallback",
+    notices:[
+      {batch:"b1",threadId:"t1",text:"delta for writer"},
+      {batch:"b2",threadId:"t2"},
+    ],
+  });
+  assert.equal(result.items.length,2);
+  assert.deepEqual(sent,[
+    {threadId:"t1",message:"delta for writer"},
+    {threadId:"t2",message:"fallback"},
+  ]);
+});

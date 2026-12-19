@@ -134,9 +134,13 @@ class View:
         self.now = store.now()
         self.lead = self.meta["lead"] == actor
         self.wide = operator or self.lead or actor == self.meta["successor"]
-        self.due = self.now >= self.meta["started"] + self.meta["term"]
-        self.clock_wrong = self.now < self.meta["last_clock"]
-        self.frozen = self.clock_wrong or self.due or bool(self.meta["preparing"])
+        self.clock_drift = self.now < self.meta["last_clock"]
+        self.effective_now = max(self.now, self.meta["last_clock"])
+        self.clock_wrong = False
+        self.due = self.effective_now >= self.meta["started"] + self.meta["term"]
+        # Unattended deadlines and NTP clock drift never brick ongoing work.
+        # Only an explicit in-flight handover (`preparing=1`) pauses new outgoing-lead commitments.
+        self.frozen = bool(self.meta["preparing"])
 
     def allowed(self) -> None:
         require(self.wide or self.meta["member"], "not_assigned")
@@ -162,13 +166,16 @@ class View:
             "lead_label": m["lead_name"],
             "successor": m["successor"] if self.wide else None,
             "successor_label": m["successor_name"] if self.wide else None,
-            "state": "clock_changed"
-            if self.clock_wrong
+            "state": "preparing"
+            if self.frozen
             else "transfer_due"
             if self.due
-            else "preparing"
-            if self.frozen
             else "active",
+            "clock_drift": self.clock_drift,
+            "standby": json.loads(m.get("standby_meta") or "{}") if self.wide else None,
+            "role_policy": json.loads(m.get("role_policy") or "{}")
+            if self.wide
+            else None,
             "observed_at": when(self.now),
             "since": when(m["started"]),
             "due": when(m["started"] + m["term"]),
@@ -365,6 +372,8 @@ class View:
             and t["owner"] == self.actor
             and t["next_due"] is None
             and not t["investigated"]
+            and not t.get("auto_claimed")
+            and t.get("change_origin") != "direct"
             and not (t["proof_version"] == t["version"] and t["author"] == t["owner"])
         )
         t["read_only"] = t["workflow"] in ("diagnosis", "cleanup")
@@ -705,7 +714,12 @@ class View:
             return "reclaim"
         if t["read_at"] != t["version"]:
             return "refresh"
-        if t["workflow"] and not t["investigated"]:
+        if (
+            t["workflow"]
+            and not t["investigated"]
+            and not t.get("auto_claimed")
+            and t.get("change_origin") != "direct"
+        ):
             return "investigate"
         if not t["applied"]:
             return "disputed" if t["disposition"] else "read"
@@ -769,7 +783,6 @@ class View:
     def writable(self, row: Doc, *, reporting: bool = False) -> Doc:
         """Check the selected row while the current snapshot is still open."""
         require(row["owner"] == self.actor, "not_owner")
-        require(not self.clock_wrong, "clock_changed")
         require(
             not self.db.execute(
                 "SELECT 1 FROM retired WHERE actor=?", (self.actor,)

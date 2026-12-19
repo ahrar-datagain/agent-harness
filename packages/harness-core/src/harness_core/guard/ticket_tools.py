@@ -24,6 +24,7 @@ INSPECT = frozenset(
         "EnterPlanMode",
         "WebSearch",
         "WebFetch",
+        "search_web",
         "view_file",
         "read_file",
         "list_dir",
@@ -39,7 +40,12 @@ INSPECT = frozenset(
         "view_code_item",
         "request_user_input",
         "request_user_input_async",
+        "request_secret",
+        "ask_question",
+        "html_preview",
+        "html_render",
         "update_plan",
+        "update_steps",
         "list_agents",
         "wait_agent",
         "close_agent",
@@ -76,9 +82,12 @@ MCP_READS = frozenset(
         "list_site_files",
         "diff_site_versions",
         "t3_thread_read",
+        "t3_thread_list",
         "t3_thread_search",
+        "t3_thread_wait",
         "t3_project_read",
         "t3_project_list",
+        "t3_environment_links",
         "pull_request_read",
         "pull_request_list",
         "ci_logs",
@@ -86,7 +95,16 @@ MCP_READS = frozenset(
         "read_text_file",
         "list_directory",
         "browser_close",
+        "preview_status",
+        "preview_open",
+        "preview_snapshot",
+        "preview_screenshot",
+        "preview_console",
         "preview_close",
+        "device_list",
+        "device_open",
+        "device_screenshot",
+        "request_secret",
     }
 )
 SHELL_TOOLS = frozenset(
@@ -131,6 +149,17 @@ READ_PROGRAMS = frozenset(
         "test",
         "[",
         "echo",
+        "date",
+        "md5sum",
+        "sha256sum",
+        "shasum",
+        "diff",
+        "cmp",
+        "comm",
+        "sort",
+        "uniq",
+        "ps",
+        "pgrep",
     }
 )
 TICKET_READS = frozenset(
@@ -202,10 +231,16 @@ def read_program(words: list[str]) -> bool:
             ["tk", "investigation"],
         ):
             return not any(x.startswith("--mcp-client") for x in args[2:])
-        return len(args) >= 2 and (
-            (args[0] == "tk" and args[1] in TICKET_READS)
-            or args[:2] == ["hooks", "status"]
-            or args[:3] == ["hooks", "ticket", "status"]
+        return (
+            len(args) >= 2
+            and (
+                (args[0] == "tk" and args[1] in TICKET_READS)
+                or (args[0] == "creds" and args[1] in ("has", "list", "status"))
+                or args[:2] == ["hooks", "status"]
+                or args[:3] == ["hooks", "ticket", "status"]
+                or args[:3] == ["hooks", "team", "status"]
+            )
+            or args == ["status"]
         )
     if program not in (
         name,

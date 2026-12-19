@@ -103,6 +103,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |
 | Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Workflow UX and evidence](docs/ux.md) |
 | Keep working state across compactions and get advice at logical points. | `uv run harness compact show` | [Compaction checkpoints](docs/compact.md) |
+| Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
 | Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |

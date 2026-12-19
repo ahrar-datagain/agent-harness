@@ -15,6 +15,7 @@ from .store import (
     Doc,
     Store,
     canonical,
+    claim_key,
     clean,
     digest,
     identity,
@@ -82,7 +83,7 @@ OPS: dict[str, tuple[str, str]] = {
     "accept": ("position", "cut note counterexample"),
     "settings": (
         "position",
-        "term_hours notice_hours routing model provider model_options budget review delivery successor",
+        "term_hours notice_hours routing model provider model_options budget review delivery successor role_policy",
     ),
     "extend": ("position reason", ""),
 }
@@ -213,7 +214,10 @@ def pins(raw: object, meta: Doc) -> str:
 def resources(meta: Doc, task: str, seq: int, items: object) -> list[str]:
     # The same resource ID represents a function, file, interface or migration.
     # Shared scopes must use the same resource ID, regardless of checkout path.
-    result = names(items)
+    require(type(items) is list, "list")
+    result = [claim_key(x) for x in cast(list[object], items)]
+    require(len(result) == len(set(result)), "duplicate")
+    result = sorted(result)
     if not result:
         return result
     tenant = meta["tenant"] or meta["root"]

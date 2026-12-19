@@ -10,7 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
-from harness_core.coordination.delivery import invoke_client, team_binding
+from harness_core.coordination.delivery import (
+    compatible_version,
+    invoke_client,
+    team_binding,
+)
 from harness_core.coordination.store import Doc, Store, actor_for_thread
 from harness_core.coordination.threads import operator_allows
 from harness_core.coordination.view import View
@@ -148,11 +152,10 @@ def main() -> None:
     if reviewed != digest or not bundle:
         parser.error("Client bytes differ from the approved digest.")
     version = args.version
-    if (
-        not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-        or probe(["t3", "--version"]) != f"t3 v{version}".encode()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not compatible_version(
+        probe(["t3", "--version"]), version
     ):
-        parser.error("Build for the installed T3 release.")
+        parser.error("Build for a compatible T3 release.")
     with TemporaryDirectory() as work:
         candidate = Path(work) / "deliver.mjs"
         files.atomic_write(candidate, bundle)

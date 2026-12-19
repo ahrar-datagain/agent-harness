@@ -65,7 +65,7 @@ HELP = {
     "assess": "Record the independent first assessment before opening author notes.",
     "review": "Pass or return this exact submission for changes.",
     "prepare": "Propose a specific external action. Never executes it.",
-    "approve": "Operator approval for an exact proposed action.",
+    "approve": "Lead or operator approval for an exact proposed action.",
     "withdraw": "Withdraw an action before its first attempt.",
     "release": "Release a completed task's resource claims.",
     "begin": "Reserve once before issuing an approved action.",
@@ -74,8 +74,8 @@ HELP = {
     "bind": "Confirm a reserved launch with its receipt and actual worker.",
     "handover": "Begin transfer to the named successor.",
     "accept": "Accept leadership at the inspected position.",
-    "settings": "Change policy from a local operator terminal.",
-    "extend": "Explicit operator extension after a blocked transfer.",
+    "settings": "Change project policy as the active lead or operator.",
+    "extend": "Extend the review window as the active lead (same generation) or operator.",
 }
 SUGGESTIONS = {
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
@@ -121,11 +121,11 @@ SUGGESTIONS = {
     "read": "Run harness team apply after reviewing the current task.",
     "generation": "Read harness team brief for the current lead generation.",
     "stale": "Review harness team refresh TASK before continuing.",
-    "handover": "The project needs a handover. Inspect the current lead and successor.",
+    "handover": "An explicit handover is in progress (unattended transfer_due does not freeze work). Run harness team check-in if incumbent, or harness team inspect/accept if standby. Never ask the user to run --operator extend.",
     "reconcile": "Inspect pending effects and verify their outcome at the destination.",
     "reviewer_changed": "Read the current reviewer in the task brief. Use --previous-reviewer with that identity when changing only the evaluator.",
     "changed": "Read the latest view before updating. A successor must inspect it again.",
-    "operator": "Use an interactive operator terminal outside agent sessions.",
+    "operator": "Only explicit operator-reserved changes require an interactive terminal. Active leads handle settings, standby, check-in, handover, and approvals directly; never ask the user to run --operator extend.",
     "uncertain": "Check the original request in the project history before retrying.",
 }
 
@@ -254,7 +254,23 @@ def parser() -> argparse.ArgumentParser:
     add("connect", "Register the current T3 session for the approved project relay.")
     add(
         "check-in",
-        "Confirm the same active T3 lead when a review date passes without a successor. Keeps assignments, roles and jobs in place.",
+        "Confirm the same active T3 lead when a review date passes. Keeps assignments, standby, roles and jobs in place.",
+    )
+    sb = add(
+        "standby",
+        "Nominate, verify, or clear a non-executing standby successor without waking it or transferring authority.",
+    )
+    sb_group = sb.add_mutually_exclusive_group(required=True)
+    sb_group.add_argument(
+        "--thread", help="Candidate T3 thread ID to verify read-only."
+    )
+    sb_group.add_argument("--actor", help="Explicit opaque actor ID for standby.")
+    sb_group.add_argument(
+        "--clear", action="store_true", help="Clear the current standby nomination."
+    )
+    add(
+        "status",
+        "Concise live summary of lead continuity, standby, active claims, pending deliveries, and hooks.",
     )
     take = add(
         "take",
@@ -344,6 +360,7 @@ def parser() -> argparse.ArgumentParser:
                 "counts",
                 "pins",
                 "model_options",
+                "role_policy",
                 "metric",
                 "trace",
                 "outcome_proof",
@@ -551,6 +568,47 @@ def run(argv: Sequence[str]) -> int:
             from harness_core.coordination import continuity
 
             result = continuity.check_in(store, who)
+        elif cmd == "standby":
+            from harness_core.coordination import continuity
+
+            result = continuity.standby(
+                store,
+                who,
+                thread=args.thread,
+                actor=args.actor,
+                clear=args.clear,
+                operator=args.operator,
+            )
+            notify = True
+        elif cmd == "status":
+            with store.open() as db:
+                v = View(store, db, who, operator=args.operator)
+                meta = v.overview()
+                open_rows = v.active_rows(0, 200, True)
+                active_tasks = [
+                    r for r in open_rows if r["status"] not in ("verified", "cancelled")
+                ]
+                claims = {r["id"]: r["claims"] for r in active_tasks if r["claims"]}
+                pending_outbox = db.execute(
+                    "SELECT count(*) FROM outbox WHERE status IN ('ready','deferred','queued','uncertain')"
+                ).fetchone()[0]
+                routed_count = db.execute("SELECT count(*) FROM routes").fetchone()[0]
+                result = {
+                    "workspace": meta["workspace"],
+                    "generation": meta["generation"],
+                    "state": meta["state"],
+                    "clock_drift": meta["clock_drift"],
+                    "lead": meta["lead"],
+                    "due": meta["due"],
+                    "successor": meta["successor"],
+                    "standby": meta["standby"],
+                    "delivery": meta["delivery"],
+                    "project_threads": meta["project_threads"],
+                    "open_tasks": len(active_tasks),
+                    "active_claims": claims,
+                    "routed_participants": routed_count,
+                    "pending_deliveries": pending_outbox,
+                }
         elif cmd == "connect":
             updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
             result = {"registered": True}
@@ -569,9 +627,7 @@ def run(argv: Sequence[str]) -> int:
                 ),
             )
             result["next"] = (
-                "Use team requirements "
-                + args.workflow
-                + " to record your own investigation and apply the inputs. You own this task."
+                "Task ready. You own this direct task and can edit its claimed paths immediately."
             )
             notify = not result["replayed"]
         elif cmd == "split":
@@ -727,7 +783,9 @@ def run(argv: Sequence[str]) -> int:
                 with store.open() as db:
                     enabled = db.execute("SELECT delivery FROM project").fetchone()[0]
                 if enabled:
-                    feedback = delivery.relay(store, who, operator=args.operator)
+                    feedback = delivery.relay(
+                        store, who, operator=args.operator, respect_backoff=True
+                    )
                     print(canonical({"relay": feedback}), file=sys.stderr)
             except (
                 HarnessError,

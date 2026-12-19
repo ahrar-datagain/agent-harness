@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from harness_core import clock, paths
 
 type Doc = dict[str, Any]
-SCHEMA = 4
+SCHEMA = 5
 DATABASE = "work.sqlite3"
 DAY = 86400
 # A private stream uses a different schema and lifetime from formal decisions.
@@ -243,6 +243,35 @@ def _upgrade_v4(db: sqlite3.Connection, *, preview: bool = False) -> None:
     db.execute("""CREATE INDEX task_exposure ON events(target,actor,seq) WHERE
         kind IN ('challenge','answer','resolve','examine','assess','apply','investigate')""")
     focus.rebuild(db, existing=preview and modern)
+    db.execute("PRAGMA user_version=4")
+    _upgrade_v5(db)
+
+
+def _upgrade_v5(db: sqlite3.Connection) -> None:
+    """Additive continuity, standby, backoff, and auto-claim columns; preserves all history."""
+    proj_cols = {
+        row[1] for row in db.execute("PRAGMA table_info('project')").fetchall()
+    }
+    if "standby_meta" not in proj_cols:
+        db.execute(
+            "ALTER TABLE project ADD COLUMN standby_meta TEXT NOT NULL DEFAULT '{}'"
+        )
+    if "role_policy" not in proj_cols:
+        db.execute(
+            "ALTER TABLE project ADD COLUMN role_policy TEXT NOT NULL DEFAULT '{}'"
+        )
+    outbox_cols = {
+        row[1] for row in db.execute("PRAGMA table_info('outbox')").fetchall()
+    }
+    if "next_retry_at" not in outbox_cols:
+        db.execute(
+            "ALTER TABLE outbox ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0"
+        )
+    task_cols = {row[1] for row in db.execute("PRAGMA table_info('tasks')").fetchall()}
+    if "auto_claimed" not in task_cols:
+        db.execute(
+            "ALTER TABLE tasks ADD COLUMN auto_claimed INTEGER NOT NULL DEFAULT 0"
+        )
     db.execute(f"PRAGMA user_version={SCHEMA}")
 
 
@@ -286,6 +315,25 @@ def key(value: object) -> str:
         "key",
     )
     return cast(str, value)
+
+
+def claim_key(value: object) -> str:
+    """Validate a resource claim key or a normalized relative path claim ('path:a/b.py')."""
+    if isinstance(value, str) and value.startswith("path:"):
+        rel = value[5:]
+        parts = rel.split("/")
+        require(
+            bool(rel)
+            and not rel.startswith("/")
+            and not rel.endswith("/")
+            and all(
+                p and p not in (".", "..") and re.fullmatch(r"[a-zA-Z0-9_.-]+", p)
+                for p in parts
+            ),
+            "key",
+        )
+        return value
+    return key(value)
 
 
 def positive(value: object, *, zero: bool = False) -> int:
@@ -333,7 +381,13 @@ def remember_root(
         files.update_state(slot, lambda _: {"root": expected["root"]})
 
 
-def session(env: Mapping[str, str] | None = None, *, child: object = None) -> str:
+def session(
+    env: Mapping[str, str] | None = None,
+    *,
+    child: object = None,
+    acp_conversation: object = None,
+    acp_root: object = None,
+) -> str:
     """A provider restart in the same T3 thread keeps its identity. Native children do not."""
     e = os.environ if env is None else env
     names = (
@@ -357,6 +411,15 @@ def session(env: Mapping[str, str] | None = None, *, child: object = None) -> st
     conversation = e.get("ANTIGRAVITY_CONVERSATION_ID")
     root = e.get("ANTIGRAVITY_ROOT_CONVERSATION_ID")
     thread = e.get("T3CODE_THREAD_ID")
+    if (
+        not root
+        and conversation
+        and not child
+        and isinstance(acp_conversation, str)
+        and isinstance(acp_root, str)
+        and acp_conversation == acp_root == conversation
+    ):
+        root = conversation
     if env is None and thread and conversation and not root:
         from harness_core import files, paths
 
@@ -417,11 +480,51 @@ def _safe(p: Path, *, directory: bool = False) -> None:
     )
 
 
-def _secure(db: sqlite3.Connection) -> None:
+def _safe_sidecar(p: Path) -> None:
+    """Validate SQLite WAL/SHM/journal sidecars without opening a raw fd (preserves POSIX locks)."""
+    from harness_core import files
+
+    info = p.lstat()
+    require(
+        info.st_uid == os.geteuid()
+        and stat.S_ISREG(info.st_mode)
+        and info.st_nlink in (0, 1),
+        "unsafe_state",
+    )
+    mode = stat.S_IMODE(info.st_mode)
+    if mode != files.FILE_MODE:
+        # SQLite inherits 0600 from work.sqlite3; if an older sidecar has wider rw bits
+        # under our 0700 owned directory, narrow it safely without opening an fd.
+        require(
+            (mode & 0o111) == 0 and (mode & files.FILE_MODE) == files.FILE_MODE,
+            "unsafe_state",
+        )
+        try:
+            os.chmod(p, files.FILE_MODE)
+        except FileNotFoundError:
+            pass
+
+
+def _harden_sidecars(path: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        other = path.with_name(path.name + suffix)
+        if os.path.lexists(other):
+            try:
+                _safe_sidecar(other)
+            except FileNotFoundError:
+                pass
+
+
+def _secure(db: sqlite3.Connection, *, enable_wal: bool = False) -> None:
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=10000")
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
-    db.execute("PRAGMA synchronous=FULL")
+    if enable_wal:
+        mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        if str(mode).lower() != "wal":
+            db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=NORMAL")
 
 
 class Store:
@@ -453,25 +556,19 @@ class Store:
             _safe(directory, directory=True)
         _safe(folder / "created")
         _safe(path)
-        for suffix in ("-wal", "-shm", "-journal"):
-            other = path.with_name(path.name + suffix)
-            if os.path.lexists(other):
-                try:
-                    _safe(other)
-                except FileNotFoundError:
-                    pass
+        _harden_sidecars(path)
         db = sqlite3.connect(
-            path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=3
+            path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=10
         )
         try:
-            _secure(db)
+            _secure(db, enable_wal=write)
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             row = db.execute(
                 "SELECT root,instance FROM project WHERE singleton=1"
             ).fetchone()
             version = db.execute("PRAGMA user_version").fetchone()[0]
             require(
-                version in (1, 2, 3, SCHEMA)
+                version in (1, 2, 3, 4, SCHEMA)
                 and row
                 and row["root"] == identity(self.root)
                 and row["instance"] == inbox.read_source(folder / "created").decode(),
@@ -484,10 +581,13 @@ class Store:
             elif version == 3:
                 require(write, "upgrade")
                 _upgrade_v4(db, preview=True)
+            elif version == 4 and write:
+                _upgrade_v5(db)
             yield db
             db.commit()
         finally:
             db.close()
+            _harden_sidecars(path)
 
     @contextmanager
     def initialize(self) -> Generator[sqlite3.Connection]:
@@ -518,16 +618,19 @@ class Store:
                     files.FILE_MODE,
                 )
             )
-            db = sqlite3.connect(staging, isolation_level=None)
+            db = sqlite3.connect(staging, isolation_level=None, timeout=10)
             try:
-                _secure(db)
+                _secure(db, enable_wal=True)
                 db.executescript(DDL)
                 db.execute("BEGIN IMMEDIATE")
                 yield db
                 _upgrade(db)
                 token = db.execute("SELECT instance FROM project").fetchone()[0]
                 db.commit()
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 db.close()
+                for suffix in ("-wal", "-shm"):
+                    staging.with_name(staging.name + suffix).unlink(missing_ok=True)
             os.rename(staging, self.file)
             files.atomic_write(folder / "created", token.encode())

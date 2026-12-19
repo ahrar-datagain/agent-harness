@@ -26,7 +26,10 @@ FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
 MISSING = "Run harness team refresh to find your assignments. Select with harness team refresh TASK. Apply the current inputs before editing."
 DIRECT = "For separate work the user requested in this project thread, claim it yourself with harness team take --objective GOAL --done-when PROOF --claims RESOURCE. No existing task ID or lead approval is needed. Use team join for a launched assignment. Never ask the user to relay a task ID."
-DUE = "A lead handover is due. Keep observing running work. Use harness team inspect before accepting the next term."
+DUE = "An explicit lead handover is in progress. Keep observing running work. Use harness team inspect before accepting the next term. Never ask the user to run --operator extend."
+CHECK_IN = "Lead review window reached; work is NOT frozen and the same generation remains active. Run harness team check-in to refresh the window or hand over to the verified standby. Never ask the user to run --operator extend."
+AUTO_CLAIM_LEASE_SECONDS = 1800
+AUTO_CLAIM_TOUCH_SECONDS = 60
 # Leave the linked ticket check its 15 s deadline plus local SQLite admission.
 # Keep unrelated workspace events off the optional provider and service imports.
 BUDGET = 20
@@ -91,7 +94,7 @@ def load(path: Path, pin: str | None = None) -> Doc:
         body["sha256"] == digest(policy, ensure_ascii=True)
         and (pin is None or pin == body["sha256"])
         and policy["v"] == 1
-        and policy["mode"] in ("guard", "notify")
+        and policy["mode"] in ("guard", "conflict", "notify")
         and policy["context"] in ("signals", "summary")
         and inbox.identity(Path(policy["roots"][0])) == path.stem,
         "policy",
@@ -173,9 +176,256 @@ def remember_selection(s: Store, who: str, result: Doc) -> None:
     if not os.path.lexists(location):
         return
     policy = load(location)
-    if policy["mode"] == "guard":
-        require(policy["runtime"] == runtime_stamp(), "policy")
+    if policy["mode"] in ("guard", "conflict"):
         _remember(s, who, result["task"])
+
+
+def _path_overlaps(claim_name: str, relpath: str) -> bool:
+    """True when an active resource claim represents a path overlapping relpath."""
+    if not relpath:
+        return False
+    raw = (
+        claim_name.removeprefix("path:")
+        if claim_name.startswith("path:")
+        else claim_name
+    )
+    if not claim_name.startswith("path:") and "/" not in raw and "." not in raw:
+        return False
+    c = raw.strip("/")
+    p = relpath.strip("/")
+    if not c or c == ".":
+        return True
+    if not p or p == ".":
+        return True
+    return c == p or p.startswith(c + "/") or c.startswith(p + "/")
+
+
+def _auto_claim(
+    s: Store, who: str, relpaths: list[str], *, instance: str, thread: str = ""
+) -> str | None:
+    """Record lightweight path claims on unclaimed edits; returns conflict error on race."""
+    if not relpaths:
+        return None
+    claim_keys = [f"path:{p}" for p in relpaths]
+    task_id = f"auto-{who[:16]}"
+    with s.open(write=True) as db:
+        from harness_core.coordination import updates
+        from harness_core.coordination.view import View
+
+        v = View(s, db, who)
+        require(v.meta["instance"] == instance, "policy")
+        ts = v.effective_now
+        # Recheck under writer lock in case another session claimed a path concurrently.
+        # Auto-claimed paths expire after AUTO_CLAIM_LEASE_SECONDS of inactivity; explicit claims stay durable.
+        for row in db.execute(
+            """SELECT r.name, t.id, t.owner, l.label, rt.thread
+            FROM resources r
+            JOIN tasks t ON t.id = r.task
+            LEFT JOIN released rel ON rel.task = t.id
+            LEFT JOIN labels l ON l.actor = t.owner
+            LEFT JOIN routes rt ON rt.actor = t.owner
+            WHERE t.cancelled = 0 AND t.settled = 0 AND rel.task IS NULL
+              AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
+              AND (t.owner IS NULL OR t.owner != ?)""",
+            (ts, AUTO_CLAIM_LEASE_SECONDS, who),
+        ):
+            for rel in relpaths:
+                if _path_overlaps(row["name"], rel):
+                    owner_name = row["label"] or (
+                        row["owner"][:8] if row["owner"] else "unassigned"
+                    )
+                    steer = (
+                        f" Steer thread {row['thread']} via t3_thread_send(mode='steer') to coordinate."
+                        if row["thread"]
+                        else ""
+                    )
+                    return (
+                        f"Claim conflict on {rel}: active task {row['id']} owned by {owner_name} "
+                        f"holds {row['name']}.{steer}"
+                    )
+        # Reclaim expired auto-claimed path locks cleanly so finished threads never block Day-2 peers.
+        for ck in claim_keys:
+            db.execute(
+                """DELETE FROM resources WHERE name=? AND task IN (
+                    SELECT id FROM tasks WHERE auto_claimed > 0 AND (? - auto_claimed) >= ?
+                )""",
+                (ck, ts, AUTO_CLAIM_LEASE_SECONDS),
+            )
+        existing = db.execute(
+            "SELECT id, cancelled, owner FROM tasks WHERE id=?", (task_id,)
+        ).fetchone()
+        if not existing:
+            tag = digest(["auto-claim", v.meta["instance"], who, task_id])
+            detail = store.canonical(
+                {
+                    "op": "work",
+                    "id": task_id,
+                    "owner": who,
+                    "objective": "Active direct file edits",
+                    "done_when": "Changes verified and claims released",
+                    "recorded_by": "direct",
+                }
+            )
+            seq = db.execute(
+                """INSERT INTO events(ts,actor,generation,kind,target,request,digest,detail)
+                VALUES(?,?,?,'work',?,?,?,?)""",
+                (ts, who, v.meta["generation"], task_id, tag, digest(detail), detail),
+            ).lastrowid
+            assert seq is not None
+            db.execute(
+                """INSERT INTO tasks(id,created,seq,parent,owner,reviewer,objective,done_when,ticket,due,hold,cancelled,input_pins,auto_claimed)
+                VALUES(?,?,?,NULL,?,NULL,'Active direct file edits','Changes verified and claims released',NULL,NULL,NULL,0,'[]',?)""",
+                (task_id, seq, seq, who, ts),
+            )
+            db.execute("INSERT OR IGNORE INTO contributors VALUES(?,?)", (task_id, who))
+            db.execute(
+                """INSERT INTO seen(actor,task,version,applied,disposition) VALUES(?,?,?,1,'auto')
+                ON CONFLICT(actor,task) DO UPDATE SET version=excluded.version,applied=1,disposition='auto'""",
+                (who, task_id, seq),
+            )
+            db.execute("UPDATE project SET updated=?,last_clock=?", (seq, ts))
+        else:
+            db.execute(
+                "UPDATE tasks SET cancelled=0,settled=0,owner=?,auto_claimed=? WHERE id=?",
+                (who, ts, task_id),
+            )
+        db.execute("DELETE FROM released WHERE task=?", (task_id,))
+        for ck in claim_keys:
+            db.execute(
+                "INSERT OR IGNORE INTO resources(name,task) VALUES(?,?)", (ck, task_id)
+            )
+        if thread and v.meta["host_project"] and store.actor_for_thread(thread) == who:
+            updates.auto_register(v, thread)
+    return None
+
+
+def conflict_check(
+    s: Store,
+    who: str,
+    relpaths: list[str],
+    *,
+    child: object = None,
+    instance: str | None = None,
+    origin: bool = False,
+    external_publish: bool = False,
+) -> str | None:
+    """Conflict-scoped PreToolUse check: block actual conflicts, superseded claims, holds, read-only, and retired roles."""
+    from harness_core.coordination.view import View
+
+    need_claim: list[str] = []
+    touch_auto_id: str | None = None
+    touch_ts = 0
+    with s.open() as db:
+        v = View(s, db, who)
+        require(instance is None or v.meta["instance"] == instance, "policy")
+        if db.execute("SELECT 1 FROM retired WHERE actor=?", (who,)).fetchone():
+            raise HarnessError("team_retired")
+        if v.lead and v.frozen:
+            raise HarnessError("team_handover")
+        ts = v.effective_now
+        selected_id = v.current()
+        if selected_id and not external_publish:
+            try:
+                row = v.one(selected_id)
+            except HarnessError:
+                row = None
+            if row and row["owner"] == who and not row["cancelled"]:
+                if row["read_only"] and row["status"] not in ("verified", "cancelled"):
+                    raise HarnessError("team_read_only")
+                # Block edits if the selected task is paused, challenged, stale, or awaiting reconciliation,
+                # UNLESS the selected task is already submitted/review/verified/reported (which must not block new work).
+                if row["status"] in (
+                    "paused",
+                    "challenged",
+                    "reconcile",
+                    "evidence_changed",
+                    "refresh",
+                    "disputed",
+                ):
+                    if (
+                        not relpaths
+                        or any(
+                            _path_overlaps(c, p)
+                            for c in row["claims"]
+                            for p in relpaths
+                        )
+                        or not any(
+                            "/" in c or c.startswith("path:") for c in row["claims"]
+                        )
+                    ):
+                        raise HarnessError("team_" + row["status"])
+        # Check actual resource/path conflicts against ALL other active non-expired tasks.
+        other_claims = db.execute(
+            """SELECT r.name, t.id, t.owner, l.label, rt.thread
+            FROM resources r
+            JOIN tasks t ON t.id = r.task
+            LEFT JOIN released rel ON rel.task = t.id
+            LEFT JOIN labels l ON l.actor = t.owner
+            LEFT JOIN routes rt ON rt.actor = t.owner
+            WHERE t.cancelled = 0 AND t.settled = 0 AND rel.task IS NULL
+              AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)
+              AND (t.owner IS NULL OR t.owner != ?)""",
+            (ts, AUTO_CLAIM_LEASE_SECONDS, who),
+        ).fetchall()
+        for rel in relpaths:
+            for oc in other_claims:
+                if _path_overlaps(oc["name"], rel):
+                    owner_name = oc["label"] or (
+                        oc["owner"][:8] if oc["owner"] else "unassigned"
+                    )
+                    steer = (
+                        f" Steer thread {oc['thread']} via t3_thread_send(mode='steer') to coordinate."
+                        if oc["thread"]
+                        else ""
+                    )
+                    return (
+                        f"Claim conflict on {rel}: active task {oc['id']} owned by {owner_name} "
+                        f"holds {oc['name']}.{steer}"
+                    )
+        # Native child sessions without their own active task must not silently execute opaque workspace mutations
+        # when another active participant holds claims in the checkout.
+        if child and not relpaths and not external_publish and other_claims:
+            has_own_task = db.execute(
+                "SELECT 1 FROM tasks WHERE owner=? AND cancelled=0 AND settled=0 LIMIT 1",
+                (who,),
+            ).fetchone()
+            if not has_own_task:
+                raise HarnessError("team_not_assigned")
+        if relpaths and not child:
+            owned_rows = db.execute(
+                """SELECT r.name, t.id, t.auto_claimed FROM resources r JOIN tasks t ON t.id=r.task
+                LEFT JOIN released rel ON rel.task=t.id
+                WHERE t.owner=? AND t.cancelled=0 AND t.settled=0 AND rel.task IS NULL
+                  AND (t.auto_claimed = 0 OR (? - t.auto_claimed) < ?)""",
+                (who, ts, AUTO_CLAIM_LEASE_SECONDS),
+            ).fetchall()
+            owned_claims = {r["name"] for r in owned_rows}
+            for rel in relpaths:
+                if not any(_path_overlaps(c, rel) for c in owned_claims):
+                    need_claim.append(rel)
+            if not need_claim:
+                for r in owned_rows:
+                    if (
+                        r["auto_claimed"] > 0
+                        and ts - r["auto_claimed"] >= AUTO_CLAIM_TOUCH_SECONDS
+                        and any(_path_overlaps(r["name"], rel) for rel in relpaths)
+                    ):
+                        touch_auto_id = r["id"]
+                        touch_ts = ts
+                        break
+    if need_claim:
+        thread = os.environ.get("T3CODE_THREAD_ID", "")
+        assert instance is not None
+        conflict = _auto_claim(s, who, need_claim, instance=instance, thread=thread)
+        if conflict:
+            return conflict
+    elif touch_auto_id is not None:
+        with s.open(write=True) as db:
+            db.execute(
+                "UPDATE tasks SET auto_claimed=? WHERE id=? AND owner=? AND auto_claimed>0",
+                (touch_ts, touch_auto_id, who),
+            )
+    return None
 
 
 def _notice(
@@ -191,7 +441,11 @@ def _notice(
     from harness_core.coordination import attention, updates
     from harness_core.coordination.view import View
 
-    with s.open(write=True) as db:
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    can_route = bool(thread and store.actor_for_thread(thread) == who)
+
+    # Read-only fast path first: avoid BEGIN IMMEDIATE on every turn when nothing changed.
+    with s.open(write=False) as db:
         v = View(s, db, who)
         require(v.meta["instance"] == instance, "policy")
         try:
@@ -220,7 +474,8 @@ def _notice(
                 route = threads.guidance(v)
                 greeting.append(route)
         transfer_soon = (
-            v.meta["started"] + v.meta["term"] <= v.now + v.meta["notice_hours"] * 3600
+            v.meta["started"] + v.meta["term"]
+            <= v.effective_now + v.meta["notice_hours"] * 3600
         )
         if event == "SessionStart":
             greeting.append(
@@ -232,15 +487,18 @@ def _notice(
             and (event == "SessionStart" or transfer_soon)
         ):
             greeting.append(
-                "No successor nominated. The operator can nominate one before the lead term ends."
+                "No standby nominated. Nominate a verified standby with harness team standby --thread THREAD."
             )
         if transfer_soon and not v.frozen and (v.lead or who == v.meta["successor"]):
-            greeting.append(
-                "Lead transfer approaches. Check open tasks, running job identities and unresolved objections."
-            )
+            if v.due:
+                greeting.append(CHECK_IN)
+            else:
+                greeting.append(
+                    "Lead review window approaches. Check open tasks, running job identities and standby readiness."
+                )
         if event == "SessionStart" and v.lead:
             greeting.append(
-                f"Lead term ends {v.overview()['due']}. Check the successor and unresolved actions before transfer."
+                f"Lead review window ends {v.overview()['due']}. Same generation stays active while incumbent works."
             )
             greeting.append(
                 "Answer questions directly. Use harness team plan for protected outcomes. With team intake use new for separate work and slice for a required contribution. Keep source, local tests and live results separate. Check team impact on shared changes, return unfinished work explicitly and reconcile pending jobs before retrying."
@@ -251,6 +509,10 @@ def _notice(
             )
         if v.frozen and (v.lead or who == v.meta["successor"]):
             greeting.append(DUE)
+        if v.clock_drift:
+            greeting.append(
+                "System clock moved backward relative to project history; monotonic timestamps preserved without halting work."
+            )
         if row:
             greeting.append(f"Selected {task} v{row['version']} · {row['status']}.")
             if row["overdue"]:
@@ -309,6 +571,7 @@ def _notice(
                 row["overdue"] if row else False,
                 row["due_soon"] if row else False,
                 transfer_soon,
+                v.due,
                 v.frozen,
             ]
         )
@@ -320,17 +583,21 @@ def _notice(
             or overdue
             or upcoming
         )
-        if not show and cursor == position:
-            return route
-        db.execute(
-            """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
-                ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
-            (who, position, signature, v.now),
+        need_route = bool(
+            can_route
+            and v.meta["host_project"]
+            and not db.execute(
+                "SELECT 1 FROM routes WHERE actor=? AND thread=?", (who, thread)
+            ).fetchone()
         )
-        if not show:
+        need_write = show or cursor != position or need_route
+        if not need_write:
             return route
         if changed:
             greeting.append(f"Current snapshot at position {position}.")
+            delta = updates.format_delta(v, who, cursor, position)
+            if delta:
+                greeting.append(delta)
             greeting.append(
                 "Read harness team inbox --ack for new updates. Confirm application separately."
             )
@@ -447,7 +714,21 @@ def _notice(
                 greeting.append(
                     "The full brief exceeds the inline budget. Read harness team brief before acting."
                 )
-        return " ".join(greeting)
+        now_clock = v.effective_now
+    # Short write transaction only when hint cursor or route actually advances.
+    with s.open(write=True) as db:
+        v_w = View(s, db, who)
+        if show or cursor != position:
+            db.execute(
+                """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
+                    ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
+                (who, position, signature, now_clock),
+            )
+        if need_route:
+            updates.auto_register(v_w, thread)
+    if not show:
+        return route
+    return " ".join(greeting)
 
 
 def before(
@@ -494,7 +775,8 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
     from harness_core import files
 
     acp = provider == "antigravity"
-    guard = kind == "PreToolUse" and policy["mode"] == "guard"
+    mode = policy["mode"]
+    enforcing = kind == "PreToolUse" and mode in ("guard", "conflict")
     raw = event.get("cwd")
     if not isinstance(raw, str) or not os.path.isabs(raw):
         raise ValueError
@@ -504,31 +786,40 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
     require(event.get("hookEventName" if acp else "hook_event_name") == kind)
     name = ""
     fields: Doc = {}
+    relpaths: list[str] = []
     if kind == "PreToolUse":
-        if not guard:
+        if not enforcing:
             return {}
         name, fields = team_tools.tool(event, acp)
         if team_tools.read_only(name, fields):
             return {}
-        visible = visible or team_tools.targets(name, fields, cwd, s.root)
-    child = team_tools.child(event, acp)
-    if acp and origin and kind in ("SessionStart", "PreInvocation") and not child:
-        require(policy["runtime"] == runtime_stamp(), "policy")
-        store.remember_root(
-            s.config, event.get("conversationId"), event.get("rootConversationId")
+        has_paths, relpaths = team_tools.extract_paths(name, fields, cwd, s.root)
+        if has_paths and not relpaths:
+            # Explicit file writes outside this enrolled workspace (e.g., /tmp, scratch, artifacts)
+            # are never gated by this project's policy.
+            return {}
+        visible = (
+            bool(relpaths)
+            if has_paths
+            else (visible or team_tools.targets(name, fields, cwd, s.root))
         )
+    child = team_tools.child(event, acp)
+    acp_conv = event.get("conversationId") if acp else None
+    acp_root = event.get("rootConversationId") if acp else None
+    if acp and not child and acp_conv and acp_conv == acp_root:
+        store.remember_root(s.config, acp_conv, acp_root)
     try:
-        who = session(child=child)
+        who = session(child=child, acp_conversation=acp_conv, acp_root=acp_root)
     except HarnessError:
         if not visible:
             return {}
-        if guard:
+        if enforcing:
             return inbox.deny(acp, MISSING)
         return inbox.context(kind, acp, MISSING) if kind == "SessionStart" else {}
-    if guard and team_tools.control(name, fields):
+    if enforcing and team_tools.control(name, fields):
         return {}
     if not visible:
-        if not guard:
+        if not enforcing:
             return {}
         binding = s.config.state / FEATURE / "sessions" / (who + ".json")
         state = files.read_state(binding)
@@ -547,7 +838,6 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 (who,),
             ).fetchone():
                 return {}
-    require(policy["runtime"] == runtime_stamp(), "policy")
     if kind != "PreToolUse":
         return inbox.context(
             kind,
@@ -558,7 +848,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 kind,
                 summary=policy["context"] == "summary",
                 instance=policy["instance"],
-                guard=policy["mode"] == "guard",
+                guard=mode in ("guard", "conflict"),
                 new_turn=kind in ("SessionStart", "UserPromptSubmit")
                 or (kind == "PreInvocation" and event.get("invocationNum") == 0),
             ),
@@ -584,7 +874,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             with s.open() as db:
                 v = View(s, db, who)
                 require(v.meta["instance"] == policy["instance"], "policy")
-                if v.lead and not v.frozen:
+                if v.lead:
                     if db.execute(
                         """SELECT 1 WHERE :target!=:lead AND
                         NOT EXISTS(SELECT 1 FROM retired WHERE actor=:target)
@@ -601,8 +891,30 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 if not v.lead:
                     from harness_core.coordination import updates
 
-                    if updates.peer(v, target):
+                    if updates.peer(v, target) or (
+                        mode == "conflict"
+                        and db.execute(
+                            """SELECT 1 FROM tasks WHERE (owner=:target OR reviewer=:target)
+                            AND cancelled=0 AND settled=0
+                            AND NOT EXISTS(SELECT 1 FROM retired WHERE actor=:target)
+                            UNION ALL SELECT 1 WHERE :target=:lead""",
+                            {"target": target, "lead": v.meta["lead"]},
+                        ).fetchone()
+                    ):
                         return {}
+        if mode == "conflict":
+            conflict_msg = conflict_check(
+                s,
+                who,
+                relpaths,
+                child=child,
+                instance=policy["instance"],
+                origin=origin,
+                external_publish=team_tools.external_publish_tool(name, fields),
+            )
+            if conflict_msg:
+                return inbox.deny(acp, conflict_msg)
+            return {}
         before(s, who, child, instance=policy["instance"], origin=origin)
     except HarnessError as exc:
         msg = {
@@ -620,9 +932,146 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             "team_review": "The submission is awaiting review. Use a separate current assignment for other changes.",
             "team_awaiting_reviewer": "The evidence is saved and waiting for an independent reviewer. No resubmission is needed.",
             "team_reported": "This result has been reported. Refresh the authorized integration assignment for release work.",
+            "team_paused": "The selected task is paused. Check harness team brief before editing its claimed scope.",
+            "team_evidence_changed": "Linked evidence changed. Recheck before continuing.",
         }.get(exc.code, "The selected task cannot proceed. " + MISSING)
         return inbox.deny(acp, msg)
     return {}
+
+
+def _dispatch_policies(conf: paths.HarnessPaths) -> list[tuple[Path, Doc]]:
+    directory = conf.config / FEATURE
+    if not directory.is_dir():
+        return []
+    found: list[tuple[Path, Doc]] = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            policy = load(path)
+            found.append((Path(policy["roots"][0]), policy))
+        except Exception:
+            continue
+    return found
+
+
+def _dispatch_main(provider: str, kind: str) -> None:
+    """Single immutable global entrypoint for all enrolled projects (preserves Codex native trust)."""
+    acp = provider == "antigravity"
+    signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(BUDGET)
+    matched: list[tuple[Path, Doc]] = []
+    matched_guard = False
+    matched_conflict = False
+    try:
+        from harness_core import files, paths
+
+        conf = paths.resolve()
+        policies = _dispatch_policies(conf)
+        if not policies:
+            print("{}")
+            return
+        data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
+        raw_cwd = data.get("cwd")
+        if not isinstance(raw_cwd, str) or not os.path.isabs(raw_cwd):
+            print("{}")
+            return
+        cwd = Path(raw_cwd).resolve()
+        acp_conv = data.get("conversationId") if acp else None
+        acp_root = data.get("rootConversationId") if acp else None
+        child = team_tools.child(data, acp)
+        if acp and not child and acp_conv and acp_conv == acp_root:
+            store.remember_root(conf, acp_conv, acp_root)
+        name = ""
+        fields: Doc = {}
+        if kind == "PreToolUse":
+            name, fields = team_tools.tool(data, acp)
+            if team_tools.read_only(name, fields) or team_tools.control(
+                name, fields, status_only=True
+            ):
+                print("{}")
+                return
+        # Find all policies relevant to cwd, explicit targets, or active session binding.
+        session_root: str | None = None
+        try:
+            caller = session(child=child, acp_conversation=acp_conv, acp_root=acp_root)
+            member = files.read_state(
+                conf.state / FEATURE / "sessions" / (caller + ".json")
+            )
+            if isinstance(member, dict):
+                raw_root = member.get("root")
+                if isinstance(raw_root, str):
+                    session_root = raw_root
+        except HarnessError:
+            caller = None
+        for root, policy in policies:
+            if inbox.owner(cwd, policy["roots"]) is not None:
+                matched.append((root, policy))
+                continue
+            if kind == "PreToolUse":
+                has_paths, relpaths = team_tools.extract_paths(name, fields, cwd, root)
+                if has_paths:
+                    if relpaths:
+                        matched.append((root, policy))
+                    continue
+                if team_tools.targets(name, fields, cwd, root):
+                    matched.append((root, policy))
+                    continue
+                if session_root == str(root):
+                    matched.append((root, policy))
+        if not matched:
+            print("{}")
+            return
+        matched_guard = any(p["mode"] == "guard" for _, p in matched)
+        matched_conflict = any(p["mode"] == "conflict" for _, p in matched)
+        if kind == "PreToolUse":
+            if team_tools.control(name, fields):
+                session(child=child, acp_conversation=acp_conv, acp_root=acp_root)
+                print("{}")
+                return
+            for root, policy in matched:
+                if policy["mode"] == "notify":
+                    continue
+                res = handle(Store(conf, root), data, policy, provider, kind)
+                if res:
+                    print(json.dumps(res))
+                    return
+            print("{}")
+            return
+        # Context events: emit context from the first matching origin policy.
+        contexts: list[str] = []
+        for root, policy in matched:
+            res = handle(Store(conf, root), data, policy, provider, kind)
+            if not res:
+                continue
+            if acp:
+                for step in res.get("injectSteps", []):
+                    msg = step.get("systemMessage", {}).get("systemMessage", "")
+                    if msg:
+                        contexts.append(msg)
+            else:
+                msg = res.get("hookSpecificOutput", {}).get("additionalContext", "")
+                if msg:
+                    contexts.append(msg)
+        if contexts:
+            print(json.dumps(inbox.context(kind, acp, "\n".join(contexts))))
+        else:
+            print("{}")
+    except Exception:
+        # Never deny unrelated workspaces or notify-mode policies.
+        # In conflict mode, fail open with a stderr diagnostic instead of bricking edits.
+        if kind == "PreToolUse":
+            if matched_guard:
+                print(json.dumps(inbox.deny(acp, UNAVAILABLE)))
+            else:
+                if matched_conflict:
+                    print(
+                        "agent-harness: conflict check encountered an internal error; failing open.",
+                        file=sys.stderr,
+                    )
+                print("{}")
+        else:
+            print(json.dumps(inbox.context(kind, acp, UNAVAILABLE) if matched else {}))
+    finally:
+        signal.alarm(0)
 
 
 def _timeout(*_: object) -> None:
@@ -630,6 +1079,9 @@ def _timeout(*_: object) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--dispatch":
+        _dispatch_main(sys.argv[2], sys.argv[3])
+        return
     _, raw, path, pin, provider, kind, mode = sys.argv
     acp = provider == "antigravity"
     signal.signal(signal.SIGALRM, _timeout)
@@ -640,6 +1092,9 @@ def main() -> None:
     relevant = Path.cwd().resolve().is_relative_to(root)
     try:
         data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
+        acp_conv = data.get("conversationId") if acp else None
+        acp_root = data.get("rootConversationId") if acp else None
+        child = team_tools.child(data, acp)
         name = ""
         fields: Doc = {}
         if isinstance(data.get("cwd"), str) and os.path.isabs(data["cwd"]):
@@ -656,7 +1111,11 @@ def main() -> None:
                             data.get("toolCall" if acp else "tool_input", {})
                         )
                         if not relevant:
-                            caller = session(child=team_tools.child(data, acp))
+                            caller = session(
+                                child=child,
+                                acp_conversation=acp_conv,
+                                acp_root=acp_root,
+                            )
                             state = files.read_state(
                                 paths.resolve().state
                                 / FEATURE
@@ -672,16 +1131,26 @@ def main() -> None:
                 ):
                     print("{}")
                     return
-                relevant = relevant or team_tools.targets(name, fields, cwd, root)
+                has_paths, relpaths = team_tools.extract_paths(name, fields, cwd, root)
+                if has_paths and not relpaths:
+                    print("{}")
+                    return
+                relevant = (
+                    bool(relpaths)
+                    if has_paths
+                    else (relevant or team_tools.targets(name, fields, cwd, root))
+                )
         if not relevant and kind != "PreToolUse":
             print("{}")
             return
         from harness_core import files, paths
 
         conf = paths.resolve()
+        if acp and not child and acp_conv and acp_conv == acp_root:
+            store.remember_root(conf, acp_conv, acp_root)
         if not relevant:
             try:
-                who = session(child=team_tools.child(data, acp))
+                who = session(child=child, acp_conversation=acp_conv, acp_root=acp_root)
             except HarnessError:
                 print("{}")
                 return
@@ -693,7 +1162,7 @@ def main() -> None:
                 return
             relevant = True
         if kind == "PreToolUse" and team_tools.control(name, fields):
-            session(child=team_tools.child(data, acp))
+            session(child=child, acp_conversation=acp_conv, acp_root=acp_root)
             print("{}")
             return
         saved = Path(path)
@@ -742,7 +1211,7 @@ def main() -> None:
             if not relevant
             else (
                 inbox.deny(acp, UNAVAILABLE)
-                if kind == "PreToolUse" and mode == "guard"
+                if kind == "PreToolUse" and mode in ("guard", "conflict")
                 else inbox.context(kind, acp, UNAVAILABLE)
             )
         )

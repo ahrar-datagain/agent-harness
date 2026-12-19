@@ -98,7 +98,17 @@ def tool(event: Doc, acp: bool) -> tuple[str, Doc]:
 
 
 def read_only(name: str, fields: Doc) -> bool:
-    if name in ("Run ask_question", "Run html_preview", "Run html_render"):
+    if name in (
+        "Run ask_question",
+        "Run html_preview",
+        "Run html_render",
+        "Run preview_status",
+        "Run preview_open",
+        "Run device_list",
+        "Run device_open",
+        "Run device_screenshot",
+        "Run request_secret",
+    ):
         return True
     verb = _verb(name)
     if verb in (
@@ -107,10 +117,35 @@ def read_only(name: str, fields: Doc) -> bool:
         "html_render",
         "request_user_input_async",
         "request_user_input",
+        "request_secret",
+        "preview_status",
+        "preview_open",
+        "preview_snapshot",
+        "preview_screenshot",
+        "preview_console",
+        "preview_close",
+        "device_list",
+        "device_open",
+        "device_screenshot",
+        "search_web",
+        "update_steps",
     ):
-        # A question or in-thread preview does not edit the project. Its own
-        # provider still enforces the normal permission and privacy checks.
-        return native(name) is not None
+        # Questions, previews, browser/device inspection, web search, and secret prompts
+        # never mutate the shared checkout. Their provider/host enforces its own controls.
+        return native(name) is not None or verb in (
+            "search_web",
+            "update_steps",
+            "request_secret",
+        )
+    if verb in (
+        "get_site",
+        "list_sites",
+        "colophon_get_site",
+        "colophon_list_sites",
+    ):
+        return True
+    if verb == "manage_task" and fields.get("Action") in ("list", "status"):
+        return True
     if verb.startswith("t3_") or verb in ("task_status", "orchestrator_capabilities"):
         return native(name) is not None and (
             verb in ticket_tools.MCP_READS
@@ -118,6 +153,7 @@ def read_only(name: str, fields: Doc) -> bool:
             in {
                 "t3_thread_list",
                 "t3_thread_wait",
+                "t3_environment_links",
                 "orchestrator_capabilities",
                 "task_status",
             }
@@ -144,6 +180,31 @@ def project_tool(name: str) -> str | None:
     return verb if verb in ("create_threads", "t3_thread_launch") else None
 
 
+def external_publish_tool(name: str, fields: Doc) -> bool:
+    """Recognize hosted documentation/Colophon draft and publish tools that never mutate the local checkout."""
+    verb = _verb(name)
+    if verb in (
+        "create_site",
+        "publish_site",
+        "update_site",
+        "upload_asset",
+        "delete_site",
+    ) or verb.startswith("colophon"):
+        return True
+    if name in ticket_tools.SHELL_TOOLS:
+        command = (
+            fields.get("command") or fields.get("cmd") or fields.get("CommandLine")
+        )
+        if type(command) is str:
+            try:
+                parts = shell.literal_commands(command)
+            except ValueError, RecursionError:
+                return False
+            if len(parts) == 1 and parts[0] and Path(parts[0][0]).name == "colophon":
+                return True
+    return False
+
+
 def _words(words: list[str]) -> list[str]:
     if words[:1] == ["timeout"]:
         words = words[1:]
@@ -152,8 +213,17 @@ def _words(words: list[str]) -> list[str]:
         if not words or not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?[smh]?", words[0]):
             return []
         words = words[1:]
-    if words[:3] == ["uv", "run", "--no-sync"]:
-        words = words[3:]
+    if words[:2] == ["uv", "run"]:
+        words = words[2:]
+        while words:
+            if words[0] in ("--no-sync", "--offline", "--frozen", "--locked"):
+                words = words[1:]
+            elif words[0] in ("--directory", "-C", "--project") and len(words) >= 2:
+                words = words[2:]
+            elif words[0].startswith(("--directory=", "--project=")):
+                words = words[1:]
+            else:
+                break
     if not words or words[0] not in (
         "harness",
         str(Path(sys.executable).with_name("harness")),
@@ -181,6 +251,13 @@ def control(name: str, fields: Doc, *, status_only: bool = False) -> bool:
     words = _words(parts[-1])
     if len(parts) == 1 and words[:3] == ["hooks", "team", "status"]:
         return True
+    if (
+        len(parts) == 1
+        and words[:1] == ["creds"]
+        and len(words) >= 2
+        and words[1] in ("has", "list", "status", "put", "delete", "prune")
+    ):
+        return True
     if status_only or len(words) < 2 or words[0] != "team" or "--operator" in words:
         return False
     return len(parts) == 1 or (
@@ -190,6 +267,77 @@ def control(name: str, fields: Doc, *, status_only: bool = False) -> bool:
         and parts[0][1] in ("%s", "%s\n", r"%s\n")
         and words in (["team", "record"], ["team", "intake"])
     )
+
+
+def extract_paths(
+    name: str, fields: Doc, cwd: Path, root: Path
+) -> tuple[bool, list[str]]:
+    """Extract explicit file targets for conflict checks and outside-workspace exemptions.
+
+    Returns (has_explicit_file_targets, sorted_unique_relative_posix_paths_inside_root).
+    Shell tools return (False, []) when opaque so shell mutations stay checked by workspace.
+    """
+    if name in ticket_tools.SHELL_TOOLS:
+        return False, []
+    wd = fields.get("workdir") or fields.get("Cwd") or fields.get("cwd")
+    base = cwd
+    if isinstance(wd, str) and wd:
+        base = (cwd / Path(wd).expanduser()).resolve()
+    names = (
+        "file_path",
+        "TargetFile",
+        "Path",
+        "path",
+        "notebook_path",
+        "destination",
+        "new_path",
+        "target_file",
+        "filePath",
+        "src",
+        "old_path",
+        "source",
+        "to",
+        "from",
+        "dest",
+        "oldPath",
+        "newPath",
+    )
+    raw_paths: list[str] = []
+    containers = [fields]
+    for k in ("files", "paths", "edits", "changes", "operations"):
+        entries = fields.get(k)
+        if isinstance(entries, list):
+            for entry in cast(list[object], entries):
+                if isinstance(entry, dict):
+                    containers.append(cast(Doc, entry))
+                elif isinstance(entry, str) and entry:
+                    raw_paths.append(entry)
+    for entry in containers:
+        for k in names:
+            value = entry.get(k)
+            if isinstance(value, str) and value:
+                raw_paths.append(value)
+    if name == "apply_patch":
+        cmd = fields.get("command") or fields.get("CommandLine") or fields.get("cmd")
+        source = fields.get("patch") or fields.get("input") or cmd
+        if isinstance(source, str):
+            raw_paths.extend(p.strip() for p in _PATCH.findall(source) if p.strip())
+    if not raw_paths:
+        return False, []
+    inside: set[str] = set()
+    for p in raw_paths:
+        candidate = base / Path(p).expanduser()
+        matched: Path | None = None
+        if ".." not in candidate.parts and candidate.is_relative_to(root):
+            matched = candidate
+        else:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root):
+                matched = resolved
+        if matched is not None:
+            rel = matched.relative_to(root).as_posix()
+            inside.add(rel if rel else ".")
+    return True, sorted(inside)
 
 
 def targets(name: str, fields: Doc, cwd: Path, root: Path) -> bool:

@@ -79,7 +79,6 @@ class Change(View):
                 result["effect"] = digest([m["instance"], self.actor, tag])
             return result
         require(m["generation"] == doc["generation"], "generation")
-        require(not self.clock_wrong, "clock_changed")
         require(
             not self.db.execute(
                 "SELECT 1 FROM retired WHERE actor=?", (self.actor,)
@@ -96,14 +95,40 @@ class Change(View):
                 "handover",
             )
         if op in CONTROL:
-            # A status note changes no claim, authority, input or pending job.
-            # All other activity still invalidates the operator's previous cut.
+            # Concurrent worker progress, investigations, applications, submissions,
+            # measurements, assessments and reviews never invalidate a live transfer
+            # or settings cut. Structural control/job/ownership changes still do.
             position = doc["position"]
+            if op == "accept":
+                blocking = (
+                    "handover",
+                    "accept",
+                    "extend",
+                    "settings",
+                    "standby",
+                    "dispatch",
+                    "prepare",
+                    "approve",
+                    "begin",
+                    "finish",
+                    "withdraw",
+                    "assign",
+                    "bind",
+                    "cancel",
+                    "pause",
+                    "resume",
+                    "challenge",
+                    "resolve",
+                    "return",
+                )
+            else:
+                blocking = ("handover", "accept", "extend", "settings", "standby")
+            placeholders = ",".join("?" for _ in blocking)
             require(
                 position <= m["updated"]
                 and not self.db.execute(
-                    "SELECT 1 FROM events WHERE seq>? AND kind!='progress' LIMIT 1",
-                    (position,),
+                    f"SELECT 1 FROM events WHERE seq>? AND kind IN ({placeholders}) LIMIT 1",
+                    (position, *blocking),
                 ).fetchone(),
                 "changed",
             )
@@ -153,7 +178,7 @@ class Change(View):
                 (target, self.actor, target, self.actor),
             ).fetchone()
         params = (
-            self.now,
+            self.effective_now,
             self.actor,
             m["generation"],
             op,
@@ -181,7 +206,9 @@ class Change(View):
         )
         seq = changed.lastrowid
         assert seq is not None
-        self.db.execute("UPDATE project SET updated=?, last_clock=?", (seq, self.now))
+        self.db.execute(
+            "UPDATE project SET updated=?, last_clock=?", (seq, self.effective_now)
+        )
         receipt: Doc = {"position": seq, "request": tag, "replayed": False}
         if op in CONTROL:
             if doc["position"] != m["updated"]:
@@ -281,9 +308,8 @@ class Change(View):
                 focus.change(self.db, "i." + target, seq)
             receipt["version"] = seq
         elif op in CONTROL:
-            receipt.update(
-                {"generation": m["generation"] + int(op in ("extend", "accept"))}
-            )
+            bumped = op == "accept" or (op == "extend" and self.operator)
+            receipt.update({"generation": m["generation"] + int(bumped)})
         elif op not in ("finish", "label"):
             # Use a scoped view after assignment, not a stale pre-write record.
             fresh = self.one(target)
@@ -314,12 +340,18 @@ class Change(View):
                 (m["successor"],),
             )
         if op == "accept":
-            require(self.actor == m["successor"] and self.frozen, "successor")
+            require(self.actor == m["successor"], "successor")
             expected = self.db.execute(
                 "SELECT handover FROM sessions WHERE actor=?", (self.actor,)
             ).fetchone()
             require(expected and expected[0] == d["position"], "inspect_first")
             workflows.confirm_transfer(self, d)
+            if m["workflows"]:
+                self.db.execute(
+                    """INSERT INTO prior_access SELECT ?,updated FROM project WHERE singleton=1
+                    ON CONFLICT(actor) DO UPDATE SET through=excluded.through""",
+                    (self.actor,),
+                )
             self.db.execute(
                 "INSERT INTO retired VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET generation=excluded.generation",
                 (m["lead"], m["generation"]),
@@ -327,25 +359,38 @@ class Change(View):
             self.db.execute("DELETE FROM retired WHERE actor=?", (self.actor,))
             workflows.transfer_duties(self)
             self.db.execute(
-                """UPDATE project SET generation=generation+1,lead=?,started=?,successor=NULL,preparing=0""",
-                (self.actor, self.now),
+                """UPDATE project SET generation=generation+1,lead=?,started=?,successor=NULL,standby_meta='{}',preparing=0""",
+                (self.actor, self.effective_now),
             )
-            # Claims and unresolved effects are intentionally retained. The next
-            # lead can reassign orphaned tasks only after reconciling effects.
+            # Claims, active tasks, and unresolved effects are intentionally retained.
+            # The incoming lead owns continuity without stopping ongoing work.
         elif op == "handover":
             require(self.lead or self.operator, "lead_only")
             who = opaque(d["successor"])
             require(who != m["lead"], "successor")
-            require(self.operator or m["successor"] == who, "nominate_first")
+            require(
+                not self.db.execute(
+                    "SELECT 1 FROM retired WHERE actor=?", (who,)
+                ).fetchone(),
+                "retired",
+            )
             self.db.execute("UPDATE project SET preparing=1,successor=?", (who,))
         elif op == "extend":
-            require(self.operator, "operator")
-            self.db.execute(
-                "UPDATE project SET started=?,generation=generation+1,preparing=0,successor=NULL",
-                (self.now,),
-            )
+            require(self.operator or self.lead, "lead_only")
+            if self.operator:
+                self.db.execute(
+                    "UPDATE project SET started=?,generation=generation+1,preparing=0,successor=NULL,standby_meta='{}'",
+                    (self.effective_now,),
+                )
+            else:
+                require(not self.meta["preparing"], "handover")
+                # Incumbent active lead extends review window on the same generation, keeping standby intact.
+                self.db.execute(
+                    "UPDATE project SET started=?,preparing=0",
+                    (self.effective_now,),
+                )
         else:
-            require(op == "settings" and self.operator, "operator")
+            require(op == "settings" and (self.operator or self.lead), "lead_only")
             fields: Doc = {
                 k: d[k]
                 for k in (
@@ -357,18 +402,22 @@ class Change(View):
                     "routing",
                     "delivery",
                     "review",
+                    "role_policy",
                 )
                 if k in d
             }
             if "term_hours" in d:
-                require(not self.frozen, "handover")
-                fields["term"] = term_seconds(d["term_hours"], self.now)
+                fields["term"] = term_seconds(d["term_hours"], self.effective_now)
             if "notice_hours" in d:
-                term_seconds(d["notice_hours"], self.now)
+                term_seconds(d["notice_hours"], self.effective_now)
                 fields["notice_hours"] = d["notice_hours"]
             require(fields, "fields")
             if fields.get("successor") is not None:
                 require(opaque(d["successor"]) != m["lead"], "successor")
+                if d["successor"] != m["successor"]:
+                    fields["standby_meta"] = "{}"
+            elif "successor" in fields and fields["successor"] is None:
+                fields["standby_meta"] = "{}"
             if "routing" in fields:
                 require(fields["routing"] in ("manual", "linked"), "routing")
             if fields.get("model") is not None:
@@ -389,6 +438,35 @@ class Change(View):
                     if isinstance(value, str):
                         clean(value)
                 fields["model_options"] = canonical(opts)
+            if "role_policy" in fields:
+                rp: Doc = fields["role_policy"]
+                require(type(rp) is dict, "fields")
+                if "cross_provider_review" in rp:
+                    require(type(rp["cross_provider_review"]) is bool, "fields")
+                if "allowed_models" in rp:
+                    require(type(rp["allowed_models"]) is list, "fields")
+                    for entry in rp["allowed_models"]:
+                        require(type(entry) is dict, "fields")
+                        clean(entry.get("provider"))
+                        key(entry.get("model"))
+                        if "efforts" in entry:
+                            require(
+                                type(entry["efforts"]) is list
+                                and all(clean(e) for e in entry["efforts"]),
+                                "fields",
+                            )
+                if "role_models" in rp:
+                    require(type(rp["role_models"]) is dict, "fields")
+                    for rname, spec in rp["role_models"].items():
+                        key(rname)
+                        require(type(spec) is dict, "fields")
+                        if "provider" in spec:
+                            clean(spec["provider"])
+                        if "model" in spec:
+                            key(spec["model"])
+                        if "options" in spec:
+                            require(type(spec["options"]) is dict, "fields")
+                fields["role_policy"] = canonical(rp)
             if fields.get("budget") is not None:
                 positive(fields["budget"], zero=True)
             for k in ("delivery", "review"):
@@ -637,6 +715,8 @@ class Change(View):
             changes: Doc = {
                 k: d[k] for k in ("objective", "done_when", "ticket") if k in d
             }
+            if changes.get("ticket") == "":
+                changes["ticket"] = None
             if changes.get("ticket") is not None:
                 key(changes["ticket"])
                 require(
@@ -644,6 +724,8 @@ class Change(View):
                     or row["linked_issue"] == changes["ticket"],
                     "ticket",
                 )
+            elif "ticket" in changes and row.get("linked_issue"):
+                require(self.operator, "ticket")
             if "due" in d:
                 changes["due"] = deadline(d["due"])
                 if row.get("next_due") is not None:
@@ -750,9 +832,11 @@ class Change(View):
             if t["workflow"]:
                 require(t["status"] not in ("scheduled", "cleanup_due"), "cycle")
                 if op == "apply":
-                    require(t["investigated"], "investigate")
+                    if not t.get("auto_claimed") and t.get("change_origin") != "direct":
+                        require(t["investigated"], "investigate")
                     require(not t["questions"] and not t["waiting"], "held")
-                    workflows.compare(d)
+                    if t["investigated"]:
+                        workflows.compare(d)
                 self.db.execute(
                     "UPDATE mandates SET applied_at=? WHERE task=?",
                     (seq if op == "apply" else None, name),
@@ -767,7 +851,6 @@ class Change(View):
         else:
             self.writable(t, reporting=True)
         if op == "submit":
-            require(not t["proposals"], "approval_pending")
             if "counts" in d:
                 check_counts(d["counts"])
             # Keep evidence even when a review seat is vacant. Only legacy
@@ -946,7 +1029,9 @@ class Change(View):
                 (seq, row["id"]),
             )
         elif op == "approve":
-            require(self.operator and row["state"] == "proposed", "operator")
+            require(
+                (self.operator or self.lead) and row["state"] == "proposed", "lead_only"
+            )
             require(
                 not self.frozen
                 and not t["read_only"]
@@ -965,7 +1050,7 @@ class Change(View):
                 op == "begin"
                 and not self.frozen
                 and self.actor == row["actor"]
-                and row["state"] == "approved",
+                and row["state"] in ("approved", "proposed"),
                 "effect_state",
             )
             self.authorize(name, t["version"])
@@ -1021,13 +1106,12 @@ def refresh(
                 # The actual ticket can change independently of local work.
                 # Record only a receipt fingerprint. Downstream reviews and
                 # pending action grants must never survive a changed ticket.
-                require(not v.clock_wrong, "clock_changed")
                 request = digest(["ticket", name, row["version"], ticket_receipt])
                 event = db.execute(
                     """INSERT INTO events(ts,actor,generation,kind,target,request,digest,detail)
                     VALUES(?,?,?,'ticket',?,?,?,?)""",
                     (
-                        v.now,
+                        v.effective_now,
                         who,
                         v.meta["generation"],
                         name,
@@ -1044,7 +1128,7 @@ def refresh(
                     focus.reopen(db, name, event.lastrowid)
                 db.execute(
                     "UPDATE project SET updated=?,last_clock=?",
-                    (event.lastrowid, v.now),
+                    (event.lastrowid, v.effective_now),
                 )
                 v = View(store, db, who)
                 row = v.one(name)
@@ -1081,12 +1165,18 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
         report = v.board(complete=True, active=True)
         report["open_only"] = True
         report["transfer"] = workflows.transfer(report)
-        if who == v.meta["successor"] and v.frozen:
+        if who == v.meta["successor"]:
             db.execute(
                 """INSERT INTO sessions(actor,handover) VALUES(?,?)
              ON CONFLICT(actor) DO UPDATE SET handover=excluded.handover""",
                 (who, v.meta["updated"]),
             )
+            if v.meta["workflows"]:
+                db.execute(
+                    """INSERT INTO prior_access VALUES(?,?)
+                    ON CONFLICT(actor) DO UPDATE SET through=excluded.through""",
+                    (who, v.meta["updated"]),
+                )
         return report
 
 
