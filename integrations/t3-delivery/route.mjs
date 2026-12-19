@@ -5,6 +5,70 @@ function requireState(ok) {
   if (!ok) throw new Error("Cannot verify the active destination");
 }
 
+const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const actor = (threadId) => hash(["t3", threadId]);
+
+// Only the active provider's own MCP tools start threads. This separately
+// installed client has a read-only role in project routing. No text, titles,
+// other projects or unrelated thread ids are returned to the caller.
+async function projectThreads(call, input) {
+  const { projectId, threadId, purpose } = input;
+  requireState(input.inspect === true && !input.notices && !input.text &&
+    typeof projectId === "string" && projectId.trim());
+  if (purpose === "roster") {
+    const wanted = new Set(input.actors);
+    requireState(Array.isArray(input.actors) && wanted.size === input.actors.length &&
+      input.actors.every(a => /^[0-9a-f]{64}$/.test(a)));
+    const states = {};
+    let cursor;
+    const seen = new Set();
+    // Restrict the host scan to current runs. An absent worker is unconfirmed,
+    // never implicitly successful, free to replace or safe to wake.
+    while (wanted.size) {
+      const page = await call("t3_thread_list", {
+        projectId, includeSubagents: true, settled: false,
+        statuses: ["preparing", "queued", "starting", "running", "waiting"],
+        limit: 100, ...(cursor === undefined ? {} : {cursor}),
+      });
+      requireState(page.projectId === projectId && Array.isArray(page.threads));
+      for (const row of page.threads) {
+        requireState(row.projectId === projectId && typeof row.threadId === "string");
+        const id = actor(row.threadId);
+        if (row.settled || row.archived || !wanted.delete(id)) continue;
+        states[id] = row.status;
+      }
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+      requireState(Number.isSafeInteger(cursor) && cursor >= 0 && !seen.has(cursor));
+      seen.add(cursor);
+    }
+    return {states};
+  }
+  requireState((purpose === "lead" || purpose === "join") &&
+    typeof threadId === "string" && threadId.trim());
+  const joining = purpose === "join";
+  const {thread, items} = await call("t3_thread_read", {
+    threadId, view: "messages", limit: 1, runLimit: 1,
+    ...(joining ? {afterPosition: -1, maxCharsPerItem: 20000} : {maxCharsPerItem: 1}),
+  });
+  requireState(thread?.threadId === threadId && thread.projectId === projectId &&
+    thread.status === "running" && thread.activeRunId && !thread.settled && !thread.archived &&
+    thread.worktreePath === null && thread.relationshipToParent === null &&
+    !thread.delegatedFrom && !thread.readOnly);
+  const result = {actor: actor(threadId), projectId, run: hash(thread.activeRunId)};
+  if (!joining) return result;
+  const first = items?.[0];
+  requireState(thread.createdBy === "agent" && thread.creationSource === "mcp" &&
+    first?.type === "user_message" && first.sourceThreadId === threadId && first.visibility === "local" &&
+    first.createdBy === "agent" && first.creationSource === "mcp" && !first.textTruncated &&
+    typeof first.senderThreadId === "string" && first.senderThreadId &&
+    typeof first.text === "string" && first.text.startsWith("Harness project assignment."));
+  return {
+    ...result, sender: actor(first.senderThreadId), prompt: hash(first.text),
+    provider: thread.providerInstanceId, model: thread.model,
+  };
+}
+
 export async function deliver(call, input) {
   const { threadId, projectId, batch, text, inspect } = input;
   requireState(
@@ -106,6 +170,7 @@ export async function deliver(call, input) {
 // one identity check and one steer per distinct live destination. Keep the
 // existing single-message protocol for approved workspace relays.
 export async function deliverPage(call, input, onResult) {
+  if (Object.hasOwn(input, "purpose")) return projectThreads(call, input);
   if (!Object.hasOwn(input, "notices")) return deliver(call, input);
   const { projectId, notices, inspect, text } = input;
   requireState(Array.isArray(notices) && notices.length > 0);

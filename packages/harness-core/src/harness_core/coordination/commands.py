@@ -31,11 +31,11 @@ OPS: dict[str, tuple[str, str]] = {
     "topic": ("id version note source", "origin editor contract evidence reconsider"),
     "work": (
         "id objective done_when",
-        "parent needs after owner reviewer claims ticket due pins",
+        "parent needs after owner reviewer claims ticket due pins retain_reason",
     ),
     "plan": (
         "id objective done_when workflow source",
-        "parent needs after owner reviewer claims ticket due pins cadence_hours metric contributes",
+        "parent needs after owner reviewer claims ticket due pins cadence_hours metric contributes retain_reason",
     ),
     "protect": ("id version workflow source", "cadence_hours metric"),
     "reference": ("id version reference", ""),
@@ -138,6 +138,7 @@ def check_fields(doc: Doc) -> str:
         "receipt",
         "result",
         "next_action",
+        "retain_reason",
         "environment",
         "revision",
     ):

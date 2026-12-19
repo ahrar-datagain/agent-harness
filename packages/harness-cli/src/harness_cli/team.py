@@ -19,6 +19,7 @@ from harness_core.coordination import (
     delivery,
     engine,
     intake,
+    threads,
     updates,
 )
 from harness_core.coordination.store import (
@@ -77,6 +78,15 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "project_threads": "Project threads need an approved T3 project binding and active routing permission. Check the operator's routing choice.",
+    "thread_origin": "The original T3 sender, project, thread or assignment does not match. Keep the reservation pending for the lead.",
+    "thread_page": f"Use a nonempty page of at most {threads.HOST_PAGE} project threads per native request. Use a distinct request per page.",
+    "single_target": "For a single thread configure a complete provider and model choice or inherit both.",
+    "split_first": "A lead already owns active work. Route this outcome to a separate owner or give --retain-reason stating why it depends on lead authority.",
+    "linked_plan": "Use a protected plan with a parent. Give each writer disjoint claims. Use diagnosis for read-only work.",
+    "launch": "Check the original project action and team roster. A changed or pending reservation cannot be launched again.",
+    "budget": "Reconcile pending project launches or reduce this batch to the available allowance.",
+    "identity": "Use the enrolled T3 thread's own session for this operation.",
     "upgrade": "The workspace has an older preview schema. The lead can run harness team upgrade.",
     "metric_boundary": "Use the original start and end events with timestamp sources. Do not substitute a faster interval.",
     "timestamp": "Use ISO timestamps with offsets, and keep each stage inside the measured interval.",
@@ -232,6 +242,24 @@ def parser() -> argparse.ArgumentParser:
     )
     requirements.add_argument("workflow", choices=workflows.KINDS)
     add("connect", "Register the current T3 session for the approved project relay.")
+    roster = add(
+        "roster",
+        "Check current owners and live T3 presence without reading chats or waking workers.",
+    )
+    roster.add_argument("--after", type=int, default=0)
+    roster.add_argument("--limit", type=int, default=50)
+    roster.add_argument("--position", type=int)
+    split = add(
+        "split",
+        "Route authorized linked outcomes to separate project threads. Submit the returned native T3 call immediately from this same lead, then confirm team roster.",
+    )
+    split.add_argument("--request", required=True)
+    split.add_argument("--generation", type=int, required=True)
+    split.add_argument("tasks", nargs="+", metavar="TASK@VERSION")
+    add(
+        "join",
+        "Verify this new thread's original assignment and bind to its current scope.",
+    ).add_argument("effect")
     add("configure", "Edit project settings interactively in an operator terminal.")
     inbox = add(
         "inbox", "Read a page of notices. Use --ack to confirm receipt of that page."
@@ -493,6 +521,41 @@ def run(argv: Sequence[str]) -> int:
         elif cmd == "connect":
             updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
             result = {"registered": True}
+        elif cmd == "roster":
+            result = threads.roster(store, who, args.after, args.limit, args.position)
+        elif cmd == "split":
+            tasks: list[tuple[str, int]] = []
+            for item in args.tasks:
+                name, _, version = item.partition("@")
+                require(version.isascii() and version.isdigit(), "stale")
+                tasks.append((name, int(version)))
+            result = threads.split(store, who, args.generation, args.request, tasks)
+        elif cmd == "join":
+            result = threads.join(store, who, args.effect)
+            updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
+            with store.open() as db:
+                task = View(store, db, who).one(result["id"])
+            if task["ticket"]:
+                result["next"] = (
+                    "Use harness tk refresh "
+                    + task["ticket"]
+                    + " then harness team refresh "
+                    + result["id"]
+                    + "."
+                )
+            else:
+                result["assignment"] = engine.refresh(
+                    store,
+                    who,
+                    result["id"],
+                    before_commit=lambda result: team_gate.remember_selection(
+                        store, who, result
+                    ),
+                )
+                result["next"] = (
+                    "Record the independent investigation. Apply and check the current assignment."
+                )
+            notify = not result["replayed"]
         elif cmd == "deliver":
             result = delivery.relay(
                 store, who, limit=args.limit, operator=args.operator

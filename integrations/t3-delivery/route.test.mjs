@@ -186,3 +186,71 @@ test("reject malformed or duplicate page before any contact",async()=>{
   assert.equal(called,false);
   assert.deepEqual(await deliverPage(async name=>name==="t3_thread_read"?{thread}:receipt,args),receipt);
 });
+
+import { createHash } from "node:crypto";
+const keyOf = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const proof = {purpose:"join", inspect:true, projectId:"scope", threadId:"target"};
+const root = {
+  ...thread, relationshipToParent:null,worktreePath:null,model:"model-a",providerInstanceId:"provider-a",
+  createdBy:"agent",creationSource:"mcp",
+};
+const opening = {
+  type:"user_message",senderThreadId:"parent",sourceThreadId:"target",visibility:"local",
+  createdBy:"agent",creationSource:"mcp",text:"Harness project assignment. First run harness team join test",
+  textTruncated:false,
+};
+test("read only the known assignment, return digests without the conversation",async()=>{
+  let calls=0;
+  const receipt=await deliverPage(async(name, data)=>{
+    ++calls;
+    assert.equal(name,"t3_thread_read");
+    assert.deepEqual(data,{threadId:"target",view:"messages",afterPosition:-1,limit:1,runLimit:1,maxCharsPerItem:20000});
+    return {thread:root,items:[opening]};
+  },proof);
+  assert.deepEqual(receipt,{
+    actor:keyOf(["t3","target"]),projectId:"scope",sender:keyOf(["t3","parent"]),
+    prompt:keyOf(opening.text),run:keyOf("turn"),model:"model-a",provider:"provider-a",
+  });
+  assert.equal(calls,1);
+});
+for (const [label, t, msg] of [
+  ["worktree",{worktreePath:"/other"},{}],["child",{relationshipToParent:"subagent"},{}],
+  ["foreign project",{projectId:"foreign"},{}],["inactive",{activeRunId:null},{}],
+  ["terminal",{settled:true},{}],["archived",{archived:true},{}],
+  ["pasted",{}, {createdBy:"user"}],["non-host",{}, {creationSource:"web"}],
+  ["inherited",{}, {visibility:"inherited"}],["unattributed",{}, {senderThreadId:null}],
+  ["truncated",{}, {textTruncated:true}],["other message",{}, {text:"Hello"}],
+  ["internal",{}, {type:"reasoning"}],["foreign source",{}, {sourceThreadId:"foreign"}],
+]) {
+  test("reject "+label+" before assignment",async()=>{
+    await assert.rejects(deliverPage(async(name)=>{
+      assert.equal(name,"t3_thread_read");
+      return {thread:{...root,...t},items:[{...opening,...msg}]};
+    },proof));
+  });
+}
+test("live roster pages, restrict to known actors, omit inactive and unrelated work",async()=>{
+  const keys=[keyOf(["t3","target"]),keyOf(["t3","worker"]),keyOf(["t3","stopped"])];
+  const seq=[];
+  const observed=await deliverPage(async(name,d)=>{
+    assert.equal(name,"t3_thread_list");
+    assert.equal(d.projectId,"scope");
+    assert.ok(d.includeSubagents && d.settled===false && d.limit===100);
+    seq.push(d.cursor);
+    return {projectId:"scope",threads:d.cursor?
+      [{...root,threadId:"worker",status:"waiting"},{...root,threadId:"stopped",settled:true}]:
+      [root,{...root,threadId:"private-id",title:"private-title"}],nextCursor:d.cursor?null:2};
+  }, {purpose:"roster", projectId:"scope",inspect:true,actors:keys});
+  assert.deepEqual(observed,{states:{[keys[0]]:"running",[keys[1]]:"waiting"}});
+  assert.deepEqual(seq,[undefined,2]);
+});
+test("no accidental send or repeated cursor on an unavailable roster",async()=>{
+  await assert.rejects(deliverPage(async()=>assert.fail("no writes"),{...proof,inspect:false,text:"no"}));
+  let attempts=0;
+  await assert.rejects(deliverPage(async(name)=>{
+    ++attempts;
+    assert.equal(name,"t3_thread_list");
+    return {projectId:"scope",threads:[],nextCursor:2};
+  },{purpose:"roster",inspect:true,projectId:"scope",actors:[keyOf(["t3","target"])]}));
+  assert.equal(attempts,2);
+});

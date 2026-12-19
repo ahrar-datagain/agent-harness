@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
 from harness_core.coordination.delivery import invoke_client, team_binding
-from harness_core.coordination.store import Store
+from harness_core.coordination.store import Store, actor_for_thread, opaque
 from harness_core.errors import HarnessError
 
 
@@ -24,7 +24,9 @@ def probe(command: list[str], payload: bytes = b"") -> bytes:
         ) from None
 
 
-def verify_bundle(executable: Path, thread: str, project: str) -> None:
+def verify_bundle(
+    executable: Path, thread: str, project: str, *, project_threads: bool = False
+) -> None:
     request = {"projectId": project, "threadId": thread, "inspect": True}
     page = {"projectId": project, "notices": [{"threadId": thread}], "inspect": True}
     ok = {"verified": True, "status": "running"}
@@ -44,11 +46,44 @@ def verify_bundle(executable: Path, thread: str, project: str) -> None:
         raise SystemExit(
             "Cannot verify single and page delivery on the active target. No activation."
         )
+    if project_threads:
+        command = ["node", "--no-warnings", str(executable)]
+        actor = actor_for_thread(thread)
+        lead = json.loads(
+            probe(command, json.dumps({**request, "purpose": "lead"}).encode())
+        )
+        roster = json.loads(
+            probe(
+                command,
+                json.dumps(
+                    {
+                        "purpose": "roster",
+                        "inspect": True,
+                        "projectId": project,
+                        "actors": [actor],
+                    }
+                ).encode(),
+            )
+        )
+        if lead != {
+            "actor": actor,
+            "run": opaque(lead.get("run")),
+            "projectId": project,
+        } or roster != {"states": {actor: "running"}}:
+            raise SystemExit("Active lead or project roster mismatch. No activation.")
+        print(
+            "Verified the active lead identity and filtered project roster. No thread launched."
+        )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument(
+        "--project-threads",
+        action="store_true",
+        help="Approve scoped project thread routing by the active T3 lead with native tools. Requires --team.",
+    )
     parser.add_argument(
         "--team",
         action="store_true",
@@ -78,14 +113,19 @@ def main() -> None:
     if not root.is_dir() or root in (Path.home(), Path("/")):
         parser.error("Choose a project folder.")
     p = paths.resolve()
+    if args.project_threads and not args.team:
+        parser.error("--project-threads requires --team.")
+    instance = ""
     if args.team:
         store = Store(p, root)
         with store.open() as db:
-            if (
-                db.execute("SELECT host_project FROM project").fetchone()[0]
-                != args.project_id
-            ):
+            host, instance, lead = db.execute(
+                "SELECT host_project,instance,lead FROM project"
+            ).fetchone()
+            if host != args.project_id:
                 parser.error("The team has a different host project.")
+            if args.project_threads and actor_for_thread(args.thread_id) != lead:
+                parser.error("Check the enrolled lead before enabling project threads.")
     bundle = args.bundle.read_bytes()
     digest = hashlib.sha256(bundle).hexdigest()
     reviewed = args.apply_sha256 or args.verify_sha256
@@ -105,7 +145,12 @@ def main() -> None:
     with TemporaryDirectory() as work:
         candidate = Path(work) / "deliver.mjs"
         files.atomic_write(candidate, bundle)
-        verify_bundle(candidate, args.thread_id, args.project_id)
+        verify_bundle(
+            candidate,
+            args.thread_id,
+            args.project_id,
+            project_threads=args.project_threads,
+        )
     if args.verify_sha256:
         print(
             "Verified single, page and streamed read-only delivery. No installation or message sent."
@@ -123,6 +168,8 @@ def main() -> None:
     }
     if args.team:
         binding["protocol"] = "team-v1"
+        if args.project_threads:
+            binding["projectThreads"] = instance
         path = team_binding(Store(p, root))
     else:
         path = (

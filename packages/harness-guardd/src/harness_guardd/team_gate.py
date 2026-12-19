@@ -50,6 +50,8 @@ def runtime_stamp() -> str:
         "harness_core.coordination.focus",
         "harness_core.coordination.board",
         "harness_core.coordination.intake",
+        "harness_core.coordination.threads",
+        "harness_core.coordination.delivery",
         "harness_guardd.team_gate",
         "harness_core.inbox",
         "harness_core.guard.shell",
@@ -177,7 +179,14 @@ def remember_selection(s: Store, who: str, result: Doc) -> None:
 
 
 def _notice(
-    s: Store, who: str, event: str, *, summary: bool = False, instance: str, guard: bool
+    s: Store,
+    who: str,
+    event: str,
+    *,
+    summary: bool = False,
+    instance: str,
+    guard: bool,
+    new_turn: bool = True,
 ) -> str:
     from harness_core.coordination import attention, updates
     from harness_core.coordination.view import View
@@ -194,6 +203,13 @@ def _notice(
         if guard:
             _remember(s, who, row)
         greeting = [f"Harness lead generation {v.meta['generation']}."]
+        route = ""
+        if v.lead and guard and not v.frozen and new_turn:
+            from harness_core.coordination import threads
+
+            if threads.enabled(v):
+                route = threads.guidance(v)
+                greeting.append(route)
         transfer_soon = (
             v.meta["started"] + v.meta["term"] <= v.now + v.meta["notice_hours"] * 3600
         )
@@ -296,14 +312,14 @@ def _notice(
             or upcoming
         )
         if not show and cursor == position:
-            return ""
+            return route
         db.execute(
             """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
                 ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
             (who, position, signature, v.now),
         )
         if not show:
-            return ""
+            return route
         if changed:
             greeting.append(f"Current snapshot at position {position}.")
             greeting.append(
@@ -505,12 +521,16 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 summary=policy["context"] == "summary",
                 instance=policy["instance"],
                 guard=policy["mode"] == "guard",
+                new_turn=kind != "PreInvocation" or event.get("invocationNum", 0) == 0,
             ),
         )
     try:
         if team_tools.launch(name):
-            from harness_core.coordination import engine
+            from harness_core.coordination import engine, threads
 
+            if project_tool := team_tools.project_tool(name):
+                threads.admit(s, who, project_tool, fields, policy["instance"])
+                return {}
             require(team_tools.delegate(name), "launch")
             engine.admit_launch(s, who, fields, instance=policy["instance"])
             return {}
@@ -558,7 +578,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             "team_investigate": "Trace the producer, consumer and decisive test. Record your first assessment with harness team investigate before applying the plan.",
             "team_challenged": "The current outcome has an open objection. Check the evidence with harness team brief.",
             "team_returned": "This work was handed back unfinished. Confirm its current owner and next action.",
-            "team_launch": "Use the exact reserved delegation returned by harness team dispatch. Reconcile any previous attempt first.",
+            "team_launch": "Use the exact reserved call from harness team split for project threads or dispatch for delegation. Reconcile any previous attempt first.",
             "team_not_assigned": MISSING,
             "team_ticket_refresh": "Run harness tk refresh for the selected ticket, then harness team refresh TASK.",
             "team_reconcile": "An earlier action is unresolved. Verify its receipt before another write.",

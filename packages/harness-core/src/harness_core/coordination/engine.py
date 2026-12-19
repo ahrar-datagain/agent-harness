@@ -485,6 +485,18 @@ class Change(View):
             require(d.get("workflow") == "cleanup", "cleanup_owner")
             role = self.meta["lead"]
         owner, reviewer = self.members(role, d.get("reviewer"))
+        if "retain_reason" in d:
+            require(self.lead and owner == self.actor, "lead_only")
+        if (
+            self.lead
+            and owner == self.actor
+            and d.get("workflow") != "cleanup"
+            and self.meta["workflows"]
+        ):
+            from . import threads
+
+            if threads.enabled(self) and threads.busy(self):
+                require(d.get("retain_reason"), "split_first")
         parent = d.get("parent")
         if parent is not None:
             require(not self.one(key(parent))["cancelled"], "cancelled")
@@ -838,6 +850,16 @@ class Change(View):
             )
             return {}
         if op == "bind":
+            # A native project thread claims its own slot using the attested
+            # opening message. An arbitrary thread id is not a join receipt.
+            require(
+                not self.db.execute(
+                    """SELECT 1 FROM events WHERE seq=?
+                AND json_type(detail,'$.host') IS NOT NULL""",
+                    (row["seq"],),
+                ).fetchone(),
+                "thread_origin",
+            )
             # Binding an already-running child is a reconciliation, not a launch.
             # The current lead binds to the current scope. The child must
             # independently refresh after assignment even on a later generation.

@@ -96,6 +96,19 @@ def delegate(name: str) -> bool:
     }
 
 
+def project_tool(name: str) -> str | None:
+    for tool in ("create_threads", "t3_thread_launch"):
+        if name.replace("-", "_") in {
+            tool,
+            "mcp__t3_code__" + tool,
+            "mcp__t3_code_direct__" + tool,
+            "mcp__t3_code." + tool,
+            "mcp__t3_code_direct." + tool,
+        }:
+            return tool
+    return None
+
+
 def _words(words: list[str]) -> list[str]:
     if words[:1] == ["timeout"]:
         words = words[1:]

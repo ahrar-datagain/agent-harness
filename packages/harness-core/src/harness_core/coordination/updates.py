@@ -167,6 +167,7 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
                         "outcome",
                         "counts",
                         "recorded_by",
+                        "retain_reason",
                         "receipt",
                         "version",
                         "objective",

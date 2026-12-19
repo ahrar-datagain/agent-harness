@@ -6,6 +6,7 @@ cannot trigger a launch. A host must still apply its native delegation policy.
 
 from __future__ import annotations
 
+from . import threads
 from .commands import check_fields
 from .engine import Change
 from .store import Doc, Store, canonical, digest, key, require
@@ -47,8 +48,18 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
         require("contributes" not in body, "fields")
         if intent == "slice":
             body["contributes"] = True
-    doc = {**body, "op": op}
+    doc: Doc = {**body, "op": op}
     check_fields(doc)
+    instance = None
+    ready_to_split = (
+        op == "plan" and doc.get("parent") and not doc.get("owner") and not operator
+    )
+    if ready_to_split:
+        with store.open() as db:
+            previous = View(store, db, who)
+            use_native = previous.lead and threads.enabled(previous)
+        if use_native:
+            instance = threads.verify_lead(store, who, doc["generation"])
     with store.open(write=True) as db:
         v = Change(store, db, who, operator=operator)
         if op == "correct":
@@ -90,13 +101,26 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
         if (
             intent in ("new", "slice")
             and not result["replayed"]
-            and v.meta["routing"] == "linked"
+            and (instance is not None or v.meta["routing"] == "linked")
             and doc.get("parent")
             and not doc.get("owner")
         ):
             task = v.one(doc["id"])
             if task["waiting"] or task["stale_evidence"]:
                 result["pending"] = "dependencies"
+                return result
+            if instance is not None:
+                require(instance == v.meta["instance"], "policy")
+                if not task["read_only"] and not task["claims"]:
+                    result["pending"] = "claims"
+                    return result
+                result["launch"] = threads.reserve(
+                    v,
+                    digest(["project-intake", doc["request"]]),
+                    [(doc["id"], task["version"])],
+                    doc["generation"],
+                )
+                result["position"] = result["launch"]["position"]
                 return result
             # Reserve the slot in the same commit, before any adapter runs.
             launch: Doc = {
