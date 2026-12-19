@@ -28,11 +28,22 @@ from .store import (
 # not parsed out of a natural language message or an untrusted artifact.
 OPS: dict[str, tuple[str, str]] = {
     "label": ("member label", ""),
-    "topic": ("id version note source", "origin editor"),
+    "topic": ("id version note source", "origin editor contract evidence reconsider"),
     "work": (
         "id objective done_when",
         "parent needs after owner reviewer claims ticket due pins",
     ),
+    "plan": (
+        "id objective done_when workflow source",
+        "parent needs after owner reviewer claims ticket due pins cadence_hours metric",
+    ),
+    "protect": ("id version workflow source", "cadence_hours metric"),
+    "reference": ("id version reference", ""),
+    "challenge": ("id version reason evidence reconsider", ""),
+    "answer": ("id version challenge note evidence", ""),
+    "resolve": ("id version challenge reply reason evidence", ""),
+    "return": ("id version reason evidence next_action", ""),
+    "renew": ("id version last_pass", ""),
     "correct": (
         "id version reason",
         "objective done_when needs after claims due ticket pins",
@@ -41,13 +52,19 @@ OPS: dict[str, tuple[str, str]] = {
     "pause": ("id version reason", ""),
     "resume": ("id version reason", ""),
     "cancel": ("id version reason", ""),
-    "apply": ("id version note", ""),
+    "apply": ("id version note", "stance evidence interfaces"),
     "dispute": ("id version note", ""),
-    "investigate": ("id version note evidence counterexample reconsider", ""),
+    "investigate": (
+        "id version note evidence counterexample reconsider",
+        "trace exposure",
+    ),
     "progress": ("id version note", "evidence"),
-    "submit": ("id version evidence result", "counts"),
-    "assess": ("id version submission note counterexample reconsider", ""),
-    "review": ("id version submission verdict reason", ""),
+    "submit": ("id version evidence result", "counts outcome_proof integration"),
+    "assess": (
+        "id version submission note counterexample reconsider",
+        "exposure evidence",
+    ),
+    "review": ("id version submission verdict reason", "stance evidence"),
     "prepare": ("id version action target", ""),
     "approve": ("id version effect", ""),
     "withdraw": ("id version effect reason", ""),
@@ -57,10 +74,10 @@ OPS: dict[str, tuple[str, str]] = {
     "dispatch": ("id version", ""),
     "bind": ("id version effect owner receipt", "reviewer"),
     "handover": ("position successor", ""),
-    "accept": ("position", ""),
+    "accept": ("position", "cut note counterexample"),
     "settings": (
         "position",
-        "term_hours routing model provider model_options budget review delivery successor",
+        "term_hours notice_hours routing model provider model_options budget review delivery successor",
     ),
     "extend": ("position reason", ""),
 }
@@ -92,7 +109,14 @@ def check_fields(doc: Doc) -> str:
         key(doc["id"])
     if "version" in doc:
         positive(doc["version"], zero=mode == "topic")
-    for x in ("position", "submission"):
+    for x in (
+        "position",
+        "submission",
+        "challenge",
+        "reply",
+        "last_pass",
+        "cadence_hours",
+    ):
         if x in doc:
             positive(doc[x])
     for x in (
@@ -107,12 +131,19 @@ def check_fields(doc: Doc) -> str:
         "target",
         "receipt",
         "result",
+        "next_action",
     ):
         if x in doc:
             clean(doc[x])
     for x in ("action", "effect", "outcome", "verdict"):
         if x in doc:
             key(doc[x])
+    if "exposure" in doc:
+        require(doc["exposure"] in ("fresh", "informed"), "exposure")
+    if "stance" in doc:
+        require(doc["stance"] in ("retain", "revise"), "stance")
+    if "cut" in doc:
+        opaque(doc["cut"])
     screen(doc)
     return mode
 

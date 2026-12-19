@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .commands import check_fields
 from .engine import Change
-from .store import Doc, Store, digest, key, require
+from .store import Doc, Store, canonical, digest, key, require
 from .view import View
 
 
@@ -29,7 +29,7 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
                 "unchanged": True,
             }
     modes = {
-        "new": "work",
+        "new": "plan",
         "correction": "correct",
         "hold": "pause",
         "shared": "topic",
@@ -40,11 +40,46 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
     # Require the host's stable source key even if a model paraphrases the same
     # instruction differently after recovery. An incompatible replay must stop.
     key(body.get("request"))
+    if op == "plan":
+        body.setdefault("workflow", "change")
+        body.setdefault("source", body["request"])
     doc = {**body, "op": op}
     check_fields(doc)
     with store.open(write=True) as db:
         v = Change(store, db, who, operator=operator)
+        if op == "correct" and not operator and {"objective", "done_when"} & doc.keys():
+            # A lead can propose a different destination, but cannot quietly
+            # turn the owner's existing request into a smaller task.
+            if v.one(doc["id"]).get("workflow"):
+                require(
+                    set(doc)
+                    <= {
+                        "objective",
+                        "done_when",
+                        "id",
+                        "generation",
+                        "request",
+                        "version",
+                        "reason",
+                        "op",
+                    },
+                    "separate_change",
+                )
+                doc = {
+                    **{
+                        k: doc[k]
+                        for k in ("id", "generation", "request", "version", "reason")
+                    },
+                    "op": "challenge",
+                    "evidence": canonical(
+                        {k: doc[k] for k in ("objective", "done_when") if k in doc}
+                    ),
+                    "reconsider": "Confirm the intended outcome against the original request.",
+                }
+                op = check_fields(doc)
         result = v.execute(doc, op)
+        if op == "challenge":
+            result["scope_change"] = "proposed"
         result["intent"] = intent
         if (
             intent == "new"

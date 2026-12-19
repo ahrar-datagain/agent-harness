@@ -34,7 +34,7 @@ def parser() -> Parser:
         prog="harness tk",
         allow_abbrev=False,
         description="Work with your team's ticket service. Output is JSON.",
-        epilog="Use harness tk inbox PROJECT for work needing attention, tk deadlines PROJECT for dates, tk brief ISSUE to read, tk artifacts ISSUE to find a file, tk handoff ISSUE to share context and tk progress ISSUE for selected steps. In enrolled workspaces use tk refresh ISSUE to select a live issue, or tk current to display the last local receipt.",
+        epilog="Use harness tk coverage PROJECT for proof gaps and scoped references, tk inbox PROJECT --kind milestones for milestones, tk deadlines PROJECT for dates, tk brief ISSUE for current work, tk investigation ISSUE for authorized metadata, tk artifacts ISSUE to find a file, tk handoff ISSUE to share context and tk progress ISSUE for selected steps. In enrolled workspaces use tk refresh ISSUE to select a live issue, or tk current to display the last local receipt.",
     )
     sub = p.add_subparsers(dest="action", required=True)
     for name, description in (

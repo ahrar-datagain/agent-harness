@@ -183,6 +183,61 @@ async function checkFanout(browser, width, report) {
     await ctx.close();
   }
 }
+async function checkTransfer(browser, width, report) {
+  const ctx=await browser.newContext({
+    viewport: {width,height:850}, hasTouch: width < 720, serviceWorkers: "block",
+    colorScheme: width < 720 ? "dark" : "light",
+  });
+  try {
+    let calls=0;
+    await ctx.route("**/*",route=>{calls++;return route.abort()});
+    const page=await ctx.newPage();
+    const errors=[];
+    page.on("pageerror",err=>errors.push(err.message));
+    page.setDefaultTimeout(7500);
+    await page.setContent(report);
+    const controls = page.locator("#takeover-title");
+    const detail = page.locator("#details");
+    const act = async (control) => {
+      if(width<720) return control.tap();
+      await control.focus();
+      return page.keyboard.press("Enter");
+    };
+    const fits = async () => assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), true);
+    assert.match(await controls.innerText(),/1 unresolved action · 1 challenged/);
+    assert.match(await page.locator("#term").innerText(),/transfer due/);
+    await act(controls);
+    await fits();
+    await act(page.locator('[data-open="schedule"]').first());
+    assert.match(await detail.innerText(),/Unresolved deploy · [0-9a-f]{64}/);
+    assert.match(await detail.innerText(),/Time to serving · below 600 seconds/);
+    assert.equal(await detail.locator(".steps li[data-done=true]").count(),2);
+    await fits();
+    await act(detail.getByText(/Who used this input/).first());
+    await act(detail.locator('[data-consumer="recover"]').first());
+    assert.match(await detail.innerText(),/scheduler and the worker name different deployments/);
+    assert.match(await detail.innerText(),/Two reader observations/);
+    await act(detail.getByText(/Evidence and judgment/));
+    assert.match(await detail.innerText(),/recovery worker/);
+    await fits();
+    await act(page.locator("#back"));
+    assert.match(await detail.innerText(),/Unresolved deploy/);
+    await act(controls);
+    await act(page.locator('[data-open="measure"]').first());
+    assert.match(await detail.innerText(),/Verify the saved record from another account/);
+    await act(controls);
+    await act(page.locator('[data-open="inventory"]').last());
+    assert.match(await detail.innerText(),/Read-only inventory/);
+    assert.match(await detail.innerText(),/Every 24 hours/);
+    assert.equal(await page.getByRole("button",{name:/^Delete|^Approve|^Restart/i}).count(),0);
+    await fits();
+    assert.equal(calls,0);
+    assert.deepEqual(errors,[]);
+    console.log("Handover, live job identity, peer challenge, returned work and read-only inventory at", width);
+  } finally {
+    await ctx.close();
+  }
+}
 try {
   await mkdir(cwd);
   team("lead", "init", "--name", "Example release");
@@ -244,10 +299,16 @@ try {
   );
   const report = team("lead", "board", "--html");
   const many = await largeGraph();
+  const transfer = execFileSync(resolve(".venv/bin/python"), ["-IB", "integrations/playwright/team_handover.py"], {
+    env: { HOME: home, PATH: process.env.PATH },
+    timeout: 30000,
+    encoding:"utf8",
+  });
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     for (const width of [1280, 728, 390, 320]) await check(browser, width, report);
     for (const width of [1280, 390]) await checkFanout(browser, width, many);
+    for (const width of [1280, 728, 390, 320]) await checkTransfer(browser, width, transfer);
   } finally {
     await browser.close();
   }

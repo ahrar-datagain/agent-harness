@@ -44,6 +44,10 @@ def runtime_stamp() -> str:
         "harness_core.coordination.store",
         "harness_core.coordination.updates",
         "harness_core.coordination.view",
+        "harness_core.coordination.workflows",
+        "harness_core.coordination.attention",
+        "harness_core.coordination.board",
+        "harness_core.coordination.intake",
         "harness_guardd.team_gate",
         "harness_core.inbox",
         "harness_core.guard.shell",
@@ -162,7 +166,7 @@ def _remember(s: Store, who: str, row: Doc | None) -> None:
 def _notice(
     s: Store, who: str, event: str, *, summary: bool = False, instance: str, guard: bool
 ) -> str:
-    from harness_core.coordination import updates
+    from harness_core.coordination import attention, updates
     from harness_core.coordination.view import View
 
     with s.open(write=True) as db:
@@ -177,6 +181,25 @@ def _notice(
         if guard:
             _remember(s, who, row)
         greeting = [f"Harness lead generation {v.meta['generation']}."]
+        transfer_soon = (
+            v.meta["started"] + v.meta["term"] <= v.now + v.meta["notice_hours"] * 3600
+        )
+        if event == "SessionStart":
+            greeting.append(
+                "Resume with harness team catch-up and harness team deadlines. Keep the requested outcome. Check source evidence independently. A lead proposal may be challenged. Record contrary evidence with harness team challenge."
+            )
+        if (
+            v.lead
+            and not v.meta["successor"]
+            and (event == "SessionStart" or transfer_soon)
+        ):
+            greeting.append(
+                "No successor nominated. The operator can nominate one before the lead term ends."
+            )
+        if transfer_soon and not v.frozen and (v.lead or who == v.meta["successor"]):
+            greeting.append(
+                "Lead transfer approaches. Check open tasks, running job identities and unresolved objections."
+            )
         if event == "SessionStart" and v.lead:
             greeting.append(
                 f"Lead term ends {v.overview()['due']}. Check the successor and unresolved actions before transfer."
@@ -189,16 +212,42 @@ def _notice(
         if row:
             greeting.append(f"Selected {task} v{row['version']} · {row['status']}.")
             if row["overdue"]:
-                greeting.append("The task is overdue.")
+                greeting.append(
+                    "The task is overdue. Escalate the outstanding check to the lead."
+                )
+            elif row["due_soon"]:
+                greeting.append(
+                    "A deadline is approaching. Check the remaining acceptance evidence."
+                )
+            if row["read_only"]:
+                greeting.append(
+                    "Read-only responsibility. Report evidence through Harness. No edits or deletion."
+                )
+            if row["status"] in (
+                "investigate",
+                "challenged",
+                "cleanup_due",
+                "returned",
+            ):
+                from harness_core.coordination.board import STEPS
+
+                greeting.append(STEPS[row["status"]])
             if row["status"] == "refresh":
                 greeting.append(MISSING)
         else:
             greeting.append("Read harness team brief for your assignments.")
         entry = db.execute(
-            "SELECT hinted,last_hint FROM sessions WHERE actor=?", (who,)
+            "SELECT hinted,last_hint,clock_seen FROM sessions WHERE actor=?", (who,)
         ).fetchone()
         cursor = entry["hinted"] if entry else 0
         changed, backlog = updates.hint(v, cursor)
+        overdue, upcoming = attention.crossings(
+            v, entry["clock_seen"] if entry else None
+        )
+        if overdue or upcoming:
+            greeting.append(
+                "A deadline window changed. Check harness team deadlines for open work and escalation."
+            )
         position = v.meta["updated"]
         signature = digest(
             [
@@ -207,6 +256,8 @@ def _notice(
                 row["version"] if row else None,
                 row["status"] if row else None,
                 row["overdue"] if row else False,
+                row["due_soon"] if row else False,
+                transfer_soon,
                 v.frozen,
             ]
         )
@@ -215,13 +266,15 @@ def _notice(
             or not entry
             or entry["last_hint"] != signature
             or changed
+            or overdue
+            or upcoming
         )
         if not show and cursor == position:
             return ""
         db.execute(
-            """INSERT INTO sessions(actor,hinted,last_hint) VALUES(?,?,?)
-                ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint""",
-            (who, position, signature),
+            """INSERT INTO sessions(actor,hinted,last_hint,clock_seen) VALUES(?,?,?,?)
+                ON CONFLICT(actor) DO UPDATE SET hinted=excluded.hinted,last_hint=excluded.last_hint,clock_seen=excluded.clock_seen""",
+            (who, position, signature, v.now),
         )
         if not show:
             return ""
@@ -248,10 +301,49 @@ def _notice(
                     "change_kind",
                     "change_reason",
                     "change_origin",
+                    "workflow",
+                    "read_only",
+                    "questions",
+                    "next_action",
+                    "job_ids",
                 )
             }
+            if row["workflow"]:
+                packet.update(
+                    {
+                        k: row[k]
+                        for k in (
+                            "source",
+                            "original_objective",
+                            "original_done_when",
+                            "metric",
+                            "first_assessment",
+                            "application",
+                        )
+                    }
+                )
+            if row.get("linked_issue"):
+                packet["ticket_reference"] = {
+                    "key": row["linked_issue"],
+                    "version": row["linked_revision"],
+                    "scope": "last observed, recheck status before use",
+                }
             packet["inputs"] = [
-                {k: m[k] for k in ("id", "seq", "origin", "source", "note") if k in m}
+                {
+                    k: m[k]
+                    for k in (
+                        "id",
+                        "seq",
+                        "origin",
+                        "source",
+                        "note",
+                        "recorded_by",
+                        "contract",
+                        "evidence",
+                        "reconsider",
+                    )
+                    if k in m
+                }
                 for m in row["needs"]
             ]
             if not row.get("note_stale") and row["note"]:
@@ -408,6 +500,10 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
     except HarnessError as exc:
         msg = {
             "team_handover": DUE,
+            "team_read_only": "This investigation is read-only. Report findings with harness team investigate, progress, challenge or submit.",
+            "team_investigate": "Trace the producer, consumer and decisive test. Record your first assessment with harness team investigate before applying the plan.",
+            "team_challenged": "The current outcome has an open objection. Check the evidence with harness team brief.",
+            "team_returned": "This work was handed back unfinished. Confirm its current owner and next action.",
             "team_launch": "Use the exact reserved delegation returned by harness team dispatch. Reconcile any previous attempt first.",
             "team_not_assigned": MISSING,
             "team_ticket_refresh": "Run harness tk refresh for the selected ticket, then harness team refresh TASK.",

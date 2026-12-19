@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from harness_core import clock, paths
 
 type Doc = dict[str, Any]
-SCHEMA = 2
+SCHEMA = 3
 DATABASE = "work.sqlite3"
 DAY = 86400
 # A private stream uses a different schema and lifetime from formal decisions.
@@ -128,7 +128,12 @@ INSERT INTO relay VALUES(1,0);
 
 
 def _upgrade(db: sqlite3.Connection) -> None:
-    """Apply the additive v1 upgrade in the caller's transaction, including fresh installs."""
+    """Keep the original project and all its receipts. DDL shares the writer transaction."""
+    _upgrade_v2(db)
+    _upgrade_v3(db)
+
+
+def _upgrade_v2(db: sqlite3.Connection) -> None:
     for statement in (
         "ALTER TABLE project ADD COLUMN provider TEXT",
         "ALTER TABLE project ADD COLUMN model_options TEXT NOT NULL DEFAULT '{}'",
@@ -139,9 +144,44 @@ def _upgrade(db: sqlite3.Connection) -> None:
         "CREATE INDEX outstanding ON effects(task,state,generation,version,seq)",
         "CREATE INDEX control_changes ON events(seq) WHERE kind!='progress'",
         "CREATE INDEX setting_changes ON events(seq) WHERE kind='settings'",
-        f"PRAGMA user_version={SCHEMA}",
+        "PRAGMA user_version=2",
     ):
         db.execute(statement)
+
+
+def _upgrade_v3(db: sqlite3.Connection) -> None:
+    # Keep one small projection per task. The displaced notes, answers and
+    # reviews remain in the journal. Nothing here executes a cleanup or a job.
+    for sql in (
+        """CREATE TABLE mandates(
+          task TEXT PRIMARY KEY REFERENCES tasks(id), workflow TEXT NOT NULL,
+          source TEXT NOT NULL, objective TEXT NOT NULL, done_when TEXT NOT NULL,
+          metric TEXT, cadence INTEGER, next_due INTEGER,
+          last_inventory INTEGER REFERENCES events(seq), last_pass INTEGER REFERENCES events(seq),
+          finding INTEGER REFERENCES events(seq), applied_at INTEGER REFERENCES events(seq)
+        ) STRICT""",
+        """CREATE TABLE objections(
+          opened INTEGER PRIMARY KEY REFERENCES events(seq), task TEXT NOT NULL REFERENCES tasks(id),
+          reply INTEGER REFERENCES events(seq), closed INTEGER REFERENCES events(seq)
+        ) STRICT""",
+        "CREATE INDEX open_questions ON objections(task,opened) WHERE closed IS NULL",
+        "CREATE INDEX by_cadence ON mandates(next_due,task) WHERE cadence IS NOT NULL",
+        "CREATE INDEX task_due ON tasks(due,id) WHERE due IS NOT NULL AND cancelled=0",
+        "CREATE INDEX owner_due ON tasks(owner,due,id) WHERE due IS NOT NULL AND cancelled=0",
+        "CREATE INDEX reviewer_due ON tasks(reviewer,due,id) WHERE due IS NOT NULL AND cancelled=0",
+        "CREATE INDEX task_evidence ON events(target,kind,seq)",
+        "CREATE INDEX assessor_event ON events(target,actor,seq) WHERE kind='assess'",
+        "ALTER TABLE review_notes ADD COLUMN assessed INTEGER REFERENCES events(seq)",
+        "ALTER TABLE sessions ADD COLUMN clock_seen INTEGER",
+        "ALTER TABLE project ADD COLUMN notice_hours INTEGER NOT NULL DEFAULT 1",
+        """CREATE TABLE ticket_links(
+           task TEXT PRIMARY KEY REFERENCES tasks(id), scope TEXT NOT NULL,
+           issue TEXT NOT NULL, revision INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq)
+        ) STRICT""",
+        "CREATE INDEX by_issue ON ticket_links(scope,issue,task)",
+        f"PRAGMA user_version={SCHEMA}",
+    ):
+        db.execute(sql)
 
 
 def require(ok: object, reason: str = "invalid") -> None:
@@ -367,7 +407,7 @@ class Store:
             ).fetchone()
             version = db.execute("PRAGMA user_version").fetchone()[0]
             require(
-                version in (1, SCHEMA)
+                version in (1, 2, SCHEMA)
                 and row
                 and row["root"] == identity(self.root)
                 and row["instance"] == inbox.read_source(folder / "created").decode(),
@@ -375,6 +415,8 @@ class Store:
             )
             if version == 1 and write:
                 _upgrade(db)
+            elif version == 2 and write:
+                _upgrade_v3(db)
             yield db
             db.commit()
         finally:

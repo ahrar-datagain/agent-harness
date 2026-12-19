@@ -49,6 +49,14 @@ for line in sys.stdin:
             assert args["key"]=="EX-1"
             assert args.get("url")=="https://example.org/plan/" or args.get("q")=="plan"
             result=data["targets"]
+        elif name=="get_issue_investigation":
+            assert args["key"]=="EX-1" and args["issue_version"]==4
+            if "range_id" in args:
+                assert args["metadata_only"] is True and args["range_version"]==2
+            result=data[name]
+        elif name=="list_milestones" or name=="list_delivery" and args.get("view")=="recent":
+            assert args["project"]=="EX" and args["limit"]==50
+            result=data[name]
         elif name in ("list_delivery","list_todos","list_deadline_reminders"):
             assert args["project"]=="EX" and args["limit"]==25
             if name=="list_deadline_reminders":
@@ -1558,3 +1566,207 @@ def test_independent_roots_share_one_selection_and_check_once(project: Path) -> 
         assert not run("codex", folder, "apply_patch", command="proposed")
     simulate(project.parent, version=5)
     assert "changed since v4" in str(run("claude", roots[-1], "Edit"))
+
+
+def test_coverage_and_local_references_are_scoped_read_only(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = project.parent
+    monkeypatch.setenv("T3CODE_THREAD_ID", "audit")
+    data = simulate(home)
+    data["who"]["tickets"]["features"] += ["delivery", "milestones"]
+    data["who"]["can_call"] = ["list_delivery", "list_milestones"]
+    ticket: Obj = {
+        "key": "EX-9",
+        "version": 4,
+        "project": "EX",
+        "status_category": "in_progress",
+        "context_preview": PRIVATE,
+        "work": {
+            "todo_done": 1,
+            "todo_count": 2,
+            "criterion_met": 0,
+            "criterion_count": 3,
+            "proof_missing": 2,
+            "approval_pending": 1,
+            "todo_blocked": 0,
+            "failed_count": 0,
+            "missing_definition": False,
+        },
+        "needs_input": True,
+        "overdue": False,
+        "blocked": False,
+        "stale": False,
+    }
+    data["list_delivery"] = {"issues": [ticket], "view": "recent", "next": "more"}
+    data["list_milestones"] = {
+        "milestones": [
+            {"project": "EX", "id": ticket_id(1), "title": "Launch", "hidden": PRIVATE}
+        ],
+        "next": None,
+    }
+    (home / "server").write_text(json.dumps(data))
+
+    def call(*args: str) -> Obj:
+        assert harness_cli.main(list(args)) == 0
+        out = capsys.readouterr().out
+        assert PRIVATE not in out
+        return json.loads(out)
+
+    options = [
+        "EX",
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+        "--page-size",
+        "50",
+    ]
+    call("team", "init", "--name", "test")
+    task = call(
+        "team",
+        "work",
+        "test",
+        "--generation",
+        "1",
+        "--objective",
+        "Test release",
+        "--done-when",
+        "Confirmed",
+        "--owner",
+        "self",
+    )
+    assert (
+        call("tk", "inbox", *options, "--kind", "milestones")["milestones"][0]["title"]
+        == "Launch"
+    )
+    first = call("tk", "coverage", *options, "--team")
+    assert (
+        "local_reference" in first["issues"][0]["missing"]
+        and first["attention"]["proof_missing"] == 1
+        and first["next"] == "more"
+    )
+    reference = first["issues"][0]["reference"]
+    linked = call(
+        "team",
+        "reference",
+        "test",
+        "--generation",
+        "1",
+        "--version",
+        str(task["version"]),
+        "--reference",
+        json.dumps(reference),
+    )
+    row = call("team", "brief", "test")["task"]
+    assert (
+        row["linked_revision"] == 4
+        and not row["ticket"]
+        and row["version"] == linked["version"]
+    )
+    assert call("tk", "coverage", *options, "--team")["issues"][0]["team"] == {
+        "linked": 1,
+        "matching_version": 1,
+    }
+    ticket["version"] = 5
+    (home / "server").write_text(json.dumps(data))
+    assert (
+        call("tk", "coverage", *options, "--team")["attention"]["reference_changed"]
+        == 1
+    )
+    data["who"]["workspace"]["id"] = "elsewhere"
+    (home / "server").write_text(json.dumps(data))
+    assert (
+        call("tk", "coverage", *options, "--team")["issues"][0]["team"]["linked"] == 0
+    )
+    assert not gate.session(paths.resolve()).exists()
+    assert set((home / "calls").read_text().splitlines()) == {
+        "whoami",
+        "list_delivery",
+        "list_milestones",
+    }
+
+
+def test_investigation_inspection_only_uses_authorized_metadata(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = project.parent
+    data = simulate(home)
+    args = [
+        "tk",
+        "investigation",
+        "EX-1",
+        "--tenant",
+        "example",
+        "--mcp-client",
+        str(home / "reader"),
+        "--version",
+        "4",
+    ]
+    assert harness_cli.main(args) == 3
+    assert "feature_unavailable" in capsys.readouterr().err
+    assert "get_issue_investigation" not in (home / "calls").read_text()
+    data["who"]["tickets"]["features"].append("issues.investigations")
+    data["who"]["can_call"] = ["get_issue_investigation"]
+    scope: Obj = {
+        "id": ticket_id(3),
+        "version": 2,
+        "source": {"first": 7, "last": 9, "thread_id": PRIVATE},
+        "checked_through": 8,
+        "stored": 1,
+        "omitted": 0,
+        "gaps": 1,
+        "mode": "snapshot",
+        "paused": False,
+    }
+    page: Obj = {
+        "key": "EX-1",
+        "issue_version": 4,
+        "ranges": [scope],
+        "items": [],
+        "next": None,
+    }
+    data["get_issue_investigation"] = page
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(args) == 0
+    assert PRIVATE not in capsys.readouterr().out
+    args += ["--range-id", ticket_id(3), "--range-version", "2"]
+    entry: Obj = {
+        "item_id": "a" * 64,
+        "revision": 2,
+        "changed_version": 2,
+        "position": 7,
+        "kind": "counter",
+        "actor": "assistant",
+        "state": "recorded",
+        "at": "2026-01-01T10:00:00Z",
+    }
+    page["next"] = "continue"
+    (home / "server").write_text(json.dumps(data))
+    assert (
+        harness_cli.main(args) == 0
+        and json.loads(capsys.readouterr().out)["next"] == "continue"
+    )
+    page["items"] = [entry]
+    page["next"] = None
+    (home / "server").write_text(json.dumps(data))
+    assert harness_cli.main(args + ["--cursor", "continue"]) == 0
+    got = capsys.readouterr().out
+    assert "counter" in got and "item_id" not in got and PRIVATE not in got
+    rejected: tuple[Obj, ...] = (
+        {"text": PRIVATE},
+        {"output": {}},
+        {"decision": {}},
+        {"position": 9},
+        {"changed_version": 3},
+        {"kind": "visible_note"},
+    )
+    for extra in rejected:
+        page["items"] = [entry | extra]
+        (home / "server").write_text(json.dumps(data))
+        assert harness_cli.main(args) == 3
+        assert PRIVATE not in str(capsys.readouterr())
+    assert set((home / "calls").read_text().splitlines()) == {
+        "whoami",
+        "get_issue_investigation",
+    }

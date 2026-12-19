@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import paths, terminal
-from harness_core.coordination import commands, delivery, engine, intake, updates
+from harness_core.coordination import (
+    attention,
+    commands,
+    delivery,
+    engine,
+    intake,
+    updates,
+)
 from harness_core.coordination.store import (
     Doc,
     Store,
@@ -24,6 +31,7 @@ from harness_core.coordination.store import (
     locate,
     require,
     session,
+    unique,
 )
 from harness_core.coordination.view import View
 from harness_core.errors import HarnessError
@@ -32,7 +40,15 @@ from harness_guardd import team_gate
 HELP = {
     "label": "Give a session a short display name without changing its permissions.",
     "topic": "Publish a versioned decision, observation, proposal or interface.",
-    "work": "Create one independently finishable task or linked child.",
+    "plan": "Protect the goal, source, acceptance test and independent assessment.",
+    "protect": "Adopt an existing task into an evidence workflow at its current version.",
+    "reference": "Link a reviewed local ticket reference from tk coverage. Does not grant edit permission.",
+    "work": "Create a basic task without protected acceptance. Use plan for project outcomes.",
+    "challenge": "Keep a contrary observation open until answered and resolved.",
+    "answer": "Answer a numbered challenge with evidence, without dismissing it.",
+    "resolve": "Accept the exact reply as the challenger or interactive operator.",
+    "return": "Hand unfinished work back with evidence, a reason and the next check.",
+    "renew": "Open the next due cleanup review. Never touches the filesystem being reviewed.",
     "correct": "Correct an existing task or its dependency list.",
     "assign": "Bind a worker and independent reviewer.",
     "pause": "Pause this task and invalidate dependent results.",
@@ -59,6 +75,21 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "account_first": "Inspect the transfer. Give --cut, --note with your next checks and --counterexample with an assumption to challenge.",
+    "interface_mismatch": "Check every interface field against the producer. Supply the agreed --interfaces map or dispute the mismatch.",
+    "integration": "Supply --integration with a version and combined-test receipt for each interface.",
+    "constraint": "Identify what would break with --evidence and give the test that could change the constraint with --reconsider.",
+    "investigate": "Refresh this task, record the producer, consumer and test with team investigate, then apply.",
+    "read_only": "This assignment allows investigation reports only. Edits and external actions are disabled.",
+    "protected": "Preserve the original goal. Challenge the assumption, open a linked outcome or ask the operator to correct the requirement.",
+    "challenged": "Read the open questions. Supply evidence with team answer. The challenger resolves an exact reply.",
+    "evidence_diff": "Give --stance retain or revise and --evidence naming the decisive observation.",
+    "exposure": "Declare --exposure fresh or informed and cite the evidence you personally checked.",
+    "informed": "An informed critique can request changes. Bind a fresh reviewer for independent acceptance.",
+    "cycle": "Read the current due date and last_pass. Use renew when due.",
+    "missed_target": "Record the measured miss with progress or return. The target still applies.",
+    "proof_fields": "Read harness team requirements WORKFLOW for the required structured evidence.",
+    "returned": "Check the handoff and select a responsible owner before resuming.",
     "ticket_refresh": "Run harness tk refresh ISSUE in the assigned session, then harness team refresh TASK.",
     "no_session": "Use your agent session or a normal terminal with --operator.",
     "not_initialized": "Run harness team init from the project root first.",
@@ -73,6 +104,13 @@ SUGGESTIONS = {
     "operator": "Use an interactive operator terminal outside agent sessions.",
     "uncertain": "Check the original request in the project history before retrying.",
 }
+
+
+def structured(raw: str) -> object:
+    try:
+        return json.loads(raw, object_pairs_hook=unique)
+    except ValueError, HarnessError, RecursionError:
+        raise argparse.ArgumentTypeError("Use JSON with unique keys.") from None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -127,6 +165,27 @@ def parser() -> argparse.ArgumentParser:
     )
     brief = add("brief", "Read a current task or resume your project.")
     brief.add_argument("id", nargs="?")
+    catch_up = add(
+        "catch-up", "List open outcomes, late work, missing owners and next checks."
+    )
+    catch_up.add_argument("--after", type=int, default=0)
+    impact = add(
+        "impact",
+        "Show visible users of a shared fact and whether they applied and tested it.",
+    )
+    impact.add_argument("id")
+    deadlines = add(
+        "deadlines",
+        "Read the next page of current deadlines and escalations, without sending.",
+    )
+    deadlines.add_argument("--within-hours", type=int)
+    for readout in (impact, deadlines, catch_up):
+        readout.add_argument("--limit", type=int, default=50)
+        readout.add_argument(
+            "--position", type=int, help="Reject changed state between pages."
+        )
+        if readout != catch_up:
+            readout.add_argument("--cursor", default="")
     changes = add("changes", "Read visible changes in a stable window.")
     history = add("history", "Read one task's investigation and decision trail.")
     history.add_argument("id")
@@ -144,6 +203,13 @@ def parser() -> argparse.ArgumentParser:
         if op == "check":
             p.add_argument("--version", required=True, type=int)
     add("inspect", "Read the handover and pin its position for acceptance.")
+    from harness_core.coordination import workflows
+
+    requirements = add(
+        "requirements",
+        "Show the required assessment and outcome fields for one workflow.",
+    )
+    requirements.add_argument("workflow", choices=workflows.KINDS)
     add("connect", "Register the current T3 session for the approved project relay.")
     add("configure", "Edit project settings interactively in an operator terminal.")
     inbox = add(
@@ -185,12 +251,40 @@ def parser() -> argparse.ArgumentParser:
             kw: dict[str, Any] = {"required": field in required.split()}
             if field in ("after", "needs", "claims"):
                 kw.update(nargs="*", metavar="KEY")
-            elif field in ("term_hours", "version", "submission", "position", "budget"):
+            elif field in (
+                "term_hours",
+                "notice_hours",
+                "version",
+                "submission",
+                "position",
+                "budget",
+                "cadence_hours",
+                "last_pass",
+                "challenge",
+                "reply",
+            ):
                 kw.update(type=int)
             elif field in ("review", "delivery"):
                 kw.update(action=argparse.BooleanOptionalAction, default=None)
-            elif field in ("counts", "pins", "model_options"):
-                kw.update(type=json.loads)
+            elif field in (
+                "counts",
+                "pins",
+                "model_options",
+                "metric",
+                "trace",
+                "outcome_proof",
+                "interfaces",
+                "reference",
+                "contract",
+                "integration",
+            ):
+                kw.update(type=structured)
+            elif field == "workflow":
+                kw.update(choices=workflows.KINDS)
+            elif field == "exposure":
+                kw.update(choices=["fresh", "informed"])
+            elif field == "stance":
+                kw.update(choices=["retain", "revise"])
             elif field == "routing":
                 kw.update(choices=["manual", "linked"])
             elif field == "origin":
@@ -201,6 +295,7 @@ def parser() -> argparse.ArgumentParser:
                         "direction",
                         "interface",
                         "decision",
+                        "constraint",
                     ]
                 )
             elif field == "verdict":
@@ -261,6 +356,7 @@ def configure(v: View) -> Doc:
     }
     options = (
         ("term_hours", "Lead term in hours"),
+        ("notice_hours", "Advance warning in hours"),
         ("routing", "Linked work routing (manual or linked)"),
         ("successor", "Successor identity"),
         ("budget", "Concurrent pending launch allowance"),
@@ -288,7 +384,7 @@ def configure(v: View) -> Doc:
             change[field] = None
         elif field == "model_options":
             change[field] = {} if value == "-" else commands.decode(value)
-        elif field in ("budget", "term_hours"):
+        elif field in ("budget", "term_hours", "notice_hours"):
             change[field] = int(value)
         elif field in ("review", "delivery"):
             require(value in ("yes", "no"))
@@ -303,6 +399,11 @@ def run(argv: Sequence[str]) -> int:
     args = parser().parse_args(argv)
     cmd = args.command
     try:
+        if cmd == "requirements":
+            from harness_core.coordination import workflows
+
+            print(canonical(workflows.requirements(args.workflow)))
+            return 0
         if cmd == "identity":
             print(
                 actor_for_thread(args.thread)
@@ -313,7 +414,17 @@ def run(argv: Sequence[str]) -> int:
         who = principal(
             args.operator,
             export=cmd
-            in {"board", "brief", "changes", "history", "receipts", "read-topic"},
+            in {
+                "board",
+                "brief",
+                "changes",
+                "history",
+                "receipts",
+                "read-topic",
+                "impact",
+                "catch-up",
+                "deadlines",
+            },
         )
         conf = paths.resolve()
         root = (args.workspace or Path.cwd()).resolve(strict=True)
@@ -409,6 +520,18 @@ def run(argv: Sequence[str]) -> int:
                     }
                 elif cmd == "history":
                     result = updates.history(v, args.id, args.after, args.limit)
+                elif cmd == "catch-up":
+                    result = attention.catch_up(
+                        v, args.after, args.limit, args.position
+                    )
+                elif cmd == "impact":
+                    result = attention.impact(
+                        v, args.id, args.cursor, args.limit, args.position
+                    )
+                elif cmd == "deadlines":
+                    result = attention.deadlines(
+                        v, args.cursor, args.limit, args.position, args.within_hours
+                    )
                 elif cmd == "receipts":
                     result = updates.status(v, after=args.after, limit=args.limit)
                 elif cmd == "changes":

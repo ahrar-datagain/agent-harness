@@ -1,0 +1,263 @@
+"""Short, role-scoped reads for resumption, impact and time-sensitive decisions.
+
+All outputs are projections of the same transaction. The deadline cursor is the
+last key inspected, even when a whole page has since been verified.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from .board import STEPS
+from .store import Doc, key, positive, require
+from .view import View, when
+
+CLOSED = ("verified", "cancelled")
+
+
+def gaps(t: Doc, meta: Doc) -> list[str]:
+    if t["status"] in CLOSED:
+        return []
+    flags: list[str] = []
+    if t["overdue"]:
+        flags.append("overdue")
+    if t["due_soon"]:
+        flags.append("due_soon")
+    if t["questions"]:
+        flags.append("open_objection")
+    if not t["owner"] or t["owner_retired"]:
+        flags.append("needs_owner")
+    if (t["workflow"] or meta["review_required"]) and (
+        not t["reviewer"] or t["judge_retired"]
+    ):
+        flags.append("needs_reviewer")
+    if t.get("review_exposure") == "informed" and t["status"] == "review":
+        flags.append("informed_review")
+    if not t["workflow"]:
+        flags.append("unprotected")
+    if t["no_recent_evidence"]:
+        flags.append("no_recent_evidence")
+    if t["status"] == "reported":
+        flags.append("unverified")
+    if t["read_at"] == t["version"] and not t["applied"]:
+        flags.append("not_applied")
+    if t.get("note_stale"):
+        flags.append("prior_update")
+    return flags
+
+
+def summary(rows: list[Doc], meta: Doc) -> Doc:
+    open_tasks = [t for t in rows if t["status"] not in CLOSED]
+    return {
+        "scope": "visible_tasks_on_this_page",
+        "total": len(rows),
+        "status": dict(Counter(t["status"] for t in rows)),
+        "open": len(open_tasks),
+        "attention": dict(Counter(flag for t in open_tasks for flag in gaps(t, meta))),
+        "with_ticket": sum(bool(t["ticket"] or t.get("linked_issue")) for t in rows),
+        "with_live_ticket_guard": sum(bool(t["ticket"]) for t in rows),
+        "with_dependencies": sum(bool(t["needs"] or t["after"]) for t in rows),
+        "with_parent": sum(bool(t["parent"]) for t in rows),
+        "with_reviewer": sum(
+            bool(t["reviewer"] and not t["judge_retired"]) for t in rows
+        ),
+        "with_current_proof": sum(bool(t["current_proof"]) for t in rows),
+        "protected": sum(bool(t["workflow"]) for t in rows),
+        "cleanup_responsibilities": sum(t["workflow"] == "cleanup" for t in open_tasks),
+        "jobs_to_reconcile": sum(len(t["job_ids"]) for t in rows),
+    }
+
+
+def concise(t: Doc, meta: Doc) -> Doc:
+    state = t["status"]
+    return {
+        "id": t["id"],
+        "version": t["version"],
+        "status": state,
+        "workflow": t["workflow"],
+        "source": t.get("source"),
+        "objective": t["objective"],
+        "done_when": t["done_when"],
+        "ticket": t["ticket"],
+        "linked_issue": t.get("linked_issue"),
+        "linked_revision": t.get("linked_revision"),
+        "owner": t["owner"],
+        "owner_label": t["owner_label"],
+        "reviewer": t["reviewer"],
+        "reviewer_label": t["reviewer_label"],
+        "due": t["due"],
+        "last_activity": when(t["last_activity"]),
+        "attention": gaps(t, meta),
+        "next": t["next_action"] or STEPS[state],
+        "update": None if t.get("note_stale") else t["note"],
+        "evidence": t["evidence"] if t["current_proof"] else None,
+        "jobs": t["job_ids"],
+        "open_questions": [q["opened"] for q in t["questions"]],
+        "waiting": t["waiting"],
+        "inputs": {i["id"]: i["seq"] for i in t["needs"]},
+    }
+
+
+def snapshot(v: View, position: int | None) -> Doc:
+    state = v.overview()
+    if position is not None:
+        require(state["position"] == positive(position), "changed")
+    if v.wide:
+        state["needs_successor"] = not v.meta["successor"]
+        state["transfer_soon"] = (
+            v.now + v.meta.get("notice_hours", 1) * 3600
+            >= v.meta["started"] + v.meta["term"]
+        )
+    return state
+
+
+def catch_up(v: View, after: int, limit: int, position: int | None = None) -> Doc:
+    meta = snapshot(v, position)
+    page = v.board(after, limit)
+    rows = page["tasks"]
+    return {
+        **meta,
+        "health": page["health"],
+        "current": page["current"],
+        "work": [concise(t, meta) for t in rows if t["status"] not in CLOSED],
+        "next": page["next"],
+    }
+
+
+def impact(
+    v: View, subject: str, cursor: str, limit: int, position: int | None = None
+) -> Doc:
+    from .updates import topic
+
+    meta = snapshot(v, position)
+    shared = topic(v, key(subject))
+    if cursor:
+        key(cursor)
+    require(positive(limit) < 2**63 - 1, "number")
+    # Do not let a publisher enumerate private owners or tasks. A contributor
+    # sees the same subset as their own board, including on subsequent pages.
+    restriction = "" if v.wide else " AND (t.owner=:me OR t.reviewer=:me)"
+    ids = [
+        r[0]
+        for r in v.db.execute(
+            """SELECT n.task FROM needs n INDEXED BY by_topic
+         CROSS JOIN tasks t ON t.id=n.task WHERE n.topic=:source AND n.task>:cursor AND NOT t.cancelled"""
+            + restriction
+            + " ORDER BY n.task LIMIT :take",
+            {"source": subject, "cursor": cursor, "me": v.actor, "take": limit + 1},
+        )
+    ]
+    records = {t["id"]: t for t in v.selected(ids[:limit])}
+    consumers: list[Doc] = []
+    for name in ids[:limit]:
+        t = records[name]
+        current = t["read_at"] == t["version"]
+        applied = current and bool(t["applied"])
+        consumers.append(
+            {
+                **concise(t, meta),
+                "refreshed": current,
+                "applied": applied,
+                "disputed": bool(
+                    current and not applied and t["disposition"] or t["questions"]
+                ),
+                "applied_how": t["disposition"] if applied else None,
+                "combined_test": t["integration"].get(subject)
+                if t["current_proof"] and t["integration"]
+                else None,
+                "verified": t["status"] == "verified",
+            }
+        )
+    return {
+        **meta,
+        "topic": shared,
+        "scope": "visible_direct_consumers",
+        "consumers": consumers,
+        "next": ids[limit - 1] if len(ids) > limit else None,
+    }
+
+
+def due_window(
+    v: View, earliest: int, latest: int, limit: int, after_id: str = ""
+) -> list[tuple[int, str]]:
+    params = {
+        "me": v.actor,
+        "floor": earliest,
+        "ceiling": latest,
+        "id": after_id,
+        "limit": limit,
+    }
+
+    def arm(role: str | None) -> str:
+        condition = f"{role}=:me AND " if role else ""
+        return (
+            """SELECT * FROM (SELECT due,id FROM tasks WHERE """
+            + condition
+            + """
+           due IS NOT NULL AND cancelled=0 AND (due,id)>(:floor,:id)
+           AND due<=:ceiling ORDER BY due,id LIMIT :limit)"""
+        )
+
+    sql = (
+        arm(None)
+        if v.wide
+        else arm("owner")
+        + " UNION ALL "
+        + arm("reviewer")
+        + " ORDER BY due,id LIMIT :limit"
+    )
+    return [(row["due"], row["id"]) for row in v.db.execute(sql, params)]
+
+
+def deadlines(
+    v: View,
+    cursor: str,
+    limit: int,
+    position: int | None = None,
+    within: int | None = None,
+) -> Doc:
+    meta = snapshot(v, position)
+    hours = meta["notice_hours"] if within is None else positive(within, zero=True)
+    require(
+        positive(limit) < 2**63 - 1 and v.now + 3600 * hours <= 253402300799, "number"
+    )
+    floor = -62135596801
+    after = ""
+    if cursor:
+        epoch, _, name = cursor.partition(":")
+        floor, after = int(epoch), key(name)
+    end = v.now + 3600 * hours
+    page = due_window(v, floor, end, limit + 1, after)
+    scoped = {t["id"]: t for t in v.selected([name for _, name in page[:limit]])}
+    alerts: list[Doc] = []
+    for due, name in page[:limit]:
+        t = scoped[name]
+        if t["status"] in CLOSED:
+            continue
+        alerts.append(
+            {
+                **concise(t, meta),
+                "remaining_seconds": due - v.now,
+                "escalate_to": meta["lead"] if t["overdue"] else None,
+            }
+        )
+    return {
+        **meta,
+        "until": when(end),
+        "alerts": alerts,
+        "examined": min(limit, len(page)),
+        "next": f"{page[limit - 1][0]}:{page[limit - 1][1]}"
+        if len(page) > limit
+        else None,
+    }
+
+
+def crossings(v: View, last: int | None) -> tuple[bool, bool]:
+    """Two indexed existence probes. Exact verification remains a paged read."""
+    if last is None or v.now <= last:
+        return False, False
+    window = v.meta.get("notice_hours", 1) * 3600
+    return (
+        bool(due_window(v, last, v.now - 1, 1)),
+        bool(due_window(v, last + window + 1, v.now + window, 1)),
+    )

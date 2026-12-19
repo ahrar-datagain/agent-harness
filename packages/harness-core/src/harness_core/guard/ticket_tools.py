@@ -198,6 +198,8 @@ def read_program(words: list[str]) -> bool:
             ["tk", "deadlines"],
             ["tk", "artifacts"],
             ["tk", "inbox"],
+            ["tk", "coverage"],
+            ["tk", "investigation"],
         ):
             return not any(x.startswith("--mcp-client") for x in args[2:])
         return len(args) >= 2 and (

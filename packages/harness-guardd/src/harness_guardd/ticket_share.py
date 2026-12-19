@@ -19,7 +19,7 @@ from harness_core import files, paths
 from harness_tickets.cli import ISSUE, PROJECT, Parser, Usage, unique
 from harness_tickets.contract import Document, Problem, invalid_number
 
-from . import mcp, ticket_context, ticket_inbox, tickets
+from . import mcp, ticket_context, ticket_coverage, ticket_inbox, tickets
 from . import ticket_gate as gate
 from .ticket_reader import HttpReader, Reader, StdioReader, connect, obj, require, stamp
 
@@ -498,13 +498,16 @@ def command(argv: Sequence[str]) -> int:
     listing = action == "deadlines"
     inbox = action == "inbox"
     finding = action == "artifacts"
+    coverage = action == "coverage"
+    investigation = action == "investigation"
     if finding:
         cli.description = "Find an authorized site, exact file or existing link to attach. Does not publish or edit."
     if listing:
         cli.description = (
             "Show unfinished issues due within a time window, including overdue issues."
         )
-    cli.add_argument("key", metavar="PROJECT" if listing or inbox else "ISSUE")
+    project_command = listing or inbox or coverage
+    cli.add_argument("key", metavar="PROJECT" if project_command else "ISSUE")
     cli.add_argument(
         "--tenant", help="Exact workspace of an existing trusted connection"
     )
@@ -513,7 +516,9 @@ def command(argv: Sequence[str]) -> int:
         type=Path,
         help="Existing signed-in CLI supporting mcp --workspace",
     )
-    if inbox:
+    if coverage or investigation:
+        ticket_coverage.options(cli, investigation)
+    elif inbox:
         ticket_inbox.options(cli)
     elif finding:
         cli.add_argument(
@@ -580,7 +585,13 @@ def command(argv: Sequence[str]) -> int:
         args = cli.parse_args(argv[1:])
         if (
             len(set(flags)) != len(flags)
-            or not re.fullmatch(PROJECT if listing or inbox else ISSUE, args.key)
+            or not re.fullmatch(PROJECT if project_command else ISSUE, args.key)
+            or (coverage or investigation)
+            and (
+                not 1 <= args.page_size <= 200
+                or args.cursor is not None
+                and not args.cursor.strip()
+            )
             or listing
             and args.within_hours < 0
             or finding
@@ -606,7 +617,20 @@ def command(argv: Sequence[str]) -> int:
             )
             print("Request ID", request_id, file=sys.stderr, flush=True)
         with connect(loc, policy, time.monotonic() + gate.REFRESH_SECONDS) as reader:
-            if inbox:
+            if coverage:
+                print(
+                    json.dumps(
+                        ticket_coverage.read(reader, policy, args, loc), allow_nan=False
+                    )
+                )
+            elif investigation:
+                print(
+                    json.dumps(
+                        ticket_coverage.investigation(reader, policy, args),
+                        allow_nan=False,
+                    )
+                )
+            elif inbox:
                 print(
                     json.dumps(ticket_inbox.read(reader, policy, args), allow_nan=False)
                 )
@@ -650,6 +674,12 @@ def command(argv: Sequence[str]) -> int:
             hint = "This account or service does not expose that inbox. Use harness tk deadlines PROJECT --include-unscheduled to check the live ticket dates."
         if code == "feature_unavailable" and finding:
             hint = "Search for attachments needs ticket and site access on a service with artifact support. Use harness tk brief ISSUE to inspect existing evidence."
+        if code == "feature_unavailable" and investigation:
+            hint = "This personal connection does not offer authorized investigation metadata. No enrollment or capture was attempted."
+        if code == "team_unavailable":
+            hint = (
+                "Use an assigned Harness session in the local project or omit --team."
+            )
         if writing:
             hint += " Check the remote outcome before retrying. Reuse the same request ID and unchanged input."
         print(json.dumps({"code": code, "hint": hint}), file=sys.stderr)

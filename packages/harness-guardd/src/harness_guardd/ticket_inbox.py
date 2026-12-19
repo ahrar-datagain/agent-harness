@@ -14,6 +14,7 @@ FEEDS = {
     "issues": ("delivery", "list_delivery", "/delivery"),
     "todos": ("delivery", "list_todos", "/delivery/todos"),
     "reminders": ("deadlines", "list_deadline_reminders", "/delivery/reminders"),
+    "milestones": ("milestones", "list_milestones", "/milestones"),
 }
 WORK_VIEWS = (
     "next",
@@ -32,7 +33,7 @@ ISSUE_VIEWS = (*WORK_VIEWS, "attention", "input", "failed", "stale")
 
 def options(cli: Parser) -> None:
     cli.description = (
-        "Inspect one live page of ticket work, to-dos or my personal reminders."
+        "Inspect one live page of tickets, to-dos, milestones or my personal reminders."
     )
     cli.add_argument("--kind", choices=tuple(FEEDS), default="issues")
     cli.add_argument(
@@ -51,7 +52,13 @@ def options(cli: Parser) -> None:
     )
 
 
-def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document:
+def read(
+    reader: Reader,
+    policy: Document,
+    args: argparse.Namespace,
+    *,
+    coverage: bool = False,
+) -> Document:
     kind = args.kind
     if (
         not 1 <= args.page_size <= 200
@@ -65,6 +72,11 @@ def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document
     if kind == "reminders":
         if args.view or args.mine:
             raise Usage
+    elif kind == "milestones":
+        if args.view:
+            raise Usage
+        if args.mine:
+            params["mine"] = True
     else:
         if kind == "todos" and args.view and args.view not in WORK_VIEWS:
             raise Usage
@@ -83,7 +95,7 @@ def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document
         result = reader.service.send(path + "?" + urlencode(params))
     else:
         raise Problem("feature_unavailable")
-    if kind != "reminders":
+    if kind in ("issues", "todos"):
         require(result["view"] == params["view"])
     require(type(result[kind]) is list and len(result[kind]) <= args.page_size)
     # A stale or reassigned reminder can drop out of a page. Carry even
@@ -94,6 +106,34 @@ def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document
     for raw in result[kind]:
         row = obj(raw)
         require(row["project"] == args.key)
+        if kind == "milestones":
+            require(type(row["id"]) is str and row["id"])
+            entries.append(
+                select(
+                    row,
+                    "id",
+                    "project",
+                    "version",
+                    "title",
+                    "name",
+                    "status",
+                    "state",
+                    "start",
+                    "target",
+                    "due",
+                    "due_at",
+                    "starts_on",
+                    "ends_on",
+                    "completed_at",
+                    "issue_count",
+                    "done_count",
+                    "progress",
+                    "blocked",
+                    "overdue",
+                    "updated_at",
+                )
+            )
+            continue
         if kind == "reminders" and row["kind"] == "milestone":
             require(row["key"] is None)
         else:
@@ -140,4 +180,15 @@ def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document
         "mine": args.mine or kind == "reminders",
         kind: entries,
         "next": cursor,
+        **(
+            {"scope": ticket_scope(who["workspace"]["id"], args.key)}
+            if coverage
+            else {}
+        ),
     }
+
+
+def ticket_scope(workspace: str, project: str) -> str:
+    from .ticket_reader import stamp
+
+    return stamp(["coordination-reference", workspace, project])

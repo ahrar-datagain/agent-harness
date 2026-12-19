@@ -7,6 +7,11 @@ from importlib.resources import files
 from .store import Doc, canonical
 
 STEPS = {
+    "investigate": "Trace the producer, affected consumers and a disconfirming test before comparing proposals.",
+    "challenged": "Answer the open objection with evidence. Its author or the operator must resolve it.",
+    "returned": "Revisit the next check, confirm ownership and resume explicitly.",
+    "scheduled": "Review completed. Keep the next cleanup due date visible.",
+    "cleanup_due": "Open the next read-only inventory with team renew. No files are removed.",
     "refresh": "Read the latest inputs.",
     "read": "Apply the change or challenge the premise.",
     "disputed": "Resolve the worker's objection.",

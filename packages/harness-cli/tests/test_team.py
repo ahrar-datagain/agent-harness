@@ -441,6 +441,7 @@ def test_override_policy_is_explicit_and_saved(
         "builtins.input",
         side_effect=[
             "12",
+            "2",
             "linked",
             actor_for_thread("replacement"),
             "3",
@@ -462,6 +463,7 @@ def test_override_policy_is_explicit_and_saved(
         state["delivery"],
     ) == (12, "linked", 3, False)
     assert state["successor"] == actor_for_thread("replacement")
+    assert state["notice_hours"] == 2
     assert (
         main(
             [

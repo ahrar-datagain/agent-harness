@@ -28,7 +28,8 @@ WITH RECURSIVE window AS MATERIALIZED (
  UNION
  SELECT c.seq,r.task FROM changed c JOIN requires r ON c.task=r.upstream
  JOIN window w ON w.seq=c.seq
- WHERE w.kind IN ('topic','ticket','assign','bind','correct','pause','resume','cancel','submit','review')
+ WHERE w.kind IN ('topic','ticket','assign','bind','correct','pause','resume','cancel','submit','review',
+                  'protect','reference','challenge','resolve','return','renew')
 ), affected(seq,recipient,task) AS (
  SELECT c.seq,t.owner,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.owner IS NOT NULL
  UNION ALL SELECT c.seq,t.reviewer,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.reviewer IS NOT NULL
@@ -130,7 +131,7 @@ def changes(
 def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
     """Task-scoped notes. Never return another assignee's private review draft."""
     row = v.one(key(task))
-    require(not row["blind"], "assess_first")
+    require(not row["blind"] and not row["gathering"], "assess_first")
     args = _args(v, after, limit)
     args["id"] = task
     args["size"] += 1
@@ -138,7 +139,7 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
     for event in v.db.execute(
         """SELECT seq,actor,kind,ts,detail FROM events
        WHERE target=:id AND seq>:after AND seq<=:through
-       AND kind IN ('work','assign','correct','ticket','progress','dispute','investigate','submit','review','apply','pause','resume','cancel','finish','withdraw','release')
+       AND kind IN ('work','plan','protect','reference','challenge','answer','resolve','return','renew','assign','correct','ticket','progress','dispute','investigate','submit','review','apply','pause','resume','cancel','finish','withdraw','release')
        ORDER BY seq LIMIT :size""",
         args,
     ):
@@ -165,6 +166,21 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
                         "recorded_by",
                         "receipt",
                         "version",
+                        "objective",
+                        "done_when",
+                        "workflow",
+                        "outcome_proof",
+                        "metric",
+                        "exposure",
+                        "stance",
+                        "trace",
+                        "next_action",
+                        "challenge",
+                        "reply",
+                        "last_pass",
+                        "interfaces",
+                        "integration",
+                        "reference",
                     )
                     if k in d
                 },
@@ -177,7 +193,13 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
 
 
 def topic(v: View, subject: str) -> Doc:
-    row = v.db.execute("SELECT * FROM topics WHERE id=?", (key(subject),)).fetchone()
+    row = v.db.execute(
+        """SELECT t.*,json_extract(e.detail,'$.contract') contract,
+        json_extract(e.detail,'$.recorded_by') recorded_by,json_extract(e.detail,'$.evidence') evidence,
+        json_extract(e.detail,'$.reconsider') reconsider FROM topics t JOIN events e ON e.seq=t.seq
+        WHERE t.id=?""",
+        (key(subject),),
+    ).fetchone()
     require(
         row
         and (
@@ -191,9 +213,12 @@ def topic(v: View, subject: str) -> Doc:
         ),
         "not_assigned",
     )
-    if row["origin"] == "proposal":
+    if row["origin"] in ("proposal", "decision", "constraint"):
         require(subject not in v.withheld({subject}), "assess_first")
-    return dict(row)
+    item = dict(row)
+    if item["contract"]:
+        item["contract"] = json.loads(item["contract"])
+    return {k: x for k, x in item.items() if x is not None or k == "editor"}
 
 
 def connect(store: Store, who: str, thread: str) -> None:
@@ -298,6 +323,10 @@ def coverage(v: View) -> Doc:
         SELECT id,origin,seq,note,source FROM topics
         WHERE origin IN ('direction','decision','interface') ORDER BY seq DESC""")
     ]
+    hidden = v.withheld(
+        {t["id"] for t in summary["shared"] if t["origin"] == "decision"}
+    )
+    summary["shared"] = [t for t in summary["shared"] if t["id"] not in hidden]
     summary["unconnected"] = [
         dict(r)
         for r in v.db.execute("""
