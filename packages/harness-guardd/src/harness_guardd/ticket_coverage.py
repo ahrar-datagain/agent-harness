@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import sqlite3
 from collections import Counter
 from pathlib import Path
 
@@ -52,32 +53,65 @@ def counts(data: Document, field: str) -> int:
 
 
 def local_matches(
-    loc: paths.HarnessPaths, scope: str, issues: dict[str, int]
+    loc: paths.HarnessPaths, scope: str, issues: dict[str, int], policy: Document
 ) -> tuple[int, dict[str, Document]]:
     try:
         store = Store(loc, locate(loc, Path.cwd()))
+        # A ticket key alone is ambiguous across workspaces. Count a gate
+        # only with this project's reviewed tenant and client binding.
+        guarded = False
+        try:
+            enrolled = ticket_gate.locate(loc, store.root)
+        except Problem as exc:
+            if exc.code != "no_ticket_policy":
+                raise
+        else:
+            guarded = (
+                all(
+                    enrolled.get(k) == policy.get(k)
+                    for k in ("project", "tenant", "client", "client_digest")
+                )
+                and enrolled["runtime"] == ticket_gate.runtime_stamp()
+            )
         with store.open() as db:
             v = View(store, db, session())
             v.allowed()
-            if not v.meta["workflows"]:
-                return v.meta["updated"], {}
             # Join the local page in a single transaction *after* the network
             # read. Do not send project identities, task IDs or claims upstream.
-            read = """SELECT j.key issue,count(*) total,sum(l.revision=j.value) matched
-                FROM json_each(:page) j CROSS JOIN ticket_links l INDEXED BY by_issue
-                ON l.scope=:scope AND l.issue=j.key CROSS JOIN tasks t ON t.id=l.task
+            branches: list[str] = []
+            if v.meta["workflows"]:
+                branches.append("""SELECT j.key issue,l.task,l.revision=j.value matched,1 recorded,0 guarded
+                    FROM json_each(:page) j CROSS JOIN ticket_links l INDEXED BY by_issue
+                    ON l.scope=:scope AND l.issue=j.key""")
+            if guarded:
+                branches.append("""SELECT j.key,t.id,0,0,1 FROM json_each(:page) j
+                    CROSS JOIN tasks t ON t.ticket=j.key""")
+            if not branches:
+                return v.meta["updated"], {}
+            read = (
+                "WITH matched AS ("
+                + " UNION ALL ".join(branches)
+                + """)
+                SELECT m.issue, count(distinct m.task) total,sum(m.matched) matched,
+                sum(m.guarded) guarded,sum(m.recorded) recorded FROM matched m JOIN tasks t ON t.id=m.task
                 WHERE t.cancelled=0"""
+            )
             if not v.wide:
                 read += " AND (t.owner=:me OR t.reviewer=:me)"
             rows = db.execute(
-                read + " GROUP BY j.key",
+                read + " GROUP BY m.issue",
                 {"page": canonical(issues), "scope": scope, "me": v.actor},
             )
             return v.meta["updated"], {
-                r["issue"]: {"linked": r["total"], "matching_version": r["matched"]}
+                r["issue"]: {
+                    "linked": r["total"],
+                    "matching_version": r["matched"],
+                    "observed_references": r["recorded"],
+                    "configured_ticket_checks": r["guarded"],
+                }
                 for r in rows
             }
-    except HarnessError, OSError:
+    except HarnessError, OSError, sqlite3.Error:
         raise Problem("team_unavailable") from None
 
 
@@ -121,7 +155,12 @@ def read(
             if not row.get(field)
         ]
         if (
-            not (row.get("deadline") or row.get("due_at") or row.get("date"))
+            not (
+                row.get("deadline")
+                or row.get("due_at")
+                or row.get("date")
+                or row.get("due")
+            )
             and row["status_category"] != "done"
         ):
             empty.append("deadline")
@@ -177,15 +216,23 @@ def read(
         "next": page["next"],
     }
     if args.team:
-        position, links = local_matches(loc, page["scope"], versions)
+        position, links = local_matches(loc, page["scope"], versions, policy)
         output["team_position"] = position
         for item in records:
-            local = links.get(item["key"], {"linked": 0, "matching_version": 0})
+            local = links.get(
+                item["key"],
+                {
+                    "linked": 0,
+                    "matching_version": 0,
+                    "observed_references": 0,
+                    "configured_ticket_checks": 0,
+                },
+            )
             item["team"] = local
             if not local["linked"]:
                 item["missing"].append("local_reference")
                 gaps["local_reference"] += 1
-            elif local["linked"] != local["matching_version"]:
+            elif local["observed_references"] != local["matching_version"]:
                 item["alerts"].append("reference_changed")
                 gaps["reference_changed"] += 1
         output["attention"] = dict(gaps)

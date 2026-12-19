@@ -1308,3 +1308,95 @@ def test_lead_can_coordinate_with_members_without_gaining_a_release_override(
     assert denied("Edit", file_path="generated.ts")
     activate_task(s, "integration")
     assert not denied("Edit", file_path="generated.ts")
+
+
+def test_guard_keeps_read_only_investigators_in_contact_with_only_related_peers(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = setup(folder)
+    lead = actor_for_thread("alpha")
+
+    def record(op: str, name: str, **fields: Any) -> Doc:
+        return engine.execute(
+            s, lead, {"generation": 1, "id": name, "op": op, "request": name, **fields}
+        )
+
+    record("topic", "facts", note="Shared revision", version=0, source="manual")
+    for actor, topic in (
+        ("diagnostic", True),
+        ("integration", True),
+        ("neighbor", False),
+    ):
+        record(
+            "plan",
+            actor,
+            workflow="diagnosis",
+            owner=actor_for_thread(actor),
+            objective="Trace",
+            done_when="Proof",
+            source="release",
+            needs=["facts"] if topic else [],
+        )
+    doc = team_hooks.plan(s.config, s.root, [], "guard", "summary")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "diagnostic")
+
+    def denied(name: str, **data: Any) -> bool:
+        event = {
+            "cwd": str(folder),
+            "hook_event_name": "PreToolUse",
+            "tool_name": name,
+            "tool_input": data,
+        }
+        return "deny" in str(team_gate.handle(s, event, doc, "claude", "PreToolUse"))
+
+    tool = "mcp__t3_code__t3_thread_send"
+    assert denied(tool, mode="steer", threadId="integration")
+    who = actor_for_thread("diagnostic")
+    row = engine.refresh(s, who, "diagnostic")["task"]
+    assert row["read_only"]
+    assert not denied(tool, mode="steer", threadId="integration")
+    assert not denied(tool, mode="steer", threadId="alpha")
+    assert denied(tool, mode="steer", threadId="neighbor")
+    assert denied(tool, mode="auto", threadId="integration")
+    assert denied("Edit", file_path="private.ts")
+    assert not denied("Read", file_path="file.ts")
+    assert not denied("Bash", command="harness team catch-up")
+    assert denied("Bash", command="harness team catch-up && touch file")
+
+
+def test_non_current_deadline_appears_once_even_without_new_input(folder: Path) -> None:
+    from harness_core import clock
+
+    s = setup(folder)
+    start = s.now()
+    from datetime import UTC, datetime
+
+    timer = clock.ManualClock(start * 10**9)
+    s = Store(s.config, s.root, timer=timer)
+    who = actor_for_thread("alpha")
+    engine.execute(
+        s,
+        who,
+        dict(
+            op="work",
+            request="task",
+            generation=1,
+            id="check",
+            objective="Review the result",
+            done_when="Reproduced",
+            owner=actor_for_thread("other"),
+            due=datetime.fromtimestamp(start + 3700, UTC).isoformat(),
+        ),
+    )
+    doc = team_hooks.plan(s.config, s.root, [], "guard", "summary")
+
+    def read() -> str:
+        event = {"cwd": str(folder), "hook_event_name": "UserPromptSubmit"}
+        return str(team_gate.handle(s, event, doc, "codex", "UserPromptSubmit"))
+
+    read()
+    assert read() == "{}"
+    timer.set((start + 100) * 10**9)
+    assert "deadline window" in read() and read() == "{}"
+    timer.set((start + 3701) * 10**9)
+    assert "deadline window" in read() and read() == "{}"

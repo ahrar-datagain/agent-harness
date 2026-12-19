@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from . import workflows
+from . import focus, measurement, workflows
 from .commands import (
     actor,
     check_counts,
@@ -170,6 +170,10 @@ class Change(View):
             self.create(doc, target, seq)
             if op == "plan":
                 workflows.protect(self, self.one(target), doc, seq)
+                if doc.get("contributes"):
+                    workflows.contribute(self, self.one(target))
+                    self.check_cycle(target)
+                    focus.reopen(self.db, doc["parent"], seq)
         else:
             task = self.one(target)
             if op != "finish":
@@ -177,9 +181,16 @@ class Change(View):
                 require(not task["cancelled"], "cancelled")
             if op == "protect":
                 workflows.protect(self, task, doc, seq)
+            elif op == "measure":
+                self.writable(task, reporting=True)
+                require(measurement.temporal(task), "metric")
+                receipt["sample"] = measurement.observed(task["metric"], doc)
+                self.db.execute(
+                    "UPDATE mandates SET measurement=? WHERE task=?", (seq, target)
+                )
             elif op == "reference":
                 workflows.reference(self, task, doc, seq)
-            elif op in ("challenge", "answer", "resolve"):
+            elif op in ("challenge", "examine", "answer", "resolve"):
                 workflows.question(self, task, doc, seq, op)
             elif op == "return":
                 workflows.return_work(self, task, doc, seq)
@@ -209,7 +220,21 @@ class Change(View):
                 self.report(doc, task, seq, op)
             else:
                 receipt.update(self.effect(doc, task, seq, op))
+        if self.meta["workflows"] and op in (
+            "plan",
+            "protect",
+            "correct",
+            "pause",
+            "resume",
+            "return",
+            "cancel",
+            "challenge",
+            "resolve",
+        ):
+            workflows.publish_goal(self, target, seq)
         if op == "topic":
+            if self.meta["workflows"]:
+                focus.change(self.db, "i." + target, seq)
             receipt["version"] = seq
         elif op in CONTROL:
             receipt.update(
@@ -217,7 +242,13 @@ class Change(View):
             )
         elif op not in ("finish", "label"):
             # Use a scoped view after assignment, not a stale pre-write record.
-            receipt["version"] = self.one(target)["version"]
+            fresh = self.one(target)
+            if self.meta["workflows"] and op not in ("plan", "work"):
+                if op == "review" and fresh["status"] == "verified":
+                    focus.review(self.db, target, seq)
+                elif fresh["seq"] == seq or op in ("submit", "review"):
+                    focus.reopen(self.db, target, seq)
+            receipt["version"] = fresh["version"]
         return receipt
 
     def control(self, d: Doc, op: str) -> None:
@@ -234,6 +265,7 @@ class Change(View):
                 (m["lead"], m["generation"]),
             )
             self.db.execute("DELETE FROM retired WHERE actor=?", (self.actor,))
+            workflows.transfer_duties(self)
             self.db.execute(
                 """UPDATE project SET generation=generation+1,lead=?,started=?,successor=NULL,preparing=0""",
                 (self.actor, self.now),
@@ -316,6 +348,11 @@ class Change(View):
             (name,),
         ).fetchone()
         require((row["seq"] if row else 0) == d["version"], "stale")
+        require(
+            not (row and row["origin"] == "outcome")
+            and (row or not name.startswith("goal.")),
+            "topic_reserved",
+        )
         privileged = self.lead or self.operator
         require(privileged or (row and row["editor"] == self.actor), "topic_owner")
         origin = d.get("origin", row["origin"] if row else "observation")
@@ -387,15 +424,18 @@ class Change(View):
                     ).fetchone(),
                     "recurring_dependency",
                 )
-            cycle = self.db.execute(
-                """WITH RECURSIVE deps(id) AS (
-                SELECT upstream FROM requires WHERE task=? UNION SELECT r.upstream FROM deps JOIN requires r ON r.task=deps.id
-                ) SELECT 1 FROM deps WHERE id=?""",
-                (name, name),
-            ).fetchone()
-            require(not cycle, "cycle")
+            self.check_cycle(name)
         if "claims" in d:
             self.db.execute("DELETE FROM released WHERE task=?", (name,))
+
+    def check_cycle(self, name: str) -> None:
+        cycle = self.db.execute(
+            """WITH RECURSIVE deps(id) AS (
+                SELECT upstream FROM requires WHERE task=? UNION SELECT r.upstream FROM deps JOIN requires r ON r.task=deps.id
+                ) SELECT 1 FROM deps WHERE id=?""",
+            (name, name),
+        ).fetchone()
+        require(not cycle, "cycle")
 
     def members(self, owner: object, reviewer: object) -> tuple[str | None, str | None]:
         writer = actor(owner, self.actor) if owner is not None else None
@@ -412,7 +452,11 @@ class Change(View):
         return writer, judge
 
     def create(self, d: Doc, name: str, seq: int) -> None:
-        owner, reviewer = self.members(d.get("owner"), d.get("reviewer"))
+        role = d.get("owner")
+        if role == "lead":
+            require(d.get("workflow") == "cleanup", "cleanup_owner")
+            role = self.meta["lead"]
+        owner, reviewer = self.members(role, d.get("reviewer"))
         parent = d.get("parent")
         if parent is not None:
             require(not self.one(key(parent))["cancelled"], "cancelled")
@@ -424,7 +468,8 @@ class Change(View):
             "already_exists",
         )
         self.db.execute(
-            "INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,NULL,0,?)",
+            """INSERT INTO tasks(id,created,seq,parent,owner,reviewer,objective,done_when,ticket,due,hold,cancelled,input_pins)
+             VALUES(?,?,?,?,?,?,?,?,?,?,NULL,0,?)""",
             (
                 name,
                 seq,
@@ -466,7 +511,16 @@ class Change(View):
                     reviewer is not None or not self.meta["review"], "reviewer_missing"
                 )
             self.db.execute("UPDATE tasks SET reviewer=? WHERE id=?", (reviewer, name))
+            if reviewer and row["status"] == "reported":
+                # Bringing a separate reviewer onto an existing self-report
+                # opens that exact submission. It cannot certify itself.
+                self.db.execute(
+                    "UPDATE proofs SET reviewed=NULL,verdict=NULL WHERE task=? AND judge IS NULL",
+                    (name,),
+                )
         else:
+            if row.get("lead_duty"):
+                self.db.execute("UPDATE mandates SET lead_duty=0 WHERE task=?", (name,))
             if "previous_reviewer" in d:
                 require(d["previous_reviewer"] == row["reviewer"], "reviewer_changed")
             self.db.execute(
@@ -504,8 +558,18 @@ class Change(View):
             }
             if changes.get("ticket") is not None:
                 key(changes["ticket"])
+                require(
+                    not row.get("linked_issue")
+                    or row["linked_issue"] == changes["ticket"],
+                    "ticket",
+                )
             if "due" in d:
                 changes["due"] = deadline(d["due"])
+                if row.get("next_due") is not None:
+                    self.db.execute(
+                        "UPDATE mandates SET next_due=? WHERE task=?",
+                        (changes["due"], name),
+                    )
             if "pins" in d:
                 changes["input_pins"] = pins(d["pins"], self.meta)
             require(changes or {"claims", "after", "needs"} & d.keys(), "fields")
@@ -528,6 +592,8 @@ class Change(View):
                 "UPDATE tasks SET seq=?,hold=? WHERE id=?",
                 (seq, d["reason"] if op == "pause" else None, name),
             )
+            if self.meta["workflows"] and op == "resume":
+                self.db.execute("UPDATE tasks SET handback=NULL WHERE id=?", (name,))
 
     def report(self, d: Doc, t: Doc, seq: int, op: str) -> None:
         name = t["id"]
@@ -545,6 +611,28 @@ class Change(View):
                 require(not t["assessment"], "already_assessed")
                 if t["workflow"]:
                     require(d.get("exposure") and d.get("evidence"), "exposure")
+                    if d["exposure"] == "fresh":
+                        require(
+                            not self.operator
+                            and not self.lead
+                            and self.actor != self.meta["successor"],
+                            "informed",
+                        )
+                        require(
+                            not self.db.execute(
+                                "SELECT 1 FROM question_reads WHERE actor=? AND task=? AND seq>?",
+                                (self.actor, name, t["last_pass"] or 0),
+                            ).fetchone(),
+                            "informed",
+                        )
+                        require(
+                            not self.db.execute(
+                                """SELECT 1 FROM events
+                        WHERE target=? AND actor=? AND kind='assess' AND seq>? AND seq<? LIMIT 1""",
+                                (name, self.actor, t["last_pass"] or 0, seq),
+                            ).fetchone(),
+                            "informed",
+                        )
                 self.db.execute(
                     "INSERT INTO review_notes VALUES(?,?,?,?,?,?,?)",
                     (
@@ -856,6 +944,9 @@ def refresh(
                     ),
                 )
                 db.execute("UPDATE tasks SET seq=? WHERE id=?", (event.lastrowid, name))
+                if v.meta["workflows"]:
+                    assert event.lastrowid is not None
+                    focus.reopen(db, name, event.lastrowid)
                 db.execute(
                     "UPDATE project SET updated=?,last_clock=?",
                     (event.lastrowid, v.now),
@@ -881,7 +972,7 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
     with store.open(write=True) as db:
         v = View(store, db, who, operator=operator)
         require(v.wide, "successor")
-        report = v.board(complete=True)
+        report = v.board(complete=True, active=True)
         report["transfer"] = workflows.transfer(report)
         if who == v.meta["successor"] and v.frozen:
             db.execute(

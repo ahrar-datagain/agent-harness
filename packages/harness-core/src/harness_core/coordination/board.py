@@ -7,6 +7,7 @@ from importlib.resources import files
 from .store import Doc, canonical
 
 STEPS = {
+    "goal_held": "A shared outcome is on hold. Resolve it before advancing this part.",
     "investigate": "Trace the producer, affected consumers and a disconfirming test before comparing proposals.",
     "challenged": "Answer the open objection with evidence. Its author or the operator must resolve it.",
     "returned": "Revisit the next check, confirm ownership and resume explicitly.",
@@ -17,7 +18,7 @@ STEPS = {
     "disputed": "Resolve the worker's objection.",
     "review": "Record an independent assessment, then check the evidence.",
     "verified": "Current evidence accepted. Release is separate.",
-    "reported": "Worker result recorded without independent review.",
+    "reported": "Bind an independent reviewer before using this result as a prerequisite.",
     "changes_requested": "Address the finding and submit fresh evidence.",
     "paused": "A decision is holding this task.",
     "unassigned": "Choose a worker or dispatch a linked child.",

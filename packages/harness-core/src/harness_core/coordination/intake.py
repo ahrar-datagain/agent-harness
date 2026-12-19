@@ -30,6 +30,7 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
             }
     modes = {
         "new": "plan",
+        "slice": "plan",
         "correction": "correct",
         "hold": "pause",
         "shared": "topic",
@@ -43,10 +44,15 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
     if op == "plan":
         body.setdefault("workflow", "change")
         body.setdefault("source", body["request"])
+        require("contributes" not in body, "fields")
+        if intent == "slice":
+            body["contributes"] = True
     doc = {**body, "op": op}
     check_fields(doc)
     with store.open(write=True) as db:
         v = Change(store, db, who, operator=operator)
+        if op == "correct":
+            require(v.lead or v.operator, "lead_only")
         if op == "correct" and not operator and {"objective", "done_when"} & doc.keys():
             # A lead can propose a different destination, but cannot quietly
             # turn the owner's existing request into a smaller task.
@@ -82,7 +88,7 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
             result["scope_change"] = "proposed"
         result["intent"] = intent
         if (
-            intent == "new"
+            intent in ("new", "slice")
             and not result["replayed"]
             and v.meta["routing"] == "linked"
             and doc.get("parent")

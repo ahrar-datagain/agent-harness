@@ -34,7 +34,7 @@ async function check(browser, width, report) {
     assert.equal(await list.count(), 3);
     assert.match(
       await page.locator("#policy").innerText(),
-      /Manual routing.*Direct T3 notices off.*2 unconnected/,
+      /Manual routing.*Direct T3 notices off.*3 unconnected/,
     );
     assert.match(await page.locator("#subtitle").innerText(), /Snapshot/);
     if (width <= 720) {
@@ -206,9 +206,16 @@ async function checkTransfer(browser, width, report) {
     const fits = async () => assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), true);
     assert.match(await controls.innerText(),/1 unresolved action · 1 challenged/);
     assert.match(await page.locator("#term").innerText(),/transfer due/);
-    await act(controls);
+    assert(await page.locator("#takeover").evaluate(e=>e.open));
+    await act(page.locator("#policy"));
+    await page.getByRole("searchbox",{name:"Find unconnected participants"}).fill("You");
+    assert.match(await page.locator("#coverage").innerText(), /1–1 of 1/);
+    assert.match(await page.locator("#coverage").innerText(), /0 paused tasks · 1 handed back/);
+    await act(page.locator("#policy"));
+    await act(page.getByRole("button",{name:/^Waiting/}));
     await fits();
     await act(page.locator('[data-open="schedule"]').first());
+    assert.equal(await page.getByRole("button",{name:/^All/}).getAttribute("aria-pressed"),"true");
     assert.match(await detail.innerText(),/Unresolved deploy · [0-9a-f]{64}/);
     assert.match(await detail.innerText(),/Time to serving · below 600 seconds/);
     assert.equal(await detail.locator(".steps li[data-done=true]").count(),2);
@@ -217,11 +224,20 @@ async function checkTransfer(browser, width, report) {
     await act(detail.locator('[data-consumer="recover"]').first());
     assert.match(await detail.innerText(),/scheduler and the worker name different deployments/);
     assert.match(await detail.innerText(),/Two reader observations/);
+    assert.match(await detail.innerText(),/Raised by[\s\S]*Recovery/);
     await act(detail.getByText(/Evidence and judgment/));
     assert.match(await detail.innerText(),/recovery worker/);
     await fits();
     await act(page.locator("#back"));
     assert.match(await detail.innerText(),/Unresolved deploy/);
+    const ref=await detail.innerText();
+    const job=ref.match(/Unresolved deploy · ([0-9a-f]{64})/)[1];
+    await page.locator("#search").fill(job);
+    assert.equal(await page.locator("#list [data-key]").count(),1);
+    await page.locator("#search").fill("protocol-3");
+    assert.equal(await page.locator("#list [data-key]").count(),2);
+    await page.locator("#search").fill("");
+    if(width<720) assert(await page.locator("#list").evaluate(list=>list.scrollHeight<=list.clientHeight+1));
     await act(controls);
     await act(page.locator('[data-open="measure"]').first());
     assert.match(await detail.innerText(),/Verify the saved record from another account/);

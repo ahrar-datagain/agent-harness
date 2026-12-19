@@ -158,17 +158,22 @@ def _upgrade_v3(db: sqlite3.Connection) -> None:
           source TEXT NOT NULL, objective TEXT NOT NULL, done_when TEXT NOT NULL,
           metric TEXT, cadence INTEGER, next_due INTEGER,
           last_inventory INTEGER REFERENCES events(seq), last_pass INTEGER REFERENCES events(seq),
-          finding INTEGER REFERENCES events(seq), applied_at INTEGER REFERENCES events(seq)
+          finding INTEGER REFERENCES events(seq),finding_version INTEGER,applied_at INTEGER REFERENCES events(seq),
+          measurement INTEGER REFERENCES events(seq),
+          lead_duty INTEGER NOT NULL DEFAULT 0 CHECK(lead_duty=0 OR workflow='cleanup')
         ) STRICT""",
+        "CREATE INDEX lead_duties ON mandates(task) WHERE lead_duty=1",
         """CREATE TABLE objections(
           opened INTEGER PRIMARY KEY REFERENCES events(seq), task TEXT NOT NULL REFERENCES tasks(id),
           reply INTEGER REFERENCES events(seq), closed INTEGER REFERENCES events(seq)
         ) STRICT""",
         "CREATE INDEX open_questions ON objections(task,opened) WHERE closed IS NULL",
+        """CREATE TABLE question_reads(
+             actor TEXT NOT NULL,task TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL,
+             seq INTEGER NOT NULL REFERENCES events(seq),PRIMARY KEY(actor,task)
+           ) STRICT""",
+        "ALTER TABLE tasks ADD COLUMN handback INTEGER REFERENCES events(seq)",
         "CREATE INDEX by_cadence ON mandates(next_due,task) WHERE cadence IS NOT NULL",
-        "CREATE INDEX task_due ON tasks(due,id) WHERE due IS NOT NULL AND cancelled=0",
-        "CREATE INDEX owner_due ON tasks(owner,due,id) WHERE due IS NOT NULL AND cancelled=0",
-        "CREATE INDEX reviewer_due ON tasks(reviewer,due,id) WHERE due IS NOT NULL AND cancelled=0",
         "CREATE INDEX task_evidence ON events(target,kind,seq)",
         "CREATE INDEX assessor_event ON events(target,actor,seq) WHERE kind='assess'",
         "ALTER TABLE review_notes ADD COLUMN assessed INTEGER REFERENCES events(seq)",
@@ -179,9 +184,16 @@ def _upgrade_v3(db: sqlite3.Connection) -> None:
            issue TEXT NOT NULL, revision INTEGER NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq)
         ) STRICT""",
         "CREATE INDEX by_issue ON ticket_links(scope,issue,task)",
+        "CREATE INDEX owner_task_key ON tasks(owner,id) WHERE cancelled=0",
+        "CREATE INDEX reviewer_task_key ON tasks(reviewer,id) WHERE cancelled=0",
+        "CREATE INDEX by_guarded_ticket ON tasks(ticket,id) WHERE ticket IS NOT NULL",
+        "CREATE INDEX standing_directions ON topics(seq) WHERE origin='direction'",
         f"PRAGMA user_version={SCHEMA}",
     ):
         db.execute(sql)
+    from . import focus
+
+    focus.rebuild(db)
 
 
 def require(ok: object, reason: str = "invalid") -> None:

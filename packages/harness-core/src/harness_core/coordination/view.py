@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
+from . import focus, measurement
 from .store import Doc, Store, canonical, key, positive, require
 
 # Compute revisions from authoritative inputs at read time. A publication is one
@@ -29,7 +30,7 @@ versions(id,version) AS (
  GROUP BY r.root
 ),
 ready(id,version,proved) AS MATERIALIZED (
- SELECT v.id,v.version,coalesce(p.version=v.version AND p.verdict='pass'
+ SELECT v.id,v.version,coalesce(p.version=v.version AND p.verdict='pass' AND p.judge IS NOT NULL
     AND t.hold IS NULL AND NOT t.cancelled,0)
  FROM versions v JOIN tasks t ON t.id=v.id LEFT JOIN proofs p ON p.task=v.id
 ),
@@ -48,6 +49,7 @@ SELECT t.*,coalesce(b.waiting,'[]') waiting,v.version,v.proved,p.version proof_v
        json_extract(pr.detail,'$.counts') counts, ch.kind change_kind,
        a.version note_version,a.note,a.kind note_kind,a.evidence note_evidence,
        a.counterexample,a.reconsider,a.seq note_seq,
+       json_extract(a_event.detail,'$.stage') stage,json_extract(a_event.detail,'$.revision') stage_revision,
        n.assessment,n.counterexample review_counter,n.reconsider review_reconsider,
        initial.ts created_at, ch.ts scope_at, a_event.ts activity_at, pr.ts submitted_at,
        result_event.ts reviewed_at, json_extract(ch.detail,'$.next_action') next_action,
@@ -80,7 +82,10 @@ _PROJECTION = """
  w.workflow,w.source,w.objective original_objective,w.done_when original_done_when,
  w.metric,w.cadence,w.next_due,w.last_pass,w.finding finding_seq,
  ref.issue linked_issue,ref.scope linked_scope,ref.revision linked_revision,
- first_read.detail first_assessment, applied_event.detail application,
+ first_read.detail first_assessment, first_read.actor investigator, applied_event.detail application,
+ w.measurement,sample_event.detail sample,w.lead_duty,w.finding_version,
+ json_extract(handback_event.detail,'$.next_action') returned_next,
+ json_extract(handback_event.detail,'$.evidence') returned_evidence,
  inventory.detail last_inventory,
  json_extract(ar.detail,'$.exposure') review_exposure,
  json_extract(ar.detail,'$.evidence') assessment_evidence
@@ -91,6 +96,8 @@ _WORKFLOW_JOINS = """
  LEFT JOIN events first_read ON first_read.seq=w.finding
  LEFT JOIN events applied_event ON applied_event.seq=w.applied_at
  LEFT JOIN events inventory ON inventory.seq=w.last_inventory
+ LEFT JOIN events sample_event ON sample_event.seq=w.measurement
+ LEFT JOIN events handback_event ON handback_event.seq=t.handback
  LEFT JOIN events ar ON ar.seq=n.assessed
 """
 
@@ -204,6 +211,35 @@ class View:
             ) ORDER BY created"""
         return sql + ("" if all_tasks else " LIMIT :limit"), params
 
+    def active_rows(self, after: int, limit: int, complete: bool) -> list[Doc]:
+        if not self.meta["workflows"]:
+            return self.rows(after=after, limit=limit, all_tasks=complete)
+        stop = "" if complete else " LIMIT :limit"
+
+        def part(role: str | None) -> str:
+            scope = f"{role}=:actor AND " if role else ""
+            return f"""SELECT * FROM (SELECT id,created FROM tasks
+              WHERE {scope} settled=0 AND cancelled=0 AND created>:after ORDER BY created{stop})"""
+
+        query = (
+            part(None)
+            if self.wide
+            else part("owner")
+            + " UNION ALL "
+            + part("reviewer")
+            + " ORDER BY created"
+            + stop
+        )
+        sql = focus.active(query, self.wide, complete=complete)
+        return self._hydrate(
+            "SELECT id FROM (" + sql + ")",
+            {
+                "actor": self.actor,
+                "after": positive(after, zero=True),
+                "limit": positive(limit),
+            },
+        )
+
     def _check_pins(self, roots: list[str]) -> set[str]:
         if not self.meta["tenant"]:
             return set()
@@ -305,22 +341,37 @@ class View:
     @staticmethod
     def first_recorded(row: Doc) -> bool:
         raw = row.get("first_assessment")
-        return bool(raw and json.loads(raw)["version"] == row["version"])
+        return bool(
+            raw
+            and row.get("investigator") == row["owner"]
+            and row["finding_version"] == row["version"]
+        )
 
     def projection(self, t: Doc) -> None:
         t["questions"] = []
+        t["examined"] = False
+        if t.get("handback"):
+            t["next_action"] = t.pop("returned_next")
         t["integration"] = json.loads(t["integration"]) if t["integration"] else None
         t["outcome_proof"] = (
             json.loads(t["outcome_proof"]) if t["outcome_proof"] else None
         )
         t["investigated"] = self.first_recorded(t)
         t["gathering"] = bool(
-            t["workflow"] and t["owner"] == self.actor and not t["investigated"]
+            t["workflow"]
+            and t["owner"] == self.actor
+            and not t["investigated"]
+            and not t["proof_version"] == t["version"]
         )
         t["read_only"] = t["workflow"] in ("diagnosis", "cleanup")
         if not t["workflow"]:
             return
         t["metric"] = json.loads(t["metric"]) if t["metric"] else None
+        if t["sample"]:
+            if t["metric"] is None:
+                require(False, "metric")
+                return
+            t["sample"] = measurement.observed(t["metric"], json.loads(t["sample"]))
         for column, fields in (
             (
                 "first_assessment",
@@ -337,25 +388,37 @@ class View:
     def claims_and_questions(self, batch: str, grouped: dict[str, Doc]) -> None:
         # Both sets are bounded by the selected page, never all prior reviews.
         statement = """SELECT r.task,r.name, NULL opened, NULL author, NULL detail,
-            NULL reply, NULL response, NULL responder
+            NULL reply, NULL response, NULL responder, NULL examined_at, NULL author_label,
+            NULL responder_label,NULL former
             FROM json_each(:page) j CROSS JOIN resources r ON r.task=j.value"""
         if self.meta["workflows"]:
             statement += """
-              UNION ALL SELECT q.task,NULL,q.opened,e.actor,e.detail,q.reply,a.detail,a.actor
+              UNION ALL SELECT q.task,NULL,q.opened,e.actor,e.detail,q.reply,a.detail,a.actor,
+                seen.version,author.label,respondent.label,retired.actor IS NOT NULL
               FROM json_each(:page) j CROSS JOIN objections q INDEXED BY open_questions
                 ON q.task=j.value AND q.closed IS NULL
-              CROSS JOIN events e ON e.seq=q.opened LEFT JOIN events a ON a.seq=q.reply"""
-        for x in self.db.execute(statement + " ORDER BY 1,2,3", {"page": batch}):
+              CROSS JOIN events e ON e.seq=q.opened LEFT JOIN events a ON a.seq=q.reply
+              LEFT JOIN question_reads seen ON seen.task=q.task AND seen.actor=:actor
+              LEFT JOIN labels author ON author.actor=e.actor LEFT JOIN labels respondent ON respondent.actor=a.actor
+              LEFT JOIN retired ON retired.actor=e.actor"""
+        for x in self.db.execute(
+            statement + " ORDER BY 1,2,3", {"page": batch, "actor": self.actor}
+        ):
             task = grouped[x["task"]]
             if x["name"] is not None:
                 task["claims"].append(x["name"])
                 continue
             question = json.loads(x["detail"])
+            task["examined"] = x["examined_at"] == task["version"]
             reply: Doc = json.loads(x["response"]) if x["response"] else {}
             task["questions"].append(
                 {
                     "opened": x["opened"],
                     "author": x["author"],
+                    "author_label": x["author_label"],
+                    "author_role": question["recorded_by"],
+                    "former": bool(x["former"]),
+                    "responder_label": x["responder_label"],
                     "reason": question["reason"],
                     "evidence": question["evidence"],
                     "reconsider": question["reconsider"],
@@ -393,7 +456,13 @@ class View:
         return self._hydrate(query, {"ids": canonical(ids), "actor": self.actor})
 
     def _hydrate(self, query: str, params: Doc) -> list[Doc]:
-        rows = [dict(x) for x in self.db.execute(self.graph(query), params)]
+        # sqlite3.Row looks up each name by a linear scan. Decode this wide
+        # projection by ordinal once instead of paying that cost per field.
+        cur = self.db.cursor()
+        cur.row_factory = None
+        cur.execute(self.graph(query), params)
+        names = tuple(col[0] for col in cur.description)
+        rows: list[Doc] = [dict(zip(names, x, strict=True)) for x in cur.fetchall()]
         if not rows:
             return []
         ids = [t["id"] for t in rows]
@@ -419,23 +488,31 @@ class View:
                 or not t["assessment"]
                 or t["judge"] not in (None, self.actor)
             )
+        # A fact with a thousand consumers should cross the SQLite boundary
+        # once. Only collect the edge IDs for the caller's visible page.
         for x in self.db.execute(
-            """SELECT n.task,t.*,json_extract(e.detail,'$.contract') contract,
+            """WITH inputs AS MATERIALIZED (
+                SELECT n.topic, json_group_array(n.task) recipients
+                FROM json_each(?) j CROSS JOIN needs n ON n.task=j.value GROUP BY n.topic
+            ) SELECT n.recipients,t.*,json_extract(e.detail,'$.contract') contract,
                 json_extract(e.detail,'$.recorded_by') recorded_by,
                 json_extract(e.detail,'$.evidence') evidence,json_extract(e.detail,'$.reconsider') reconsider
-                FROM json_each(?) j CROSS JOIN needs n ON n.task=j.value
-                CROSS JOIN topics t ON t.id=n.topic CROSS JOIN events e ON e.seq=t.seq ORDER BY n.task,t.id""",
+                FROM inputs n CROSS JOIN topics t ON t.id=n.topic CROSS JOIN events e ON e.seq=t.seq ORDER BY t.id""",
             (batch,),
         ):
-            t = grouped[x["task"]]
             item = dict(x)
-            del item["task"]
+            recipients = json.loads(item.pop("recipients"))
+            if item["origin"] == "outcome":
+                item["goal"] = json.loads(item["note"])
+                item["note"] = item["goal"]["objective"]
+                item["evidence"] = item["reconsider"] = None
             if item["contract"]:
                 item["contract"] = json.loads(item["contract"])
             item = {
                 k: val for k, val in item.items() if val is not None or k == "editor"
             }
-            t["needs"].append(item)
+            for name in recipients:
+                grouped[name]["needs"].append(item)
         hidden = self.withheld(
             {
                 m["id"]
@@ -514,6 +591,10 @@ class View:
             if t["blind"] or t["gathering"]:
                 for k in (
                     "result",
+                    "sample",
+                    "stage",
+                    "stage_revision",
+                    "returned_evidence",
                     "integration",
                     "change_reason",
                     "reason",
@@ -543,7 +624,7 @@ class View:
                     t["outcome_proof"] = None
                 t["questions"] = [
                     q
-                    if q["author"] == self.actor and not t["gathering"]
+                    if q["author"] == self.actor or t["examined"]
                     else {"opened": q["opened"]}
                     for q in t["questions"]
                 ]
@@ -554,7 +635,15 @@ class View:
                 or t["gathering"]
                 or (not t["current_proof"] and not t["active_failure"])
             ):
-                for k in ("assessment", "review_counter", "review_reconsider"):
+                for k in (
+                    "assessment",
+                    "review_counter",
+                    "review_reconsider",
+                    "review_exposure",
+                    "assessment_evidence",
+                    "review_evidence",
+                    "review_stance",
+                ):
                     t[k] = None
             t.pop("input_pins")
         return rows
@@ -566,18 +655,22 @@ class View:
         if t["pending"]:
             return "reconcile"
         if t["hold"]:
-            return "returned" if t["change_kind"] == "return" else "paused"
+            return "returned" if t.get("handback") else "paused"
         if not t["owner"]:
             return "unassigned"
         if t["stale_evidence"]:
             return "evidence_changed"
         if t["waiting"]:
             return "waiting"
+        if any(m.get("goal") and m["goal"]["held"] for m in t["needs"]):
+            return "goal_held"
         if t.get("questions"):
             return "challenged"
+        if t["workflow"] == "cleanup" and (t["owner_retired"] or t["judge_retired"]):
+            return "reassign"
+        if t.get("next_due") is not None:
+            return "cleanup_due" if t["cycle_due"] else "scheduled"
         if t["current_proof"] and t["verdict"] == "pass":
-            if t.get("next_due") is not None:
-                return "cleanup_due" if t["cycle_due"] else "scheduled"
             return "verified" if t["judge"] else "reported"
         if t["current_proof"] and not t["verdict"]:
             return "reassign" if t["judge_retired"] or not t["reviewer"] else "review"
@@ -606,17 +699,33 @@ class View:
         ).fetchone()
         return row[0] if row else None
 
-    def board(self, after: int = 0, limit: int = 50, *, complete: bool = False) -> Doc:
+    def board(
+        self,
+        after: int = 0,
+        limit: int = 50,
+        *,
+        complete: bool = False,
+        active: bool = False,
+    ) -> Doc:
         meta = self.overview()
-        if complete and self.wide:
-            from .updates import coverage
-
-            meta["coverage"] = coverage(self)
         require(limit < 2**63 - 1, "number")
-        rows = self.rows(after=after, limit=limit + 1, all_tasks=complete)
+        rows = (
+            self.active_rows(after, limit + 1, complete)
+            if active
+            else self.rows(after=after, limit=limit + 1, all_tasks=complete)
+        )
         more = not complete and len(rows) > limit
         if more:
             rows.pop()
+        cursor = rows[-1]["created"] if more else None
+        if active:
+            rows = [
+                row for row in rows if row["status"] not in ("verified", "cancelled")
+            ]
+        if complete and self.wide:
+            from .updates import coverage
+
+            meta["coverage"] = coverage(self, rows)
         from .attention import summary
 
         return {
@@ -624,7 +733,7 @@ class View:
             "current": self.current(),
             "tasks": rows,
             "health": summary(rows, meta),
-            "next": rows[-1]["created"] if more else None,
+            "next": cursor,
         }
 
     def authorize(self, task: str, version: int) -> Doc:

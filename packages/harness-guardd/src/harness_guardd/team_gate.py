@@ -45,7 +45,9 @@ def runtime_stamp() -> str:
         "harness_core.coordination.updates",
         "harness_core.coordination.view",
         "harness_core.coordination.workflows",
+        "harness_core.coordination.measurement",
         "harness_core.coordination.attention",
+        "harness_core.coordination.focus",
         "harness_core.coordination.board",
         "harness_core.coordination.intake",
         "harness_guardd.team_gate",
@@ -161,6 +163,17 @@ def _remember(s: Store, who: str, row: Doc | None) -> None:
     if files.read_state(binding) != bound:
         s.config.ensure_state_dir(binding.parent)
         files.update_state(binding, lambda _: {"root": str(s.root)})
+
+
+def remember_selection(s: Store, who: str, result: Doc) -> None:
+    """Bind the project at selection even when the next call changes directories."""
+    location = policy_file(s.config, s.root)
+    if not os.path.lexists(location):
+        return
+    policy = load(location)
+    if policy["mode"] == "guard":
+        require(policy["runtime"] == runtime_stamp(), "policy")
+        _remember(s, who, result["task"])
 
 
 def _notice(
@@ -317,6 +330,10 @@ def _notice(
                             "original_objective",
                             "original_done_when",
                             "metric",
+                            "sample",
+                            "measurement",
+                            "stage",
+                            "stage_revision",
                             "first_assessment",
                             "application",
                         )
@@ -339,6 +356,7 @@ def _notice(
                         "note",
                         "recorded_by",
                         "contract",
+                        "goal",
                         "evidence",
                         "reconsider",
                     )
@@ -494,7 +512,14 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 require(v.meta["instance"] == policy["instance"], "policy")
                 if v.lead and not v.frozen:
                     receiver = View(s, db, target)
-                    if receiver.wide or receiver.meta["member"]:
+                    if (receiver.wide or receiver.meta["member"]) and not db.execute(
+                        "SELECT 1 FROM retired WHERE actor=?", (target,)
+                    ).fetchone():
+                        return {}
+                if not v.lead:
+                    from harness_core.coordination import updates
+
+                    if updates.peer(v, target):
                         return {}
         before(s, who, child, instance=policy["instance"], origin=origin)
     except HarnessError as exc:

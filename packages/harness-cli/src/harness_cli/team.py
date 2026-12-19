@@ -45,6 +45,7 @@ HELP = {
     "reference": "Link a reviewed local ticket reference from tk coverage. Does not grant edit permission.",
     "work": "Create a basic task without protected acceptance. Use plan for project outcomes.",
     "challenge": "Keep a contrary observation open until answered and resolved.",
+    "examine": "Record a first view to examine objections before submission. Further review counts as informed.",
     "answer": "Answer a numbered challenge with evidence, without dismissing it.",
     "resolve": "Accept the exact reply as the challenger or interactive operator.",
     "return": "Hand unfinished work back with evidence, a reason and the next check.",
@@ -58,6 +59,7 @@ HELP = {
     "dispute": "Hold work and challenge an assumption with a reason.",
     "investigate": "Share the observation, counterexample and reversal condition.",
     "progress": "Leave a concise update for the next participant.",
+    "measure": "Record observed start and end events, including misses, for the current goal.",
     "submit": "Submit a result and evidence for this exact input version.",
     "assess": "Record the independent first assessment before opening author notes.",
     "review": "Pass or return this exact submission for changes.",
@@ -75,6 +77,10 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "metric_boundary": "Use the original start and end events with timestamp sources. Do not substitute a faster interval.",
+    "timestamp": "Use ISO timestamps with offsets, and keep each stage inside the measured interval.",
+    "measure_first": "Use team measure to save the current release timing and submit its position as --measurement.",
+    "measurement_changed": "The observed environment or revision differs from this submission.",
     "account_first": "Inspect the transfer. Give --cut, --note with your next checks and --counterexample with an assumption to challenge.",
     "interface_mismatch": "Check every interface field against the producer. Supply the agreed --interfaces map or dispute the mismatch.",
     "integration": "Supply --integration with a version and combined-test receipt for each interface.",
@@ -202,6 +208,11 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("id")
         if op == "check":
             p.add_argument("--version", required=True, type=int)
+            p.add_argument(
+                "--read-only",
+                action="store_true",
+                help="Verify a report-only assignment without requesting write clearance.",
+            )
     add("inspect", "Read the handover and pin its position for acceptance.")
     from harness_core.coordination import workflows
 
@@ -260,11 +271,12 @@ def parser() -> argparse.ArgumentParser:
                 "budget",
                 "cadence_hours",
                 "last_pass",
+                "measurement",
                 "challenge",
                 "reply",
             ):
                 kw.update(type=int)
-            elif field in ("review", "delivery"):
+            elif field in ("review", "delivery", "contributes"):
                 kw.update(action=argparse.BooleanOptionalAction, default=None)
             elif field in (
                 "counts",
@@ -273,6 +285,7 @@ def parser() -> argparse.ArgumentParser:
                 "metric",
                 "trace",
                 "outcome_proof",
+                "timing",
                 "interfaces",
                 "reference",
                 "contract",
@@ -448,6 +461,7 @@ def run(argv: Sequence[str]) -> int:
             result = engine.refresh(
                 store, who, args.id, expected_ticket=ticket, ticket_receipt=pin
             )
+            team_gate.remember_selection(store, who, result)
         elif cmd == "inspect":
             result = engine.handover(store, who, operator=args.operator)
         elif cmd == "connect":
@@ -477,6 +491,7 @@ def run(argv: Sequence[str]) -> int:
                 "prepare",
                 "progress",
                 "investigate",
+                "measure",
             ):
                 team_gate.ticket_pin(store, key(d.get("id")), who)
             result = (
@@ -512,11 +527,19 @@ def run(argv: Sequence[str]) -> int:
             with store.open() as db:
                 v = View(store, db, who, operator=args.operator)
                 if cmd == "check":
-                    row = v.authorize(key(args.id), args.version)
+                    if args.read_only:
+                        row = v.one(key(args.id))
+                        require(
+                            row["read_only"] and row["version"] == args.version, "stale"
+                        )
+                        v.writable(row, reporting=True)
+                    else:
+                        row = v.authorize(key(args.id), args.version)
                     result = {
                         "status": row["status"],
                         "version": row["version"],
                         "generation": v.meta["generation"],
+                        **({"read_only": True} if args.read_only else {}),
                     }
                 elif cmd == "history":
                     result = updates.history(v, args.id, args.after, args.limit)

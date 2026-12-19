@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from . import focus
 from .board import STEPS
 from .store import Doc, key, positive, require
 from .view import View, when
@@ -43,6 +44,12 @@ def gaps(t: Doc, meta: Doc) -> list[str]:
         flags.append("not_applied")
     if t.get("note_stale"):
         flags.append("prior_update")
+    if (
+        t.get("sample")
+        and t["sample"]["version"] == t["version"]
+        and not t["sample"]["met"]
+    ):
+        flags.append("target_missed")
     return flags
 
 
@@ -94,6 +101,8 @@ def concise(t: Doc, meta: Doc) -> Doc:
         "jobs": t["job_ids"],
         "open_questions": [q["opened"] for q in t["questions"]],
         "waiting": t["waiting"],
+        "stage": None if t.get("note_stale") else t["stage"],
+        "sample": t.get("sample"),
         "inputs": {i["id"]: i["seq"] for i in t["needs"]},
     }
 
@@ -113,7 +122,7 @@ def snapshot(v: View, position: int | None) -> Doc:
 
 def catch_up(v: View, after: int, limit: int, position: int | None = None) -> Doc:
     meta = snapshot(v, position)
-    page = v.board(after, limit)
+    page = v.board(after, limit, active=True)
     rows = page["tasks"]
     return {
         **meta,
@@ -136,21 +145,28 @@ def impact(
     require(positive(limit) < 2**63 - 1, "number")
     # Do not let a publisher enumerate private owners or tasks. A contributor
     # sees the same subset as their own board, including on subsequent pages.
-    restriction = "" if v.wide else " AND (t.owner=:me OR t.reviewer=:me)"
-    ids = [
-        r[0]
-        for r in v.db.execute(
-            """SELECT n.task FROM needs n INDEXED BY by_topic
-         CROSS JOIN tasks t ON t.id=n.task WHERE n.topic=:source AND n.task>:cursor AND NOT t.cancelled"""
-            + restriction
-            + " ORDER BY n.task LIMIT :take",
-            {"source": subject, "cursor": cursor, "me": v.actor, "take": limit + 1},
-        )
-    ]
-    records = {t["id"]: t for t in v.selected(ids[:limit])}
+    # Bound visibility before filtering a sparse topic. A page may be empty
+    # with a continuation, without walking another team's subscriptions.
+    params = {"source": subject, "cursor": cursor, "me": v.actor, "take": limit + 1}
+    if v.wide:
+        sql = """SELECT task,1 FROM needs INDEXED BY by_topic WHERE topic=:source
+               AND task>:cursor ORDER BY task LIMIT :take"""
+    else:
+        sql = """WITH mine AS MATERIALIZED (
+            SELECT * FROM (SELECT id FROM tasks WHERE owner=:me AND cancelled=0 AND id>:cursor ORDER BY id LIMIT :take)
+            UNION ALL
+            SELECT * FROM (SELECT id FROM tasks WHERE reviewer=:me AND cancelled=0 AND id>:cursor ORDER BY id LIMIT :take)
+            ORDER BY id LIMIT :take)
+            SELECT m.id,n.topic IS NOT NULL FROM mine m
+            LEFT JOIN needs n ON n.task=m.id AND n.topic=:source ORDER BY m.id"""
+    window = v.db.execute(sql, params).fetchall()
+    ids = [x[0] for x in window[:limit] if x[1]]
+    records = {t["id"]: t for t in v.selected(ids)}
     consumers: list[Doc] = []
-    for name in ids[:limit]:
+    for name in ids:
         t = records[name]
+        if t["cancelled"]:
+            continue
         current = t["read_at"] == t["version"]
         applied = current and bool(t["applied"])
         consumers.append(
@@ -173,7 +189,7 @@ def impact(
         "topic": shared,
         "scope": "visible_direct_consumers",
         "consumers": consumers,
-        "next": ids[limit - 1] if len(ids) > limit else None,
+        "next": window[limit - 1][0] if len(window) > limit else None,
     }
 
 
@@ -181,7 +197,7 @@ def due_window(
     v: View, earliest: int, latest: int, limit: int, after_id: str = ""
 ) -> list[tuple[int, str]]:
     params = {
-        "me": v.actor,
+        "actor": v.actor,
         "floor": earliest,
         "ceiling": latest,
         "id": after_id,
@@ -189,7 +205,9 @@ def due_window(
     }
 
     def arm(role: str | None) -> str:
-        condition = f"{role}=:me AND " if role else ""
+        condition = f"{role}=:actor AND " if role else ""
+        if v.meta["workflows"]:
+            condition += "settled=0 AND "
         return (
             """SELECT * FROM (SELECT due,id FROM tasks WHERE """
             + condition
@@ -206,6 +224,8 @@ def due_window(
         + arm("reviewer")
         + " ORDER BY due,id LIMIT :limit"
     )
+    if v.meta["workflows"]:
+        sql = focus.active(sql, v.wide, due=True)
     return [(row["due"], row["id"]) for row in v.db.execute(sql, params)]
 
 

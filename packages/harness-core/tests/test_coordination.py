@@ -1791,8 +1791,53 @@ def test_protected_outcome_needs_exact_clock_and_fresh_second_view(
         "receipt": "release-23",
         "observed": "Serving",
         "next_reader": "browser-2",
-        "measured": 600,
     }
+    clock_range: Doc = {
+        "from": {
+            "event": "dispatch",
+            "at": "2026-01-03T08:00:00Z",
+            "source": "run started",
+        },
+        "to": {
+            "event": "serving",
+            "at": "2026-01-03T09:10:00+01:00",
+            "source": "last workload",
+        },
+        "spans": [
+            {
+                "name": "build",
+                "from": "2026-01-03T08:00:00Z",
+                "to": "2026-01-03T08:03:00Z",
+                "source": "run",
+            },
+            {
+                "name": "analysis",
+                "from": "2026-01-03T08:01:00Z",
+                "to": "2026-01-03T08:04:00Z",
+                "source": "run",
+            },
+        ],
+    }
+    measure: Doc = {
+        "version": version,
+        "revision": "hash-1",
+        "environment": "QA",
+        "evidence": "run",
+    }
+    p.denied(
+        "metric_boundary",
+        "measure",
+        "release",
+        AUTHOR,
+        **measure,
+        timing=clock_range | {"from": clock_range["from"] | {"event": "build"}},
+    )
+    sample = p.send("measure", "release", AUTHOR, **measure, timing=clock_range)
+    assert (
+        sample["sample"]["covered_us"] == 240_000_000
+        and sample["sample"]["unexplained_us"] == 360_000_000
+    )
+    assert not sample["sample"]["met"]
     p.denied(
         "missed_target",
         "submit",
@@ -1801,6 +1846,7 @@ def test_protected_outcome_needs_exact_clock_and_fresh_second_view(
         version=version,
         evidence="candidate",
         result="ok",
+        measurement=sample["position"],
         outcome_proof=proposal,
     )
     p.denied(
@@ -1812,7 +1858,31 @@ def test_protected_outcome_needs_exact_clock_and_fresh_second_view(
         evidence="unit-tests",
         result="offline",
     )
-    proposal["measured"] = 599
+    clock_range["to"]["at"] = "2026-01-03T08:09:59.999999Z"
+    latest = p.send("measure", "release", AUTHOR, **measure, timing=clock_range)
+    assert latest["sample"]["met"]
+    p.denied(
+        "measure_first",
+        "submit",
+        "release",
+        AUTHOR,
+        version=version,
+        evidence="review",
+        result="ok",
+        outcome_proof=proposal,
+        measurement=sample["position"],
+    )
+    p.denied(
+        "measurement_changed",
+        "submit",
+        "release",
+        AUTHOR,
+        version=version,
+        evidence="review",
+        result="ok",
+        outcome_proof=proposal | {"environment": "other"},
+        measurement=latest["position"],
+    )
     submit = p.send(
         "submit",
         "release",
@@ -1820,6 +1890,7 @@ def test_protected_outcome_needs_exact_clock_and_fresh_second_view(
         version=version,
         evidence="trace-3",
         result="Serving",
+        measurement=latest["position"],
         outcome_proof=proposal,
     )["position"]
     with pytest.raises(HarnessError, match="team_informed"):
@@ -2152,3 +2223,553 @@ def test_successor_accounts_for_live_work_and_dispute(project: Project) -> None:
         objective="Repeat",
         done_when="Complete",
     )
+
+
+def test_linked_outcome_and_contributor_receive_different_context(
+    project: Project,
+) -> None:
+    from harness_core.coordination import attention, intake
+
+    p = project
+    metric = {
+        "name": "Wall time",
+        "unit": "seconds",
+        "rule": "below",
+        "from": "push",
+        "to": "serving",
+        "target": 600,
+    }
+    version = plan_outcome(p, "delivery", metric=metric)
+    compare_sources(p, version)
+    p.send(
+        "progress",
+        "release",
+        AUTHOR,
+        version=version,
+        note="Do a small patch",
+        stage="tested",
+        revision="r1",
+        evidence="unit proof",
+    )
+    body: Doc = {
+        "parent": "release",
+        "objective": "Find the critical path",
+        "done_when": "Baseline checked",
+        "owner": NEXT,
+        "workflow": "diagnosis",
+        "reviewer": JUDGE,
+        "generation": 1,
+    }
+    separate = intake.route(
+        p.store,
+        LEAD,
+        body | {"intent": "new", "id": "independent", "request": "separate"},
+    )
+    assert (
+        p.task("release")["version"] == version and not p.task("independent")["needs"]
+    )
+    picked = intake.route(
+        p.store,
+        LEAD,
+        body | {"intent": "slice", "id": "inspect", "request": "timeline"},
+    )
+    assert p.task("release")["waiting"] == ["inspect"]
+    slice_record = p.task("inspect", NEXT)
+    assert slice_record["needs"][0]["goal"]["metric"] == metric
+    assert "small patch" not in str(slice_record)
+    p.denied(
+        "topic_reserved",
+        "topic",
+        "goal.release",
+        version=version,
+        note="New goal",
+        source="lead",
+    )
+    with p.store.open() as db:
+        v = View(p.store, db, NEXT)
+        before = attention.impact(v, "goal.release", "", 25)
+        assert [row["id"] for row in before["consumers"]] == ["inspect"]
+        assert not before["consumers"][0]["applied"]
+        with pytest.raises(HarnessError):
+            v.one("release")
+    p.send(
+        "correct",
+        "release",
+        OWNER,
+        version=picked["version"],
+        done_when="Include the worker too",
+        reason="Owner correction",
+    )
+    b = p.task("inspect", NEXT)
+    assert (
+        b["version"] != slice_record["version"]
+        and b["needs"][0]["goal"]["done_when"] == "Include the worker too"
+    )
+    assert p.task("independent")["version"] == separate["version"]
+    held = p.send(
+        "pause", "release", version=b["version"], reason="Requires confirmation"
+    )
+    assert p.task("inspect")["status"] == "goal_held"
+    p.send("resume", "release", version=held["version"], reason="Continue")
+    assert p.task("inspect")["status"] == "refresh"
+    with p.store.open() as db:
+        affected = updates.changes(View(p.store, db, NEXT), picked["position"])[
+            "events"
+        ]
+        assert {e["subject"] for e in affected} == {"inspect"}
+        assert all(e["event"] == "dependency_changed" for e in affected)
+    p.denied(
+        "cycle",
+        "plan",
+        "own",
+        parent="release",
+        after=["release"],
+        contributes=True,
+        owner=AUTHOR,
+        objective="Cycle",
+        done_when="Illegal",
+        workflow="change",
+        source="request-3",
+    )
+
+
+def test_clock_changed_without_ticket_event_and_scoped_pagination(
+    project: Project,
+) -> None:
+    from harness_core.coordination import attention
+
+    p = project
+    stamp = "2027-01-15T10:00:00Z"
+    p.work("all-done", due=stamp)
+    p.verify("all-done")
+    p.work("next", due=stamp)
+    p.work("other", owner=NEXT, due=stamp)
+    p.work("undated")
+    now = p.board()["position"]
+    p.timer.set(START + 3600 * 10**9)
+    with p.store.open() as db:
+        v = View(p.store, db, AUTHOR)
+        assert attention.crossings(v, START // 10**9) == (False, True)
+        page = attention.deadlines(v, "", 1, now)
+        assert page["alerts"] and not page["next"] and page["examined"] == 1
+        late = page
+        assert [a["id"] for a in late["alerts"]] == ["next"] and not late["next"]
+        assert "due_soon" in late["alerts"][0]["attention"]
+        assert "other" not in str(attention.catch_up(v, 0, 50)["work"])
+        assert [
+            a["id"]
+            for a in attention.deadlines(View(p.store, db, NEXT), "", 10)["alerts"]
+        ] == ["other"]
+    p.timer.set(START + 7201 * 10**9)
+    with p.store.open() as db:
+        v = View(p.store, db, LEAD)
+        assert attention.crossings(v, START // 10**9 + 3600) == (True, False)
+        alerts = attention.deadlines(v, "", 25, now)["alerts"]
+        assert len(alerts) == 2 and all(r["escalate_to"] == LEAD for r in alerts)
+    p.send("pause", "next", version=p.task("next")["version"], reason="Investigate")
+    with p.store.open() as db, pytest.raises(HarnessError, match="team_changed"):
+        attention.catch_up(View(p.store, db, LEAD), 0, 1, now)
+
+
+def test_journey_requires_denial_and_persisted_next_reader_evidence(
+    project: Project,
+) -> None:
+    from harness_core.coordination import workflows
+
+    p = project
+    version = plan_outcome(p, "journey")
+    compare_sources(p, version)
+    proof: Doc = dict.fromkeys(workflows.PROOFS["journey"], "record")
+    profile: Doc = dict.fromkeys(workflows.JOURNEY_SCORES, 0)
+    proof.update(before=profile, after=profile | {"actions": 3})
+    for key in (
+        "persona",
+        "persisted",
+        "denial",
+        "failure",
+        "next_reader",
+        "retry",
+        "after",
+    ):
+        p.denied(
+            "proof_fields",
+            "submit",
+            "release",
+            AUTHOR,
+            version=version,
+            evidence="demo",
+            result="Preview",
+            outcome_proof={k: v for k, v in proof.items() if k != key},
+        )
+    p.send(
+        "submit",
+        "release",
+        AUTHOR,
+        version=version,
+        evidence="receipt",
+        result="Checked",
+        outcome_proof=proof,
+    )
+    assert p.task("release")["status"] == "review"
+    assert p.task("release", JUDGE)["outcome_proof"] is None
+
+
+def test_role_duty_survives_transfer_and_requires_a_new_assessment(
+    project: Project,
+) -> None:
+    p = project
+    version = p.send(
+        "plan",
+        "inventory",
+        owner="lead",
+        reviewer=NEXT,
+        source="owner-1",
+        workflow="cleanup",
+        cadence_hours=24,
+        due="2027-01-16",
+        objective="Review old copies",
+        done_when="Every item classified",
+    )["version"]
+    engine.refresh(p.store, LEAD, "inventory")
+    p.send(
+        "investigate",
+        "inventory",
+        LEAD,
+        version=version,
+        exposure="informed",
+        note="Checking old copies",
+        evidence="run-1",
+        counterexample="Operator use",
+        reconsider="Find a caller",
+        trace={"producer": "temporary kit", "consumer": "operator", "test": "lookup"},
+    )
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.timer.set(START + 86400 * 10**9)
+    before = engine.handover(p.store, NEXT)
+    p.send(
+        "accept",
+        who=NEXT,
+        position=before["position"],
+        cut=before["transfer"]["cut"],
+        note="Inspect copies",
+        counterexample="Current process",
+    )
+    duty = p.task("inventory", NEXT)
+    assert (
+        duty["owner"] == NEXT
+        and not duty["reviewer"]
+        and duty["lead_duty"]
+        and duty["read_only"]
+    )
+    assert engine.refresh(p.store, NEXT, "inventory")["task"]["status"] == "investigate"
+    assert p.board(NEXT)["health"]["cleanup_responsibilities"] == 1
+
+
+def test_v2_read_no_upgrade_and_atomic_v3_adoption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.coordination import store as state
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(state, "_upgrade", getattr(state, "_upgrade_v2"))
+        p = Project(tmp_path)
+    assert p.board()["tasks"] == []
+    with p.store.open() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    p.denied(
+        "cleanup_owner",
+        "plan",
+        "invalid",
+        workflow="cleanup",
+        source="test",
+        owner="lead",
+        objective="Review",
+        done_when="All classified",
+    )
+    with p.store.open() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='mandates'"
+        ).fetchall()
+    plan_outcome(p)
+    with p.store.open() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == state.SCHEMA
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_resolution_is_evidence_bound_across_peer_and_lead_change(
+    project: Project,
+) -> None:
+    from harness_core.coordination import intake
+
+    p = project
+    version = plan_outcome(p)
+    with pytest.raises(HarnessError, match="team_lead_only"):
+        intake.route(
+            p.store,
+            AUTHOR,
+            dict(
+                intent="correction",
+                generation=1,
+                request="correction",
+                id="release",
+                version=version,
+                reason="shortcut",
+                done_when="skip",
+            ),
+        )
+    first = p.send(
+        "challenge",
+        "release",
+        version=version,
+        reason="Missing reader",
+        evidence="probe-1",
+        reconsider="Both readers",
+    )
+    second = p.send(
+        "challenge",
+        "release",
+        AUTHOR,
+        version=first["version"],
+        reason="Earlier failure",
+        evidence="probe-2",
+        reconsider="retry check",
+    )
+    assert second["version"] == first["version"]
+    assert p.task("release", AUTHOR)["questions"][1]["evidence"] == "probe-2"
+    assert "probe-1" not in str(p.task("release", JUDGE))
+    v = second["version"]
+    p.send(
+        "examine",
+        "release",
+        JUDGE,
+        version=v,
+        exposure="fresh",
+        note="Timing is inconsistent",
+        evidence="trace-1",
+        counterexample="Wrong environment",
+        reconsider="New timestamps",
+    )
+    assert "probe-1" in str(p.task("release", JUDGE))
+    answer = p.send(
+        "answer",
+        "release",
+        JUDGE,
+        version=v,
+        challenge=v,
+        note="Reader agrees",
+        evidence="run-1",
+    )["position"]
+    other = p.send(
+        "answer",
+        "release",
+        JUDGE,
+        version=v,
+        challenge=second["position"],
+        note="Replay clean",
+        evidence="run-2",
+    )["position"]
+    p.send(
+        "resolve",
+        "release",
+        AUTHOR,
+        version=v,
+        challenge=second["position"],
+        reply=other,
+        reason="Validated",
+        evidence="run-2",
+    )
+    assert len(p.task("release")["questions"]) == 1
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.timer.set(START + 86400 * 10**9)
+    before = engine.handover(p.store, NEXT)
+    p.send(
+        "accept",
+        who=NEXT,
+        position=before["position"],
+        cut=before["transfer"]["cut"],
+        note="Check trace",
+        counterexample="Old deployment",
+    )
+    assert p.task("release", NEXT)["questions"][0]["former"]
+    p.send(
+        "resolve",
+        "release",
+        NEXT,
+        generation=2,
+        version=v,
+        challenge=v,
+        reply=answer,
+        reason="Evidence accepted",
+        evidence="run-1",
+    )
+    assert not p.task("release", NEXT)["questions"]
+
+
+def test_progress_does_not_invalidate_protected_transfer(project: Project) -> None:
+    p = project
+    version = plan_outcome(p)
+    compare_sources(p, version)
+    p.send("settings", who=OWNER, position=p.board()["position"], successor=NEXT)
+    p.timer.set(START + 86400 * 10**9)
+    view = engine.handover(p.store, NEXT)
+    p.send(
+        "progress",
+        "release",
+        AUTHOR,
+        version=version,
+        note="Checking the last workload",
+    )
+    accepted = p.send(
+        "accept",
+        who=NEXT,
+        position=view["position"],
+        cut=view["transfer"]["cut"],
+        note="Follow the job",
+        counterexample="Postponed check",
+    )
+    assert (
+        accepted["progress_since"] == view["position"] and accepted["generation"] == 2
+    )
+    assert p.task("release", NEXT)["note"] == "Checking the last workload"
+
+
+def test_reopen_only_the_affected_verified_results(project: Project) -> None:
+    from harness_core.coordination import attention
+
+    p = project
+    p.send("topic", "fact", version=0, note="first", source="report")
+    for title, needs, after in [
+        ("upstream", ["fact"], []),
+        ("dependent", [], ["upstream"]),
+        ("next", [], ["dependent"]),
+        ("unrelated", [], []),
+    ]:
+        p.work(title, needs=needs, after=after, due="2027-01-15T08:30:00Z")
+        p.verify(title)
+
+    def queue() -> set[str]:
+        with p.store.open() as db:
+            v = View(p.store, db, LEAD)
+            ids = {r["id"] for r in attention.catch_up(v, 0, 20)["work"]}
+            assert ids == {r["id"] for r in attention.deadlines(v, "", 20)["alerts"]}
+            assert ids == {
+                r["id"] for r in v.board(complete=True, active=True)["tasks"]
+            }
+            return ids
+
+    assert not queue()
+    with p.store.open() as db:
+        assert not any(
+            attention.crossings(View(p.store, db, LEAD), START // 10**9 - 3600)
+        )
+    p.send("topic", "fact", version=2, note="correction", source="run-4")
+    assert queue() == {"upstream", "dependent", "next"}
+    p.verify("upstream")
+    assert queue() == {"dependent", "next"}
+    p.verify("dependent")
+    assert queue() == {"next"}
+    p.verify("next")
+    assert not queue()
+    with p.store.open() as db:
+        assert not db.execute("SELECT 1 FROM invalidated").fetchall()
+    assert len(p.board()["tasks"]) == 4
+    p.send("pause", "upstream", version=p.task("upstream")["version"], reason="Hold")
+    assert queue() == {"upstream", "dependent", "next"}
+
+
+def test_read_only_cleanup_cadence_keeps_one_current_deadline(project: Project) -> None:
+    p = project
+    version = plan_outcome(p, "cleanup", cadence_hours=2, due="2027-01-15T08:30:00Z")
+    compare_sources(p, version)
+    record: Doc = {
+        "revision": "tree",
+        "producer": "script",
+        "inventory": "list",
+        "callers": "none",
+        "retention": "hold",
+        "next_action": "review",
+        "total": 1,
+        "keep": 1,
+        "uncertain": 0,
+        "candidates": 0,
+    }
+    submit = p.send(
+        "submit",
+        "release",
+        AUTHOR,
+        version=version,
+        evidence="list",
+        result="Counted",
+        outcome_proof=record,
+    )["position"]
+    verdict(p, version, submit)
+    assigned = p.send("assign", "release", version=version, owner=NEXT, reviewer=JUDGE)
+    assert p.task("release")["status"] == "scheduled"
+    corrected = p.send(
+        "correct",
+        "release",
+        OWNER,
+        version=assigned["version"],
+        reason="next window",
+        due="2027-01-15T09:30:00Z",
+    )
+    assert p.task("release")["due"] == "2027-01-15T09:30:00+00:00"
+    p.timer.set(START + 7200 * 10**9)
+    assert p.task("release")["status"] == "cleanup_due"
+    p.send(
+        "renew",
+        "release",
+        NEXT,
+        version=corrected["version"],
+        last_pass=p.task("release")["last_pass"],
+    )
+    assert all(
+        p.task("release")[k] is None
+        for k in (
+            "assessment_evidence",
+            "review_stance",
+            "review_evidence",
+            "review_exposure",
+        )
+    )
+
+
+def test_self_report_cannot_satisfy_an_independent_prerequisite(
+    project: Project,
+) -> None:
+    p = project
+    p.send("settings", who=OWNER, position=1, review=False)
+    p.work("check", reviewer=None)
+    p.work("outcome", after=["check"])
+    version = p.apply("check")
+    report = p.submit("check", version)
+    assert (
+        p.task("check")["status"] == "reported"
+        and p.task("outcome")["status"] == "waiting"
+    )
+    p.send("assign", "check", version=version, owner=AUTHOR, reviewer=JUDGE)
+    assert (
+        p.task("check")["status"] == "review" and p.task("check")["submitted"] == report
+    )
+    p.send(
+        "assess",
+        "check",
+        JUDGE,
+        version=version,
+        submission=report,
+        note="Checked",
+        counterexample="Other build",
+        reconsider="Source",
+    )
+    p.send(
+        "review",
+        "check",
+        JUDGE,
+        version=version,
+        submission=report,
+        verdict="pass",
+        reason="Checked",
+    )
+    assert p.task("outcome")["status"] == "refresh"

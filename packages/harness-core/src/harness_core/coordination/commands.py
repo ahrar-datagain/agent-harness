@@ -35,11 +35,12 @@ OPS: dict[str, tuple[str, str]] = {
     ),
     "plan": (
         "id objective done_when workflow source",
-        "parent needs after owner reviewer claims ticket due pins cadence_hours metric",
+        "parent needs after owner reviewer claims ticket due pins cadence_hours metric contributes",
     ),
     "protect": ("id version workflow source", "cadence_hours metric"),
     "reference": ("id version reference", ""),
     "challenge": ("id version reason evidence reconsider", ""),
+    "examine": ("id version note evidence counterexample reconsider exposure", ""),
     "answer": ("id version challenge note evidence", ""),
     "resolve": ("id version challenge reply reason evidence", ""),
     "return": ("id version reason evidence next_action", ""),
@@ -58,8 +59,12 @@ OPS: dict[str, tuple[str, str]] = {
         "id version note evidence counterexample reconsider",
         "trace exposure",
     ),
-    "progress": ("id version note", "evidence"),
-    "submit": ("id version evidence result", "counts outcome_proof integration"),
+    "progress": ("id version note", "evidence stage revision"),
+    "measure": ("id version revision environment evidence timing", ""),
+    "submit": (
+        "id version evidence result",
+        "counts outcome_proof integration measurement",
+    ),
     "assess": (
         "id version submission note counterexample reconsider",
         "exposure evidence",
@@ -116,6 +121,7 @@ def check_fields(doc: Doc) -> str:
         "reply",
         "last_pass",
         "cadence_hours",
+        "measurement",
     ):
         if x in doc:
             positive(doc[x])
@@ -132,6 +138,8 @@ def check_fields(doc: Doc) -> str:
         "receipt",
         "result",
         "next_action",
+        "environment",
+        "revision",
     ):
         if x in doc:
             clean(doc[x])
@@ -144,6 +152,24 @@ def check_fields(doc: Doc) -> str:
         require(doc["stance"] in ("retain", "revise"), "stance")
     if "cut" in doc:
         opaque(doc["cut"])
+    if "contributes" in doc:
+        require(type(doc["contributes"]) is bool, "fields")
+    if "stage" in doc or mode == "progress" and "revision" in doc:
+        require(
+            doc.get("stage")
+            in (
+                "prototype",
+                "source",
+                "tested",
+                "integrated",
+                "deployed",
+                "observed",
+                "certified",
+            )
+            and doc.get("evidence")
+            and doc.get("revision"),
+            "stage",
+        )
     screen(doc)
     return mode
 

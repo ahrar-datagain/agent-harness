@@ -433,8 +433,9 @@
           display: none;
         }
         #picker[aria-expanded="true"] ~ #list {
-          max-height: 370px;
+          max-height: none;
         }
+        #picker[aria-expanded="true"] { position: sticky; top: 0; z-index: 1; background: var(--paper); }
       }
 
       .arrow {
@@ -579,8 +580,11 @@
         }
         .pager button,
         .routes .pager button,
-        .prompt .pager button {
+        .prompt .pager button,
+        .prompt .connection button,
+        #back, .connection button {
           min-height: 44px;
+          min-width: 44px;
         }
       }
     </style>
@@ -687,6 +691,7 @@
         returned: "Handed back",
         cleanup_due: "Inventory due",
         scheduled: "Next review set",
+        goal_held: "Outcome paused",
       };
       const statusText = (t) =>
         t.status === "refresh" && t.read_at === null ? "Unread" : friendly[t.status] || words(t.status);
@@ -767,6 +772,9 @@
                     : [
                         item.id,
                         item.label,
+                        item.actor ? member(item.actor, item.label) : "",
+                        item.owner ? who(item.owner, item.owner_label) : "",
+                        item.reviewer ? who(item.reviewer, item.reviewer_label) : "",
                         item.objective,
                         item.source,
                         item.note,
@@ -827,7 +835,7 @@
           ].includes(t.status)
         )
           return "Needs attention";
-        if (["paused", "waiting", "scheduled"].includes(t.status)) return "Waiting";
+        if (["paused", "waiting", "scheduled","goal_held"].includes(t.status)) return "Waiting";
         if (t.status === "review") return "Review";
         return "Working";
       }
@@ -918,12 +926,10 @@
         box.append(
           el(
             "p",
-            c.unresolved +
-              " unresolved actions · " +
-              c.paused +
-              " paused tasks · " +
-              c.recipients.length +
-              " connected sessions",
+            c.unresolved + (c.unresolved === 1 ? " unresolved action · " : " unresolved actions · ") +
+              c.paused + (c.paused === 1 ? " paused task · " : " paused tasks · ") +
+              c.returned + " handed back · " + c.recipients.length +
+              (c.recipients.length === 1 ? " connected session" : " connected sessions"),
           ),
         );
         if (p.delivery)
@@ -997,6 +1003,7 @@
         const duties = open.filter((t) => t.workflow === "cleanup");
         const host = $("handover");
         $("takeover").hidden = false;
+        $("takeover").open = p.state !== "active";
         $("takeover-title").textContent = "Handover · " + open.length + " open · " +
           p.health.jobs_to_reconcile + (p.health.jobs_to_reconcile === 1 ? " unresolved action" : " unresolved actions") +
           " · " + questions.length + " challenged";
@@ -1013,7 +1020,7 @@
           segment(section, label.toLowerCase(), entries, (box,t) => {
             const button = btn("", () => {
               $("takeover").open = false;
-              select(t.id);
+              showInQueue(t.id);
             });
             button.dataset.open = t.id;
             button.append(el("strong", t.id), chip(t), el("small", description(t)));
@@ -1027,7 +1034,20 @@
           ? "Assign an owner" : "Choose an independent reviewer"));
         lane("Deadlines", dates, t => date(t.due) + " · " + actor(t));
         lane("Cleanup reviews", duties, t => actor(t) + " · " + date(t.due));
-        host.append(lanes, el("small","Run harness team inspect for the current transfer record. This snapshot cannot start or repeat a job."));
+        host.append(lanes,
+          el("p","Read harness team inbox and harness team inspect before taking over."),
+          el("small","Inspect a job at its destination before another attempt. Use harness team accept --help for the current transfer steps."));
+      }
+      function showInQueue(id) {
+        section = "All";
+        query = "";
+        $("search").value = "";
+        chosen = id;
+        draw();
+        toggleTasks(false);
+        $("details").focus({preventScroll:true});
+        if (innerWidth <= 720 || $("details").getBoundingClientRect().top < 0)
+          $("details").scrollIntoView({block:"start"});
       }
       function select(id, back = false) {
         if (!back && chosen && chosen !== id) trail.push(chosen);
@@ -1097,7 +1117,7 @@
         const peers = consumers.get(input.id).filter(t => t.status !== "cancelled");
         if (!peers.length) return;
         const d=el("details","","receipt");
-        d.append(el("summary", "Who used this input? · " + peers.length + " visible"));
+        d.append(el("summary", (input.origin === "proposal" ? "Who received this suggestion?" : "Who used this input?") + " · " + peers.length + " visible"));
         const host=el("div","","peers");
         d.addEventListener("toggle", () => {
           if (!d.open || host.childElementCount) return;
@@ -1106,7 +1126,8 @@
             button.dataset.consumer=t.id;
             const joint=t.current_proof && t.integration?.[input.id];
             button.append(el("strong", t.id + " · " + who(t.owner,t.owner_label)), chip(t),
-              el("small", t.read_at !== t.version ? "Needs refresh" : t.applied ? "Applied" : "Read only"));
+              el("small", t.read_at !== t.version ? "Needs refresh" : t.applied ?
+                (input.origin==="proposal" ? "Inputs reviewed · no endorsement implied" : "Applied") : "Read only"));
             if (joint) button.append(el("small", "Joint test · " + joint.receipt));
             box.append(button);
           });
@@ -1145,6 +1166,9 @@
           const back = btn("← Back to " + trail.at(-1), () => select(trail.pop(), true));
           back.id = "back";
           title.append(back);
+          if (![...$("list").children].some(b=>b.dataset.key===t.id)){
+            title.append(btn("Outside this page · Show in queue",()=>showInQueue(t.id)));
+          }
         }
         row.append(
           el(
@@ -1180,13 +1204,23 @@
         if (t.no_recent_evidence)
           n.append(el("p", "No recorded progress this term. Check the last result before relying on this status.","emphasis"));
         if (t.due_soon)
-          n.append(el("p","Due soon. Confirm who will verify the remaining work.","emphasis"));
+          n.append(el("p",(t.due===p.observed_at ? "Due now." : "Due soon.") +
+            (t.reviewer ? " Check remaining evidence with " + member(t.reviewer,t.reviewer_label) + "." :
+             " Confirm who will verify the remaining work."),"emphasis"));
         if (!t.reviewer && (p.review_required || t.workflow) && phase(t)!=="Closed")
           n.append(el("p", "An independent reviewer is still needed.","emphasis"));
         if (t.read_only)
           n.append(el("p", t.workflow === "cleanup" ? "Read-only inventory. Removal requires separate approval." : "Read-only investigation.","dim"));
+        if (t.lead_duty) n.append(el("p","This responsibility passes to the next lead.","dim"));
         if (t.linked_issue)
           n.append(el("p",t.linked_issue + " · last observed v" + t.linked_revision + ". Recheck ticket coverage before relying on it.","dim"));
+        if (t.sample && t.sample.version === t.version) {
+          const current=t.sample;
+          n.append(el("p", "Measured " + current.elapsed_us/1000000 + " s · " +
+            current.from.event + " → " + current.to.event + (current.met ? " · Target met" : " · Target missed"),
+            current.met ? "" : "emphasis"));
+          n.append(el("small", current.environment + " · " + current.revision + " · " + current.evidence));
+        }
         if (t.review_exposure === "informed")
           n.append(el("p","The reviewer had prior context. A fresh reviewer is needed to accept this outcome.","emphasis"));
         if (t.owner_retired || t.judge_retired)
@@ -1230,16 +1264,29 @@
           host.append(el("p", "Unresolved " + action.kind + " · " + action.id, "mono")),
         );
         title.append(n, marks(t));
+        if(t.returned_evidence) title.append(card("Handed back with evidence",t.returned_evidence));
+        for(const m of t.needs.filter(m=>m.goal)){
+          const g=m.goal;
+          const goal=card("Part of " + g.task,g.objective);
+          goal.append(el("p",g.done_when));
+          if(g.metric) goal.append(el("small",g.metric.from + " → " + g.metric.to + " · " + words(g.metric.rule) + " " + g.metric.target + " " + g.metric.unit));
+          title.append(goal);
+        }
         if (t.questions.length) {
           const issues=el("div");
           issues.append(el("h3","Unresolved objections"));
           segment(issues,"objections",t.questions,(host,q) => {
             const issue = card("Objection " + q.opened, q.reason || "Details held for first assessment.", "changed");
             if (q.reason) issue.append(record([
+              ["Raised by",member(q.author,q.author_label) + (q.former ? " · retired" : "")],
+              ["Resolution",q.former && q.author_role==="lead" ? "Incoming lead if independent of the reply, or the operator" :
+                q.former ? "Interactive operator" : "Challenger or interactive operator"],
               ["Evidence",q.evidence], ["Revisit when",q.reconsider],
+              ["Reply from",q.responder ? member(q.responder,q.responder_label) : null],
               [q.answer_version === t.version ? "Reply" : "Earlier reply",q.answer],
               ["Reply evidence",q.answer_evidence],
             ]));
+            else issue.append(el("small","Use harness team examine to record your assessment before opening these details. Subsequent review counts as informed."));
             host.append(issue);
           });
           title.append(issues);
@@ -1279,7 +1326,7 @@
           el("h3", "Dependencies"),
           el("p", "Select a connected task to follow its evidence.", "dim"),
         );
-        left.append(el("span", "Requires", "caption"));
+        left.append(el("span", "Prerequisites and inputs", "caption"));
         const required = t.after.map((a) => byId.get(a) || { id: a, hidden: true });
         required.sort((a, b) => Number(waits.get(t.id).has(b.id)) - Number(waits.get(t.id).has(a.id)));
         segment(left, "prerequisites", required, (box, a) => {
@@ -1289,7 +1336,8 @@
           else linked(box, a, blocking);
         });
         segment(left, "input versions", t.needs, (box, a) =>
-          box.append(el("div", a.id + " · v" + a.seq, "node")),
+          box.append(el("div", a.id + " · v" + a.seq + " · " +
+            (a.origin==="proposal" ? "Advice only" : words(a.origin)), "node")),
         );
         if (left.childElementCount === 1) left.append(el("div", "No inputs", "node"));
         center.append(el("span", "Selected", "caption"), el("div", t.id, "node now"));
@@ -1322,6 +1370,14 @@
         findings.append(el("summary", "Evidence and judgment" +
           (t.first_assessment ? " · " + (t.application?.stance === "revise" ? "Assessment revised" : "Assessment recorded") : "")));
         evidence.append(findings);
+        if(t.stage) findings.append(card((t.note_stale ? "Earlier stage" : "Last reported stage") + " · " + t.stage,t.stage_revision));
+        if(t.sample) {
+          const s=t.sample;
+          findings.append(card(s.version===t.version ? "Clock evidence" : "Earlier clock evidence",
+            s.from.event + " · " + s.from.at + " · " + s.from.source + "\n" +
+            s.to.event + " · " + s.to.at + " · " + s.to.source + "\n" +
+            s.spans + " measured stages · " + s.covered_us/1000000 + " s covered · " + s.unexplained_us/1000000 + " s unaccounted"));
+        }
         if (t.blind || t.gathering)
           findings.append(
             el("p", "Record an independent assessment before reading other interpretations.", "dim"),
@@ -1330,7 +1386,8 @@
           const a=t.first_assessment;
           const note=card((a.version===t.version ? "First" : "Earlier") + " assessment · " +
             (a.exposure==="fresh" ? "reported fresh" : "prior context"),a.note);
-          note.append(record([["Producer",a.trace.producer],["Consumer",a.trace.consumer],["Test",a.trace.test],
+          note.append(record([["Investigator",member(t.investigator,t.investigator===t.owner ? t.owner_label : null)],
+            ["Producer",a.trace.producer],["Consumer",a.trace.consumer],["Test",a.trace.test],
             ["Evidence",a.evidence],["Counterexample",a.counterexample],["Revisit when",a.reconsider]]));
           findings.append(note);
         }
@@ -1400,6 +1457,12 @@
             t.parent,
             t.owner_label,
             t.reviewer_label,
+            who(t.owner,t.owner_label),
+            who(t.reviewer,t.reviewer_label),
+            ...t.job_ids,
+            ...t.needs.map(a=>a.source),
+            t.evidence,
+            t.returned_evidence,
             t.done_when,
             ...t.after,
             ...t.needs.map((a) => a.id),

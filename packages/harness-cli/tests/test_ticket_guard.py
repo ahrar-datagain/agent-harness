@@ -1667,6 +1667,8 @@ def test_coverage_and_local_references_are_scoped_read_only(
     assert call("tk", "coverage", *options, "--team")["issues"][0]["team"] == {
         "linked": 1,
         "matching_version": 1,
+        "observed_references": 1,
+        "configured_ticket_checks": 0,
     }
     ticket["version"] = 5
     (home / "server").write_text(json.dumps(data))
@@ -1685,6 +1687,35 @@ def test_coverage_and_local_references_are_scoped_read_only(
         "list_delivery",
         "list_milestones",
     }
+    data["who"]["workspace"]["id"] = "ws"
+    ticket["key"] = "EX-10"
+    ticket["due"] = "2031-02-01"
+    (home / "server").write_text(json.dumps(data))
+    register(project)
+    capsys.readouterr()
+    call(
+        "team",
+        "work",
+        "guarded",
+        "--generation",
+        "1",
+        "--objective",
+        "Guarded",
+        "--done-when",
+        "Closed",
+        "--ticket",
+        "EX-10",
+    )
+    guarded = call("tk", "coverage", *options, "--team")["issues"][0]
+    assert (
+        guarded["team"]["configured_ticket_checks"] == 1
+        and guarded["team"]["observed_references"] == 0
+    )
+    assert (
+        "local_reference" not in guarded["missing"]
+        and "deadline" not in guarded["missing"]
+    )
+    assert "reference_changed" not in guarded["alerts"]
 
 
 def test_investigation_inspection_only_uses_authorized_metadata(

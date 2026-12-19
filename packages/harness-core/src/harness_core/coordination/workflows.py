@@ -6,9 +6,11 @@ not the truth of a claim. A reviewer still needs to open the named sources.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import TYPE_CHECKING, cast
 
+from . import focus, measurement
 from .store import Doc, canonical, clean, digest, key, opaque, positive, require
 
 if TYPE_CHECKING:
@@ -68,7 +70,7 @@ def requirements(kind: str) -> Doc:
         },
         "submit": {
             "outcome_proof": proof,
-            "when_metric_is_set": "Add measured in the original unit to outcome_proof.",
+            "when_metric_is_set": "For timed delivery run team measure first, then supply --measurement POSITION. For other metrics add measured to outcome_proof.",
         },
         "review": "A distinct reviewer records their own assessment, evidence and exposure before judging.",
     }
@@ -88,6 +90,12 @@ def metric(raw: object) -> str:
     require(values["rule"] in ("below", "at_most", "at_least", "exact"), "metric")
     require(values["from"].strip() != values["to"].strip(), "metric")
     positive(values["target"], zero=True)
+    if values["unit"] in measurement.UNITS:
+        require(
+            values["from"] == values["from"].strip()
+            and values["to"] == values["to"].strip(),
+            "metric",
+        )
     return canonical(values)
 
 
@@ -115,6 +123,67 @@ def reference(v: View, t: Doc, d: Doc, seq: int) -> None:
     v.db.execute("UPDATE tasks SET seq=? WHERE id=?", (seq, t["id"]))
 
 
+def publish_goal(v: View, name: str, seq: int) -> None:
+    """Keep the original outcome visible to contributors without copying private notes.
+
+    The topic only changes on scope, hold or objection changes. Finishing a
+    contributor must never make that contributor stale via its own parent.
+    """
+    ident = "goal." + name
+    current = v.db.execute(
+        """SELECT t.objective,t.done_when,t.hold IS NOT NULL OR t.cancelled
+             OR EXISTS(SELECT 1 FROM objections q WHERE q.task=t.id AND q.closed IS NULL) AS held,
+             m.source, m.metric, g.origin FROM mandates m JOIN tasks t ON m.task=t.id
+             LEFT JOIN topics g ON g.id=? WHERE m.task=?""",
+        (ident, name),
+    ).fetchone()
+    if not current:
+        return
+    require(current["origin"] in (None, "outcome"), "topic_reserved")
+    note = canonical(
+        {
+            "task": name,
+            "objective": current["objective"],
+            "done_when": current["done_when"],
+            "metric": json.loads(current["metric"]) if current["metric"] else None,
+            "held": bool(current["held"]),
+        }
+    )
+    saved = v.db.execute(
+        """INSERT INTO topics VALUES(?,?,'outcome',?,NULL,?,?)
+            ON CONFLICT(id) DO UPDATE SET seq=excluded.seq,publisher=excluded.publisher,
+              note=excluded.note,source=excluded.source WHERE topics.note!=excluded.note""",
+        (ident, seq, v.actor, note, current["source"]),
+    )
+    if saved.rowcount:
+        focus.change(v.db, "i." + ident, seq)
+
+
+def contribute(v: View, t: Doc) -> None:
+    """A slice is one necessary part of a larger outcome. Other children stay independent."""
+    parent = t["parent"]
+    require(parent, "parent")
+    group = v.one(parent)
+    require(
+        group["workflow"] and not group["cadence"] and t["workflow"] != "cleanup",
+        "parent",
+    )
+    require(not group["job_ids"] and not group["proposal_ids"], "reconcile")
+    require(
+        not group["cancelled"] and not group["hold"] and not group["questions"], "held"
+    )
+    name = t["id"]
+    # Propagate the original, attributable goal even across nested subteams.
+    v.db.execute(
+        """INSERT OR IGNORE INTO needs(task,topic)
+        SELECT ?,id FROM topics WHERE id=? AND origin='outcome'
+        UNION ALL SELECT ?,n.topic FROM needs n JOIN topics a ON a.id=n.topic
+        WHERE n.task=? AND a.origin='outcome'""",
+        (name, "goal." + parent, name, parent),
+    )
+    v.db.execute("INSERT INTO requires(task,upstream) VALUES(?,?)", (parent, name))
+
+
 def protect(v: View, t: Doc, d: Doc, seq: int) -> None:
     workflow = d["workflow"]
     require(workflow in KINDS and not t["workflow"], "workflow")
@@ -137,8 +206,8 @@ def protect(v: View, t: Doc, d: Doc, seq: int) -> None:
     else:
         require("cadence_hours" not in d, "cadence")
     v.db.execute(
-        """INSERT INTO mandates(task,workflow,source,objective,done_when,metric,cadence)
-            VALUES(?,?,?,?,?,?,?)""",
+        """INSERT INTO mandates(task,workflow,source,objective,done_when,metric,cadence,lead_duty)
+            VALUES(?,?,?,?,?,?,?,?)""",
         (
             t["id"],
             workflow,
@@ -147,10 +216,36 @@ def protect(v: View, t: Doc, d: Doc, seq: int) -> None:
             t["done_when"],
             metric(d["metric"]) if "metric" in d else None,
             cadence,
+            int(d.get("owner") == "lead"),
         ),
     )
     if d["op"] == "protect":
         v.db.execute("UPDATE tasks SET seq=? WHERE id=?", (seq, t["id"]))
+
+
+def transfer_duties(v: View) -> None:
+    """Only explicitly role-owned, read-only duties move. Jobs and claims stay put."""
+    if not v.meta["workflows"]:
+        return
+    v.db.execute(
+        """INSERT OR IGNORE INTO contributors(task,actor)
+        SELECT m.task,? FROM mandates m JOIN tasks t ON t.id=m.task
+        WHERE m.lead_duty=1 AND NOT t.cancelled""",
+        (v.actor,),
+    )
+    v.db.execute(
+        """UPDATE tasks SET owner=:lead,reviewer=CASE WHEN reviewer=:lead THEN NULL ELSE reviewer END
+        WHERE id IN (SELECT task FROM mandates WHERE lead_duty=1) AND NOT cancelled""",
+        {"lead": v.actor},
+    )
+    # A previous assignment of this role must not revive its application.
+    v.db.execute(
+        """UPDATE seen SET applied=0,version=0,disposition=NULL WHERE actor=? AND task IN
+        (SELECT task FROM mandates WHERE lead_duty=1)""",
+        (v.actor,),
+    )
+    v.db.execute("""UPDATE mandates SET finding=NULL,applied_at=NULL
+        WHERE lead_duty=1 AND next_due IS NULL""")
 
 
 def amend(v: View, t: Doc, d: Doc, op: str) -> None:
@@ -167,8 +262,7 @@ def amend(v: View, t: Doc, d: Doc, op: str) -> None:
             require(not d.get("claims"), "read_only")
         if t["cadence"]:
             require(
-                "due" not in d
-                or (v.operator and d["due"] is not None and not t["next_due"]),
+                "due" not in d or (v.operator and d["due"] is not None),
                 "cadence",
             )
         if not v.operator:
@@ -187,16 +281,29 @@ def amend(v: View, t: Doc, d: Doc, op: str) -> None:
 
 def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
     name = t["id"]
+    if op == "examine":
+        require(t["questions"] and v.actor in (t["owner"], t["reviewer"]), "challenge")
+        require(not t["examined"], "already_assessed")
+        v.db.execute(
+            """INSERT INTO question_reads VALUES(?,?,?,?)
+           ON CONFLICT(actor,task) DO UPDATE SET version=excluded.version,seq=excluded.seq""",
+            (v.actor, name, t["version"], seq),
+        )
+        return
     if op == "challenge":
         require(
             v.operator or v.lead or v.actor in (t["owner"], t["reviewer"]),
             "not_assigned",
         )
         v.db.execute("INSERT INTO objections(opened,task) VALUES(?,?)", (seq, name))
+        if t["questions"]:
+            return
     else:
         item = v.db.execute(
-            """SELECT a.actor,q.reply,b.detail, json_extract(b.detail,'$.version') AS version
+            """SELECT a.actor,q.reply,b.actor respondent,json_extract(b.detail,'$.version') AS version,
+               json_extract(a.detail,'$.recorded_by') AS role,retired.actor IS NOT NULL AS former
             FROM objections q JOIN events a ON a.seq=q.opened LEFT JOIN events b ON b.seq=q.reply
+            LEFT JOIN retired ON retired.actor=a.actor
             WHERE q.opened=? AND q.task=? AND q.closed IS NULL""",
             (d["challenge"], name),
         ).fetchone()
@@ -208,13 +315,20 @@ def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
                 "other_actor",
             )
             require(
-                not t["gathering"] and (not t["blind"] or v.operator), "assess_first"
+                t["examined"] or v.operator or (not t["gathering"] and not t["blind"]),
+                "assess_first",
             )
             v.db.execute(
                 "UPDATE objections SET reply=? WHERE opened=?", (seq, d["challenge"])
             )
             return
-        require(v.operator or item["actor"] == v.actor, "challenger")
+        inherited = (
+            v.lead
+            and item["role"] == "lead"
+            and item["former"]
+            and item["respondent"] != v.actor
+        )
+        require(v.operator or item["actor"] == v.actor or inherited, "challenger")
         require(
             item["reply"] == d["reply"] and item["version"] == t["version"],
             "reply_changed",
@@ -222,6 +336,12 @@ def question(v: View, t: Doc, d: Doc, seq: int, op: str) -> None:
         v.db.execute(
             "UPDATE objections SET closed=? WHERE opened=?", (seq, d["challenge"])
         )
+        if len(t["questions"]) > 1:
+            return
+        if t["investigated"]:
+            v.db.execute(
+                "UPDATE mandates SET finding_version=? WHERE task=?", (seq, name)
+            )
     # The answer is a proposal. Only the resolution makes work usable again.
     v.db.execute("UPDATE tasks SET seq=? WHERE id=?", (seq, name))
 
@@ -235,7 +355,8 @@ def return_work(v: View, t: Doc, d: Doc, seq: int) -> None:
         "submitted",
     )
     v.db.execute(
-        "UPDATE tasks SET seq=?,hold=? WHERE id=?", (seq, d["reason"], t["id"])
+        "UPDATE tasks SET seq=?,handback=?,hold=? WHERE id=?",
+        (seq, seq, d["reason"], t["id"]),
     )
 
 
@@ -271,12 +392,14 @@ def record_pass(v: View, t: Doc, seq: int) -> None:
 
 def investigate(v: View, t: Doc, d: Doc, seq: int) -> None:
     require(t["read_at"] == t["version"], "refresh")
+    require(not t.get("next_due"), "cycle")
     require(not t["investigated"], "already_assessed")
     require(not t["current_proof"] and not t["waiting"], "held")
     require(d.get("exposure") in ("fresh", "informed"), "exposure")
     record(d.get("trace"), TRACES)
     v.db.execute(
-        "UPDATE mandates SET finding=?,applied_at=NULL WHERE task=?", (seq, t["id"])
+        "UPDATE mandates SET finding=?,finding_version=?,applied_at=NULL WHERE task=?",
+        (seq, t["version"], t["id"]),
     )
 
 
@@ -334,7 +457,6 @@ def transfer(report: Doc) -> Doc:
                 "prior_proposals": t["proposal_ids"],
                 "questions": [x["opened"] for x in t["questions"]],
                 "next_action": t.get("next_action"),
-                "note_at": t["note_seq"],
                 "last_pass": t.get("last_pass"),
             }
         )
@@ -351,21 +473,25 @@ def confirm_transfer(v: View, d: Doc) -> None:
         or not v.db.execute("SELECT 1 FROM mandates LIMIT 1").fetchone()
     ):
         return
-    require(d.get("cut") and d.get("note") and d.get("counterexample"), "account_first")
     # This is the exceptional transfer of *all* responsibility. Read the
     # complete current set once, using the same scoped graph as inspection.
-    current = transfer(v.board(complete=True))
+    current = transfer(v.board(complete=True, active=True))
+    if not current["confirmation_required"]:
+        return
+    require(d.get("cut") and d.get("note") and d.get("counterexample"), "account_first")
     require(current["cut"] == d["cut"], "changed")
 
 
 def submit(t: Doc, d: Doc) -> None:
+    timed = measurement.temporal(t)
+    require(timed or "measurement" not in d, "metric")
     if not t["workflow"]:
         require("outcome_proof" not in d, "workflow")
         return
     require(t["reviewer"], "reviewer_missing")
     kind = t["workflow"]
     fields: tuple[str, ...] = PROOFS[kind]
-    extra: tuple[str, ...] = ("measured",) if t["metric"] else ()
+    extra: tuple[str, ...] = ("measured",) if t["metric"] and not timed else ()
     if kind == "cleanup":
         extra += INVENTORY_COUNTS
     if kind == "journey":
@@ -381,15 +507,10 @@ def submit(t: Doc, d: Doc) -> None:
             sample = record(proof[step], (), JOURNEY_SCORES)
             for score in sample.values():
                 positive(score, zero=True)
-    if goal := t["metric"]:
-        value = positive(proof["measured"], zero=True)
-        target = goal["target"]
+    if timed:
+        measurement.confirm(t, d, proof)
+    elif goal := t["metric"]:
         require(
-            {
-                "below": value < target,
-                "at_most": value <= target,
-                "at_least": value >= target,
-                "exact": value == target,
-            }[goal["rule"]],
+            measurement.meets(goal, positive(proof["measured"], zero=True)),
             "missed_target",
         )

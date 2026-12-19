@@ -26,10 +26,13 @@ WITH RECURSIVE window AS MATERIALIZED (
  UNION
  SELECT w.seq,n.task FROM window w JOIN needs n ON n.topic=w.target WHERE w.kind='topic'
  UNION
+ SELECT w.seq,n.task FROM window w JOIN topics g ON g.id='goal.'||w.target AND g.origin='outcome'
+ JOIN needs n ON n.topic=g.id WHERE w.kind IN ('correct','pause','resume','return','cancel','challenge','resolve')
+ UNION
  SELECT c.seq,r.task FROM changed c JOIN requires r ON c.task=r.upstream
  JOIN window w ON w.seq=c.seq
  WHERE w.kind IN ('topic','ticket','assign','bind','correct','pause','resume','cancel','submit','review',
-                  'protect','reference','challenge','resolve','return','renew')
+                  'plan','protect','reference','challenge','resolve','return','renew')
 ), affected(seq,recipient,task) AS (
  SELECT c.seq,t.owner,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.owner IS NOT NULL
  UNION ALL SELECT c.seq,t.reviewer,c.task FROM changed c JOIN tasks t ON t.id=c.task WHERE t.reviewer IS NOT NULL
@@ -139,7 +142,7 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
     for event in v.db.execute(
         """SELECT seq,actor,kind,ts,detail FROM events
        WHERE target=:id AND seq>:after AND seq<=:through
-       AND kind IN ('work','plan','protect','reference','challenge','answer','resolve','return','renew','assign','correct','ticket','progress','dispute','investigate','submit','review','apply','pause','resume','cancel','finish','withdraw','release')
+       AND kind IN ('work','plan','protect','reference','challenge','answer','resolve','return','renew','assign','correct','ticket','progress','measure','dispute','investigate','submit','review','apply','pause','resume','cancel','finish','withdraw','release')
        ORDER BY seq LIMIT :size""",
         args,
     ):
@@ -181,6 +184,12 @@ def history(v: View, task: str, after: int = 0, limit: int = 50) -> Doc:
                         "interfaces",
                         "integration",
                         "reference",
+                        "contributes",
+                        "timing",
+                        "measurement",
+                        "stage",
+                        "revision",
+                        "environment",
                     )
                     if k in d
                 },
@@ -216,9 +225,45 @@ def topic(v: View, subject: str) -> Doc:
     if row["origin"] in ("proposal", "decision", "constraint"):
         require(subject not in v.withheld({subject}), "assess_first")
     item = dict(row)
+    if item["origin"] == "outcome":
+        item["goal"] = json.loads(item["note"])
+        item["note"] = item["goal"]["objective"]
+        item["evidence"] = item["reconsider"] = None
     if item["contract"]:
         item["contract"] = json.loads(item["contract"])
     return {k: x for k, x in item.items() if x is not None or k == "editor"}
+
+
+def peer(v: View, receiver: str) -> bool:
+    """Only graph-related readers may steer one another while a write is held.
+
+    The host still checks active delivery. This is not a permission to launch
+    work or expand the approved recipients of private material.
+    """
+    if v.frozen and v.lead or v.actor == receiver:
+        return False
+    return bool(
+        v.db.execute(
+            """WITH selected AS (
+        SELECT t.id,t.parent,t.owner,t.reviewer FROM sessions s JOIN tasks t ON s.task=t.id
+        WHERE s.actor=:me AND (t.owner=:me OR t.reviewer=:me) AND NOT t.cancelled
+    ), related(id) AS (
+        SELECT id FROM selected
+        UNION SELECT parent FROM selected WHERE parent IS NOT NULL
+        UNION SELECT t.id FROM selected s JOIN tasks t ON t.parent=s.id
+        UNION SELECT r.upstream FROM selected s JOIN requires r ON r.task=s.id
+        UNION SELECT r.task FROM selected s JOIN requires r ON r.upstream=s.id
+        UNION SELECT b.task FROM selected s JOIN needs a ON a.task=s.id JOIN needs b ON b.topic=a.topic
+    )
+    SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM retired WHERE actor IN (:me,:target))
+    AND EXISTS(SELECT 1 FROM selected)
+    AND (:target=:lead OR EXISTS(
+        SELECT 1 FROM related r JOIN tasks t ON t.id=r.id
+        WHERE NOT t.cancelled AND (t.owner=:target OR t.reviewer=:target)
+    ))""",
+            {"me": v.actor, "lead": v.meta["lead"], "target": receiver},
+        ).fetchone()
+    )
 
 
 def connect(store: Store, who: str, thread: str) -> None:
@@ -305,41 +350,63 @@ def prepare_outbox(v: View, limit: int) -> int:
     return end
 
 
-def coverage(v: View) -> Doc:
-    """Include notice coverage in a complete takeover. Never export raw thread IDs."""
+def coverage(v: View, rows: list[Doc] | None = None) -> Doc:
+    """Routes and live commitments at this cut, excluding historical owners."""
     require(v.wide, "lead_only")
-    summary = dict(
-        v.db.execute(
-            """SELECT cursor AS processed_through,
-         (SELECT count(*) FROM effects WHERE state='pending') AS unresolved,
-         (SELECT count(*) FROM tasks WHERE hold IS NOT NULL AND cancelled=0) AS paused
-         FROM relay"""
-        ).fetchone()
-    )
-    summary["recipients"] = _recipients(v, "", -1)
-    summary["shared"] = [
-        dict(t)
-        for t in v.db.execute("""
-        SELECT id,origin,seq,note,source FROM topics
-        WHERE origin IN ('direction','decision','interface') ORDER BY seq DESC""")
-    ]
-    hidden = v.withheld(
-        {t["id"] for t in summary["shared"] if t["origin"] == "decision"}
-    )
-    summary["shared"] = [t for t in summary["shared"] if t["id"] not in hidden]
-    summary["unconnected"] = [
-        dict(r)
-        for r in v.db.execute("""
-        WITH active(actor) AS (
-           SELECT owner FROM tasks WHERE NOT cancelled UNION
-           SELECT reviewer FROM tasks WHERE NOT cancelled UNION
-           SELECT editor FROM topics UNION SELECT successor FROM project
-        ) SELECT a.actor,l.label FROM active a LEFT JOIN labels l ON l.actor=a.actor
-          LEFT JOIN routes r ON r.actor=a.actor LEFT JOIN retired o ON o.actor=a.actor
-          WHERE a.actor IS NOT NULL AND r.actor IS NULL AND o.actor IS NULL ORDER BY a.actor
-        """)
-    ]
-    return summary
+    if rows is None:
+        rows = v.active_rows(0, 1, True)
+    owners: set[str] = {v.meta["lead"]}
+    if v.meta["successor"]:
+        owners.add(v.meta["successor"])
+    shared: dict[str, Doc] = {}
+    reported = paused = returned = pending = 0
+    for row in rows:
+        if row["status"] in ("cancelled", "verified"):
+            continue
+        pending += len(row["job_ids"])
+        paused += row["status"] == "paused"
+        returned += row["status"] == "returned"
+        reported += row["status"] == "reported"
+        owners.update(who for who in (row["owner"], row["reviewer"]) if who)
+        for m in row["needs"]:
+            if m.get("editor"):
+                owners.add(m["editor"])
+            if m["origin"] in ("direction", "decision", "interface", "constraint"):
+                shared[m["id"]] = {
+                    k: m[k] for k in ("id", "origin", "seq", "note", "source")
+                }
+    # Include operator directions even when they are not yet attached.
+    for entry in v.db.execute(
+        "SELECT id,origin,seq,note,source FROM topics WHERE origin='direction' ORDER BY seq DESC"
+    ):
+        shared[entry["id"]] = dict(entry)
+    unconnected: list[Doc] = []
+    recipients: list[Doc] = []
+    for item in v.db.execute(
+        """SELECT a.value AS actor,l.label,r.actor IS NOT NULL connected,
+          coalesce(q.status,'quiet') as delivery, q.upto as queued_through, q.through as attempted_through,
+          q.receipt,coalesce(s.announced,0) as acknowledged_through
+          FROM json_each(?) a LEFT JOIN labels l ON l.actor=a.value
+          LEFT JOIN routes r ON r.actor=a.value LEFT JOIN retired o ON o.actor=a.value
+          LEFT JOIN sessions s ON s.actor=a.value LEFT JOIN outbox q ON q.actor=a.value
+          WHERE o.actor IS NULL ORDER BY a.value""",
+        (json.dumps(sorted(owners)),),
+    ):
+        row = dict(item)
+        if row.pop("connected"):
+            recipients.append(row)
+        else:
+            unconnected.append({"actor": row["actor"], "label": row["label"]})
+    return {
+        "processed_through": v.db.execute("SELECT cursor FROM relay").fetchone()[0],
+        "unresolved": pending,
+        "paused": paused,
+        "returned": returned,
+        "reported": reported,
+        "recipients": recipients,
+        "unconnected": unconnected,
+        "shared": sorted(shared.values(), key=lambda m: m["seq"], reverse=True),
+    }
 
 
 def _recipients(v: View, after: str, limit: int) -> list[Doc]:

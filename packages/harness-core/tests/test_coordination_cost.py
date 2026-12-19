@@ -26,7 +26,8 @@ def seed(store: Store, amount: int, who: str) -> None:
             (start, stop, LEAD),
         )
         db.execute(
-            """INSERT INTO tasks SELECT target,seq,seq,NULL,?,NULL,'Inspect','Check',NULL,NULL,NULL,0,'[]'
+            """INSERT INTO tasks(id,created,seq,parent,owner,reviewer,objective,done_when,ticket,due,hold,cancelled,input_pins)
+                 SELECT target,seq,seq,NULL,?,NULL,'Inspect','Check',NULL,NULL,NULL,0,'[]'
                  FROM events WHERE seq>=?""",
             (who, start),
         )
@@ -141,3 +142,211 @@ def test_keyset_graph_plan_and_skew(tmp_path: Path) -> None:
             f"n{i}" for i in range(3, 1003)
         }
         assert len(replay["events"]) == 1000
+
+
+def test_scoped_recovery_and_fanout_are_batched(tmp_path: Path) -> None:
+    from harness_core import clock
+    from harness_core.coordination import attention
+
+    root = tmp_path / "work"
+    root.mkdir()
+    store = Store(
+        paths.resolve({"HOME": str(tmp_path)}),
+        root,
+        timer=clock.ManualClock(1_800_000_000_000_000_000),
+    )
+    commands.initialize(store, LEAD, name="example")
+    engine.execute(
+        store,
+        LEAD,
+        dict(
+            op="topic",
+            id="shared",
+            generation=1,
+            request="test",
+            note="test",
+            version=0,
+            source="example",
+        ),
+    )
+    seed(store, 1000, WRITER)
+
+    def watch(
+        which: str, limit: int, who: str = WRITER
+    ) -> tuple[int, int, list[str], list[Doc]]:
+        steps = 0
+
+        def step() -> int:
+            nonlocal steps
+            steps += 100
+            return 0
+
+        sql: list[str] = []
+        with store.open() as db:
+            v = View(store, db, who)
+            db.set_trace_callback(sql.append)
+            db.set_progress_handler(step, 100)
+            try:
+                if which == "deadline":
+                    result = attention.deadlines(v, "", limit)["alerts"]
+                elif which == "impact":
+                    result = attention.impact(v, "shared", "", limit)["consumers"]
+                else:
+                    result = attention.catch_up(v, 0, limit)["work"]
+            finally:
+                db.set_trace_callback(None)
+                db.set_progress_handler(None, 0)
+            plans = [e[3] for q in sql for e in db.execute("EXPLAIN QUERY PLAN " + q)]
+        return len(sql), steps, plans, result
+
+    with store.open(write=True) as db:
+        db.execute("UPDATE tasks SET due=1")
+    cases = ("deadline", "impact", "catch")
+    base = {case: watch(case, 20) for case in cases}
+    for key in cases:
+        one = watch(key, 1)
+        many = watch(key, 1000)
+        assert (
+            one[0] == many[0] == base[key][0]
+            and len(one[3]) == 1
+            and len(many[3]) == 1000
+        )
+        assert many[1] < base[key][1] * 100
+    assert any("owner_due" in s for s in base["deadline"][2])
+    assert any("owner_task_key" in s for s in base["impact"][2])
+    seed(store, 10000, OTHER)
+    with store.open(write=True) as db:
+        db.execute("UPDATE tasks SET due=1 WHERE owner=?", (OTHER,))
+    for key in cases:
+        changed = watch(key, 20)
+        assert (
+            changed[0] == base[key][0]
+            and changed[1] < base[key][1] * 2
+            and changed[3] == base[key][3]
+        )
+        assert all(r["owner"] == OTHER for r in watch(key, 20, OTHER)[3])
+        assert len(watch(key, 20, LEAD)[3]) == 20
+
+
+def test_closed_history_does_not_hide_the_first_overdue_work(tmp_path: Path) -> None:
+    from harness_core import clock
+    from harness_core.coordination import attention, focus
+
+    root = tmp_path / "work"
+    root.mkdir()
+    store = Store(
+        paths.resolve({"HOME": str(tmp_path)}),
+        root,
+        timer=clock.ManualClock(1_800_000_000_000_000_000),
+    )
+    commands.initialize(store, LEAD, name="example")
+    engine.execute(
+        store,
+        LEAD,
+        dict(
+            op="topic",
+            id="shared",
+            generation=1,
+            request="test",
+            note="test",
+            version=0,
+            source="example",
+        ),
+    )
+    seed(store, 1000, WRITER)
+    with store.open(write=True) as db:
+        db.execute("UPDATE tasks SET due=1")
+        db.execute(
+            """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+           SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
+            (LEAD,),
+        )
+        focus.reconcile(db)
+    with store.open() as db:
+        v = View(store, db, WRITER)
+        assert not any(attention.crossings(v, 0))
+        assert not attention.catch_up(v, 0, 1)["next"]
+        assert not attention.deadlines(v, "", 1)["next"]
+    engine.execute(
+        store,
+        LEAD,
+        dict(
+            op="work",
+            id="follow-up",
+            generation=1,
+            request="live",
+            objective="Review",
+            done_when="Proof",
+            due="2026-01-02",
+            owner=WRITER,
+            reviewer=OTHER,
+        ),
+    )
+
+    def cold() -> tuple[int, int]:
+        with store.open() as db:
+            v = View(store, db, WRITER)
+            statements: list[str] = []
+            steps = 0
+
+            def count() -> int:
+                nonlocal steps
+                steps += 100
+                return 0
+
+            db.set_trace_callback(statements.append)
+            db.set_progress_handler(count, 100)
+            try:
+                work = attention.catch_up(v, 0, 1)
+                due = attention.deadlines(v, "", 1)
+                assert [item["id"] for item in work["work"]] == [
+                    "follow-up"
+                ] and not work["next"]
+                assert [item["id"] for item in due["alerts"]] == [
+                    "follow-up"
+                ] and not due["next"]
+            finally:
+                db.set_trace_callback(None)
+                db.set_progress_handler(None, 0)
+            plans = [
+                e[3] for q in statements for e in db.execute("EXPLAIN QUERY PLAN " + q)
+            ]
+            assert any("active_owned" in s for s in plans)
+            assert any("owner_due" in s for s in plans)
+            return len(statements), steps
+
+    baseline = cold()
+    seed(store, 10000, WRITER)
+    with store.open(write=True) as db:
+        db.execute("UPDATE tasks SET due=1 WHERE id!='follow-up'")
+        db.execute(
+            """INSERT OR IGNORE INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+           SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks WHERE id!='follow-up'""",
+            (LEAD,),
+        )
+        focus.reconcile(db)
+    later = cold()
+    assert baseline[0] == later[0] and later[1] < 2 * baseline[1]
+    result = engine.execute(
+        store,
+        LEAD,
+        dict(
+            op="topic",
+            id="shared",
+            generation=1,
+            request="change",
+            note="Updated",
+            version=2,
+            source="new",
+        ),
+    )
+    with store.open() as db:
+        assert db.execute("SELECT COUNT(*) FROM invalidated").fetchone()[0] == 1
+        assert (
+            db.execute("SELECT COUNT(*) FROM tasks WHERE settled=1").fetchone()[0]
+            == 11000
+        )
+        assert all(
+            t["version"] == result["position"]
+            for t in attention.catch_up(View(store, db, WRITER), 0, 10)["work"]
+        )
