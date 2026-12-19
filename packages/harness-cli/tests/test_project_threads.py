@@ -459,3 +459,74 @@ def test_host_batch_boundary_and_set_based_writes(host: Host) -> None:
         h.admit(r)
     assert calls[0] == calls[1]
     assert len([r for r in h.snapshot()["tasks"] if r["job_ids"]]) == len(all_tasks)
+
+
+def test_find_new_scope_while_an_older_task_is_selected(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = host
+    h.plan("old", owner=OTHER)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "other")
+    engine.refresh(h.store, OTHER, "old")
+    h.hook("SessionStart")
+    h.plan("private", owner=actor_for_thread("different"))
+    name, version = h.plan("image-continuity", owner=OTHER)
+    prompt = str(h.hook("UserPromptSubmit"))
+    assert f"{name} v{version} (owner, refresh)" in prompt and "private" not in prompt
+    assert h.hook("UserPromptSubmit") == {}
+    assert main(["team", "refresh"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["current"] == "old"
+    assert [t["id"] for t in found["assignments"]] == [name, "old"]
+    new = h.send(
+        "correct",
+        id=name,
+        version=version,
+        reason="New dependent readers",
+        due="2027-01-03",
+    )
+    assert f"{name} v{new['version']}" in str(h.hook("UserPromptSubmit"))
+    with h.store.open() as db:
+        assert (
+            db.execute("SELECT count(*) FROM seen WHERE task=?", (name,)).fetchone()[0]
+            == 0
+        )
+    h.send(
+        "assign", id=name, version=new["version"], owner=actor_for_thread("replacement")
+    )
+    assert name not in str(h.hook("UserPromptSubmit"))
+    assert main(["team", "refresh"]) == 0
+    assert name not in capsys.readouterr().out
+
+
+def test_late_join_rechecks_inputs_without_restricting_unrelated_sibling(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    h.send("topic", id="shape", version=0, note="service", source="contract-1")
+    pair = [h.plan("left", needs=["shape"]), h.plan("right")]
+    pkt = threads.split(h.store, LEAD, 1, "same-pair", pair)
+    h.admit(pkt)
+    name = h.start(pkt)
+    monkeypatch.setenv("T3CODE_THREAD_ID", name)
+
+    def change(data: Doc) -> Doc:
+        h.send("topic", id="shape", version=3, note="new-service", source="contract-2")
+        return h.inspect(data)
+
+    def client(store: Store, project: str) -> delivery.Transport:
+        return change
+
+    with monkeypatch.context() as mask:
+        mask.setattr(delivery, "client", client)
+        with pytest.raises(HarnessError, match="team_stale"):
+            threads.join(h.store, actor_for_thread(name), pkt["effects"][0])
+    name = h.start(pkt, 1)
+    monkeypatch.setenv("T3CODE_THREAD_ID", name)
+    assert (
+        threads.join(h.store, actor_for_thread(name), pkt["effects"][1])["id"]
+        == "right"
+    )
+    rows = h.snapshot()["tasks"]
+    assert rows[1]["job_ids"] == pkt["effects"][:1] and not rows[2]["job_ids"]
+    assert rows[1]["owner"] is None and rows[2]["owner"] == actor_for_thread(name)

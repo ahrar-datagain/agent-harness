@@ -217,11 +217,14 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--limit", type=int, default=50)
     for op, help_text in (
         ("read-topic", "Read the current version of a shared fact."),
-        ("refresh", "Select a task and read its inputs."),
+        ("refresh", "Discover your assignments, or select TASK and read its inputs."),
         ("check", "Check readiness for an assigned task."),
     ):
         p = add(op, help_text)
-        p.add_argument("id")
+        if op == "refresh":
+            p.add_argument("id", nargs="?")
+        else:
+            p.add_argument("id")
         if op == "check":
             p.add_argument("--version", required=True, type=int)
             p.add_argument(
@@ -503,6 +506,11 @@ def run(argv: Sequence[str]) -> int:
                     "schema": db.execute("PRAGMA user_version").fetchone()[0],
                     "position": v.meta["updated"],
                 }
+        elif cmd == "refresh" and args.id is None:
+            with store.open() as db:
+                result = attention.assignments(
+                    View(store, db, who, operator=args.operator)
+                )
         elif cmd == "refresh":
             ticket, pin = team_gate.ticket_pin(store, key(args.id), who, select=True)
             result = engine.refresh(

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 FEATURE = "team-gates"
 UNAVAILABLE = "The project coordination check could not run. Review harness hooks team status and the current assignment."
-MISSING = "Select your assigned task with harness team refresh TASK. Check harness team brief and apply the current inputs before editing."
+MISSING = "Run harness team refresh to find your assignments. Select with harness team refresh TASK. Check harness team brief and apply the current inputs before editing."
 DUE = "A lead handover is due. Keep observing running work. Use harness team inspect before accepting the next term."
 # Leave the linked ticket check its 15 s deadline plus local SQLite admission.
 # Keep unrelated workspace events off the optional provider and service imports.
@@ -327,6 +327,33 @@ def _notice(
             )
             if backlog:
                 greeting.append("More pages remain.")
+        if (
+            summary
+            and v.meta["workflows"]
+            and (changed or event == "SessionStart" or not task)
+        ):
+            assigned = attention.assignments(v, since=cursor)
+            work = [
+                f"{t['id']} v{t['version']} ({t['role']}, {t['status']})"
+                for t in assigned["assignments"]
+                if t["id"] != task
+            ]
+            if work:
+                message = (
+                    "Your assignments include "
+                    + ", ".join(work)
+                    + ". Select with harness team refresh TASK."
+                )
+                if len((" ".join([*greeting, message])).encode()) <= CONTEXT_LIMIT:
+                    greeting.append(message)
+                else:
+                    greeting.append(
+                        "More assignments available. Run harness team refresh."
+                    )
+            if assigned["more"]:
+                greeting.append(
+                    "Read all pages of harness team catch-up for open work."
+                )
         if summary and row:
             packet = {
                 k: row[k]

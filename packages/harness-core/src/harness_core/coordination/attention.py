@@ -120,6 +120,58 @@ def snapshot(v: View, position: int | None) -> Doc:
     return state
 
 
+def assignments(v: View, *, since: int | None = None, limit: int = 50) -> Doc:
+    """Discover one's own work without knowing an id or changing the selected task.
+
+    Seek the latest entries of both role indexes. Promote recent grants and
+    corrections on older tasks even when the recipient has many open items.
+    A long absence still goes through the paginated inbox and catch-up.
+    """
+    v.allowed()
+    require(v.meta["workflows"], "upgrade")
+    head = v.meta["updated"]
+    start = max(0, head - 50, since or 0)
+    window = v.db.execute(
+        """WITH recent AS MATERIALIZED (
+      SELECT target,max(seq) changed FROM events WHERE seq>:start AND seq<=:head
+        AND kind IN ('assign','bind','plan','work','correct','reference','pause','resume','return','renew')
+        GROUP BY target
+    ), mine AS (
+      SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_owned
+        WHERE owner=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
+      UNION ALL SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_reviewed
+        WHERE reviewer=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
+      UNION ALL SELECT t.id,t.created FROM recent r CROSS JOIN tasks t ON t.id=r.target
+        WHERE (t.owner=:me OR t.reviewer=:me) AND t.settled=0 AND t.cancelled=0
+    ) SELECT id FROM mine LEFT JOIN recent ON target=id GROUP BY id
+     ORDER BY coalesce(max(changed),0) DESC, max(created) DESC LIMIT :take""",
+        {"start": start, "head": head, "me": v.actor, "take": positive(limit) + 1},
+    ).fetchall()
+    ids = [x[0] for x in window[:limit]]
+    records = {t["id"]: t for t in v.selected(ids)}
+    items: list[Doc] = []
+    for name in ids:
+        t = records[name]
+        role = "owner" if t["owner"] == v.actor else "reviewer"
+        items.append(
+            {
+                "id": name,
+                "version": t["version"],
+                "status": t["status"],
+                "role": role,
+                "read_only": role == "reviewer" or t["read_only"],
+            }
+        )
+    return {
+        "generation": v.meta["generation"],
+        "position": head,
+        "current": v.current(),
+        "assignments": items,
+        "more": len(window) > limit or (since is not None and since < start),
+        "next": "Use team refresh TASK to select. Check team catch-up and inbox for all work, including reopened results.",
+    }
+
+
 def catch_up(v: View, after: int, limit: int, position: int | None = None) -> Doc:
     meta = snapshot(v, position)
     page = v.board(after, limit, active=True)
