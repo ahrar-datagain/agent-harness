@@ -329,6 +329,20 @@ reviewer notes enter the assignment. The new worker must investigate, apply
 and check. For tickets, select the current ticket first. On later assignments
 use `harness team refresh` without an ID to discover work without changing
 selection, then `refresh TASK`. Summary hooks also identify new assignments.
+The roster returns `changed_during_probe` with the latest page if a worker
+posts an update during the T3 read. New owners can be unconfirmed until a
+later observation. A pending host match helps locate an original start.
+Only a verified join grants a role.
+
+Use `TASK@VERSION:reviewer` with `split` to fill an independent review seat.
+The writer can keep working while the fresh reviewer joins. The writer's
+version and evidence are preserved. For an unfinished task, record the old
+owner's evidence and next step with `team return`. The current lead can
+then use `TASK@VERSION:replace`. A returned or retired worker's claims move
+in the new assignment transaction. Never infer a handback from silence.
+After a verified failure or absence, use `team finish` for that single
+effect with its actual receipt. Split the still-unowned task under a new
+request only after reconciliation. Do not retry successfully started slots.
 
 If a host returns only part of the batch, loses a reply or the lead changes,
 check the original starts and the team roster. Joined workers retain their

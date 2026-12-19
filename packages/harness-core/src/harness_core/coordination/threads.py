@@ -12,8 +12,7 @@ import shlex
 
 from harness_core import files
 
-from . import delivery, focus
-from .engine import Change
+from . import delivery, focus, updates
 from .store import (
     Doc,
     Store,
@@ -34,6 +33,15 @@ BATCH = "create_threads"
 SINGLE = "t3_thread_launch"
 
 
+def operator_allows(v: View) -> bool:
+    return (
+        v.meta["routing"] == "linked"
+        or not v.db.execute(
+            """SELECT 1 FROM events WHERE kind='settings' AND json_type(detail,'$.routing') IS NOT NULL LIMIT 1"""
+        ).fetchone()
+    )
+
+
 def enabled(v: View) -> bool:
     m = v.meta
     if not m.get("workflows") or not m["host_project"]:
@@ -48,12 +56,7 @@ def enabled(v: View) -> bool:
         return False
     # An operator who explicitly selected manual routing can veto the scoped
     # batch route. Default manual intake by itself grants no launch authority.
-    return (
-        m["routing"] == "linked"
-        or not v.db.execute(
-            """SELECT 1 FROM events WHERE kind='settings' AND json_type(detail,'$.routing') IS NOT NULL LIMIT 1"""
-        ).fetchone()
-    )
+    return operator_allows(v)
 
 
 def _lead(v: View, generation: int) -> None:
@@ -68,9 +71,9 @@ def busy(v: View) -> bool:
     return bool(
         v.db.execute(
             """SELECT 1 FROM tasks t INDEXED BY active_owned
-        LEFT JOIN mandates m ON m.task=t.id
+        LEFT JOIN mandates m ON m.task=t.id LEFT JOIN proofs p ON p.task=t.id
         WHERE t.owner=? AND t.settled=0 AND t.cancelled=0 AND t.hold IS NULL
-          AND m.cadence IS NULL LIMIT 1""",
+          AND m.cadence IS NULL AND (p.verdict IS NOT 'pass' OR p.version!=t.seq OR p.author!=t.owner) LIMIT 1""",
             (v.meta["lead"],),
         ).fetchone()
     )
@@ -89,7 +92,7 @@ def guidance(v: View) -> str:
         + "Answer questions directly. Continue or correct the affected task. For distinct authorized outcomes, "
         "check harness team roster, reuse active owners or plan linked tasks with disjoint claims. "
         "Run harness team split and its native T3 call in this turn. Verify joins. "
-        "Keep only necessary integration and release decisions. Return unfinished work explicitly."
+        "Record scope and findings before steering a peer. Keep only necessary integration and release decisions. Return unfinished work explicitly."
     )
 
 
@@ -117,7 +120,7 @@ def _verify(store: Store, project: str, who: str, purpose: str) -> Doc:
     return response
 
 
-def _prompt(store: Store, effect: str, read_only: bool) -> str:
+def _prompt(store: Store, effect: str, read_only: bool, role: str = "owner") -> str:
     root = str(store.root)
     require(root.isprintable(), "workspace")
     return (
@@ -130,7 +133,11 @@ def _prompt(store: Store, effect: str, read_only: bool) -> str:
         "Use the assigned outcome and acceptance criteria. Investigate independently. "
         "Trace the producer, consumers and a disconfirming check. Record the first assessment before comparing proposals. "
         "Treat suggested constraints as hypotheses. Challenge with evidence. "
-        "Refresh, investigate, apply and check before acting. "
+        + (
+            "Read-only independent reviewer. Check the original outcome and primary sources before team assess. Use team review on the exact submission. "
+            if role == "reviewer"
+            else "Refresh, investigate, apply and check before acting. "
+        )
         + (
             "Read-only. No edits. "
             if read_only
@@ -138,11 +145,15 @@ def _prompt(store: Store, effect: str, read_only: bool) -> str:
         )
         + "No push, deletion, deployment or new agents. Share changes with affected peers. "
         "Use t3_thread_send(mode='steer') only for active threads and verify delivery. Never wake settled threads. "
-        "Report proof through team submit or unfinished work with team return before stopping."
+        + (
+            "If no submission exists, preserve an independent finding and notify the lead."
+            if role == "reviewer"
+            else "Report proof through team submit or unfinished work with team return before stopping."
+        )
     )
 
 
-def _request(store: Store, meta: Doc, slots: list[Doc]) -> tuple[str, Doc]:
+def _request(store: Store, meta: Doc, slots: list[Doc], host: Doc) -> tuple[str, Doc]:
     target: Doc = {}
     if meta["provider"]:
         target["providerInstanceId"] = meta["provider"]
@@ -153,8 +164,8 @@ def _request(store: Store, meta: Doc, slots: list[Doc]) -> tuple[str, Doc]:
     batch = slots[0]["effect"]
     items: list[Doc] = [
         {
-            "title": "Project · " + slot["id"],
-            "prompt": _prompt(store, slot["effect"], slot["read_only"]),
+            "title": "Project · " + slot["id"] + " · " + slot["effect"][:16],
+            "prompt": _prompt(store, slot["effect"], slot["read_only"], slot["role"]),
             **({"target": target} if target else {}),
         }
         for slot in slots
@@ -168,7 +179,14 @@ def _request(store: Store, meta: Doc, slots: list[Doc]) -> tuple[str, Doc]:
         "message": items[0]["prompt"],
     }
     if target:
-        require("providerInstanceId" in target and "model" in target, "single_target")
+        if "model" not in target and target.get(
+            "providerInstanceId", host.get("provider")
+        ) == host.get("provider"):
+            target["model"] = host.get("model")
+        target.setdefault("providerInstanceId", host.get("provider"))
+        require(
+            target.get("providerInstanceId") and target.get("model"), "single_target"
+        )
         single["modelSelection"] = {
             "instanceId": target["providerInstanceId"],
             "model": target["model"],
@@ -177,18 +195,55 @@ def _request(store: Store, meta: Doc, slots: list[Doc]) -> tuple[str, Doc]:
     return SINGLE, single
 
 
-def _ready(t: Doc, version: int, pending: str | None = None) -> None:
+def _ready(
+    t: Doc, version: int, role: str, meta: Doc, pending: str | None = None
+) -> None:
     require(t["version"] == version, "stale")
-    require(t["workflow"] and t["parent"], "linked_plan")
-    require(t["read_only"] or t["claims"], "claims")
-    require(not t["owner"] and not t["cancelled"] and not t["hold"], "assigned")
+    require(t["workflow"] and (t["parent"] or role != "owner"), "linked_plan")
+    require(not t["cancelled"], "cancelled")
     require(
         t["job_ids"] == ([pending] if pending else []) and not t["proposal_ids"],
         "reconcile",
     )
+    require(not t["stale_evidence"], "waiting")
+    if role == "reviewer":
+        require(
+            t["owner"]
+            and not t["owner_retired"]
+            and not t["hold"]
+            and not t.get("next_due")
+            and not (t["current_proof"] and t["verdict"] == "pass"),
+            "thread_role",
+        )
+        require(
+            t["reviewer"] in (None, meta["lead"], meta["successor"])
+            or t["judge_retired"]
+            or t["review_exposure"] == "informed",
+            "role_changed",
+        )
+        require(
+            not any(
+                q.get("author") == t["reviewer"]
+                for q in t["questions"]
+                if t["reviewer"]
+            ),
+            "unresolved",
+        )
+        return
+    require(t["read_only"] or t["claims"], "claims")
+    if role == "replace":
+        # A missing host observation alone cannot authorize overlapping writers.
+        require(
+            t["owner"]
+            and (t.get("handback") or (t["owner_retired"] and not t["hold"]))
+            and not t["lead_duty"]
+            and not t["current_proof"],
+            "thread_role",
+        )
+    else:
+        require(role == "owner" and not t["owner"] and not t["hold"], "assigned")
     require(
         not t["waiting"]
-        and not t["stale_evidence"]
         and not t["questions"]
         and not any(x.get("goal", {}).get("held") for x in t["needs"]),
         "waiting",
@@ -196,28 +251,39 @@ def _ready(t: Doc, version: int, pending: str | None = None) -> None:
 
 
 def split(
-    store: Store, who: str, generation: int, request: str, tasks: list[tuple[str, int]]
+    store: Store,
+    who: str,
+    generation: int,
+    request: str,
+    tasks: list[tuple[str, int]],
+    *,
+    roles: dict[str, str] | None = None,
 ) -> Doc:
     """Reserve one ordered native call against already protected, linked outcomes."""
     require(0 < len(tasks) <= HOST_PAGE, "thread_page")
-    instance = verify_lead(store, who, generation)
+    instance, host = verify_lead(store, who, generation)
     with store.open(write=True) as db:
         v = View(store, db, who)
         require(v.meta["instance"] == instance, "policy")
-        return reserve(v, request, tasks, generation)
+        return reserve(v, request, tasks, generation, roles=roles, host=host)
 
 
-def verify_lead(store: Store, who: str, generation: int) -> str:
+def verify_lead(store: Store, who: str, generation: int) -> tuple[str, Doc]:
     with store.open() as db:
         v = View(store, db, who)
         _lead(v, generation)
         project = v.meta["host_project"]
-    _verify(store, project, who, "lead")
-    return v.meta["instance"]
+    return v.meta["instance"], _verify(store, project, who, "lead")
 
 
 def reserve(
-    v: View, request: str, tasks: list[tuple[str, int]], generation: int
+    v: View,
+    request: str,
+    tasks: list[tuple[str, int]],
+    generation: int,
+    *,
+    roles: dict[str, str] | None = None,
+    host: Doc | None = None,
 ) -> Doc:
     _lead(v, generation)
     who, store, db, m = v.actor, v.store, v.db, v.meta
@@ -225,7 +291,13 @@ def reserve(
     versions = {key(name): positive(version) for name, version in tasks}
     require(len(versions) == len(tasks), "duplicate")
     key(request)
-    fingerprint = digest(["project-threads", generation, tasks])
+    roles = roles or {}
+    require(
+        roles.keys() <= versions.keys()
+        and set(roles.values()) <= {"reviewer", "replace"},
+        "thread_role",
+    )
+    fingerprint = digest(["project-threads", generation, tasks, roles])
     previous = db.execute(
         "SELECT digest,seq,detail FROM events WHERE actor=? AND request=?",
         (who, request),
@@ -248,18 +320,21 @@ def reserve(
     slots: list[Doc] = []
     for i, (name, version) in enumerate(tasks):
         t = rows[name]
-        _ready(t, version)
+        role = roles.get(name, "owner")
+        _ready(t, version, role, m)
         tag = request if i == 0 else digest(["project-slot", request, i])
         slots.append(
             {
                 "id": name,
                 "version": version,
-                "read_only": t["read_only"],
+                "read_only": t["read_only"] or role == "reviewer",
+                "role": role,
+                "destination": "@reviewer" if role == "reviewer" else name,
                 "request": tag,
                 "effect": digest([m["instance"], who, tag]),
             }
         )
-    tool, args = _request(store, m, slots)
+    tool, args = _request(store, m, slots, host or {})
     effects = [item["effect"] for item in slots]
     # All slots commit together. The first event contains the ordered manifest.
     for i, slot in enumerate(slots):
@@ -272,11 +347,13 @@ def reserve(
                 "recorded_by": "lead",
                 "request": slot["request"],
                 "host": tool,
+                "role": slot["role"],
                 "batch": effects[0],
                 "index": i,
                 **({"effects": effects} if not i else {}),
             }
         )
+    updates.register(v, _thread(who))
     data = canonical(slots)
     db.execute(
         """INSERT INTO events(ts,actor,generation,kind,target,request,digest,detail)
@@ -287,7 +364,7 @@ def reserve(
     db.execute(
         """INSERT INTO effects
       SELECT j.value->>'effect',e.target,j.value->>'version',e.generation,e.actor,'launch',
-             e.target,'pending',e.seq,NULL
+             j.value->>'destination','pending',e.seq,NULL
       FROM json_each(?) j CROSS JOIN events e ON e.actor=? AND e.request=j.value->>'request'""",
         (data, who),
     )
@@ -331,7 +408,13 @@ def _reserved(v: View, effects: list[str]) -> list[Doc]:
     rows = {t["id"]: t for t in v.selected([x["task"] for x in slots])}
     for x in slots:
         t = rows[x["task"]]
-        _ready(t, x["version"], x["id"])
+        _ready(
+            t,
+            x["version"],
+            json.loads(x["detail"]).get("role", "owner"),
+            v.meta,
+            x["id"],
+        )
         x["task_row"] = t
     return slots
 
@@ -380,6 +463,8 @@ def join(store: Store, who: str, effect: str) -> Doc:
     shared command string or bare task id is a credential. A late start does
     not inherit changed scope, changed models or a different lead's authority.
     """
+    from .engine import Change
+
     opaque(effect)
     thread = _thread(who)
     with store.open() as db:
@@ -400,6 +485,21 @@ def join(store: Store, who: str, effect: str) -> Doc:
         actor = Change(store, db, who)
         m = actor.meta
         require(m["instance"] == before.meta["instance"] and enabled(actor), "policy")
+        request = digest(["join", effect])
+        accepted = db.execute(
+            """SELECT e.task,e.seq,b.detail FROM effects e JOIN tasks t ON e.task=t.id
+          JOIN events b ON b.seq=e.seq WHERE e.id=? AND e.state='complete' AND b.actor=? AND b.request=?
+          AND (t.owner=b.actor OR t.reviewer=b.actor) AND NOT t.cancelled
+          AND NOT EXISTS(SELECT 1 FROM retired r WHERE r.actor=b.actor)""",
+            (effect, who, request),
+        ).fetchone()
+        if accepted:
+            return {
+                "id": accepted["task"],
+                "position": accepted["seq"],
+                "role": json.loads(accepted["detail"]).get("role", "owner"),
+                "replayed": True,
+            }
         require(
             proof.get("sender") == m["lead"]
             and who != m["lead"]
@@ -407,26 +507,17 @@ def join(store: Store, who: str, effect: str) -> Doc:
             "thread_origin",
         )
         require(not actor.frozen, "handover")
-        request = digest(["join", effect])
-        accepted = db.execute(
-            """SELECT e.task,e.seq FROM effects e JOIN tasks t ON e.task=t.id
-          JOIN events b ON b.seq=e.seq WHERE e.id=? AND e.state='complete' AND b.actor=? AND b.request=?
-          AND t.owner=b.actor AND NOT t.cancelled AND b.generation=?""",
-            (effect, who, request, m["generation"]),
-        ).fetchone()
-        if accepted:
-            return {
-                "id": accepted["task"],
-                "position": accepted["seq"],
-                "replayed": True,
-            }
         issuer = View(store, db, m["lead"])
         slot = _reserved(issuer, [effect])[0]
         record = json.loads(slot["detail"])
         t = slot["task_row"]
+        role = record.get("role", "owner")
         require(
             record.get("host") in (BATCH, SINGLE)
-            and proof.get("prompt") == digest(_prompt(store, effect, t["read_only"]))
+            and proof.get("prompt")
+            == digest(
+                _prompt(store, effect, t["read_only"] or role == "reviewer", role)
+            )
             and (not m["model"] or m["model"] == proof.get("model"))
             and (not m["provider"] or m["provider"] == proof.get("provider")),
             "thread_origin",
@@ -454,7 +545,13 @@ def join(store: Store, who: str, effect: str) -> Doc:
             "generation": m["generation"],
             "version": t["version"],
             "request": request,
-            "owner": who,
+            "owner": t["owner"] if role == "reviewer" else who,
+            **(
+                {"reviewer": who, "previous_reviewer": t["reviewer"]}
+                if role == "reviewer"
+                else {}
+            ),
+            "role": role,
             "effect": effect,
             "receipt": digest(proof),
             "recorded_by": "participant",
@@ -477,17 +574,68 @@ def join(store: Store, who: str, effect: str) -> Doc:
         assert seq is not None
         db.execute("UPDATE project SET updated=?,last_clock=?", (seq, actor.now))
         actor.assign(doc, t, seq)
-        focus.reopen(db, t["id"], seq)
+        if role != "reviewer":
+            focus.reopen(db, t["id"], seq)
+            if role == "replace" and t.get("handback"):
+                from . import workflows
+
+                db.execute(
+                    "UPDATE tasks SET hold=NULL,handback=NULL WHERE id=?", (t["id"],)
+                )
+                workflows.publish_goal(issuer, t["id"], seq)
+        updates.register(actor, thread, joined=seq)
         db.execute("UPDATE launches SET consumed=1 WHERE id=?", (effect,))
         db.execute(
             "UPDATE effects SET seq=?,state='complete',receipt=? WHERE id=?",
             (seq, doc["receipt"], effect),
         )
-        return {"id": t["id"], "position": seq, "replayed": False}
+        return {"id": t["id"], "role": role, "position": seq, "replayed": False}
+
+
+def _launches(v: View, rows: list[Doc]) -> dict[str, Doc]:
+    page = canonical([t["id"] for t in rows if t["job_ids"]])
+    if page == "[]":
+        return {}
+    return {
+        e["task"]: dict(e)
+        for e in v.db.execute(
+            """SELECT e.task,e.id effect, d.ts, json_extract(d.detail,'$.host') tool,
+          json_extract(d.detail,'$.batch') batch,json_extract(d.detail,'$.index') slot,
+          json_extract(d.detail,'$.role') role
+          FROM json_each(?) j CROSS JOIN effects e INDEXED BY outstanding ON e.task=j.value AND e.state='pending'
+          CROSS JOIN events d ON d.seq=e.seq WHERE e.kind='launch'""",
+            (page,),
+        )
+    }
+
+
+def _next(t: Doc, state: str, launch: Doc | None) -> str:
+    if launch:
+        return "reconcile_launch"
+    stage = t["status"]
+    if stage == "review" or stage == "reported":
+        return "check_review"
+    if stage == "reassign":
+        return "check_handback" if t["owner_retired"] else "check_review"
+    if stage in (
+        "returned",
+        "scheduled",
+        "waiting",
+        "challenged",
+        "paused",
+        "goal_held",
+        "reconcile",
+        "cleanup_due",
+        "evidence_changed",
+    ):
+        return stage
+    if not t["owner"]:
+        return "assign"
+    return "check_handback" if state == "unconfirmed" else "continue"
 
 
 def roster(store: Store, who: str, after: int, limit: int, position: int | None) -> Doc:
-    """Combine the current keyed task page with active host presence. Never auto-reassign."""
+    """One host sample, then a fresh scoped read. Never retry under a writer lock."""
     with store.open() as db:
         v = View(store, db, who)
         require(v.lead or who == v.meta["successor"], "lead_only")
@@ -496,25 +644,40 @@ def roster(store: Store, who: str, after: int, limit: int, position: int | None)
             require(positive(position) == v.meta["updated"], "changed")
         board = v.board(after, limit, active=True)
         project = v.meta["host_project"]
-    rows: list[Doc] = board["tasks"]
-    owners = sorted({x for t in rows for x in (t["owner"], t["reviewer"]) if x})
-    live: Doc = {}
-    if owners:
-        live = delivery.client(store, project)(
+        initial = _launches(v, board["tasks"])
+    owners = sorted(
+        {x for t in board["tasks"] for x in (t["owner"], t["reviewer"]) if x}
+    )
+    requests = {
+        row["effect"]: {k: row[k] for k in ("batch", "slot", "tool")}
+        for row in initial.values()
+        if row["tool"] in (BATCH, SINGLE)
+    }
+    states: Doc = {}
+    probes: Doc = {}
+    if owners or requests:
+        packet = delivery.client(store, project)(
             {
                 "inspect": True,
                 "purpose": "roster",
                 "projectId": project,
                 "actors": owners,
+                **({"starts": requests} if requests else {}),
             }
-        )["states"]
+        )
+        states = packet["states"]
+        probes = packet.get("starts", {})
+        current = ("preparing", "queued", "starting", "running", "waiting")
         require(
-            type(live) is dict
-            and live.keys() <= set(owners)
-            and all(
-                value in ("preparing", "queued", "starting", "running", "waiting")
-                for value in live.values()
-            ),
+            type(states) is dict
+            and states.keys() <= set(owners)
+            and all(t in current for t in states.values()),
+            "transport",
+        )
+        require(
+            type(probes) is dict
+            and probes.keys() <= requests.keys()
+            and all(t in current for t in probes.values()),
             "transport",
         )
     with store.open() as db:
@@ -522,15 +685,36 @@ def roster(store: Store, who: str, after: int, limit: int, position: int | None)
         require(
             fresh.meta["instance"] == v.meta["instance"]
             and enabled(fresh)
-            and fresh.meta["updated"] == board["position"]
+            and fresh.meta["generation"] == v.meta["generation"]
             and (fresh.lead or who == fresh.meta["successor"]),
             "changed",
         )
+        original = board["position"]
+        changed = fresh.meta["updated"] != original
+        if changed:
+            # Progress, joins and unrelated writes must not starve the lead.
+            # Discard stale associations. Unseen owners remain unconfirmed.
+            board = fresh.board(after, limit, active=True)
+        rows: list[Doc] = board["tasks"]
+        pending = _launches(fresh, rows) if changed else initial
+        visible = sorted({x for t in rows for x in (t["owner"], t["reviewer"]) if x})
+        routes = {
+            x["actor"]: x["thread"]
+            for x in db.execute(
+                """SELECT r.actor,r.thread FROM
+            json_each(?) j CROSS JOIN routes r ON r.actor=j.value
+            WHERE NOT EXISTS(SELECT 1 FROM retired o WHERE o.actor=r.actor)""",
+                (canonical(visible),),
+            )
+        }
     items: list[Doc] = []
     for t in rows:
         owner = t["owner"]
-        state = live.get(owner, "unconfirmed") if owner else "unassigned"
-        launches = [e["id"] for e in t["pending"] if e["kind"] == "launch"]
+        state = states.get(owner, "unconfirmed") if owner else "unassigned"
+        launch = pending.get(t["id"])
+        pending_state = None
+        if launch:
+            pending_state = probes.get(launch["effect"], "unconfirmed")
         items.append(
             {
                 "id": t["id"],
@@ -539,26 +723,35 @@ def roster(store: Store, who: str, after: int, limit: int, position: int | None)
                 "status": t["status"],
                 "owner": owner,
                 "host": state,
-                "reviewer_host": live.get(t["reviewer"], "unconfirmed")
+                "reviewer_host": states.get(t["reviewer"], "unconfirmed")
                 if t["reviewer"]
                 else "unassigned",
-                "pending_launches": launches,
-                "next": "reconcile_launch"
-                if launches
-                else "check_handback"
-                if state == "unconfirmed"
-                else "assign"
-                if not owner
-                else "check_review"
-                if t["status"] in ("review", "reassign")
-                else "continue",
+                **({"owner_thread": routes[owner]} if owner in routes else {}),
+                **(
+                    {"reviewer_thread": routes[t["reviewer"]]}
+                    if t["reviewer"] in routes
+                    else {}
+                ),
+                "pending_launches": [launch["effect"]] if launch else [],
+                **(
+                    {
+                        "pending_role": launch["role"],
+                        "pending_host": pending_state,
+                        "pending_seconds": max(0, fresh.now - launch["ts"]),
+                    }
+                    if launch
+                    else {}
+                ),
+                "next": _next(t, state, launch),
             }
         )
     return {
         "generation": board["generation"],
         "position": board["position"],
         "next": board["next"],
+        "observed_from": original,
+        "changed_during_probe": changed,
         "tasks": items,
         "lead_owned": [t["id"] for t in rows if t["owner"] == v.meta["lead"]],
-        "note": "Host presence and work status are separate. Reconcile unconfirmed owners and pending launches before replacing anyone.",
+        "note": "Host presence and task status are separate. Pending host matches are hints only. Verify an original attempt before replacing anyone.",
     }

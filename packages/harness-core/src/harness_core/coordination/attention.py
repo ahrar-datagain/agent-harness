@@ -134,15 +134,21 @@ def assignments(v: View, *, since: int | None = None, limit: int = 50) -> Doc:
     window = v.db.execute(
         """WITH recent AS MATERIALIZED (
       SELECT target,max(seq) changed FROM events WHERE seq>:start AND seq<=:head
-        AND kind IN ('assign','bind','plan','work','correct','reference','pause','resume','return','renew')
+        AND kind IN ('assign','bind','plan','work','correct','reference','pause','resume','return','renew',
+            'submit','review','challenge','answer','resolve','ticket')
         GROUP BY target
     ), mine AS (
       SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_owned
         WHERE owner=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
       UNION ALL SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_reviewed
         WHERE reviewer=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
+      UNION ALL SELECT * FROM (SELECT DISTINCT task AS id,created FROM watched INDEXED BY awake_owner_created
+        WHERE epoch IN (SELECT epoch FROM invalidated) AND owner=:me ORDER BY created DESC LIMIT :take)
+      UNION ALL SELECT * FROM (SELECT DISTINCT task AS id,created FROM watched INDEXED BY awake_reviewer_created
+        WHERE epoch IN (SELECT epoch FROM invalidated) AND reviewer=:me ORDER BY created DESC LIMIT :take)
       UNION ALL SELECT t.id,t.created FROM recent r CROSS JOIN tasks t ON t.id=r.target
-        WHERE (t.owner=:me OR t.reviewer=:me) AND t.settled=0 AND t.cancelled=0
+        WHERE (t.owner=:me OR t.reviewer=:me) AND t.cancelled=0 AND (t.settled=0 OR EXISTS(
+            SELECT 1 FROM watched w JOIN invalidated i ON i.epoch=w.epoch WHERE w.task=t.id))
     ) SELECT id FROM mine LEFT JOIN recent ON target=id GROUP BY id
      ORDER BY coalesce(max(changed),0) DESC, max(created) DESC LIMIT :take""",
         {"start": start, "head": head, "me": v.actor, "take": positive(limit) + 1},

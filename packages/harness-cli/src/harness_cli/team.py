@@ -78,6 +78,10 @@ HELP = {
     "extend": "Explicit operator extension after a blocked transfer.",
 }
 SUGGESTIONS = {
+    "transport": "The local T3 client could not confirm the project, running role or assignment. Check the matching client version and the original start before retrying.",
+    "thread_role": "Use TASK@VERSION for an unassigned worker, TASK@VERSION:reviewer for an independent reviewer, or TASK@VERSION:replace after a verified handback.",
+    "role_changed": "The task has a different owner or reviewer. Recheck the assignment and reconcile its existing start.",
+    "reviewer_pending": "Confirm the independent reviewer's start before submitting this result.",
     "project_threads": "Project threads need an approved T3 project binding and active routing permission. Check the operator's routing choice.",
     "thread_origin": "The original T3 sender, project, thread or assignment does not match. Keep the reservation pending for the lead.",
     "thread_page": f"Use a nonempty page of at most {threads.HOST_PAGE} project threads per native request. Use a distinct request per page.",
@@ -258,7 +262,7 @@ def parser() -> argparse.ArgumentParser:
     )
     split.add_argument("--request", required=True)
     split.add_argument("--generation", type=int, required=True)
-    split.add_argument("tasks", nargs="+", metavar="TASK@VERSION")
+    split.add_argument("tasks", nargs="+", metavar="TASK@VERSION[:reviewer|:replace]")
     add(
         "join",
         "Verify this new thread's original assignment and bind to its current scope.",
@@ -533,17 +537,23 @@ def run(argv: Sequence[str]) -> int:
             result = threads.roster(store, who, args.after, args.limit, args.position)
         elif cmd == "split":
             tasks: list[tuple[str, int]] = []
+            roles: dict[str, str] = {}
             for item in args.tasks:
-                name, _, version = item.partition("@")
+                token, sep, role = item.partition(":")
+                name, _, version = token.partition("@")
                 require(version.isascii() and version.isdigit(), "stale")
                 tasks.append((name, int(version)))
-            result = threads.split(store, who, args.generation, args.request, tasks)
+                if sep:
+                    require(role in ("reviewer", "replace"), "thread_role")
+                    roles[name] = role
+            result = threads.split(
+                store, who, args.generation, args.request, tasks, roles=roles
+            )
         elif cmd == "join":
             result = threads.join(store, who, args.effect)
-            updates.connect(store, who, os.environ.get("T3CODE_THREAD_ID", ""))
             with store.open() as db:
                 task = View(store, db, who).one(result["id"])
-            if task["ticket"]:
+            if task["ticket"] and task["owner"] == who:
                 result["next"] = (
                     "Use harness tk refresh "
                     + task["ticket"]
@@ -561,7 +571,9 @@ def run(argv: Sequence[str]) -> int:
                     ),
                 )
                 result["next"] = (
-                    "Record the independent investigation. Apply and check the current assignment."
+                    "Record your own first assessment before reading author evidence. Use team assess then review."
+                    if task["reviewer"] == who
+                    else "Record the independent investigation. Apply and check the current assignment."
                 )
             notify = not result["replayed"]
         elif cmd == "deliver":

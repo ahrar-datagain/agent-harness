@@ -312,3 +312,29 @@ test("a lost response, duplicate start id, or replay stops for reconciliation",a
   await assert.rejects(native(host,"/work",1,"stable",["bad name@1","second@2"]));
   await assert.rejects(native({},"/work",1,"stable",tasks));
 });
+
+test("live partial starts visible without returning unrelated thread identities", async()=>{
+  const batch=keyOf("batch"), first=keyOf("first"), last=keyOf("last"), single=keyOf("single");
+  const starts={
+    [first]: {tool:"create_threads",batch,slot:0},
+    [last]: {tool:"create_threads",batch,slot:1},
+    [single]: {tool:"t3_thread_launch",batch:single,slot:0},
+  };
+  const page=await deliverPage(async(name,d)=>{
+    assert.equal(name,"t3_thread_list");
+    return {projectId:"scope",nextCursor:null,threads:[
+      {...root,threadId:"thread:mcp:issuer:"+batch+":0",status:"starting"},
+      {...root,threadId:"thread:mcp:issuer:"+batch+":1",settled:true},
+      {...root,threadId:"mcp:launch:single",title:"Project · one · "+single.slice(0,16)},
+      {...root,threadId:"mcp:launch:unrelated",title:"Other"},
+    ]};
+  }, {purpose:"roster",inspect:true,projectId:"scope",actors:[],starts});
+  assert.deepEqual(page,{states:{},starts:{[first]:"starting",[single]:"running"}});
+});
+test("distinguish the saved model from a different active model",async()=>{
+  const observed=await deliverPage(async()=>({thread:root,items:[opening],
+    recentRuns:[{runId:"turn",executedModel:"selected-before-change",model:"first-request"}]}),proof);
+  assert.equal(observed.executedModel,"selected-before-change");
+  assert.equal(observed.requestedModel,"first-request");
+  assert.equal(observed.model,"model-a");
+});

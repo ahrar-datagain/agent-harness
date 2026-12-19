@@ -83,12 +83,11 @@ def transition_path(conf: paths.HarnessPaths, root: Path) -> Path:
 
 
 def load(path: Path, pin: str | None = None) -> Doc:
-    from .ticket_reader import stamp
-
+    # Match the installer wire format without loading any ticket transports.
     body = json.loads(inbox.read_source(path), object_pairs_hook=store.unique)
     policy: Doc = body["policy"]
     require(
-        body["sha256"] == stamp(policy)
+        body["sha256"] == digest(policy, ensure_ascii=True)
         and (pin is None or pin == body["sha256"])
         and policy["v"] == 1
         and policy["mode"] in ("guard", "notify")
@@ -327,6 +326,8 @@ def _notice(
             )
             if backlog:
                 greeting.append("More pages remain.")
+            if not summary:
+                greeting.append("Check harness team refresh for changed assignments.")
         if (
             summary
             and v.meta["workflows"]
@@ -548,7 +549,8 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
                 summary=policy["context"] == "summary",
                 instance=policy["instance"],
                 guard=policy["mode"] == "guard",
-                new_turn=kind != "PreInvocation" or event.get("invocationNum", 0) == 0,
+                new_turn=kind in ("SessionStart", "UserPromptSubmit")
+                or (kind == "PreInvocation" and event.get("invocationNum") == 0),
             ),
         )
     try:
@@ -561,16 +563,10 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             require(team_tools.delegate(name), "launch")
             engine.admit_launch(s, who, fields, instance=policy["instance"])
             return {}
-        if (
-            name
-            in (
-                "t3_thread_send",
-                "mcp__t3_code__t3_thread_send",
-                "mcp__t3_code.t3_thread_send",
-                "mcp__t3_code_direct__t3_thread_send",
-                "mcp__t3_code_direct.t3_thread_send",
-            )
-            and fields.get("mode") == "steer"
+        native = team_tools.native(name)
+        if (native == "t3_thread_send" and fields.get("mode") == "steer") or (
+            native == "t3_queue"
+            and fields.get("action") in ("list", "promote_to_steer")
         ):
             from harness_core.coordination.view import View
 

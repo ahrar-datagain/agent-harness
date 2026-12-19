@@ -662,7 +662,9 @@ class View:
     def state(t: Doc) -> str:
         if t["cancelled"]:
             return "cancelled"
-        if t["pending"]:
+        if any(
+            e["target"] != "@reviewer" or e["kind"] != "launch" for e in t["pending"]
+        ):
             return "reconcile"
         if t["hold"]:
             return "returned" if t.get("handback") else "paused"

@@ -273,18 +273,34 @@ def connect(store: Store, who: str, thread: str) -> None:
         v = View(store, db, who)
         v.allowed()
         require(v.meta["host_project"], "host_project")
-        registered = db.execute(
-            "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
+        register(v, thread)
+
+
+def register(v: View, thread: str, *, joined: int | None = None) -> None:
+    """Bind the actual caller in the assignment transaction, without a network call."""
+    who, db = v.actor, v.db
+    require(actor_for_thread(thread) == who and v.meta["host_project"], "identity")
+    if joined is not None:
+        # Only a newly attested participant may start at its own join. There
+        # are no earlier assignments to this first-time member.
+        require(not v.meta["member"] and not v.wide, "assigned")
+        db.execute(
+            """INSERT INTO sessions(actor,announced,generation,hinted)
+          VALUES(?,?,?,?) ON CONFLICT(actor) DO UPDATE SET announced=excluded.announced,
+            generation=excluded.generation,hinted=excluded.hinted""",
+            (who, joined, v.meta["generation"], joined),
         )
-        if registered.rowcount:
-            # New recipients may have joined after the relay passed their
-            # event. Offer one catch-up hint without replaying older sends.
-            db.execute(
-                """INSERT OR IGNORE INTO outbox(actor,upto,status)
-                  SELECT ?,cursor,'ready' FROM relay
-                  WHERE cursor>coalesce((SELECT announced FROM sessions WHERE actor=?),0)""",
-                (who, who),
-            )
+    registered = db.execute(
+        "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
+    )
+    # Offer one catch-up hint only on first registration. An assignment
+    # accepted through join starts at that receipt, never at project origin.
+    db.execute(
+        """INSERT OR IGNORE INTO outbox(actor,upto,status)
+          SELECT ?,cursor,'ready' FROM relay
+          WHERE ? AND cursor>coalesce((SELECT announced FROM sessions WHERE actor=?),0)""",
+        (who, registered.rowcount, who),
+    )
 
 
 def acknowledgements(v: View, through: int) -> None:

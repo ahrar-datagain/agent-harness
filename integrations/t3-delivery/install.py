@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 
 from harness_core import files, paths
 from harness_core.coordination.delivery import invoke_client, team_binding
-from harness_core.coordination.store import Store, actor_for_thread, opaque
+from harness_core.coordination.store import Doc, Store, actor_for_thread
+from harness_core.coordination.threads import operator_allows
+from harness_core.coordination.view import View
 from harness_core.errors import HarnessError
 
 
@@ -49,10 +51,10 @@ def verify_bundle(
     if project_threads:
         command = ["node", "--no-warnings", str(executable)]
         actor = actor_for_thread(thread)
-        lead = json.loads(
+        lead: Doc = json.loads(
             probe(command, json.dumps({**request, "purpose": "lead"}).encode())
         )
-        roster = json.loads(
+        roster: Doc = json.loads(
             probe(
                 command,
                 json.dumps(
@@ -65,11 +67,16 @@ def verify_bundle(
                 ).encode(),
             )
         )
-        if lead != {
-            "actor": actor,
-            "run": opaque(lead.get("run")),
-            "projectId": project,
-        } or roster != {"states": {actor: "running"}}:
+        if (
+            type(lead) is not dict
+            or type(roster) is not dict
+            or lead.get("actor") != actor
+            or lead.get("projectId") != project
+            or not re.fullmatch(r"[a-f0-9]{64}", str(lead.get("run", "")))
+            or not lead.get("provider")
+            or not lead.get("model")
+            or roster.get("states") != {actor: "running"}
+        ):
             raise SystemExit("Active lead or project roster mismatch. No activation.")
         print(
             "Verified the active lead identity and filtered project roster. No thread launched."
@@ -126,6 +133,10 @@ def main() -> None:
                 parser.error("The team has a different host project.")
             if args.project_threads and actor_for_thread(args.thread_id) != lead:
                 parser.error("Check the enrolled lead before enabling project threads.")
+            if args.project_threads and not operator_allows(View(store, db, lead)):
+                parser.error(
+                    "The operator explicitly selected manual routing. No change."
+                )
     bundle = args.bundle.read_bytes()
     digest = hashlib.sha256(bundle).hexdigest()
     reviewed = args.apply_sha256 or args.verify_sha256

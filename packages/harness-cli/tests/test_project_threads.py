@@ -68,6 +68,8 @@ class Host:
             "projectId": "active",
             "actor": identity,
             "run": digest(["running", identity]),
+            "provider": "native",
+            "model": "standard",
             **self.origins.get(data["threadId"], {}),
         }
 
@@ -434,8 +436,13 @@ def test_single_reservation_race_and_changed_while_inspecting(
         return observed
 
     monkeypatch.setattr(delivery, "client", client)
+    sample = threads.roster(h.store, LEAD, 0, 10, None)
+    assert (
+        sample["changed_during_probe"]
+        and sample["position"] == sample["observed_from"] + 1
+    )
     with pytest.raises(HarnessError, match="team_changed"):
-        threads.roster(h.store, LEAD, 0, 10, None)
+        threads.roster(h.store, LEAD, 0, 10, sample["observed_from"])
     assert set(packet["effects"]) == {
         a for x in h.snapshot()["tasks"] for a in x["job_ids"]
     }
@@ -530,3 +537,277 @@ def test_late_join_rechecks_inputs_without_restricting_unrelated_sibling(
     rows = h.snapshot()["tasks"]
     assert rows[1]["job_ids"] == pkt["effects"][:1] and not rows[2]["job_ids"]
     assert rows[1]["owner"] is None and rows[2]["owner"] == actor_for_thread(name)
+
+
+def test_a_reviewer_can_join_while_the_investigator_works_then_prove_the_exact_submission(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    name, version = h.plan("new", owner=OTHER)
+    pkt = threads.split(
+        h.store, LEAD, 1, "observer", [(name, version)], roles={name: "reviewer"}
+    )
+    assert (
+        "independent reviewer" in pkt["arguments"]["message"]
+        and "Read-only" in pkt["arguments"]["message"]
+    )
+    h.admit(pkt)
+    engine.refresh(h.store, OTHER, name)
+
+    def act(op: str, who: str = OTHER, **kw: Any) -> Doc:
+        return engine.execute(
+            h.store,
+            who,
+            dict(
+                op=op,
+                request="test-" + op,
+                id=name,
+                generation=1,
+                version=version,
+                **kw,
+            ),
+        )
+
+    act(
+        "investigate",
+        exposure="fresh",
+        evidence="measured",
+        note="own explanation",
+        counterexample="other case",
+        reconsider="contrary result",
+        trace={
+            "producer": "controller",
+            "consumer": "worker",
+            "test": "compare receipts",
+        },
+    )
+    act("apply", note="traced", stance="retain", evidence="observed")
+    act("progress", note="observing next reader")
+    with pytest.raises(HarnessError, match="team_reviewer_pending"):
+        act("submit", evidence="receipt", result="ready")
+    reviewer = h.start(pkt)
+    judge = actor_for_thread(reviewer)
+    monkeypatch.setenv("T3CODE_THREAD_ID", reviewer)
+    assert threads.join(h.store, judge, pkt["effects"][0])["role"] == "reviewer"
+    row = engine.refresh(h.store, judge, name)["task"]
+    assert (
+        row["blind"]
+        and row["owner"] == OTHER
+        and row["version"] == version
+        and row["reviewer"] == judge
+    )
+    submission = act(
+        "submit",
+        evidence="receipt",
+        result="user outcome",
+        outcome_proof={
+            "revision": "r1",
+            "reproduction": "read from screen",
+            "cause": "late correction",
+            "contrary_test": "clean input",
+            "next_action": "retest",
+        },
+    )["position"]
+    assert (
+        threads.roster(h.store, LEAD, 0, 50, None)["tasks"][1]["next"] == "check_review"
+    )
+    act(
+        "assess",
+        judge,
+        submission=submission,
+        exposure="fresh",
+        note="own reproduction",
+        counterexample="drift",
+        reconsider="input",
+        evidence="checked",
+    )
+    act(
+        "review",
+        judge,
+        submission=submission,
+        verdict="pass",
+        reason="Checked user outcome",
+        stance="retain",
+        evidence="independent reproduction",
+    )
+    assert h.snapshot()["tasks"][1]["status"] == "verified"
+
+
+def test_replacement_needs_a_real_handback_and_sole_claim(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    name, version = h.plan("held", owner=OTHER, workflow="change", claims=["primary"])
+    role = {name: "replace"}
+    with pytest.raises(HarnessError, match="team_thread_role"):
+        threads.split(h.store, LEAD, 1, "replace", [(name, version)], roles=role)
+    version = h.send(
+        "return",
+        id=name,
+        version=version,
+        reason="Owner handed back",
+        evidence="old run done",
+        next_action="Verify the current input",
+    )["version"]
+    assert threads.roster(h.store, LEAD, 0, 10, None)["tasks"][1]["next"] == "returned"
+    pkt = threads.split(h.store, LEAD, 1, "replace", [(name, version)], roles=role)
+    h.admit(pkt)
+    thread = h.start(pkt)
+    monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+    actor = actor_for_thread(thread)
+    threads.join(h.store, actor, pkt["effects"][0])
+    with h.store.open() as db:
+        with pytest.raises(HarnessError):
+            View(h.store, db, OTHER).one(name)
+        task = View(h.store, db, actor).one(name)
+        assert (
+            task["owner"] == actor
+            and task["version"] > version
+            and task["claims"] == ["primary"]
+        )
+        assert task["status"] == "refresh"
+    with pytest.raises(HarnessError):
+        engine.refresh(h.store, OTHER, name)
+
+
+def test_native_tool_forms_and_receipt_recovery(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    pair = h.setup_pair()
+    pkt = threads.split(h.store, LEAD, 1, "pair", pair)
+
+    def denied(name: str, fields: Doc) -> bool:
+        return "deny" in str(h.hook("PreToolUse", tool_name=name, tool_input=fields))
+
+    for prefix in ("t3-code.", "mcp__t3_code__", "mcp__t3-code-direct__", ""):
+        assert not denied(prefix + "t3_thread_list", {})
+        assert not denied(prefix + "t3_thread_wait", {"threadId": "beta"})
+        assert not denied(prefix + "t3_thread_configure", {"threadId": "beta"})
+    wrapper = {"ToolName": threads.BATCH, "Arguments": pkt["arguments"]}
+    for outer, extra in [
+        ("mcp__unrelated__tool_call", {}),
+        ("call_mcp_tool", {"ServerName": "foreign"}),
+        ("mcp__t3_code.tool_call", {"server_name": "foreign"}),
+    ]:
+        assert denied(outer, {**wrapper, **extra})
+    assert not denied("t3-code.tool_call", {**wrapper, "ServerName": "t3-code"})
+    assert denied("mcp__t3_code.tool_call", wrapper)
+    name = h.start(pkt)
+    monkeypatch.setenv("T3CODE_THREAD_ID", name)
+    who = actor_for_thread(name)
+    threads.join(h.store, who, pkt["effects"][0])
+    engine.refresh(h.store, who, "source")
+    assert not denied(
+        "mcp__t3-code__t3_thread_send", {"mode": "steer", "threadId": "alpha"}
+    )
+    for action in ("list", "promote_to_steer"):
+        assert not denied("t3-code.t3_queue", {"action": action, "threadId": "alpha"})
+        assert denied("t3-code.t3_queue", {"action": action, "threadId": "unrelated"})
+    assert denied("t3-code.t3_queue", {"action": "cancel", "threadId": "alpha"})
+    assert denied(
+        "t3-code.t3_thread_configure",
+        {"threadId": "alpha", "modelSelection": {"model": "something"}},
+    )
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+    first = h.hook("PostToolUse", tool_name="Read")
+    assert "Check team roster before another start" not in str(first)
+    assert h.hook("PostToolUse", tool_name="Read") == {}
+    assert "team split" in str(h.hook("UserPromptSubmit"))
+    roster = threads.roster(h.store, LEAD, 0, 10, None)
+    assert roster["tasks"][1]["owner_thread"] == name
+    assert roster["tasks"][2]["pending_host"] == "unconfirmed"
+    assert roster["tasks"][2]["next"] == "reconcile_launch"
+
+
+def test_durable_goal_budget_unavailable_and_resolved_target(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    h.send(
+        "settings",
+        operator=True,
+        position=h.snapshot()["position"],
+        model_options={"effort": "high"},
+        budget=1,
+    )
+
+    def route(name: str) -> Doc:
+        return intake.route(
+            h.store,
+            LEAD,
+            dict(
+                intent="new",
+                id=name,
+                generation=1,
+                request="request-" + name,
+                workflow="diagnosis",
+                parent="release",
+                objective="Review bill",
+                done_when="Proof provided",
+            ),
+        )
+
+    response = route("one")
+    assert response["launch"]["arguments"]["modelSelection"] == {
+        "instanceId": "native",
+        "model": "standard",
+        "options": {"effort": "high"},
+    }
+    n = len(h.calls)
+    assert "launch" not in route("one") and len(h.calls) == n
+    assert route("two")["pending"] == "budget" and len(h.calls) == n
+    h.send(
+        "finish",
+        id="one",
+        effect=response["launch"]["effects"][0],
+        outcome="absent",
+        receipt="Confirmed never submitted",
+    )
+
+    def unavailable(store: Store, project: str) -> delivery.Transport:
+        raise HarnessError("team_transport")
+
+    monkeypatch.setattr(delivery, "client", unavailable)
+    assert route("three")["pending"] == "transport"
+    assert [t["id"] for t in h.snapshot()["tasks"]] == [
+        "release",
+        "one",
+        "two",
+        "three",
+    ]
+
+
+def test_join_acknowledges_only_its_own_start_and_never_steers_itself(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = host
+    h.send("settings", operator=True, position=h.snapshot()["position"], delivery=True)
+    pkt = threads.split(h.store, LEAD, 1, "pair", h.setup_pair())
+    with h.store.open(write=True) as db:
+        updates.prepare_outbox(View(h.store, db, LEAD), 100)
+    thread = h.start(pkt)
+    monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+    who = actor_for_thread(thread)
+    joined = threads.join(h.store, who, pkt["effects"][0])
+    with h.store.open(write=True) as db:
+        updates.prepare_outbox(View(h.store, db, LEAD), 100)
+        assert db.execute("SELECT actor FROM outbox").fetchall()[0][0] == LEAD
+        assert (
+            db.execute("SELECT actor FROM outbox WHERE actor=?", (who,)).fetchone()
+            is None
+        )
+        assert (
+            db.execute(
+                "SELECT announced FROM sessions WHERE actor=?", (who,)
+            ).fetchone()[0]
+            == joined["position"]
+        )
+        assert db.execute("SELECT count(*) FROM routes").fetchone()[0] == 2
+        assert not db.execute(
+            "SELECT count(*) FROM seen WHERE actor=?", (who,)
+        ).fetchone()[0]
+    h.send(
+        "extend", operator=True, position=h.snapshot()["position"], reason="new term"
+    )
+    assert threads.join(h.store, who, pkt["effects"][0])["replayed"]

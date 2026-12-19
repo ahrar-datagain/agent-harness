@@ -39,74 +39,97 @@ def child(event: Doc, acp: bool) -> object:
     return event.get("agent_id")
 
 
+def _verb(name: str) -> str:
+    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+
+
+def native(name: str) -> str | None:
+    """Short host names and the documented T3 MCP spellings only."""
+    verb = _verb(name)
+    if verb == name:
+        return verb
+    prefix = name[: -len(verb)].replace("-", "_") if verb else ""
+    if prefix in {
+        "mcp__t3_code__",
+        "mcp__t3_code_direct__",
+        "mcp__t3_code.",
+        "mcp__t3_code_direct.",
+        "t3_code.",
+        "t3_code_direct.",
+    }:
+        return verb
+    return None
+
+
 def tool(event: Doc, acp: bool) -> tuple[str, Doc]:
     raw = event["toolCall"] if acp else event
     name: str = raw["name" if acp else "tool_name"]
     fields: Doc = raw.get("args" if acp else "tool_input", {})
     require(type(name) is str and type(fields) is dict, "tool")
-    while name.rsplit("__", 1)[-1] in _WRAPPERS:
-        wrapped = (
-            fields.get("name")
-            or fields.get("tool")
-            or fields.get("toolName")
-            or fields.get("tool_name")
-            or fields.get("ToolName")
-        )
-        params = fields.get(
-            "arguments",
-            fields.get(
-                "Arguments",
-                fields.get("args", fields.get("input", fields.get("parameters", {}))),
-            ),
-        )
+    trusted = True
+    while _verb(name) in _WRAPPERS:
+        trusted = trusted and native(name) is not None
+        for field in ("ServerName", "serverName", "server_name", "server"):
+            if field in fields:
+                server = fields[field]
+                trusted = (
+                    trusted
+                    and type(server) is str
+                    and server.replace("-", "_") in ("t3_code", "t3_code_direct")
+                )
+        tools = [
+            fields[k]
+            for k in ("name", "tool", "toolName", "tool_name", "ToolName")
+            if k in fields
+        ]
+        require(len(tools) == 1 and type(tools[0]) is str, "tool")
+        values = [
+            fields[k]
+            for k in ("arguments", "Arguments", "args", "input", "parameters")
+            if k in fields
+        ]
+        require(len(values) <= 1, "tool")
+        params: object = values[0] if values else cast(Doc, {})
         if type(params) is str:
             params = json.loads(params, object_pairs_hook=store.unique)
-        require(type(wrapped) is str and type(params) is dict, "tool")
-        name, fields = cast(str, wrapped), cast(Doc, params)
-    return name, fields
+        require(type(params) is dict, "tool")
+        name, fields = tools[0], cast(Doc, params)
+    return (name if trusted else "other." + _verb(name)), fields
 
 
 def read_only(name: str, fields: Doc) -> bool:
-    # Some hosts pass the short tool name inside an MCP wrapper.
-    verb = name.rsplit("__", 1)[-1].rsplit(".", 1)[-1]
+    verb = _verb(name)
+    if verb.startswith("t3_") or verb in ("task_status", "orchestrator_capabilities"):
+        return native(name) is not None and (
+            verb in ticket_tools.MCP_READS
+            or verb
+            in {
+                "t3_thread_list",
+                "t3_thread_wait",
+                "orchestrator_capabilities",
+                "task_status",
+            }
+            or verb == "t3_thread_configure"
+            and "modelSelection" not in fields
+        )
     return (
         ticket_tools.read_only(name, fields)
         or verb in ticket_tools.MCP_READS
-        or verb
-        in {
-            "orchestrator_capabilities",
-            "task_status",
-            "tool_search",
-            "t3_thread_search",
-        }
+        or verb == "tool_search"
     )
 
 
 def launch(name: str) -> bool:
-    return name.rsplit("__", 1)[-1].rsplit(".", 1)[-1].lower() in _LAUNCH
+    return _verb(name).lower() in _LAUNCH
 
 
 def delegate(name: str) -> bool:
-    return name.replace("-", "_") in {
-        "delegate_task",
-        "mcp__t3_code__delegate_task",
-        "mcp__t3_code_direct__delegate_task",
-        "mcp__t3_code.delegate_task",
-        "mcp__t3_code_direct.delegate_task",
-    }
+    return native(name) == "delegate_task"
 
 
 def project_tool(name: str) -> str | None:
-    for tool in ("create_threads", "t3_thread_launch"):
-        if name.replace("-", "_") in {
-            tool,
-            "mcp__t3_code__" + tool,
-            "mcp__t3_code_direct__" + tool,
-            "mcp__t3_code." + tool,
-            "mcp__t3_code_direct." + tool,
-        }:
-            return tool
-    return None
+    verb = native(name)
+    return verb if verb in ("create_threads", "t3_thread_launch") else None
 
 
 def _words(words: list[str]) -> list[str]:

@@ -49,6 +49,11 @@ scope. Do not start workers from raw messages, an assignment count or a timer.
    Give writers disjoint claims. Use `--contributes` where parent acceptance
    depends on completion. Check the effective provider, model, effort, budget
    and project rules before the start. Never silently substitute a model.
+   Scope a model preference for future work to future starts. A project
+   default, the choice saved on a thread and the model executing a run are
+   separate facts. Leave settled thread settings alone unless the user
+   explicitly requests a retrospective change. A model change does not
+   authorize a restart.
 3. Execute the split and native call together from this running lead. In T3
    code mode use the function below with the host's `tools`, the absolute
    enrolled folder, generation, unique stable request key and an array of
@@ -60,7 +65,7 @@ async function startProjectThreads(host, workspace, generation, request, tasks) 
   const valid = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
   if (!Number.isSafeInteger(generation) || generation < 1 || typeof request !== "string" ||
       !valid.test(request) || !Array.isArray(tasks) || !tasks.length ||
-      tasks.some(x => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*@[1-9][0-9]*$/.test(x)))
+      tasks.some(x => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*@[1-9][0-9]*(?::reviewer|:replace)?$/.test(x)))
     throw Error("Use a stable request and current task versions");
   const tool = tasks.length === 1 ? "t3_thread_launch" : "create_threads";
   const invoke = tool === "create_threads"
@@ -116,3 +121,8 @@ lead performs both actions without waiting for the user to carry a packet.
    steer. Include the exact task and version. If a scope changed, ask the
    recipient to refresh, apply and check. Reconcile their actual evidence.
    A steer alone leaves the next lead without that history.
+
+Use `TASK@VERSION:reviewer` for a fresh independent reviewer. Keep the
+existing writer. Use `TASK@VERSION:replace` only after a recorded handback
+or retirement of the writer. A missing presence signal alone is insufficient.
+Check the reviewer and previous participants before counting any approval.

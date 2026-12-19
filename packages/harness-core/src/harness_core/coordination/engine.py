@@ -647,7 +647,22 @@ class Change(View):
     def report(self, d: Doc, t: Doc, seq: int, op: str) -> None:
         name = t["id"]
         stamp = t["version"]
-        require(not t["hold"] and not t["pending"] and not t["stale_evidence"], "held")
+        # A reviewer may start while the author investigates. Reserve the
+        # evaluation seat without pausing unrelated work or accepting a result.
+        starting_review = t["pending"] and all(
+            e["kind"] == "launch" and e["target"] == "@reviewer" for e in t["pending"]
+        )
+        if starting_review:
+            require(
+                op in ("apply", "investigate", "progress", "dispute"),
+                "reviewer_pending",
+            )
+        require(
+            not t["hold"]
+            and (not t["pending"] or starting_review)
+            and not t["stale_evidence"],
+            "held",
+        )
         if op in ("assess", "review"):
             require(
                 t["reviewer"] == self.actor and t["author"] != self.actor, "reviewer"

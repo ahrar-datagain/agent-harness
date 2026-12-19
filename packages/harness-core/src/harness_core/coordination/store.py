@@ -251,18 +251,20 @@ def require(ok: object, reason: str = "invalid") -> None:
         raise HarnessError("team_" + reason)
 
 
-def canonical(value: object) -> str:
+def canonical(value: object, *, ensure_ascii: bool = False) -> str:
     return json.dumps(
         value,
-        ensure_ascii=False,
+        ensure_ascii=ensure_ascii,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
     )
 
 
-def digest(value: object) -> str:
-    return hashlib.sha256(canonical(value).encode()).hexdigest()
+def digest(value: object, *, ensure_ascii: bool = False) -> str:
+    return hashlib.sha256(
+        canonical(value, ensure_ascii=ensure_ascii).encode()
+    ).hexdigest()
 
 
 def unique(pairs: list[tuple[str, Any]]) -> Doc:

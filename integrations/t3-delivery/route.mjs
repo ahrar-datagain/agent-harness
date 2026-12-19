@@ -20,11 +20,22 @@ async function projectThreads(call, input) {
     requireState(Array.isArray(input.actors) && wanted.size === input.actors.length &&
       input.actors.every(a => /^[0-9a-f]{64}$/.test(a)));
     const states = {};
+    const starts = {};
+    const slots = new Map(), titles = new Map();
+    for (const [effect, expected] of Object.entries(input.starts ?? {})) {
+      requireState(/^[a-f0-9]{64}$/.test(effect) && /^[a-f0-9]{64}$/.test(expected.batch) &&
+        Number.isSafeInteger(expected.slot) && expected.slot >= 0);
+      if (expected.tool==="create_threads") slots.set(expected.batch+":"+expected.slot, effect);
+      else {
+        requireState(expected.tool==="t3_thread_launch" && expected.slot===0 && expected.batch===effect);
+        titles.set(effect.slice(0,16),effect);
+      }
+    }
     let cursor;
     const seen = new Set();
     // Restrict the host scan to current runs. An absent worker is unconfirmed,
     // never implicitly successful, free to replace or safe to wake.
-    while (wanted.size) {
+    while (wanted.size || slots.size || titles.size) {
       const page = await call("t3_thread_list", {
         projectId, includeSubagents: true, settled: false,
         statuses: ["preparing", "queued", "starting", "running", "waiting"],
@@ -33,21 +44,33 @@ async function projectThreads(call, input) {
       requireState(page.projectId === projectId && Array.isArray(page.threads));
       for (const row of page.threads) {
         requireState(row.projectId === projectId && typeof row.threadId === "string");
+        if (row.settled || row.archived) continue;
         const id = actor(row.threadId);
-        if (row.settled || row.archived || !wanted.delete(id)) continue;
-        states[id] = row.status;
+        if (wanted.delete(id)) states[id] = row.status;
+        if (row.createdBy!=="agent" || row.creationSource!=="mcp" || row.relationshipToParent!==null) continue;
+        // A live match helps locate an uncertain start. Only join may attest
+        // origin and assign ownership. No raw thread ids escape this lookup.
+        const batch=row.threadId.startsWith("thread:mcp:");
+        const index=batch ? slots : titles;
+        const key=batch ? row.threadId.split(":").slice(-2).join(":") :
+          row.threadId.startsWith("mcp:launch:") && row.title?.startsWith("Project · ") && row.title.slice(-16);
+        const effect=index.get(key);
+        if (effect) {
+          starts[effect]=row.status;
+          index.delete(key);
+        }
       }
       if (page.nextCursor === null) break;
       cursor = page.nextCursor;
       requireState(Number.isSafeInteger(cursor) && cursor >= 0 && !seen.has(cursor));
       seen.add(cursor);
     }
-    return {states};
+    return {states,...(input.starts ? {starts} : {})};
   }
   requireState((purpose === "lead" || purpose === "join") &&
     typeof threadId === "string" && threadId.trim());
   const joining = purpose === "join";
-  const {thread, items} = await call("t3_thread_read", {
+  const {thread, items, recentRuns} = await call("t3_thread_read", {
     threadId, view: "messages", limit: 1, runLimit: 1,
     ...(joining ? {afterPosition: -1, maxCharsPerItem: 20000} : {maxCharsPerItem: 1}),
   });
@@ -55,7 +78,10 @@ async function projectThreads(call, input) {
     thread.status === "running" && thread.activeRunId && !thread.settled && !thread.archived &&
     thread.worktreePath === null && thread.relationshipToParent === null &&
     !thread.delegatedFrom && !thread.readOnly);
-  const result = {actor: actor(threadId), projectId, run: hash(thread.activeRunId)};
+  const current=recentRuns?.find(r => r.runId===thread.activeRunId);
+  const result = {actor: actor(threadId), projectId, run: hash(thread.activeRunId),
+    model: thread.model, provider:thread.providerInstanceId,
+    ...(current ? {executedModel:current.executedModel||null, requestedModel:current.model} : {})};
   if (!joining) return result;
   const first = items?.[0];
   requireState(thread.createdBy === "agent" && thread.creationSource === "mcp" &&
@@ -65,7 +91,6 @@ async function projectThreads(call, input) {
     typeof first.text === "string" && first.text.startsWith("Harness project assignment."));
   return {
     ...result, sender: actor(first.senderThreadId), prompt: hash(first.text),
-    provider: thread.providerInstanceId, model: thread.model,
   };
 }
 

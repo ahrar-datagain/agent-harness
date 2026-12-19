@@ -6,6 +6,8 @@ cannot trigger a launch. A host must still apply its native delegation policy.
 
 from __future__ import annotations
 
+from harness_core.errors import HarnessError
+
 from . import threads
 from .commands import check_fields
 from .engine import Change
@@ -50,16 +52,7 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
             body["contributes"] = True
     doc: Doc = {**body, "op": op}
     check_fields(doc)
-    instance = None
-    ready_to_split = (
-        op == "plan" and doc.get("parent") and not doc.get("owner") and not operator
-    )
-    if ready_to_split:
-        with store.open() as db:
-            previous = View(store, db, who)
-            use_native = previous.lead and threads.enabled(previous)
-        if use_native:
-            instance = threads.verify_lead(store, who, doc["generation"])
+    native = False
     with store.open(write=True) as db:
         v = Change(store, db, who, operator=operator)
         if op == "correct":
@@ -98,10 +91,11 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
         if op == "challenge":
             result["scope_change"] = "proposed"
         result["intent"] = intent
+        native = op == "plan" and not operator and v.lead and threads.enabled(v)
         if (
             intent in ("new", "slice")
             and not result["replayed"]
-            and (instance is not None or v.meta["routing"] == "linked")
+            and (native or v.meta["routing"] == "linked")
             and doc.get("parent")
             and not doc.get("owner")
         ):
@@ -109,28 +103,57 @@ def route(store: Store, who: str, packet: Doc, *, operator: bool = False) -> Doc
             if task["waiting"] or task["stale_evidence"]:
                 result["pending"] = "dependencies"
                 return result
-            if instance is not None:
-                require(instance == v.meta["instance"], "policy")
+            if native:
                 if not task["read_only"] and not task["claims"]:
                     result["pending"] = "claims"
                     return result
-                result["launch"] = threads.reserve(
-                    v,
-                    digest(["project-intake", doc["request"]]),
-                    [(doc["id"], task["version"])],
-                    doc["generation"],
-                )
-                result["position"] = result["launch"]["position"]
-                return result
-            # Reserve the slot in the same commit, before any adapter runs.
-            launch: Doc = {
-                "op": "dispatch",
-                "id": doc["id"],
-                "generation": doc["generation"],
-                "request": digest(["dispatch", doc["request"]]),
-                "version": task["version"],
-            }
-            reserved = v.execute(launch, "dispatch")
-            result["launch"] = reserved
-            result["position"] = reserved["position"]
-        return result
+                if task["questions"] or any(
+                    x.get("goal", {}).get("held") for x in task["needs"]
+                ):
+                    result["pending"] = "dependencies"
+                    return result
+                if (
+                    v.meta["budget"] is not None
+                    and db.execute(
+                        "SELECT count(*) FROM effects WHERE state='pending' AND kind='launch'"
+                    ).fetchone()[0]
+                    >= v.meta["budget"]
+                ):
+                    result["pending"] = "budget"
+                    return result
+            else:
+                # Reserve the slot in the same commit, before any adapter runs.
+                launch: Doc = {
+                    "op": "dispatch",
+                    "id": doc["id"],
+                    "generation": doc["generation"],
+                    "request": digest(["dispatch", doc["request"]]),
+                    "version": task["version"],
+                }
+                reserved = v.execute(launch, "dispatch")
+                result["launch"] = reserved
+                result["position"] = reserved["position"]
+        else:
+            return result
+    if native:
+        # The goal is durable even if the host is offline. The following
+        # transaction rechecks the exact scope after read-only preflight.
+        try:
+            result["launch"] = threads.split(
+                store,
+                who,
+                doc["generation"],
+                digest(["project-intake", doc["request"]]),
+                [(doc["id"], task["version"])],
+            )
+            result["position"] = result["launch"]["position"]
+        except (HarnessError, OSError, TimeoutError, ValueError, TypeError) as exc:
+            result["pending"] = (
+                exc.code.removeprefix("team_")
+                if isinstance(exc, HarnessError)
+                else "transport"
+            )
+            result["next"] = (
+                "Plan saved. Reconcile this request with team roster before a later split."
+            )
+    return result
