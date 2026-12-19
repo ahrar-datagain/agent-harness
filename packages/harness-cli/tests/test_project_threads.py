@@ -235,10 +235,33 @@ def test_single_intent_auto_route_and_lead_pressure(
     assert not h.calls
     with pytest.raises(HarnessError, match="team_split_first"):
         h.plan("take-over", owner="self")
-    h.plan("narrow", owner="self", retain_reason="Exclusive integration step")
+    _, version = h.plan(
+        "narrow", owner="self", retain_reason="Exclusive integration step"
+    )
+    with h.store.open() as db, pytest.raises(HarnessError, match="team_assess_first"):
+        updates.history(View(h.store, db, LEAD), "narrow")
+    engine.refresh(h.store, LEAD, "narrow")
+    h.send(
+        "investigate",
+        id="narrow",
+        version=version,
+        note="A handoff could change the current job",
+        exposure="informed",
+        trace={
+            "producer": "Runner",
+            "consumer": "Operator",
+            "test": "Recover one existing job",
+        },
+        evidence="Observed original run",
+        counterexample="A second worker could hold the same claim",
+        reconsider="Claim is released",
+    )
     with h.store.open() as db:
         history = updates.history(View(h.store, db, LEAD), "narrow")
         assert "Exclusive integration step" in str(history)
+    _, free = h.plan("waiting")
+    with pytest.raises(HarnessError, match="team_split_first"):
+        h.send("assign", id="waiting", owner="self", version=free)
     intent = {
         "intent": "new",
         "id": "search",

@@ -479,12 +479,7 @@ class Change(View):
                 )
         return writer, judge
 
-    def create(self, d: Doc, name: str, seq: int) -> None:
-        role = d.get("owner")
-        if role == "lead":
-            require(d.get("workflow") == "cleanup", "cleanup_owner")
-            role = self.meta["lead"]
-        owner, reviewer = self.members(role, d.get("reviewer"))
+    def retention(self, d: Doc, owner: str | None) -> None:
         if "retain_reason" in d:
             require(self.lead and owner == self.actor, "lead_only")
         if (
@@ -497,6 +492,14 @@ class Change(View):
 
             if threads.enabled(self) and threads.busy(self):
                 require(d.get("retain_reason"), "split_first")
+
+    def create(self, d: Doc, name: str, seq: int) -> None:
+        role = d.get("owner")
+        if role == "lead":
+            require(d.get("workflow") == "cleanup", "cleanup_owner")
+            role = self.meta["lead"]
+        owner, reviewer = self.members(role, d.get("reviewer"))
+        self.retention(d, owner)
         parent = d.get("parent")
         if parent is not None:
             require(not self.one(key(parent))["cancelled"], "cancelled")
@@ -563,6 +566,8 @@ class Change(View):
                     (name,),
                 )
         else:
+            if d.get("op") == "assign" and row.get("workflow") != "cleanup":
+                self.retention(d, owner)
             if row.get("lead_duty"):
                 self.db.execute("UPDATE mandates SET lead_duty=0 WHERE task=?", (name,))
             if "previous_reviewer" in d:
