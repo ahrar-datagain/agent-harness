@@ -40,9 +40,156 @@ interactive terminal with no agent markers, use `harness team --operator`
 before commands that require operator control. For example, an operator
 can initialize a project with an explicit `--lead ID`.
 
+## Protect a requested outcome
+
+On return run `harness team catch-up`, `harness team deadlines` and
+`harness team inbox`. The first two report the visible page at the current
+position. Pass that position back as `--position` to detect a changed project
+between pages. Use the returned `next` as `--after` for catch-up and as
+`--cursor` for deadlines or impact, including after an empty page.
+
+Use `plan` for a new commitment and `protect` to adopt a basic assignment at
+its current version. A plan preserves the original objective, acceptance
+test and source. Only an interactive operator may replace these criteria,
+remove required dependencies or cancel the plan. A lead can propose a
+change, add a prerequisite or pause an unsafe attempt. Keep the source
+reference short enough to follow back to the real instruction.
+
+For example, the lead wants to know whether a tested release reaches the
+last required workload in under ten minutes. The time starts at the source
+push. Start a protected assignment with separate writer and reviewer
+identities. Replace all example versions and times with the ones observed.
+
+```sh
+harness team plan release --generation 1 --source request-12 \
+  --workflow delivery --owner "$writer" --reviewer "$reviewer" \
+  --objective "Serve the tested revision on the QA system" \
+  --done-when "The final required workload serves it less than ten minutes after push" \
+  --metric '{"name":"Time to serving","unit":"seconds","rule":"below","target":600,"from":"push","to":"serving"}'
+harness team requirements delivery
+```
+
+In the assigned session, investigate from the evidence before comparing
+earlier interpretations. For a first version of 2 the writer might run
+
+```sh
+harness team refresh release
+harness team investigate release --generation 1 --version 2 --exposure fresh \
+  --note "Queued work could dominate the delay" --evidence timeline-1 \
+  --trace '{"producer":"push","consumer":"worker","test":"compare queue time with actual processing"}' \
+  --counterexample "The worker may be busy compressing a backup" \
+  --reconsider "CPU usage and upload timestamps cover the delay"
+harness team apply release --generation 1 --version 2 --stance revise \
+  --note "Measure compression on a representative backup" --evidence sample-2
+harness team check release --version 2
+```
+
+The original finding survives later progress. Declare `informed` when you
+already saw advice. Harness can withhold proposed solutions and check known
+prior exposure in this project. It cannot establish what someone learned
+elsewhere. A constraint needs an observation and a condition for revisiting
+it. A provider preference or elapsed time supplies no release authority.
+
+Keep the stage explicit. `progress` accepts `--stage` with `--revision`
+and `--evidence`. The available stages are prototype, source, tested,
+integrated, deployed, observed and certified. Each describes a reported
+milestone. A timed delivery requires a separate observation.
+
+```sh
+harness team measure release --generation 1 --version 2 --revision build-7 \
+  --environment QA --evidence trace-7 \
+  --timing '{"from":{"event":"push","at":"2030-01-02T09:00:00Z","source":"push-7"},"to":{"event":"serving","at":"2030-01-02T09:09:25Z","source":"last-worker-7"}}'
+```
+
+The clock uses both offset-aware timestamps, with up to six fractional
+digits. Timed units are microseconds, milliseconds, seconds, minutes and
+hours. Optional `spans` have a name, source and timestamps in `from` and
+`to`. Overlaps count once. Uncovered time remains visible. Compare like
+workloads. A workflow creation timestamp may only approximate an actual
+push. Record a proxy honestly and keep the original measurement open.
+
+Misses stay in history. On a pass, use the returned position as
+`$measurement`. The environment, input version, revision and latest
+measurement must agree. For other metrics the proof contains the integer
+`measured`. Supported comparisons are below, at_most, at_least and exact.
+
+```sh
+harness team submit release --generation 1 --version 2 --measurement "$measurement" \
+  --result "All required workloads serve build-7" --evidence trace-7 \
+  --outcome-proof '{"revision":"build-7","environment":"QA","receipt":"job-7","observed":"All workloads passed","next_reader":"browser-7"}'
+```
+
+The independent reviewer records `assess` against the exact submission
+with `--exposure fresh`, evidence, a first note, counterexample and
+reconsideration condition. After comparing results use `review` with
+the same submission, verdict, reason, `--stance retain` or `revise`,
+and evidence. A reviewer already involved may return findings with
+`--exposure informed`. Independent acceptance requires a fresh eligible
+reviewer. Check the original source for every material claim. Strings in a
+receipt cannot prove that a test ran.
+
+### Choose the right proof
+
+| Workflow | What a reviewer needs |
+| --- | --- |
+| change | Revision, regression case, observed result and next reader |
+| diagnosis | Reproduction, cause, contrary test and next action under read-only access |
+| delivery | Actual revision, environment, destination receipt, observation and next reader |
+| journey | Persona, task, visible and persisted results, next reader, failure, retry and denial checks |
+| cleanup | Read-only inventory, producer, current callers, retention and explicit next action |
+
+Use `harness team requirements WORKFLOW` for the precise JSON fields.
+Journey scores include active time and waiting in milliseconds, actions,
+repeated entries and backtracks before and after the change. Label synthetic
+results explicitly. Use the [operator evidence workflow](../skills/workflow-ux/SKILL.md)
+when the repository requires independent evidence.
+
+### Disagreement, interruption and recovery
+
+- Use `challenge TASK --version V --generation N` with reason, evidence and
+  reconsideration condition. A separate responder uses `answer` with the
+  challenge position, note and evidence. The challenger uses `resolve`
+  with both `--challenge` and the exact `--reply` position, reason and
+  evidence. Other open objections survive. Recheck replies after an
+  input change. An operator can resolve an orphaned objection. A successor
+  may resolve a retired lead's objection if someone else supplied the answer.
+- While other interpretations are hidden, `examine` records a first
+  assessment and opens the questions for that actor. This makes later
+  review informed. Use `history TASK` to trace evidence within your role.
+- Use `return TASK` for unfinished work with reason, evidence and
+  `--next-action`. Reconcile pending attempts first. A lead can reassign
+  and `resume` after the hold is addressed. Silence or a stopped thread
+  cannot establish that the outcome succeeded.
+
+### Recurring cleanup
+
+Give the role a real deadline and a separate reviewer. Use `--owner lead`
+for a duty that transfers with leadership or give a specific agent identity.
+
+```sh
+harness team plan inventory --generation 1 --source maintenance-policy \
+  --workflow cleanup --owner lead --reviewer "$reviewer" \
+  --due 2030-01-02T12:00:00Z --cadence-hours 24 \
+  --objective "Make the current checkout obvious to a new worker" \
+  --done-when "Classify each copy, find its producer and check current callers"
+```
+
+Use `check TASK --version V --read-only` for cleanup and diagnosis.
+They cannot acquire edit claims or authorize external actions. Keep
+worktrees, local-only work and recovery evidence separate from disposal
+candidates. Verify the default path a new user actually takes. Reconcile
+`total = keep + uncertain + candidates` and report how to prevent recurrence.
+An independent pass schedules the next review on the original cadence.
+The next eligible reader sees `cleanup_due` and uses `renew` with the
+current version, generation and `--last-pass` identifier. Missed intervals
+do not manufacture successful reviews. No timer, worker launch or file
+deletion occurs. Any disposal needs its own specific authorization.
+
 ## Route work once
 
-Assume a new example project at generation 1 and the worker and reviewer
+The following compatibility example uses basic `work` assignments. They
+remain unprotected until adopted. Assume a new example project at
+generation 1 and the worker and reviewer
 identities in `$writer` and `$reviewer`. Read actual positions and versions
 from the command output. They advance independently of the lead generation.
 
@@ -61,6 +208,16 @@ harness team label --generation 1 --member "$writer" --label Scheduler
   another task. A shared `--needs` topic invalidates every affected consumer
   when revised. Dependents use the newest applicable revision even if the
   delivery of a notification is late. Cyclic prerequisites are rejected.
+- Use `plan --parent ID --contributes` or intake intent `slice` for work
+  required to achieve a protected goal. The contributor receives the
+  outcome and measurement boundaries. The parent waits for that
+  contribution's independent pass. An ordinary child stays separate.
+- To specify an interface exactly, use `topic --origin interface --contract`
+  with a JSON object of field names and values. Each worker supplies the
+  corresponding map keyed by topic in `apply --interfaces`, then a map
+  such as `{"mapping":{"version":2,"receipt":"combined-run-4"}}` in
+  `submit --integration`. Use `impact mapping` to see current visible
+  consumers, reported application, disputes and combined-test evidence.
 - Use the same claim ID for a shared function, interface, migration or file.
   A conflicting claim rolls back the entire change. Claims coordinate work.
   They do not infer ownership of every path from a shell command.
@@ -83,7 +240,9 @@ printf '%s\n' '{"intent":"question","id":"schedule"}' | harness team intake
 printf '%s\n' '{"intent":"new","id":"inventory","parent":"schedule","objective":"Trace old copies","done_when":"Account for every copy","generation":1,"request":"request-3"}' | harness team intake
 ```
 
-Other intake intents are `continue`, `correction`, `clarification`, `hold`
+The `new` and `slice` intents create a protected plan. They default to
+the change workflow with the request ID as source. Other intake intents
+are `continue`, `correction`, `clarification`, `hold`
 and `shared`. They use the fields of the corresponding `correct`, `pause`
 or `topic` command. The agent classifies the request. A raw prompt cannot
 execute a tool. For private inputs, `harness team record` accepts a JSON
@@ -145,8 +304,9 @@ To change only the reviewer, keep the same owner and include
 `--previous-reviewer` with the prior reviewer's identity on `assign`.
 The writer keeps their revision and the new reviewer sees the existing
 submission. A retired reviewer can be replaced while work continues.
-A project may waive independent review for
+A project may waive independent review for basic
 work where its rules permit that choice. The result then says reported.
+Assign a reviewer before relying on it as a prerequisite.
 Release authorization stays separate. Use `release` after completion to
 free resource claims. Reclaim them before revising that work.
 
@@ -174,7 +334,9 @@ It is an offline snapshot. Search by task, participant, input or ticket,
 filter the queue and follow links between tasks. Back returns to the
 original selection with filters intact. Expand the policy summary to
 check delivery coverage and unresolved actions before a handover.
-Regenerate after a change.
+Regenerate after a change. Snapshots show open items by default.
+Add `--include-closed` for the complete history of verified and cancelled
+work. This explicit export can be large. Prefer paged reads for routine checks.
 It makes no remote requests. A previously exported file cannot be revoked.
 
 The CLI pages by stable positions. Follow `next` with `--after` on boards
@@ -187,7 +349,7 @@ acting, even after reading a notice.
 
 ## Lead terms and project settings
 
-Run `harness team --operator configure` to change the term, routing,
+Run `harness team --operator configure` to change the term, advance notice, routing,
 successor, model choice, simultaneous pending launches, independent review
 and active delivery. Changes use the project position displayed on read.
 A stale configuration form cannot overwrite a newer decision.
@@ -205,10 +367,18 @@ another person or wake a settled thread. An operator can name a successor
 before expiry. A lead can initiate an early transfer to that nominee with
 `handover`. If no successor is available, the project reports the hold.
 An operator can explicitly `extend` the term with a reason.
+By default the next covered provider event warns one hour before a lead or
+task deadline. Use `settings --notice-hours` to adjust the warning. Overdue
+tasks name the lead as escalation contact. A dormant provider needs an
+external event before it can display a new warning.
 
 1. The successor runs `harness team inspect` and reconciles pending jobs,
    claims, unfinished reviews, scope changes and personal permissions.
 2. Run `harness team accept --generation N --position P` as that successor.
+   When `transfer.confirmation_required` is true, also pass `--cut` with
+   the inspected digest, `--note` with your own next checks and
+   `--counterexample` with an assumption to challenge. Never repeat a
+   running action just to renew its receipt.
    Changes to ownership, evidence, assignments, settings or jobs since
    inspection require another read. Ordinary progress alone can proceed.
    When the receipt contains `progress_since`, use that position with

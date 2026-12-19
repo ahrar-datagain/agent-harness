@@ -133,7 +133,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Local interactive operator control. Unavailable in agent sessions.",
     )
-    root.epilog = "Start with init. On return, read brief and inbox. For a graph, use board --html."
+    root.epilog = "On return, read catch-up, deadlines and inbox. Use plan for new outcomes. For a private graph, use board --save."
     sub = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name: str, help_text: str) -> argparse.ArgumentParser:
@@ -157,6 +157,11 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--tenant")
     init.add_argument("--project-key")
     board = add("board", "Show the dependency and ownership view.")
+    board.add_argument(
+        "--include-closed",
+        action="store_true",
+        help="Include verified and cancelled history in a private HTML snapshot.",
+    )
     formats = board.add_mutually_exclusive_group()
     formats.add_argument(
         "--html",
@@ -445,6 +450,7 @@ def run(argv: Sequence[str]) -> int:
             root = locate(conf, root)
         store = Store(conf, root)
         result: Doc
+        notify = False
         if cmd == "init":
             require(args.lead is None or args.operator, "operator")
             result = commands.initialize(
@@ -462,6 +468,7 @@ def run(argv: Sequence[str]) -> int:
                 store, who, args.id, expected_ticket=ticket, ticket_receipt=pin
             )
             team_gate.remember_selection(store, who, result)
+            notify = bool(result.get("ticket_changed"))
         elif cmd == "inspect":
             result = engine.handover(store, who, operator=args.operator)
         elif cmd == "connect":
@@ -499,28 +506,7 @@ def run(argv: Sequence[str]) -> int:
                 if cmd == "intake"
                 else engine.execute(store, who, d, operator=args.operator)
             )
-            if not result.get("unchanged") and not result["replayed"]:
-                with store.open() as db:
-                    enabled = db.execute("SELECT delivery FROM project").fetchone()[0]
-                if enabled:
-                    # Preserve the committed receipt even on transport failure.
-                    print(canonical(result), flush=True)
-                    try:
-                        feedback = delivery.relay(store, who, operator=args.operator)
-                        print(canonical({"relay": feedback}), file=sys.stderr)
-                    except (
-                        HarnessError,
-                        OSError,
-                        ValueError,
-                        TypeError,
-                        subprocess.SubprocessError,
-                        sqlite3.Error,
-                    ):
-                        print(
-                            "Delivery pending. Reconcile with harness team inbox.",
-                            file=sys.stderr,
-                        )
-                    return 0
+            notify = not result.get("unchanged") and not result["replayed"]
         else:
             if cmd == "check":
                 team_gate.ticket_pin(store, key(args.id), who)
@@ -571,9 +557,16 @@ def run(argv: Sequence[str]) -> int:
                 else:
                     from harness_core.coordination import board
 
+                    exporting = args.html or args.save
+                    require(exporting or not args.include_closed, "fields")
                     result = v.board(
-                        args.after, args.limit, complete=args.html or args.save
+                        args.after,
+                        args.limit,
+                        complete=exporting,
+                        active=exporting and not args.include_closed,
                     )
+                    if exporting:
+                        result["open_only"] = not args.include_closed
                     if args.save:
                         from harness_core import files
 
@@ -585,7 +578,28 @@ def run(argv: Sequence[str]) -> int:
                     if not args.json:
                         print(board.html(result) if args.html else board.text(result))
                         return 0
-        print(canonical(result))
+        # A committed receipt must survive a notification failure. Never
+        # repeat the originating change in order to retry the relay.
+        print(canonical(result), flush=True)
+        if notify:
+            try:
+                with store.open() as db:
+                    enabled = db.execute("SELECT delivery FROM project").fetchone()[0]
+                if enabled:
+                    feedback = delivery.relay(store, who, operator=args.operator)
+                    print(canonical({"relay": feedback}), file=sys.stderr)
+            except (
+                HarnessError,
+                OSError,
+                ValueError,
+                TypeError,
+                subprocess.SubprocessError,
+                sqlite3.Error,
+            ):
+                print(
+                    "Delivery pending. Reconcile with harness team inbox.",
+                    file=sys.stderr,
+                )
         if cmd == "deliver" and any(
             result[k] for k in ("queued", "deferred", "uncertain", "more", "pending")
         ):

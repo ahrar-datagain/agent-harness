@@ -199,7 +199,7 @@ def _notice(
         )
         if event == "SessionStart":
             greeting.append(
-                "Resume with harness team catch-up and harness team deadlines. Keep the requested outcome. Check source evidence independently. A lead proposal may be challenged. Record contrary evidence with harness team challenge."
+                "Resume with harness team catch-up and harness team deadlines. Preserve the user's whole outcome and measurement boundaries. Trace the producer, consumers and a disconfirming test before comparing proposals. Let evidence determine the scope of the fix. A lead coordinates files and releases. Challenge unsupported constraints with harness team challenge."
             )
         if (
             v.lead
@@ -218,7 +218,11 @@ def _notice(
                 f"Lead term ends {v.overview()['due']}. Check the successor and unresolved actions before transfer."
             )
             greeting.append(
-                "Resume current assignments with harness team board. Answer questions directly. Route separate outcomes with harness team intake only when authorized. Preserve the source of each instruction and reconcile pending actions before retrying."
+                "Answer questions directly. Use harness team plan for protected outcomes. With team intake use new for separate work and slice for a required contribution. Keep source, local tests and live results separate. Check team impact on shared changes, return unfinished work explicitly and reconcile pending jobs before retrying."
+            )
+        if event == "SessionStart" and not v.meta["delivery"]:
+            greeting.append(
+                "Direct T3 notices are off. Share relevant findings with authorized active peers and verify delivery. Do not equate an inbox receipt with application."
             )
         if v.frozen and (v.lead or who == v.meta["successor"]):
             greeting.append(DUE)
@@ -235,6 +239,15 @@ def _notice(
             if row["read_only"]:
                 greeting.append(
                     "Read-only responsibility. Report evidence through Harness. No edits or deletion."
+                )
+            if row["workflow"] and row["status"] in (
+                "read",
+                "investigate",
+                "refresh",
+                "changes_requested",
+            ):
+                greeting.append(
+                    f"Read harness team requirements {row['workflow']} for this assignment. Keep proposals separate from the owner's instructions."
                 )
             if row["status"] in (
                 "investigate",

@@ -79,7 +79,12 @@ one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-pr
 ## Optional checks and shared rules
 
 For ongoing work with several agents, [set up project coordination](docs/coordination.md).
-`harness team board` groups tasks, shared inputs, owners and open decisions.
+`harness team catch-up` shows outstanding work and `harness team board --save`
+creates a private interactive handover. Use `harness team plan` to preserve
+the requested outcome and the evidence it needs. A recurring cleanup plan
+identifies obsolete material and its callers without removing anything.
+Use `harness team impact TOPIC` to follow a correction through its consumers,
+from notice to application and independent verification.
 The optional workspace hooks restore context and can pause edits on stale work.
 Lead terms default to 24 hours. An accepted handover keeps existing job identities.
 
@@ -92,6 +97,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
 | Resume a private handoff across devices and check exact media versions. | `uv run harness records --help` | [Private work records](docs/work-records.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
+| Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |

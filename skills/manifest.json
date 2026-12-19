@@ -97,14 +97,14 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 3998,
+        "bytes": 4257,
         "path": "SKILL.md",
-        "sha256": "aef048b13e51a5b531e40093e2ad3728f7d180afd17288786dead6bb1342c9f2"
+        "sha256": "1cf26bd81a450b95fc2e95bbdabc35c261ee8b9119e31eeb110902ead0b13dce"
       },
       {
-        "bytes": 3350,
+        "bytes": 5863,
         "path": "references/coordination.md",
-        "sha256": "8b0bcd3233d5154e3f1969a48272e0c915ae82d078659b1322c54e906bd9210c"
+        "sha256": "96089ec82dd242480c0e9e587b4bd18bc2f1c852dd16e6fb658c72d0566b6d70"
       },
       {
         "bytes": 2089,

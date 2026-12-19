@@ -871,7 +871,7 @@
         return actor(t) + " · " + steps[t.status];
       }
       $("title").textContent = p.workspace;
-      $("subtitle").textContent = tasks.length + " visible tasks · Project position " + p.position;
+      $("subtitle").textContent = tasks.length + (p.open_only ? " open tasks" : " visible tasks") + " · Project position " + p.position;
       $("subtitle").append(el("br"), el("small", "Snapshot · " + date(p.observed_at)));
       $("term").classList.toggle("hold", p.state !== "active");
       $("term").append(
@@ -1472,7 +1472,8 @@
             .toLowerCase()
             .includes(query),
         );
-        const groups = ["All", "Needs attention", "Review", "Working", "Waiting", "Closed"];
+        const groups = ["All", "Needs attention", "Review", "Working", "Waiting"];
+        if (!p.open_only) groups.push("Closed");
         for (const g of groups) {
           let count = g === "All" ? filtered.length : filtered.filter((t) => phase(t) === g).length;
           const button = btn(g, () => {

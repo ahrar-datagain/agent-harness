@@ -6,7 +6,11 @@ description: "Use to coordinate linked tasks, route a changed decision to affect
 # Lead handoff
 
 In an enrolled project start with `harness team brief` and
-`harness team inbox`. Follow the [coordination workflow](references/coordination.md)
+`harness team inbox`. On versions with `team catch-up`, check it and
+`harness team deadlines` for obligations outside the last conversation.
+Protect the whole user outcome before assigning work. Keep an investigator's
+first assessment independent of recommendations from the lead.
+Follow the [coordination workflow](references/coordination.md)
 when the team command is available. If project state is unavailable, state
 the gap and recover it before issuing another assignment or repeating work.
 

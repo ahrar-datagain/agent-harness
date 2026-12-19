@@ -909,6 +909,7 @@ def refresh(
             "retired",
         )
         require(not v.lead or not v.frozen, "handover")
+        previous_position = v.meta["updated"]
         if row["owner"] == who:
             require(
                 row["ticket"] == expected_ticket
@@ -964,7 +965,15 @@ def refresh(
             ON CONFLICT(actor) DO UPDATE SET task=excluded.task""",
             (who, name),
         )
-        return {**v.overview(), "task": v.one(name)}
+        return {
+            **v.overview(),
+            "task": v.one(name),
+            **(
+                {"ticket_changed": True}
+                if previous_position != v.meta["updated"]
+                else {}
+            ),
+        }
 
 
 def handover(store: Store, who: str, *, operator: bool = False) -> Doc:

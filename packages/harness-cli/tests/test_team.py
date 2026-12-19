@@ -391,7 +391,9 @@ def test_live_ticket_fence_between_team_reads(
     assert main(["tk", "refresh", "EX-1"]) == 0
     with pytest.raises(HarnessError):
         team_gate.before(s, who)
+    capsys.readouterr()
     assert main(["team", "refresh", "unit"]) == 0
+    assert json.loads(capsys.readouterr().out)["ticket_changed"] is True
     with pytest.raises(HarnessError):
         team_gate.before(s, who)
     assert (
@@ -1400,3 +1402,130 @@ def test_non_current_deadline_appears_once_even_without_new_input(folder: Path) 
     assert "deadline window" in read() and read() == "{}"
     timer.set((start + 3701) * 10**9)
     assert "deadline window" in read() and read() == "{}"
+
+
+def test_typed_clock_and_receipt_roundtrip_in_the_real_cli(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def call(*args: str, exit: int = 0) -> Doc:
+        assert main(["team", *args]) == exit
+        output = capsys.readouterr()
+        return json.loads(output.err if exit else output.out)
+
+    call("init", "--name", "Example")
+    generation = ["--generation", "1"]
+    goal = {
+        "name": "Serving",
+        "unit": "seconds",
+        "rule": "below",
+        "target": 600,
+        "from": "push",
+        "to": "serving",
+    }
+    version = call(
+        "plan",
+        "ship",
+        *generation,
+        "--workflow",
+        "delivery",
+        "--owner",
+        "self",
+        "--source",
+        "goal-1",
+        "--reviewer",
+        actor_for_thread("review"),
+        "--objective",
+        "Serve release",
+        "--done-when",
+        "Confirmed live",
+        "--metric",
+        json.dumps(goal),
+    )["version"]
+    current = [*generation, "--version", str(version)]
+    call("refresh", "ship")
+    assert (
+        call("check", "ship", "--version", str(version), exit=3)["code"]
+        == "team_investigate"
+    )
+    call(
+        "investigate",
+        "ship",
+        *current,
+        "--exposure",
+        "informed",
+        "--note",
+        "Build dominates",
+        "--evidence",
+        "trace",
+        "--counterexample",
+        "Check waiting",
+        "--reconsider",
+        "Long queue",
+        "--trace",
+        json.dumps(
+            {"producer": "push", "consumer": "worker", "test": "time all intervals"}
+        ),
+    )
+    call(
+        "apply",
+        "ship",
+        *current,
+        "--stance",
+        "revise",
+        "--note",
+        "Include waiting",
+        "--evidence",
+        "queue",
+    )
+    assert call("check", "ship", "--version", str(version))["status"] == "working"
+    timing = {
+        "from": {"at": "2030-01-02T09:00:00Z", "event": "push", "source": "push-7"},
+        "to": {
+            "at": "2030-01-02T09:09:25Z",
+            "event": "serving",
+            "source": "last-worker-7",
+        },
+    }
+    args = [
+        "measure",
+        "ship",
+        *current,
+        "--revision",
+        "build-7",
+        "--environment",
+        "QA",
+        "--evidence",
+        "trace-7",
+        "--timing",
+        json.dumps(timing),
+    ]
+    sample = call(*args)
+    assert sample["sample"]["elapsed_us"] == 565_000_000 and call(*args)["replayed"]
+    receipt = {
+        "revision": "build-7",
+        "environment": "QA",
+        "receipt": "job-7",
+        "observed": "All workloads passed",
+        "next_reader": "browser-7",
+    }
+    call(
+        "submit",
+        "ship",
+        *current,
+        "--measurement",
+        str(sample["position"]),
+        "--result",
+        "All serving",
+        "--evidence",
+        "trace-7",
+        "--outcome-proof",
+        json.dumps(receipt),
+    )
+    assert call("catch-up")["work"][0]["status"] == "review"
+    assert call("brief", "ship")["task"]["sample"]["met"]
+    assert call("requirements", "delivery")["read_only"] is False
+    assert call("deadlines")["alerts"] == []
+    assert main(["team", "board", "--html"]) == 0
+    assert '"open_only":true' in capsys.readouterr().out
+    assert main(["team", "board", "--html", "--include-closed"]) == 0
+    assert '"open_only":false' in capsys.readouterr().out

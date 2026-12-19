@@ -25,16 +25,40 @@ partial output on an error and re-read after a change.
 harness tk inbox EX
 harness tk inbox EX --kind todos --view blocked --mine
 harness tk inbox EX --kind reminders
+harness tk inbox EX --kind milestones
+harness tk coverage EX --team
 ```
 
-These are three separate views. The first shows issues needing attention,
+These are separate views. The first shows issues needing attention,
 the second shows blocked steps for your assignments, and the third reads
-only reminders delivered to the signed-in person. An empty reminder inbox
+only reminders delivered to the signed-in person. The fourth reads visible
+milestones. The last reports coverage of the current issue page, including
+missing criteria, to-dos, context, proof and deadlines. Its optional
+`--team` comparison joins only assignments visible in the current local
+project after the network read. It sends no project claims upstream.
+An empty reminder inbox
 does not establish that nothing is overdue. Use the same options and
 `--cursor` with the returned `next` until it is null, even on an empty
 page. Reading does not acknowledge a decision, mark a visit or dismiss
-another person's alert. If the service lacks delivery views, the following
-queries still work with basic ticket search.
+another person's alert.
+
+Use a reviewed row's `reference` with `harness team reference TASK --generation N
+--version V --reference JSON` to link a ticket revision locally. The link
+is scoped by workspace ID and project. A later `coverage --team` read flags
+version drift. Updating that reference invalidates affected local work.
+This is a checkpoint, separate from a live `--ticket` authorization check.
+Neither action creates or modifies a service ticket.
+
+For a ticket with explicitly authorized investigation access, use
+`harness tk investigation EX-42 --version V` with the signed personal
+client. To inspect event positions, supply both `--range-id` and
+`--range-version`. The command limits the projection to authorized
+metadata, including known gaps and omissions. It never requests event
+text, reads a provider transcript, starts capture or changes enrollment.
+Keep versions fixed and follow `next` through empty pages until null.
+
+If the service lacks delivery views, the following queries still work
+with basic ticket search.
 
 ```sh
 harness tk deadlines EX --within-hours 24 --zone Europe/London
