@@ -386,7 +386,15 @@ def return_work(v: View, t: Doc, d: Doc, seq: int) -> None:
     require(not t["job_ids"] and not t["proposal_ids"], "reconcile")
     require(
         t["status"]
-        not in ("returned", "scheduled", "verified", "reported", "review", "paused"),
+        not in (
+            "returned",
+            "scheduled",
+            "verified",
+            "reported",
+            "review",
+            "awaiting_reviewer",
+            "paused",
+        ),
         "submitted",
     )
     v.db.execute(
@@ -517,13 +525,12 @@ def confirm_transfer(v: View, d: Doc) -> None:
     require(current["cut"] == d["cut"], "changed")
 
 
-def submit(t: Doc, d: Doc, *, awaiting_reviewer: bool = False) -> None:
+def submit(t: Doc, d: Doc) -> None:
     timed = measurement.temporal(t)
     require(timed or "measurement" not in d, "metric")
     if not t["workflow"]:
         require("outcome_proof" not in d, "workflow")
         return
-    require(t["reviewer"] or awaiting_reviewer, "reviewer_missing")
     kind = t["workflow"]
     fields: tuple[str, ...] = PROOFS[kind]
     extra: tuple[str, ...] = ("measured",) if t["metric"] and not timed else ()

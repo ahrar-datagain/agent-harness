@@ -424,6 +424,12 @@ To change only the reviewer, keep the same owner and include
 `--previous-reviewer` with the prior reviewer's identity on `assign`.
 The writer keeps their revision and the new reviewer sees the existing
 submission. A retired reviewer can be replaced while work continues.
+The writer can submit evidence before a reviewer is named. The board
+shows `awaiting_reviewer` until the seat is filled. A reviewer who starts
+later receives the same version and submission, with the author's conclusion
+hidden until the reviewer records a first assessment. Neither a missing
+reviewer nor an in-flight reviewer launch can produce an approval, free
+the claims or satisfy a prerequisite.
 A project may waive independent review for basic
 work where its rules permit that choice. The result then says reported.
 Assign a reviewer before relying on it as a prerequisite.

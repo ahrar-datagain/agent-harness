@@ -17,6 +17,7 @@ STEPS = {
     "read": "Apply the change or challenge the premise.",
     "disputed": "Resolve the worker's objection.",
     "review": "Record an independent assessment, then check the evidence.",
+    "awaiting_reviewer": "Evidence saved. Assign an independent reviewer to this submission.",
     "verified": "Current evidence accepted. Release is separate.",
     "reported": "Bind an independent reviewer before using this result as a prerequisite.",
     "changes_requested": "Address the finding and submit fresh evidence.",

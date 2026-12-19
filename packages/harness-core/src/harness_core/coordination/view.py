@@ -590,7 +590,14 @@ class View:
                 if x is not None
             )
             t["no_recent_evidence"] = bool(
-                t["status"] in ("working", "reported", "review", "changes_requested")
+                t["status"]
+                in (
+                    "working",
+                    "reported",
+                    "review",
+                    "awaiting_reviewer",
+                    "changes_requested",
+                )
                 and t["last_activity"] + self.meta["term"] <= self.now
             )
             t["due"] = when(t["due"]) if t["due"] is not None else None
@@ -689,7 +696,9 @@ class View:
         if t["current_proof"] and t["verdict"] == "pass":
             return "verified" if t["judge"] else "reported"
         if t["current_proof"] and not t["verdict"]:
-            return "reassign" if t["judge_retired"] or not t["reviewer"] else "review"
+            if not t["reviewer"]:
+                return "awaiting_reviewer"
+            return "reassign" if t["judge_retired"] else "review"
         if t["owner_retired"]:
             return "reassign"
         if t["claims_released"]:

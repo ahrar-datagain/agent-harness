@@ -583,19 +583,6 @@ def test_a_reviewer_can_join_while_the_investigator_works_then_prove_the_exact_s
     )
     act("apply", note="traced", stance="retain", evidence="observed")
     act("progress", note="observing next reader")
-    with pytest.raises(HarnessError, match="team_reviewer_pending"):
-        act("submit", evidence="receipt", result="ready")
-    reviewer = h.start(pkt)
-    judge = actor_for_thread(reviewer)
-    monkeypatch.setenv("T3CODE_THREAD_ID", reviewer)
-    assert threads.join(h.store, judge, pkt["effects"][0])["role"] == "reviewer"
-    row = engine.refresh(h.store, judge, name)["task"]
-    assert (
-        row["blind"]
-        and row["owner"] == OTHER
-        and row["version"] == version
-        and row["reviewer"] == judge
-    )
     submission = act(
         "submit",
         evidence="receipt",
@@ -608,6 +595,19 @@ def test_a_reviewer_can_join_while_the_investigator_works_then_prove_the_exact_s
             "next_action": "retest",
         },
     )["position"]
+    assert h.snapshot()["tasks"][1]["status"] == "awaiting_reviewer"
+    reviewer = h.start(pkt)
+    judge = actor_for_thread(reviewer)
+    monkeypatch.setenv("T3CODE_THREAD_ID", reviewer)
+    assert threads.join(h.store, judge, pkt["effects"][0])["role"] == "reviewer"
+    row = engine.refresh(h.store, judge, name)["task"]
+    assert (
+        row["blind"]
+        and row["owner"] == OTHER
+        and row["version"] == version
+        and row["reviewer"] == judge
+    )
+    assert row["submitted"] == submission and row["status"] == "review"
     assert (
         threads.roster(h.store, LEAD, 0, 50, None)["tasks"][1]["next"] == "check_review"
     )
@@ -930,7 +930,7 @@ def test_owner_started_design_needs_no_lead_assignment(
     )
     completed = cli("brief", task)["task"]
     assert (
-        completed["status"] == "reassign"
+        completed["status"] == "awaiting_reviewer"
         and not completed["proved"]
         and not completed["verdict"]
     )
@@ -992,3 +992,69 @@ def test_a_delegation_or_conflicting_resource_cannot_become_personal_work(
                 done_when="Proof",
             ),
         )
+
+
+def test_a_completed_legacy_assignment_can_report_before_reviewer_selection(
+    host: Host,
+) -> None:
+    """A user-approved document can arrive before the reviewer does."""
+    h = host
+    version = h.send(
+        "work",
+        id="design",
+        parent="release",
+        owner=OTHER,
+        objective="Prototype",
+        done_when="Document delivered",
+        claims=["design.registry"],
+    )["version"]
+    h.plan("later", after=["design"])
+    engine.refresh(h.store, OTHER, "design")
+    engine.execute(
+        h.store,
+        OTHER,
+        dict(
+            op="apply",
+            id="design",
+            version=version,
+            generation=1,
+            request="scope",
+            note="Current",
+        ),
+    )
+    doc: Doc = dict(
+        op="submit",
+        id="design",
+        version=version,
+        generation=1,
+        request="receipt",
+        result="Private UI",
+        evidence="Version 1",
+    )
+    result = engine.execute(h.store, OTHER, doc)
+    assert result["status"] == "awaiting_reviewer"
+    assert engine.execute(h.store, OTHER, doc)["position"] == result["position"]
+    row = h.snapshot()["tasks"][1]
+    assert (
+        row["submitted"] == result["position"]
+        and row["result"] == "Private UI"
+        and row["version"] == version
+    )
+    assert (
+        row["reviewed"] is None
+        and not row["verdict"]
+        and not row["proved"]
+        and not row["judge"]
+    )
+    assert h.snapshot()["tasks"][2]["waiting"] == ["design"]
+    with pytest.raises(HarnessError, match="team_incomplete"):
+        h.send("release", id="design", version=version)
+    with pytest.raises(HarnessError, match="team_self_review"):
+        h.send("assign", id="design", version=version, owner=OTHER, reviewer=OTHER)
+    reviewer = actor_for_thread("observer")
+    h.send("assign", id="design", owner=OTHER, version=version, reviewer=reviewer)
+    with h.store.open() as db:
+        item = View(h.store, db, reviewer).one("design")
+        assert item["status"] == "review" and item["submitted"] == result["position"]
+        assert item["blind"] and not item["result"] and not item["evidence"]
+    assert h.snapshot()["tasks"][2]["waiting"] == ["design"]

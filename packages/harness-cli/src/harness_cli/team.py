@@ -84,7 +84,7 @@ SUGGESTIONS = {
     "transport": "The local T3 client could not confirm the project, running role or assignment. Check the matching client version and the original start before retrying.",
     "thread_role": "Use TASK@VERSION for an unassigned worker, TASK@VERSION:reviewer for an independent reviewer, or TASK@VERSION:replace after a verified handback.",
     "role_changed": "The task has a different owner or reviewer. Recheck the assignment and reconcile its existing start.",
-    "reviewer_pending": "Confirm the independent reviewer's start before submitting this result.",
+    "reviewer_pending": "The submission can be recorded. Wait for the new review assignment before evaluating it.",
     "project_threads": "Project threads need an approved T3 project binding and active routing permission. Check the operator's routing choice.",
     "thread_origin": "The original T3 sender, project, thread or assignment does not match. Keep the reservation pending for the lead.",
     "thread_page": f"Use a nonempty page of at most {threads.HOST_PAGE} project threads per native request. Use a distinct request per page.",

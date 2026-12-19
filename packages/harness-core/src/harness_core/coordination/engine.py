@@ -293,6 +293,12 @@ class Change(View):
                 elif fresh["seq"] == seq or op in ("submit", "review"):
                     focus.reopen(self.db, target, seq)
             receipt["version"] = fresh["version"]
+            if op == "submit":
+                receipt["status"] = fresh["status"]
+                if fresh["status"] == "awaiting_reviewer":
+                    receipt["next"] = (
+                        "Evidence recorded. Assign an independent reviewer to this submission. No approval or release is implied."
+                    )
         return receipt
 
     def control(self, d: Doc, op: str) -> None:
@@ -680,7 +686,7 @@ class Change(View):
         )
         if starting_review:
             require(
-                op in ("apply", "investigate", "progress", "dispute"),
+                op in ("apply", "investigate", "progress", "dispute", "submit"),
                 "reviewer_pending",
             )
         require(
@@ -734,7 +740,11 @@ class Change(View):
         require(t["owner"] == self.actor, "not_owner")
         if op in ("apply", "dispute"):
             require(t["read_at"] == stamp, "refresh")
-            require(t["status"] not in ("verified", "reported", "review"), "submitted")
+            require(
+                t["status"]
+                not in ("verified", "reported", "review", "awaiting_reviewer"),
+                "submitted",
+            )
             if op == "apply":
                 workflows.acknowledge(t, d)
             if t["workflow"]:
@@ -760,26 +770,13 @@ class Change(View):
             require(not t["proposals"], "approval_pending")
             if "counts" in d:
                 check_counts(d["counts"])
-            # Independently requested work can leave a handoff without a
-            # preassigned judge. Never record a pass or release on that basis.
-            unreviewed = (
-                not t["reviewer"]
-                and t["workflow"]
-                and bool(
-                    self.db.execute(
-                        """SELECT 1 FROM events WHERE seq=? AND actor=? AND kind='plan'
-                   AND json_extract(detail,'$.recorded_by')='direct'""",
-                        (t["created"], self.actor),
-                    ).fetchone()
-                )
-            )
-            workflows.submit(t, d, awaiting_reviewer=bool(unreviewed))
+            # Keep evidence even when a review seat is vacant. Only legacy
+            # opt-out work may self-report. It still cannot prove a dependency.
+            workflows.submit(t, d)
             workflows.integrated(t, d)
-            require(
-                not self.meta["review"] or t["reviewer"] or unreviewed,
-                "reviewer_missing",
+            direct = (
+                t["reviewer"] is None and not self.meta["review"] and not t["workflow"]
             )
-            direct = t["reviewer"] is None and not unreviewed
             self.db.execute(
                 """INSERT INTO proofs VALUES(?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(task) DO UPDATE SET version=excluded.version,submitted=excluded.submitted,

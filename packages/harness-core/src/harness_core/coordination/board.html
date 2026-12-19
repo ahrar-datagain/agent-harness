@@ -674,6 +674,7 @@
         read: "Read, awaiting action",
         refresh: "Update pending",
         review: "Awaiting review",
+        awaiting_reviewer: "Submitted · reviewer needed",
         reconcile: "Check receipt",
         verified: "Verified",
         working: "In progress",
@@ -827,6 +828,7 @@
             "investigate",
             "cleanup_due",
             "reported",
+            "awaiting_reviewer",
             "challenged",
             "returned",
             "changes_requested",
@@ -850,7 +852,7 @@
       function actor(t) {
         if (t.status === "review") return who(t.reviewer, t.reviewer_label);
         if (t.status === "returned") return who(p.lead, p.lead_label);
-        if (["disputed", "unassigned", "reassign", "reclaim"].includes(t.status))
+        if (["disputed", "unassigned", "reassign", "reclaim", "awaiting_reviewer"].includes(t.status))
           return who(p.lead, p.lead_label);
         return who(t.owner, t.owner_label);
       }

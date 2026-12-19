@@ -618,6 +618,7 @@ def handle(s: Store, event: Doc, policy: Doc, provider: str, kind: str) -> Doc:
             "team_retired": "The previous lead has retired. Read the current assignment.",
             "team_verified": "This work is verified. For a separate release use a current, authorized integration task.",
             "team_review": "The submission is awaiting review. Use a separate current assignment for other changes.",
+            "team_awaiting_reviewer": "The evidence is saved and waiting for an independent reviewer. No resubmission is needed.",
             "team_reported": "This result has been reported. Refresh the authorized integration assignment for release work.",
         }.get(exc.code, "The selected task cannot proceed. " + MISSING)
         return inbox.deny(acp, msg)

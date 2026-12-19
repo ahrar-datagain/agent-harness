@@ -199,7 +199,10 @@ def _ready(
     t: Doc, version: int, role: str, meta: Doc, pending: str | None = None
 ) -> None:
     require(t["version"] == version, "stale")
-    require(t["workflow"] and (t["parent"] or role != "owner"), "linked_plan")
+    require(
+        role == "reviewer" or (t["workflow"] and (t["parent"] or role != "owner")),
+        "linked_plan",
+    )
     require(not t["cancelled"], "cancelled")
     require(
         t["job_ids"] == ([pending] if pending else []) and not t["proposal_ids"],
@@ -613,7 +616,7 @@ def _next(t: Doc, state: str, launch: Doc | None) -> str:
     if launch:
         return "reconcile_launch"
     stage = t["status"]
-    if stage == "review" or stage == "reported":
+    if stage in ("review", "reported", "awaiting_reviewer"):
         return "check_review"
     if stage == "reassign":
         return "check_handback" if t["owner_retired"] else "check_review"

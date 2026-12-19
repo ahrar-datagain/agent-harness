@@ -95,7 +95,9 @@ deletions, including worktrees and candidate duplicates.
 
 Record evidence through `investigate`, `progress` and `submit`. The independent
 reviewer records `assess` before reading the author's conclusion and then
-`review` for the same submission. A new input can supersede an earlier result.
+`review` for the same submission. Submit once even if the seat is vacant.
+`awaiting_reviewer` preserves the evidence and keeps acceptance open. A new
+input can supersede an earlier result.
 An unknown write outcome must be reconciled at its destination. Approval,
 receipt of delivery, applied work, review and release are separate.
 
