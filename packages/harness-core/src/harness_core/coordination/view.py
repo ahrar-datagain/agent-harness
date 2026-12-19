@@ -150,6 +150,8 @@ class View:
         )
 
     def overview(self) -> Doc:
+        from . import threads
+
         self.allowed()
         m = self.meta
         return {
@@ -174,6 +176,7 @@ class View:
             "term_hours": m["term"] / 3600,
             "notice_hours": m.get("notice_hours", 1),
             "routing": m["routing"],
+            "project_threads": threads.enabled(self),
             "review_required": bool(m["review"]),
             "model": m["model"],
             "provider": m.get("provider"),

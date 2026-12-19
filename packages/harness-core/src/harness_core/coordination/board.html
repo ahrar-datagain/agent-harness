@@ -890,7 +890,7 @@
         ),
       );
       $("policy").textContent = [
-        p.routing === "linked" ? "Linked routing" : "Manual routing",
+        p.project_threads ? "Project threads enabled" : p.routing === "linked" ? "Linked routing" : "Manual routing",
         p.delivery ? "Direct T3 notices on" : "Direct T3 notices off",
         p.review_required ? "Independent review required" : "Review per task",
       ].join(" · ");

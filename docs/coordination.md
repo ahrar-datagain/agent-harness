@@ -274,6 +274,70 @@ inspect the original host action. Do not start a replacement on a timeout.
 Use `dispatch` on an existing unassigned task when it becomes ready.
 `assign` binds an existing agent without launching one.
 
+### Split active work across project threads
+
+The [scoped T3 binding](../integrations/t3-delivery/README.md) with
+`--team --project-threads` adds a native route separate from the delegation
+preference. Check `project_threads` in the brief. The capability is off
+without this explicit installation. A later explicit manual routing decision
+disables the route. Delivery of inbox messages remains a separate choice.
+The host still enforces the user's permission to start new project threads.
+Keep existing work in place when the request is a question, a continuation,
+a correction or a change to an already owned scope.
+
+The active lead checks `harness team roster` before taking on another outcome.
+Each page maps assigned work to current T3 presence and open launches.
+Use `--after` with the returned `next` and pin `--position`. Restart the read
+on a changed project. A task may say `working` while its owner is no longer
+confirmed active. Reconcile what was handed back before replacing anyone.
+An active thread also needs an applied assignment before its work can count.
+
+For a distinct user-authorized workstream, reuse an existing active owner
+or launch the new linked plans through the [active provider procedure](../skills/lead-handoff/references/hosts/t3-code.md).
+Only an active lead can request the native start. When the lead already has
+work and needs to own an additional outcome personally, `--retain-reason`
+records the specific reason in task history. A cleanup duty follows the
+named role separately. File ownership does not narrow investigation.
+
+For example, the following lead has two distinct approved outcomes under an
+existing `release` parent. Use the actual generation and versions returned by
+the commands. Leave the workers unassigned until the host proves the starts.
+
+```sh
+harness team plan memory --generation 1 --parent release --workflow diagnosis \
+  --source issue-42 --objective 'Explain the memory surge' \
+  --done-when 'Reproduce the trigger and test the strongest alternative'
+harness team plan phase-times --generation 1 --parent release --workflow change \
+  --source issue-43 --claims timeline.report --objective 'Show the full interval' \
+  --done-when 'Verify queue, start and final observation against one run'
+harness team split --generation 1 --request split-42-43 memory@7 phase-times@8
+```
+
+In the same lead turn, execute the returned native T3 call, once. One
+thread uses `t3_thread_launch`. A group uses `create_threads` with up to 20
+entries per host call. Page additional groups under their own stable request
+keys. In code mode use the tested host function to do the split and launch
+together. A single ready `team intake` intent (`new` or `slice` with a
+parent) can supply the native action directly under `launch`. Use `plan`
+when preparing a group or recording future work without starting a thread.
+
+The new thread runs its exact `team join` command. The project, active run,
+first sender, opening assignment, revision and work boundary must match.
+The client filters out other people and projects. Only the active provider
+can create threads. No operator credentials, old conversations or independent
+reviewer notes enter the assignment. The new worker must investigate, apply
+and check. For tickets, select the current ticket first. On later assignments
+use `harness team refresh` without an ID to discover work without changing
+selection, then `refresh TASK`. Summary hooks also identify new assignments.
+
+If a host returns only part of the batch, loses a reply or the lead changes,
+check the original starts and the team roster. Joined workers retain their
+individual receipts. Pending workers stay unassigned. Avoid starting any
+replacement until the original attempt is accounted for. An exact replay
+returns the original effects without an executable second request. A stale
+or cancelled assignment cannot be claimed by an old thread. This workflow
+does not transfer release authority or start a background listener.
+
 ## Continue and challenge the work
 
 The worker reads the current version and records what it will do differently.

@@ -97,19 +97,19 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 4257,
+        "bytes": 4573,
         "path": "SKILL.md",
-        "sha256": "1cf26bd81a450b95fc2e95bbdabc35c261ee8b9119e31eeb110902ead0b13dce"
+        "sha256": "af010de959e2f66fca82ce5655c36107ce2970a3354cfd5f63a27bdd46904a7f"
       },
       {
-        "bytes": 5863,
+        "bytes": 6423,
         "path": "references/coordination.md",
-        "sha256": "96089ec82dd242480c0e9e587b4bd18bc2f1c852dd16e6fb658c72d0566b6d70"
+        "sha256": "8101b067c048bb7938d3e6c9519b88dadb995545d5ab57a51a0e29c9e2de57f4"
       },
       {
-        "bytes": 2089,
+        "bytes": 7114,
         "path": "references/hosts/t3-code.md",
-        "sha256": "3151ff6d6cb36509961921723fbefa8d0a47f3c96ac16af0620ebe973155318c"
+        "sha256": "22345a2bdc0b1a646e1bfbe7b68ee9983c37bb0c5e2c631108f3a6e02a498e3a"
       },
       {
         "bytes": 3704,

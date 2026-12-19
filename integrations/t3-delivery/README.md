@@ -44,6 +44,21 @@ uv run python -I -B integrations/t3-delivery/install.py \
 After reviewing the build, repeat with `--verify-sha256` and the digest to
 exercise single and page reads without installation or sending a message.
 Repeat with `--apply-sha256` and the reviewed digest to activate.
+
+For explicitly authorized project thread routing, add `--team --project-threads`
+and supply the current enrolled lead's thread. Verification checks the
+active lead and a project-filtered roster. This binds the approval to the
+exact team instance. It leaves relay delivery, delegation preferences,
+provider profiles, operator trust and project roles alone. Installing a team
+client without the extra option removes this capability for that project.
+An operator's explicit manual routing decision takes precedence.
+
+Only the active provider uses the native launch tools. The local client
+verifies the originating project, identity and first assignment, then returns
+the identity hashes and the selected provider and model. The first message
+is used only for matching the generated assignment. No chat is saved.
+For presence it pages the active roster and returns statuses for requested
+actors only. See the [provider procedure](../../skills/lead-handoff/references/hosts/t3-code.md).
 Installation probes the target with a read only. It refuses to activate
 on version mismatch or a missing, idle, archived, settled or foreign
 thread. A local build includes T3 code under its MIT license. Keep its

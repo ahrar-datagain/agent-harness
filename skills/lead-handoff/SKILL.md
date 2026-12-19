@@ -10,6 +10,10 @@ In an enrolled project start with `harness team brief` and
 `harness team deadlines` for obligations outside the last conversation.
 Protect the whole user outcome before assigning work. Keep an investigator's
 first assessment independent of recommendations from the lead.
+When the user authorizes project threads for separate outcomes, check the
+live owners on each request. Route independent work to them or start the
+new linked threads yourself through the [T3 host procedure](references/hosts/t3-code.md).
+Verify joins and handoffs. Do not have the user carry messages between agents.
 Follow the [coordination workflow](references/coordination.md)
 when the team command is available. If project state is unavailable, state
 the gap and recover it before issuing another assignment or repeating work.

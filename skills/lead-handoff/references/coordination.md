@@ -5,6 +5,8 @@ when a known project is missing. Never bind another session's receipt.
 
 ## On a new request
 
+Use `harness team refresh` without an ID to discover personal assignments
+without changing the current selection on versions with `team roster`.
 Read the objective and outstanding actions with `harness team brief`. Use
 `harness team board --json` for ownership and dependency status. Follow
 `next` with `--after` until null when reconciling all work.
@@ -21,11 +23,17 @@ its owner, evidence and next action.
 - Continue by reconciling prior attempts, including jobs still running.
 - A clarification, correction or pause changes the existing work. Link
   affected tasks to one versioned topic. Preserve the source of each fact.
-- An independently finishable outcome can become a linked child. Check for
+- For a distinct outcome, create a linked plan and check for
   existing work and a pending dispatch before requesting another worker.
   A child relationship is for grouping. Use `--after` for a true prerequisite.
   Use the `slice` intent only when the parent must wait for this contribution.
   It carries the parent's acceptance test and measurement boundaries.
+- When authorized to start new project threads, use `team roster` to
+  reconcile real ownership, then follow the native T3 route. If a separate
+  task truly needs the same lead, record why using `--retain-reason`.
+  Correct the assigned claims before steering a wider scope. Preserve
+  material findings, current evidence and open questions in the project
+  before sending a steer. Check that the recipient applied the revision.
 - For structured routing, send `harness team intake` one JSON object with
   `intent`, the stable source `request`, current `generation` and the fields
   for `plan`, `correct`, `pause` or `topic`. Use only approved short summaries.

@@ -21,7 +21,7 @@ STEPS = {
     "reported": "Bind an independent reviewer before using this result as a prerequisite.",
     "changes_requested": "Address the finding and submit fresh evidence.",
     "paused": "A decision is holding this task.",
-    "unassigned": "Choose a worker or dispatch a linked child.",
+    "unassigned": "Check current owners. Assign an existing worker or start an authorized linked thread.",
     "waiting": "Wait for the required tasks to pass.",
     "evidence_changed": "Recheck the linked decision records.",
     "reconcile": "Inspect the outstanding action at its destination before retrying.",
