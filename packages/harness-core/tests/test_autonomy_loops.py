@@ -453,9 +453,14 @@ def test_task_graph_lifecycle_cycles_brief_stats_and_batched_import(
     assert imported == 100
     assert tasks.export_jsonl(cfg, ws, ws / "out.jsonl") >= 102
 
-    # Built-in repo evals also calibrate via evals_api directly.
+    # Built-in repo evals calibrate via evals_api AND pinned checkout.json ("path") from an outside dir.
     repo_root = Path(__file__).resolve().parents[3]
-    cal = evals_api.calibrate_sensors(
-        evals_api.load_cases(repo_root / "evals/cases.json")
+    (cfg.state / "checkout.json").write_text(
+        json.dumps({"path": str(repo_root)}) + "\n", encoding="utf-8"
     )
+    outside = tmp_path / "empty-dir"
+    outside.mkdir()
+    resolved = evals_api.resolve_cases_path(outside, config=cfg)
+    assert resolved == repo_root / "evals" / "cases.json"
+    cal = evals_api.calibrate_sensors(evals_api.load_cases(resolved))
     assert cal["ok"] is True and cal["checked"] >= 5

@@ -21,6 +21,7 @@ def resolve_cases_path(
     *,
     explicit: Path | None = None,
     config: paths.HarnessPaths | None = None,
+    for_write: bool = False,
 ) -> Path:
     """Locate cases.json: explicit > workspace/.harness-evals > workspace/evals > pinned checkout."""
     if explicit is not None:
@@ -34,15 +35,17 @@ def resolve_cases_path(
     cfg = paths.resolve() if config is None else config
     pinned = cfg.state / "checkout.json"
     saved = files.read_state(pinned)
-    if isinstance(saved, dict) and isinstance(saved.get("checkout"), str):
-        cand = Path(str(saved["checkout"])) / "evals" / "cases.json"
-        if cand.is_file():
-            return cand
+    if isinstance(saved, dict):
+        raw_root = saved.get("path") or saved.get("checkout")
+        if isinstance(raw_root, str) and raw_root.strip():
+            cand = Path(raw_root) / "evals" / "cases.json"
+            if cand.is_file():
+                return cand
     # Package repo fallback (development checkout).
     repo_cand = Path(__file__).resolve().parents[4] / "evals" / "cases.json"
     if repo_cand.is_file():
         return repo_cand
-    if workspace is not None:
+    if for_write and workspace is not None:
         return workspace.resolve() / ".harness-evals" / "cases.json"
     raise HarnessError("evals_cases_not_found")
 

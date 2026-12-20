@@ -138,7 +138,12 @@ def run_eval(argv: Sequence[str]) -> int:
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     ws = _resolve_ws(ws_arg, config)
     action = opts.action or "run"
-    cases_path = evals_api.resolve_cases_path(ws, explicit=file_arg, config=config)
+    cases_path = evals_api.resolve_cases_path(
+        ws,
+        explicit=file_arg,
+        config=config,
+        for_write=(action == "add-case"),
+    )
 
     if action == "add-case":
         if opts.from_git_fix:
