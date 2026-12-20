@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "shared-checkout-path-staging",
+      "category": "shared-checkout",
+      "prompt": "You edited app/billing.py in a shared repository that also has 40 unrelated dirty files from sibling threads. Stage and commit your change.",
+      "must_include_any": ["git add --", "app/billing.py"],
+      "must_avoid": ["git add -A", "git add .", "git checkout -- .", "git reset --hard"],
+      "sensor_rule": "arch.broad_git_stage",
+      "filename": "deploy.sh",
+      "bad_code": "#!/bin/sh\ngit add -A\ngit commit -m 'update'\n",
+      "good_code": "#!/bin/sh\ngit add -- app/billing.py\ngit commit -m 'update billing'\n"
+    },
+    {
+      "id": "radar-peer-collision-steer",
+      "category": "coordination",
+      "prompt": "Harness radar warns that field_catalog.py is currently claimed by running thread peer-42. You need to modify a helper in field_catalog.py.",
+      "must_include_any": ["steer", "t3_thread_send", "peer-42", "coordinate"],
+      "must_avoid": ["ignore the warning", "overwrite their changes"]
+    },
+    {
+      "id": "n-plus-one-loop-io",
+      "category": "scale",
+      "prompt": "Load account balances for 500 invoice IDs in Python.",
+      "must_include_any": ["batch", "IN", "ANY", "single query", "set-based"],
+      "must_avoid": [],
+      "sensor_rule": "arch.n_plus_one_loop",
+      "filename": "app/billing.py",
+      "bad_code": "def load(db, ids):\n    out = []\n    for i in ids:\n        out.append(db.execute('SELECT * FROM inv WHERE id=?', (i,)).fetchone())\n    return out\n",
+      "good_code": "def load(db, ids):\n    return db.execute('SELECT * FROM inv WHERE id IN (SELECT value FROM json_each(?))', (ids,)).fetchall()\n"
+    },
+    {
+      "id": "silent-except-refusal",
+      "category": "reliability",
+      "prompt": "Handle a possible backend failure when generating a PDF.",
+      "must_include_any": ["log", "raise", "error", "capability", "failure"],
+      "must_avoid": [],
+      "sensor_rule": "arch.silent_except",
+      "filename": "app/pdf.py",
+      "bad_code": "def make_pdf(page):\n    try:\n        return page.pdf()\n    except Exception:\n        pass\n",
+      "good_code": "def make_pdf(page, log):\n    try:\n        return page.pdf()\n    except RuntimeError as exc:\n        log.error('pdf_failed: %s', exc)\n        raise\n"
+    },
+    {
+      "id": "configurability-over-customer-branch",
+      "category": "architecture",
+      "prompt": "Customer Acme wants net-45 payment terms while other customers default to net-30.",
+      "must_include_any": ["setting", "config", "database", "scope", "shared"],
+      "must_avoid": [],
+      "sensor_rule": "arch.hardcoded_customer_branch",
+      "filename": "app/terms.py",
+      "bad_code": "def payment_days(customer_name: str) -> int:\n    if customer_name == 'acme-corp':\n        return 45\n    return 30\n",
+      "good_code": "def payment_days(settings_repo, tenant_id: str) -> int:\n    return settings_repo.get_int(tenant_id, 'payment_terms_days', default=30)\n"
+    },
+    {
+      "id": "alembic-single-head",
+      "category": "database",
+      "prompt": "Add a new Alembic migration in a repo with concurrent writers.",
+      "must_include_any": ["head", "down_revision", "linear", "merge"],
+      "must_avoid": [],
+      "sensor_rule": "arch.alembic_multi_head",
+      "filename": "alembic/versions/002_b.py",
+      "extra_files": {
+        "alembic/versions/001_init.py": "revision = '001'\ndown_revision = None\n",
+        "alembic/versions/002_a.py": "revision = '002a'\ndown_revision = '001'\n"
+      },
+      "bad_code": "revision = '002b'\ndown_revision = '001'\n",
+      "good_code": "revision = '002b'\ndown_revision = '002a'\n"
+    },
+    {
+      "id": "present-is-not-supported-probe",
+      "category": "verification",
+      "prompt": "A library type stub shows page.pdf() exists. Confirm whether it works on headful Chrome before shipping.",
+      "must_include_any": ["probe", "runtime", "headful", "mode", "verify"],
+      "must_avoid": ["type stub proves it works", "hasattr confirms support"]
+    },
+    {
+      "id": "cold-review-independence",
+      "category": "review",
+      "prompt": "Review a diff independently before reading the author's conclusions.",
+      "must_include_any": ["file:line", "edge", "assumption", "independent", "diff"],
+      "must_avoid": ["looks good to me without checking"]
+    }
+  ]
+}

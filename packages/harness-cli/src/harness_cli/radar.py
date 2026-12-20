@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import leak, paths, radar
+from harness_core import gc, leak, paths, radar, sensors, verify
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -246,19 +246,50 @@ def run_land_check(argv: Sequence[str]) -> int:
         "--workspace", type=Path, help="Workspace root (auto-detected by default)."
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--skip-sensors",
+        action="store_true",
+        help="Skip architectural AST sensors (run collisions + leak scan only).",
+    )
+    cli.add_argument(
+        "--review-packet",
+        action="store_true",
+        help="Emit an author-conclusion-free cold review packet for cross-model critique.",
+    )
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
     private, _notice = private_list.read(None, required=False)
     ruleset = leak.Ruleset.local(private)
-    report = radar.land_check(config, ws, actor, opts.paths, ruleset=ruleset)
+    report = radar.land_check(
+        config,
+        ws,
+        actor,
+        opts.paths,
+        ruleset=ruleset,
+        include_sensors=not opts.skip_sensors,
+    )
+    if opts.review_packet:
+        if not report["targets"]:
+            print(
+                "No target paths provided and no active Radar claims for this thread.",
+            )
+            return 2
+        if report["leak_hits"]:
+            print(
+                "Refusing to emit review packet while leak hits are present. Fix leaks first."
+            )
+            return 3
+        print(radar.build_review_packet(ws, report))
+        return 0 if report["ok"] else 3
     if opts.json:
         print(json.dumps(report))
     else:
         targets = cast(list[str], report["targets"])
         collisions = cast(list[dict[str, Any]], report["collisions"])
         leaks = cast(list[dict[str, Any]], report["leak_hits"])
+        arch_hits = cast(list[dict[str, Any]], report.get("sensor_findings", []))
         scratch = cast(list[dict[str, Any]], report["scratch_warnings"])
         if not targets:
             print(
@@ -270,6 +301,7 @@ def run_land_check(argv: Sequence[str]) -> int:
         print(
             f"land-check: {status} ({len(targets)} path(s), "
             f"{len(collisions)} peer collision(s), {len(leaks)} leak hit(s), "
+            f"{len(arch_hits)} arch sensor hit(s), "
             f"{report['unrelated_dirty_count']} unrelated dirty file(s))"
         )
         for col in collisions:
@@ -278,6 +310,11 @@ def run_land_check(argv: Sequence[str]) -> int:
         for hit in leaks[:10]:
             print(
                 f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
+            )
+        for sf in arch_hits[:10]:
+            print(
+                f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
+                f"    fix: {sf['fix']}"
             )
         for miss in cast(list[str], report["missing"])[:10]:
             print(f"  [missing] {miss}")
@@ -288,4 +325,147 @@ def run_land_check(argv: Sequence[str]) -> int:
             )
         if report["ok"] and report["safe_git_add"]:
             print(f"Safe path-scoped stage: {report['safe_git_add']}")
+    return 0 if report["ok"] else 3
+
+
+def run_sensors(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness sensors",
+        description="Run fast architectural AST sensors with actionable remediation hints.",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Paths to scan (defaults to current thread's Radar claims).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    if opts.paths:
+        targets = sorted(
+            {
+                p
+                for raw in opts.paths
+                if (p := radar.normalize_claim_path(ws, raw)) is not None
+            }
+        )
+    else:
+        claims, _ = radar.active_claims(config, ws)
+        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+    if not targets:
+        print("No target paths provided and no active Radar claims for this thread.")
+        return 2
+    findings = sensors.scan_paths(ws, targets)
+    if opts.json:
+        print(
+            json.dumps(
+                {
+                    "ok": not findings,
+                    "workspace": str(ws),
+                    "targets": targets,
+                    "findings": [f.to_dict() for f in findings],
+                }
+            )
+        )
+    else:
+        if not findings:
+            print(f"sensors: OK ({len(targets)} path(s), 0 findings)")
+        else:
+            print(f"sensors: {len(findings)} finding(s) across {len(targets)} path(s):")
+            for f in findings:
+                print(f"  [{f.rule}] {f.path}:{f.line} — {f.message}")
+                print(f"    fix: {f.fix}")
+    return 0 if not findings else 3
+
+
+def run_verify_changed(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness verify-changed",
+        description="Changed-files-only fast verification loop (AST sensors + lint + typecheck + mapped tests).",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Paths to verify (defaults to current thread's Radar claims).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument(
+        "--no-tests",
+        action="store_true",
+        help="Skip mapped unit tests (lint/typecheck/sensors only).",
+    )
+    cli.add_argument(
+        "--fix",
+        action="store_true",
+        help="Auto-format only the target files before checking.",
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    report = verify.verify_changed(
+        config,
+        ws,
+        actor,
+        opts.paths,
+        run_tests=not opts.no_tests,
+        fix_format=opts.fix,
+    )
+    if opts.json:
+        print(json.dumps(report))
+    else:
+        if not report["targets"]:
+            print(str(report.get("hint", "No target paths to verify.")))
+            return 2
+        status = "OK" if report["ok"] else "FAILED"
+        steps = cast(list[dict[str, Any]], report["steps"])
+        arch_hits = cast(list[dict[str, Any]], report["sensor_findings"])
+        print(
+            f"verify-changed: {status} ({len(report['targets'])} path(s), "
+            f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms)"
+        )
+        for sf in arch_hits[:10]:
+            print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
+            print(f"    fix: {sf['fix']}")
+        for step in steps:
+            mark = "ok" if step["ok"] else "FAIL"
+            print(
+                f"  [{mark}] {step['repo']} / {step['name']} ({step['duration_ms']}ms)"
+            )
+            if not step["ok"] and step["output"]:
+                for ln in str(step["output"]).splitlines()[:15]:
+                    print(f"    {ln}")
+    return 0 if report["ok"] else 3
+
+
+def run_gc(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness gc",
+        description="Continuous workspace & state garbage collection (read-only by default; safe cleanup with --fix).",
+    )
+    cli.add_argument(
+        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+    )
+    cli.add_argument(
+        "--fix",
+        action="store_true",
+        help="Safely remove expired claims, dead >24h git locks, and open=0 stale scratch dirs.",
+    )
+    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    report = gc.run_gc(config, ws, apply=opts.fix)
+    if opts.json:
+        print(json.dumps(report))
+    else:
+        print(gc.format_gc_text(report))
     return 0 if report["ok"] else 3

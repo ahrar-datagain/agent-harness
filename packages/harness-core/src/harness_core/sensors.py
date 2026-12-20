@@ -1,0 +1,600 @@
+"""Fast architectural AST/static sensors with actionable remediation hints.
+
+Turns recurring engineering prose rules into <100ms mechanical backpressure:
+- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O inside for/while loops.
+- arch.silent_except: bare or broad except blocks that swallow failures silently.
+- arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
+- arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
+- arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
+
+Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
+path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
+"""
+
+from __future__ import annotations
+
+import ast
+import fnmatch
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Final, cast
+
+ALL_RULES: Final[tuple[str, ...]] = (
+    "arch.n_plus_one_loop",
+    "arch.silent_except",
+    "arch.alembic_multi_head",
+    "arch.hardcoded_customer_branch",
+    "arch.broad_git_stage",
+)
+
+_IO_ATTRS: Final[frozenset[str]] = frozenset(
+    {
+        "execute",
+        "executemany",
+        "scalar",
+        "scalars",
+        "fetchall",
+        "fetchone",
+        "fetchmany",
+        "query",
+        "commit",
+        "flush",
+        "bulk_write",
+        "find_one",
+        "insert_one",
+        "update_one",
+        "delete_one",
+        "publish",
+        "produce",
+        "execute_activity",
+        "start_workflow",
+        "urlopen",
+    }
+)
+_IO_HTTP_RECEIVERS: Final[frozenset[str]] = frozenset(
+    {"requests", "httpx", "client", "http", "session", "redis", "cache", "s3", "sqs"}
+)
+_IO_HTTP_METHODS: Final[frozenset[str]] = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "request",
+        "send",
+        "set",
+        "setex",
+        "hget",
+        "hset",
+    }
+)
+_TENANT_VAR_RE: Final = re.compile(
+    r"(?:^|_)(?:tenant|customer|client|subclient|org|organization|company|account)(?:_?(?:id|name|slug|code|key))?$",
+    re.I,
+)
+_IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
+    {
+        "",
+        "default",
+        "global",
+        "system",
+        "admin",
+        "internal",
+        "public",
+        "none",
+        "null",
+        "unknown",
+        "test",
+    }
+)
+_BROAD_GIT_RE: Final = re.compile(
+    r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)"
+)
+_TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
+_TS_IO_RE: Final = re.compile(
+    r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
+)
+_REV_RE: Final = re.compile(
+    r"""^\s*revision\s*(?::\s*[^=]+)?=\s*["']([^"']+)["']""", re.M
+)
+_DOWN_REV_STR_RE: Final = re.compile(
+    r"""^\s*down_revision\s*(?::\s*[^=]+)?=\s*["']([^"']+)["']""", re.M
+)
+_DOWN_REV_TUPLE_RE: Final = re.compile(
+    r"""^\s*down_revision\s*(?::\s*[^=]+)?=\s*\(([^)]+)\)""", re.M
+)
+_QUOTED_RE: Final = re.compile(r"""["']([^"']+)["']""")
+
+
+@dataclass(frozen=True)
+class SensorFinding:
+    rule: str
+    path: str
+    line: int
+    message: str
+    fix: str
+    severity: str = "error"  # "error" | "warn"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class SensorConfig:
+    disabled_rules: frozenset[str] = frozenset()
+    ignore_globs: tuple[str, ...] = ()
+    check_tests: bool = False
+
+
+def load_config(workspace: Path) -> SensorConfig:
+    """Load optional per-workspace `.harness-sensors.json` config."""
+    cfg_path = workspace.resolve() / ".harness-sensors.json"
+    if not cfg_path.is_file():
+        return SensorConfig()
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return SensorConfig()
+    if not isinstance(raw, dict):
+        return SensorConfig()
+    typed = cast(dict[str, Any], raw)
+    disabled_raw = typed.get("disabled_rules", [])
+    disabled: frozenset[str] = (
+        frozenset(str(r) for r in cast(list[Any], disabled_raw) if isinstance(r, str))
+        if isinstance(disabled_raw, list)
+        else frozenset()
+    )
+    ignore_raw = typed.get("ignore_globs", [])
+    ignores: tuple[str, ...] = (
+        tuple(str(g) for g in cast(list[Any], ignore_raw) if isinstance(g, str))
+        if isinstance(ignore_raw, list)
+        else ()
+    )
+    check_tests = bool(typed.get("check_tests", False))
+    return SensorConfig(
+        disabled_rules=disabled,
+        ignore_globs=ignores,
+        check_tests=check_tests,
+    )
+
+
+def _is_test_path(rel: str) -> bool:
+    parts = rel.lower().split("/")
+    name = parts[-1]
+    return (
+        "tests" in parts
+        or "__tests__" in parts
+        or name.startswith("test_")
+        or name.endswith(
+            (
+                "_test.py",
+                ".test.ts",
+                ".test.tsx",
+                ".test.js",
+                ".test.mjs",
+                ".spec.ts",
+                ".spec.tsx",
+            )
+        )
+    )
+
+
+def _has_inline_allow(lines: Sequence[str], lineno: int, marker: str) -> bool:
+    for idx in (lineno - 1, lineno - 2):
+        if 0 <= idx < len(lines) and marker in lines[idx]:
+            return True
+    return False
+
+
+def _is_io_call(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        attr = func.attr
+        if attr in _IO_ATTRS:
+            return f".{attr}()"
+        if attr in _IO_HTTP_METHODS and isinstance(func.value, ast.Name):
+            if func.value.id.lower() in _IO_HTTP_RECEIVERS:
+                return f"{func.value.id}.{attr}()"
+    return None
+
+
+def _is_silent_body(body: Sequence[ast.stmt]) -> bool:
+    if not body:
+        return True
+    for stmt in body:
+        if isinstance(stmt, (ast.Pass, ast.Continue)):
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            if stmt.value.value is Ellipsis or isinstance(stmt.value.value, str):
+                continue
+        if isinstance(stmt, ast.Return) and (
+            stmt.value is None
+            or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)
+        ):
+            continue
+        return False
+    return True
+
+
+def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    if isinstance(handler.type, ast.Name) and handler.type.id in (
+        "Exception",
+        "BaseException",
+    ):
+        return True
+    if isinstance(handler.type, ast.Tuple):
+        return any(
+            isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException")
+            for elt in handler.type.elts
+        )
+    return False
+
+
+def _compare_names(expr: ast.expr) -> str | None:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        return expr.attr
+    return None
+
+
+def _scan_python(
+    rel: str,
+    text: str,
+    cfg: SensorConfig,
+) -> list[SensorFinding]:
+    findings: list[SensorFinding] = []
+    lines = text.splitlines()
+    try:
+        tree = ast.parse(text, filename=rel)
+    except SyntaxError:
+        return findings
+
+    in_test = _is_test_path(rel)
+    check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (
+        cfg.check_tests or not in_test
+    )
+    check_silent = "arch.silent_except" not in cfg.disabled_rules and (
+        cfg.check_tests or not in_test
+    )
+    check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (
+        cfg.check_tests or not in_test
+    )
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.loop_depth = 0
+            self.reported_loop_lines: set[int] = set()
+
+        def _visit_loop(self, node: ast.AST) -> None:
+            self.loop_depth += 1
+            self.generic_visit(node)
+            self.loop_depth -= 1
+
+        def visit_For(self, node: ast.For) -> None:
+            # The iterable expression executes once before looping; only body/orelse repeat.
+            self.visit(node.iter)
+            self.visit(node.target)
+            self.loop_depth += 1
+            for stmt in node.body:
+                self.visit(stmt)
+            for stmt in node.orelse:
+                self.visit(stmt)
+            self.loop_depth -= 1
+
+        def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+            self.visit(node.iter)
+            self.visit(node.target)
+            self.loop_depth += 1
+            for stmt in node.body:
+                self.visit(stmt)
+            for stmt in node.orelse:
+                self.visit(stmt)
+            self.loop_depth -= 1
+
+        def visit_While(self, node: ast.While) -> None:
+            self._visit_loop(node)
+
+        def _visit_comp(
+            self,
+            generators: Sequence[ast.comprehension],
+            inner: Sequence[ast.AST | None],
+        ) -> None:
+            for gen in generators:
+                self.visit(gen.iter)
+                self.visit(gen.target)
+                self.loop_depth += 1
+                for cond in gen.ifs:
+                    self.visit(cond)
+            for node in inner:
+                if node is not None:
+                    self.visit(node)
+            self.loop_depth -= len(generators)
+
+        def visit_ListComp(self, node: ast.ListComp) -> None:
+            self._visit_comp(node.generators, (node.elt,))
+
+        def visit_SetComp(self, node: ast.SetComp) -> None:
+            self._visit_comp(node.generators, (node.elt,))
+
+        def visit_DictComp(self, node: ast.DictComp) -> None:
+            self._visit_comp(node.generators, (node.key, node.value))
+
+        def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+            self._visit_comp(node.generators, (node.elt,))
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            # Nested function definitions do not execute per iteration unless called.
+            prev = self.loop_depth
+            self.loop_depth = 0
+            self.generic_visit(node)
+            self.loop_depth = prev
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            prev = self.loop_depth
+            self.loop_depth = 0
+            self.generic_visit(node)
+            self.loop_depth = prev
+
+        def visit_Call(self, node: ast.Call) -> None:
+            if check_n1 and self.loop_depth > 0:
+                io_name = _is_io_call(node)
+                if (
+                    io_name is not None
+                    and node.lineno not in self.reported_loop_lines
+                    and not _has_inline_allow(
+                        lines, node.lineno, "harness: allow-loop-io"
+                    )
+                ):
+                    self.reported_loop_lines.add(node.lineno)
+                    findings.append(
+                        SensorFinding(
+                            rule="arch.n_plus_one_loop",
+                            path=rel,
+                            line=node.lineno,
+                            message=f"Potential N+1 / per-item I/O call ({io_name}) inside a loop.",
+                            fix=(
+                                "Replace per-item calls with one set-based query or batch call "
+                                "(IN / ANY / json_each / mget / bulk). If this is a bounded batch loop, "
+                                "annotate with '# harness: allow-loop-io <reason>'."
+                            ),
+                        )
+                    )
+            self.generic_visit(node)
+
+        def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+            if (
+                check_silent
+                and _is_broad_handler(node)
+                and _is_silent_body(node.body)
+                and not _has_inline_allow(
+                    lines, node.lineno, "harness: allow-silent-except"
+                )
+            ):
+                findings.append(
+                    SensorFinding(
+                        rule="arch.silent_except",
+                        path=rel,
+                        line=node.lineno,
+                        message="Broad except block silently swallows failures.",
+                        fix=(
+                            "Catch a specific exception and log/classify or re-raise it. "
+                            "For intentional best-effort cleanup, annotate with "
+                            "'# harness: allow-silent-except <reason>'."
+                        ),
+                    )
+                )
+            self.generic_visit(node)
+
+        def visit_If(self, node: ast.If) -> None:
+            if check_tenant and isinstance(node.test, ast.Compare):
+                cmp = node.test
+                if len(cmp.ops) == 1 and isinstance(
+                    cmp.ops[0], (ast.Eq, ast.NotEq, ast.In)
+                ):
+                    lhs_name = _compare_names(cmp.left)
+                    if lhs_name and _TENANT_VAR_RE.search(lhs_name):
+                        rhs = cmp.comparators[0]
+                        literals: list[str] = []
+                        if isinstance(rhs, ast.Constant) and isinstance(rhs.value, str):
+                            literals.append(rhs.value)
+                        elif isinstance(rhs, (ast.Tuple, ast.List, ast.Set)):
+                            for elt in rhs.elts:
+                                if isinstance(elt, ast.Constant) and isinstance(
+                                    elt.value, str
+                                ):
+                                    literals.append(elt.value)
+                        suspicious = [
+                            lit
+                            for lit in literals
+                            if lit.strip().lower() not in _IGNORE_TENANT_LITERALS
+                        ]
+                        if suspicious and not _has_inline_allow(
+                            lines, node.lineno, "harness: allow-tenant-branch"
+                        ):
+                            findings.append(
+                                SensorFinding(
+                                    rule="arch.hardcoded_customer_branch",
+                                    path=rel,
+                                    line=node.lineno,
+                                    message=f"Hardcoded customer/tenant comparison on '{lhs_name}'.",
+                                    fix=(
+                                        "Replace customer-specific branches with a validated, "
+                                        "database-backed setting applied through shared code in its scope."
+                                    ),
+                                )
+                            )
+            self.generic_visit(node)
+
+    Visitor().visit(tree)
+    return findings
+
+
+def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
+    findings: list[SensorFinding] = []
+    if "arch.n_plus_one_loop" in cfg.disabled_rules or (
+        not cfg.check_tests and _is_test_path(rel)
+    ):
+        return findings
+    lines = text.splitlines()
+    # Track simple brace-scoped loop nesting for awaited I/O calls.
+    loop_braces: list[int] = []
+    depth = 0
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped.startswith("//"):
+            continue
+        if _TS_LOOP_RE.search(line):
+            loop_braces.append(depth)
+        if loop_braces and _TS_IO_RE.search(line):
+            if not _has_inline_allow(lines, idx, "harness: allow-loop-io"):
+                findings.append(
+                    SensorFinding(
+                        rule="arch.n_plus_one_loop",
+                        path=rel,
+                        line=idx,
+                        message="Awaited network/DB I/O call inside a loop.",
+                        fix=(
+                            "Batch the operation (bulk endpoint / Promise.all with bounded concurrency / "
+                            "set-based query), or annotate with '// harness: allow-loop-io <reason>'."
+                        ),
+                    )
+                )
+        depth += line.count("{") - line.count("}")
+        while loop_braces and depth <= loop_braces[-1]:
+            loop_braces.pop()
+    return findings
+
+
+def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
+    if "arch.broad_git_stage" in cfg.disabled_rules or (
+        not cfg.check_tests and _is_test_path(rel)
+    ):
+        return []
+    findings: list[SensorFinding] = []
+    lines = text.splitlines()
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if _BROAD_GIT_RE.search(line) and not _has_inline_allow(
+            lines, idx, "harness: allow-broad-git"
+        ):
+            findings.append(
+                SensorFinding(
+                    rule="arch.broad_git_stage",
+                    path=rel,
+                    line=idx,
+                    message="Broad git command risks sweeping up or discarding neighbor work in a shared checkout.",
+                    fix=(
+                        "Use path-scoped git commands ('git add -- <paths>'). "
+                        "For isolated temp repos, annotate with '# harness: allow-broad-git <reason>'."
+                    ),
+                )
+            )
+    return findings
+
+
+def _check_alembic_heads(
+    workspace: Path,
+    migration_dirs: set[Path],
+    cfg: SensorConfig,
+) -> list[SensorFinding]:
+    if "arch.alembic_multi_head" in cfg.disabled_rules:
+        return []
+    findings: list[SensorFinding] = []
+    ws = workspace.resolve()
+    for folder in sorted(migration_dirs):
+        if not folder.is_dir():
+            continue
+        revs: dict[str, Path] = {}
+        referenced: set[str] = set()
+        for py in sorted(folder.glob("*.py")):
+            if py.name == "__init__.py":
+                continue
+            try:
+                head_text = py.read_text(encoding="utf-8", errors="replace")[:4096]
+            except OSError:
+                continue
+            rev_m = _REV_RE.search(head_text)
+            if not rev_m:
+                continue
+            revs[rev_m.group(1)] = py
+            down_m = _DOWN_REV_STR_RE.search(head_text)
+            if down_m:
+                referenced.add(down_m.group(1))
+            else:
+                tup_m = _DOWN_REV_TUPLE_RE.search(head_text)
+                if tup_m:
+                    for item in _QUOTED_RE.findall(tup_m.group(1)):
+                        referenced.add(item)
+        heads = sorted(set(revs) - referenced)
+        if len(heads) > 1:
+            try:
+                rel_dir = folder.resolve().relative_to(ws).as_posix()
+            except ValueError:
+                rel_dir = str(folder)
+            findings.append(
+                SensorFinding(
+                    rule="arch.alembic_multi_head",
+                    path=rel_dir,
+                    line=1,
+                    message=f"Multiple Alembic migration heads detected ({len(heads)}: {', '.join(heads[:4])}).",
+                    fix=(
+                        "Re-chain down_revision to a single linear head with the lead "
+                        "or create an explicit merge migration before landing."
+                    ),
+                )
+            )
+    return findings
+
+
+def scan_paths(
+    workspace: Path,
+    rel_paths: Sequence[str],
+    *,
+    config: SensorConfig | None = None,
+) -> list[SensorFinding]:
+    """Run all enabled architectural sensors on the specified workspace-relative paths."""
+    ws = workspace.resolve()
+    cfg = load_config(ws) if config is None else config
+    findings: list[SensorFinding] = []
+    alembic_dirs: set[Path] = set()
+
+    for rel in sorted(set(rel_paths)):
+        if any(fnmatch.fnmatch(rel, pat) for pat in cfg.ignore_globs):
+            continue
+        full = ws / rel
+        if not full.is_file() or full.is_symlink():
+            continue
+        parts = rel.split("/")
+        if (
+            len(parts) >= 3
+            and parts[-2] == "versions"
+            and parts[-3] in ("alembic", "migrations")
+        ):
+            alembic_dirs.add(full.parent)
+        suffix = full.suffix.lower()
+        if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
+            continue
+        try:
+            text = full.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if suffix == ".py":
+            findings.extend(_scan_python(rel, text, cfg))
+        elif suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs"):
+            findings.extend(_scan_ts_js(rel, text, cfg))
+        elif suffix in (".sh", ".bash"):
+            findings.extend(_scan_shell(rel, text, cfg))
+
+    if alembic_dirs:
+        findings.extend(_check_alembic_heads(ws, alembic_dirs, cfg))
+
+    return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

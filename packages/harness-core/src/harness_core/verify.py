@@ -1,0 +1,274 @@
+"""Changed-files-only fast verification backpressure loop (Theo's `check:changed` pattern).
+
+Runs strictly on the agent's specified or Radar-claimed paths — never sweeps up
+unrelated dirty files in a shared checkout and never triggers repo-wide test suites.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from harness_core import paths, radar, sensors
+
+
+@dataclass(frozen=True)
+class StepResult:
+    name: str
+    repo: str
+    ok: bool
+    duration_ms: float
+    command: list[str]
+    output: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
+    """Map workspace-relative paths to their owning git repo and repo-relative path."""
+    ws = workspace.resolve()
+    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    grouped: dict[Path, list[str]] = {}
+    for rel in sorted(set(rel_paths)):
+        full = ws / rel
+        if not full.exists():
+            continue
+        owner = ws
+        for repo in repos:
+            try:
+                full.resolve(strict=False).relative_to(repo)
+                owner = repo
+                break
+            except ValueError:
+                continue
+        repo_rel = full.resolve(strict=False).relative_to(owner).as_posix()
+        grouped.setdefault(owner, []).append(repo_rel)
+    return grouped
+
+
+def _find_tool(repo: Path, name: str) -> list[str] | None:
+    """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH."""
+    for venv_bin in (repo / ".venv/bin" / name, repo / "venv/bin" / name):
+        if venv_bin.is_file():
+            return [str(venv_bin)]
+    for nm_bin in (
+        repo / "node_modules/.bin" / name,
+        repo / "apps/web/node_modules/.bin" / name,
+    ):
+        if nm_bin.is_file():
+            return [str(nm_bin)]
+    if name in ("ruff", "pyright", "pytest") and (repo / "pyproject.toml").is_file():
+        uv = shutil.which("uv")
+        if uv and (repo / ".venv").is_dir():
+            return [uv, "run", "--no-sync", name]
+    found = shutil.which(name)
+    if found:
+        return [found]
+    return None
+
+
+def _discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[str]:
+    """Find directly matching test files for changed Python modules without scanning the whole repo."""
+    tests: list[str] = []
+    seen: set[str] = set()
+    for rel in py_files:
+        p = Path(rel)
+        if p.name.startswith("test_") or p.name.endswith("_test.py"):
+            if rel not in seen:
+                seen.add(rel)
+                tests.append(rel)
+            continue
+        stem = p.stem
+        if stem == "__init__":
+            continue
+        # Search nearby package tests/ or repo tests/ for test_<stem>.py.
+        candidates = [
+            repo / "tests" / f"test_{stem}.py",
+            p.parent / f"test_{stem}.py",
+        ]
+        # Monorepo package layout: packages/<pkg>/src/<mod>/foo.py -> packages/<pkg>/tests/test_foo.py
+        parts = p.parts
+        if len(parts) >= 3 and parts[0] == "packages":
+            candidates.append(repo / parts[0] / parts[1] / "tests" / f"test_{stem}.py")
+        for cand in candidates:
+            full = cand if cand.is_absolute() else (repo / cand)
+            if full.is_file():
+                rel_t = full.resolve().relative_to(repo.resolve()).as_posix()
+                if rel_t not in seen:
+                    seen.add(rel_t)
+                    tests.append(rel_t)
+    return tests
+
+
+def _run_step(
+    name: str,
+    repo: Path,
+    workspace: Path,
+    cmd: list[str],
+    *,
+    timeout: int = 60,
+) -> StepResult:
+    t0 = time.monotonic()
+    repo_label = (
+        repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
+    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        dt = round((time.monotonic() - t0) * 1000.0, 1)
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        # Keep failure output concise and actionable.
+        if len(combined) > 3000:
+            combined = combined[:2900] + "\n... (truncated)"
+        return StepResult(
+            name=name,
+            repo=repo_label,
+            ok=proc.returncode == 0,
+            duration_ms=dt,
+            command=cmd,
+            output=combined,
+        )
+    except subprocess.TimeoutExpired:
+        dt = round((time.monotonic() - t0) * 1000.0, 1)
+        return StepResult(
+            name=name,
+            repo=repo_label,
+            ok=False,
+            duration_ms=dt,
+            command=cmd,
+            output=f"Timed out after {timeout}s.",
+        )
+    except OSError as exc:
+        dt = round((time.monotonic() - t0) * 1000.0, 1)
+        return StepResult(
+            name=name,
+            repo=repo_label,
+            ok=False,
+            duration_ms=dt,
+            command=cmd,
+            output=f"Could not execute tool: {type(exc).__name__}",
+        )
+
+
+def verify_changed(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    raw_paths: Sequence[str | Path] = (),
+    *,
+    run_tests: bool = True,
+    fix_format: bool = False,
+) -> dict[str, Any]:
+    """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests)."""
+    ws = workspace.resolve()
+    t_start = time.monotonic()
+    if raw_paths:
+        targets = sorted(
+            {
+                p
+                for raw in raw_paths
+                if (p := radar.normalize_claim_path(ws, raw)) is not None
+            }
+        )
+    else:
+        claims, _ = radar.active_claims(config, ws)
+        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+
+    if not targets:
+        return {
+            "ok": False,
+            "workspace": str(ws),
+            "targets": [],
+            "sensor_findings": [],
+            "steps": [],
+            "duration_ms": 0.0,
+            "hint": "Pass explicit paths or claim files with `harness radar claim` first.",
+        }
+
+    # 1. Architectural AST sensors (<100ms, always runs first).
+    findings = sensors.scan_paths(ws, targets)
+    steps: list[StepResult] = []
+    grouped = _group_by_repo(ws, targets)
+
+    for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
+        py_files = [p for p in repo_paths if p.endswith(".py")]
+        mjs_tests = [p for p in repo_paths if p.endswith(".test.mjs")]
+        ts_js_files = [
+            p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))
+        ]
+
+        if py_files:
+            ruff = _find_tool(repo, "ruff")
+            if ruff:
+                if fix_format:
+                    steps.append(
+                        _run_step("ruff-format", repo, ws, [*ruff, "format", *py_files])
+                    )
+                else:
+                    steps.append(
+                        _run_step(
+                            "ruff-format",
+                            repo,
+                            ws,
+                            [*ruff, "format", "--check", *py_files],
+                        )
+                    )
+                steps.append(
+                    _run_step("ruff-check", repo, ws, [*ruff, "check", *py_files])
+                )
+
+            pyright = _find_tool(repo, "pyright")
+            if pyright and (repo / "pyproject.toml").is_file():
+                steps.append(
+                    _run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90)
+                )
+
+            if run_tests:
+                mapped_tests = _discover_mapped_python_tests(repo, py_files)
+                pytest_bin = _find_tool(repo, "pytest")
+                if mapped_tests and pytest_bin:
+                    steps.append(
+                        _run_step(
+                            "pytest-mapped",
+                            repo,
+                            ws,
+                            [*pytest_bin, "-q", *mapped_tests],
+                            timeout=90,
+                        )
+                    )
+
+        if mjs_tests and run_tests:
+            node = shutil.which("node")
+            if node:
+                steps.append(
+                    _run_step("node-test", repo, ws, [node, "--test", *mjs_tests])
+                )
+
+        if ts_js_files:
+            for linter in ("oxlint", "eslint"):
+                lbin = _find_tool(repo, linter)
+                if lbin:
+                    steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
+                    break
+
+    all_ok = not findings and all(s.ok for s in steps)
+    return {
+        "ok": all_ok,
+        "workspace": str(ws),
+        "targets": targets,
+        "sensor_findings": [f.to_dict() for f in findings],
+        "steps": [s.to_dict() for s in steps],
+        "duration_ms": round((time.monotonic() - t_start) * 1000.0, 1),
+    }

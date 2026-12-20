@@ -1106,10 +1106,12 @@ def land_check(
     raw_paths: Sequence[str | Path] = (),
     *,
     ruleset: Any | None = None,
+    include_sensors: bool = True,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Pre-landing check for path-scoped commits on a shared checkout."""
+    from harness_core import sensors
     from harness_core.leak.rules import Ruleset
     from harness_core.leak.scan import scan_tree
 
@@ -1166,13 +1168,19 @@ def land_check(
             for h in scan_result.hits
         ]
 
+    sensor_findings = (
+        [f.to_dict() for f in sensors.scan_paths(ws, existing)]
+        if include_sensors and existing
+        else []
+    )
+
     repos = _all_repo_statuses(ws)
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
     target_set = set(targets)
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
     scratch = scratch_warnings(shm_root=shm_root, warn_mb=int(cfg["scratch_warn_mb"]))
 
-    ok = bool(targets) and not collisions and not leak_hits
+    ok = bool(targets) and not collisions and not leak_hits and not sensor_findings
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
     return {
         "ok": ok,
@@ -1182,6 +1190,7 @@ def land_check(
         "missing": missing,
         "collisions": collisions,
         "leak_hits": leak_hits,
+        "sensor_findings": sensor_findings,
         "unrelated_dirty_count": unrelated_dirty,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1189,6 +1198,101 @@ def land_check(
         ],
         "safe_git_add": safe_git_add,
     }
+
+
+def build_review_packet(
+    workspace: Path,
+    report: dict[str, Any],
+    *,
+    max_diff_chars: int = 24_000,
+) -> str:
+    """Emit a leak-screened, author-conclusion-free cold review packet for cross-model critique."""
+    ws = workspace.resolve()
+    targets = cast(list[str], report.get("targets", []))
+    repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    by_repo: dict[Path, list[str]] = {}
+    for rel in targets:
+        full = ws / rel
+        owner = ws
+        for r in repos:
+            try:
+                full.resolve(strict=False).relative_to(r)
+                owner = r
+                break
+            except ValueError:
+                continue
+        by_repo.setdefault(owner, []).append(
+            full.resolve(strict=False).relative_to(owner).as_posix()
+        )
+
+    diff_chunks: list[str] = []
+    remaining = max_diff_chars
+    truncated = False
+    for repo, rpaths in sorted(by_repo.items(), key=lambda kv: str(kv[0])):
+        if remaining <= 0:
+            truncated = True
+            break
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo), "diff", "HEAD", "--", *rpaths],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            text = proc.stdout or ""
+            if not text.strip():
+                parts: list[str] = []
+                for rp in rpaths:
+                    fp = repo / rp
+                    if fp.is_file():
+                        body = fp.read_text(encoding="utf-8", errors="replace")
+                        parts.append(f"+++ new file: {rp}\n{body}")
+                text = "\n".join(parts)
+            if len(text) > remaining:
+                diff_chunks.append(text[:remaining])
+                remaining = 0
+                truncated = True
+            elif text:
+                diff_chunks.append(text)
+                remaining -= len(text)
+        except OSError, subprocess.SubprocessError:
+            continue
+
+    lines = [
+        "# Cold Cross-Model Review Packet",
+        "",
+        "## Independent Review Rubric (Author Framing Omitted)",
+        "- Inspect the diff below cold without assuming correctness.",
+        "- Challenge assumptions, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation.",
+        "- Cite exact `file:line` for every finding. Distinguish confirmed defects from open questions.",
+        "",
+        "## Target Scope",
+        f"- Workspace: `{ws.name}`",
+        f"- Files ({len(targets)}): " + ", ".join(f"`{t}`" for t in targets),
+        f"- Pre-landing checks: `ok={report['ok']}`, collisions={len(cast(list[Any], report['collisions']))}, "
+        f"leaks={len(cast(list[Any], report['leak_hits']))}, "
+        f"arch_sensors={len(cast(list[Any], report.get('sensor_findings', [])))}",
+    ]
+    sensor_list = cast(list[dict[str, Any]], report.get("sensor_findings", []))
+    if sensor_list:
+        lines.append("")
+        lines.append("## Automated Architectural Sensor Findings")
+        for sf in sensor_list[:15]:
+            lines.append(
+                f"- `{sf['rule']}` at `{sf['path']}:{sf['line']}`: {sf['message']} Fix: {sf['fix']}"
+            )
+    lines.append("")
+    lines.append("## Path-Scoped Diff")
+    lines.append("```diff")
+    diff_body = (
+        "\n".join(diff_chunks).strip() or "(no unstaged/uncommitted diff vs HEAD)"
+    )
+    lines.append(diff_body)
+    if truncated:
+        lines.append("... (diff truncated to max_diff_chars budget)")
+    lines.append("```")
+    return "\n".join(lines)
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:
