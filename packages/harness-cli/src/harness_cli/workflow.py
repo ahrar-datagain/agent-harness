@@ -16,10 +16,12 @@ from harness_core import (
     locks,
     paths,
     radar,
+    receipts,
     routes,
     sensors,
     tasks,
     telemetry,
+    ui_proof,
     work,
 )
 
@@ -933,6 +935,16 @@ def run_land(argv: Sequence[str]) -> int:
         help="Run cross-repo FE↔BE route caller drift check and warn on broken frontend call sites.",
     )
     cli.add_argument(
+        "--require-visual",
+        action="store_true",
+        help="Block landing if modified UI files lack a fresh Tree-SHA Visual Proof Receipt covering affected bare default routes.",
+    )
+    cli.add_argument(
+        "--require-visual-review",
+        action="store_true",
+        help="Also require a passing multimodal visual review verdict on the Visual Proof Receipt.",
+    )
+    cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
 
@@ -955,6 +967,8 @@ def run_land(argv: Sequence[str]) -> int:
         apply=opts.apply,
         cleanup=opts.cleanup,
         check_callers=opts.check_callers,
+        require_visual=opts.require_visual,
+        require_visual_review=opts.require_visual_review,
         ruleset=ruleset,
     )
     if report["applied"] and opts.work_id:
@@ -1462,6 +1476,21 @@ def run_consult(argv: Sequence[str]) -> int:
         help="Prefer a specific opposite provider when allowed by workspace policy.",
     )
     cli.add_argument(
+        "--visual",
+        action="store_true",
+        help="Force-attach the latest Visual Proof Receipt screenshots for multimodal visual design review.",
+    )
+    cli.add_argument(
+        "--visual-receipt",
+        default="",
+        help="Specific Visual Proof Receipt ID (vis-...) to attach to the multimodal review brief.",
+    )
+    cli.add_argument(
+        "--screenshots",
+        action="append",
+        help="Additional PNG screenshot path(s) to include in the multimodal review brief (repeatable or comma-separated).",
+    )
+    cli.add_argument(
         "--record-verdict",
         choices=("pass", "changes_requested"),
         default="",
@@ -1527,6 +1556,10 @@ def run_consult(argv: Sequence[str]) -> int:
         mode=opts.mode,
         author_provider=opts.author_provider,
         prefer_provider=opts.prefer_provider,
+        visual_receipt_id=opts.visual_receipt,
+        include_visual=True,
+        force_visual=opts.visual,
+        screenshot_paths=_split_csv(opts.screenshots),
         ruleset=ruleset,
     )
     if opts.json:
@@ -1555,6 +1588,23 @@ def run_consult(argv: Sequence[str]) -> int:
             print(
                 f"  Codebase context: {len(callers)} caller file(s), {len(tests_list)} mapped test(s)"
             )
+        vp = cast(dict[str, Any], packet.get("visual_proof") or {})
+        vp_shots = cast(list[dict[str, Any]], vp.get("screenshots", []))
+        if vp.get("visual_id") or vp_shots:
+            print(
+                f"  Visual proof: receipt={vp.get('visual_id') or 'attached'}, "
+                f"{len(vp_shots)} screenshot(s) attached for multimodal review"
+            )
+        elif vp.get("affected_routes"):
+            aff = [
+                str(r["route"])
+                for r in cast(list[dict[str, Any]], vp["affected_routes"])
+                if not r.get("dynamic")
+            ]
+            if aff:
+                print(
+                    f"  [visual] Affected bare default route(s) without fresh visual proof: {', '.join(aff[:5])}"
+                )
         print("  delegate_task target:")
         for ln in json.dumps(sel["target"], indent=2).splitlines():
             print(f"    {ln}")
@@ -1563,3 +1613,371 @@ def run_consult(argv: Sequence[str]) -> int:
                 f"  Included {len(packet['targets'])} target path(s) + full read-only codebase access ({ctx.get('workspace_root', ws)})."
             )
     return 0 if packet["ok"] else 3
+
+
+def run_ui(argv: Sequence[str]) -> int:
+    """Default-route UI visual proof capture, Colophon spec discovery, and multimodal review receipts."""
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace",
+        dest="sub_workspace",
+        type=Path,
+        default=None,
+        help="Workspace root.",
+    )
+    sub_common.add_argument(
+        "--repo",
+        dest="sub_repo",
+        default="",
+        help="Sub-repository name or relative path.",
+    )
+    sub_common.add_argument(
+        "--json",
+        dest="sub_json",
+        action="store_true",
+        default=False,
+        help="Print JSON output.",
+    )
+
+    cli = argparse.ArgumentParser(
+        prog="harness ui",
+        description="Default-route UI visual proof capture, Colophon spec comparison & multimodal review receipts.",
+    )
+    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
+    cli.add_argument("--repo", default="", help="Sub-repository name or relative path.")
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
+    sub = cli.add_subparsers(dest="action")
+
+    rt_p = sub.add_parser(
+        "routes",
+        parents=[sub_common],
+        help="Map modified frontend files to affected bare default UI routes and default-view query-param traps.",
+    )
+    rt_p.add_argument(
+        "paths", nargs="*", help="Changed frontend files (defaults to dirty UI files)."
+    )
+    rt_p.add_argument("--ref", default="", help="Optional git ref/SHA to analyze.")
+    rt_p.add_argument(
+        "--specs",
+        action="store_true",
+        help="Also discover matching Colophon design spec sites for affected routes.",
+    )
+
+    sp_p = sub.add_parser(
+        "specs",
+        parents=[sub_common],
+        help="Discover Colophon design prototypes/specs matching routes, workspace config, or a ticket.",
+    )
+    sp_p.add_argument(
+        "--routes",
+        action="append",
+        help="Route(s) to match (repeatable or comma-separated).",
+    )
+    sp_p.add_argument(
+        "--ticket",
+        default="",
+        help="Optional Colophon ticket key to inspect context URLs.",
+    )
+    sp_p.add_argument("--query", default="", help="Optional Colophon search query.")
+
+    cap_p = sub.add_parser(
+        "capture",
+        parents=[sub_common],
+        help="Capture real host Chrome/Playwright screenshots of bare default routes (+ optional Colophon spec side-by-side).",
+    )
+    cap_p.add_argument(
+        "paths",
+        nargs="*",
+        help="Optional changed UI file paths for tree-SHA binding / --auto-routes.",
+    )
+    cap_p.add_argument(
+        "--url",
+        dest="base_url",
+        default="",
+        help="Base app URL (e.g. http://localhost:3000).",
+    )
+    cap_p.add_argument(
+        "--routes",
+        action="append",
+        help="Bare route path(s) to capture (e.g. /registry,/config).",
+    )
+    cap_p.add_argument(
+        "--auto-routes",
+        action="store_true",
+        help="Auto-discover bare default routes affected by dirty/specified frontend files.",
+    )
+    cap_p.add_argument(
+        "--spec-url",
+        default="",
+        help="Optional Colophon/design spec URL to screenshot side-by-side.",
+    )
+    cap_p.add_argument(
+        "--spec-slug",
+        default="",
+        help="Optional Colophon site slug to resolve and screenshot side-by-side.",
+    )
+    cap_p.add_argument(
+        "--viewport",
+        action="append",
+        help="Viewport WIDTHxHEIGHT (repeatable or comma-separated; default 1440x900).",
+    )
+    cap_p.add_argument(
+        "--storage-state",
+        default="",
+        help="Optional Playwright storageState JSON for authenticated app routes.",
+    )
+    cap_p.add_argument(
+        "--spec-storage-state",
+        default="",
+        help="Optional Playwright storageState JSON for private Colophon specs.",
+    )
+    cap_p.add_argument(
+        "--wait-selector",
+        default="",
+        help="Optional CSS selector to wait for before screenshotting.",
+    )
+    cap_p.add_argument(
+        "--wait-ms",
+        type=int,
+        default=None,
+        help="Extra settle time in ms (default 800).",
+    )
+    cap_p.add_argument(
+        "--allow-query",
+        action="store_true",
+        help="Allow query params on captured routes (marks query_bypass=true so strict default-route gates know).",
+    )
+    cap_p.add_argument(
+        "--headed",
+        action="store_true",
+        help="Launch headed Chrome instead of headless.",
+    )
+    cap_p.add_argument(
+        "--timeout",
+        type=int,
+        default=30,
+        help="Per-navigation timeout seconds (default 30).",
+    )
+
+    att_p = sub.add_parser(
+        "attach",
+        parents=[sub_common],
+        help="Attach pre-captured PNG screenshot(s) into a verified Tree-SHA Visual Proof Receipt.",
+    )
+    att_p.add_argument(
+        "paths", nargs="*", help="Optional changed UI file paths for tree-SHA binding."
+    )
+    att_p.add_argument(
+        "--route", required=True, help="Bare default route path (e.g. /registry)."
+    )
+    att_p.add_argument(
+        "--image",
+        required=True,
+        type=Path,
+        help="Actual rendered route PNG screenshot.",
+    )
+    att_p.add_argument(
+        "--spec-image",
+        type=Path,
+        default=None,
+        help="Optional design spec PNG screenshot.",
+    )
+    att_p.add_argument(
+        "--compare-image",
+        type=Path,
+        default=None,
+        help="Optional side-by-side comparison PNG.",
+    )
+    att_p.add_argument("--base-url", default="", help="Optional app base URL.")
+    att_p.add_argument("--spec-url", default="", help="Optional design spec URL.")
+    att_p.add_argument(
+        "--viewport",
+        default="",
+        help="Optional expected viewport WIDTHxHEIGHT (defaults to the PNG's actual dimensions).",
+    )
+
+    st_p = sub.add_parser(
+        "status",
+        parents=[sub_common],
+        help="Inspect the latest Visual Proof Receipt for the workspace or tree SHA.",
+    )
+    st_p.add_argument("--tree-sha", default="", help="Specific git tree SHA.")
+    st_p.add_argument(
+        "--receipt", default="", help="Specific visual receipt ID (vis-...)."
+    )
+
+    rec_p = sub.add_parser(
+        "record",
+        parents=[sub_common],
+        help="Record a multimodal visual review verdict (`pass` | `fail`) on a Visual Proof Receipt.",
+    )
+    rec_p.add_argument("--receipt", required=True, help="Visual receipt ID (vis-...).")
+    rec_p.add_argument("--verdict", required=True, choices=("pass", "fail"))
+    rec_p.add_argument(
+        "--reviewer",
+        required=True,
+        help="Reviewer provider (codex, claudeAgent, antigravity).",
+    )
+    rec_p.add_argument("--model", default="", help="Optional reviewer model name.")
+    rec_p.add_argument(
+        "--author-provider", default="", help="Optional author provider override."
+    )
+    rec_p.add_argument("--summary", default="", help="Concise visual review summary.")
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    repo_rel = str(getattr(opts, "sub_repo", "") or opts.repo or "")
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    actor = radar.current_actor()
+    action = opts.action or "status"
+
+    if action == "routes":
+        impact = ui_proof.analyze_ui_impact(
+            ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
+        )
+        specs_list: list[dict[str, Any]] = []
+        if opts.specs:
+            sp_res = ui_proof.discover_design_specs(
+                ws,
+                routes_list=cast(list[str], impact.get("default_capture_routes", [])),
+            )
+            specs_list = cast(list[dict[str, Any]], sp_res.get("specs", []))
+            impact["specs"] = specs_list
+        if as_json:
+            print(json.dumps(impact, indent=2))
+        else:
+            print(ui_proof.format_ui_routes_text(impact, specs=specs_list))
+        return 0
+
+    if action == "specs":
+        sp_res = ui_proof.discover_design_specs(
+            ws,
+            routes_list=_split_csv(opts.routes),
+            ticket_key=opts.ticket,
+            query=opts.query,
+        )
+        if as_json:
+            print(json.dumps(sp_res, indent=2))
+        else:
+            specs_found = cast(list[dict[str, Any]], sp_res.get("specs", []))
+            col_s = (
+                "connected"
+                if sp_res["colophon_available"]
+                else f"offline ({sp_res['colophon_error']})"
+            )
+            print(
+                f"Design Specs ({ws.name}, Colophon {col_s}): {len(specs_found)} match(es)"
+            )
+            for s in specs_found:
+                label = s.get("slug") or s.get("title") or s.get("source")
+                rt = f" [{s['route']}]" if s.get("route") else ""
+                print(
+                    f"  - {label}{rt} ({s.get('visibility', '')}) -> {s.get('url', '')}"
+                )
+        return 0
+
+    if action == "capture":
+        author = consult.detect_author_provider()
+        res = ui_proof.capture_visual_proof(
+            config,
+            ws,
+            actor,
+            base_url=opts.base_url,
+            routes_list=_split_csv(opts.routes),
+            auto_routes=opts.auto_routes,
+            raw_paths=opts.paths,
+            repo_filter=repo_rel,
+            spec_url=opts.spec_url,
+            spec_slug=opts.spec_slug,
+            viewports=_split_csv(opts.viewport),
+            storage_state=opts.storage_state,
+            spec_storage_state=opts.spec_storage_state,
+            wait_selector=opts.wait_selector,
+            wait_ms=opts.wait_ms,
+            allow_query=opts.allow_query,
+            headed=opts.headed,
+            timeout_s=opts.timeout,
+            author_provider=author,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(ui_proof.format_visual_receipt_text(res["receipt"]))
+            for trap in cast(list[dict[str, Any]], res.get("default_view_traps", []))[
+                :5
+            ]:
+                print(f"  [trap] {trap['path']}:{trap['line']} — {trap['message']}")
+        return 0 if res["ok"] else 3
+
+    if action == "attach":
+        author = consult.detect_author_provider()
+        res = ui_proof.attach_visual_proof(
+            config,
+            ws,
+            actor,
+            route=opts.route,
+            image_path=opts.image,
+            spec_image_path=opts.spec_image,
+            compare_image_path=opts.compare_image,
+            base_url=opts.base_url,
+            spec_url=opts.spec_url,
+            viewport=opts.viewport,
+            repo_filter=repo_rel,
+            raw_paths=opts.paths,
+            author_provider=author,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(ui_proof.format_visual_receipt_text(res["receipt"]))
+        return 0
+
+    if action == "record":
+        author = consult.detect_author_provider(explicit=opts.author_provider)
+        reviewer = consult.normalize_provider(opts.reviewer)
+        updated = receipts.record_visual_review(
+            config,
+            ws,
+            visual_id=opts.receipt,
+            verdict=opts.verdict,
+            reviewer_provider=reviewer,
+            reviewer_model=opts.model,
+            author_provider=author,
+            summary=opts.summary,
+        )
+        telemetry.record(
+            config,
+            ws,
+            actor,
+            "ui_visual_review",
+            ok=(opts.verdict == "pass"),
+            meta={
+                "visual_id": updated["visual_id"],
+                "verdict": opts.verdict,
+                "author_provider": updated["author_provider"],
+                "reviewer_provider": updated["reviewer_provider"],
+                "cross_provider": updated["cross_provider"],
+            },
+        )
+        if as_json:
+            print(json.dumps(updated, indent=2))
+        else:
+            print(ui_proof.format_visual_receipt_text(updated))
+        return 0 if opts.verdict == "pass" else 3
+
+    # status
+    rec = receipts.latest_visual_receipt(
+        config,
+        ws,
+        repo=repo_rel,
+        tree_sha=getattr(opts, "tree_sha", ""),
+        visual_id=getattr(opts, "receipt", ""),
+    )
+    if as_json:
+        print(json.dumps({"workspace": str(ws), "receipt": rec}, indent=2))
+    else:
+        print(ui_proof.format_visual_receipt_text(rec))
+    return 0

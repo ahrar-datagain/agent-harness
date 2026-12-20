@@ -15,23 +15,32 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import secrets
+import shutil
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+import zlib
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
+from urllib.parse import urlparse
 
 from harness_core import files, paths, radar, sensors
+from harness_core.errors import HarnessError
 
 DEFAULT_RECEIPT_MAX_AGE_S: Final = 3600
 RETENTION_DAYS: Final = 30
 MAX_RECEIPTS: Final = 2_000
 MAX_STEP_HISTORY: Final = 10_000
+MAX_VISUAL_RECEIPTS: Final = 500
 _PRUNE_STRIDE: Final = 100
+_PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
 
 HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
     {
@@ -102,6 +111,34 @@ CREATE INDEX IF NOT EXISTS review_receipts_lookup
   ON review_receipts(repo, tree_sha, created_at DESC);
 CREATE INDEX IF NOT EXISTS review_receipts_time
   ON review_receipts(created_at);
+
+CREATE TABLE IF NOT EXISTS visual_receipts(
+  visual_id TEXT PRIMARY KEY,
+  repo TEXT NOT NULL,
+  tree_sha TEXT NOT NULL,
+  targets_hash TEXT NOT NULL,
+  policy_hash TEXT NOT NULL,
+  base_url TEXT NOT NULL DEFAULT '',
+  routes_json TEXT NOT NULL DEFAULT '[]',
+  captures_json TEXT NOT NULL DEFAULT '[]',
+  spec_refs_json TEXT NOT NULL DEFAULT '[]',
+  ok INTEGER NOT NULL DEFAULT 0,
+  review_verdict TEXT NOT NULL DEFAULT 'pending',
+  author_provider TEXT NOT NULL DEFAULT '',
+  reviewer_provider TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  cross_provider INTEGER NOT NULL DEFAULT 0,
+  review_summary TEXT NOT NULL DEFAULT '',
+  thread_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS visual_receipts_lookup
+  ON visual_receipts(repo, tree_sha, created_at DESC);
+CREATE INDEX IF NOT EXISTS visual_receipts_tree
+  ON visual_receipts(tree_sha, created_at DESC);
+CREATE INDEX IF NOT EXISTS visual_receipts_time
+  ON visual_receipts(created_at);
 """
 
 
@@ -305,6 +342,18 @@ def targets_hash_for(targets: Sequence[str]) -> str:
     )[:32]
 
 
+def canonical_repo_key(repo: Path, workspace: Path) -> str:
+    """Return a stable repository identifier shared across root checkouts and linked worktrees."""
+    r = repo.resolve()
+    ws = workspace.resolve()
+    if r == ws:
+        return radar.canonical_workspace(r).name
+    try:
+        return r.relative_to(ws).as_posix()
+    except ValueError:
+        return radar.canonical_workspace(r).name
+
+
 def compute_tree_fingerprint(
     workspace: Path,
     targets: Sequence[str],
@@ -332,7 +381,7 @@ def compute_tree_fingerprint(
 
     repo_trees: dict[str, str] = {}
     for repo, rpaths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
-        label = repo.name if repo == ws else repo.relative_to(ws).as_posix()
+        label = canonical_repo_key(repo, ws)
         tsha = _git_tree_sha_for_paths(repo, rpaths)
         if tsha is None:
             tsha = _sha256_bytes(f"{label}:{fdigest}".encode())[:40]
@@ -346,8 +395,8 @@ def compute_tree_fingerprint(
             json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
         )[:40]
     else:
-        repo_key = ws.name
-        tree_sha = _sha256_bytes(f"empty:{ws.name}".encode())[:40]
+        repo_key = canonical_repo_key(ws, ws)
+        tree_sha = _sha256_bytes(f"empty:{repo_key}".encode())[:40]
 
     return TreeFingerprint(
         repo=repo_key,
@@ -927,6 +976,7 @@ def format_actionable_failures(
     sensor_findings: Sequence[dict[str, Any]] = (),
     failed_steps: Sequence[dict[str, Any]] = (),
     conflicts: Sequence[str] = (),
+    visual_issues: Sequence[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Build structured, machine-actionable remediation entries with exact file:line and fix commands."""
     items: list[dict[str, Any]] = []
@@ -997,4 +1047,811 @@ def format_actionable_failures(
                 "command": "git status -sb",
             }
         )
+    for vis in visual_issues:
+        items.append(
+            {
+                "category": "visual",
+                "rule": str(vis.get("rule", "ui.visual_proof")),
+                "path": str(vis.get("path", "")),
+                "line": int(vis.get("line", 1)),
+                "message": str(vis.get("message", "")),
+                "fix": str(
+                    vis.get(
+                        "fix",
+                        "Capture fresh default-route screenshots with `harness ui capture` and review visually via `harness consult --visual`.",
+                    )
+                ),
+                "command": str(vis.get("command", "harness ui routes")),
+            }
+        )
     return items
+
+
+def visual_proof_dir(config: paths.HarnessPaths, workspace: Path) -> Path:
+    return config.state / "visual-proof" / radar.workspace_id(workspace)
+
+
+def _normalize_visual_route(route: str) -> str:
+    cleaned = route.strip()
+    if not cleaned:
+        return "/"
+    base = cleaned.split("?", 1)[0].split("#", 1)[0].strip()
+    if not base.startswith("/"):
+        base = "/" + base
+    if len(base) > 1:
+        base = base.rstrip("/")
+    return base or "/"
+
+
+def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "visual_id": str(row["visual_id"]),
+        "repo": str(row["repo"]),
+        "tree_sha": str(row["tree_sha"]),
+        "targets_hash": str(row["targets_hash"]),
+        "policy_hash": str(row["policy_hash"]),
+        "base_url": str(row["base_url"]),
+        "routes": cast(list[str], json.loads(str(row["routes_json"]))),
+        "captures": cast(list[dict[str, Any]], json.loads(str(row["captures_json"]))),
+        "spec_refs": cast(list[dict[str, Any]], json.loads(str(row["spec_refs_json"]))),
+        "ok": bool(row["ok"]),
+        "review_verdict": str(row["review_verdict"]),
+        "author_provider": str(row["author_provider"]),
+        "reviewer_provider": str(row["reviewer_provider"]),
+        "reviewer_model": str(row["reviewer_model"]),
+        "cross_provider": bool(row["cross_provider"]),
+        "review_summary": str(row["review_summary"]),
+        "thread_id": str(row["thread_id"]),
+        "created_at": int(row["created_at"]),
+        "updated_at": int(row["updated_at"]),
+    }
+
+
+_PNG_CHANNELS: Final[dict[int, int]] = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_PNG_VALID_DEPTHS: Final[dict[int, tuple[int, ...]]] = {
+    0: (1, 2, 4, 8, 16),
+    2: (8, 16),
+    3: (1, 2, 4, 8),
+    4: (8, 16),
+    6: (8, 16),
+}
+_ADAM7_PASSES: Final[tuple[tuple[int, int, int, int], ...]] = (
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+)
+_VIEWPORT_DIM_RE: Final = re.compile(r"^(\d{3,4})x(\d{3,4})$")
+
+
+def _expected_png_raw_size(
+    width: int, height: int, bit_depth: int, color_type: int, interlace: int
+) -> int:
+    channels = _PNG_CHANNELS[color_type]
+    if interlace == 0:
+        row_bytes = (width * channels * bit_depth + 7) // 8
+        return height * (1 + row_bytes)
+    total = 0
+    for x0, y0, dx, dy in _ADAM7_PASSES:
+        pw = (width - x0 + dx - 1) // dx
+        ph = (height - y0 + dy - 1) // dy
+        if pw > 0 and ph > 0:
+            row_bytes = (pw * channels * bit_depth + 7) // 8
+            total += ph * (1 + row_bytes)
+    return total
+
+
+_MAX_PNG_RAW_BYTES: Final = 128 * 1024 * 1024  # 128 MiB decompression ceiling
+
+
+def _validate_png_scanline_filters(
+    raw: bytes, width: int, height: int, bit_depth: int, color_type: int, interlace: int
+) -> bool:
+    channels = _PNG_CHANNELS[color_type]
+    if interlace == 0:
+        row_stride = 1 + (width * channels * bit_depth + 7) // 8
+        for y in range(height):
+            if raw[y * row_stride] > 4:
+                return False
+        return True
+    pos = 0
+    for x0, y0, dx, dy in _ADAM7_PASSES:
+        pw = (width - x0 + dx - 1) // dx
+        ph = (height - y0 + dy - 1) // dy
+        if pw > 0 and ph > 0:
+            row_stride = 1 + (pw * channels * bit_depth + 7) // 8
+            for _ in range(ph):
+                if raw[pos] > 4:
+                    return False
+                pos += row_stride
+    return pos == len(raw)
+
+
+def is_valid_png_bytes(data: bytes) -> tuple[bool, int, int]:
+    """Verify full RFC-2083 PNG integrity: signature, chunk CRCs, unique IHDR, PLTE, bounded IDAT scanline filters, and IEND."""
+    n = len(data)
+    if n < 45 or not data.startswith(_PNG_SIGNATURE):
+        return (False, 0, 0)
+    pos = 8
+    width = 0
+    height = 0
+    bit_depth = 0
+    color_type = -1
+    interlace = 0
+    saw_ihdr = False
+    saw_plte = False
+    saw_idat = False
+    idat_ended = False
+    saw_iend = False
+    idat_chunks: list[bytes] = []
+
+    while pos + 12 <= n:
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        crc_end = data_end + 4
+        if crc_end > n:
+            return (False, 0, 0)
+        cdata = data[data_start:data_end]
+        expected_crc = struct.unpack(">I", data[data_end:crc_end])[0]
+        if (zlib.crc32(ctype + cdata) & 0xFFFFFFFF) != expected_crc:
+            return (False, 0, 0)
+
+        if not saw_ihdr:
+            if ctype != b"IHDR" or length != 13:
+                return (False, 0, 0)
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(
+                ">IIBBBBB", cdata
+            )
+            if (
+                width <= 0
+                or height <= 0
+                or width > 16384
+                or height > 32768
+                or color_type not in _PNG_CHANNELS
+                or bit_depth not in _PNG_VALID_DEPTHS[color_type]
+                or comp != 0
+                or filt != 0
+                or interlace not in (0, 1)
+            ):
+                return (False, 0, 0)
+            saw_ihdr = True
+        elif ctype == b"IHDR":
+            # Duplicate IHDR chunk is invalid per RFC-2083.
+            return (False, 0, 0)
+        elif ctype == b"PLTE":
+            # Per RFC-2083: PLTE must precede IDAT, appear at most once, and is forbidden for grayscale (0, 4).
+            if (
+                saw_plte
+                or saw_idat
+                or color_type in (0, 4)
+                or length == 0
+                or length % 3 != 0
+                or length // 3 > (1 << bit_depth if color_type == 3 else 256)
+            ):
+                return (False, 0, 0)
+            saw_plte = True
+        elif ctype == b"IDAT":
+            if idat_ended:
+                return (False, 0, 0)
+            saw_idat = True
+            idat_chunks.append(cdata)
+        elif ctype == b"IEND":
+            if length != 0 or crc_end != n:
+                return (False, 0, 0)
+            saw_iend = True
+            pos = crc_end
+            break
+        else:
+            # Unknown critical chunks (bit 5 of first byte == 0) MUST be rejected per RFC-2083.
+            if (ctype[0] & 0x20) == 0:
+                return (False, 0, 0)
+            if saw_idat:
+                idat_ended = True
+        pos = crc_end
+
+    if not saw_ihdr or not saw_iend or not idat_chunks or pos != n:
+        return (False, 0, 0)
+    if color_type == 3 and not saw_plte:
+        return (False, 0, 0)
+    expected_raw = _expected_png_raw_size(
+        width, height, bit_depth, color_type, interlace
+    )
+    if expected_raw <= 0 or expected_raw > _MAX_PNG_RAW_BYTES:
+        return (False, 0, 0)
+    try:
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(b"".join(idat_chunks), expected_raw + 1)
+        if not decomp.eof or decomp.unconsumed_tail or decomp.unused_data:
+            return (False, 0, 0)
+    except zlib.error:
+        return (False, 0, 0)
+    if len(raw) != expected_raw:
+        return (False, 0, 0)
+    if not _validate_png_scanline_filters(
+        raw, width, height, bit_depth, color_type, interlace
+    ):
+        return (False, 0, 0)
+    return (True, int(width), int(height))
+
+
+def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
+    m = _VIEWPORT_DIM_RE.match(viewport.strip().lower())
+    if not m:
+        return width > 0 and height > 0
+    vw, vh = int(m.group(1)), int(m.group(2))
+    return any(width == vw * dpr and height == vh * dpr for dpr in (1, 2, 3))
+
+
+_fold_dims_match_viewport = fold_dims_match_viewport
+
+
+def verify_capture_artifacts_on_disk(
+    captures: Sequence[Mapping[str, Any]],
+) -> tuple[bool, list[str]]:
+    """Verify every recorded PNG exists on disk, is decodable, matches SHA256, and matches viewport dims."""
+    errors: list[str] = []
+    artifact_count = 0
+    for cap in captures:
+        route = str(cap.get("route", ""))
+        cap_vp = str(cap.get("viewport", "")).strip().lower()
+        shots = cap.get("screenshots")
+        if not isinstance(shots, list) or not shots:
+            errors.append(f"Route {route or '?'} has no screenshot artifacts recorded.")
+            continue
+        for item in cast(list[Any], shots):
+            if not isinstance(item, Mapping):
+                errors.append(f"Malformed screenshot record for route {route or '?'}.")
+                continue
+            item_map = cast(Mapping[str, Any], item)
+            raw_path = str(item_map.get("path", "")).strip()
+            expected_sha = str(item_map.get("sha256", "")).strip().lower()
+            kind = str(item_map.get("kind", "")).strip().lower()
+            shot_vp = str(item_map.get("viewport", "")).strip().lower()
+            if not raw_path or not expected_sha:
+                errors.append(
+                    f"Missing screenshot path or sha256 for route {route or '?'}."
+                )
+                continue
+            p = Path(raw_path)
+            if p.is_symlink() or not p.is_file():
+                errors.append(
+                    f"Screenshot artifact missing or non-regular file: {raw_path}"
+                )
+                continue
+            try:
+                data = p.read_bytes()
+            except OSError:
+                errors.append(f"Screenshot artifact unreadable: {raw_path}")
+                continue
+            valid_png, w, h = is_valid_png_bytes(data)
+            if not valid_png:
+                errors.append(
+                    f"Artifact is not a valid decodable PNG ({w}x{h}): {raw_path}"
+                )
+                continue
+            actual_sha = hashlib.sha256(data).hexdigest()
+            if actual_sha != expected_sha:
+                errors.append(
+                    f"Screenshot artifact digest mismatch (tampered/modified): {raw_path}"
+                )
+                continue
+            if kind in ("fold", "spec"):
+                if cap_vp and shot_vp and shot_vp != cap_vp:
+                    errors.append(
+                        f"Conflicting viewport metadata on {kind} screenshot "
+                        f"(capture={cap_vp}, artifact={shot_vp}): {raw_path}"
+                    )
+                    continue
+                eff_vp = cap_vp or shot_vp
+                if eff_vp and not _fold_dims_match_viewport(w, h, eff_vp):
+                    errors.append(
+                        f"Screenshot {kind} dimensions {w}x{h} do not match viewport {eff_vp}: {raw_path}"
+                    )
+                    continue
+            artifact_count += 1
+    if artifact_count == 0 and not errors:
+        errors.append("Visual receipt contains zero verified screenshot artifacts.")
+    return (len(errors) == 0, errors)
+
+
+def _prune_visual_receipts(
+    conn: sqlite3.Connection,
+    config: paths.HarnessPaths,
+    workspace: Path,
+    now: int,
+) -> None:
+    cutoff = now - RETENTION_DAYS * 86400
+    expired_rows = conn.execute(
+        "SELECT visual_id FROM visual_receipts WHERE created_at < ?", (cutoff,)
+    ).fetchall()
+    conn.execute("DELETE FROM visual_receipts WHERE created_at < ?", (cutoff,))
+    # Retain up to MAX_VISUAL_RECEIPTS per repository so unrelated repo activity never evicts active evidence.
+    overflow_rows = conn.execute(
+        """SELECT visual_id FROM (
+             SELECT visual_id,
+                    ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
+             FROM visual_receipts
+           ) WHERE rn > ?""",
+        (MAX_VISUAL_RECEIPTS,),
+    ).fetchall()
+    if overflow_rows:
+        conn.execute(
+            """DELETE FROM visual_receipts WHERE visual_id IN (
+                 SELECT visual_id FROM (
+                   SELECT visual_id,
+                          ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
+                   FROM visual_receipts
+                 ) WHERE rn > ?
+               )""",
+            (MAX_VISUAL_RECEIPTS,),
+        )
+    stale_ids = {str(r["visual_id"]) for r in expired_rows} | {
+        str(r["visual_id"]) for r in overflow_rows
+    }
+    if stale_ids:
+        root = visual_proof_dir(config, workspace).resolve()
+        for vid in stale_ids:
+            if not vid.startswith("vis-") or "/" in vid or "\\" in vid or ".." in vid:
+                continue
+            raw_cand = root / vid
+            # Reject symlinks BEFORE resolving so an expired symlink can never delete an active sibling dir!
+            if raw_cand.is_symlink() or not raw_cand.is_dir():
+                continue
+            cand = raw_cand.resolve()
+            if cand != root and cand.parent == root and cand.is_dir():
+                shutil.rmtree(raw_cand, ignore_errors=True)
+
+
+def save_visual_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    fingerprint: TreeFingerprint,
+    base_url: str,
+    routes: Sequence[str],
+    captures: Sequence[Mapping[str, Any]],
+    spec_refs: Sequence[Mapping[str, Any]] = (),
+    ok: bool,
+    author_provider: str = "",
+    visual_id: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Persist a deterministic Tree-SHA visual proof receipt."""
+    ts = int(time.time()) if now is None else now
+    norm_routes = sorted({_normalize_visual_route(r) for r in routes if r.strip()})
+    vid = visual_id.strip()
+    if not vid:
+        seed = (
+            f"vis:{fingerprint.repo}:{fingerprint.tree_sha}:"
+            f"{','.join(norm_routes)}:{ts}:{secrets.token_hex(4)}"
+        )
+        vid = "vis-" + _sha256_bytes(seed.encode("utf-8"))[:16]
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        # Strict INSERT for new attempts: preserves immutable original `rowid` & `created_at`
+        # ordering; finalization must call `finalize_visual_receipt` (UPDATE-only) so an evicted
+        # older attempt can NEVER insert a fresh row ahead of a newer failure!
+        conn.execute(
+            """INSERT INTO visual_receipts(
+                 visual_id, repo, tree_sha, targets_hash, policy_hash,
+                 base_url, routes_json, captures_json, spec_refs_json,
+                 ok, review_verdict, author_provider, reviewer_provider,
+                 reviewer_model, cross_provider, review_summary,
+                 thread_id, created_at, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', '', 0, '', ?, ?, ?)""",
+            (
+                vid,
+                fingerprint.repo,
+                fingerprint.tree_sha,
+                fingerprint.targets_hash,
+                fingerprint.policy_hash,
+                base_url.strip(),
+                json.dumps(norm_routes, separators=(",", ":")),
+                json.dumps(list(captures), separators=(",", ":")),
+                json.dumps(list(spec_refs), separators=(",", ":")),
+                1 if ok else 0,
+                author_provider.strip() or actor.provider or "unknown",
+                actor.thread_id,
+                ts,
+                ts,
+            ),
+        )
+        max_row = conn.execute("SELECT MAX(rowid) FROM visual_receipts").fetchone()
+        if max_row is not None and max_row[0] is not None:
+            if int(max_row[0]) % _PRUNE_STRIDE == 0:
+                _prune_visual_receipts(conn, config, workspace, ts)
+        row = conn.execute(
+            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
+        ).fetchone()
+        assert row is not None
+        return _row_to_visual_receipt(row)
+
+
+def finalize_visual_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    visual_id: str,
+    captures: Sequence[Mapping[str, Any]],
+    ok: bool,
+    spec_refs: Sequence[Mapping[str, Any]] | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Finalize an existing visual receipt attempt in-place without altering its `rowid` or `created_at`.
+
+    Raises `visual_receipt_not_found` if the initial attempt row was evicted or does not exist,
+    preventing a stale attempt from inserting a newer row ahead of a concurrent failure.
+    """
+    ts = int(time.time()) if now is None else now
+    vid = visual_id.strip()
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        if spec_refs is not None:
+            cur = conn.execute(
+                """UPDATE visual_receipts
+                   SET captures_json = ?, spec_refs_json = ?, ok = ?,
+                       review_verdict = 'pending', reviewer_provider = '',
+                       reviewer_model = '', cross_provider = 0,
+                       review_summary = '', updated_at = ?
+                   WHERE visual_id = ?""",
+                (
+                    json.dumps(list(captures), separators=(",", ":")),
+                    json.dumps(list(spec_refs), separators=(",", ":")),
+                    1 if ok else 0,
+                    ts,
+                    vid,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                """UPDATE visual_receipts
+                   SET captures_json = ?, ok = ?,
+                       review_verdict = 'pending', reviewer_provider = '',
+                       reviewer_model = '', cross_provider = 0,
+                       review_summary = '', updated_at = ?
+                   WHERE visual_id = ?""",
+                (
+                    json.dumps(list(captures), separators=(",", ":")),
+                    1 if ok else 0,
+                    ts,
+                    vid,
+                ),
+            )
+        if cur.rowcount == 0:
+            raise HarnessError("visual_receipt_not_found", detail={"visual_id": vid})
+        row = conn.execute(
+            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
+        ).fetchone()
+        assert row is not None
+        return _row_to_visual_receipt(row)
+
+
+def record_visual_review(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    visual_id: str,
+    verdict: str,
+    reviewer_provider: str,
+    reviewer_model: str = "",
+    author_provider: str = "",
+    summary: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Record a multimodal visual review outcome (`pass` | `fail`) on an existing visual receipt."""
+    clean_verdict = verdict.strip().lower()
+    if clean_verdict not in ("pass", "fail"):
+        raise HarnessError(
+            "invalid_visual_verdict",
+            detail={"verdict": verdict, "expected": ["pass", "fail"]},
+        )
+    ts = int(time.time()) if now is None else now
+    clean_reviewer = reviewer_provider.strip() or "unknown"
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        row = conn.execute(
+            "SELECT * FROM visual_receipts WHERE visual_id = ?",
+            (visual_id.strip(),),
+        ).fetchone()
+        if row is None:
+            raise HarnessError(
+                "visual_receipt_not_found", detail={"visual_id": visual_id}
+            )
+        if clean_verdict == "pass":
+            row_caps = cast(list[dict[str, Any]], json.loads(str(row["captures_json"])))
+            if not bool(row["ok"]) or not row_caps:
+                raise HarnessError(
+                    "visual_receipt_incomplete",
+                    detail={
+                        "visual_id": visual_id,
+                        "hint": "Cannot record a passing review on an incomplete or failed capture.",
+                    },
+                )
+            arts_ok, art_errs = verify_capture_artifacts_on_disk(row_caps)
+            if not arts_ok:
+                raise HarnessError(
+                    "visual_receipt_incomplete",
+                    detail={"visual_id": visual_id, "errors": art_errs[:3]},
+                )
+        eff_author = (
+            author_provider.strip() or str(row["author_provider"]).strip() or "unknown"
+        )
+        cross = (
+            eff_author != "unknown"
+            and clean_reviewer != "unknown"
+            and eff_author.lower() != clean_reviewer.lower()
+        )
+        conn.execute(
+            """UPDATE visual_receipts
+               SET review_verdict = ?,
+                   author_provider = ?,
+                   reviewer_provider = ?,
+                   reviewer_model = ?,
+                   cross_provider = ?,
+                   review_summary = ?,
+                   updated_at = ?
+               WHERE visual_id = ?""",
+            (
+                clean_verdict,
+                eff_author,
+                clean_reviewer,
+                reviewer_model.strip(),
+                1 if cross else 0,
+                " ".join(summary.split())[:400],
+                ts,
+                visual_id.strip(),
+            ),
+        )
+        updated = conn.execute(
+            "SELECT * FROM visual_receipts WHERE visual_id = ?",
+            (visual_id.strip(),),
+        ).fetchone()
+        assert updated is not None
+        return _row_to_visual_receipt(updated)
+
+
+def latest_visual_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str = "",
+    tree_sha: str = "",
+    visual_id: str = "",
+) -> dict[str, Any] | None:
+    """Return the most recent visual receipt matching `visual_id`, `(repo, tree_sha)`, or workspace."""
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return None
+        try:
+            if visual_id.strip():
+                row = conn.execute(
+                    "SELECT * FROM visual_receipts WHERE visual_id = ?",
+                    (visual_id.strip(),),
+                ).fetchone()
+            elif repo and tree_sha:
+                row = conn.execute(
+                    """SELECT * FROM visual_receipts
+                       WHERE repo = ? AND tree_sha = ?
+                       ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                    (repo, tree_sha),
+                ).fetchone()
+            elif tree_sha:
+                row = conn.execute(
+                    """SELECT * FROM visual_receipts
+                       WHERE tree_sha = ?
+                       ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                    (tree_sha,),
+                ).fetchone()
+            elif repo:
+                row = conn.execute(
+                    """SELECT * FROM visual_receipts
+                       WHERE repo = ?
+                       ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                    (repo,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """SELECT * FROM visual_receipts
+                       ORDER BY created_at DESC, rowid DESC LIMIT 1"""
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if row is None else _row_to_visual_receipt(row)
+
+
+def lookup_fresh_visual_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+    required_routes: Sequence[str] = (),
+    required_viewports: Sequence[str] = (),
+    required_spec_routes: Sequence[str] = (),
+    require_review: bool = False,
+    require_cross_provider: bool = False,
+    max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
+    now: int | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
+
+    Returns `(receipt_if_valid, reasons)`. A newer failed capture or a `fail` visual review
+    verdict always invalidates earlier passing visual proof.
+    """
+    ts = int(time.time()) if now is None else now
+    rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
+    if rec is None:
+        return None, [
+            f"No visual proof receipt found for {repo} @ tree {tree_sha[:12]}."
+        ]
+
+    reasons: list[str] = []
+    if ts - int(rec["created_at"]) > max_age_s:
+        reasons.append(
+            f"Visual receipt {rec['visual_id']} is stale (older than {max_age_s}s)."
+        )
+    if not rec["ok"]:
+        reasons.append(
+            f"Latest visual receipt {rec['visual_id']} failed capture checks (HTTP/console/page/auth/redirect/spec error)."
+        )
+    if rec["review_verdict"] == "fail":
+        reasons.append(
+            f"Visual receipt {rec['visual_id']} was rejected by reviewer "
+            f"({rec['reviewer_provider'] or 'unknown'}): {rec['review_summary'] or 'VISUAL_CHANGES_REQUESTED'}."
+        )
+    if require_review and rec["review_verdict"] != "pass":
+        reasons.append(
+            f"Visual receipt {rec['visual_id']} has review_verdict={rec['review_verdict']!r} "
+            "(expected 'pass' from multimodal visual review)."
+        )
+    if (
+        require_cross_provider
+        and rec["review_verdict"] == "pass"
+        and not rec["cross_provider"]
+    ):
+        reasons.append(
+            f"Visual review on {rec['visual_id']} came from the same provider "
+            f"({rec['reviewer_provider']}) as author ({rec['author_provider']})."
+        )
+
+    captures = cast(list[dict[str, Any]], rec.get("captures", []))
+    artifacts_ok, art_errors = verify_capture_artifacts_on_disk(captures)
+    if not artifacts_ok:
+        reasons.extend(art_errors)
+
+    # Check every required bare default route (and required viewport / per-viewport configured spec matrix).
+    def _capture_url_destination_valid(cap: Mapping[str, Any]) -> bool:
+        if (
+            not cap.get("ok")
+            or cap.get("auth_redirected")
+            or cap.get("query_bypass")
+            or cap.get("unexpected_redirect")
+            or cap.get("redirected")
+            or cap.get("navigated_during_capture")
+        ):
+            return False
+        req_u = str(cap.get("requested_url", "")).strip()
+        fin_u = str(cap.get("final_url", "")).strip()
+        c_route = _normalize_visual_route(str(cap.get("route", "")))
+        source = str(cap.get("source", "")).strip().lower()
+        if source == "attached":
+            if not req_u and not fin_u:
+                return True
+            if not req_u.startswith(("http://", "https://")) and not fin_u.startswith(
+                ("http://", "https://")
+            ):
+                return (
+                    req_u == fin_u
+                    and _normalize_visual_route(req_u) == c_route
+                    and "?" not in req_u
+                    and "#" not in req_u
+                    and ";" not in req_u
+                )
+        # For browser captures and legacy/untyped receipts, BOTH requested_url and final_url
+        # MUST be valid HTTP(S) URLs with symmetric origin/default-port/path validation and zero ?, #, ; delimiters!
+        if not req_u.startswith(("http://", "https://")) or not fin_u.startswith(
+            ("http://", "https://")
+        ):
+            return False
+        if any(ch in req_u or ch in fin_u for ch in ("?", "#", ";")):
+            return False
+        try:
+            pr = urlparse(req_u)
+            pf = urlparse(fin_u)
+            pr_scheme = pr.scheme.lower()
+            pf_scheme = pf.scheme.lower()
+            pr_host = (pr.hostname or "").lower()
+            pf_host = (pf.hostname or "").lower()
+            pr_port = (
+                pr.port
+                if pr.port is not None
+                else (443 if pr_scheme == "https" else 80)
+            )
+            pf_port = (
+                pf.port
+                if pf.port is not None
+                else (443 if pf_scheme == "https" else 80)
+            )
+        except ValueError:
+            return False
+        if not pr_host or not pf_host or not pr.netloc or not pf.netloc:
+            return False
+        if (pr_scheme, pr_host, pr_port) != (pf_scheme, pf_host, pf_port):
+            return False
+        if (
+            _normalize_visual_route(pr.path) != _normalize_visual_route(pf.path)
+            or _normalize_visual_route(pf.path) != c_route
+        ):
+            return False
+        return True
+
+    req_norm = sorted(
+        {_normalize_visual_route(r) for r in required_routes if r.strip()}
+    )
+    req_vps = sorted({v.strip().lower() for v in required_viewports if v.strip()})
+    req_specs = {_normalize_visual_route(r) for r in required_spec_routes if r.strip()}
+    if req_norm:
+        valid_caps_by_route: dict[str, list[dict[str, Any]]] = {}
+        for cap in captures:
+            c_route = _normalize_visual_route(str(cap.get("route", "")))
+            if _capture_url_destination_valid(cap):
+                shots = cast(list[dict[str, Any]], cap.get("screenshots", []))
+                kinds = {str(s.get("kind", "")) for s in shots}
+                if "fold" in kinds:
+                    valid_caps_by_route.setdefault(c_route, []).append(cap)
+
+        missing_routes: list[str] = []
+        missing_vps: list[str] = []
+        missing_specs: list[str] = []
+        for r in req_norm:
+            caps_for_r = valid_caps_by_route.get(r, [])
+            if not caps_for_r:
+                missing_routes.append(r)
+                continue
+            caps_by_vp = {
+                str(c.get("viewport", "")).strip().lower(): c for c in caps_for_r
+            }
+            if req_vps:
+                for vp in req_vps:
+                    if vp not in caps_by_vp:
+                        missing_vps.append(f"{r}@{vp}")
+            if r in req_specs:
+                vps_to_check = req_vps if req_vps else sorted(caps_by_vp)
+                for vp in vps_to_check:
+                    c = caps_by_vp.get(vp)
+                    if c is None:
+                        continue
+                    c_kinds = {
+                        str(s.get("kind", ""))
+                        for s in cast(list[dict[str, Any]], c.get("screenshots", []))
+                    }
+                    if not (
+                        "spec" in c_kinds
+                        and c.get("spec_status") in ("captured", "attached")
+                    ):
+                        missing_specs.append(f"{r}@{vp}" if vp else r)
+        if missing_routes:
+            reasons.append(
+                f"Visual receipt {rec['visual_id']} does not cover bare default route(s): "
+                + ", ".join(missing_routes)
+            )
+        if missing_vps:
+            reasons.append(
+                f"Visual receipt {rec['visual_id']} is missing required viewport capture(s): "
+                + ", ".join(missing_vps)
+            )
+        if missing_specs:
+            reasons.append(
+                f"Visual receipt {rec['visual_id']} is missing configured Colophon design-spec comparison for route(s): "
+                + ", ".join(missing_specs)
+            )
+
+    if reasons:
+        return None, reasons
+    return rec, []

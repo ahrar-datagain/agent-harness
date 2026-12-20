@@ -356,6 +356,11 @@ def run_land_check(argv: Sequence[str]) -> int:
         help="Skip architectural AST sensors (run collisions + leak scan only).",
     )
     cli.add_argument(
+        "--require-visual",
+        action="store_true",
+        help="Require a fresh Tree-SHA Visual Proof Receipt covering all affected default UI routes.",
+    )
+    cli.add_argument(
         "--review-packet",
         action="store_true",
         help="Emit a context-rich, architecture-grounded review packet for cross-provider critique.",
@@ -376,6 +381,7 @@ def run_land_check(argv: Sequence[str]) -> int:
         review_packet=opts.review_packet,
         strict=opts.strict,
         use_receipt=not opts.no_receipt,
+        require_visual=opts.require_visual,
     )
     if opts.review_packet:
         if not report["targets"]:
@@ -445,6 +451,12 @@ def run_land_check(argv: Sequence[str]) -> int:
             print(f"  [review-warning] {report['same_provider_review_warning']}")
         if report.get("consult_suggestion"):
             print(f"  [consult] {report['consult_suggestion']}")
+        vp = cast(dict[str, Any] | None, report.get("visual_proof"))
+        if vp:
+            for w in cast(list[str], vp.get("warnings", []))[:6]:
+                print(f"  [visual] {w}")
+            for r in cast(list[str], vp.get("reasons", []))[:6]:
+                print(f"  [visual-BLOCK] {r}")
         if report["ok"] and report["safe_git_add"]:
             print(f"Safe path-scoped stage: {report['safe_git_add']}")
     return 0 if report["ok"] else 3

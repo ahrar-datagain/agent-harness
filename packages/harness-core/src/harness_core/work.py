@@ -739,6 +739,7 @@ def _format_receipt_comment(
     action: str,
     item: dict[str, Any],
     receipt: dict[str, Any] | None,
+    visual_receipt: dict[str, Any] | None = None,
     review_ref: str = "",
     landed_sha: str = "",
     note: str = "",
@@ -756,6 +757,16 @@ def _format_receipt_comment(
             f"(tree `{str(receipt.get('tree_sha', ''))[:12]}`, "
             f"tests={'yes' if receipt.get('run_tests') else 'no'}, "
             f"cached={'yes' if receipt.get('cached') else 'no'})"
+        )
+    if visual_receipt:
+        v_routes = ", ".join(cast(list[str], visual_receipt.get("routes", []))[:6])
+        v_rev = str(visual_receipt.get("review_verdict", "pending"))
+        if visual_receipt.get("reviewer_provider"):
+            v_rev = f"{v_rev} by {visual_receipt['reviewer_provider']}"
+        lines.append(
+            f"- Visual proof receipt: `{visual_receipt.get('visual_id', '')}` "
+            f"(routes: {v_routes or 'none'}, capture={'OK' if visual_receipt.get('ok') else 'FAIL'}, "
+            f"review={v_rev})"
         )
     if review_ref.strip():
         lines.append(f"- Review packet/ref: {review_ref.strip()}")
@@ -828,10 +839,21 @@ def submit_work(
         }
 
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
+    vis_gate = cast(dict[str, Any] | None, lc.get("visual_proof"))
+    vis_rcpt = (
+        cast(dict[str, Any] | None, vis_gate.get("visual_receipt"))
+        if vis_gate is not None
+        else None
+    )
+    if vis_rcpt is None and rcpt and rcpt.get("tree_sha"):
+        vis_rcpt = receipts.latest_visual_receipt(
+            config, ws, tree_sha=str(rcpt.get("tree_sha", ""))
+        )
     comment_body = _format_receipt_comment(
         action="submit",
         item=item,
         receipt=rcpt,
+        visual_receipt=vis_rcpt,
         review_ref=review_ref,
         note=note,
     )
@@ -1051,10 +1073,27 @@ def land_work(
                 "run_tests": False,
                 "cached": False,
             }
+    vis_rcpt: dict[str, Any] | None = None
+    if landed_sha.strip():
+        for r in radar.discover_repos(ws):
+            l_tree = receipts.git_tree_sha_for_commit(r, landed_sha.strip())
+            if l_tree:
+                r_key = receipts.canonical_repo_key(r, ws)
+                cand = receipts.latest_visual_receipt(
+                    config, ws, repo=r_key, tree_sha=l_tree
+                )
+                if cand is not None:
+                    vis_rcpt = cand
+                    break
+    elif receipt_summary and receipt_summary.get("tree_sha"):
+        vis_rcpt = receipts.latest_visual_receipt(
+            config, ws, tree_sha=str(receipt_summary.get("tree_sha", ""))
+        )
     comment_body = _format_receipt_comment(
         action="land",
         item=item,
         receipt=receipt_summary,
+        visual_receipt=vis_rcpt,
         review_ref=item["last_review_ref"],
         landed_sha=landed_sha,
         note=note,

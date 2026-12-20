@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import leak, paths, radar, receipts, telemetry, verify, work
+from harness_core import leak, paths, radar, receipts, telemetry, ui_proof, verify, work
 
 DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
     "alembic/",
@@ -609,6 +609,10 @@ def build_consult_packet(
     mode: str = "review",
     author_provider: str = "",
     prefer_provider: str = "",
+    visual_receipt_id: str = "",
+    include_visual: bool = True,
+    force_visual: bool = False,
+    screenshot_paths: Sequence[str] = (),
     ruleset: leak.Ruleset | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -670,13 +674,31 @@ def build_consult_packet(
             review_packet_text = radar.build_review_packet(ws, lc, context=review_ctx)
 
     is_second_opinion = mode == "second-opinion"
-    brief_lines = [
-        f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief",
-        "",
-        f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files).",
-        f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`).",
-        f"- Workspace (full read-only codebase & architecture access): `{review_ctx['workspace_root']}`",
-    ]
+    # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
+    # path header lines mask `str(ws)` / verified PNG paths to prevent `path.home` self-blocking on
+    # `/Users/<user>/...` hosts, while EVERY user/repo/diff/commit/context/DOM line stays 100% unmasked).
+    brief_lines: list[str] = []
+    scan_lines: list[str] = []
+    ws_str = str(review_ctx["workspace_root"])
+
+    def _add_line(line: str, *, scan_line: str | None = None) -> None:
+        brief_lines.append(line)
+        scan_lines.append(line if scan_line is None else scan_line)
+
+    _add_line(
+        f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
+    )
+    _add_line("")
+    _add_line(
+        f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
+    )
+    _add_line(
+        f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`)."
+    )
+    _add_line(
+        f"- Workspace (full read-only codebase & architecture access): `{ws_str}`",
+        scan_line="- Workspace (full read-only codebase & architecture access): `<WORKSPACE_ROOT>`",
+    )
     repos_info = cast(list[dict[str, Any]], review_ctx["repos"])
     if repos_info:
         repo_summaries = [
@@ -685,98 +707,375 @@ def build_consult_packet(
             else f"`{r['name']}` ({r['branch']})"
             for r in repos_info
         ]
-        brief_lines.append("- Repositories: " + ", ".join(repo_summaries))
+        _add_line("- Repositories: " + ", ".join(repo_summaries))
     active_work = cast(dict[str, Any] | None, review_ctx.get("active_work"))
     if active_work:
-        brief_lines.append(
+        _add_line(
             f"- Active Work Item: `{active_work['id']}` [{active_work['status']}] — {active_work['title']}"
         )
     if topic.strip():
-        brief_lines.append(f"- Question / Focus: {topic.strip()}")
+        _add_line(f"- Question / Focus: {topic.strip()}")
     if high_risk:
-        brief_lines.append(
+        _add_line(
             f"- High-risk paths touched ({len(high_risk)}): "
             + ", ".join(f"`{p}`" for p in high_risk[:6])
         )
 
     if clean_context:
-        brief_lines.extend(["", "## Goal & System Context", clean_context])
+        _add_line("")
+        _add_line("## Goal & System Context")
+        _add_line(clean_context)
 
-    brief_lines.extend(
-        [
-            "",
-            "## Codebase & Architecture Access (Read Before Judging)",
-            f"- You have full read-only access to `{review_ctx['workspace_root']}` — do NOT evaluate the diff in isolation.",
-            "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace.",
-            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code.",
-            "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions.",
-        ]
+    _add_line("")
+    _add_line("## Codebase & Architecture Access (Read Before Judging)")
+    _add_line(
+        f"- You have full read-only access to `{ws_str}` — do NOT evaluate the diff in isolation.",
+        scan_line="- You have full read-only access to `<WORKSPACE_ROOT>` — do NOT evaluate the diff in isolation.",
+    )
+    _add_line(
+        "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace."
+    )
+    _add_line(
+        "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code."
+    )
+    _add_line(
+        "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
     )
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:
-        brief_lines.append("")
-        brief_lines.append("## Architecture & Repository Docs")
-        brief_lines.append(
-            "- Available docs: " + ", ".join(f"`{d}`" for d in arch_docs[:15])
-        )
+        _add_line("")
+        _add_line("## Architecture & Repository Docs")
+        _add_line("- Available docs: " + ", ".join(f"`{d}`" for d in arch_docs[:15]))
         primary_doc = str(review_ctx["primary_architecture_doc"] or "")
         excerpt = str(review_ctx["architecture_excerpt"] or "")
         if excerpt and primary_doc:
-            brief_lines.append(f"\n### Excerpt from `{primary_doc}`")
-            brief_lines.append(excerpt)
+            _add_line(f"\n### Excerpt from `{primary_doc}`")
+            _add_line(excerpt)
         elif review_ctx.get("architecture_excerpt_redacted") and primary_doc:
-            brief_lines.append(
+            _add_line(
                 f"- `{primary_doc}` excerpt omitted by leak filter; read it directly in the workspace."
             )
 
     callers = cast(list[str], review_ctx["callers"])
     mapped_tests = cast(list[str], review_ctx["mapped_tests"])
     if callers or mapped_tests:
-        brief_lines.append("")
-        brief_lines.append("## Surrounding Callers & Mapped Tests")
+        _add_line("")
+        _add_line("## Surrounding Callers & Mapped Tests")
         if callers:
-            brief_lines.append(
+            _add_line(
                 "- Files referencing modified modules: "
                 + ", ".join(f"`{c}`" for c in callers[:12])
             )
         if mapped_tests:
-            brief_lines.append(
+            _add_line(
                 "- Mapped test files: " + ", ".join(f"`{t}`" for t in mapped_tests[:12])
             )
 
     if repos_info and any(r.get("recent_commits") for r in repos_info):
-        brief_lines.append("")
-        brief_lines.append("## Recent Commit Context")
+        _add_line("")
+        _add_line("## Recent Commit Context")
         for r in repos_info[:2]:
             for c in cast(list[str], r.get("recent_commits", []))[:5]:
-                brief_lines.append(f"- `{r['name']}`: {c}")
+                _add_line(f"- `{r['name']}`: {c}")
 
     if review_packet_text:
-        brief_lines.extend(["", review_packet_text])
+        _add_line("")
+        # Mask ONLY the two exact harness-generated workspace header lines shared with `radar.build_review_packet`
+        # (and strictly BEFORE any diff fence) so rendering and leak screening can never drift!
+        in_diff = False
+        header_mask_map = dict(radar.review_packet_workspace_headers(ws))
+        for pkt_ln in review_packet_text.split("\n"):
+            if pkt_ln.startswith("```"):
+                in_diff = not in_diff
+            if not in_diff and pkt_ln in header_mask_map:
+                _add_line(pkt_ln, scan_line=header_mask_map[pkt_ln])
+            else:
+                _add_line(pkt_ln)
     elif leak_hits:
-        brief_lines.append(
+        _add_line(
             f"\n(Diff/context omitted: {len(leak_hits)} leak hit(s) detected — fix leaks before sharing.)"
         )
 
+    # Multimodal Visual Proof & Design Fidelity section (automatically populated for UI changes or explicit screenshots).
+    visual_ctx: dict[str, Any] = {
+        "visual_id": "",
+        "screenshots": [],
+        "affected_routes": [],
+        "default_view_traps": [],
+        "artifact_errors": [],
+    }
+    if include_visual:
+        ui_impact: dict[str, Any] = (
+            ui_proof.analyze_ui_impact(ws, targets)
+            if targets
+            else {
+                "affected_routes": [],
+                "default_capture_routes": [],
+                "default_view_traps": [],
+            }
+        )
+        aff_routes = cast(list[dict[str, Any]], ui_impact.get("affected_routes", []))
+        def_routes = cast(list[str], ui_impact.get("default_capture_routes", []))
+        traps = cast(list[dict[str, Any]], ui_impact.get("default_view_traps", []))
+        visual_ctx["affected_routes"] = aff_routes
+        visual_ctx["default_view_traps"] = traps
+
+        # Compute exact current working-tree `(repo, tree_sha)` identities (including dirty UI files when `targets` is empty)
+        # so neither `--visual` nor `--visual-receipt` can silently attach stale or sibling-repo evidence!
+        expected_repo_trees: set[tuple[str, str]] = set()
+        fp_targets_vis = list(targets)
+        if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
+            for r in radar.discover_repos(ws):
+                st_r = radar.git_repo_status(r, r)
+                prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
+                for d in st_r.dirty:
+                    if d.path.endswith(
+                        (
+                            ".tsx",
+                            ".jsx",
+                            ".ts",
+                            ".js",
+                            ".mjs",
+                            ".css",
+                            ".scss",
+                            ".sass",
+                            ".less",
+                        )
+                    ):
+                        fp_targets_vis.append(f"{prefix}{d.path}")
+        if fp_targets_vis:
+            fp_now = receipts.compute_tree_fingerprint(ws, fp_targets_vis)
+            expected_repo_trees.add((fp_now.repo, fp_now.tree_sha))
+            for r_k, r_t in fp_now.repo_trees.items():
+                expected_repo_trees.add((r_k, r_t))
+        else:
+            fp_now = None
+            for r in radar.discover_repos(ws):
+                h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
+                if h_tree:
+                    expected_repo_trees.add(
+                        (receipts.canonical_repo_key(r, ws), h_tree)
+                    )
+
+        v_rec: dict[str, Any] | None = None
+        historical_receipt_mismatch = ""
+        if visual_receipt_id.strip():
+            cand_rec = receipts.latest_visual_receipt(
+                config, ws, visual_id=visual_receipt_id.strip()
+            )
+            if cand_rec is not None:
+                cand_key = (str(cand_rec["repo"]), str(cand_rec["tree_sha"]))
+                if not expected_repo_trees:
+                    historical_receipt_mismatch = (
+                        f"Could not establish current (repo, tree_sha) identity to validate "
+                        f"visual receipt {cand_rec['visual_id']}; refusing to attach unverified receipt."
+                    )
+                elif cand_key not in expected_repo_trees:
+                    historical_receipt_mismatch = (
+                        f"Requested visual receipt {cand_rec['visual_id']} belongs to "
+                        f"{cand_key[0]} @ historical tree {cand_key[1][:12]}, which does not match "
+                        f"current workspace tree(s) ({', '.join(f'{rk}@{ts[:12]}' for rk, ts in sorted(expected_repo_trees)[:2])}); "
+                        "re-capture visual proof on the current tree before relying on it."
+                    )
+                else:
+                    v_rec = cand_rec
+        elif targets or def_routes or force_visual:
+            if fp_now is not None:
+                v_rec = receipts.latest_visual_receipt(
+                    config, ws, repo=fp_now.repo, tree_sha=fp_now.tree_sha
+                )
+                if v_rec is None:
+                    for r_name, r_tree in fp_now.repo_trees.items():
+                        v_rec = receipts.latest_visual_receipt(
+                            config, ws, repo=r_name, tree_sha=r_tree
+                        )
+                        if v_rec is not None:
+                            break
+            elif force_visual:
+                # Only match clean HEAD tree SHA when there are ZERO dirty UI files!
+                for r in radar.discover_repos(ws):
+                    h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
+                    if h_tree:
+                        r_k = receipts.canonical_repo_key(r, ws)
+                        v_rec = receipts.latest_visual_receipt(
+                            config, ws, repo=r_k, tree_sha=h_tree
+                        )
+                        if v_rec is not None:
+                            break
+
+        shot_entries: list[dict[str, str]] = []
+        seen_shots: set[str] = set()
+        artifact_errors: list[str] = []
+        if historical_receipt_mismatch:
+            artifact_errors.append(historical_receipt_mismatch)
+        if v_rec is not None:
+            visual_ctx["visual_id"] = str(v_rec["visual_id"])
+            caps = cast(list[dict[str, Any]], v_rec.get("captures", []))
+            arts_ok, art_errs = receipts.verify_capture_artifacts_on_disk(caps)
+            if not arts_ok:
+                artifact_errors.extend(art_errs)
+            else:
+                kind_order = {"compare": 0, "spec": 1, "fold": 2, "full": 3}
+                for cap in caps:
+                    c_shots = sorted(
+                        cast(list[dict[str, Any]], cap.get("screenshots", [])),
+                        key=lambda s: kind_order.get(str(s.get("kind", "")), 9),
+                    )
+                    for s in c_shots:
+                        sp = str(s.get("path", "")).strip()
+                        if (
+                            sp
+                            and sp not in seen_shots
+                            and "\r" not in sp
+                            and "\n" not in sp
+                        ):
+                            seen_shots.add(sp)
+                            shot_entries.append(
+                                {
+                                    "route": str(cap.get("route", "")),
+                                    "kind": str(s.get("kind", "fold")),
+                                    "viewport": str(s.get("viewport", "")),
+                                    "path": sp,
+                                }
+                            )
+        for raw_sp in screenshot_paths:
+            p = Path(raw_sp).expanduser()
+            if p.is_symlink() or not p.is_file():
+                artifact_errors.append(
+                    f"Attached screenshot is missing or symlink: {raw_sp}"
+                )
+                continue
+            try:
+                data = p.read_bytes()
+            except OSError:
+                artifact_errors.append(f"Attached screenshot unreadable: {raw_sp}")
+                continue
+            valid_png, _w, _h = receipts.is_valid_png_bytes(data)
+            if not valid_png:
+                artifact_errors.append(
+                    f"Attached screenshot is not a valid non-empty PNG: {raw_sp}"
+                )
+                continue
+            sp = str(p.resolve())
+            if sp not in seen_shots and "\r" not in sp and "\n" not in sp:
+                seen_shots.add(sp)
+                shot_entries.append(
+                    {"route": "", "kind": "attached", "viewport": "", "path": sp}
+                )
+        visual_ctx["screenshots"] = shot_entries
+        visual_ctx["artifact_errors"] = artifact_errors
+
+        if (
+            v_rec is not None
+            or shot_entries
+            or def_routes
+            or traps
+            or artifact_errors
+            or force_visual
+        ):
+            _add_line("")
+            _add_line("## Visual Proof & Design Fidelity Review (Multimodal)")
+            if artifact_errors:
+                _add_line(
+                    f"- **VISUAL ARTIFACT INTEGRITY ERROR:** {'; '.join(artifact_errors[:3])}"
+                )
+            if shot_entries:
+                _add_line(
+                    "- **MANDATORY:** Open and visually inspect EVERY screenshot image below using your file/image reader before approving. Do NOT judge UI changes from code alone."
+                )
+                for se in shot_entries[:16]:
+                    tag = f"{se['kind']}"
+                    if se["route"]:
+                        tag = f"{se['route']} · {tag}"
+                    if se["viewport"]:
+                        tag = f"{tag} ({se['viewport']})"
+                    _add_line(
+                        f"  - `{tag}`: `{se['path']}`",
+                        scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`",
+                    )
+                if len(shot_entries) > 16:
+                    extra_n = len(shot_entries) - 16
+                    _add_line(
+                        f"  - *(+{extra_n} additional verified screenshot(s) omitted; inspect visual receipt `{visual_ctx['visual_id'] or 'attached'}` for full list)*"
+                    )
+            elif def_routes:
+                _add_line(
+                    f"- **MISSING VISUAL PROOF:** Modified UI files affect bare default route(s) ({', '.join(def_routes[:6])}), but NO fresh visual receipt exists for this tree SHA. Ask the author to run `harness ui capture --url <base-url> --routes {','.join(def_routes[:6])}` before sign-off."
+                )
+            elif force_visual:
+                _add_line(
+                    "- **MISSING VISUAL PROOF:** `--visual` was requested, but NO verified visual receipt exists for the current tree SHA."
+                )
+            if v_rec is not None:
+                _add_line(
+                    f"- Visual Receipt: `{v_rec['visual_id']}` (capture_ok={v_rec['ok']}, review_verdict={v_rec['review_verdict']})"
+                )
+                for cap in cast(list[dict[str, Any]], v_rec.get("captures", []))[:8]:
+                    dom = cast(dict[str, Any], cap.get("dom") or {})
+                    heads = ", ".join(cast(list[str], dom.get("headings", []))[:4])
+                    tabs = ", ".join(cast(list[str], dom.get("top_nav_items", []))[:6])
+                    side = ", ".join(cast(list[str], dom.get("sidebar_items", []))[:6])
+                    _add_line(
+                        f"  - Route `{cap['route']}` ({cap.get('viewport', '')}): HTTP {cap.get('status_code', 0)}, "
+                        f"auth_redirect={cap.get('auth_redirected', False)}, "
+                        f"console_errors={len(cast(list[Any], cap.get('console_errors', [])))}, "
+                        f"page_errors={len(cast(list[Any], cap.get('page_errors', [])))}, "
+                        f"overflow={dom.get('horizontal_overflow', False)}, broken_images={dom.get('broken_images', 0)}"
+                    )
+                    if heads:
+                        _add_line(f"    headings: {heads[:160]}")
+                    if tabs:
+                        _add_line(f"    top_nav: {tabs[:160]}")
+                    if side:
+                        _add_line(f"    sidebar: {side[:160]}")
+            if traps:
+                _add_line("- **Default-View Query-Param Traps Detected:**")
+                for tr in traps[:6]:
+                    _add_line(f"  - `{tr['path']}:{tr['line']}` — {tr['message']}")
+            _add_line("- **Visual Fidelity Rubric (verify in screenshots):**")
+            _add_line(
+                "  1. Bare default URL (ZERO query params) renders the intended new view — not a legacy fallback screen."
+            )
+            _add_line(
+                "  2. Top bar / tabs / sidebar structure matches the linked Colophon design spec (no legacy toolbar with bolted-on buttons)."
+            )
+            _add_line(
+                "  3. Clean visual hierarchy, spacing, alignment, no horizontal overflow, no clipped labels, no broken images or console errors."
+            )
+            _add_line(
+                "  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects."
+            )
+            if v_rec is not None:
+                _add_line(
+                    f"  5. After review, author records outcome via: `harness ui record --receipt {v_rec['visual_id']} --verdict pass|fail --reviewer {pick['reviewer_provider']}`."
+                )
+
     brief = "\n".join(brief_lines)
+    brief_for_scan = "\n".join(scan_lines)
     delegate_title = (
         f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
         if is_second_opinion and topic.strip()
         else f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
     )
 
-    # Full outbound leak gate: screen the ENTIRE assembled title + brief (topic, context, commits, diff deletions, docs)!
+    # Full outbound leak gate:
+    # 1. Scan `delegate_title` and `brief_for_scan` with ALL patterns (including `path.home`).
+    # 2. Also scan the unmasked `brief` with ALL non-`path.home` patterns (secrets + denylist)
+    #    so nothing secret or denylisted can ever hide inside a masked path!
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
-    for field_name, field_text in (
-        ("consult-title", delegate_title),
-        ("consult-brief", brief),
+    for field_name, field_text, ignore_home in (
+        ("consult-title", delegate_title, False),
+        ("consult-brief", brief_for_scan, False),
+        ("consult-brief", brief, True),
     ):
         if not field_text:
             continue
         scan_res = leak.scan_text(active_ruleset, field_text, path=field_name)
         if scan_res.hits:
             for h in scan_res.hits:
+                if ignore_home and h.pattern_id == "path.home":
+                    continue
                 hit_d = {
                     "path": h.path,
                     "line": h.line,
@@ -829,6 +1128,7 @@ def build_consult_packet(
         "leak_hits": leak_hits,
         "selection": pick,
         "context": review_ctx,
+        "visual_proof": visual_ctx,
         "delegate_task": delegate_payload,
         "brief": brief,
     }

@@ -20,7 +20,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import cast
 
-from harness_core import colophon_tickets, gc, paths, radar, skills, watchdog
+from harness_core import colophon_tickets, gc, paths, radar, skills, ui_proof, watchdog
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
@@ -446,6 +446,34 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "you",
                 f"Colophon tickets offline ({cstatus.reason or 'not signed in'}); local fallback active.",
                 "Run `colophon login` to enable Colophon ticket sync.",
+                True,
+            )
+        )
+
+    # 7. Visual proof browser runtime (host Chrome / Playwright)
+    br = ui_proof.probe_browser_runtime(ws)
+    if br["ready"]:
+        chrome_tag = (
+            Path(str(br["chrome_executable"])).name
+            if br["chrome_executable"]
+            else "playwright-chromium"
+        )
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.visual_proof",
+                "ok",
+                f"Visual proof capture ready (`harness ui capture` via {chrome_tag}).",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.visual_proof",
+                "you",
+                "Visual proof browser runtime unavailable (optional for backend-only repos).",
+                str(br["reason"]),
                 True,
             )
         )

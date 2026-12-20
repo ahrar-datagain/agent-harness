@@ -1412,6 +1412,7 @@ def land_check(
     review_packet: bool = False,
     strict: bool = False,
     use_receipt: bool = True,
+    require_visual: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -1556,12 +1557,83 @@ def land_check(
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
     scratch = scratch_warnings(shm_root=shm_root, warn_mb=int(cfg["scratch_warn_mb"]))
 
+    visual_gate: dict[str, Any] | None = None
+    if targets:
+        from harness_core import ui_proof as ui_proof_mod
+
+        fp_vis = receipts_mod.compute_tree_fingerprint(ws, targets)
+        repo_entries: list[tuple[str, str]] = (
+            sorted(fp_vis.repo_trees.items())
+            if fp_vis.repo_trees
+            else [(fp_vis.repo, fp_vis.tree_sha)]
+        )
+        per_repo_gates: list[dict[str, Any]] = []
+        for r_k, r_t in repo_entries:
+            per_repo_gates.append(
+                ui_proof_mod.evaluate_visual_gate(
+                    config,
+                    ws,
+                    repo_key=r_k,
+                    tree_sha=r_t,
+                    changed_files=targets,
+                    require_visual=require_visual,
+                    now=now,
+                )
+            )
+        if len(per_repo_gates) == 1:
+            visual_gate = per_repo_gates[0]
+        else:
+            combined_affected: list[dict[str, Any]] = []
+            combined_default: list[str] = []
+            combined_dynamic: list[str] = []
+            combined_traps: list[dict[str, Any]] = []
+            combined_reasons: list[str] = []
+            combined_warnings: list[str] = []
+            combined_issues: list[dict[str, Any]] = []
+            first_receipt: dict[str, Any] | None = None
+            for g in per_repo_gates:
+                combined_affected.extend(
+                    cast(list[dict[str, Any]], g.get("affected_routes", []))
+                )
+                for dr in cast(list[str], g.get("default_capture_routes", [])):
+                    if dr not in combined_default:
+                        combined_default.append(dr)
+                for dyr in cast(list[str], g.get("dynamic_routes", [])):
+                    if dyr not in combined_dynamic:
+                        combined_dynamic.append(dyr)
+                combined_traps.extend(
+                    cast(list[dict[str, Any]], g.get("default_view_traps", []))
+                )
+                combined_reasons.extend(cast(list[str], g.get("reasons", [])))
+                combined_warnings.extend(cast(list[str], g.get("warnings", [])))
+                combined_issues.extend(
+                    cast(list[dict[str, Any]], g.get("visual_issues", []))
+                )
+                if first_receipt is None and g.get("visual_receipt") is not None:
+                    first_receipt = cast(dict[str, Any], g["visual_receipt"])
+            visual_gate = {
+                "ui_touched": any(bool(g.get("ui_touched")) for g in per_repo_gates),
+                "required": any(bool(g.get("required")) for g in per_repo_gates),
+                "ok": all(bool(g.get("ok", True)) for g in per_repo_gates),
+                "affected_routes": combined_affected,
+                "default_capture_routes": combined_default,
+                "dynamic_routes": combined_dynamic,
+                "default_view_traps": combined_traps,
+                "visual_receipt": first_receipt,
+                "reasons": combined_reasons,
+                "warnings": combined_warnings,
+                "visual_issues": combined_issues,
+                "per_repo": per_repo_gates,
+            }
+
     steps_ok = all(bool(s.get("ok", True)) for s in verify_steps)
+    visual_ok = visual_gate is None or bool(visual_gate.get("ok", True))
     ok = (
         bool(targets)
         and not collisions
         and not leak_hits
         and not sensor_findings
+        and visual_ok
         and (not strict or (steps_ok and receipt_info is not None))
     )
     actionable_failures = receipts_mod.format_actionable_failures(
@@ -1569,6 +1641,11 @@ def land_check(
         leak_hits=leak_hits,
         sensor_findings=sensor_findings,
         failed_steps=verify_steps,
+        visual_issues=(
+            cast(list[dict[str, Any]], visual_gate.get("visual_issues", []))
+            if visual_gate is not None
+            else ()
+        ),
     )
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
     if targets:
@@ -1606,6 +1683,7 @@ def land_check(
         "consult_target": consult_target,
         "consult_suggestion": consult_suggestion,
         "same_provider_review_warning": same_provider_warning,
+        "visual_proof": visual_gate,
         "steps": verify_steps,
         "strict": strict,
         "unrelated_dirty_count": unrelated_dirty,
@@ -1615,6 +1693,27 @@ def land_check(
         ],
         "safe_git_add": safe_git_add,
     }
+
+
+def review_packet_workspace_headers(
+    workspace: Path,
+) -> tuple[tuple[str, str], tuple[str, str]]:
+    """Return `(raw, masked)` pairs for the two workspace header lines emitted by `build_review_packet`.
+
+    Shared with `consult.py` so rendering and outbound leak screening can never drift.
+    """
+    ws = workspace.resolve()
+    access_raw = (
+        f"- Full read-only codebase access: `{ws}` — read surrounding source files, "
+        "architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation."
+    )
+    access_masked = (
+        "- Full read-only codebase access: `<WORKSPACE_ROOT>` — read surrounding source files, "
+        "architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation."
+    )
+    ws_raw = f"- Workspace: `{ws.name}` (`{ws}`)"
+    ws_masked = f"- Workspace: `{ws.name}` (`<WORKSPACE_ROOT>`)"
+    return ((access_raw, access_masked), (ws_raw, ws_masked))
 
 
 def build_review_packet(
@@ -1696,16 +1795,17 @@ def build_review_packet(
                     if rel not in arch_docs:
                         arch_docs.append(rel)
 
+    (access_hdr, _), (ws_hdr, _) = review_packet_workspace_headers(ws)
     lines = [
         "# Cross-Provider Architecture-Aware Review Packet",
         "",
         "## Independent Review Rubric (Full Codebase & Architecture Access)",
-        f"- Full read-only codebase access: `{ws}` — read surrounding source files, architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation.",
+        access_hdr,
         "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation directly in code.",
         "- Cite exact `file:line` for every finding. Distinguish confirmed defects from architectural trade-offs and open questions.",
         "",
         "## Target Scope",
-        f"- Workspace: `{ws.name}` (`{ws}`)",
+        ws_hdr,
         f"- Files ({len(targets)}): " + ", ".join(f"`{t}`" for t in targets),
         f"- Pre-landing checks: `ok={report['ok']}`, collisions={len(cast(list[Any], report['collisions']))}, "
         f"leaks={len(cast(list[Any], report['leak_hits']))}, "

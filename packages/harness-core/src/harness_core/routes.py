@@ -1121,6 +1121,9 @@ def _nextjs_url_from_rel(rel_path: str) -> str | None:
     return "/" + "/".join(segments) if segments else "/"
 
 
+nextjs_url_from_rel = _nextjs_url_from_rel
+
+
 def _resolve_js_ts_routes(
     js_sources: Mapping[str, str],
     repo_label: str,
@@ -1404,6 +1407,10 @@ def _read_git_ref_sources(
         else:
             js_sources[rel] = body_bytes.decode("utf-8", errors="replace")
     return py_sources, js_sources
+
+
+load_repo_sources_from_fs = _read_working_tree_sources
+load_repo_sources_at_ref = _read_git_ref_sources
 
 
 def _extract_class_blocks_for_schemas(text: str) -> tuple[str, list[int]]:

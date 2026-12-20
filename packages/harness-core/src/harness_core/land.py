@@ -32,6 +32,7 @@ from harness_core import (
     routes,
     sensors,
     telemetry,
+    ui_proof,
     verify,
 )
 from harness_core.errors import HarnessError
@@ -55,18 +56,18 @@ def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
     if repo_rel:
         for r in repos:
             rel = "" if r == ws else r.relative_to(ws).as_posix()
-            if repo_rel in (r.name, rel):
-                return r, rel or r.name
+            canon = receipts.canonical_repo_key(r, ws)
+            if repo_rel in (r.name, rel, canon):
+                return r, canon
         cand = (ws / repo_rel).resolve()
         if cand.is_dir() and (cand / ".git").exists():
-            return cand, repo_rel
+            return cand, receipts.canonical_repo_key(cand, ws)
         raise HarnessError(
             "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
         )
     if len(repos) == 1:
         r = repos[0]
-        rel = "" if r == ws else r.relative_to(ws).as_posix()
-        return r, rel or r.name
+        return r, receipts.canonical_repo_key(r, ws)
     raise HarnessError(
         "repo_required",
         detail={"repos": [r.name for r in repos]},
@@ -328,6 +329,8 @@ def land_branch(
     apply: bool = False,
     cleanup: bool = False,
     check_callers: bool = False,
+    require_visual: bool = False,
+    require_visual_review: bool = False,
     ruleset: leak.Ruleset | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
@@ -492,6 +495,25 @@ def land_branch(
                 f"(e.g. {broken[0]['file']}:{broken[0]['line']} -> {broken[0]['call_path']})."
             )
 
+    visual_gate: dict[str, Any] | None = None
+    if changed_files:
+        prefixed_changed = (
+            [f"{repo_key}/{p}" for p in changed_files]
+            if repo != ws
+            else list(changed_files)
+        )
+        visual_gate = ui_proof.evaluate_visual_gate(
+            config,
+            ws,
+            repo_key=repo_key,
+            tree_sha=source_tree_sha or "",
+            changed_files=prefixed_changed,
+            ref=source_sha,
+            require_visual=require_visual,
+            require_review=require_visual_review,
+        )
+        warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
+
     verdict = "READY"
     reasons: list[str] = []
     if ahead == 0:
@@ -515,6 +537,9 @@ def land_branch(
     if verify_report is not None and not verify_report.get("ok", True):
         verdict = "BLOCKED"
         reasons.append("verify-changed checks failed.")
+    if visual_gate is not None and not visual_gate.get("ok", True):
+        verdict = "BLOCKED"
+        reasons.extend(cast(list[str], visual_gate.get("reasons", [])))
     if migrations["rechain_needed"] and verdict == "READY":
         verdict = "NEEDS_RECHAIN"
         reasons.append(
@@ -638,6 +663,11 @@ def land_branch(
         sensor_findings=sensor_findings,
         failed_steps=failed_steps,
         conflicts=conflicts,
+        visual_issues=(
+            cast(list[dict[str, Any]], visual_gate.get("visual_issues", []))
+            if visual_gate is not None
+            else ()
+        ),
     )
     ok = verdict in ("READY", "UP_TO_DATE", "LANDED") and not apply_error
     telemetry.record(
@@ -702,4 +732,5 @@ def land_branch(
         "apply_error": apply_error,
         "cleanup": cleanup_report,
         "caller_drift": caller_drift,
+        "visual_proof": visual_gate,
     }

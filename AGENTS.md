@@ -25,7 +25,8 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness migration [status|list|next|release|mark-landed]` — Atomic cross-worktree Alembic revision slot allocator
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
-- `harness consult [PATH ...] [--mode review|second-opinion] [--context TEXT]` — Opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief with codebase/docs/caller context
+- `harness ui [routes|specs|capture|attach|status|record]` — Default-route visual proof capture, Colophon spec side-by-side comparison, and Tree-SHA multimodal review receipts
+- `harness consult [PATH ...] [--mode review|second-opinion] [--visual] [--context TEXT]` — Opposite-provider reviewer target (`delegate_task` JSON) & architecture/visual-grounded review brief with codebase/docs/caller/screenshot context
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--fix]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
@@ -39,7 +40,8 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/work.py` — Unified work-item lifecycle backed by Colophon + offline sync queue
 - `packages/harness-core/src/harness_core/watchdog.py` — Lightweight (<20ms) retry-loop, edit-churn & workspace-bloat watchdog
 - `packages/harness-core/src/harness_core/routes.py` — Zero-boot pure AST route & prefix resolver (`--ref` git-tree support)
-- `packages/harness-core/src/harness_core/consult.py` — Cross-provider blind review & second-opinion target router
+- `packages/harness-core/src/harness_core/ui_proof.py` — Default-route UI impact mapper, query-param trap detector, isolated Chrome/Playwright visual proof & Colophon spec side-by-side comparison
+- `packages/harness-core/src/harness_core/consult.py` — Cross-provider architecture-grounded & multimodal review/second-opinion router
 - `packages/harness-core/src/harness_core/sensors.py` — Fast architectural AST/static sensors (`arch.*`)
 - `packages/harness-core/src/harness_core/telemetry.py` — Bounded local telemetry & scoreboard (`harness stats`)
 - `packages/harness-core/src/harness_core/tasks.py` — Lightweight Beads-style task graph (`harness task`)

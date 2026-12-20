@@ -25,6 +25,12 @@ from harness_core.errors import HarnessError
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
 PROJECT_KEY_RE: Final = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
 _TOKEN_SPLIT_RE: Final = re.compile(r"[^a-z0-9]+")
+_URL_RE: Final = re.compile(r"https?://[^\s<>'\"`)\]]+")
+_SITE_ROW_RE: Final = re.compile(
+    r"^(?P<slug>[A-Za-z0-9][A-Za-z0-9._-]{0,127})\s+"
+    r"(?P<visibility>public|unlisted|password|restricted|private)\s+"
+    r"(?P<url>https?://\S+)\s*$"
+)
 
 
 @dataclass(frozen=True)
@@ -540,3 +546,117 @@ def move_issue(
         "transition": transition,
         **_parse_json_or_key(proc.stdout),
     }
+
+
+def list_sites(
+    *,
+    binary: str | None = None,
+    timeout: int = 12,
+) -> list[dict[str, str]]:
+    """List published sites/prototypes in the signed-in Colophon workspace (read-only)."""
+    proc = _run_colophon(["list"], binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_list_sites_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
+        )
+    sites: list[dict[str, str]] = []
+    for raw_line in proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = _SITE_ROW_RE.match(line)
+        if m:
+            sites.append(
+                {
+                    "slug": m.group("slug"),
+                    "visibility": m.group("visibility"),
+                    "url": m.group("url"),
+                }
+            )
+    return sites
+
+
+def search_sites(
+    query: str,
+    *,
+    limit: int = 10,
+    binary: str | None = None,
+    timeout: int = 12,
+) -> list[dict[str, str]]:
+    """Search live Colophon sites for matching design specs or walkthroughs (read-only)."""
+    clean_q = query.strip()
+    if not clean_q:
+        return []
+    bounded = max(1, min(int(limit), 50))
+    proc = _run_colophon(
+        ["search", clean_q, "--limit", str(bounded)],
+        binary=binary,
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_search_sites_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
+        )
+    results: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for raw_line in proc.stdout.splitlines():
+        if not raw_line.strip():
+            continue
+        if not raw_line.startswith((" ", "\t")):
+            if current is not None and current.get("url"):
+                results.append(current)
+            current = {"title": raw_line.strip(), "url": "", "snippet": ""}
+        elif current is not None:
+            stripped = raw_line.strip()
+            if not current["url"] and stripped.startswith(("http://", "https://")):
+                current["url"] = stripped.split()[0]
+            else:
+                current["snippet"] = (current["snippet"] + " " + stripped).strip()[:260]
+    if current is not None and current.get("url"):
+        results.append(current)
+    return results[:bounded]
+
+
+def context_view(
+    issue_key: str,
+    *,
+    binary: str | None = None,
+    timeout: int = 12,
+) -> dict[str, Any]:
+    """Read structured Colophon issue context and any referenced design/prototype URLs."""
+    proc = _run_colophon(["context", "view", issue_key], binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_context_view_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
+        )
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_context_invalid_json") from None
+    if not isinstance(raw, dict):
+        raise HarnessError("colophon_context_invalid_json")
+    typed = cast(dict[str, Any], raw)
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+
+    def _collect_urls(obj: Any) -> None:
+        if isinstance(obj, str):
+            for match in _URL_RE.findall(obj):
+                cleaned = match.rstrip(".,;:)")
+                if cleaned not in seen_urls:
+                    seen_urls.add(cleaned)
+                    urls.append(cleaned)
+        elif isinstance(obj, Mapping):
+            for v in cast(Mapping[Any, Any], obj).values():
+                _collect_urls(v)
+        elif isinstance(obj, list):
+            for v in cast(list[Any], obj):
+                _collect_urls(v)
+
+    _collect_urls(typed.get("context"))
+    _collect_urls(typed.get("artifacts"))
+    typed["extracted_urls"] = urls
+    return typed

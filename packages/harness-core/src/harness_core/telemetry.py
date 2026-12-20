@@ -545,6 +545,31 @@ def summarize(
                 if bool(m.get("cross_provider", False)):
                     r_cross += 1
 
+        # 5c. Visual proof captures & multimodal visual reviews
+        vis_rows = conn.execute(
+            f"SELECT kind, ok, meta FROM events "
+            f"WHERE {base_where} AND kind IN ('ui_visual_capture', 'ui_visual_review')",
+            base_params,
+        ).fetchall()
+        vis_cap = vis_cap_ok = vis_rev = vis_rev_ok = vis_rev_cross = 0
+        vis_auth_redirects = vis_console_errs = 0
+        for r in vis_rows:
+            k = str(r["kind"])
+            ok_flag = bool(r["ok"])
+            m = _parse_meta(r["meta"])
+            if k == "ui_visual_capture":
+                vis_cap += 1
+                if ok_flag:
+                    vis_cap_ok += 1
+                vis_auth_redirects += int(m.get("auth_redirects", 0) or 0)
+                vis_console_errs += int(m.get("console_errors", 0) or 0)
+            elif k == "ui_visual_review":
+                vis_rev += 1
+                if ok_flag:
+                    vis_rev_ok += 1
+                if bool(m.get("cross_provider", False)):
+                    vis_rev_cross += 1
+
         # 6. Task throughput & rework rounds
         t_counts = {
             str(r["kind"]): int(r["n"])
@@ -638,6 +663,16 @@ def summarize(
             "recorded": r_recorded,
             "cross_provider": r_cross,
             "cross_provider_rate_pct": _pct(r_cross, r_recorded),
+        },
+        "visual_proof": {
+            "captures": vis_cap,
+            "captures_passed": vis_cap_ok,
+            "capture_pass_rate_pct": _pct(vis_cap_ok, vis_cap),
+            "reviews": vis_rev,
+            "reviews_passed": vis_rev_ok,
+            "cross_provider_reviews": vis_rev_cross,
+            "auth_redirects_caught": vis_auth_redirects,
+            "console_errors_caught": vis_console_errs,
         },
         "tasks": {
             "created": t_counts.get("task_created", 0),
@@ -758,6 +793,19 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         )
         lines.append(
             f"  reviews:        consults={rv.get('consults_routed', 0)}, recorded={rv.get('recorded', 0)}{cov}"
+        )
+
+    vp = cast(dict[str, Any], summary.get("visual_proof", {}))
+    if vp.get("captures") or vp.get("reviews"):
+        rev_s = (
+            f", reviews={vp['reviews_passed']}/{vp['reviews']} pass "
+            f"({vp['cross_provider_reviews']} cross-provider)"
+            if vp.get("reviews")
+            else ""
+        )
+        lines.append(
+            f"  visual proof:   captures={vp.get('captures_passed', 0)}/{vp.get('captures', 0)} passed"
+            f"{rev_s}"
         )
 
     t = cast(dict[str, Any], summary["tasks"])
