@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +39,16 @@ _MAX_WHISPER_BYTES: Final = 512 * 1024
 _WHISPER_SUFFIXES: Final[frozenset[str]] = frozenset(
     {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"}
 )
+_SHELL_TOOLS: Final[frozenset[str]] = frozenset(
+    {"Bash", "run_command", "exec_command", "shell", "Shell"}
+)
+_READONLY_CMD_RE: Final = re.compile(
+    r"^\s*(?:cd\s+[^;&|]+&&\s*)?(?:git\s+(?:status|log|diff|show|branch|rev-parse|ls-files|remote|tag)\b|"
+    r"ls\b|cat\b|head\b|tail\b|rg\b|grep\b|fd\b|find\b|pwd\b|echo\b|which\b|stat\b|wc\b|"
+    r"(?:\S+/)?harness\b|pytest\b|\.venv/bin/pytest\b)"
+)
+_SHELL_CLAIM_MAX_AGE_S: Final = 15.0
+_SHELL_CLAIM_LIMIT: Final = 20
 _SKIP_DIRS: Final[frozenset[str]] = frozenset(
     {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".next"}
 )
@@ -96,6 +107,9 @@ class RepoStatus:
     path: Path
     branch: str
     dirty: tuple[DirtyEntry, ...]
+    is_worktree: bool = False
+    upstream_ref: str = ""
+    upstream_behind: int = 0
 
 
 @dataclass(frozen=True)
@@ -151,8 +165,64 @@ def _infer_provider(env: Mapping[str, str]) -> str:
     return "t3"
 
 
+def _main_repo_from_gitdir(repo: Path) -> Path | None:
+    """Resolve a linked git worktree's `.git` file back to its main repository root (0 subprocesses)."""
+    dotgit = repo / ".git"
+    if not dotgit.is_file():
+        return None
+    try:
+        first_line = (
+            dotgit.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        )
+    except OSError, IndexError:
+        return None
+    if not first_line.lower().startswith("gitdir:"):
+        return None
+    raw_dir = first_line.split(":", 1)[1].strip()
+    if not raw_dir:
+        return None
+    gitdir = Path(raw_dir)
+    if not gitdir.is_absolute():
+        gitdir = (repo / gitdir).resolve()
+    else:
+        gitdir = gitdir.resolve()
+    parts = gitdir.parts
+    for idx in range(len(parts) - 2, -1, -1):
+        if parts[idx] == ".git" and parts[idx + 1] == "worktrees":
+            if idx == 0:
+                return None
+            return Path(*parts[:idx]).resolve()
+    return None
+
+
+def canonical_workspace(root: Path) -> Path:
+    """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
+    r = root.resolve()
+    if (r / ".git").is_file():
+        return _main_repo_from_gitdir(r) or r
+    if (r / ".git").is_dir():
+        return r
+    # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
+    # under one canonical parent workspace folder.
+    for child in _child_git_repos(r):
+        if (child / ".git").is_file():
+            main_child = _main_repo_from_gitdir(child)
+            if main_child is not None and main_child.name == child.name:
+                return main_child.parent.resolve()
+    return r
+
+
+def checkout_label(root: Path) -> str:
+    """Human-readable checkout tag ('root' vs 'worktree:<name>')."""
+    r = root.resolve()
+    canon = canonical_workspace(r)
+    if canon != r:
+        return f"worktree:{r.name}"
+    return "root"
+
+
 def workspace_id(root: Path) -> str:
-    return hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+    return hashlib.sha256(os.fsencode(canonical_workspace(root))).hexdigest()
 
 
 def resolve_workspace(
@@ -160,7 +230,7 @@ def resolve_workspace(
     *,
     config: paths.HarnessPaths | None = None,
 ) -> Path:
-    """Resolve the shared workspace root, unifying nested multi-repo parents (e.g. Smartpay_POC)."""
+    """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers)."""
     base = (Path.cwd() if start is None else start).resolve()
     if base.is_file():
         base = base.parent
@@ -170,8 +240,9 @@ def resolve_workspace(
         db = cfg.state / "teams" / workspace_id(folder) / "work.sqlite3"
         if db.is_file():
             return folder
-    # 2. Otherwise locate nearest git root; if its immediate parent is also a git workspace
-    #    containing nested repos, prefer the parent so sibling repos share one Radar DB.
+    # 2. Locate nearest git root; if its immediate parent is a multi-repo container (either a
+    #    parent git repo, a plain folder with >=2 child git repos, or has t3.json), prefer parent
+    #    so sibling repos (e.g. Backend + Frontend) share one unified Radar/Task/Lock DB.
     nearest_git: Path | None = None
     for folder in (base, *base.parents):
         if (folder / ".git").exists():
@@ -179,7 +250,11 @@ def resolve_workspace(
             break
     if nearest_git is not None:
         parent = nearest_git.parent
-        if parent != nearest_git and (parent / ".git").exists():
+        if parent != nearest_git and (
+            (parent / ".git").exists()
+            or (parent / "t3.json").is_file()
+            or len(_child_git_repos(parent)) >= 2
+        ):
             return parent
         return nearest_git
     # 3. If base itself directly holds child git repos, keep base.
@@ -613,10 +688,31 @@ def active_claims(
     ], cfg
 
 
+def _offline_upstream_behind(rp: Path) -> tuple[str, int]:
+    """Offline check of commits HEAD is behind local origin/qa or origin/main (<5ms, zero network)."""
+    for ref in ("origin/qa", "origin/main", "origin/master"):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(rp), "rev-list", "--count", f"HEAD..{ref}"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                val = proc.stdout.strip()
+                if val.isdigit():
+                    return ref, int(val)
+        except OSError, subprocess.SubprocessError:
+            return "", 0
+    return "", 0
+
+
 def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
-    """Capture branch and all dirty paths for one repo in a single git call."""
+    """Capture branch, worktree flag, offline upstream drift, and dirty paths for one repo."""
     ws = workspace.resolve()
     rp = repo.resolve()
+    is_wt = (rp / ".git").is_file()
     prefix = "" if rp == ws else rp.relative_to(ws).as_posix() + "/"
     name = rp.name if rp == ws else rp.relative_to(ws).as_posix()
     try:
@@ -638,9 +734,13 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
             check=False,
         )
     except OSError, subprocess.SubprocessError:
-        return RepoStatus(name=name, path=rp, branch="unknown", dirty=())
+        return RepoStatus(
+            name=name, path=rp, branch="unknown", dirty=(), is_worktree=is_wt
+        )
     if proc.returncode != 0:
-        return RepoStatus(name=name, path=rp, branch="unknown", dirty=())
+        return RepoStatus(
+            name=name, path=rp, branch="unknown", dirty=(), is_worktree=is_wt
+        )
     branch = "HEAD"
     entries: list[DirtyEntry] = []
     tokens = proc.stdout.split(b"\x00")
@@ -668,7 +768,16 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
         if rel.endswith("/") and (rp / rel.rstrip("/") / ".git").exists():
             continue
         entries.append(DirtyEntry(path=prefix + rel, repo=name, code=code))
-    return RepoStatus(name=name, path=rp, branch=branch, dirty=tuple(entries))
+    upstream_ref, upstream_behind = _offline_upstream_behind(rp)
+    return RepoStatus(
+        name=name,
+        path=rp,
+        branch=branch,
+        dirty=tuple(entries),
+        is_worktree=is_wt,
+        upstream_ref=upstream_ref,
+        upstream_behind=upstream_behind,
+    )
 
 
 def scratch_warnings(
@@ -956,18 +1065,52 @@ def snapshot(
         else []
     )
     team = _read_team_context(config, ws)
+    from harness_core import locks as locks_mod
+    from harness_core import sensors as sensors_mod
     from harness_core import tasks as tasks_mod
 
     task_summary = tasks_mod.read_summary(config, ws)
+    active_locks = locks_mod.list_locks(config, ws, now=ts)
+    active_migrations = locks_mod.list_migrations(config, ws)
+
+    dirty_alembic_dirs: set[Path] = set()
+    dirty_alembic_files: list[str] = []
+    for d in all_dirty:
+        parts = d.path.split("/")
+        if (
+            d.path.endswith(".py")
+            and len(parts) >= 3
+            and parts[-2] == "versions"
+            and parts[-3] in ("alembic", "migrations")
+        ):
+            full = ws / d.path
+            if full.is_file():
+                dirty_alembic_dirs.add(full.parent)
+                dirty_alembic_files.append(d.path)
+    alembic_warnings = (
+        [
+            f.to_dict()
+            for f in sensors_mod.scan_alembic_dirs(
+                ws, dirty_alembic_dirs, touched_files=dirty_alembic_files
+            )
+        ]
+        if dirty_alembic_dirs
+        else []
+    )
 
     return {
         "workspace": str(ws),
+        "canonical_workspace": str(canonical_workspace(ws)),
+        "checkout": checkout_label(ws),
         "settings": cfg,
         "repos": [
             {
                 "name": r.name,
                 "branch": r.branch,
                 "dirty_count": len(r.dirty),
+                "is_worktree": r.is_worktree,
+                "upstream_ref": r.upstream_ref,
+                "upstream_behind": r.upstream_behind,
             }
             for r in repos
         ],
@@ -980,6 +1123,9 @@ def snapshot(
         ],
         "threads": threads_summary,
         "collisions": collisions,
+        "locks": active_locks,
+        "migrations": active_migrations,
+        "alembic_warnings": alembic_warnings,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
@@ -989,14 +1135,24 @@ def snapshot(
     }
 
 
+def _format_repo_chip(r: dict[str, Any]) -> str:
+    wt = " [wt]" if r.get("is_worktree") else ""
+    behind = int(r.get("upstream_behind") or 0)
+    up_ref = str(r.get("upstream_ref") or "")
+    drift = f", behind {up_ref} by {behind}" if behind > 0 and up_ref else ""
+    return f"{r['name']}@{r['branch']}{wt} ({r['dirty_count']} dirty{drift})"
+
+
 def format_radar_text(data: dict[str, Any]) -> str:
-    lines: list[str] = [f"Workspace: {data['workspace']}"]
+    checkout = str(data.get("checkout", "root"))
+    canon = str(data.get("canonical_workspace", data["workspace"]))
+    header = f"Workspace: {data['workspace']}"
+    if checkout != "root":
+        header += f" [{checkout} -> {Path(canon).name}]"
+    lines: list[str] = [header]
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:
-        repo_bits = [
-            f"{r['name']}@{r['branch']} ({r['dirty_count']} dirty)" for r in repos
-        ]
-        lines.append("Repos: " + " | ".join(repo_bits))
+        lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
     else:
         lines.append("Repos: none detected")
     threads = cast(list[dict[str, Any]], data["threads"])
@@ -1013,6 +1169,23 @@ def format_radar_text(data: dict[str, Any]) -> str:
                 for h in col["holders"]
             )
             lines.append(f"  ! {col['path']} -> {who}")
+    active_locks = cast(list[dict[str, Any]], data.get("locks", []))
+    if active_locks:
+        bits = [
+            f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m left)"
+            for lk in active_locks[:5]
+        ]
+        lines.append("Locks: " + ", ".join(bits))
+    active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
+    if active_migs:
+        bits = [
+            f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
+            for m in active_migs[:5]
+        ]
+        lines.append("Reserved migrations: " + ", ".join(bits))
+    alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
+    for aw in alembic_warns[:3]:
+        lines.append(f"ALEMBIC WARNING [{aw['rule']}]: {aw['message']}")
     if threads:
         lines.append("Active threads:")
         for t in threads[:10]:
@@ -1061,6 +1234,11 @@ def build_brief(
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
     task_summary = cast(dict[str, Any] | None, data.get("tasks"))
+    active_locks = cast(list[dict[str, Any]], data.get("locks", []))
+    active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
+    alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
+    repos = cast(list[dict[str, Any]], data["repos"])
+    any_behind = any(int(r.get("upstream_behind") or 0) > 0 for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
     if (
@@ -1068,6 +1246,10 @@ def build_brief(
         and not peers
         and not collisions
         and not scratch
+        and not active_locks
+        and not active_migs
+        and not alembic_warns
+        and not any_behind
         and unclaimed < 20
         and not (team and team["decisions"])
         and not task_summary
@@ -1075,21 +1257,36 @@ def build_brief(
         return "", data
 
     lines: list[str] = []
-    repos = cast(list[dict[str, Any]], data["repos"])
     repo_str = (
-        ", ".join(
-            f"{r['name']}@{r['branch']} ({r['dirty_count']} dirty)" for r in repos
-        )
+        ", ".join(_format_repo_chip(r) for r in repos)
         if repos
         else Path(str(data["workspace"])).name
     )
-    lines.append(f"Harness brief ({Path(str(data['workspace'])).name}): {repo_str}.")
+    ws_tag = Path(str(data["workspace"])).name
+    if data.get("checkout", "root") != "root":
+        ws_tag = f"{ws_tag} ({data['checkout']})"
+    lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
     if collisions:
         sample = "; ".join(
             f"{c['path']} [{', '.join(h['thread_id'] for h in c['holders'])}]"
             for c in collisions[:3]
         )
         lines.append(f"File collision — coordinate via steer before editing: {sample}.")
+    if alembic_warns:
+        top_aw = alembic_warns[0]
+        lines.append(f"Alembic alert [{top_aw['rule']}]: {top_aw['message']}")
+    if active_locks:
+        lk_str = ", ".join(
+            f"{lk['name']}={lk['owner_thread']} ({lk['remaining_s'] // 60}m)"
+            for lk in active_locks[:3]
+        )
+        lines.append(f"Active locks: {lk_str}.")
+    if active_migs:
+        mg_str = ", ".join(
+            f"{m['repo']}:{m['revision']}<-{m['parent_revision']} ({m['owner_thread']})"
+            for m in active_migs[:3]
+        )
+        lines.append(f"Reserved migrations: {mg_str}.")
     if peers:
         peer_bits: list[str] = []
         for p in peers[:4]:
@@ -1097,7 +1294,8 @@ def build_brief(
             more = f" +{len(p['paths']) - 3}" if len(p["paths"]) > 3 else ""
             peer_bits.append(f"{p['thread_id']} ({sample_files}{more})")
         lines.append("Active peer threads: " + "; ".join(peer_bits) + ".")
-    if unclaimed >= 20:
+    all_worktrees = bool(repos) and all(bool(r.get("is_worktree")) for r in repos)
+    if unclaimed >= 20 and not all_worktrees:
         areas = cast(list[dict[str, Any]], data["unclaimed_top_areas"])
         hot = ", ".join(f"{a['area']}={a['count']}" for a in areas[:4])
         lines.append(
@@ -1523,6 +1721,73 @@ def _drain_pending_notice(slot: Path) -> str:
     return "\n\n".join(parts)
 
 
+def _shell_command_text(data: dict[str, Any]) -> str | None:
+    tool = data.get("tool_name")
+    if tool not in _SHELL_TOOLS:
+        return None
+    args = data.get("tool_input")
+    if not isinstance(args, dict):
+        return None
+    typed = cast(dict[str, Any], args)
+    for key in ("command", "CommandLine", "cmd"):
+        val = typed.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+def _recent_shell_dirty_paths(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: Actor,
+    *,
+    max_age_s: float = _SHELL_CLAIM_MAX_AGE_S,
+    limit: int = _SHELL_CLAIM_LIMIT,
+    now: float | None = None,
+) -> list[str]:
+    """Find newly created/modified dirty files after a mutating shell command without stealing peer claims."""
+    ts = time.time() if now is None else now
+    ws = workspace.resolve()
+    claims, _ = active_claims(config, ws, now=int(ts))
+    peer_claimed = {c.path for c in claims if c.thread_id != actor.thread_id}
+    recent: list[tuple[float, str]] = []
+    for repo in _all_repo_statuses(ws):
+        for entry in repo.dirty:
+            if entry.path in peer_claimed:
+                continue
+            full = ws / entry.path
+            try:
+                st = full.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if not full.is_file():
+                continue
+            if ts - st.st_mtime <= max_age_s:
+                recent.append((st.st_mtime, entry.path))
+    recent.sort(reverse=True)
+    return [p for _, p in recent[:limit]]
+
+
+def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
+    """Safe, strictly non-destructive background hygiene on SessionEnd."""
+    try:
+        prune_expired(config, workspace)
+    except OSError, sqlite3.Error:
+        pass
+    try:
+        from harness_core import locks as locks_mod
+
+        locks_mod.prune_expired_locks(config, workspace)
+    except OSError, sqlite3.Error:
+        pass
+    try:
+        from harness_core import gc as gc_mod
+
+        gc_mod.clean_dead_git_locks(workspace, min_age_s=3600)
+    except OSError:
+        pass
+
+
 def context(
     event: str,
     data: dict[str, Any],
@@ -1544,6 +1809,7 @@ def context(
 
     if event == "SessionEnd":
         release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws)
+        _session_end_hygiene(cfg, ws)
         return ""
 
     with open_db(cfg, ws, write=False) as conn:
@@ -1566,7 +1832,12 @@ def context(
 
     paths_list = edited_paths(data)
     if not paths_list:
-        return ""
+        cmd_text = _shell_command_text(data)
+        if cmd_text is None or _READONLY_CMD_RE.match(cmd_text):
+            return ""
+        paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
+        if not paths_list:
+            return ""
     # If the edited path lives inside a different workspace than cwd (e.g. agent-harness
     # edited from agent-teams-plugin), resolve the workspace from the edited file itself!
     first = Path(paths_list[0])
@@ -1622,7 +1893,7 @@ def acp_context(
             return ""
         typed_call = cast(dict[str, Any], call)
         name = typed_call.get("name")
-        if name not in ("write_file", "edit_file"):
+        if name not in ("write_file", "edit_file", "run_command"):
             return ""
         args = typed_call.get("args")
         if not isinstance(args, dict):

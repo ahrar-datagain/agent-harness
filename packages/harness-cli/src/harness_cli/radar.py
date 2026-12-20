@@ -27,24 +27,55 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
 
 
 def run_radar(argv: Sequence[str]) -> int:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace",
+        dest="sub_workspace",
+        type=Path,
+        default=None,
+        help="Workspace root (auto-detected by default).",
+    )
+    sub_common.add_argument(
+        "--json",
+        dest="sub_json",
+        action="store_true",
+        default=False,
+        help="Print JSON output.",
+    )
+
     cli = argparse.ArgumentParser(
         prog="harness radar",
-        description="Live git-aware shared-checkout radar: track active thread claims, collisions, and dirty hotspots.",
+        description="Live git-aware cross-worktree radar: track active thread claims, collisions, drift, locks, and dirty hotspots.",
     )
     cli.add_argument(
-        "--workspace", type=Path, help="Workspace root (auto-detected by default)."
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Workspace root (auto-detected by default).",
     )
-    cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
     sub = cli.add_subparsers(dest="action")
 
     sub.add_parser(
         "status",
-        help="Show active threads, claimed files, collisions, and dirty hotspots.",
+        parents=[sub_common],
+        help="Show active threads, claimed files, collisions, drift, and dirty hotspots.",
     )
-    sub.add_parser("who", help="Alias for status.")
+    who_p = sub.add_parser(
+        "who",
+        parents=[sub_common],
+        help="Show owners for specific paths (or full status when no paths given).",
+    )
+    who_p.add_argument(
+        "paths", nargs="*", help="Optional path(s) to look up active Radar owners for."
+    )
 
     claim = sub.add_parser(
-        "claim", help="Claim one or more workspace paths for this thread."
+        "claim",
+        parents=[sub_common],
+        help="Claim one or more workspace paths for this thread.",
     )
     claim.add_argument(
         "paths", nargs="+", help="Relative or absolute paths inside the workspace."
@@ -54,7 +85,9 @@ def run_radar(argv: Sequence[str]) -> int:
     )
 
     rel = sub.add_parser(
-        "release", help="Release claimed paths (or all claims for this thread)."
+        "release",
+        parents=[sub_common],
+        help="Release claimed paths (or all claims for this thread).",
     )
     rel.add_argument(
         "paths", nargs="*", help="Specific paths to release; omit to release all."
@@ -63,10 +96,12 @@ def run_radar(argv: Sequence[str]) -> int:
         "--thread", help="Release claims for a specific thread ID instead of current."
     )
 
-    sub.add_parser("prune", help="Remove expired radar claims.")
+    sub.add_parser("prune", parents=[sub_common], help="Remove expired radar claims.")
 
     cfg_cmd = sub.add_parser(
-        "config", help="View or update per-workspace radar settings."
+        "config",
+        parents=[sub_common],
+        help="View or update per-workspace radar settings.",
     )
     cfg_cmd.add_argument(
         "--lease-minutes",
@@ -115,6 +150,8 @@ def run_radar(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     action = opts.action or "status"
+    ws_arg = getattr(opts, "sub_workspace", None) or opts.workspace
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
 
     if action == "hooks":
         hook_opts = argparse.Namespace(
@@ -124,7 +161,7 @@ def run_radar(argv: Sequence[str]) -> int:
         )
         return review_hooks.manage("radar", hook_entry, hook_opts, config)
 
-    ws = _resolve_ws(opts.workspace, config)
+    ws = _resolve_ws(ws_arg, config)
     actor = radar.current_actor()
 
     if action == "claim":
@@ -145,7 +182,7 @@ def run_radar(argv: Sequence[str]) -> int:
                 for c in collisions
             ],
         }
-        if opts.json:
+        if as_json:
             print(json.dumps(out))
         else:
             print(f"Claimed {len(claimed)} path(s) for {actor.thread_id} in {ws.name}.")
@@ -159,7 +196,7 @@ def run_radar(argv: Sequence[str]) -> int:
     if action == "release":
         target_thread = opts.thread or actor.thread_id
         removed = radar.release_paths(config, ws, target_thread, opts.paths or None)
-        if opts.json:
+        if as_json:
             print(
                 json.dumps(
                     {
@@ -175,7 +212,7 @@ def run_radar(argv: Sequence[str]) -> int:
 
     if action == "prune":
         removed = radar.prune_expired(config, ws)
-        if opts.json:
+        if as_json:
             print(json.dumps({"workspace": str(ws), "pruned": removed}))
         else:
             print(f"Pruned {removed} expired claim(s) in {ws.name}.")
@@ -200,7 +237,7 @@ def run_radar(argv: Sequence[str]) -> int:
             enabled=enabled_arg,
             whispers=whispers_arg,
         )
-        if opts.json:
+        if as_json:
             print(json.dumps({"workspace": str(ws), "settings": saved}))
         else:
             print(
@@ -210,9 +247,48 @@ def run_radar(argv: Sequence[str]) -> int:
             )
         return 0
 
-    # status / who
+    # who <path...> lookup mode
+    who_paths = list(getattr(opts, "paths", ()) or ())
+    if action == "who" and who_paths:
+        claims, _ = radar.active_claims(config, ws)
+        by_path: dict[str, list[radar.ClaimRecord]] = {}
+        for c in claims:
+            by_path.setdefault(c.path, []).append(c)
+        results: list[dict[str, Any]] = []
+        for raw in who_paths:
+            norm = radar.normalize_claim_path(ws, raw) or raw
+            holders = by_path.get(norm, [])
+            results.append(
+                {
+                    "path": norm,
+                    "holders": [
+                        {
+                            "thread_id": h.thread_id,
+                            "provider": h.provider,
+                            "goal": h.goal,
+                            "source": h.source,
+                        }
+                        for h in holders
+                    ],
+                }
+            )
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "paths": results}))
+        else:
+            for row in results:
+                holders_list = cast(list[dict[str, Any]], row["holders"])
+                if not holders_list:
+                    print(f"  {row['path']}: unclaimed")
+                else:
+                    desc = ", ".join(
+                        f"{h['thread_id']} ({h['provider']})" for h in holders_list
+                    )
+                    print(f"  {row['path']}: {desc}")
+        return 0
+
+    # status / who (no paths)
     snap = radar.snapshot(config, ws, self_thread=actor.thread_id)
-    if opts.json:
+    if as_json:
         print(json.dumps(snap))
     else:
         print(radar.format_radar_text(snap))

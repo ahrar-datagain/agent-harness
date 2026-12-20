@@ -68,7 +68,9 @@ def _open_paths_under(prefix: str) -> set[str]:
     return hits
 
 
-def _scan_stale_git_locks(workspace: Path, *, now: float) -> list[dict[str, Any]]:
+def _scan_stale_git_locks(
+    workspace: Path, *, now: float, min_age_s: int = _SAFE_LOCK_AGE_S
+) -> list[dict[str, Any]]:
     locks: list[dict[str, Any]] = []
     for repo in radar.discover_repos(workspace):
         git_dir = repo / ".git"
@@ -96,11 +98,27 @@ def _scan_stale_git_locks(workspace: Path, *, now: float) -> list[dict[str, Any]
                     "pid": pid,
                     "pid_alive": alive,
                     "age_hours": round(age_h, 1),
-                    "safe_to_remove": (not alive)
-                    and (now - st.st_mtime) >= _SAFE_LOCK_AGE_S,
+                    "safe_to_remove": (not alive) and (now - st.st_mtime) >= min_age_s,
                 }
             )
     return locks
+
+
+def clean_dead_git_locks(
+    workspace: Path, *, min_age_s: int = 3600, now: float | None = None
+) -> int:
+    """Safely remove dead-PID `.git/index.t3-refresh-*.lock` files older than min_age_s."""
+    ts = time.time() if now is None else now
+    removed = 0
+    for item in _scan_stale_git_locks(workspace, now=ts, min_age_s=min_age_s):
+        if not item["safe_to_remove"]:
+            continue
+        try:
+            Path(str(item["path"])).unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _scan_rule_bloat(workspace: Path) -> list[dict[str, Any]]:

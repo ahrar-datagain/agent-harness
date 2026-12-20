@@ -11,6 +11,9 @@ _CORE_COMMANDS = {
     "brief": ("harness_cli.radar", "run_brief"),
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "land-check": ("harness_cli.radar", "run_land_check"),
+    "land": ("harness_cli.workflow", "run_land"),
+    "lock": ("harness_cli.workflow", "run_lock"),
+    "migration": ("harness_cli.workflow", "run_migration"),
     "sensors": ("harness_cli.radar", "run_sensors"),
     "gc": ("harness_cli.radar", "run_gc"),
     "task": ("harness_cli.workflow", "run_task"),
@@ -56,6 +59,9 @@ def _usage() -> str:
         f"  brief           Compact (<10-line) situational project brief for session start / handoff\n"
         f"  verify-changed  Changed-files-only fast backpressure (AST sensors + lint + typecheck + mapped tests)\n"
         f"  land-check      Pre-landing check (collisions, leaks, AST sensors, --review-packet, safe git add)\n"
+        f"  land            Deterministic Lead landing pipeline for worktree branches (conflicts, Alembic re-chain, leaks)\n"
+        f"  lock            Atomic cross-worktree singleton resource locks (e.g. qa-deploy)\n"
+        f"  migration       Atomic cross-worktree Alembic revision slot allocator and ledger\n"
         f"  sensors         Fast architectural AST sensors with actionable fix hints\n"
         f"  gc              Continuous workspace hygiene audit and safe cleanup (--fix)\n"
         f"  task            Lightweight structured task graph (ready frontier, deps, atomic claims, verify proof)\n"

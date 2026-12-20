@@ -15,11 +15,11 @@
 ## One checkout per repository
 
 - **Read local instructions first:** Read repo `AGENTS.md` and `CLAUDE.md` on start/resume; follow current owner decisions.
-- **Edit in place, one shared checkout:** No worktrees (`isolation: "worktree"`, `git worktree add`), clones, or stale patch files unless explicitly authorized. Keep legacy worktrees intact unless landed/dropped by archived procedure.
-- **Coordinate before colliding:** Use `harness radar` / `harness brief` to see active file owners. Before editing another active thread's file, steer it directly (`t3_thread_send(mode="steer")`; promote queued messages with `t3_queue(action="promote_to_steer")`; never wake settled threads).
-- **Commit & format by path only:** Never `git add -A`, `git stash`, `git checkout -- .`, `git restore .`, `git reset --hard`, or `git clean`. Run `harness verify-changed <paths>` and `harness land-check <paths>` before committing.
-- **Only the active lead pushes** (with owner authorization); helpers return commits/checks to the lead. Land one patch at a time and gate on a clean `git archive` export (delete temp exports afterward).
-- **Migrations:** Lead assigns migration numbers/parents; single linear head required (`arch.alembic_multi_head`).
+- **Per-writer T3 worktrees + Lead merge queue (owner, 2026-12-20):** Launch new parallel feature/fix writers in isolated per-task T3 worktrees (`workspaceStrategy: "worktree"`) branched from the designated base (`origin/qa` or `origin/main`). The active Lead stays on the canonical root checkout as the single merge, release, and migration-numbering gate (`harness land`). Keep multi-repo workspaces as a plain non-git container folder (sibling git repos, never nested `.git` inside `.git`).
+- **Coordinate across worktrees and shared checkouts:** `harness radar` and `harness brief` unify claims, locks, and migrations across all worktrees of the same repo. Before editing a file claimed by another active thread, steer it directly (`t3_thread_send(mode="steer")`; promote queued messages with `t3_queue(action="promote_to_steer")`; never wake settled threads).
+- **Commit & format by path only:** Never `git add -A`, `git stash`, `git checkout -- .`, `git restore .`, `git reset --hard`, or `git clean` in a shared checkout. Run `harness verify-changed <paths>` and `harness land-check <paths>` before committing.
+- **Only the active lead pushes** (with owner authorization); helpers return commits/checks to the lead. Land one patch at a time via `harness land` and gate on a clean `git archive` export (delete temp exports afterward).
+- **Migrations & singleton locks:** Reserve revision numbers via `harness migration next` and deploy slots via `harness lock acquire`; single linear head required (`arch.alembic_multi_head`, `arch.alembic_untracked_parent`).
 - **T3 Code PRs:** Use `ahrar-azmat` via checkout account pin (never switch global `gh` login). Branch from `upstream/main`, target `pingdotgg/t3code:main`, include repro + verification.
 - **Model comparisons:** Check live public benchmarks matching task/version/effort/metric; keep private details out of searches; no unrequested benchmark trials.
 

@@ -4,6 +4,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O inside for/while loops.
 - arch.silent_except: bare or broad except blocks that swallow failures silently.
 - arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
+- arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
 - arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 
@@ -17,6 +18,7 @@ import ast
 import fnmatch
 import json
 import re
+import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
     "arch.silent_except",
     "arch.alembic_multi_head",
+    "arch.alembic_untracked_parent",
     "arch.hardcoded_customer_branch",
     "arch.broad_git_stage",
 )
@@ -98,16 +101,24 @@ _TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
 _TS_IO_RE: Final = re.compile(
     r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
 )
-_REV_RE: Final = re.compile(
-    r"""^\s*revision\s*(?::\s*[^=]+)?=\s*["']([^"']+)["']""", re.M
-)
-_DOWN_REV_STR_RE: Final = re.compile(
-    r"""^\s*down_revision\s*(?::\s*[^=]+)?=\s*["']([^"']+)["']""", re.M
-)
-_DOWN_REV_TUPLE_RE: Final = re.compile(
-    r"""^\s*down_revision\s*(?::\s*[^=]+)?=\s*\(([^)]+)\)""", re.M
-)
-_QUOTED_RE: Final = re.compile(r"""["']([^"']+)["']""")
+
+
+@dataclass(frozen=True)
+class AlembicRevision:
+    revision: str
+    down_revisions: tuple[str, ...]
+    path: Path
+    untracked: bool = False
+
+
+@dataclass(frozen=True)
+class AlembicGraph:
+    folder: Path
+    revisions: dict[str, AlembicRevision]
+    heads: tuple[str, ...]
+    untracked_names: frozenset[str]
+    origin_names: frozenset[str]
+    origin_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -501,57 +512,257 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     return findings
 
 
-def _check_alembic_heads(
+def parse_alembic_source(
+    text: str, filename: str = "<migration>"
+) -> tuple[str | None, tuple[str, ...]]:
+    """Extract (revision, down_revisions) from an Alembic migration file using Python AST."""
+    try:
+        tree = ast.parse(text, filename=filename)
+    except SyntaxError:
+        return None, ()
+    rev: str | None = None
+    downs: list[str] = []
+    for node in tree.body:
+        target_name: str | None = None
+        value: ast.expr | None = None
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            target_name = node.targets[0].id
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            value = node.value
+        if (
+            target_name == "revision"
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+        ):
+            rev = value.value.strip()
+        elif target_name == "down_revision" and value is not None:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                s = value.value.strip()
+                if s:
+                    downs = [s]
+            elif isinstance(value, (ast.Tuple, ast.List)):
+                downs = [
+                    elt.value.strip()
+                    for elt in value.elts
+                    if isinstance(elt, ast.Constant)
+                    and isinstance(elt.value, str)
+                    and elt.value.strip()
+                ]
+    return rev, tuple(downs)
+
+
+def _git_untracked_and_origin_names(
+    folder: Path,
+) -> tuple[frozenset[str], frozenset[str], str]:
+    """Return (untracked_basenames, origin_basenames, origin_ref) for an Alembic folder."""
+    try:
+        top_proc = subprocess.run(
+            ["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return frozenset(), frozenset(), ""
+    if top_proc.returncode != 0:
+        return frozenset(), frozenset(), ""
+    repo_root = Path(top_proc.stdout.strip()).resolve()
+    try:
+        rel_dir = folder.resolve().relative_to(repo_root).as_posix()
+    except ValueError:
+        return frozenset(), frozenset(), ""
+    untracked: set[str] = set()
+    try:
+        uproc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--",
+                rel_dir,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if uproc.returncode == 0:
+            for line in uproc.stdout.splitlines():
+                name = Path(line.strip()).name
+                if name:
+                    untracked.add(name)
+    except OSError, subprocess.SubprocessError:
+        pass
+    origin_names: set[str] = set()
+    origin_ref = ""
+    if untracked:
+        for ref in ("origin/qa", "origin/main", "origin/master"):
+            try:
+                ocheck = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo_root),
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        ref,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+                if ocheck.returncode != 0:
+                    continue
+                origin_ref = ref
+                ls = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo_root),
+                        "ls-tree",
+                        "--name-only",
+                        ref,
+                        "--",
+                        f"{rel_dir}/",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                if ls.returncode == 0:
+                    for line in ls.stdout.splitlines():
+                        name = Path(line.strip()).name
+                        if name:
+                            origin_names.add(name)
+                break
+            except OSError, subprocess.SubprocessError:
+                continue
+    return frozenset(untracked), frozenset(origin_names), origin_ref
+
+
+def parse_alembic_dir(folder: Path) -> AlembicGraph:
+    """Parse an entire Alembic versions directory via Python AST (accurate multi-line & typed headers)."""
+    revs: dict[str, AlembicRevision] = {}
+    referenced: set[str] = set()
+    if not folder.is_dir():
+        return AlembicGraph(folder, revs, (), frozenset(), frozenset(), "")
+    untracked, origin_names, origin_ref = _git_untracked_and_origin_names(folder)
+    for py in sorted(folder.glob("*.py")):
+        if py.name == "__init__.py":
+            continue
+        try:
+            text = py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rev, downs = parse_alembic_source(text, filename=py.name)
+        if not rev:
+            continue
+        revs[rev] = AlembicRevision(
+            revision=rev,
+            down_revisions=downs,
+            path=py,
+            untracked=py.name in untracked,
+        )
+        referenced.update(downs)
+    heads = tuple(sorted(set(revs) - referenced))
+    return AlembicGraph(
+        folder=folder,
+        revisions=revs,
+        heads=heads,
+        untracked_names=untracked,
+        origin_names=origin_names,
+        origin_ref=origin_ref,
+    )
+
+
+def scan_alembic_dirs(
     workspace: Path,
     migration_dirs: set[Path],
-    cfg: SensorConfig,
+    *,
+    touched_files: Sequence[str] = (),
+    config: SensorConfig | None = None,
 ) -> list[SensorFinding]:
-    if "arch.alembic_multi_head" in cfg.disabled_rules:
-        return []
-    findings: list[SensorFinding] = []
+    """Scan Alembic directories for multi-head forks and untracked parent chaining."""
     ws = workspace.resolve()
+    cfg = load_config(ws) if config is None else config
+    check_multi = "arch.alembic_multi_head" not in cfg.disabled_rules
+    check_untracked = "arch.alembic_untracked_parent" not in cfg.disabled_rules
+    if not check_multi and not check_untracked:
+        return []
+    touched_set = {Path(p).name for p in touched_files}
+    findings: list[SensorFinding] = []
     for folder in sorted(migration_dirs):
         if not folder.is_dir():
             continue
-        revs: dict[str, Path] = {}
-        referenced: set[str] = set()
-        for py in sorted(folder.glob("*.py")):
-            if py.name == "__init__.py":
-                continue
-            try:
-                head_text = py.read_text(encoding="utf-8", errors="replace")[:4096]
-            except OSError:
-                continue
-            rev_m = _REV_RE.search(head_text)
-            if not rev_m:
-                continue
-            revs[rev_m.group(1)] = py
-            down_m = _DOWN_REV_STR_RE.search(head_text)
-            if down_m:
-                referenced.add(down_m.group(1))
-            else:
-                tup_m = _DOWN_REV_TUPLE_RE.search(head_text)
-                if tup_m:
-                    for item in _QUOTED_RE.findall(tup_m.group(1)):
-                        referenced.add(item)
-        heads = sorted(set(revs) - referenced)
-        if len(heads) > 1:
-            try:
-                rel_dir = folder.resolve().relative_to(ws).as_posix()
-            except ValueError:
-                rel_dir = str(folder)
+        graph = parse_alembic_dir(folder)
+        try:
+            rel_dir = folder.resolve().relative_to(ws).as_posix()
+        except ValueError:
+            rel_dir = str(folder)
+        if check_multi and len(graph.heads) > 1:
+            labeled = [
+                f"{h}[untracked]" if graph.revisions[h].untracked else h
+                for h in graph.heads[:6]
+            ]
             findings.append(
                 SensorFinding(
                     rule="arch.alembic_multi_head",
                     path=rel_dir,
                     line=1,
-                    message=f"Multiple Alembic migration heads detected ({len(heads)}: {', '.join(heads[:4])}).",
+                    message=f"Multiple Alembic migration heads detected ({len(graph.heads)}: {', '.join(labeled)}).",
                     fix=(
-                        "Re-chain down_revision to a single linear head with the lead "
-                        "or create an explicit merge migration before landing."
+                        "Do not rewrite another thread's migration silently; coordinate with the lead "
+                        "or allocate a linear slot via 'harness migration next' / land in an isolated worktree."
                     ),
                 )
             )
+        if check_untracked and graph.untracked_names:
+            for rev_obj in sorted(graph.revisions.values(), key=lambda r: r.path.name):
+                if touched_set and rev_obj.path.name not in touched_set:
+                    continue
+                for parent_rev in rev_obj.down_revisions:
+                    parent_obj = graph.revisions.get(parent_rev)
+                    if parent_obj is None or not parent_obj.untracked:
+                        continue
+                    # If the parent is in the same target set being landed together, or already exists
+                    # on origin/qa / origin/main (local branch just behind origin), do not flag as cross-track coupling.
+                    if (
+                        parent_obj.path.name in touched_set
+                        or parent_obj.path.name in graph.origin_names
+                    ):
+                        continue
+                    try:
+                        rel_path = rev_obj.path.resolve().relative_to(ws).as_posix()
+                    except ValueError:
+                        rel_path = str(rev_obj.path)
+                    findings.append(
+                        SensorFinding(
+                            rule="arch.alembic_untracked_parent",
+                            path=rel_path,
+                            line=1,
+                            message=(
+                                f"Migration '{rev_obj.revision}' chains down_revision onto untracked "
+                                f"migration '{parent_rev}' ({parent_obj.path.name}) not present on local HEAD or {graph.origin_ref or 'origin'}."
+                            ),
+                            fix=(
+                                "Chain onto a committed linear head (or allocate via 'harness migration next') "
+                                "so landing this slice independently cannot break 'alembic upgrade head'."
+                            ),
+                        )
+                    )
     return findings
 
 
@@ -566,6 +777,7 @@ def scan_paths(
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []
     alembic_dirs: set[Path] = set()
+    touched_migrations: list[str] = []
 
     for rel in sorted(set(rel_paths)):
         if any(fnmatch.fnmatch(rel, pat) for pat in cfg.ignore_globs):
@@ -580,6 +792,7 @@ def scan_paths(
             and parts[-3] in ("alembic", "migrations")
         ):
             alembic_dirs.add(full.parent)
+            touched_migrations.append(rel)
         suffix = full.suffix.lower()
         if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
             continue
@@ -595,6 +808,10 @@ def scan_paths(
             findings.extend(_scan_shell(rel, text, cfg))
 
     if alembic_dirs:
-        findings.extend(_check_alembic_heads(ws, alembic_dirs, cfg))
+        findings.extend(
+            scan_alembic_dirs(
+                ws, alembic_dirs, touched_files=touched_migrations, config=cfg
+            )
+        )
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))

@@ -8,7 +8,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import evals_api, paths, radar, sensors, tasks, telemetry
+from harness_core import (
+    evals_api,
+    land,
+    leak,
+    locks,
+    paths,
+    radar,
+    sensors,
+    tasks,
+    telemetry,
+)
+
+from . import private_list
 
 
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
@@ -521,3 +533,342 @@ def run_task(argv: Sequence[str]) -> int:
         return 0
 
     return 2
+
+
+def run_lock(argv: Sequence[str]) -> int:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace", dest="sub_workspace", type=Path, default=None
+    )
+    sub_common.add_argument(
+        "--json", dest="sub_json", action="store_true", default=False
+    )
+
+    cli = argparse.ArgumentParser(
+        prog="harness lock",
+        description="Atomic cross-worktree singleton resource locks (e.g. qa-deploy, schema-gen).",
+    )
+    cli.add_argument("--workspace", type=Path, default=None)
+    cli.add_argument("--json", action="store_true", default=False)
+    sub = cli.add_subparsers(dest="action")
+
+    sub.add_parser("status", parents=[sub_common], help="List active resource locks.")
+
+    acq = sub.add_parser(
+        "acquire", parents=[sub_common], help="Atomically acquire or renew a lock."
+    )
+    acq.add_argument("name", help="Lock name (e.g. qa-deploy).")
+    acq.add_argument(
+        "--ttl", default="20m", help="Lease duration (e.g. 20m, 1h, 300s)."
+    )
+    acq.add_argument("--note", default="", help="Optional short reason.")
+
+    rel = sub.add_parser("release", parents=[sub_common], help="Release a held lock.")
+    rel.add_argument("name", help="Lock name.")
+    rel.add_argument(
+        "--force",
+        action="store_true",
+        help="Force-release a peer's lock (lead override).",
+    )
+
+    sub.add_parser("prune", parents=[sub_common], help="Prune expired locks.")
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    actor = radar.current_actor()
+    action = opts.action or "status"
+
+    if action == "acquire":
+        ttl_s = locks.parse_ttl_seconds(opts.ttl)
+        res = locks.acquire_lock(
+            config, ws, actor, opts.name, ttl_seconds=ttl_s, note=opts.note
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        elif res["ok"]:
+            lk = res["lock"]
+            verb = "Renewed" if res["renewed"] else "Acquired"
+            print(
+                f"{verb} lock '{lk['name']}' for {lk['owner_thread']} ({lk['remaining_s'] // 60}m TTL)."
+            )
+        else:
+            h = res["holder"]
+            print(
+                f"LOCK BUSY: '{opts.name}' held by {h['owner_thread']} ({h['provider']}, "
+                f"{res['remaining_s'] // 60}m left) — steer owner before proceeding."
+            )
+        return 0 if res["ok"] else 3
+
+    if action == "release":
+        res = locks.release_lock(config, ws, actor, opts.name, force=opts.force)
+        if as_json:
+            print(json.dumps(res, indent=2))
+        elif res["ok"]:
+            msg = (
+                f"Released lock '{opts.name}'."
+                if res["released"]
+                else f"Lock '{opts.name}' was not held."
+            )
+            print(msg)
+        else:
+            h = res["holder"]
+            print(
+                f"Refused: lock '{opts.name}' is held by {h['owner_thread']} (use --force as lead)."
+            )
+        return 0 if res["ok"] else 3
+
+    if action == "prune":
+        removed = locks.prune_expired_locks(config, ws)
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "pruned": removed}))
+        else:
+            print(f"Pruned {removed} expired lock(s).")
+        return 0
+
+    active = locks.list_locks(config, ws)
+    if as_json:
+        print(json.dumps({"workspace": str(ws), "locks": active}, indent=2))
+    elif not active:
+        print(f"locks ({ws.name}): none active")
+    else:
+        print(f"locks ({ws.name}): {len(active)} active")
+        for lk in active:
+            note = f" — {lk['note']}" if lk["note"] else ""
+            print(
+                f"  * {lk['name']}: {lk['owner_thread']} ({lk['provider']}, {lk['remaining_s'] // 60}m left){note}"
+            )
+    return 0
+
+
+def run_migration(argv: Sequence[str]) -> int:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace", dest="sub_workspace", type=Path, default=None
+    )
+    sub_common.add_argument(
+        "--json", dest="sub_json", action="store_true", default=False
+    )
+    sub_common.add_argument(
+        "--repo", dest="sub_repo", default="", help="Sub-repository name or path."
+    )
+
+    cli = argparse.ArgumentParser(
+        prog="harness migration",
+        description="Atomic cross-worktree Alembic migration revision allocator and slot ledger.",
+    )
+    cli.add_argument("--workspace", type=Path, default=None)
+    cli.add_argument("--json", action="store_true", default=False)
+    cli.add_argument("--repo", default="", help="Sub-repository name or path.")
+    sub = cli.add_subparsers(dest="action")
+
+    sub.add_parser(
+        "status", parents=[sub_common], help="Show active migration slot reservations."
+    )
+
+    nxt = sub.add_parser(
+        "next",
+        parents=[sub_common],
+        help="Atomically allocate the next monotonic revision.",
+    )
+    nxt.add_argument(
+        "--dir",
+        dest="versions_dir",
+        default="alembic/versions",
+        help="Versions dir inside repo.",
+    )
+    nxt.add_argument(
+        "--base",
+        dest="base_ref",
+        default="",
+        help="Base ref (defaults to origin/qa -> origin/main -> HEAD).",
+    )
+    nxt.add_argument(
+        "--slug", default="", help="Short descriptive slug for filename hint."
+    )
+    nxt.add_argument(
+        "--chain-reserved",
+        action="store_true",
+        help="Chain onto the latest active reservation instead of base head.",
+    )
+
+    rel = sub.add_parser(
+        "release",
+        parents=[sub_common],
+        help="Release an unused reserved revision slot.",
+    )
+    rel.add_argument("revision", help="Revision ID to release.")
+    rel.add_argument(
+        "--force",
+        action="store_true",
+        help="Force-release another thread's slot (lead override).",
+    )
+
+    landed = sub.add_parser(
+        "mark-landed",
+        parents=[sub_common],
+        help="Mark a reserved revision slot as landed.",
+    )
+    landed.add_argument("revision", help="Revision ID that landed.")
+    landed.add_argument("--force", action="store_true", help="Lead override.")
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    repo_rel = getattr(opts, "sub_repo", "") or opts.repo
+    actor = radar.current_actor()
+    action = opts.action or "status"
+
+    if action == "next":
+        res = locks.allocate_migration(
+            config,
+            ws,
+            actor,
+            repo_rel=repo_rel,
+            versions_dir=opts.versions_dir,
+            base_ref=opts.base_ref,
+            slug=opts.slug,
+            chain_reserved=opts.chain_reserved,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"Allocated migration {res['revision']} (down_revision={res['down_revision'] or 'None'}, "
+                f"base={res['base_ref']}) -> {res['repo']}/{res['versions_dir']}/{res['filename']}"
+            )
+            others = cast(list[dict[str, Any]], res["other_active_reservations"])
+            if others:
+                print(
+                    f"Note: {len(others)} other active reservation(s) exist; "
+                    "Lead will serialize & re-chain cleanly at land time via 'harness land'."
+                )
+        return 0
+
+    if action in ("release", "mark-landed"):
+        target_status = "landed" if action == "mark-landed" else "released"
+        res = locks.close_migration_slot(
+            config,
+            ws,
+            actor,
+            opts.revision,
+            repo_rel=repo_rel,
+            status=target_status,
+            force=opts.force,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        elif res["ok"]:
+            print(
+                f"Migration slot {opts.revision}: {target_status} ({res['updated']} updated)."
+            )
+        else:
+            print(
+                f"Refused: slot {opts.revision} is owned by {res['owner_thread']} (use --force as lead)."
+            )
+        return 0 if res["ok"] else 3
+
+    items = locks.list_migrations(config, ws, repo_rel=repo_rel)
+    if as_json:
+        print(json.dumps({"workspace": str(ws), "migrations": items}, indent=2))
+    elif not items:
+        print(f"migrations ({ws.name}): no active reservations")
+    else:
+        print(f"migrations ({ws.name}): {len(items)} active reservation(s)")
+        for m in items:
+            slug = f" ({m['slug']})" if m["slug"] else ""
+            print(
+                f"  * {m['repo']}: {m['revision']} <- {m['parent_revision']}{slug} "
+                f"owner={m['owner_thread']} [{m['checkout']}]"
+            )
+    return 0
+
+
+def run_land(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness land",
+        description="Deterministic Lead landing pipeline for worktree branches (merge-tree conflict check, Alembic re-chain, leak & AST scan).",
+    )
+    cli.add_argument(
+        "source", help="Source branch name, commit SHA, or worktree directory path."
+    )
+    cli.add_argument(
+        "--into",
+        dest="into_ref",
+        default="",
+        help="Target ref (default: origin/qa -> origin/main -> HEAD).",
+    )
+    cli.add_argument(
+        "--repo",
+        default="",
+        help="Sub-repository name or relative path (required for multi-repo workspaces).",
+    )
+    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
+    cli.add_argument(
+        "--rechain-migrations",
+        action="store_true",
+        help="Re-chain stale Alembic down_revision onto target head when applying.",
+    )
+    cli.add_argument(
+        "--run-tests",
+        action="store_true",
+        help="Run verify-changed tests in the source worktree.",
+    )
+    cli.add_argument(
+        "--apply",
+        action="store_true",
+        help="Cherry-pick commits onto current checkout after all gates pass (dry-run by default).",
+    )
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+    private, _notice = private_list.read(None, required=False)
+    ruleset = leak.Ruleset.local(private)
+
+    report = land.land_branch(
+        config,
+        ws,
+        actor,
+        opts.source,
+        into_ref=opts.into_ref,
+        repo_rel=opts.repo,
+        rechain_migrations=opts.rechain_migrations,
+        run_tests=opts.run_tests,
+        apply=opts.apply,
+        ruleset=ruleset,
+    )
+    if opts.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            f"land ({report['repo']}): {report['verdict']} — {report['source']} ({report['source_sha']}) -> "
+            f"{report['into_ref']} ({report['into_sha']}) [+{report['ahead']}/-{report['behind']} commits, "
+            f"{len(report['changed_files'])} file(s)]"
+        )
+        for reason in report["reasons"]:
+            print(f"  - {reason}")
+        for c in report["conflicts"][:10]:
+            print(f"  [conflict] {c}")
+        for h in report["leak_hits"][:10]:
+            print(f"  [leak] {h['path']}:{h['line']}:{h['col']} ({h['pattern']})")
+        for sf in report["sensor_findings"][:10]:
+            print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
+        for rc in report["migrations"]["rechain_needed"]:
+            print(
+                f"  [rechain] {rc['path']} ({rc['revision']}): "
+                f"down_revision '{rc['current_down']}' -> '{rc['target_down']}'"
+            )
+        if report["apply_error"]:
+            print(f"  [apply-error] {report['apply_error']}")
+        elif report["applied"]:
+            print(
+                f"  Applied {len(report['commits'])} commit(s); rechained={len(report['rechained'])}."
+            )
+    return 0 if report["ok"] else 3
