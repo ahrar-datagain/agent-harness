@@ -246,3 +246,112 @@ def test_gc_detects_and_safely_cleans_locks_claims_scratch_and_bloat(
     assert fixed["cleaned"]
     txt = gc.format_gc_text(fixed)
     assert "Rule-file bloat" in txt and "Cleaned:" in txt
+
+
+def test_apply_lean_shared_rules_preserves_custom_sections_and_headings(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).resolve().parents[3]
+    script = root / "scripts" / "apply-lean-shared-rules.py"
+    draft = root / "docs" / "lean-shared-rules-draft.md"
+
+    original = (
+        "# Global Claude Rules\n\n"
+        "## Personal Setup (keep verbatim)\n\n"
+        "- Custom line one\n"
+        "- Custom line two\n\n"
+        "## One checkout per repository (owner, 2026-12-02; SmartPay since 24 Nov)\n\n"
+        + ("- Verbose old rule paragraph.\n" * 60)
+        + "\n## Private Claude Only\n\n"
+        "- Must survive untouched!\n\n"
+        "## Engineering\n\n"
+        + ("- Verbose old engineering paragraph.\n" * 80)
+        + '\n## "Present" is not "supported"\n\n'
+        + ("- Verbose old backend rule.\n" * 30)
+        + "\n## No new test databases (owner, 2026-11-21)\n\n"
+        + ("- Verbose old DB rule.\n" * 20)
+        + "\n## Tail Section\n\n"
+        "- Final custom line.\n"
+    )
+    target = tmp_path / "CLAUDE.md"
+    target.write_text(original, encoding="utf-8")
+
+    # 1. Dry-run reports savings and does NOT modify target or create backup.
+    dry = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--target",
+            str(target),
+            "--draft",
+            str(draft),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, (dry.stdout, dry.stderr)
+    assert "Dry-run only" in dry.stdout
+    assert target.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("CLAUDE.md.backup-*")) == []
+
+    # 2. Apply creates backup, updates ONLY the 4 synced sections, preserves headings & custom sections.
+    applied = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--target",
+            str(target),
+            "--draft",
+            str(draft),
+            "--apply",
+            "--no-sync",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert applied.returncode == 0, (applied.stdout, applied.stderr)
+    backups = list(tmp_path.glob("CLAUDE.md.backup-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == original
+
+    updated = target.read_text(encoding="utf-8")
+    assert (
+        "## Personal Setup (keep verbatim)\n\n- Custom line one\n- Custom line two"
+        in updated
+    )
+    assert "## Private Claude Only\n\n- Must survive untouched!" in updated
+    assert "## Tail Section\n\n- Final custom line." in updated
+    assert (
+        "## One checkout per repository (owner, 2026-12-02; SmartPay since 24 Nov)"
+        in updated
+    )
+    assert "## No new test databases (owner, 2026-11-21)" in updated
+    assert "Verbose old rule paragraph." not in updated
+    assert "Verbose old engineering paragraph." not in updated
+    assert len(updated.encode("utf-8")) < len(original.encode("utf-8"))
+
+    # 3. Missing required section fails loud without mutating target.
+    broken = tmp_path / "BROKEN.md"
+    broken.write_text("## Engineering\n\n- Only one section\n", encoding="utf-8")
+    fail = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--target",
+            str(broken),
+            "--draft",
+            str(draft),
+            "--apply",
+            "--no-sync",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert fail.returncode != 0
+    assert (
+        broken.read_text(encoding="utf-8") == "## Engineering\n\n- Only one section\n"
+    )
