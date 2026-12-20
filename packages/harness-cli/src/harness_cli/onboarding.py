@@ -38,18 +38,16 @@ class Links:
     scanner: Scanner
 
     def rows(self, *, repair: bool) -> Iterator[tuple[Path, str, skills.Row]]:
-        report = skills.check(
+        issue, names, rows = authoring.check_homes(
             self.root,
+            self.release,
             self.homes,
-            pin=self.release.release_id,
             state_dir=self.state,
             repair=repair,
-            checkout=True,
         )
-        if report.issue:
-            raise HarnessError(report.issue)
-        names = report.skill_names or tuple(self.release.skills)
-        for row in report.rows:
+        if issue:
+            raise HarnessError(issue)
+        for row in rows:
             home = self.homes[row.home]
             name = names[row.skill]
             label = f"{home.provider} / {self.scanner.display(name)}"
@@ -150,7 +148,8 @@ def link_check(label: str, row: skills.Row) -> Check:
             return Check("skills", "skills.link", "ok", f"{label}  {action}", note=True)
         return Check("skills", "skills.link", "ok", f"{label} is linked.")
     if (
-        row.state in ("missing", "stale_link", "broken_link")
+        row.state
+        in ("missing", "stale_link", "broken_link", "layout_mismatch", "drifted")
         or row.reason == "skill_pending"
     ):
         reason = "missing" if row.state == "missing" else "in need of repair"

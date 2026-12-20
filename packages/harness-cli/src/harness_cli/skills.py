@@ -15,7 +15,7 @@ from harness_core import files, leak, paths, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
-from harness_core.skills import manifest, tree, validation
+from harness_core.skills import manifest, ownership, tree, validation
 
 from . import private_list
 from .discovery import InvalidAgentHome, discover
@@ -555,6 +555,91 @@ def link_action(action: str) -> str | None:
     }.get(action)
 
 
+def _prior_copy_pin(
+    root: Path,
+    homes: Sequence[skills.Home],
+    release: skills.Manifest,
+    state_dir: Path,
+) -> str | None:
+    pins: set[str] = set()
+    for home in homes:
+        folder = home.skills_dir.resolve()
+        for name in release.skills:
+            dest = ownership.Destination(
+                folder / name, state_dir, root / "skills" / name, None, "copy"
+            )
+            try:
+                record = dest.read({})
+            except HarnessError:
+                continue
+            if (
+                record
+                and not record.pending
+                and record.release_id != release.release_id
+            ):
+                pins.add(record.release_id)
+    return next(iter(pins)) if len(pins) == 1 else None
+
+
+def check_homes(
+    root: Path,
+    release: skills.Manifest,
+    homes: Sequence[skills.Home],
+    *,
+    state_dir: Path,
+    repair: bool,
+) -> tuple[str | None, tuple[str, ...], list[skills.Row]]:
+    """Check link homes in checkout mode and copy homes in verified copy mode."""
+    link_pairs = [(i, h) for i, h in enumerate(homes) if h.mode == "link"]
+    copy_pairs = [(i, h) for i, h in enumerate(homes) if h.mode == "copy"]
+    names: list[str] = list(release.skills)
+    name_index = {name: idx for idx, name in enumerate(names)}
+    merged_rows: list[skills.Row] = []
+    issue: str | None = None
+
+    if link_pairs:
+        report = skills.check(
+            root,
+            [h for _, h in link_pairs],
+            pin=release.release_id,
+            state_dir=state_dir,
+            repair=repair,
+            checkout=True,
+        )
+        issue = issue or report.issue
+        report_names = report.skill_names or tuple(release.skills)
+        for name in report_names:
+            if name not in name_index:
+                name_index[name] = len(names)
+                names.append(name)
+        for row in report.rows:
+            orig_home = link_pairs[row.home][0]
+            orig_skill = name_index[report_names[row.skill]]
+            merged_rows.append(replace(row, home=orig_home, skill=orig_skill))
+
+    if copy_pairs:
+        copy_homes = [h for _, h in copy_pairs]
+        previous_pin = _prior_copy_pin(root, copy_homes, release, state_dir)
+        report = skills.check(
+            root,
+            copy_homes,
+            pin=release.release_id,
+            previous_pin=previous_pin,
+            state_dir=state_dir,
+            repair=repair,
+            checkout=False,
+        )
+        issue = issue or report.issue
+        report_names = report.skill_names or tuple(release.skills)
+        for row in report.rows:
+            orig_home = copy_pairs[row.home][0]
+            orig_skill = name_index[report_names[row.skill]]
+            merged_rows.append(replace(row, home=orig_home, skill=orig_skill))
+
+    merged_rows.sort(key=lambda row: (row.home, row.skill))
+    return issue, tuple(names), merged_rows
+
+
 def _install(
     root: Path,
     release: skills.Manifest,
@@ -569,19 +654,17 @@ def _install(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
         )
         return 0
-    report = skills.check(
+    issue, names, rows = check_homes(
         root,
+        release,
         homes,
-        pin=release.release_id,
         state_dir=config.skills_dir,
         repair=not dry,
-        checkout=True,
     )
-    if report.issue:
-        raise HarnessError(report.issue)
-    names = report.skill_names or tuple(release.skills)
+    if issue:
+        raise HarnessError(issue)
     blocked = False
-    for row in report.rows:
+    for row in rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(names[row.skill])
         change = link_action(row.action)
@@ -589,7 +672,13 @@ def _install(
             message = change
         elif row.state == "ok":
             message = "already installed" if row.action == "none" else "installed"
-        elif dry and row.state in ("missing", "stale_link", "broken_link"):
+        elif dry and row.state in (
+            "missing",
+            "stale_link",
+            "broken_link",
+            "layout_mismatch",
+            "drifted",
+        ):
             message = "would install"
         else:
             blocked = True

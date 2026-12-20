@@ -421,6 +421,51 @@ def test_route_architecture_questions_only(
     assert not (home / "state").exists()
 
 
+def test_t3_wrapper_and_handoff_do_not_trigger_scale_hints(home: Path) -> None:
+    handoff_non_scale = (
+        "<USER_REQUEST>\n"
+        "<t3_code_instructions>\nCheck SQLite cache and database queries.\n</t3_code_instructions>\n"
+        "<user_request>\n"
+        "Context handoff (full_thread_summary):\n"
+        "Batched SQL queries and Redis cache invalidation completed before handoff.\n\n"
+        "User message:\n"
+        "why can't I view the images\n"
+        "</user_request><runtime_info>Antigravity</runtime_info>\n"
+        "</USER_REQUEST>\n"
+        "<ADDITIONAL_METADATA>cache</ADDITIONAL_METADATA>"
+    )
+    assert not scale.acp_context(
+        "PreInvocation",
+        {
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+            "lastUserInput": handoff_non_scale,
+        },
+        home / "state",
+    )
+    handoff_real_scale = (
+        "<USER_REQUEST>\n"
+        "<t3_code_instructions>\nPlain instructions.\n</t3_code_instructions>\n"
+        "<user_request>\n"
+        "Context handoff (full_thread_summary):\n"
+        "Prior unrelated image check.\n\n"
+        "User message:\n"
+        "Fix PostgreSQL N+1 queries and Redis cache invalidation.\n"
+        "</user_request><runtime_info>Antigravity</runtime_info>\n"
+        "</USER_REQUEST>"
+    )
+    msg = scale.acp_context(
+        "PreInvocation",
+        {
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+            "lastUserInput": handoff_real_scale,
+        },
+        home / "state",
+    )
+    assert "scale-architect" in msg and "actual plan" in msg and "invalidation" in msg
+
+
 def test_concurrent_events_and_bad_state(home: Path) -> None:
     root = home / "state"
     slot = scale.location(root)

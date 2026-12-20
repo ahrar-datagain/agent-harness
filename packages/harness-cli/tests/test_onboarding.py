@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sys
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -165,7 +166,13 @@ def test_one_agent(
     assert len(done["changes"]) == 1
     assert check(done, "skills.link")["state"] == "ok"
     target = home / folder / "example"
-    assert target.is_symlink() and target.resolve() == Path.cwd() / "skills/example"
+    if sys.platform == "linux" and binary in ("agy", "antigravity"):
+        assert not target.is_symlink() and target.is_dir()
+        assert (target / "SKILL.md").read_bytes() == (
+            Path.cwd() / "skills/example/SKILL.md"
+        ).read_bytes()
+    else:
+        assert target.is_symlink() and target.resolve() == Path.cwd() / "skills/example"
     before = snapshot(home.parent)
     assert not report(capsys, "onboard", 0)["changes"]
     assert snapshot(home.parent) == before
@@ -213,7 +220,14 @@ def test_profiles_and_conflict(home: Path, capsys: pytest.CaptureFixture[str]) -
     assert "profile" not in json.dumps(data)
     assert len(data["changes"]) == 4
     for folder in profiles.iterdir():
-        assert (folder / "config/skills/example").is_symlink()
+        entry = folder / "config/skills/example"
+        if sys.platform == "linux":
+            assert not entry.is_symlink() and entry.is_dir()
+            assert (entry / "SKILL.md").read_bytes() == (
+                Path.cwd() / "skills/example/SKILL.md"
+            ).read_bytes()
+        else:
+            assert entry.is_symlink()
     assert marker.read_text() == "unchanged" and not foreign.is_symlink()
     assert check(data, "skills.link")["state"] == "you"
     assert "left alone" in check(data, "skills.link")["message"].lower()

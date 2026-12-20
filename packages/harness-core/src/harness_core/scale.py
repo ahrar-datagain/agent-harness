@@ -151,15 +151,35 @@ def acknowledge(path: Path, ticket: str) -> None:
     files.update_state(path, remove)
 
 
+_T3_ENVELOPE_TAGS = re.compile(
+    r"<(t3_code_instructions|runtime_info|workspace_folders|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</\1>",
+    re.I,
+)
+# Case-sensitive: match T3's inner <user_request>, never Antigravity's outer <USER_REQUEST>.
+_USER_REQUEST_TAG = re.compile(r"<user_request>\s*([\s\S]*?)\s*</user_request>")
+
+
+def _prompt_body(prompt: str) -> str:
+    """Inspect only the current user message, not T3 wrappers or historical handoffs."""
+    cleaned = _T3_ENVELOPE_TAGS.sub("", prompt)
+    match = _USER_REQUEST_TAG.search(cleaned)
+    body = match.group(1) if match else cleaned
+    stripped = body.lstrip()
+    if stripped.startswith("Context handoff (") and "\nUser message:\n" in stripped:
+        return stripped.rsplit("\nUser message:\n", 1)[1]
+    return body
+
+
 def context(
     event: str, data: dict[str, Any], state: Path, *, defer: bool = False
 ) -> str:
     if data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
-        prompt = data.get("prompt")
-        if not isinstance(prompt, str):
+        raw_prompt = data.get("prompt")
+        if not isinstance(raw_prompt, str):
             return ""
+        prompt = _prompt_body(raw_prompt)
         if re.search(r"\b(typo|spelling|punctuation|rename only)\b", prompt, re.I):
             return ""
         found = risks(prompt)
