@@ -120,6 +120,20 @@ def test_cli_radar_brief_land_check_and_hooks(
     assert harness_cli.main(["radar", "hooks", "remove", "--agent", "antigravity"]) == 0
     capsys.readouterr()
 
+    # Codex radar hooks include SessionEnd + clean statusMessage labels and zero PreToolUse.
+    codex_dir = isolated_home / ".codex"
+    codex_dir.mkdir()
+    assert (
+        harness_cli.main(["radar", "hooks", "add", "--agent", "codex", "--dry-run"])
+        == 0
+    )
+    codex_dry = capsys.readouterr().out
+    assert "SessionEnd would register" in codex_dry
+    assert "Agent Harness radar (PostToolUse)" in codex_dry
+    assert "Agent Harness radar (SessionStart)" in codex_dry
+    assert "Agent Harness radar (SessionEnd)" in codex_dry
+    assert "PreToolUse" not in codex_dry
+
 
 def test_doctor_pin_checkout_no_guard_nag_and_t3_bridge_check(
     isolated_home: Path,

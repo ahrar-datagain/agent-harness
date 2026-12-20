@@ -18,6 +18,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,11 +27,12 @@ from typing import Any, Final, cast
 from harness_core import files, paths
 from harness_core.errors import HarnessError
 
-EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart")
+EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
 DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
+DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
 _MAX_SCRATCH_ENTRIES: Final = 2000
 _SKIP_DIRS: Final[frozenset[str]] = frozenset(
     {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".next"}
@@ -314,6 +316,13 @@ def effective_settings(
         minimum=16,
         maximum=65_536,
     )
+    scratch_cache_s = _parse_int_setting(
+        e.get("HARNESS_RADAR_SCRATCH_CACHE_SECONDS")
+        or stored.get("scratch_cache_seconds"),
+        DEFAULT_SCRATCH_CACHE_SECONDS,
+        minimum=0,
+        maximum=86_400,
+    )
     env_flag = e.get("HARNESS_RADAR")
     if env_flag is not None:
         enabled = env_flag.strip().lower() not in ("0", "false", "off", "no")
@@ -322,6 +331,7 @@ def effective_settings(
     return {
         "lease_minutes": lease,
         "scratch_warn_mb": scratch_mb,
+        "scratch_cache_seconds": scratch_cache_s,
         "enabled": enabled,
     }
 
@@ -356,6 +366,74 @@ def configure(
                 pairs,
             )
         return effective_settings(conn)
+
+
+def _thread_index_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
+    key = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()
+    return config.state / "radar" / "threads" / (key + ".json")
+
+
+def _record_thread_workspace(
+    config: paths.HarnessPaths, thread_id: str, workspace: Path
+) -> None:
+    """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1)."""
+    ws_str = str(workspace.resolve())
+    slot = _thread_index_slot(config, thread_id)
+    try:
+        files.ensure_private_dir(slot.parent, base=config.state)
+
+        def add_ws(data: files.JSON) -> files.JSON:
+            current: list[str] = []
+            if isinstance(data, dict):
+                raw_list = data.get("workspaces")
+                if isinstance(raw_list, list):
+                    current = [w for w in raw_list if isinstance(w, str)]
+            if ws_str not in current:
+                current.append(ws_str)
+            # Cap tracked workspaces per thread to avoid unbounded growth.
+            return {"workspaces": cast(list[files.JSON], current[-16:])}
+
+        files.update_state(slot, add_ws, timeout_s=1.0)
+    except OSError, HarnessError:
+        pass
+
+
+def release_thread_everywhere(
+    config: paths.HarnessPaths,
+    thread_id: str,
+    *,
+    extra_workspace: Path | None = None,
+) -> int:
+    """Release all Radar claims for thread_id across every workspace it touched."""
+    workspaces: list[Path] = []
+    seen: set[str] = set()
+    slot = _thread_index_slot(config, thread_id)
+    saved = files.read_state(slot)
+    if isinstance(saved, dict):
+        raw_list = saved.get("workspaces")
+        if isinstance(raw_list, list):
+            for raw in raw_list:
+                if isinstance(raw, str) and raw not in seen:
+                    seen.add(raw)
+                    workspaces.append(Path(raw))
+    if extra_workspace is not None:
+        ws_str = str(extra_workspace.resolve())
+        if ws_str not in seen:
+            seen.add(ws_str)
+            workspaces.append(extra_workspace.resolve())
+    total = 0
+    for ws in workspaces:
+        try:
+            total += release_paths(config, ws, thread_id)
+        except OSError, sqlite3.Error, HarnessError:
+            continue
+    for cleanup in (slot, _pending_slot(config.state / "radar", thread_id)):
+        try:
+            if cleanup.exists():
+                cleanup.unlink()
+        except OSError:
+            pass
+    return total
 
 
 def claim_paths(
@@ -414,6 +492,7 @@ def claim_paths(
                ORDER BY c.path, c.updated_at DESC""",
             (payload, actor.thread_id, cutoff),
         ).fetchall()
+    _record_thread_workspace(config, actor.thread_id, ws)
     collisions = [
         ClaimRecord(
             path=str(r["path"]),
@@ -529,7 +608,18 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
     name = rp.name if rp == ws else rp.relative_to(ws).as_posix()
     try:
         proc = subprocess.run(
-            ["git", "-C", str(rp), "status", "--porcelain=v1", "-z", "-b"],
+            [
+                "git",
+                "-C",
+                str(rp),
+                "-c",
+                "status.submoduleSummary=false",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "-b",
+                "--ignore-submodules=dirty",
+            ],
             capture_output=True,
             timeout=5,
             check=False,
@@ -681,12 +771,107 @@ def _read_team_context(
         conn.close()
 
 
+def _all_repo_statuses(workspace: Path) -> list[RepoStatus]:
+    """Scan all discovered repos in parallel when a workspace has nested repositories."""
+    repos = discover_repos(workspace)
+    if len(repos) <= 1:
+        return [git_repo_status(r, workspace) for r in repos]
+
+    def _scan(repo: Path) -> RepoStatus:
+        return git_repo_status(repo, workspace)
+
+    with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
+        return list(pool.map(_scan, repos))
+
+
+def cached_scratch_warnings(
+    config: paths.HarnessPaths,
+    *,
+    shm_root: Path = Path("/dev/shm"),
+    warn_mb: int = DEFAULT_SCRATCH_WARN_MB,
+    max_age_hours: int = DEFAULT_SCRATCH_AGE_HOURS,
+    cache_ttl_s: int = DEFAULT_SCRATCH_CACHE_SECONDS,
+    now: float | None = None,
+) -> list[ScratchWarning]:
+    """Return scratch warnings using a bounded TTL cache on hot hook paths."""
+    ts = time.time() if now is None else now
+    if cache_ttl_s <= 0:
+        return scratch_warnings(
+            shm_root=shm_root,
+            warn_mb=warn_mb,
+            max_age_hours=max_age_hours,
+            now=ts,
+        )
+    shm_key = str(shm_root)
+    cache_file = config.state / "radar" / "scratch-cache.json"
+    saved = files.read_state(cache_file)
+    if isinstance(saved, dict):
+        cached_at = saved.get("checked_at")
+        cached_warn_mb = saved.get("warn_mb")
+        cached_root = saved.get("shm_root")
+        items = saved.get("warnings")
+        if (
+            isinstance(cached_at, (int, float))
+            and isinstance(cached_warn_mb, int)
+            and cached_warn_mb == warn_mb
+            and cached_root == shm_key
+            and ts - float(cached_at) < cache_ttl_s
+            and isinstance(items, list)
+        ):
+            out: list[ScratchWarning] = []
+            for row in items:
+                if not isinstance(row, dict):
+                    continue
+                rpath = row.get("path")
+                rsize = row.get("size_mb")
+                rage = row.get("age_hours")
+                if (
+                    isinstance(rpath, str)
+                    and isinstance(rsize, (int, float))
+                    and isinstance(rage, (int, float))
+                ):
+                    out.append(
+                        ScratchWarning(
+                            path=rpath,
+                            size_mb=float(rsize),
+                            age_hours=float(rage),
+                        )
+                    )
+            return out
+    fresh = scratch_warnings(
+        shm_root=shm_root,
+        warn_mb=warn_mb,
+        max_age_hours=max_age_hours,
+        now=ts,
+    )
+    try:
+        files.ensure_private_dir(cache_file.parent, base=config.state)
+        payload: dict[str, files.JSON] = {
+            "checked_at": ts,
+            "warn_mb": warn_mb,
+            "shm_root": shm_key,
+            "warnings": [
+                {
+                    "path": w.path,
+                    "size_mb": w.size_mb,
+                    "age_hours": w.age_hours,
+                }
+                for w in fresh
+            ],
+        }
+        files.atomic_write(cache_file, (json.dumps(payload) + "\n").encode())
+    except OSError, HarnessError:
+        pass
+    return fresh
+
+
 def snapshot(
     config: paths.HarnessPaths,
     workspace: Path,
     *,
     self_thread: str | None = None,
     include_scratch: bool = True,
+    use_scratch_cache: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -694,7 +879,7 @@ def snapshot(
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     claims, cfg = active_claims(config, ws, now=ts)
-    repos = [git_repo_status(r, ws) for r in discover_repos(ws)]
+    repos = _all_repo_statuses(ws)
 
     by_path: dict[str, list[ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
@@ -747,7 +932,13 @@ def snapshot(
         )
 
     scratch = (
-        scratch_warnings(shm_root=shm_root, warn_mb=int(cfg["scratch_warn_mb"]))
+        cached_scratch_warnings(
+            config,
+            shm_root=shm_root,
+            warn_mb=int(cfg["scratch_warn_mb"]),
+            cache_ttl_s=int(cfg["scratch_cache_seconds"]) if use_scratch_cache else 0,
+            now=float(ts),
+        )
         if include_scratch
         else []
     )
@@ -834,6 +1025,7 @@ def build_brief(
     *,
     self_thread: str | None = None,
     quiet_if_clean: bool = False,
+    use_scratch_cache: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -843,6 +1035,7 @@ def build_brief(
         workspace,
         self_thread=self_thread,
         include_scratch=True,
+        use_scratch_cache=use_scratch_cache,
         shm_root=shm_root,
         now=now,
     )
@@ -973,7 +1166,7 @@ def land_check(
             for h in scan_result.hits
         ]
 
-    repos = [git_repo_status(r, ws) for r in discover_repos(ws)]
+    repos = _all_repo_statuses(ws)
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
     target_set = set(targets)
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
@@ -1066,13 +1259,21 @@ def context(
     )
     ws = resolve_workspace(start, config=cfg)
 
+    if event == "SessionEnd":
+        release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws)
+        return ""
+
     with open_db(cfg, ws, write=False) as conn:
         if not effective_settings(conn)["enabled"]:
             return ""
 
     if event == "SessionStart":
         brief_text, _ = build_brief(
-            cfg, ws, self_thread=actor.thread_id, quiet_if_clean=True
+            cfg,
+            ws,
+            self_thread=actor.thread_id,
+            quiet_if_clean=True,
+            use_scratch_cache=True,
         )
         return brief_text
 

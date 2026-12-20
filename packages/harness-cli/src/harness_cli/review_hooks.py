@@ -50,7 +50,9 @@ def entry(
     if not all(s.isprintable() for s in argv):
         raise ValueError
     command = f"# {marker}\nexec " + shlex.join(argv)
-    handler = {"type": "command", "command": command, "timeout": 5}
+    handler: dict[str, Any] = {"type": "command", "command": command, "timeout": 5}
+    if is_codex and feature == "radar":
+        handler["statusMessage"] = f"Agent Harness radar ({event})"
     # ACP uses direct command arrays for lifecycle events, matcher groups for tools.
     spec: dict[str, Any] = (
         handler

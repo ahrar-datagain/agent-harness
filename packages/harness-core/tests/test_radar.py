@@ -68,7 +68,12 @@ def test_claim_collision_release_and_configurable_lease(tmp_path: Path) -> None:
 
     # Configure custom lease (30m) and confirm it persists across reads and isolates other workspaces.
     saved = radar.configure(cfg, ws, lease_minutes=30, scratch_warn_mb=128)
-    assert saved == {"lease_minutes": 30, "scratch_warn_mb": 128, "enabled": True}
+    assert saved == {
+        "lease_minutes": 30,
+        "scratch_warn_mb": 128,
+        "scratch_cache_seconds": radar.DEFAULT_SCRATCH_CACHE_SECONDS,
+        "enabled": True,
+    }
     other = tmp_path / "other"
     _init_git(other)
     _, other_cfg = radar.active_claims(cfg, other)
@@ -340,3 +345,67 @@ def test_settled_and_cancelled_tasks_pruned_from_member_and_outbox(
             "SELECT * FROM outbox WHERE actor=?", (worker,)
         ).fetchall()
         assert leftover == []
+
+
+def test_session_end_releases_cross_workspace_claims_and_scratch_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws_a = tmp_path / "repo-a"
+    ws_b = tmp_path / "repo-b"
+    _init_git(ws_a)
+    _init_git(ws_b)
+    (ws_a / "a.py").write_text("a = 1\n")
+    (ws_b / "b.py").write_text("b = 2\n")
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "ephemeral-thread-1")
+    actor = radar.current_actor()
+    radar.claim_paths(cfg, ws_a, actor, ["a.py"], source="auto")
+    radar.claim_paths(cfg, ws_b, actor, ["b.py"], source="auto")
+
+    # SessionEnd hook fired from ws_a releases claims in BOTH ws_a and ws_b.
+    out = radar.context(
+        "SessionEnd",
+        {"hook_event_name": "SessionEnd", "cwd": str(ws_a)},
+        cfg.state / "radar",
+        config=cfg,
+    )
+    assert out == ""
+    assert radar.active_claims(cfg, ws_a)[0] == []
+    assert radar.active_claims(cfg, ws_b)[0] == []
+
+    # Scratch TTL cache serves warm hits and invalidates on expiry or threshold change.
+    shm = tmp_path / "shm"
+    shm.mkdir()
+    big = shm / "old-dir"
+    big.mkdir()
+    with (big / "data.bin").open("wb") as fh:
+        fh.truncate(20 * 1024 * 1024)
+    os.utime(big, (1_700_000_000, 1_700_000_000))
+
+    calls = 0
+    orig_scan = radar.scratch_warnings
+
+    def counting_scan(**kwargs: object) -> list[radar.ScratchWarning]:
+        nonlocal calls
+        calls += 1
+        return orig_scan(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(radar, "scratch_warnings", counting_scan)
+    first = radar.cached_scratch_warnings(
+        cfg, shm_root=shm, warn_mb=16, cache_ttl_s=600, now=2_000_000_000.0
+    )
+    second = radar.cached_scratch_warnings(
+        cfg, shm_root=shm, warn_mb=16, cache_ttl_s=600, now=2_000_000_100.0
+    )
+    assert len(first) == 1 and second == first and calls == 1
+    # Expired TTL triggers fresh scan.
+    radar.cached_scratch_warnings(
+        cfg, shm_root=shm, warn_mb=16, cache_ttl_s=600, now=2_000_000_700.0
+    )
+    assert calls == 2
+    # Different warn_mb invalidates cache immediately.
+    radar.cached_scratch_warnings(
+        cfg, shm_root=shm, warn_mb=32, cache_ttl_s=600, now=2_000_000_710.0
+    )
+    assert calls == 3
