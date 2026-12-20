@@ -1,0 +1,342 @@
+"""Unit and scale tests for harness_core.radar (shared-checkout radar, brief, land-check, hooks)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from harness_core import paths, radar
+from harness_core.coordination import commands, delivery, engine, updates
+from harness_core.coordination.store import Store, actor_for_thread
+from harness_core.coordination.view import View
+
+
+def _init_git(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "dev@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Dev"], check=True)
+
+
+def _cfg(tmp_path: Path) -> paths.HarnessPaths:
+    return paths.resolve({"HOME": str(tmp_path)})
+
+
+def test_actor_uses_direct_t3_thread_id() -> None:
+    a = radar.current_actor(
+        {
+            "T3CODE_THREAD_ID": "0ba0a7b0-5b76-4f3b-b264-c8f269104bdc",
+            "ANTIGRAVITY_CONVERSATION_ID": "conv-1",
+        }
+    )
+    assert a.thread_id == "0ba0a7b0-5b76-4f3b-b264-c8f269104bdc"
+    assert a.provider == "antigravity"
+    assert a.steerable is True
+
+
+def test_multi_repo_discovery_and_unified_workspace(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "mono"
+    _init_git(ws)
+    be = ws / "backend"
+    fe = ws / "frontend"
+    _init_git(be)
+    _init_git(fe)
+
+    repos = radar.discover_repos(ws)
+    assert repos == [ws.resolve(), be.resolve(), fe.resolve()]
+    # Resolving from inside a child repo unifies to the parent mono-workspace.
+    nested_dir = be / "app" / "routes"
+    nested_dir.mkdir(parents=True)
+    assert radar.resolve_workspace(nested_dir, config=cfg) == ws.resolve()
+
+
+def test_claim_collision_release_and_configurable_lease(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "repo"
+    _init_git(ws)
+    (ws / "app.py").write_text("print('hi')\n")
+
+    a1 = radar.Actor("thread-alpha", "antigravity", True)
+    a2 = radar.Actor("thread-beta", "codex", True)
+
+    # Configure custom lease (30m) and confirm it persists across reads and isolates other workspaces.
+    saved = radar.configure(cfg, ws, lease_minutes=30, scratch_warn_mb=128)
+    assert saved == {"lease_minutes": 30, "scratch_warn_mb": 128, "enabled": True}
+    other = tmp_path / "other"
+    _init_git(other)
+    _, other_cfg = radar.active_claims(cfg, other)
+    assert other_cfg["lease_minutes"] == radar.DEFAULT_LEASE_MINUTES
+
+    t0 = 1_800_000_000
+    claimed, col1 = radar.claim_paths(
+        cfg, ws, a1, ["app.py"], goal="Refactor catalog", now=t0
+    )
+    assert claimed == ["app.py"]
+    assert col1 == []
+
+    # Second thread claiming the same file sees immediate peer collision with steerable thread ID.
+    _, col2 = radar.claim_paths(
+        cfg, ws, a2, ["app.py", "extra.py"], goal="Add field", now=t0 + 60
+    )
+    assert len(col2) == 1
+    assert col2[0].thread_id == "thread-alpha"
+    assert col2[0].goal == "Refactor catalog"
+
+    snap = radar.snapshot(
+        cfg, ws, self_thread="thread-beta", include_scratch=False, now=t0 + 120
+    )
+    assert len(snap["collisions"]) == 1
+    assert snap["collisions"][0]["path"] == "app.py"
+    text = radar.format_radar_text(snap)
+    assert "COLLISIONS (1)" in text and "thread-alpha" in text and "thread-beta" in text
+
+    # After lease expires (30m = 1800s), alpha's claim auto-prunes cleanly.
+    pruned = radar.prune_expired(cfg, ws, now=t0 + 1900)
+    assert pruned >= 1
+    remaining, _ = radar.active_claims(cfg, ws, now=t0 + 1900)
+    assert remaining == []
+
+    # Explicit release works cleanly.
+    radar.claim_paths(cfg, ws, a1, ["app.py", "b.py"], now=t0 + 2000)
+    assert radar.release_paths(cfg, ws, "thread-alpha", ["app.py"]) == 1
+    left, _ = radar.active_claims(cfg, ws, now=t0 + 2001)
+    assert [c.path for c in left] == ["b.py"]
+    assert radar.release_paths(cfg, ws, "thread-alpha") == 1
+
+
+def test_claim_and_release_constant_sql_1_vs_1000(tmp_path: Path) -> None:
+    """Scale Architect check: SQL statement count stays identical for 1 path vs 1,000 paths."""
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "scale-repo"
+    _init_git(ws)
+    actor = radar.Actor("thread-scale", "antigravity", True)
+
+    # Warm up DB schema once so DDL statements aren't counted.
+    radar.claim_paths(cfg, ws, actor, ["warmup.py"], now=1_800_000_000)
+    radar.release_paths(cfg, ws, actor.thread_id)
+
+    orig_open = radar.open_db
+
+    def count_sql(fn: object, *args: object, **kwargs: object) -> int:
+        stmts: list[str] = []
+
+        @contextmanager
+        def tracked(c: paths.HarnessPaths, w: Path, *, write: bool = False):
+            with orig_open(c, w, write=write) as conn:
+                if conn is not None:
+                    conn.set_trace_callback(stmts.append)
+                try:
+                    yield conn
+                finally:
+                    if conn is not None:
+                        conn.set_trace_callback(None)
+
+        radar.open_db = tracked  # type: ignore[assignment]
+        try:
+            assert callable(fn)
+            fn(*args, **kwargs)
+        finally:
+            radar.open_db = orig_open  # type: ignore[assignment]
+        # Exclude transaction control statements.
+        return sum(
+            1
+            for s in stmts
+            if not s.strip()
+            .upper()
+            .startswith(("PRAGMA", "BEGIN", "COMMIT", "ROLLBACK"))
+        )
+
+    one_claim = count_sql(
+        radar.claim_paths, cfg, ws, actor, ["src/f0.py"], now=1_800_000_010
+    )
+    many_paths = [f"src/dir{i % 10}/file_{i}.py" for i in range(1000)]
+    thousand_claim = count_sql(
+        radar.claim_paths, cfg, ws, actor, many_paths, now=1_800_000_020
+    )
+    assert one_claim == thousand_claim
+
+    one_rel = count_sql(radar.release_paths, cfg, ws, actor.thread_id, ["src/f0.py"])
+    thousand_rel = count_sql(radar.release_paths, cfg, ws, actor.thread_id, many_paths)
+    assert one_rel == thousand_rel
+
+
+def test_brief_land_check_and_scratch_warnings(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "proj"
+    _init_git(ws)
+    clean_file = ws / "ok.py"
+    clean_file.write_text("x = 1\n")
+    secret_file = ws / "bad.py"
+    # Synthetic non-example AWS-like key assembled at runtime for leak scanner calibration.
+    fake_token = "".join(["AK", "IA", "98765432", "10ABCDEF"])
+    secret_file.write_text(f"KEY = '{fake_token}'\n")
+    neighbor_file = ws / "neighbor.py"
+    neighbor_file.write_text("y = 2\n")
+
+    # Clean solo brief stays silent under quiet_if_clean when no peers/warnings/20+ dirty files.
+    empty_shm = tmp_path / "shm"
+    empty_shm.mkdir()
+    quiet_text, _ = radar.build_brief(
+        cfg, ws, self_thread="me", quiet_if_clean=True, shm_root=empty_shm
+    )
+    assert quiet_text == ""
+
+    # Peer claim + large scratch triggers concise <10-line brief.
+    peer = radar.Actor("peer-thread-99", "codex", True)
+    me = radar.Actor("my-thread-1", "antigravity", True)
+    radar.claim_paths(cfg, ws, peer, ["neighbor.py"], goal="Editing neighbor")
+    stale_dir = empty_shm / "stale-check"
+    stale_dir.mkdir()
+    blob = stale_dir / "blob.bin"
+    with blob.open("wb") as fh:
+        fh.truncate(17 * 1024 * 1024)
+    old_ts = 1_700_000_000
+    os.utime(stale_dir, (old_ts, old_ts))
+    radar.configure(cfg, ws, scratch_warn_mb=16)
+
+    brief, _ = radar.build_brief(
+        cfg, ws, self_thread=me.thread_id, quiet_if_clean=True, shm_root=empty_shm
+    )
+    assert brief
+    assert len(brief.splitlines()) <= 10
+    assert "peer-thread-99" in brief
+    assert "Scratch warning" in brief
+
+    # land_check passes on clean owned file, counts unrelated dirty files, suggests path-scoped git add.
+    radar.claim_paths(cfg, ws, me, ["ok.py"])
+    ok_res = radar.land_check(cfg, ws, me, shm_root=empty_shm)
+    assert ok_res["ok"] is True
+    assert ok_res["safe_git_add"] == "git add -- ok.py"
+    assert ok_res["unrelated_dirty_count"] == 2
+
+    # land_check blocks on active peer collision.
+    col_res = radar.land_check(cfg, ws, me, ["neighbor.py"], shm_root=empty_shm)
+    assert col_res["ok"] is False
+    assert col_res["collisions"][0]["path"] == "neighbor.py"
+
+    # land_check blocks on leak hit (calibrated red!).
+    leak_res = radar.land_check(cfg, ws, me, ["bad.py"], shm_root=empty_shm)
+    assert leak_res["ok"] is False
+    assert leak_res["leak_hits"]
+
+
+def test_advisory_hooks_auto_claim_and_defer_collision_on_acp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "work"
+    _init_git(ws)
+    target = ws / "shared.py"
+    target.write_text("a = 1\n")
+
+    peer = radar.Actor("peer-live-1", "codex", True)
+    radar.claim_paths(cfg, ws, peer, ["shared.py"], goal="Peer edit")
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "acp-me-2")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-2")
+    state = cfg.state / "radar"
+
+    # ACP PostToolUse auto-claims and defers the advisory collision notice to PreInvocation.
+    out_post = radar.acp_context(
+        "PostToolUse",
+        {
+            "hookEventName": "PostToolUse",
+            "conversationId": "conv-2",
+            "cwd": str(tmp_path),  # cross-cwd! resolved from edited absolute Path
+            "toolCall": {"name": "edit_file", "args": {"Path": str(target)}},
+        },
+        state,
+        config=cfg,
+    )
+    assert out_post == ""
+    notice = radar.acp_context(
+        "PreInvocation",
+        {"hookEventName": "PreInvocation", "conversationId": "conv-2"},
+        state,
+        config=cfg,
+    )
+    assert "peer-live-1" in notice and "shared.py" in notice
+    # Delivered once (cleared after PreInvocation).
+    assert (
+        radar.acp_context(
+            "PreInvocation",
+            {"hookEventName": "PreInvocation", "conversationId": "conv-2"},
+            state,
+            config=cfg,
+        )
+        == ""
+    )
+
+
+def test_settled_and_cancelled_tasks_pruned_from_member_and_outbox(
+    tmp_path: Path,
+) -> None:
+    """Fix for stale 'Delivery pending' rows from settled/cancelled tasks (like entry-check-1219)."""
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "team-repo"
+    ws.mkdir()
+    store = Store(cfg, ws)
+    lead = actor_for_thread("t3-lead")
+    worker = actor_for_thread("t3-worker")
+    commands.initialize(store, lead, name="demo", host_project="proj-1")
+    engine.execute(
+        store,
+        lead,
+        {
+            "op": "settings",
+            "generation": 1,
+            "position": 1,
+            "request": "enable-delivery",
+            "delivery": True,
+        },
+    )
+    engine.execute(
+        store,
+        lead,
+        {
+            "op": "work",
+            "id": "old-task",
+            "generation": 1,
+            "request": "w1",
+            "objective": "Rehearsal",
+            "done_when": "Done",
+            "owner": worker,
+        },
+    )
+    updates.connect(store, worker, "t3-worker")
+    with store.open(write=True) as db:
+        head = db.execute("SELECT updated FROM project").fetchone()[0]
+        db.execute(
+            "INSERT OR REPLACE INTO outbox(actor,upto,status,retry,next_retry_at) VALUES(?,?,'ready',0,0)",
+            (worker, head),
+        )
+        # Mark the task settled (e.g., completed rehearsal).
+        db.execute("UPDATE tasks SET settled=1 WHERE id='old-task'")
+
+    # Settled-only worker is no longer an active member, so status & relay exclude and prune it!
+    with store.open() as db:
+        st = updates.status(View(store, db, lead))
+        assert [r["actor"] for r in st["recipients"]] == []
+
+    summary = delivery.relay(
+        store,
+        lead,
+        transport=lambda _doc: (_ for _ in ()).throw(
+            AssertionError("should not transport")
+        ),
+    )
+    assert (
+        summary["steered"] == 0 and summary["deferred"] == 0 and not summary["pending"]
+    )
+    with store.open() as db:
+        leftover = db.execute(
+            "SELECT * FROM outbox WHERE actor=?", (worker,)
+        ).fetchall()
+        assert leftover == []

@@ -20,7 +20,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from . import guard, hooks, rules, ticket_hooks
+from . import guard, hooks, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
@@ -176,12 +176,16 @@ def link_check(label: str, row: skills.Row) -> Check:
     )
 
 
-def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
+def inspect(
+    failures: dict[Path, Check] | None = None,
+    *,
+    checkout_path: Path | None = None,
+) -> Inspection:
     result = Inspection()
     verified = None
     root = None
     try:
-        root = result.root = authoring.checkout(None)
+        root = result.root = authoring.checkout(checkout_path)
         result.checks.append(
             Check("checkout", "checkout.found", "ok", "Found the harness checkout.")
         )
@@ -313,10 +317,18 @@ def inspect(failures: dict[Path, Check] | None = None) -> Inspection:
                 )
             )
     result.checks.append(t3_check())
+    bridge = t3_sync.doctor_check(config)
+    if bridge is not None:
+        result.checks.append(bridge)
     return result
 
 
-def onboard(result: Inspection, changes: list[str]) -> Inspection:
+def onboard(
+    result: Inspection,
+    changes: list[str],
+    *,
+    checkout_path: Path | None = None,
+) -> Inspection:
     links = result.links
     if result.failed or not links or not any(c.state == "fix" for c in result.checks):
         return result
@@ -329,7 +341,7 @@ def onboard(result: Inspection, changes: list[str]) -> Inspection:
                 action = authoring.link_action(row.action)
                 changes.append(f"{label}  {action}." if action else f"Linked {label}.")
     except OSError, HarnessError:
-        result = inspect()
+        result = inspect(checkout_path=checkout_path)
         result.failed = True
         result.checks.append(
             Check(
@@ -341,7 +353,7 @@ def onboard(result: Inspection, changes: list[str]) -> Inspection:
             )
         )
         return result
-    return inspect(failures)
+    return inspect(failures, checkout_path=checkout_path)
 
 
 def line(item: Check) -> str:
@@ -350,32 +362,57 @@ def line(item: Check) -> str:
 
 
 def run(command: str, argv: Sequence[str]) -> int:
+    usage = (
+        f"Usage: uv run harness {command} [--json] [--checkout PATH] [--pin-checkout]"
+    )
     args = list(argv)
     if args in (["--help"], ["-h"]):
-        print(f"Usage: uv run harness {command} [--json]")
+        print(usage)
         print(
             "Check this checkout, agents, skill links and T3 Code."
             if command == "doctor"
             else "Link validated skills and update previously accepted team rules."
         )
         return 0
-    if args and args != ["--json"]:
-        print(f"Usage: uv run harness {command} [--json]", file=sys.stderr)
-        return 2
+    json_mode = False
+    pin_checkout = False
+    checkout_path: Path | None = None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--json":
+            json_mode = True
+            idx += 1
+        elif tok == "--pin-checkout":
+            pin_checkout = True
+            idx += 1
+        elif tok == "--checkout" and idx + 1 < len(args):
+            checkout_path = Path(args[idx + 1])
+            idx += 2
+        else:
+            print(usage, file=sys.stderr)
+            return 2
     changes: list[str] = []
-    result = inspect()
+    result = inspect(checkout_path=checkout_path)
     if command == "onboard":
-        result = onboard(result, changes)
+        result = onboard(result, changes, checkout_path=checkout_path)
+    if pin_checkout and result.root is not None:
+        authoring.remember_checkout(result.root)
+        changes.append(
+            "Pinned the harness checkout path for cross-folder doctor checks."
+        )
     if result.root and result.agents:
         checks = rules.checks(result.root, result.agents, command, changes)
         result.checks.extend(checks)
         result.failed |= any(c.code == "rules.failed" for c in checks)
-    # Report once, after any repeat inspection during setup.
-    last_agent = max(
-        (i for i, check in enumerate(result.checks) if check.section == "agents"),
-        default=-1,
-    )
-    result.checks.insert(last_agent + 1, guard.note())
+    # Report blocking git guards only when actively registered or broken; never nag to enable them.
+    guard_note = guard.note()
+    if not (guard_note.state == "you" and "guard show" in guard_note.next):
+        last_agent = max(
+            (i for i, check in enumerate(result.checks) if check.section == "agents"),
+            default=-1,
+        )
+        result.checks.insert(last_agent + 1, guard_note)
     inbox_checks, repaired = hooks.inspect(
         paths.resolve(),
         repair=command == "onboard" and bool(result.root and result.agents),
@@ -389,7 +426,7 @@ def run(command: str, argv: Sequence[str]) -> int:
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
     status = result.status()
-    if argv:
+    if json_mode:
         print(
             json.dumps(
                 {

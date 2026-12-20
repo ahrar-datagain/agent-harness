@@ -8,14 +8,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from harness_core import paths, scale
+from harness_core import paths, radar, scale
 from harness_core.guard import codex, settings
 
 from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
 
-Feature = Literal["scale", "ux"]
+Feature = Literal["scale", "ux", "radar"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
+_MODULES: dict[Feature, str] = {
+    "scale": "harness_core.scale",
+    "ux": "harness_core.ux.hooks",
+    "radar": "harness_core.radar",
+}
 
 
 def marker_name(feature: Feature) -> str:
@@ -26,7 +31,7 @@ def entry(
     feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
     marker = f"{marker_name(feature)}-{event}"
-    module = "harness_core.scale" if feature == "scale" else "harness_core.ux.hooks"
+    module = _MODULES[feature]
     load = f"from {module} import hook"
     start = f"import sys; sys.path.append(sys.argv[1]); {load}; hook()"
     argv = [
@@ -78,7 +83,11 @@ def for_home(
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
     preview = action == "show" or dry
-    events = scale.ACP_EVENTS if acp else scale.EVENTS
+    events = (
+        (radar.ACP_EVENTS if acp else radar.EVENTS)
+        if feature == "radar"
+        else (scale.ACP_EVENTS if acp else scale.EVENTS)
+    )
     if feature == "ux":
         events = (*events, "PreToolUse")
     order = tuple(reversed(events)) if remove else events
@@ -123,7 +132,7 @@ def for_home(
         return True
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print(
-            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature == 'ux' else ''} show."
+            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar') else ''} show."
         )
         return False
     if not is_codex:

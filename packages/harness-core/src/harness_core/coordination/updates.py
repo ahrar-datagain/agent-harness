@@ -51,8 +51,8 @@ WITH RECURSIVE window AS MATERIALIZED (
 # Only substitute a table alias from this module or delivery.py.
 def member(alias: str) -> str:
     return f"""{alias}.actor NOT IN (SELECT actor FROM retired)
-          AND ({alias}.actor IN (SELECT lead FROM project UNION SELECT successor FROM project)
-            OR EXISTS(SELECT 1 FROM tasks WHERE owner={alias}.actor OR reviewer={alias}.actor)
+          AND ({alias}.actor IN (SELECT lead FROM project UNION SELECT successor FROM project WHERE successor IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM tasks WHERE cancelled=0 AND settled=0 AND (owner={alias}.actor OR reviewer={alias}.actor))
             OR EXISTS(SELECT 1 FROM topics WHERE editor={alias}.actor))"""
 
 
@@ -578,6 +578,8 @@ def inbox_page(
 
 
 def prepare_outbox(v: View, limit: int) -> int:
+    # Prune stale outbox rows for actors who are no longer active members (e.g., settled/cancelled tasks).
+    v.db.execute(f"DELETE FROM outbox WHERE NOT ({member('outbox')})")
     after = v.db.execute("SELECT cursor FROM relay").fetchone()[0]
     args = _args(v, after, limit)
     end = _cursor(v.db, args)
@@ -586,13 +588,14 @@ def prepare_outbox(v: View, limit: int) -> int:
     args["relay"] = True
     v.db.execute(
         IMPACT
-        + """
+        + f"""
         INSERT INTO outbox(actor,upto,status,next_retry_at)
         SELECT a.recipient,max(a.seq),'ready',0 FROM affected a
         JOIN window w ON w.seq=a.seq JOIN routes b ON b.actor=a.recipient
         LEFT JOIN sessions s ON s.actor=a.recipient
         LEFT JOIN retired old ON old.actor=a.recipient
         WHERE old.actor IS NULL AND a.recipient!=w.actor AND a.seq>coalesce(s.announced,0)
+          AND {member("b")}
         GROUP BY a.recipient
         ON CONFLICT(actor) DO UPDATE SET upto=max(upto,excluded.upto),retry=0,next_retry_at=0,
             status=CASE WHEN outbox.status='deferred' OR

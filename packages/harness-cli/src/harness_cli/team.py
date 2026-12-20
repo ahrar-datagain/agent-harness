@@ -151,7 +151,10 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Local interactive operator control. Unavailable in agent sessions.",
     )
-    root.epilog = "On return, read catch-up, deadlines and inbox. Use plan for new outcomes. For a private graph, use board --save."
+    root.epilog = (
+        "Lean daily workflow: brief, board, take, progress, submit, review, inbox, deliver. "
+        "For live git-aware file claims & safe landing, use `harness radar`, `harness brief`, and `harness land-check`."
+    )
     sub = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     def add(name: str, help_text: str) -> argparse.ArgumentParser:

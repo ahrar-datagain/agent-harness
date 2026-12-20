@@ -375,16 +375,47 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
+def _is_checkout(folder: Path) -> bool:
+    return (folder / "pyproject.toml").is_file() and all(
+        (folder / item).is_dir()
+        for item in ("packages/harness-cli", "packages/harness-core", "skills")
+    )
+
+
+def remember_checkout(root: Path) -> Path:
+    """Persist an explicitly pinned agent-harness checkout path so doctor works from any cwd."""
+    resolved = root.resolve()
+    if not _is_checkout(resolved):
+        raise HarnessError("skill_checkout_missing")
+    config = paths.resolve()
+    config.ensure_state_dir(config.state)
+    marker = config.state / "checkout.json"
+    files.atomic_write(marker, (json.dumps({"path": str(resolved)}) + "\n").encode())
+    return marker
+
+
 def checkout(explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit.resolve()
     here = Path.cwd()
     for folder in (here, *here.parents):
-        if (folder / "pyproject.toml").is_file() and all(
-            (folder / item).is_dir()
-            for item in ("packages/harness-cli", "packages/harness-core", "skills")
-        ):
+        if _is_checkout(folder):
             return folder
+    env_root = os.environ.get("HARNESS_CHECKOUT", "").strip()
+    if env_root:
+        candidate = Path(env_root).resolve()
+        if _is_checkout(candidate):
+            return candidate
+    try:
+        saved = files.read_state(paths.resolve().state / "checkout.json")
+        if isinstance(saved, dict):
+            raw_path = saved.get("path")
+            if isinstance(raw_path, str):
+                candidate = Path(raw_path).resolve()
+                if _is_checkout(candidate):
+                    return candidate
+    except OSError, HarnessError:
+        pass
     raise HarnessError("skill_checkout_missing")
 
 
