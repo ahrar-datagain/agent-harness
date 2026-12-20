@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, radar, sensors
+from harness_core import paths, radar, sensors, telemetry
 
 
 @dataclass(frozen=True)
@@ -264,11 +264,22 @@ def verify_changed(
                     break
 
     all_ok = not findings and all(s.ok for s in steps)
+    duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "verify_changed",
+        ok=all_ok,
+        duration_ms=duration_ms,
+        count=len(findings),
+        meta={"targets": len(targets), "steps": len(steps)},
+    )
     return {
         "ok": all_ok,
         "workspace": str(ws),
         "targets": targets,
         "sensor_findings": [f.to_dict() for f in findings],
         "steps": [s.to_dict() for s in steps],
-        "duration_ms": round((time.monotonic() - t_start) * 1000.0, 1),
+        "duration_ms": duration_ms,
     }

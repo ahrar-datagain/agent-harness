@@ -34,6 +34,10 @@ DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
 DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
 _MAX_SCRATCH_ENTRIES: Final = 2000
+_MAX_WHISPER_BYTES: Final = 512 * 1024
+_WHISPER_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"}
+)
 _SKIP_DIRS: Final[frozenset[str]] = frozenset(
     {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".next"}
 )
@@ -328,11 +332,17 @@ def effective_settings(
         enabled = env_flag.strip().lower() not in ("0", "false", "off", "no")
     else:
         enabled = stored.get("enabled", "1") != "0"
+    whisper_flag = e.get("HARNESS_RADAR_WHISPERS")
+    if whisper_flag is not None:
+        whispers = whisper_flag.strip().lower() not in ("0", "false", "off", "no")
+    else:
+        whispers = stored.get("whispers", "1") != "0"
     return {
         "lease_minutes": lease,
         "scratch_warn_mb": scratch_mb,
         "scratch_cache_seconds": scratch_cache_s,
         "enabled": enabled,
+        "whispers": whispers,
     }
 
 
@@ -343,6 +353,7 @@ def configure(
     lease_minutes: int | None = None,
     scratch_warn_mb: int | None = None,
     enabled: bool | None = None,
+    whispers: bool | None = None,
 ) -> dict[str, Any]:
     """Persist per-workspace radar settings in SQLite."""
     ws = workspace.resolve()
@@ -357,6 +368,8 @@ def configure(
         pairs.append(("scratch_warn_mb", str(scratch_warn_mb)))
     if enabled is not None:
         pairs.append(("enabled", "1" if enabled else "0"))
+    if whispers is not None:
+        pairs.append(("whispers", "1" if whispers else "0"))
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         if pairs:
@@ -943,6 +956,9 @@ def snapshot(
         else []
     )
     team = _read_team_context(config, ws)
+    from harness_core import tasks as tasks_mod
+
+    task_summary = tasks_mod.read_summary(config, ws)
 
     return {
         "workspace": str(ws),
@@ -969,6 +985,7 @@ def snapshot(
             for w in scratch
         ],
         "team": team,
+        "tasks": task_summary,
     }
 
 
@@ -1043,6 +1060,7 @@ def build_brief(
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
+    task_summary = cast(dict[str, Any] | None, data.get("tasks"))
     unclaimed = int(data["unclaimed_dirty_count"])
 
     if (
@@ -1052,6 +1070,7 @@ def build_brief(
         and not scratch
         and unclaimed < 20
         and not (team and team["decisions"])
+        and not task_summary
     ):
         return "", data
 
@@ -1091,6 +1110,16 @@ def build_brief(
         )
         for dec in cast(list[dict[str, Any]], team["decisions"])[:2]:
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
+    if task_summary:
+        next_ready = cast(list[dict[str, Any]], task_summary.get("next_ready", []))
+        nxt = (
+            f" (next: {next_ready[0]['id']} [P{next_ready[0]['priority']}] — run 'harness task ready')"
+            if next_ready
+            else ""
+        )
+        lines.append(
+            f"Tasks: {task_summary['in_progress']} in_progress, {task_summary['ready']} ready{nxt}."
+        )
     if scratch:
         top = scratch[0]
         lines.append(
@@ -1107,11 +1136,12 @@ def land_check(
     *,
     ruleset: Any | None = None,
     include_sensors: bool = True,
+    review_packet: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Pre-landing check for path-scoped commits on a shared checkout."""
-    from harness_core import sensors
+    from harness_core import sensors, telemetry
     from harness_core.leak.rules import Ruleset
     from harness_core.leak.scan import scan_tree
 
@@ -1182,6 +1212,22 @@ def land_check(
 
     ok = bool(targets) and not collisions and not leak_hits and not sensor_findings
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
+    if targets:
+        telemetry.record(
+            config,
+            ws,
+            actor,
+            "land_check",
+            ok=ok,
+            count=len(targets),
+            meta={
+                "collisions": len(collisions),
+                "leaks": len(leak_hits),
+                "sensors": len(sensor_findings),
+                "review_packet": review_packet,
+            },
+            now=now,
+        )
     return {
         "ok": ok,
         "workspace": str(ws),
@@ -1344,6 +1390,139 @@ def _format_collision_hint(collisions: list[ClaimRecord]) -> str:
     )
 
 
+def _format_whisper_hint(findings: Sequence[Any]) -> str:
+    lines: list[str] = ["Harness sensor whisper (advisory, non-blocking):"]
+    for f in findings[:3]:
+        lines.append(f"- [{f.rule}] {f.path}:{f.line} — {f.message} Fix: {f.fix}")
+    if len(findings) > 3:
+        lines.append(
+            f"- (+{len(findings) - 3} more; run `harness sensors` for the full list)"
+        )
+    return "\n".join(lines)
+
+
+def _scan_post_edit_whispers(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: Actor,
+    claimed_paths: Sequence[str],
+) -> tuple[str, list[str], dict[str, str]]:
+    """Run fast single-file AST sensors on edited source files; silent on clean edits."""
+    from harness_core import sensors, telemetry
+
+    ws = workspace.resolve()
+    scannable: list[str] = []
+    for rel in claimed_paths:
+        full = ws / rel
+        if full.suffix.lower() not in _WHISPER_SUFFIXES:
+            continue
+        try:
+            st = full.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if not full.is_file() or st.st_size > _MAX_WHISPER_BYTES:
+            continue
+        scannable.append(rel)
+    if not scannable:
+        return "", [], {}
+
+    findings = sensors.scan_paths(ws, scannable)
+    by_path: dict[str, list[Any]] = {}
+    for f in findings:
+        by_path.setdefault(f.path, []).append(f)
+
+    clean_paths = [p for p in scannable if p not in by_path]
+    events: list[dict[str, Any]] = [
+        {"kind": "whisper_clean", "ok": True, "path": p, "count": 0}
+        for p in clean_paths
+    ]
+    hit_notices: dict[str, str] = {}
+    for p, pfindings in by_path.items():
+        hit_notices[p] = _format_whisper_hint(pfindings)
+        by_rule = Counter(f.rule for f in pfindings)
+        for rule_name, cnt in by_rule.items():
+            events.append(
+                {
+                    "kind": "whisper_hit",
+                    "ok": False,
+                    "rule": rule_name,
+                    "path": p,
+                    "count": cnt,
+                }
+            )
+    telemetry.record_many(config, ws, actor, events)
+
+    if not findings:
+        return "", clean_paths, {}
+    return _format_whisper_hint(findings), clean_paths, hit_notices
+
+
+def _merge_pending_notice(
+    slot: Path,
+    state: Path,
+    *,
+    collision_text: str,
+    clean_paths: Sequence[str],
+    hit_notices: dict[str, str],
+) -> None:
+    """Merge deferred advisory notices for Antigravity PreInvocation and clear fixed paths."""
+    if not collision_text and not hit_notices and not clean_paths:
+        return
+    if not collision_text and not hit_notices and not slot.is_file():
+        return
+    files.ensure_private_dir(slot.parent, base=state)
+
+    def _update(raw: files.JSON) -> files.JSON:
+        cur = raw if isinstance(raw, dict) else {}
+        raw_cols = cur.get("collisions")
+        cols: list[str] = (
+            [c for c in raw_cols if isinstance(c, str)]
+            if isinstance(raw_cols, list)
+            else []
+        )
+        if collision_text and collision_text not in cols:
+            cols.append(collision_text)
+        whispers: dict[str, str] = {}
+        raw_w = cur.get("whispers")
+        if isinstance(raw_w, dict):
+            for k, v in raw_w.items():
+                if isinstance(v, str):
+                    whispers[k] = v
+        for cp in clean_paths:
+            whispers.pop(cp, None)
+        for hp, msg in hit_notices.items():
+            whispers[hp] = msg
+        # Cap stored notices so pending state stays bounded.
+        trimmed_cols = cast(list[files.JSON], cols[-3:])
+        trimmed_whispers: dict[str, files.JSON] = {
+            k: v for k, v in list(whispers.items())[-5:]
+        }
+        return {"collisions": trimmed_cols, "whispers": trimmed_whispers}
+
+    files.update_state(slot, _update, timeout_s=1.0)
+
+
+def _drain_pending_notice(slot: Path) -> str:
+    record = files.read_state(slot)
+    if not isinstance(record, dict) or not record:
+        return ""
+    parts: list[str] = []
+    legacy = record.get("notice")
+    if isinstance(legacy, str) and legacy.strip():
+        parts.append(legacy.strip())
+    cols = record.get("collisions")
+    if isinstance(cols, list):
+        parts.extend(c.strip() for c in cols if isinstance(c, str) and c.strip())
+    whispers = record.get("whispers")
+    if isinstance(whispers, dict):
+        parts.extend(
+            v.strip() for v in whispers.values() if isinstance(v, str) and v.strip()
+        )
+    if parts:
+        files.update_state(slot, lambda _: {}, timeout_s=1.0)
+    return "\n\n".join(parts)
+
+
 def context(
     event: str,
     data: dict[str, Any],
@@ -1368,7 +1547,8 @@ def context(
         return ""
 
     with open_db(cfg, ws, write=False) as conn:
-        if not effective_settings(conn)["enabled"]:
+        ws_settings = effective_settings(conn)
+        if not ws_settings["enabled"]:
             return ""
 
     if event == "SessionStart":
@@ -1393,20 +1573,35 @@ def context(
     target_ws = (
         resolve_workspace(first.parent, config=cfg) if first.is_absolute() else ws
     )
+    target_settings = ws_settings
     if target_ws != ws:
         with open_db(cfg, target_ws, write=False) as target_conn:
-            if not effective_settings(target_conn)["enabled"]:
+            target_settings = effective_settings(target_conn)
+            if not target_settings["enabled"]:
                 return ""
-    _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
-    if not collisions:
-        return ""
-    notice = _format_collision_hint(collisions)
+    claimed, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
+    collision_text = _format_collision_hint(collisions) if collisions else ""
+
+    whisper_text = ""
+    clean_paths: list[str] = []
+    hit_notices: dict[str, str] = {}
+    if target_settings.get("whispers", True) and claimed:
+        whisper_text, clean_paths, hit_notices = _scan_post_edit_whispers(
+            cfg, target_ws, actor, claimed
+        )
+
     if defer:
-        slot = _pending_slot(state, actor.thread_id)
-        files.ensure_private_dir(slot.parent, base=state)
-        files.update_state(slot, lambda _: {"notice": notice}, timeout_s=1.0)
+        _merge_pending_notice(
+            _pending_slot(state, actor.thread_id),
+            state,
+            collision_text=collision_text,
+            clean_paths=clean_paths,
+            hit_notices=hit_notices,
+        )
         return ""
-    return notice
+
+    parts = [p for p in (collision_text, whisper_text) if p]
+    return "\n\n".join(parts)
 
 
 def acp_context(
@@ -1416,7 +1611,7 @@ def acp_context(
     *,
     config: paths.HarnessPaths | None = None,
 ) -> str:
-    """ACP adapter for Antigravity: PostToolUse records claims, PreInvocation/SessionStart injects."""
+    """ACP adapter for Antigravity: PostToolUse records claims + AST whispers, PreInvocation/SessionStart injects."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -1456,13 +1651,7 @@ def acp_context(
     if event != "PreInvocation":
         return ""
     actor = current_actor(session_id=sid)
-    slot = _pending_slot(state, actor.thread_id)
-    record = files.read_state(slot)
-    if isinstance(record, dict) and isinstance(record.get("notice"), str):
-        note = str(record["notice"])
-        files.update_state(slot, lambda _: {}, timeout_s=1.0)
-        return note
-    return ""
+    return _drain_pending_notice(_pending_slot(state, actor.thread_id))
 
 
 def hook() -> None:

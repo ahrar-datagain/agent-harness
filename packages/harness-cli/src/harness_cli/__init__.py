@@ -13,6 +13,9 @@ _CORE_COMMANDS = {
     "land-check": ("harness_cli.radar", "run_land_check"),
     "sensors": ("harness_cli.radar", "run_sensors"),
     "gc": ("harness_cli.radar", "run_gc"),
+    "task": ("harness_cli.workflow", "run_task"),
+    "stats": ("harness_cli.workflow", "run_stats"),
+    "eval": ("harness_cli.workflow", "run_eval"),
     "team": ("harness_cli.team", "run"),
     "t3-sync": ("harness_cli.t3_sync", "run"),
     "leak": ("harness_cli.leak", "run"),
@@ -55,6 +58,9 @@ def _usage() -> str:
         f"  land-check      Pre-landing check (collisions, leaks, AST sensors, --review-packet, safe git add)\n"
         f"  sensors         Fast architectural AST sensors with actionable fix hints\n"
         f"  gc              Continuous workspace hygiene audit and safe cleanup (--fix)\n"
+        f"  task            Lightweight structured task graph (ready frontier, deps, atomic claims, verify proof)\n"
+        f"  stats           Local scoreboard (AST whisper self-heal rate, verify latency, land-check & tasks)\n"
+        f"  eval            Calibrate sensor/rubric evals and capture real bug fixes (--from-git-fix)\n"
         f"  team            Project coordination board, inbox, and auto-forwarding\n"
         f"  t3-sync         Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
         f"  leak            Scan diffs, files, or ranges for secrets and private names\n"

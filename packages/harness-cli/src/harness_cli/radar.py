@@ -89,6 +89,17 @@ def run_radar(argv: Sequence[str]) -> int:
         action="store_true",
         help="Disable radar advisory hooks in this workspace.",
     )
+    wtoggle = cfg_cmd.add_mutually_exclusive_group()
+    wtoggle.add_argument(
+        "--whispers-on",
+        action="store_true",
+        help="Enable silent-on-clean PostToolUse AST sensor whispers (default).",
+    )
+    wtoggle.add_argument(
+        "--whispers-off",
+        action="store_true",
+        help="Disable PostToolUse AST sensor whispers in this workspace.",
+    )
 
     hooks_cmd = sub.add_parser(
         "hooks",
@@ -176,18 +187,25 @@ def run_radar(argv: Sequence[str]) -> int:
             enabled_arg = True
         elif opts.disable:
             enabled_arg = False
+        whispers_arg: bool | None = None
+        if opts.whispers_on:
+            whispers_arg = True
+        elif opts.whispers_off:
+            whispers_arg = False
         saved = radar.configure(
             config,
             ws,
             lease_minutes=opts.lease_minutes,
             scratch_warn_mb=opts.scratch_warn_mb,
             enabled=enabled_arg,
+            whispers=whispers_arg,
         )
         if opts.json:
             print(json.dumps({"workspace": str(ws), "settings": saved}))
         else:
             print(
                 f"Radar settings ({ws.name}): enabled={saved['enabled']} "
+                f"whispers={saved['whispers']} "
                 f"lease_minutes={saved['lease_minutes']} scratch_warn_mb={saved['scratch_warn_mb']}"
             )
         return 0
@@ -269,6 +287,7 @@ def run_land_check(argv: Sequence[str]) -> int:
         opts.paths,
         ruleset=ruleset,
         include_sensors=not opts.skip_sensors,
+        review_packet=opts.review_packet,
     )
     if opts.review_packet:
         if not report["targets"]:

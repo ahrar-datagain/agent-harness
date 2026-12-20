@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, paths, radar
+from harness_core import files, paths, radar, telemetry
 
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
@@ -226,6 +226,10 @@ def run_gc(
 
     if apply and expired_claims:
         cleaned.append(f"pruned {expired_claims} expired radar claim(s)")
+    if apply:
+        pruned_tel = telemetry.prune(config, now=int(ts))
+        if pruned_tel:
+            cleaned.append(f"pruned {pruned_tel} aged telemetry event(s)")
     # Clear stale scratch cache after cleanup so next brief reflects fresh state.
     if apply and cleaned:
         cache_file = config.state / "radar" / "scratch-cache.json"
@@ -234,6 +238,16 @@ def run_gc(
                 files.atomic_write(cache_file, b"{}\n")
         except OSError:
             pass  # best-effort cache invalidation after gc
+    telemetry.record(
+        config,
+        ws,
+        radar.current_actor(),
+        "gc_run",
+        ok=True,
+        count=len(cleaned),
+        meta={"applied": apply},
+        now=int(ts),
+    )
 
     issues = (
         expired_claims
