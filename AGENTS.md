@@ -16,26 +16,37 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 
 ## Daily Core CLI
 
-- `harness radar` — Live git-aware shared-checkout claims, collisions, and advisory hooks
 - `harness brief` — Compact (<10-line) situational brief for session start / handoff
-- `harness verify-changed [PATH ...]` — Fast path-scoped sensors + lint + typecheck + mapped tests
-- `harness land-check [PATH ...] [--review-packet]` — Collisions, leak scan, AST sensors, safe `git add`, cold review packet
-- `harness sensors [PATH ...]` — Architectural AST sensors with fix hints (`.harness-sensors.json`); also runs silent-on-clean in `PostToolUse`
-- `harness task [ready|add|claim|verify|done|reopen]` — Lightweight task graph with dependencies, atomic claims, and verification proofs
-- `harness stats [--all] [--days N]` — Local scoreboard (whisper self-heal rate, verify latency, land-check pass rate, task throughput)
-- `harness eval [run|add-case --from-git-fix PATH]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
-- `harness gc [--fix]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat)
+- `harness radar` — Live git-aware cross-worktree claims, collisions, and advisory hooks
+- `harness work [start|status|verify|submit|land|done|sync|config]` — Unified Colophon work-item lifecycle with offline fallback and leak gating
+- `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
+- `harness land [check PATH ... | <branch> --apply --cleanup --check-callers]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
+- `harness lock [status|list|acquire|release|prune]` — Atomic cross-worktree singleton resource locks
+- `harness migration [status|list|next|release|mark-landed]` — Atomic cross-worktree Alembic revision slot allocator
+- `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
+- `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
+- `harness consult [PATH ...] [--mode review|second-opinion] [--context TEXT]` — Opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief with codebase/docs/caller context
+- `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
+- `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
+- `harness gc [--worktrees] [--branches] [--fix]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
 - `harness t3-sync [--check | --apply]` — Self-healing T3 delivery bridge for the installed T3 version
-- `harness doctor` — Read-only environment, skills, and T3 bridge health check (works from any cwd)
 
 ## Where Code Lives
 
 - `packages/harness-core/src/harness_core/radar.py` — Shared-checkout Radar DB, brief, `land_check`, advisory hooks
+- `packages/harness-core/src/harness_core/receipts.py` — Deterministic Tree-SHA verification & blind-review receipts + flake tracking
+- `packages/harness-core/src/harness_core/colophon_tickets.py` — Direct Colophon CLI ticket client with leak gating & project discovery
+- `packages/harness-core/src/harness_core/work.py` — Unified work-item lifecycle backed by Colophon + offline sync queue
+- `packages/harness-core/src/harness_core/watchdog.py` — Lightweight (<20ms) retry-loop, edit-churn & workspace-bloat watchdog
+- `packages/harness-core/src/harness_core/routes.py` — Zero-boot pure AST route & prefix resolver (`--ref` git-tree support)
+- `packages/harness-core/src/harness_core/consult.py` — Cross-provider blind review & second-opinion target router
 - `packages/harness-core/src/harness_core/sensors.py` — Fast architectural AST/static sensors (`arch.*`)
 - `packages/harness-core/src/harness_core/telemetry.py` — Bounded local telemetry & scoreboard (`harness stats`)
 - `packages/harness-core/src/harness_core/tasks.py` — Lightweight Beads-style task graph (`harness task`)
 - `packages/harness-core/src/harness_core/evals_api.py` — Failure-to-eval calibration & capture (`harness eval`)
-- `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop
+- `packages/harness-core/src/harness_core/verify.py` — Changed-files-only verification loop with receipt reuse
+- `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
+- `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)

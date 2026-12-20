@@ -195,12 +195,25 @@ def _main_repo_from_gitdir(repo: Path) -> Path | None:
     return None
 
 
+def _is_container_excluded(path: Path) -> bool:
+    """Never scan children of filesystem roots or global system/temp directories."""
+    parts = path.parts
+    if len(parts) <= 2:
+        return True
+    if parts[1] in ("tmp", "var", "proc", "sys", "dev", "etc", "usr", "opt"):
+        if len(parts) <= 3:
+            return True
+    return False
+
+
 def canonical_workspace(root: Path) -> Path:
     """Resolve linked git worktrees and multi-repo T3 Task Folders to their canonical repo/workspace root."""
     r = root.resolve()
     if (r / ".git").is_file():
         return _main_repo_from_gitdir(r) or r
     if (r / ".git").is_dir():
+        return r
+    if _is_container_excluded(r):
         return r
     # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
     # under one canonical parent workspace folder.
@@ -236,10 +249,31 @@ def resolve_workspace(
         base = base.parent
     cfg = paths.resolve() if config is None else config
     # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
-    for folder in (base, *base.parents):
-        db = cfg.state / "teams" / workspace_id(folder) / "work.sqlite3"
-        if db.is_file():
-            return folder
+    #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!
+    teams_dir = cfg.state / "teams"
+    enrolled_ids: set[str] = set()
+    if teams_dir.is_dir():
+        try:
+            enrolled_ids = set(os.listdir(teams_dir))
+        except OSError:
+            enrolled_ids = set()
+    if enrolled_ids:
+        for folder in (base, *base.parents):
+            if _is_container_excluded(folder):
+                continue
+            direct_id = hashlib.sha256(os.fsencode(folder)).hexdigest()
+            if (
+                direct_id in enrolled_ids
+                and (teams_dir / direct_id / "work.sqlite3").is_file()
+            ):
+                return folder
+            wid = workspace_id(folder)
+            if (
+                wid != direct_id
+                and wid in enrolled_ids
+                and (teams_dir / wid / "work.sqlite3").is_file()
+            ):
+                return folder
     # 2. Locate nearest git root; if its immediate parent is a multi-repo container (either a
     #    parent git repo, a plain folder with >=2 child git repos, or has t3.json), prefer parent
     #    so sibling repos (e.g. Backend + Frontend) share one unified Radar/Task/Lock DB.
@@ -250,15 +284,19 @@ def resolve_workspace(
             break
     if nearest_git is not None:
         parent = nearest_git.parent
-        if parent != nearest_git and (
-            (parent / ".git").exists()
-            or (parent / "t3.json").is_file()
-            or len(_child_git_repos(parent)) >= 2
+        if (
+            parent != nearest_git
+            and not _is_container_excluded(parent)
+            and (
+                (parent / ".git").exists()
+                or (parent / "t3.json").is_file()
+                or len(_child_git_repos(parent)) >= 2
+            )
         ):
             return parent
         return nearest_git
     # 3. If base itself directly holds child git repos, keep base.
-    if _child_git_repos(base):
+    if not _is_container_excluded(base) and _child_git_repos(base):
         return base
     return base
 
@@ -335,13 +373,16 @@ def open_db(
     try:
         conn.execute("PRAGMA busy_timeout=5000")
         if write:
-            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_DDL)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
+            ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if ver < 1:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(_DDL)
+                conn.execute("PRAGMA user_version=1")
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
             conn.execute("BEGIN IMMEDIATE")
         yield conn
         if write:
@@ -1068,10 +1109,15 @@ def snapshot(
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
     from harness_core import tasks as tasks_mod
+    from harness_core import watchdog as watchdog_mod
+    from harness_core import work as work_mod
 
     task_summary = tasks_mod.read_summary(config, ws)
+    work_summary = work_mod.read_summary(config, ws)
     active_locks = locks_mod.list_locks(config, ws, now=ts)
     active_migrations = locks_mod.list_migrations(config, ws)
+    stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
+    stale_wts = watchdog_mod.stale_worktrees(ws)
 
     dirty_alembic_dirs: set[Path] = set()
     dirty_alembic_files: list[str] = []
@@ -1132,6 +1178,9 @@ def snapshot(
         ],
         "team": team,
         "tasks": task_summary,
+        "work": work_summary,
+        "stuck_threads": stuck_threads,
+        "stale_worktrees": stale_wts,
     }
 
 
@@ -1234,6 +1283,9 @@ def build_brief(
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
     team = cast(dict[str, Any] | None, data["team"])
     task_summary = cast(dict[str, Any] | None, data.get("tasks"))
+    work_summary = cast(dict[str, Any] | None, data.get("work"))
+    stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
+    stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
     alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
@@ -1250,9 +1302,12 @@ def build_brief(
         and not active_migs
         and not alembic_warns
         and not any_behind
+        and not stuck_threads
+        and not stale_wts
         and unclaimed < 20
         and not (team and team["decisions"])
         and not task_summary
+        and not work_summary
     ):
         return "", data
 
@@ -1318,6 +1373,26 @@ def build_brief(
         lines.append(
             f"Tasks: {task_summary['in_progress']} in_progress, {task_summary['ready']} ready{nxt}."
         )
+    if work_summary:
+        unsync = (
+            f", {work_summary['unsynced']} pending sync"
+            if work_summary.get("unsynced")
+            else ""
+        )
+        lines.append(
+            f"Work: {work_summary['active_count']} active ({work_summary['top_id']}: "
+            f"{work_summary['top_title']} [{work_summary['top_status']}]{unsync})."
+        )
+    if stuck_threads:
+        st_str = ", ".join(
+            f"{s['thread_id']} ({s['consecutive_failures']} fails)"
+            for s in stuck_threads[:2]
+        )
+        lines.append(f"Watchdog stuck thread(s): {st_str}.")
+    if stale_wts:
+        lines.append(
+            f"Worktree bloat: {len(stale_wts)} stale/merged worktree(s) — inspect via `harness doctor --workspace`."
+        )
     if scratch:
         top = scratch[0]
         lines.append(
@@ -1335,11 +1410,16 @@ def land_check(
     ruleset: Any | None = None,
     include_sensors: bool = True,
     review_packet: bool = False,
+    strict: bool = False,
+    use_receipt: bool = True,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits on a shared checkout."""
+    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
+    from harness_core import consult as consult_mod
+    from harness_core import receipts as receipts_mod
     from harness_core import sensors, telemetry
+    from harness_core import verify as verify_mod
     from harness_core.leak.rules import Ruleset
     from harness_core.leak.scan import scan_tree
 
@@ -1396,11 +1476,79 @@ def land_check(
             for h in scan_result.hits
         ]
 
-    sensor_findings = (
-        [f.to_dict() for f in sensors.scan_paths(ws, existing)]
-        if include_sensors and existing
-        else []
-    )
+    # Check for a fresh passing verification receipt & review receipt for this exact tree SHA.
+    receipt_info: dict[str, Any] | None = None
+    review_receipt: dict[str, Any] | None = None
+    verify_steps: list[dict[str, Any]] = []
+    receipt_hit = False
+    if existing and use_receipt:
+        fp = receipts_mod.compute_tree_fingerprint(ws, existing)
+        review_receipt = receipts_mod.latest_review_receipt(
+            config, ws, repo=fp.repo, tree_sha=fp.tree_sha
+        )
+        cached = receipts_mod.lookup_fresh_receipt(
+            config, ws, fingerprint=fp, require_tests=strict, now=now
+        )
+        if cached is not None:
+            receipt_hit = True
+            receipt_info = {
+                "receipt_id": cached["receipt_id"],
+                "tree_sha": cached["tree_sha"],
+                "run_tests": cached["run_tests"],
+                "verified_at": cached["created_at"],
+                "cached": True,
+            }
+            sensor_findings = list(cached["sensor_findings"]) if include_sensors else []
+            verify_steps = list(cached["steps"])
+        else:
+            sensor_findings = (
+                [f.to_dict() for f in sensors.scan_paths(ws, existing)]
+                if include_sensors
+                else []
+            )
+            if strict and not collisions and not leak_hits and not sensor_findings:
+                vrep = verify_mod.verify_changed(
+                    config, ws, actor, existing, run_tests=True, use_cache=False
+                )
+                verify_steps = cast(list[dict[str, Any]], vrep.get("steps", []))
+                if vrep.get("receipt_id"):
+                    v_rcpt = cast(dict[str, Any], vrep.get("receipt") or {})
+                    receipt_info = {
+                        "receipt_id": vrep["receipt_id"],
+                        "tree_sha": vrep["tree_sha"],
+                        "run_tests": bool(v_rcpt.get("run_tests", False)),
+                        "verified_at": int(time.time()) if now is None else now,
+                        "cached": False,
+                    }
+                if not vrep["ok"]:
+                    sensor_findings = cast(
+                        list[dict[str, Any]],
+                        vrep.get("sensor_findings", sensor_findings),
+                    )
+    else:
+        sensor_findings = (
+            [f.to_dict() for f in sensors.scan_paths(ws, existing)]
+            if include_sensors and existing
+            else []
+        )
+
+    policy = consult_mod.load_policy(ws)
+    high_risk = consult_mod.match_high_risk_paths(targets, policy)
+    consult_target = consult_mod.pick_reviewer_target(ws)
+    consult_suggestion = ""
+    if high_risk:
+        consult_suggestion = (
+            f"High-risk path(s) touched ({', '.join(high_risk[:3])}): "
+            f"run `harness consult` for a read-only {consult_target['reviewer_provider']} "
+            f"({consult_target['reviewer_model']}) architecture-aware review via `delegate_task`."
+        )
+    same_provider_warning = ""
+    if review_receipt is not None and not review_receipt.get("cross_provider", True):
+        same_provider_warning = (
+            f"Review receipt {review_receipt['review_id']} used the same provider "
+            f"({review_receipt['reviewer_provider']}) as the author ({review_receipt['author_provider']}); "
+            f"prefer an opposite-provider review via `harness consult` ({consult_target['reviewer_provider']})."
+        )
 
     repos = _all_repo_statuses(ws)
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}
@@ -1408,7 +1556,20 @@ def land_check(
     unrelated_dirty = sum(1 for p in dirty_by_path if p not in target_set)
     scratch = scratch_warnings(shm_root=shm_root, warn_mb=int(cfg["scratch_warn_mb"]))
 
-    ok = bool(targets) and not collisions and not leak_hits and not sensor_findings
+    steps_ok = all(bool(s.get("ok", True)) for s in verify_steps)
+    ok = (
+        bool(targets)
+        and not collisions
+        and not leak_hits
+        and not sensor_findings
+        and (not strict or (steps_ok and receipt_info is not None))
+    )
+    actionable_failures = receipts_mod.format_actionable_failures(
+        collisions=collisions,
+        leak_hits=leak_hits,
+        sensor_findings=sensor_findings,
+        failed_steps=verify_steps,
+    )
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
     if targets:
         telemetry.record(
@@ -1423,6 +1584,9 @@ def land_check(
                 "leaks": len(leak_hits),
                 "sensors": len(sensor_findings),
                 "review_packet": review_packet,
+                "strict": strict,
+                "receipt_hit": receipt_hit,
+                "high_risk": bool(high_risk),
             },
             now=now,
         )
@@ -1435,6 +1599,15 @@ def land_check(
         "collisions": collisions,
         "leak_hits": leak_hits,
         "sensor_findings": sensor_findings,
+        "actionable_failures": actionable_failures,
+        "receipt": receipt_info,
+        "review_receipt": review_receipt,
+        "high_risk_paths": high_risk,
+        "consult_target": consult_target,
+        "consult_suggestion": consult_suggestion,
+        "same_provider_review_warning": same_provider_warning,
+        "steps": verify_steps,
+        "strict": strict,
         "unrelated_dirty_count": unrelated_dirty,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
@@ -1449,8 +1622,9 @@ def build_review_packet(
     report: dict[str, Any],
     *,
     max_diff_chars: int = 24_000,
+    context: dict[str, Any] | None = None,
 ) -> str:
-    """Emit a leak-screened, author-conclusion-free cold review packet for cross-model critique."""
+    """Emit a leak-screened, context-rich cross-provider review packet with codebase & architecture access."""
     ws = workspace.resolve()
     targets = cast(list[str], report.get("targets", []))
     repos = sorted(discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -1503,21 +1677,44 @@ def build_review_packet(
         except OSError, subprocess.SubprocessError:
             continue
 
+    # Discover top-level architecture/repo docs when caller did not pre-attach context.
+    arch_docs: list[str] = []
+    if context is not None:
+        arch_docs = cast(list[str], context.get("architecture_docs", []))
+    else:
+        for base in [ws, *repos[:3]]:
+            for name in (
+                "AGENTS.md",
+                "ARCHITECTURE.md",
+                "DESIGN.md",
+                "CLAUDE.md",
+                "README.md",
+            ):
+                cand = base / name
+                if cand.is_file():
+                    rel = cand.relative_to(ws).as_posix()
+                    if rel not in arch_docs:
+                        arch_docs.append(rel)
+
     lines = [
-        "# Cold Cross-Model Review Packet",
+        "# Cross-Provider Architecture-Aware Review Packet",
         "",
-        "## Independent Review Rubric (Author Framing Omitted)",
-        "- Inspect the diff below cold without assuming correctness.",
-        "- Challenge assumptions, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation.",
-        "- Cite exact `file:line` for every finding. Distinguish confirmed defects from open questions.",
+        "## Independent Review Rubric (Full Codebase & Architecture Access)",
+        f"- Full read-only codebase access: `{ws}` — read surrounding source files, architecture docs, callers, schemas, and tests rather than reviewing the diff in isolation.",
+        "- Stay independent of author conclusions: verify requirements, architectural fit, edge cases, concurrency, error paths, scale (1 vs 1,000 items), and security/tenant isolation directly in code.",
+        "- Cite exact `file:line` for every finding. Distinguish confirmed defects from architectural trade-offs and open questions.",
         "",
         "## Target Scope",
-        f"- Workspace: `{ws.name}`",
+        f"- Workspace: `{ws.name}` (`{ws}`)",
         f"- Files ({len(targets)}): " + ", ".join(f"`{t}`" for t in targets),
         f"- Pre-landing checks: `ok={report['ok']}`, collisions={len(cast(list[Any], report['collisions']))}, "
         f"leaks={len(cast(list[Any], report['leak_hits']))}, "
         f"arch_sensors={len(cast(list[Any], report.get('sensor_findings', [])))}",
     ]
+    if arch_docs and context is None:
+        lines.append(
+            "- Architecture & repo docs: " + ", ".join(f"`{d}`" for d in arch_docs[:10])
+        )
     sensor_list = cast(list[dict[str, Any]], report.get("sensor_findings", []))
     if sensor_list:
         lines.append("")
@@ -1526,6 +1723,26 @@ def build_review_packet(
             lines.append(
                 f"- `{sf['rule']}` at `{sf['path']}:{sf['line']}`: {sf['message']} Fix: {sf['fix']}"
             )
+    consult_target = cast(dict[str, Any] | None, report.get("consult_target"))
+    if consult_target and consult_target.get("target"):
+        lines.append("")
+        lines.append(
+            "## Recommended Opposite-Provider Reviewer (`delegate_task` target)"
+        )
+        lines.append(
+            f"- Author provider: `{consult_target.get('author_provider', 'unknown')}` -> "
+            f"Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)"
+        )
+        lines.append("```json")
+        lines.append(json.dumps(consult_target["target"], indent=2))
+        lines.append("```")
+    high_risk_list = cast(list[str], report.get("high_risk_paths", []))
+    if high_risk_list:
+        lines.append("")
+        lines.append(
+            f"## High-Risk Paths Touched ({len(high_risk_list)}): "
+            + ", ".join(f"`{p}`" for p in high_risk_list[:8])
+        )
     lines.append("")
     lines.append("## Path-Scoped Diff")
     lines.append("```diff")
@@ -1662,11 +1879,17 @@ def _merge_pending_notice(
     collision_text: str,
     clean_paths: Sequence[str],
     hit_notices: dict[str, str],
+    watchdog_text: str = "",
 ) -> None:
     """Merge deferred advisory notices for Antigravity PreInvocation and clear fixed paths."""
-    if not collision_text and not hit_notices and not clean_paths:
+    if not collision_text and not hit_notices and not clean_paths and not watchdog_text:
         return
-    if not collision_text and not hit_notices and not slot.is_file():
+    if (
+        not collision_text
+        and not hit_notices
+        and not watchdog_text
+        and not slot.is_file()
+    ):
         return
     files.ensure_private_dir(slot.parent, base=state)
 
@@ -1690,12 +1913,25 @@ def _merge_pending_notice(
             whispers.pop(cp, None)
         for hp, msg in hit_notices.items():
             whispers[hp] = msg
+        raw_wd = cur.get("watchdog")
+        wd_list: list[str] = (
+            [w for w in raw_wd if isinstance(w, str)]
+            if isinstance(raw_wd, list)
+            else []
+        )
+        if watchdog_text and watchdog_text not in wd_list:
+            wd_list.append(watchdog_text)
         # Cap stored notices so pending state stays bounded.
         trimmed_cols = cast(list[files.JSON], cols[-3:])
         trimmed_whispers: dict[str, files.JSON] = {
             k: v for k, v in list(whispers.items())[-5:]
         }
-        return {"collisions": trimmed_cols, "whispers": trimmed_whispers}
+        trimmed_wd = cast(list[files.JSON], wd_list[-2:])
+        return {
+            "collisions": trimmed_cols,
+            "whispers": trimmed_whispers,
+            "watchdog": trimmed_wd,
+        }
 
     files.update_state(slot, _update, timeout_s=1.0)
 
@@ -1716,9 +1952,53 @@ def _drain_pending_notice(slot: Path) -> str:
         parts.extend(
             v.strip() for v in whispers.values() if isinstance(v, str) and v.strip()
         )
+    wd = record.get("watchdog")
+    if isinstance(wd, list):
+        parts.extend(w.strip() for w in wd if isinstance(w, str) and w.strip())
     if parts:
         files.update_state(slot, lambda _: {}, timeout_s=1.0)
     return "\n\n".join(parts)
+
+
+def _tool_failed(data: dict[str, Any]) -> bool:
+    """Detect whether a PostToolUse payload represents a failed tool call."""
+    if data.get("error") or data.get("is_error") is True:
+        return True
+    resp = data.get("tool_response")
+    if isinstance(resp, dict):
+        typed = cast(dict[str, Any], resp)
+        if typed.get("is_error") is True or typed.get("error"):
+            return True
+        for key in ("exit_code", "returncode", "exitCode"):
+            val = typed.get(key)
+            if isinstance(val, int) and val != 0:
+                return True
+    elif isinstance(resp, str):
+        low = resp.lstrip().lower()
+        if low.startswith("error:") or (
+            low.startswith("command exited with code ")
+            and not low.startswith("command exited with code 0")
+        ):
+            return True
+    return False
+
+
+def _watchdog_target(
+    workspace: Path, data: dict[str, Any], paths_list: Sequence[str]
+) -> str:
+    if paths_list:
+        return normalize_claim_path(workspace, paths_list[0]) or paths_list[0]
+    cmd = _shell_command_text(data)
+    if cmd:
+        return " ".join(cmd.split())[:100]
+    args = data.get("tool_input")
+    if isinstance(args, dict):
+        typed = cast(dict[str, Any], args)
+        for key in ("file_path", "Path", "path", "url", "query", "pattern"):
+            val = typed.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:100]
+    return ""
 
 
 def _shell_command_text(data: dict[str, Any]) -> str | None:
@@ -1808,7 +2088,10 @@ def context(
     ws = resolve_workspace(start, config=cfg)
 
     if event == "SessionEnd":
+        from harness_core import watchdog as watchdog_mod
+
         release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws)
+        watchdog_mod.clear_thread(cfg, actor.thread_id)
         _session_end_hygiene(cfg, ws)
         return ""
 
@@ -1830,14 +2113,68 @@ def context(
     if event != "PostToolUse":
         return ""
 
+    from harness_core import watchdog as watchdog_mod
+
     paths_list = edited_paths(data)
+    tool_name = str(data.get("tool_name") or "")
+    failed = _tool_failed(data)
+
+    # Resolve target workspace early when an explicit absolute path was edited.
+    target_ws = ws
+    if paths_list:
+        first = Path(paths_list[0])
+        if first.is_absolute():
+            target_ws = resolve_workspace(first.parent, config=cfg)
+
+    watchdog_text = watchdog_mod.record_tool_event(
+        cfg,
+        target_ws,
+        actor,
+        tool_name=tool_name,
+        target=_watchdog_target(target_ws, data, paths_list),
+        failed=failed,
+    )
+
+    if failed:
+        if defer and watchdog_text:
+            _merge_pending_notice(
+                _pending_slot(state, actor.thread_id),
+                state,
+                collision_text="",
+                clean_paths=(),
+                hit_notices={},
+                watchdog_text=watchdog_text,
+            )
+            return ""
+        return watchdog_text
+
     if not paths_list:
         cmd_text = _shell_command_text(data)
         if cmd_text is None or _READONLY_CMD_RE.match(cmd_text):
-            return ""
+            if defer and watchdog_text:
+                _merge_pending_notice(
+                    _pending_slot(state, actor.thread_id),
+                    state,
+                    collision_text="",
+                    clean_paths=(),
+                    hit_notices={},
+                    watchdog_text=watchdog_text,
+                )
+                return ""
+            return watchdog_text
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
-            return ""
+            if defer and watchdog_text:
+                _merge_pending_notice(
+                    _pending_slot(state, actor.thread_id),
+                    state,
+                    collision_text="",
+                    clean_paths=(),
+                    hit_notices={},
+                    watchdog_text=watchdog_text,
+                )
+                return ""
+            return watchdog_text
     # If the edited path lives inside a different workspace than cwd (e.g. agent-harness
     # edited from agent-teams-plugin), resolve the workspace from the edited file itself!
     first = Path(paths_list[0])
@@ -1868,10 +2205,11 @@ def context(
             collision_text=collision_text,
             clean_paths=clean_paths,
             hit_notices=hit_notices,
+            watchdog_text=watchdog_text,
         )
         return ""
 
-    parts = [p for p in (collision_text, whisper_text) if p]
+    parts = [p for p in (collision_text, whisper_text, watchdog_text) if p]
     return "\n\n".join(parts)
 
 
@@ -1882,21 +2220,22 @@ def acp_context(
     *,
     config: paths.HarnessPaths | None = None,
 ) -> str:
-    """ACP adapter for Antigravity: PostToolUse records claims + AST whispers, PreInvocation/SessionStart injects."""
+    """ACP adapter for Antigravity: PostToolUse records claims + AST whispers + watchdog, PreInvocation/SessionStart injects."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
     cwd = payload.get("cwd")
     if event == "PostToolUse":
         call = payload.get("toolCall")
-        if payload.get("error") or not isinstance(call, dict):
+        if not isinstance(call, dict):
             return ""
         typed_call = cast(dict[str, Any], call)
         name = typed_call.get("name")
-        if name not in ("write_file", "edit_file", "run_command"):
-            return ""
         args = typed_call.get("args")
         if not isinstance(args, dict):
+            args = {}
+        err = payload.get("error")
+        if not err and name not in ("write_file", "edit_file", "run_command"):
             return ""
         context(
             event,
@@ -1904,8 +2243,10 @@ def acp_context(
                 "hook_event_name": event,
                 "session_id": sid,
                 "cwd": cwd,
-                "tool_name": name,
+                "tool_name": str(name or ""),
                 "tool_input": args,
+                "error": err,
+                "tool_response": payload.get("toolResponse"),
             },
             state,
             defer=True,

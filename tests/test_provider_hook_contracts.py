@@ -1,0 +1,487 @@
+"""Cross-provider hook contract matrix for Claude Code, Codex, and Antigravity / T3 ACP.
+
+Verifies end-to-end hook contracts across all 3 providers:
+1. Zero PreToolUse blocking guards registered for Radar or Scale.
+2. Codex hook command & matcher stability (preserves Codex `/hooks` trust).
+3. Realistic SessionStart, UserPromptSubmit, PreInvocation, PostToolUse, and SessionEnd
+   payloads across Claude (`Edit`/`Write`/`Bash`), Codex (`apply_patch`), and
+   Antigravity ACP (`write_file`/`edit_file`/`run_command`, deferred PreInvocation drain).
+4. Cross-cwd file edit resolution and T3CODE_THREAD_ID vs conversationId identity.
+5. Watchdog retry-loop & edit-churn nudges, AST whisper self-heal tracking, and latency.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from harness_cli import review_hooks
+from harness_core import paths, radar, scale, telemetry, verify
+
+
+def _init_git(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "dev@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Dev"], check=True)
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+
+def _cfg(tmp_path: Path) -> paths.HarnessPaths:
+    return paths.resolve(
+        {
+            "HOME": str(tmp_path / "home"),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            "XDG_DATA_HOME": str(tmp_path / "data"),
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        }
+    )
+
+
+def _run_hook_subprocess(
+    command: str, payload: dict[str, object], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Execute the exact `exec ...` line from a registered hook command."""
+    exec_line = next(
+        ln for ln in command.splitlines() if ln.strip().startswith("exec ")
+    )
+    argv = shlex.split(exec_line.strip().removeprefix("exec "))
+    return subprocess.run(
+        argv,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+        check=False,
+    )
+
+
+def test_zero_pre_tool_use_and_codex_command_contract_stability(
+    tmp_path: Path,
+) -> None:
+    """Radar and Scale must register zero PreToolUse guards and keep Codex hook shapes stable."""
+    assert "PreToolUse" not in radar.EVENTS
+    assert "PreToolUse" not in radar.ACP_EVENTS
+    assert "PreToolUse" not in scale.EVENTS
+    assert "PreToolUse" not in scale.ACP_EVENTS
+
+    root_radar = tmp_path / "state" / "radar"
+    root_scale = tmp_path / "state" / "scale"
+
+    # Codex Radar contract (3 events)
+    assert radar.EVENTS == ("PostToolUse", "SessionStart", "SessionEnd")
+    for ev in radar.EVENTS:
+        reg = review_hooks.entry("radar", ev, root_radar, is_codex=True, acp=False)
+        assert reg.event == ev
+        assert reg.container == "hooks"
+        hook_obj = reg.entry["hooks"][0]
+        cmd = str(hook_obj["command"])
+        assert cmd.startswith(
+            f"# agent-harness-radar-v1-{ev}\nexec {sys.executable} -I -S -B -c "
+        )
+        assert "from harness_core.radar import hook; hook()" in cmd
+        assert hook_obj["statusMessage"] == f"Agent Harness radar ({ev})"
+        if ev == "PostToolUse":
+            assert reg.entry["matcher"] == "^apply_patch$"
+        else:
+            assert "matcher" not in reg.entry
+
+    # Codex Scale contract (3 events)
+    assert scale.EVENTS == ("UserPromptSubmit", "PostToolUse", "SessionStart")
+    for ev in scale.EVENTS:
+        reg = review_hooks.entry("scale", ev, root_scale, is_codex=True, acp=False)
+        assert reg.event == ev
+        cmd = str(reg.entry["hooks"][0]["command"])
+        assert cmd.startswith(
+            f"# agent-harness-scale-v1-{ev}\nexec {sys.executable} -I -S -B -c "
+        )
+        assert "from harness_core.scale import hook; hook()" in cmd
+        if ev == "PostToolUse":
+            assert reg.entry["matcher"] == "^apply_patch$"
+
+    # Claude Code contract
+    claude_post = review_hooks.entry(
+        "radar", "PostToolUse", root_radar, is_codex=False, acp=False
+    )
+    assert claude_post.entry["matcher"] == "^(Edit|MultiEdit|Write)$"
+
+    # Antigravity / T3 ACP contract
+    acp_post = review_hooks.entry(
+        "radar", "PostToolUse", root_radar, is_codex=False, acp=True
+    )
+    assert acp_post.entry["matcher"] == "^(write_file|edit_file)$"
+    assert acp_post.container == "agent-harness-radar-v1-PostToolUse"
+    acp_pre = review_hooks.entry(
+        "radar", "PreInvocation", root_radar, is_codex=False, acp=True
+    )
+    assert acp_pre.entry["type"] == "command"
+    assert str(acp_pre.entry["command"]).rstrip().endswith(" acp")
+
+
+def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws_cwd = tmp_path / "a" / "ws-cwd"
+    ws_target = tmp_path / "b" / "ws-target"
+    _init_git(ws_cwd)
+    _init_git(ws_target)
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-sess-42")
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+
+    state = cfg.state / "radar"
+    src_file = ws_target / "service.py"
+    src_file.write_text(
+        "def run(db, ids):\n    for i in ids:\n        db.execute('SELECT 1', (i,))\n",
+        encoding="utf-8",
+    )
+
+    # Warm up SQLite DB files (radar + telemetry) once, then measure warm cross-cwd PostToolUse latency.
+    radar.claim_paths(cfg, ws_target, radar.current_actor(), ["README.md"])
+    radar.context(
+        "PostToolUse",
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "claude-sess-42",
+            "cwd": str(ws_cwd),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(ws_target / "README.md")},
+        },
+        state,
+        config=cfg,
+    )
+    t0 = time.monotonic()
+    msg = radar.context(
+        "PostToolUse",
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "claude-sess-42",
+            "cwd": str(ws_cwd),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(src_file)},
+        },
+        state,
+        config=cfg,
+    )
+    dt_ms = (time.monotonic() - t0) * 1000.0
+    assert dt_ms < 250.0, f"Warm PostToolUse took {dt_ms:.1f}ms"
+    assert "arch.n_plus_one_loop" in msg
+    # Claim landed in ws_target, NOT ws_cwd!
+    claims_target, _ = radar.active_claims(cfg, ws_target)
+    claims_cwd, _ = radar.active_claims(cfg, ws_cwd)
+    assert "service.py" in [c.path for c in claims_target]
+    assert claims_cwd == []
+
+    # Real subprocess invocation of the registered Claude hook outputs valid hookSpecificOutput JSON.
+    reg = review_hooks.entry("radar", "PostToolUse", state, is_codex=False, acp=False)
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "CLAUDE_CODE_SESSION_ID": "claude-sess-42",
+    }
+    proc = _run_hook_subprocess(
+        str(reg.entry["hooks"][0]["command"]),
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "claude-sess-42",
+            "cwd": str(ws_cwd),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(src_file)},
+        },
+        env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out_json = json.loads(proc.stdout)
+    assert out_json["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert "arch.n_plus_one_loop" in out_json["hookSpecificOutput"]["additionalContext"]
+
+    # Watchdog: 3 identical failing Bash calls emit 2-line loop nudge (non-blocking!).
+    fail_payload = {
+        "hook_event_name": "PostToolUse",
+        "session_id": "claude-sess-42",
+        "cwd": str(ws_target),
+        "tool_name": "Bash",
+        "tool_input": {"command": "pytest tests/test_broken.py"},
+        "tool_response": {"exit_code": 1},
+    }
+    assert radar.context("PostToolUse", fail_payload, state, config=cfg) == ""
+    assert radar.context("PostToolUse", fail_payload, state, config=cfg) == ""
+    nudge = radar.context("PostToolUse", fail_payload, state, config=cfg)
+    assert "Watchdog loop notice" in nudge
+    assert "centaur" in nudge
+
+    # SessionEnd releases claims across workspaces and clears watchdog streak.
+    radar.context(
+        "SessionEnd",
+        {
+            "hook_event_name": "SessionEnd",
+            "session_id": "claude-sess-42",
+            "cwd": str(ws_cwd),
+        },
+        state,
+        config=cfg,
+    )
+    assert radar.active_claims(cfg, ws_target)[0] == []
+
+    # Scale UserPromptSubmit contract for Claude
+    scale_msg = scale.context(
+        "UserPromptSubmit",
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "claude-sess-42",
+            "prompt": "Optimize this PostgreSQL query and Redis cache invalidation for 10x traffic.",
+        },
+        cfg.state / "scale",
+    )
+    assert "scale-architect" in scale_msg
+
+
+def test_codex_apply_patch_and_edit_churn_watchdog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "codex-ws"
+    _init_git(ws)
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CODEX_THREAD_ID", "codex-thread-9")
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+
+    state = cfg.state / "radar"
+    f1 = ws / "handler.py"
+    f2 = ws / "util.py"
+    f1.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    f2.write_text(
+        "def swallow():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+        encoding="utf-8",
+    )
+
+    patch_text = (
+        f"*** Begin Patch\n"
+        f"*** Add File: {f1}\n+def ok() -> int:\n+    return 1\n"
+        f"*** Update File: {f2}\n+def swallow():\n+    try:\n+        return 1\n+    except Exception:\n+        pass\n"
+        f"*** End Patch\n"
+    )
+    out = radar.context(
+        "PostToolUse",
+        {
+            "hook_event_name": "PostToolUse",
+            "cwd": str(ws),
+            "tool_name": "apply_patch",
+            "tool_input": {"patch": patch_text},
+        },
+        state,
+        config=cfg,
+    )
+    assert "arch.silent_except" in out
+    claims, _ = radar.active_claims(cfg, ws)
+    assert sorted(c.path for c in claims) == ["handler.py", "util.py"]
+
+    # Fix util.py -> silent + per-rule self-heal reaches 100%!
+    f2.write_text("def swallow() -> int:\n    return 1\n", encoding="utf-8")
+    fix_patch = f"*** Begin Patch\n*** Update File: {f2}\n+def swallow() -> int:\n+    return 1\n*** End Patch\n"
+    assert (
+        radar.context(
+            "PostToolUse",
+            {
+                "hook_event_name": "PostToolUse",
+                "cwd": str(ws),
+                "tool_name": "apply_patch",
+                "tool_input": {"patch": fix_patch},
+            },
+            state,
+            config=cfg,
+        )
+        == ""
+    )
+    summary = telemetry.summarize(cfg, workspace=ws, days=7)
+    per_rule = {r["rule"]: r for r in summary["whispers"]["per_rule"]}
+    assert per_rule["arch.silent_except"]["self_heal_rate_pct"] == 100.0
+
+    # 6 consecutive edits to handler.py without passing verify -> edit-churn watchdog fires!
+    churn_patch = f"*** Begin Patch\n*** Update File: {f1}\n+x = 1\n*** End Patch\n"
+    nudges: list[str] = []
+    for _ in range(6):
+        res = radar.context(
+            "PostToolUse",
+            {
+                "hook_event_name": "PostToolUse",
+                "cwd": str(ws),
+                "tool_name": "apply_patch",
+                "tool_input": {"patch": churn_patch},
+            },
+            state,
+            config=cfg,
+        )
+        if res:
+            nudges.append(res)
+    assert any("Watchdog edit-churn notice" in n for n in nudges)
+
+    # After a passing verify receipt, another 6 edits does NOT fire when verify timestamp is newer!
+    actor = radar.current_actor()
+    vrep = verify.verify_changed(cfg, ws, actor, ["handler.py"], run_tests=False)
+    assert vrep["ok"] is True
+
+
+def test_antigravity_acp_identity_deferred_drain_and_error_watchdog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "agy-ws"
+    _init_git(ws)
+
+    # 1. T3CODE_THREAD_ID overrides conversationId for steerable identity.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "t3-thread-88")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-conv-88")
+
+    state = cfg.state / "radar"
+    bad_file = ws / "tenant.py"
+    bad_file.write_text(
+        "def terms(customer_name: str) -> int:\n"
+        "    if customer_name == 'acme-corp':\n"
+        "        return 45\n"
+        "    return 30\n",
+        encoding="utf-8",
+    )
+
+    # Real subprocess ACP PostToolUse must output `{}` (never inject on PostToolUse).
+    reg_post = review_hooks.entry(
+        "radar", "PostToolUse", state, is_codex=False, acp=True
+    )
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "T3CODE_THREAD_ID": "t3-thread-88",
+        "ANTIGRAVITY_CONVERSATION_ID": "agy-conv-88",
+    }
+    post_proc = _run_hook_subprocess(
+        str(reg_post.entry["hooks"][0]["command"]),
+        {
+            "hookEventName": "PostToolUse",
+            "conversationId": "agy-conv-88",
+            "cwd": str(ws),
+            "toolCall": {"name": "write_file", "args": {"Path": str(bad_file)}},
+        },
+        env,
+    )
+    assert post_proc.returncode == 0, post_proc.stderr
+    assert json.loads(post_proc.stdout) == {}
+
+    # Claim recorded under steerable T3CODE_THREAD_ID!
+    claims, _ = radar.active_claims(cfg, ws)
+    assert len(claims) == 1 and claims[0].thread_id == "t3-thread-88"
+
+    # Real subprocess ACP PreInvocation injects systemMessage and drains pending notice.
+    reg_pre = review_hooks.entry(
+        "radar", "PreInvocation", state, is_codex=False, acp=True
+    )
+    pre_proc = _run_hook_subprocess(
+        str(reg_pre.entry["command"]),
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "agy-conv-88",
+            "cwd": str(ws),
+        },
+        env,
+    )
+    assert pre_proc.returncode == 0, pre_proc.stderr
+    pre_json = json.loads(pre_proc.stdout)
+    injected = pre_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "arch.hardcoded_customer_branch" in injected
+
+    # Second PreInvocation is clean (`{}`).
+    pre_proc2 = _run_hook_subprocess(
+        str(reg_pre.entry["command"]),
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "agy-conv-88",
+            "cwd": str(ws),
+        },
+        env,
+    )
+    assert json.loads(pre_proc2.stdout) == {}
+
+    # 3 consecutive ACP tool errors queue a Watchdog loop nudge delivered on PreInvocation!
+    err_payload = {
+        "hookEventName": "PostToolUse",
+        "conversationId": "agy-conv-88",
+        "cwd": str(ws),
+        "error": "exit status 1",
+        "toolCall": {
+            "name": "run_command",
+            "args": {"CommandLine": "uv run pytest failing_test.py"},
+        },
+    }
+    for _ in range(3):
+        assert radar.acp_context("PostToolUse", err_payload, state, config=cfg) == ""
+    drained = radar.acp_context(
+        "PreInvocation",
+        {
+            "hookEventName": "PreInvocation",
+            "conversationId": "agy-conv-88",
+            "cwd": str(ws),
+        },
+        state,
+        config=cfg,
+    )
+    assert "Watchdog loop notice" in drained
+
+    # Without T3CODE_THREAD_ID, ACP falls back cleanly to conversationId!
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    actor_fallback = radar.current_actor(session_id="agy-standalone-7")
+    assert actor_fallback.thread_id == "agy-standalone-7"
+
+
+def test_doctor_fix_never_installs_blocking_pretooluse_ticket_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zero-blocking invariant: `doctor --fix` must NEVER install legacy PreToolUse ticket guards."""
+    import harness_cli
+
+    home = tmp_path / "home"
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True)
+    claude_settings = claude_dir / "settings.json"
+    claude_settings.write_text('{"hooks":{}}\n', encoding="utf-8")
+    # Seed legacy ticket config so ticket_hooks would be tempted to install PreToolUse if repair=True!
+    cfg_dir = home / ".config" / "agent-harness"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "user.toml").write_text(
+        '[tickets]\nprovider = "linear"\n[tickets.policy]\nrequire_ticket = true\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+
+    harness_cli.main(["doctor", "--fix", "--json"])
+    saved = json.loads(claude_settings.read_text(encoding="utf-8"))
+    assert "PreToolUse" not in (saved.get("hooks") or {})

@@ -13,12 +13,27 @@ target (e.g. `origin/qa`) without mutating the working tree during preflight:
 from __future__ import annotations
 
 import ast
+import io
 import re
 import subprocess
+import tarfile
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, cast
 
-from harness_core import leak, locks, paths, radar, sensors, verify
+from harness_core import (
+    consult,
+    gc,
+    leak,
+    locks,
+    paths,
+    radar,
+    receipts,
+    routes,
+    sensors,
+    telemetry,
+    verify,
+)
 from harness_core.errors import HarnessError
 
 
@@ -219,6 +234,87 @@ def _inspect_range_migrations(
     }
 
 
+def _scan_commit_sensors(
+    repo: Path, source_sha: str, changed_files: list[str]
+) -> tuple[list[dict[str, Any]], str]:
+    """Run AST sensors on existing committed files from `source_sha` via one batched `git archive` call.
+
+    Returns `(findings, scan_error)`. Distinguishes scanner failures from clean scans so deleted files
+    or archive errors can never silently bypass verification.
+    """
+    scannable = [
+        p
+        for p in changed_files
+        if Path(p).suffix.lower()
+        in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
+    ]
+    if not scannable:
+        return [], ""
+
+    # Filter out paths deleted in `source_sha` so `git archive` never fails with exit 128 on deleted files!
+    ls = _run_git(repo, ["ls-tree", "-r", "--name-only", source_sha, "--", *scannable])
+    if ls.returncode != 0:
+        return (
+            [],
+            f"git ls-tree failed on {source_sha[:12]}: {(ls.stderr or ls.stdout).strip()[:200]}",
+        )
+    existing_scannable = [ln.strip() for ln in ls.stdout.splitlines() if ln.strip()]
+    if not existing_scannable:
+        return [], ""
+
+    # Include touched Alembic/migrations directories so multi-head analysis sees the full dir.
+    archive_paths: set[str] = set(existing_scannable)
+    for rel in existing_scannable:
+        parts = rel.split("/")
+        if (
+            len(parts) >= 3
+            and parts[-2] == "versions"
+            and parts[-3] in ("alembic", "migrations")
+        ):
+            archive_paths.add(str(Path(rel).parent))
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "archive",
+                "--format=tar",
+                source_sha,
+                "--",
+                *sorted(archive_paths),
+            ],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"git archive failed for AST scan on {source_sha[:12]}: {exc}"
+    if proc.returncode != 0 or not proc.stdout:
+        err_msg = (proc.stderr or b"").decode("utf-8", errors="replace").strip()[:200]
+        return (
+            [],
+            f"git archive exited {proc.returncode} on {source_sha[:12]}: {err_msg or 'empty archive'}",
+        )
+    with TemporaryDirectory(prefix="harness-land-ast-") as tmp:
+        root = Path(tmp)
+        try:
+            with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
+                tf.extractall(root, filter="data")
+        except (tarfile.TarError, OSError) as exc:
+            return (
+                [],
+                f"failed to extract archive for AST scan on {source_sha[:12]}: {exc}",
+            )
+        cfg_file = repo / ".harness-sensors.json"
+        if cfg_file.is_file():
+            try:
+                (root / ".harness-sensors.json").write_bytes(cfg_file.read_bytes())
+            except OSError:
+                pass
+        return [f.to_dict() for f in sensors.scan_paths(root, existing_scannable)], ""
+
+
 def land_branch(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -230,6 +326,8 @@ def land_branch(
     rechain_migrations: bool = False,
     run_tests: bool = False,
     apply: bool = False,
+    cleanup: bool = False,
+    check_callers: bool = False,
     ruleset: leak.Ruleset | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
@@ -293,20 +391,106 @@ def land_branch(
                     }
                 )
 
-    # AST sensors against source worktree if available, else check added/modified files via blob check.
+    # AST sensors always run on changed files (worktree on disk OR committed tree via batched git archive).
     sensor_findings: list[dict[str, Any]] = []
-    scan_root = source_wt if source_wt is not None else repo
-    if source_wt is not None and changed_files:
-        sensor_findings = [
-            f.to_dict() for f in sensors.scan_paths(scan_root, changed_files)
-        ]
+    sensor_scan_error = ""
+    if changed_files:
+        if source_wt is not None:
+            existing_wt = [p for p in changed_files if (source_wt / p).is_file()]
+            sensor_findings = [
+                f.to_dict() for f in sensors.scan_paths(source_wt, existing_wt)
+            ]
+        else:
+            sensor_findings, sensor_scan_error = _scan_commit_sensors(
+                repo, source_sha, changed_files
+            )
 
-    # Optional verify-changed in source worktree.
+    # Check or compute deterministic Tree-SHA verification receipt & review receipt.
+    cached_receipt: dict[str, Any] | None = None
+    review_receipt: dict[str, Any] | None = None
     verify_report: dict[str, Any] | None = None
-    if run_tests and source_wt is not None and changed_files:
-        verify_report = verify.verify_changed(
-            config, source_wt, actor, changed_files, run_tests=True
+    missing_tests_error = ""
+    source_tree_sha = receipts.git_tree_sha_for_commit(repo, source_sha)
+    if source_tree_sha:
+        review_receipt = receipts.latest_review_receipt(
+            config, ws, repo=repo_key, tree_sha=source_tree_sha
         )
+    if source_wt is not None and changed_files:
+        fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
+        if review_receipt is None:
+            review_receipt = receipts.latest_review_receipt(
+                config, source_wt, repo=fp.repo, tree_sha=fp.tree_sha
+            )
+        if run_tests:
+            verify_report = verify.verify_changed(
+                config, source_wt, actor, changed_files, run_tests=True, use_cache=True
+            )
+            cached_receipt = verify_report.get("receipt")
+            if verify_report.get("ok") and not (
+                cached_receipt and receipts.receipt_has_executed_tests(cached_receipt)
+            ):
+                missing_tests_error = (
+                    "--run-tests executed zero test steps for "
+                    f"{source_label} ({source_sha[:12]})."
+                )
+        else:
+            cached_receipt = receipts.lookup_fresh_receipt(
+                config, source_wt, fingerprint=fp, require_tests=False
+            )
+    elif run_tests and changed_files:
+        # Never silently skip `--run-tests` for branch/SHA sources without a worktree!
+        # Accept a fresh verified `run_tests=True` receipt covering the EXACT changed files + policy + tree SHA, or reject loudly.
+        if source_tree_sha:
+            expected_targets_hash = receipts.targets_hash_for(changed_files)
+            cached_receipt = receipts.lookup_latest_receipt_by_tree(
+                config,
+                ws,
+                repo=repo_key,
+                tree_sha=source_tree_sha,
+                targets_hash=expected_targets_hash,
+                require_tests=True,
+            )
+        if cached_receipt is None:
+            missing_tests_error = (
+                "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
+                f"with executed tests covering {len(changed_files)} changed file(s) for "
+                f"{source_label} ({source_sha[:12]})."
+            )
+
+    review_policy = consult.load_policy(ws)
+    high_risk = consult.match_high_risk_paths(changed_files, review_policy)
+    consult_target = consult.pick_reviewer_target(ws)
+    warnings: list[str] = []
+    same_provider_warning = ""
+    if review_receipt is not None and not review_receipt.get("cross_provider", True):
+        same_provider_warning = (
+            f"Review {review_receipt['review_id']} came from the same provider "
+            f"({review_receipt['reviewer_provider']}) as author ({review_receipt['author_provider']}); "
+            f"recommend opposite-provider review via `harness consult` ({consult_target['reviewer_provider']})."
+        )
+        warnings.append(same_provider_warning)
+    if high_risk and (
+        review_receipt is None or not review_receipt.get("cross_provider")
+    ):
+        warnings.append(
+            f"High-risk path(s) touched ({', '.join(high_risk[:3])}) without cross-provider review receipt — "
+            f"run `harness consult` ({consult_target['reviewer_provider']} / {consult_target['reviewer_model']})."
+        )
+
+    caller_drift: dict[str, Any] | None = None
+    if check_callers and changed_files:
+        caller_drift = routes.check_route_callers(
+            ws,
+            backend_repo=repo_key,
+            backend_ref=source_sha,
+            base_ref=target_ref,
+        )
+        broken = cast(list[dict[str, Any]], caller_drift.get("broken_callers", []))
+        if broken:
+            warnings.append(
+                f"FE↔BE route caller drift: {len(broken)} frontend call site(s) do not match mounted backend routes "
+                f"(e.g. {broken[0]['file']}:{broken[0]['line']} -> {broken[0]['call_path']})."
+            )
 
     verdict = "READY"
     reasons: list[str] = []
@@ -319,9 +503,15 @@ def land_branch(
     if leak_hits:
         verdict = "BLOCKED"
         reasons.append(f"{len(leak_hits)} secret/private leak hit(s) in range diff.")
+    if sensor_scan_error:
+        verdict = "BLOCKED"
+        reasons.append(f"AST sensor scan failed: {sensor_scan_error}")
     if sensor_findings:
         verdict = "BLOCKED"
         reasons.append(f"{len(sensor_findings)} architectural sensor finding(s).")
+    if missing_tests_error:
+        verdict = "BLOCKED"
+        reasons.append(missing_tests_error)
     if verify_report is not None and not verify_report.get("ok", True):
         verdict = "BLOCKED"
         reasons.append("verify-changed checks failed.")
@@ -334,6 +524,7 @@ def land_branch(
     applied = False
     rechained: list[dict[str, Any]] = []
     apply_error = ""
+    landed_sha = ""
     if apply and ahead > 0 and verdict in ("READY", "NEEDS_RECHAIN"):
         if verdict == "NEEDS_RECHAIN" and not rechain_migrations:
             apply_error = "Migration re-chaining required; re-run with --rechain-migrations --apply."
@@ -350,17 +541,30 @@ def land_branch(
                     _run_git(repo, ["cherry-pick", "--abort"])
                     apply_error = f"git cherry-pick failed: {(cp.stderr or cp.stdout).strip()[:300]}"
                 else:
-                    applied = True
+                    rechain_ok = True
                     if rechain_migrations and migrations["rechain_needed"]:
                         for item in migrations["rechain_needed"]:
                             fpath = repo / item["path"]
-                            if fpath.is_file() and _rewrite_down_revision(
+                            if not fpath.is_file() or not _rewrite_down_revision(
                                 fpath, item["current_down"], item["target_down"]
                             ):
-                                _run_git(repo, ["add", "--", item["path"]])
-                                rechained.append(item)
-                        if rechained:
-                            _run_git(
+                                rechain_ok = False
+                                apply_error = (
+                                    f"Failed to rewrite down_revision in {item['path']} "
+                                    f"({item['current_down']} -> {item['target_down']})."
+                                )
+                                break
+                            add_p = _run_git(repo, ["add", "--", item["path"]])
+                            if add_p.returncode != 0:
+                                rechain_ok = False
+                                apply_error = (
+                                    f"git add failed for rechained migration {item['path']}: "
+                                    f"{(add_p.stderr or add_p.stdout).strip()[:200]}"
+                                )
+                                break
+                            rechained.append(item)
+                        if rechain_ok and rechained:
+                            cm_p = _run_git(
                                 repo,
                                 [
                                     "commit",
@@ -369,21 +573,95 @@ def land_branch(
                                     f"Re-chain Alembic down_revision onto {target_ref} head",
                                 ],
                             )
-                    # Close any reserved migration slots landed by this branch.
-                    for item in migrations["added"]:
-                        locks.close_migration_slot(
-                            config,
-                            ws,
-                            actor,
-                            item["revision"],
-                            repo_rel=repo_key,
-                            status="landed",
-                            force=True,
+                            if cm_p.returncode != 0:
+                                rechain_ok = False
+                                apply_error = (
+                                    "git commit failed for rechained migrations: "
+                                    f"{(cm_p.stderr or cm_p.stdout).strip()[:200]}"
+                                )
+                    # UNCONDITIONALLY verify resulting Alembic graph on HEAD whenever ANY migration was added!
+                    if rechain_ok and migrations["added"]:
+                        touched_dirs = sorted(
+                            {str(Path(it["path"]).parent) for it in migrations["added"]}
                         )
-                    verdict = "LANDED"
+                        for vdir in touched_dirs:
+                            _, new_heads = locks.git_alembic_graph_at_ref(
+                                repo, vdir, "HEAD"
+                            )
+                            if len(new_heads) != 1:
+                                rechain_ok = False
+                                apply_error = (
+                                    f"Post-land Alembic graph in {vdir} is not linear "
+                                    f"(heads={list(new_heads)})."
+                                )
+                                break
+                    if rechain_ok:
+                        applied = True
+                        head_p = _run_git(repo, ["rev-parse", "HEAD"])
+                        if head_p.returncode == 0:
+                            landed_sha = head_p.stdout.strip()[:12]
+                        # Close any reserved migration slots landed by this branch.
+                        for item in migrations["added"]:
+                            locks.close_migration_slot(
+                                config,
+                                ws,
+                                actor,
+                                item["revision"],
+                                repo_rel=repo_key,
+                                status="landed",
+                                force=True,
+                            )
+                        verdict = "LANDED"
+                    else:
+                        verdict = "BLOCKED"
+
+    cleanup_report: dict[str, Any] | None = None
+    if applied and cleanup:
+        cleanup_report = gc.cleanup_worktrees_and_branches(
+            ws,
+            include_worktrees=(source_wt is not None),
+            include_branches=True,
+            apply=True,
+            only_repo=repo,
+            only_worktree=source_wt,
+            only_branch=source_label,
+            landed_branch_oid=source_sha,
+        )
+
+    failed_steps: list[dict[str, Any]] = (
+        cast(list[dict[str, Any]], verify_report.get("steps", []))
+        if verify_report is not None
+        else []
+    )
+    actionable = receipts.format_actionable_failures(
+        leak_hits=leak_hits,
+        sensor_findings=sensor_findings,
+        failed_steps=failed_steps,
+        conflicts=conflicts,
+    )
+    ok = verdict in ("READY", "UP_TO_DATE", "LANDED") and not apply_error
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "land_branch",
+        ok=ok,
+        count=len(changed_files),
+        meta={
+            "verdict": verdict,
+            "applied": applied,
+            "conflicts": len(conflicts),
+            "leaks": len(leak_hits),
+            "sensors": len(sensor_findings),
+            "receipt_hit": bool(
+                (verify_report and verify_report.get("cached"))
+                or (verify_report is None and cached_receipt is not None)
+            ),
+        },
+    )
 
     return {
-        "ok": verdict in ("READY", "UP_TO_DATE", "LANDED") and not apply_error,
+        "ok": ok,
         "verdict": verdict,
         "reasons": reasons,
         "repo": repo_key,
@@ -391,6 +669,7 @@ def land_branch(
         "source_sha": source_sha[:12],
         "into_ref": target_ref,
         "into_sha": target_sha[:12],
+        "landed_sha": landed_sha,
         "ahead": ahead,
         "behind": behind,
         "commits": [c[:12] for c in commits],
@@ -399,7 +678,28 @@ def land_branch(
         "migrations": migrations,
         "leak_hits": leak_hits,
         "sensor_findings": sensor_findings,
+        "actionable_failures": actionable,
+        "warnings": warnings,
+        "high_risk_paths": high_risk,
+        "review_receipt": review_receipt,
+        "same_provider_review_warning": same_provider_warning,
+        "consult_target": consult_target,
+        "receipt": (
+            {
+                "receipt_id": cached_receipt["receipt_id"],
+                "tree_sha": cached_receipt["tree_sha"],
+                "run_tests": cached_receipt["run_tests"],
+                "verified_at": cached_receipt["created_at"],
+                "cached": bool(
+                    verify_report.get("cached", True) if verify_report else True
+                ),
+            }
+            if cached_receipt is not None
+            else None
+        ),
         "applied": applied,
         "rechained": rechained,
         "apply_error": apply_error,
+        "cleanup": cleanup_report,
+        "caller_drift": caller_drift,
     }

@@ -9,18 +9,22 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    consult,
     evals_api,
     land,
     leak,
     locks,
     paths,
     radar,
+    routes,
     sensors,
     tasks,
     telemetry,
+    work,
 )
 
 from . import private_list
+from . import radar as radar_cli
 
 
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
@@ -50,13 +54,35 @@ def run_stats(argv: Sequence[str]) -> int:
         default=14,
         help="Lookback window in days (default: 14).",
     )
+    cli.add_argument(
+        "--flaky",
+        action="store_true",
+        help="Show focused flaky-test quarantine and repeated-failure offenders.",
+    )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = None if opts.all else _resolve_ws(opts.workspace, config)
     summary = telemetry.summarize(config, workspace=ws, days=opts.days)
     if opts.json:
-        print(json.dumps(summary, indent=2))
+        if opts.flaky:
+            v = cast(dict[str, Any], summary["verify_changed"])
+            print(
+                json.dumps(
+                    {
+                        "scope": summary["scope"],
+                        "days": summary["days"],
+                        "flaky_steps": v.get("flaky_steps", []),
+                        "repeated_failures": v.get("repeated_failures", []),
+                        "flaky_retries": v.get("flaky_retries", {}),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(json.dumps(summary, indent=2))
+    elif opts.flaky:
+        print(telemetry.format_flaky_text(summary))
     else:
         print(telemetry.format_stats_text(summary))
     return 0
@@ -108,6 +134,12 @@ def run_eval(argv: Sequence[str]) -> int:
         help="Optional JSON file mapping {case_id: response_text} to score rubrics.",
     )
 
+    sub.add_parser(
+        "list",
+        parents=[sub_common],
+        help="List all registered regression/rubric eval cases.",
+    )
+
     add_p = sub.add_parser(
         "add-case",
         parents=[sub_common],
@@ -128,8 +160,14 @@ def run_eval(argv: Sequence[str]) -> int:
     )
     add_p.add_argument(
         "--from-git-fix",
-        help="Relative path of a fixed file in the workspace (HEAD=bad_code, working tree=good_code).",
+        help="Relative path of a fixed file in the workspace (HEAD=bad, working tree=good; or use --commit).",
     )
+    add_p.add_argument(
+        "--commit",
+        default="",
+        help="Optional git commit SHA/ref for --from-git-fix (captures commit~1 as bad, commit as good).",
+    )
+    add_p.add_argument("--category", default="regression", help="Case category label.")
     add_p.add_argument("--bad-file", type=Path, help="File containing buggy code.")
     add_p.add_argument("--good-file", type=Path, help="File containing fixed code.")
     add_p.add_argument("--bad-code", help="Inline buggy snippet.")
@@ -157,9 +195,39 @@ def run_eval(argv: Sequence[str]) -> int:
         for_write=(action == "add-case"),
     )
 
+    if action == "list":
+        cases = evals_api.load_cases(cases_path)
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "path": str(cases_path),
+                        "total": len(cases),
+                        "cases": [
+                            {
+                                "id": c.get("id"),
+                                "category": c.get("category", ""),
+                                "sensor_rule": c.get("sensor_rule", ""),
+                                "filename": c.get("filename", ""),
+                            }
+                            for c in cases
+                        ],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"Eval cases ({len(cases)} in {cases_path}):")
+            for c in cases:
+                rule = c.get("sensor_rule") or "rubric-only"
+                print(f"  - {c.get('id')} [{c.get('category', 'general')}] ({rule})")
+        return 0
+
     if action == "add-case":
         if opts.from_git_fix:
-            bad_code, good_code = evals_api.extract_git_fix_pair(ws, opts.from_git_fix)
+            bad_code, good_code = evals_api.extract_git_fix_pair(
+                ws, opts.from_git_fix, commit=opts.commit
+            )
             filename = opts.filename or opts.from_git_fix
         else:
             if opts.bad_file is not None:
@@ -189,6 +257,7 @@ def run_eval(argv: Sequence[str]) -> int:
             bad_code=bad_code,
             good_code=good_code,
             prompt=opts.prompt,
+            category=opts.category,
             replace=opts.replace,
         )
         if as_json:
@@ -222,11 +291,23 @@ def run_eval(argv: Sequence[str]) -> int:
         print(json.dumps(report, indent=2))
     else:
         status = "OK" if report["ok"] else "FAILED"
-        print(f"evals: {status} ({len(report['results'])} case(s) from {cases_path})")
+        rate = (
+            f" — {report['passed']}/{report['checked']} ({report['pass_rate_pct']}%)"
+            if "pass_rate_pct" in report
+            else ""
+        )
+        print(
+            f"evals: {status} ({len(report['results'])} case(s){rate} from {cases_path})"
+        )
         for row in report["results"]:
             ok = row.get("passed", row.get("ok"))
+            detail = ""
+            if not ok and "caught_bad" in row:
+                detail = (
+                    f" [caught_bad={row['caught_bad']}, clean_good={row['clean_good']}]"
+                )
             print(
-                f"  [{'ok' if ok else 'FAIL'}] {row['id']} ({row.get('rule', 'rubric')})"
+                f"  [{'ok' if ok else 'FAIL'}] {row['id']} ({row.get('rule', 'rubric')}){detail}"
             )
     return 0 if report["ok"] else 3
 
@@ -552,7 +633,12 @@ def run_lock(argv: Sequence[str]) -> int:
     cli.add_argument("--json", action="store_true", default=False)
     sub = cli.add_subparsers(dest="action")
 
-    sub.add_parser("status", parents=[sub_common], help="List active resource locks.")
+    sub.add_parser(
+        "status",
+        aliases=("list",),
+        parents=[sub_common],
+        help="List active resource locks.",
+    )
 
     acq = sub.add_parser(
         "acquire", parents=[sub_common], help="Atomically acquire or renew a lock."
@@ -664,7 +750,10 @@ def run_migration(argv: Sequence[str]) -> int:
     sub = cli.add_subparsers(dest="action")
 
     sub.add_parser(
-        "status", parents=[sub_common], help="Show active migration slot reservations."
+        "status",
+        aliases=("list",),
+        parents=[sub_common],
+        help="Show active migration slot reservations.",
     )
 
     nxt = sub.add_parser(
@@ -787,12 +876,18 @@ def run_migration(argv: Sequence[str]) -> int:
 
 
 def run_land(argv: Sequence[str]) -> int:
+    # Support `harness land check [paths...]` as a clean alias for `harness land-check`.
+    args_list = list(argv)
+    if args_list and args_list[0] == "check":
+        return radar_cli.run_land_check(args_list[1:])
+
     cli = argparse.ArgumentParser(
         prog="harness land",
-        description="Deterministic Lead landing pipeline for worktree branches (merge-tree conflict check, Alembic re-chain, leak & AST scan).",
+        description="Pre-landing check (`harness land check [paths]`) or deterministic Lead landing pipeline (`harness land <source>`).",
     )
     cli.add_argument(
-        "source", help="Source branch name, commit SHA, or worktree directory path."
+        "source",
+        help="Source branch name, commit SHA, worktree directory path, or 'check' for path-scoped land-check.",
     )
     cli.add_argument(
         "--into",
@@ -807,6 +902,12 @@ def run_land(argv: Sequence[str]) -> int:
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
+        "--work",
+        dest="work_id",
+        default="",
+        help="Optional work-item / Colophon ticket ID to mark landed after --apply succeeds.",
+    )
+    cli.add_argument(
         "--rechain-migrations",
         action="store_true",
         help="Re-chain stale Alembic down_revision onto target head when applying.",
@@ -814,7 +915,7 @@ def run_land(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--run-tests",
         action="store_true",
-        help="Run verify-changed tests in the source worktree.",
+        help="Run verify-changed tests in the source worktree (reuses fresh Tree-SHA receipt).",
     )
     cli.add_argument(
         "--apply",
@@ -822,10 +923,20 @@ def run_land(argv: Sequence[str]) -> int:
         help="Cherry-pick commits onto current checkout after all gates pass (dry-run by default).",
     )
     cli.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="After --apply succeeds, safely prune the merged source worktree and merged branch (never deletes unmerged/protected branches).",
+    )
+    cli.add_argument(
+        "--check-callers",
+        action="store_true",
+        help="Run cross-repo FE↔BE route caller drift check and warn on broken frontend call sites.",
+    )
+    cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
 
-    opts = cli.parse_args(list(argv))
+    opts = cli.parse_args(args_list)
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
@@ -842,15 +953,28 @@ def run_land(argv: Sequence[str]) -> int:
         rechain_migrations=opts.rechain_migrations,
         run_tests=opts.run_tests,
         apply=opts.apply,
+        cleanup=opts.cleanup,
+        check_callers=opts.check_callers,
         ruleset=ruleset,
     )
+    if report["applied"] and opts.work_id:
+        report["work_update"] = work.land_work(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            landed_sha=str(report.get("landed_sha") or report["source_sha"]),
+            ruleset=ruleset,
+        )
     if opts.json:
         print(json.dumps(report, indent=2))
     else:
+        rcpt = cast(dict[str, Any] | None, report.get("receipt"))
+        rcpt_s = f", receipt={rcpt['receipt_id']}" if rcpt else ""
         print(
             f"land ({report['repo']}): {report['verdict']} — {report['source']} ({report['source_sha']}) -> "
             f"{report['into_ref']} ({report['into_sha']}) [+{report['ahead']}/-{report['behind']} commits, "
-            f"{len(report['changed_files'])} file(s)]"
+            f"{len(report['changed_files'])} file(s){rcpt_s}]"
         )
         for reason in report["reasons"]:
             print(f"  - {reason}")
@@ -859,16 +983,583 @@ def run_land(argv: Sequence[str]) -> int:
         for h in report["leak_hits"][:10]:
             print(f"  [leak] {h['path']}:{h['line']}:{h['col']} ({h['pattern']})")
         for sf in report["sensor_findings"][:10]:
-            print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
+            print(
+                f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
+                f"    fix: {sf['fix']}"
+            )
         for rc in report["migrations"]["rechain_needed"]:
             print(
                 f"  [rechain] {rc['path']} ({rc['revision']}): "
                 f"down_revision '{rc['current_down']}' -> '{rc['target_down']}'"
             )
+        for warn in report.get("warnings", []):
+            print(f"  [warning] {warn}")
         if report["apply_error"]:
             print(f"  [apply-error] {report['apply_error']}")
         elif report["applied"]:
             print(
                 f"  Applied {len(report['commits'])} commit(s); rechained={len(report['rechained'])}."
             )
+            cln = cast(dict[str, Any] | None, report.get("cleanup"))
+            if cln is not None:
+                rem_wt = len(cast(list[Any], cln.get("removed_worktrees", [])))
+                del_br = len(cast(list[Any], cln.get("deleted_branches", [])))
+                print(
+                    f"  Post-land cleanup: removed {rem_wt} merged worktree(s), deleted {del_br} merged branch(es)."
+                )
+        drift = cast(dict[str, Any] | None, report.get("caller_drift"))
+        if drift is not None and not drift.get("ok", True):
+            print(f"  {routes.format_caller_drift_text(drift)}")
     return 0 if report["ok"] else 3
+
+
+def run_work(argv: Sequence[str]) -> int:
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument(
+        "--workspace", dest="sub_workspace", type=Path, default=None
+    )
+    sub_common.add_argument(
+        "--json", dest="sub_json", action="store_true", default=False
+    )
+    sub_common.add_argument("--project", dest="sub_project", default="")
+
+    cli = argparse.ArgumentParser(
+        prog="harness work",
+        description="Unified work-item lifecycle backed by Colophon (with offline local cache & leak gating).",
+    )
+    cli.add_argument("--workspace", type=Path, default=None)
+    cli.add_argument("--json", action="store_true", default=False)
+    cli.add_argument("--project", default="")
+    sub = cli.add_subparsers(dest="action")
+
+    st_p = sub.add_parser(
+        "status",
+        aliases=("list",),
+        parents=[sub_common],
+        help="Show Colophon connectivity, local active work, and remote open issues.",
+    )
+    st_p.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Skip fetching remote Colophon issues.",
+    )
+    st_p.add_argument("--limit", type=int, default=25)
+
+    start_p = sub.add_parser(
+        "start",
+        parents=[sub_common],
+        help="Create or bind a Colophon ticket and associate current thread/worktree/branch.",
+    )
+    start_p.add_argument("title", nargs="?", default="", help="Ticket summary/title.")
+    start_p.add_argument(
+        "--ticket",
+        default="",
+        help="Existing Colophon ticket key to bind (e.g. PROJ-42).",
+    )
+    start_p.add_argument("--type", dest="issue_type", default="")
+    start_p.add_argument("--priority", default="")
+    start_p.add_argument("--description", default="")
+    start_p.add_argument(
+        "--files", action="append", help="Target paths to claim in Radar."
+    )
+    start_p.add_argument(
+        "--offline",
+        action="store_true",
+        help="Create locally without contacting Colophon.",
+    )
+
+    ver_p = sub.add_parser(
+        "verify",
+        parents=[sub_common],
+        help="Run Tree-SHA verified checks and link the receipt to the active work item.",
+    )
+    ver_p.add_argument("work_id", nargs="?", default="")
+    ver_p.add_argument("--files", action="append", help="Paths to verify.")
+    ver_p.add_argument("--no-tests", action="store_true")
+    ver_p.add_argument("--no-cache", action="store_true")
+    ver_p.add_argument("--fix", action="store_true")
+
+    subm_p = sub.add_parser(
+        "submit",
+        parents=[sub_common],
+        help="Run pre-landing check with receipt reuse and post leak-screened receipt/review ref to Colophon.",
+    )
+    subm_p.add_argument("work_id", nargs="?", default="")
+    subm_p.add_argument("--files", action="append")
+    subm_p.add_argument("--review-ref", default="")
+    subm_p.add_argument(
+        "--reviewer-provider",
+        default="",
+        help="Optional provider that performed the cross-provider review (recorded in review receipt).",
+    )
+    subm_p.add_argument("--reviewer-model", default="")
+    subm_p.add_argument("--note", default="")
+    subm_p.add_argument("--strict", action="store_true")
+    subm_p.add_argument("--no-comment", action="store_true")
+
+    land_p = sub.add_parser(
+        "land",
+        parents=[sub_common],
+        help="Record landed commit SHA + receipt on Colophon ticket, transition state, and release claims/locks/migrations.",
+    )
+    land_p.add_argument("work_id", nargs="?", default="")
+    land_p.add_argument("--sha", dest="landed_sha", default="")
+    land_p.add_argument("--transition", default="")
+    land_p.add_argument("--note", default="")
+    land_p.add_argument("--keep-resources", action="store_true")
+
+    done_p = sub.add_parser(
+        "done",
+        parents=[sub_common],
+        help="Mark work item done and release Radar claims/locks.",
+    )
+    done_p.add_argument("work_id", nargs="?", default="")
+    done_p.add_argument("--transition", default="")
+    done_p.add_argument("--note", default="")
+    done_p.add_argument("--keep-resources", action="store_true")
+
+    sub.add_parser(
+        "sync",
+        parents=[sub_common],
+        help="Flush offline-queued Colophon items/comments and refresh remote ticket statuses.",
+    )
+
+    cfg_p = sub.add_parser(
+        "config",
+        parents=[sub_common],
+        help="View or save workspace work settings (project key, default landing transition).",
+    )
+    cfg_p.add_argument("--land-transition", default=None)
+
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    as_json = bool(opts.json or getattr(opts, "sub_json", False))
+    project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
+    actor = radar.current_actor()
+    action = opts.action or "status"
+    private, _notice = private_list.read(None, required=False)
+    ruleset = leak.Ruleset.local(private)
+
+    if action == "config":
+        saved = work.configure(
+            config,
+            ws,
+            project_key=project_key if project_key else None,
+            land_transition=opts.land_transition,
+        )
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "settings": saved}, indent=2))
+        else:
+            print(f"work config ({ws.name}): {saved or '(defaults)'}")
+        return 0
+
+    if action == "start":
+        res = work.start_work(
+            config,
+            ws,
+            actor,
+            title=opts.title,
+            ticket_key=opts.ticket,
+            project_key=project_key,
+            raw_files=_split_csv(opts.files),
+            issue_type=opts.issue_type,
+            priority=opts.priority,
+            description=opts.description,
+            offline=opts.offline,
+            ruleset=ruleset,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            it = res["item"]
+            sync_tag = "synced" if it["synced"] else "local/pending-sync"
+            print(
+                f"Started work {it['id']} [{sync_tag}] on {it['checkout']} ({it['branch'] or 'no-branch'}): {it['title']}"
+            )
+            if res.get("warning"):
+                print(f"  note: {res['warning']}")
+            for col in res.get("radar_collisions", []):
+                print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
+        return 3 if res.get("radar_collisions") else 0
+
+    if action == "verify":
+        res = work.verify_work(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            raw_paths=_split_csv(opts.files),
+            run_tests=not opts.no_tests,
+            fix_format=opts.fix,
+            use_cache=not opts.no_cache,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            v = res["verify"]
+            tag = "OK" if res["ok"] else "FAILED"
+            cache_s = " [cached]" if v.get("cached") else ""
+            print(
+                f"work verify ({res['work_id'] or ws.name}): {tag}{cache_s} "
+                f"receipt={v.get('receipt_id')} ({v['duration_ms']}ms)"
+            )
+            for fw in cast(list[str], v.get("flaky_warnings", [])):
+                print(f"  [FLAKY] {fw}")
+        return 0 if res["ok"] else 3
+
+    if action == "submit":
+        res = work.submit_work(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            raw_paths=_split_csv(opts.files),
+            review_ref=opts.review_ref,
+            reviewer_provider=opts.reviewer_provider,
+            reviewer_model=opts.reviewer_model,
+            note=opts.note,
+            strict=opts.strict,
+            publish_comment=not opts.no_comment,
+            ruleset=ruleset,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            if res["ok"]:
+                posted = (
+                    "comment posted"
+                    if res.get("comment_posted")
+                    else ("queued for sync" if res.get("queued_sync") else "local")
+                )
+                print(f"work submit ({res['work_id']}): OK ({posted})")
+                if res.get("same_provider_review_warning"):
+                    print(f"  [warning] {res['same_provider_review_warning']}")
+                if res.get("high_risk_paths") and not (
+                    res.get("review_receipt")
+                    and res["review_receipt"].get("cross_provider")
+                ):
+                    ct = cast(dict[str, Any], res.get("consult_target") or {})
+                    print(
+                        f"  [consult] High-risk paths touched — consider `harness consult` "
+                        f"({ct.get('reviewer_provider')}/{ct.get('reviewer_model')})."
+                    )
+            else:
+                print(f"work submit ({res['work_id']}): BLOCKED")
+                for fail in res["land_check"].get("actionable_failures", [])[:8]:
+                    print(
+                        f"  [{fail['rule']}] {fail['path']}:{fail['line']} — {fail['message']}\n"
+                        f"    fix: {fail['fix']}"
+                    )
+        return 0 if res["ok"] else 3
+
+    if action in ("land", "done"):
+        fn = work.done_work if action == "done" else work.land_work
+        kwargs: dict[str, Any] = {
+            "work_id": opts.work_id,
+            "note": opts.note,
+            "transition": opts.transition,
+            "release_resources": not opts.keep_resources,
+            "ruleset": ruleset,
+        }
+        if action == "land":
+            kwargs["landed_sha"] = opts.landed_sha
+        res = fn(config, ws, actor, **kwargs)
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            rel = res["released"]
+            tr = (
+                f", transition={res['transitioned_to']}"
+                if res.get("transitioned_to")
+                else ""
+            )
+            print(
+                f"work {action} ({res['work_id']}): OK{tr} "
+                f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
+            )
+        return 0
+
+    if action == "sync":
+        res = work.sync_work(
+            config, ws, actor, project_key=project_key, ruleset=ruleset
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            if not res.get("connected"):
+                print(f"work sync: OFFLINE ({res.get('reason')})")
+            else:
+                print(
+                    f"work sync: {'OK' if res['ok'] else 'PARTIAL'} "
+                    f"(synced={res['synced_items']}, refreshed={res['refreshed']})"
+                )
+                for err in res.get("errors", []):
+                    print(f"  ! {err}")
+        return 0 if res["ok"] else 3
+
+    # status / list
+    res = work.status_work(
+        config,
+        ws,
+        actor,
+        project_key=project_key,
+        include_remote=not getattr(opts, "local_only", False),
+        limit=getattr(opts, "limit", 25),
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    else:
+        col = res["colophon"]
+        conn_s = (
+            f"connected ({col['workspace_subdomain'] or 'signed-in'})"
+            if col["authenticated"] and col["tickets_enabled"]
+            else f"offline ({col['reason'] or 'not signed in'})"
+        )
+        proj_s = (
+            f"{res['project_key']} ({res['project_source']})"
+            if res["project_key"]
+            else "unconfigured"
+        )
+        print(f"Work ({ws.name}): Colophon {conn_s} | project={proj_s}")
+        local_items = cast(list[dict[str, Any]], res["local_items"])
+        if local_items:
+            print(f"  Active local work ({len(local_items)}):")
+            for it in local_items[:10]:
+                sync_s = "" if it["synced"] else " [pending-sync]"
+                rcpt_s = (
+                    f" rcpt={it['last_receipt_id']}" if it["last_receipt_id"] else ""
+                )
+                print(
+                    f"    * {it['id']} [{it['status']}]{sync_s}{rcpt_s} ({it['branch'] or it['checkout']}) — {it['title']}"
+                )
+        else:
+            print("  Active local work: none")
+        remote = cast(list[dict[str, Any]], res["remote_open_issues"])
+        if remote:
+            print(f"  Colophon open issues ({len(remote)}):")
+            for iss in remote[:10]:
+                prio = f" [{iss['priority']}]" if iss["priority"] else ""
+                print(f"    - {iss['key']} [{iss['status']}]{prio} — {iss['summary']}")
+        elif res["project_key"] and col["authenticated"]:
+            print("  Colophon open issues: none")
+    return 0
+
+
+def run_routes(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness routes",
+        description="Zero-boot pure AST route, payload schema, and FE↔BE caller resolver (FastAPI/Starlette, Next.js App Router, Express/Hono; supports --ref).",
+    )
+    cli.add_argument(
+        "query",
+        nargs="?",
+        default="",
+        help="Optional substring filter matching path, handler, or file (same as --filter).",
+    )
+    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
+    cli.add_argument("--repo", default="", help="Sub-repository name or relative path.")
+    cli.add_argument(
+        "--ref",
+        default="",
+        help="Optional git ref/SHA to scan via batched git ls-tree + cat-file (no checkout switch).",
+    )
+    cli.add_argument(
+        "--filter",
+        dest="filter_text",
+        default="",
+        help="Filter routes by path, handler, file, or HTTP method substring.",
+    )
+    cli.add_argument(
+        "--schema",
+        action="store_true",
+        help="Resolve Pydantic/dataclass/TypedDict/TypeScript request and response payload schemas (up to depth 3).",
+    )
+    cli.add_argument(
+        "--check-callers",
+        action="store_true",
+        help="Verify frontend API call sites against mounted backend routes across repos in the workspace.",
+    )
+    cli.add_argument(
+        "--base-ref",
+        default="",
+        help="Optional backend base ref for --check-callers to highlight routes removed since base-ref.",
+    )
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+
+    if opts.check_callers:
+        drift = routes.check_route_callers(
+            ws,
+            backend_repo=opts.repo,
+            ref=opts.ref,
+            base_ref=opts.base_ref,
+        )
+        if opts.json:
+            print(json.dumps(drift, indent=2))
+        else:
+            print(routes.format_caller_drift_text(drift))
+        return 0 if drift["ok"] else 3
+
+    flt = opts.filter_text or opts.query
+    report = routes.scan_routes(
+        ws,
+        repo_rel=opts.repo,
+        ref=opts.ref,
+        filter_text=flt,
+        include_schema=opts.schema,
+    )
+    if opts.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(routes.format_routes_text(report))
+    return 0
+
+
+def run_consult(argv: Sequence[str]) -> int:
+    cli = argparse.ArgumentParser(
+        prog="harness consult",
+        description="Pick an opposite-provider reviewer target (`delegate_task` JSON) and emit an architecture-grounded, context-rich review or second-opinion brief.",
+    )
+    cli.add_argument(
+        "paths",
+        nargs="*",
+        help="Optional target paths (defaults to this thread's active Radar claims).",
+    )
+    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
+    cli.add_argument(
+        "--mode",
+        choices=("review", "second-opinion"),
+        default="review",
+        help="Consult mode (default: review).",
+    )
+    cli.add_argument(
+        "--topic", default="", help="Short focus question or stuck symptom."
+    )
+    cli.add_argument(
+        "--context",
+        default="",
+        help="Additional goal, ticket, or architectural context to include in the reviewer brief.",
+    )
+    cli.add_argument(
+        "--context-file",
+        type=Path,
+        default=None,
+        help="Optional markdown/text file with goal/spec/architecture context to include.",
+    )
+    cli.add_argument(
+        "--author-provider",
+        default="",
+        help="Override detected author provider (antigravity, codex, claudeAgent).",
+    )
+    cli.add_argument(
+        "--prefer-provider",
+        default="",
+        help="Prefer a specific opposite provider when allowed by workspace policy.",
+    )
+    cli.add_argument(
+        "--record-verdict",
+        choices=("pass", "changes_requested"),
+        default="",
+        help="Record a cross-provider review outcome receipt instead of generating a new consult brief.",
+    )
+    cli.add_argument("--reviewer-provider", default="")
+    cli.add_argument("--reviewer-model", default="")
+    cli.add_argument("--summary", default="")
+    cli.add_argument(
+        "--json", action="store_true", default=False, help="Print JSON output."
+    )
+    opts = cli.parse_args(list(argv))
+    config = paths.resolve()
+    ws = _resolve_ws(opts.workspace, config)
+    actor = radar.current_actor()
+
+    if opts.record_verdict:
+        if not opts.reviewer_provider:
+            print("Provide --reviewer-provider when using --record-verdict.")
+            return 2
+        rec = consult.record_review_outcome(
+            config,
+            ws,
+            actor,
+            raw_paths=opts.paths,
+            author_provider=opts.author_provider,
+            reviewer_provider=opts.reviewer_provider,
+            reviewer_model=opts.reviewer_model,
+            verdict=opts.record_verdict,
+            summary=opts.summary,
+        )
+        if opts.json:
+            print(json.dumps(rec, indent=2))
+        else:
+            cross = "cross-provider" if rec["cross_provider"] else "SAME-PROVIDER"
+            print(
+                f"Recorded review {rec['review_id']} ({rec['verdict']}, {cross}: "
+                f"author={rec['author_provider']} -> reviewer={rec['reviewer_provider']})"
+            )
+        return 0
+
+    extra_context_parts: list[str] = []
+    if opts.context.strip():
+        extra_context_parts.append(opts.context.strip())
+    if opts.context_file is not None:
+        if not opts.context_file.is_file():
+            print(f"Context file not found: {opts.context_file}")
+            return 2
+        extra_context_parts.append(
+            opts.context_file.read_text(encoding="utf-8", errors="replace").strip()
+        )
+    extra_context = "\n\n".join(p for p in extra_context_parts if p)
+
+    private, _notice = private_list.read(None, required=False)
+    ruleset = leak.Ruleset.local(private)
+    packet = consult.build_consult_packet(
+        config,
+        ws,
+        actor,
+        topic=opts.topic,
+        context=extra_context,
+        raw_paths=opts.paths,
+        mode=opts.mode,
+        author_provider=opts.author_provider,
+        prefer_provider=opts.prefer_provider,
+        ruleset=ruleset,
+    )
+    if opts.json:
+        print(json.dumps(packet, indent=2))
+    else:
+        sel = packet["selection"]
+        ctx = cast(dict[str, Any], packet.get("context") or {})
+        print(
+            f"Consult ({ws.name}, {packet['mode']}): "
+            f"author={sel['author_provider']} -> reviewer={sel['reviewer_provider']} "
+            f"({sel['reviewer_model']}, policy={sel['policy_source']})"
+        )
+        if sel.get("warning"):
+            print(f"  [warning] {sel['warning']}")
+        if packet["high_risk_paths"]:
+            print(f"  High-risk paths: {', '.join(packet['high_risk_paths'][:6])}")
+        if ctx.get("active_work"):
+            aw = cast(dict[str, Any], ctx["active_work"])
+            print(f"  Work context: {aw['id']} [{aw['status']}] — {aw['title']}")
+        docs_list = cast(list[str], ctx.get("architecture_docs", []))
+        if docs_list:
+            print(f"  Architecture docs ({len(docs_list)}): {', '.join(docs_list[:5])}")
+        callers = cast(list[str], ctx.get("callers", []))
+        tests_list = cast(list[str], ctx.get("mapped_tests", []))
+        if callers or tests_list:
+            print(
+                f"  Codebase context: {len(callers)} caller file(s), {len(tests_list)} mapped test(s)"
+            )
+        print("  delegate_task target:")
+        for ln in json.dumps(sel["target"], indent=2).splitlines():
+            print(f"    {ln}")
+        if packet["targets"]:
+            print(
+                f"  Included {len(packet['targets'])} target path(s) + full read-only codebase access ({ctx.get('workspace_root', ws)})."
+            )
+    return 0 if packet["ok"] else 3

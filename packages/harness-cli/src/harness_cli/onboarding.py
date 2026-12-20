@@ -7,15 +7,20 @@ describe the last observation, changes only the work of this invocation.
 """
 
 import argparse
+import hashlib
 import json
+import os
+import shutil
+import stat
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from importlib import util
 from importlib.metadata import version
 from pathlib import Path
+from typing import cast
 
-from harness_core import paths, skills
+from harness_core import colophon_tickets, gc, paths, radar, skills, watchdog
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
@@ -139,7 +144,60 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
     return review.release, scanner
 
 
-def link_check(label: str, row: skills.Row) -> Check:
+def _matches_release_copy(
+    dest_path: Path, expected_entries: tuple[manifest.Entry, ...]
+) -> bool:
+    """Read-only check whether an external physical skill copy (or symlink to one) matches the release manifest byte-for-byte."""
+    try:
+        resolved = dest_path.resolve(strict=True)
+        info = resolved.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
+        return False
+    expected = {entry.path: entry.sha256 for entry in expected_entries}
+    if not expected:
+        return False
+    seen: dict[str, str] = {}
+    stack = [resolved]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        return False
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(Path(entry.path))
+                    elif stat.S_ISREG(st.st_mode):
+                        rel = Path(entry.path).relative_to(resolved).as_posix()
+                        if rel not in expected:
+                            return False
+                        try:
+                            digest = hashlib.sha256(
+                                Path(entry.path).read_bytes()
+                            ).hexdigest()
+                        except OSError:
+                            return False
+                        if digest != expected[rel]:
+                            return False
+                        seen[rel] = digest
+                    else:
+                        return False
+        except OSError:
+            return False
+    return len(seen) == len(expected)
+
+
+def link_check(
+    label: str,
+    row: skills.Row,
+    *,
+    path: Path | None = None,
+    release_entries: tuple[manifest.Entry, ...] | None = None,
+) -> Check:
     action = authoring.link_action(row.action)
     if action and row.action.startswith("would_"):
         return Check("skills", "skills.link", "fix", f"{label}  {action}.", RETRY)
@@ -147,6 +205,19 @@ def link_check(label: str, row: skills.Row) -> Check:
         if row.action == "kept" and action:
             return Check("skills", "skills.link", "ok", f"{label}  {action}", note=True)
         return Check("skills", "skills.link", "ok", f"{label} is linked.")
+    if (
+        row.state == "foreign"
+        and row.reason == "skill_path_occupied"
+        and path is not None
+        and release_entries is not None
+        and _matches_release_copy(path, release_entries)
+    ):
+        return Check(
+            "skills",
+            "skills.link",
+            "ok",
+            f"{label} matches checkout (synced copy).",
+        )
     if (
         row.state
         in ("missing", "stale_link", "broken_link", "layout_mismatch", "drifted")
@@ -174,6 +245,212 @@ def link_check(label: str, row: skills.Row) -> Check:
         f"{label}  {what}",
         fix,
     )
+
+
+def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
+    """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
+    ws = workspace.resolve()
+    checks: list[Check] = []
+    repos = radar.discover_repos(ws)
+    has_root_git = (ws / ".git").exists()
+    child_repos = [r for r in repos if r != ws]
+
+    # 1. Nested .git trap
+    if has_root_git and child_repos:
+        names = ", ".join(r.name for r in child_repos[:4])
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.nested_git",
+                "you",
+                f"Nested .git trap: {ws.name} has .git AND child git repo(s) ({names}).",
+                "Keep multi-repo workspaces as a plain non-git container folder (sibling git repos only).",
+            )
+        )
+    else:
+        layout = (
+            f"{len(child_repos)} sibling repo(s) in plain container"
+            if child_repos
+            else ("single git repo" if has_root_git else "non-git folder")
+        )
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.nested_git",
+                "ok",
+                f"Workspace repo layout clean ({layout}).",
+            )
+        )
+
+    # 2. t3.json / worktree bootstrap config
+    t3_file = ws / "t3.json"
+    if t3_file.is_file():
+        try:
+            parsed = json.loads(t3_file.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                checks.append(
+                    Check(
+                        "workspace",
+                        "workspace.t3_config",
+                        "ok",
+                        "t3.json is present and valid JSON.",
+                    )
+                )
+            else:
+                checks.append(
+                    Check(
+                        "workspace",
+                        "workspace.t3_config",
+                        "you",
+                        "t3.json is not a JSON object.",
+                        "Fix t3.json formatting so T3 worktree creation works cleanly.",
+                    )
+                )
+        except OSError, ValueError:
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.t3_config",
+                    "you",
+                    "t3.json could not be parsed as valid JSON.",
+                    "Fix syntax errors in t3.json.",
+                )
+            )
+    elif len(child_repos) >= 2:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.t3_config",
+                "you",
+                "Multi-repo workspace has no t3.json worktree config.",
+                "Add t3.json (e.g. ignoreRepositories / worktree setup) to streamline T3 worktrees.",
+                True,
+            )
+        )
+
+    # 3. Rule-file bloat (AGENTS.md / CLAUDE.md >250 lines or >20 KB)
+    bloated = gc.scan_rule_bloat(ws)
+    if bloated:
+        top = bloated[0]
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.rules_bloat",
+                "you",
+                f"Rule-file bloat detected in {top['path']} ({top['lines']} lines, {top['bytes'] // 1024} KB).",
+                "Trim root AGENTS.md/CLAUDE.md to a concise ~100-line map and move deep specs into docs/.",
+                True,
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.rules_bloat",
+                "ok",
+                "Workspace AGENTS.md / CLAUDE.md files are within size budget.",
+            )
+        )
+
+    # 4. Stale/merged linked worktrees
+    stale_wt = watchdog.stale_worktrees(ws)
+    if stale_wt:
+        sample = ", ".join(
+            f"{w['repo']}:{w['branch'] or Path(str(w['path'])).name} ({w['reason']})"
+            for w in stale_wt[:3]
+        )
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.stale_worktrees",
+                "you",
+                f"{len(stale_wt)} stale or already-merged worktree(s) found ({sample}).",
+                "Remove merged worktrees via `git worktree remove` or `git worktree prune`.",
+                True,
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.stale_worktrees",
+                "ok",
+                "No stale or merged linked worktrees detected.",
+            )
+        )
+
+    # 5. Verification tooling / check setup
+    found_tools: list[str] = []
+    for repo in repos or [ws]:
+        if (repo / "pyproject.toml").is_file() or (repo / "requirements.txt").is_file():
+            if "python" not in found_tools:
+                found_tools.append("python")
+        if (repo / "package.json").is_file():
+            if "node" not in found_tools:
+                found_tools.append("node")
+    avail_bins = [
+        b for b in ("ruff", "pyright", "pytest") if shutil.which(b) is not None
+    ]
+    if found_tools or avail_bins:
+        desc = ", ".join(found_tools + avail_bins)
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.check_setup",
+                "ok",
+                f"Verification ready for `harness verify` ({desc}).",
+            )
+        )
+    else:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.check_setup",
+                "you",
+                "No language tooling detected for automatic verification.",
+                "Add pyproject.toml/package.json or pass explicit paths to `harness verify`.",
+                True,
+            )
+        )
+
+    # 6. Colophon work-item connectivity & project discovery (read-only)
+    cstatus = colophon_tickets.whoami()
+    if cstatus.authenticated and cstatus.tickets_enabled:
+        projs = colophon_tickets.list_projects()
+        pkey, psrc = colophon_tickets.discover_project(ws, projects=projs)
+        if pkey:
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.colophon",
+                    "ok",
+                    f"Colophon tickets ready (project {pkey} via {psrc}).",
+                )
+            )
+        else:
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.colophon",
+                    "you",
+                    "Colophon signed in, but no project key mapped for this workspace.",
+                    'Add `[work] project = "KEY"` to .harness.toml or run `harness work config --project KEY`.',
+                    True,
+                )
+            )
+    else:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.colophon",
+                "you",
+                f"Colophon tickets offline ({cstatus.reason or 'not signed in'}); local fallback active.",
+                "Run `colophon login` to enable Colophon ticket sync.",
+                True,
+            )
+        )
+
+    return checks
 
 
 def inspect(
@@ -299,7 +576,13 @@ def inspect(
         result.links = Links(root, release, homes, config.skills_dir, scanner)
         try:
             for path, label, row in result.links.rows(repair=False):
-                item = link_check(label, row)
+                skill_name = path.name
+                item = link_check(
+                    label,
+                    row,
+                    path=path,
+                    release_entries=release.skills.get(skill_name),
+                )
                 # A failed write can look like a missing link again. Show the
                 # installer diagnosis only while the same link still needs work.
                 if failures and item.state == "fix":
@@ -336,7 +619,12 @@ def onboard(
     try:
         for path, label, row in links.rows(repair=True):
             if row.action == "failed":
-                failures[path] = link_check(label, row)
+                failures[path] = link_check(
+                    label,
+                    row,
+                    path=path,
+                    release_entries=links.release.skills.get(path.name),
+                )
             elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
                 changes.append(f"{label}  {action}." if action else f"Linked {label}.")
@@ -363,20 +651,23 @@ def line(item: Check) -> str:
 
 def run(command: str, argv: Sequence[str]) -> int:
     usage = (
-        f"Usage: uv run harness {command} [--json] [--checkout PATH] [--pin-checkout]"
+        f"Usage: uv run harness {command} [--json] [--checkout PATH] [--workspace PATH] [--pin-checkout]"
+        + (" [--fix]" if command == "doctor" else "")
     )
     args = list(argv)
     if args in (["--help"], ["-h"]):
         print(usage)
         print(
-            "Check this checkout, agents, skill links and T3 Code."
+            "Check this checkout, agents, skill links, T3 Code, and optional workspace readiness."
             if command == "doctor"
-            else "Link validated skills and update previously accepted team rules."
+            else "Link validated skills, audit optional workspace readiness, and update accepted team rules."
         )
         return 0
     json_mode = False
     pin_checkout = False
+    fix_mode = False
     checkout_path: Path | None = None
+    workspace_path: Path | None = None
     idx = 0
     while idx < len(args):
         tok = args[idx]
@@ -386,23 +677,36 @@ def run(command: str, argv: Sequence[str]) -> int:
         elif tok == "--pin-checkout":
             pin_checkout = True
             idx += 1
+        elif tok == "--fix" and command == "doctor":
+            fix_mode = True
+            idx += 1
         elif tok == "--checkout" and idx + 1 < len(args):
             checkout_path = Path(args[idx + 1])
+            idx += 2
+        elif tok == "--workspace" and idx + 1 < len(args):
+            workspace_path = Path(args[idx + 1])
             idx += 2
         else:
             print(usage, file=sys.stderr)
             return 2
     changes: list[str] = []
     result = inspect(checkout_path=checkout_path)
-    if command == "onboard":
+    effective_repair = command == "onboard" or fix_mode
+    if effective_repair:
         result = onboard(result, changes, checkout_path=checkout_path)
-    if pin_checkout and result.root is not None:
-        authoring.remember_checkout(result.root)
-        changes.append(
-            "Pinned the harness checkout path for cross-folder doctor checks."
-        )
+    if (pin_checkout or fix_mode) and result.root is not None:
+        if pin_checkout or not (paths.resolve().state / "checkout.json").is_file():
+            authoring.remember_checkout(result.root)
+            changes.append(
+                "Pinned the harness checkout path for cross-folder doctor checks."
+            )
     if result.root and result.agents:
-        checks = rules.checks(result.root, result.agents, command, changes)
+        checks = rules.checks(
+            result.root,
+            result.agents,
+            "onboard" if effective_repair else command,
+            changes,
+        )
         result.checks.extend(checks)
         result.failed |= any(c.code == "rules.failed" for c in checks)
     # Report blocking git guards only when actively registered or broken; never nag to enable them.
@@ -413,18 +717,26 @@ def run(command: str, argv: Sequence[str]) -> int:
             default=-1,
         )
         result.checks.insert(last_agent + 1, guard_note)
+    cfg = paths.resolve()
+    # Never install or repair blocking PreToolUse hooks (inbox or legacy ticket guards) during doctor --fix or onboard.
     inbox_checks, repaired = hooks.inspect(
-        paths.resolve(),
-        repair=command == "onboard" and bool(result.root and result.agents),
+        cfg,
+        repair=False,
     )
     ticket_checks, ticket_repairs = ticket_hooks.inspect_all(
-        paths.resolve(),
-        repair=command == "onboard" and bool(result.root and result.agents),
+        cfg,
+        repair=False,
     )
     result.checks.extend(ticket_checks)
     changes.extend(ticket_repairs)
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
+    if workspace_path is not None:
+        if fix_mode:
+            gc_rep = gc.run_gc(cfg, workspace_path, apply=True)
+            for c in cast(list[str], gc_rep.get("cleaned", [])):
+                changes.append(f"Workspace GC: {c}.")
+        result.checks.extend(workspace_checks(workspace_path, cfg))
     status = result.status()
     if json_mode:
         print(
@@ -445,6 +757,10 @@ def run(command: str, argv: Sequence[str]) -> int:
                 section = item.section
                 print(section)
             print("  " + line(item))
+        if fix_mode and changes:
+            print("fixed")
+            for change in changes:
+                print("  " + change)
     else:
         print("What changed")
         for change in changes or ["No changes."]:

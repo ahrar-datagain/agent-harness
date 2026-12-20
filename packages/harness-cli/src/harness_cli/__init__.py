@@ -6,31 +6,41 @@ from importlib import import_module
 
 from harness_core.errors import HarnessError, value_free_main
 
-_CORE_COMMANDS = {
-    "radar": ("harness_cli.radar", "run_radar"),
+_PRIMARY_COMMANDS = {
     "brief": ("harness_cli.radar", "run_brief"),
-    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
-    "land-check": ("harness_cli.radar", "run_land_check"),
+    "radar": ("harness_cli.radar", "run_radar"),
+    "work": ("harness_cli.workflow", "run_work"),
+    "verify": ("harness_cli.radar", "run_verify_changed"),
     "land": ("harness_cli.workflow", "run_land"),
     "lock": ("harness_cli.workflow", "run_lock"),
     "migration": ("harness_cli.workflow", "run_migration"),
-    "sensors": ("harness_cli.radar", "run_sensors"),
-    "gc": ("harness_cli.radar", "run_gc"),
-    "task": ("harness_cli.workflow", "run_task"),
+    "doctor": ("harness_cli.onboarding", "doctor_main"),
+}
+
+_UTILITY_COMMANDS = {
+    "consult": ("harness_cli.workflow", "run_consult"),
+    "routes": ("harness_cli.workflow", "run_routes"),
     "stats": ("harness_cli.workflow", "run_stats"),
     "eval": ("harness_cli.workflow", "run_eval"),
-    "team": ("harness_cli.team", "run"),
-    "t3-sync": ("harness_cli.t3_sync", "run"),
-    "leak": ("harness_cli.leak", "run"),
     "creds": ("harness_cli.creds", "run"),
+    "leak": ("harness_cli.leak", "run"),
     "scale": ("harness_cli.scale", "run"),
     "skills": ("harness_cli.skills", "run"),
-    "doctor": ("harness_cli.onboarding", "doctor_main"),
+    "gc": ("harness_cli.radar", "run_gc"),
+    "sensors": ("harness_cli.radar", "run_sensors"),
+    "t3-sync": ("harness_cli.t3_sync", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "run"),
 }
 
+_CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
+
 _COMPAT_COMMANDS = {
+    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
+    "land-check": ("harness_cli.radar", "run_land_check"),
+    "task": ("harness_cli.workflow", "run_task"),
+    "team": ("harness_cli.team", "run"),
+    "tk": ("harness_tickets.cli", "run"),
     "board": ("harness_core.publication", "board_main"),
     "status": ("harness_cli.status", "run"),
     "check": ("harness_cli.check", "run"),
@@ -38,7 +48,6 @@ _COMPAT_COMMANDS = {
     "release": ("harness_cli.release_check", "run"),
     "decision": ("harness_cli.decision_verify", "run"),
     "records": ("harness_cli.records", "run"),
-    "tk": ("harness_tickets.cli", "run"),
     "ux": ("harness_cli.ux", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "guard": ("harness_cli.guard", "run"),
@@ -49,33 +58,35 @@ _COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS}
 
 
 def _usage() -> str:
-    core = ",".join(_CORE_COMMANDS)
+    primary = ",".join(_PRIMARY_COMMANDS)
     compat = ",".join(_COMPAT_COMMANDS)
     return (
-        f"usage: harness {{{core}}} ...\n"
+        f"usage: harness {{{primary},...}} ...\n"
         f"\n"
         f"Core autonomous workflow:\n"
-        f"  radar           Live git-aware shared-checkout claims, collisions, and advisory hooks\n"
-        f"  brief           Compact (<10-line) situational project brief for session start / handoff\n"
-        f"  verify-changed  Changed-files-only fast backpressure (AST sensors + lint + typecheck + mapped tests)\n"
-        f"  land-check      Pre-landing check (collisions, leaks, AST sensors, --review-packet, safe git add)\n"
-        f"  land            Deterministic Lead landing pipeline for worktree branches (conflicts, Alembic re-chain, leaks)\n"
-        f"  lock            Atomic cross-worktree singleton resource locks (e.g. qa-deploy)\n"
-        f"  migration       Atomic cross-worktree Alembic revision slot allocator and ledger\n"
-        f"  sensors         Fast architectural AST sensors with actionable fix hints\n"
-        f"  gc              Continuous workspace hygiene audit and safe cleanup (--fix)\n"
-        f"  task            Lightweight structured task graph (ready frontier, deps, atomic claims, verify proof)\n"
-        f"  stats           Local scoreboard (AST whisper self-heal rate, verify latency, land-check & tasks)\n"
-        f"  eval            Calibrate sensor/rubric evals and capture real bug fixes (--from-git-fix)\n"
-        f"  team            Project coordination board, inbox, and auto-forwarding\n"
-        f"  t3-sync         Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
-        f"  leak            Scan diffs, files, or ranges for secrets and private names\n"
-        f"  creds           Scoped ephemeral sealed credentials vault\n"
-        f"  scale           Advisory-only scale-architect reminders (zero PreToolUse blocks)\n"
-        f"  skills          Validate and sync skills across Claude, Codex, and Antigravity\n"
-        f"  doctor          Read-only environment, skills, and T3 delivery bridge health check\n"
-        f"  onboard         Sync validated skills and team rules (--pin-checkout for any cwd)\n"
-        f"  rules           Verify shared rule files\n"
+        f"  brief       Compact (<10-line) situational project brief for session start / handoff\n"
+        f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
+        f"  work        Unified Colophon work-item lifecycle (start, status, verify, submit, land, done, sync)\n"
+        f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"
+        f"  land        Pre-landing check (`land check`) and Lead branch landing (`land <branch>`)\n"
+        f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
+        f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
+        f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
+        f"\n"
+        f"Utilities & inspection:\n"
+        f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
+        f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
+        f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
+        f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"
+        f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
+        f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
+        f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
+        f"  creds       Scoped ephemeral sealed credentials vault\n"
+        f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
+        f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
+        f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
+        f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
+        f"  rules       Verify shared rule files\n"
         f"\n"
         f"Compatibility / opt-in: {{{compat}}}"
     )

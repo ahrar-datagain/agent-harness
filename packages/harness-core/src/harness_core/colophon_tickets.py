@@ -1,0 +1,542 @@
+"""Direct Colophon CLI ticket client with leak gating and workspace project discovery.
+
+Uses the authenticated `colophon` CLI directly when signed in (zero manual `user.toml`
+ceremony), falls back gracefully when offline or unauthenticated, and never hardcodes
+private project keys or internal URLs in harness source.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Final, cast
+
+from harness_core import leak, radar
+from harness_core.errors import HarnessError
+
+ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
+PROJECT_KEY_RE: Final = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
+_TOKEN_SPLIT_RE: Final = re.compile(r"[^a-z0-9]+")
+
+
+@dataclass(frozen=True)
+class ColophonStatus:
+    available: bool
+    authenticated: bool
+    tickets_enabled: bool
+    binary: str = ""
+    workspace_id: str = ""
+    workspace_subdomain: str = ""
+    person_name: str = ""
+    scopes: tuple[str, ...] = ()
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def resolve_binary(explicit: str | None = None) -> str | None:
+    if explicit:
+        return explicit
+    env_bin = os.environ.get("HARNESS_COLOPHON_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    return shutil.which("colophon")
+
+
+def _run_colophon(
+    args: Sequence[str],
+    *,
+    binary: str | None = None,
+    stdin_text: str | None = None,
+    timeout: int = 15,
+) -> subprocess.CompletedProcess[str]:
+    exe = resolve_binary(binary)
+    if not exe:
+        raise HarnessError("colophon_not_installed")
+    try:
+        return subprocess.run(
+            [exe, *args],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError("colophon_timeout") from None
+    except OSError:
+        raise HarnessError("colophon_exec_failed") from None
+
+
+def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
+    """Read-only probe of Colophon CLI sign-in and ticket scopes."""
+    exe = resolve_binary(binary)
+    if not exe:
+        return ColophonStatus(
+            available=False,
+            authenticated=False,
+            tickets_enabled=False,
+            reason="colophon CLI not found on PATH",
+        )
+    try:
+        proc = _run_colophon(["whoami", "--json"], binary=exe, timeout=timeout)
+    except HarnessError as exc:
+        return ColophonStatus(
+            available=True,
+            authenticated=False,
+            tickets_enabled=False,
+            binary=exe,
+            reason=exc.code,
+        )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip().splitlines()
+        return ColophonStatus(
+            available=True,
+            authenticated=False,
+            tickets_enabled=False,
+            binary=exe,
+            reason=(err[0][:140] if err else "not signed in"),
+        )
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return ColophonStatus(
+            available=True,
+            authenticated=False,
+            tickets_enabled=False,
+            binary=exe,
+            reason="invalid whoami JSON",
+        )
+    if not isinstance(raw, dict):
+        return ColophonStatus(
+            available=True,
+            authenticated=False,
+            tickets_enabled=False,
+            binary=exe,
+            reason="unexpected whoami payload",
+        )
+    typed = cast(dict[str, Any], raw)
+    ws = cast(dict[str, Any], typed.get("workspace") or {})
+    person = cast(dict[str, Any], typed.get("person") or {})
+    raw_scopes: Any = typed.get("scopes") or []
+    scopes = (
+        tuple(str(s) for s in cast(list[Any], raw_scopes) if isinstance(s, str))
+        if isinstance(raw_scopes, list)
+        else ()
+    )
+    tickets_ok = "tickets" in scopes or isinstance(typed.get("tickets"), dict)
+    return ColophonStatus(
+        available=True,
+        authenticated=True,
+        tickets_enabled=tickets_ok,
+        binary=exe,
+        workspace_id=str(ws.get("id", "")),
+        workspace_subdomain=str(ws.get("subdomain", "")),
+        person_name=str(person.get("name", person.get("role", ""))),
+        scopes=scopes,
+        reason="" if tickets_ok else "signed in without tickets scope",
+    )
+
+
+def list_projects(
+    *, binary: str | None = None, timeout: int = 10
+) -> list[dict[str, str]]:
+    """List accessible Colophon projects (handles both JSON and tabular CLI output)."""
+    proc = _run_colophon(["project", "list"], binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        return []
+    text = proc.stdout.strip()
+    if not text:
+        return []
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed: Any = json.loads(text)
+            rows: list[Any] = (
+                cast(list[Any], parsed)
+                if isinstance(parsed, list)
+                else cast(list[Any], cast(dict[str, Any], parsed).get("projects", []))
+                if isinstance(parsed, dict)
+                else []
+            )
+            out: list[dict[str, str]] = []
+            for item in rows:
+                if isinstance(item, dict):
+                    d = cast(dict[str, Any], item)
+                    key = str(d.get("key", "")).strip()
+                    if key:
+                        out.append(
+                            {
+                                "key": key,
+                                "role": str(d.get("role", "")),
+                                "name": str(d.get("name", key)),
+                            }
+                        )
+            return out
+        except ValueError:
+            pass
+    # Tabular output: "KEY   role   Name"
+    projects: list[dict[str, str]] = []
+    for line in text.splitlines():
+        parts = line.strip().split(None, 2)
+        if not parts:
+            continue
+        key = parts[0].strip()
+        if not PROJECT_KEY_RE.fullmatch(key):
+            continue
+        role = parts[1].strip() if len(parts) >= 2 else ""
+        name = parts[2].strip() if len(parts) >= 3 else key
+        projects.append({"key": key, "role": role, "name": name})
+    return projects
+
+
+def read_workspace_config(workspace: Path) -> dict[str, Any]:
+    """Read optional workspace work/colophon config from `.harness.toml` or `.harness-work.json`."""
+    ws = workspace.resolve()
+    canon = radar.canonical_workspace(ws)
+    candidates: list[Path] = []
+    for base in (ws, canon):
+        for fname in (".harness.toml", ".harness-work.json"):
+            cand = base / fname
+            if cand not in candidates:
+                candidates.append(cand)
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            if cand.suffix == ".toml":
+                raw = tomllib.loads(cand.read_text(encoding="utf-8"))
+                section: dict[str, Any] = {}
+                for sec_name in ("colophon", "work", "tickets"):
+                    sub = raw.get(sec_name)
+                    if isinstance(sub, dict):
+                        section.update(cast(dict[str, Any], sub))
+                if section:
+                    return section
+            else:
+                raw_json = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw_json, dict):
+                    return cast(dict[str, Any], raw_json)
+        except OSError, ValueError:
+            continue
+    return {}
+
+
+def _name_tokens(text: str) -> set[str]:
+    lowered = text.lower()
+    parts = {tok for tok in _TOKEN_SPLIT_RE.split(lowered) if len(tok) >= 3}
+    compact = _TOKEN_SPLIT_RE.sub("", lowered)
+    if len(compact) >= 3:
+        parts.add(compact)
+    return parts
+
+
+def discover_project(
+    workspace: Path,
+    *,
+    explicit: str = "",
+    saved: str = "",
+    projects: Sequence[Mapping[str, str]] = (),
+) -> tuple[str, str]:
+    """Resolve Colophon project key via explicit flag > `.harness.toml` > saved DB > name auto-match."""
+    if explicit.strip():
+        return explicit.strip().upper(), "flag"
+    ws_cfg = read_workspace_config(workspace)
+    for key_field in ("project", "project_key", "colophon_project"):
+        val = ws_cfg.get(key_field)
+        if isinstance(val, str) and val.strip():
+            return val.strip().upper(), "workspace_config"
+    if saved.strip():
+        return saved.strip().upper(), "saved"
+    if projects:
+        ws = workspace.resolve()
+        canon = radar.canonical_workspace(ws)
+        ws_tokens = _name_tokens(ws.name) | _name_tokens(canon.name)
+        matches: list[str] = []
+        for proj in projects:
+            pkey = str(proj.get("key", "")).strip().upper()
+            pname = str(proj.get("name", "")).strip()
+            if not pkey:
+                continue
+            ptokens = _name_tokens(pkey) | _name_tokens(pname)
+            if ws_tokens & ptokens:
+                matches.append(pkey)
+        if len(matches) == 1:
+            return matches[0], "auto_matched"
+    return "", "unconfigured"
+
+
+def ensure_no_leaks(
+    fields: Sequence[tuple[str, str]],
+    ruleset: leak.Ruleset | None = None,
+) -> None:
+    """Block any outbound Colophon write containing secrets or private denylist hits."""
+    rs = leak.Ruleset.local() if ruleset is None else ruleset
+    all_hits: list[dict[str, Any]] = []
+    for label, text in fields:
+        if not text:
+            continue
+        res = leak.scan_text(rs, text, path=label)
+        for h in res.hits:
+            all_hits.append(
+                {
+                    "field": label,
+                    "line": h.line,
+                    "col": h.col,
+                    "pattern": h.pattern_id,
+                }
+            )
+    if all_hits:
+        raise HarnessError(
+            "work_leak_detected",
+            detail={"hits": all_hits[:10]},
+        )
+
+
+def list_issues(
+    project_key: str,
+    *,
+    tql: str = "",
+    limit: int = 50,
+    binary: str | None = None,
+    timeout: int = 15,
+) -> list[dict[str, Any]]:
+    """Read-only listing of Colophon issues for a project."""
+    args = ["issue", "list"]
+    if tql.strip():
+        args.append(tql.strip())
+    else:
+        args.extend(["--project", project_key])
+    args.extend(["--limit", str(max(1, min(200, limit))), "--json"])
+    proc = _run_colophon(args, binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        return []
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return []
+    if isinstance(raw, list):
+        return [
+            cast(dict[str, Any], item)
+            for item in cast(list[Any], raw)
+            if isinstance(item, dict)
+        ]
+    if isinstance(raw, dict):
+        items = cast(dict[str, Any], raw).get("issues", [])
+        if isinstance(items, list):
+            return [
+                cast(dict[str, Any], item)
+                for item in cast(list[Any], items)
+                if isinstance(item, dict)
+            ]
+    return []
+
+
+def view_issue(
+    issue_key: str,
+    *,
+    binary: str | None = None,
+    timeout: int = 12,
+) -> dict[str, Any] | None:
+    """Read-only view of a single Colophon issue."""
+    proc = _run_colophon(
+        ["issue", "view", issue_key, "--json"], binary=binary, timeout=timeout
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
+
+
+def _parse_json_or_key(text: str) -> dict[str, Any]:
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            raw = json.loads(stripped)
+            if isinstance(raw, dict):
+                return cast(dict[str, Any], raw)
+        except ValueError:
+            pass
+    match = ISSUE_KEY_RE.search(stripped)
+    return {"key": match.group(1)} if match else {"raw": stripped[:300]}
+
+
+def create_issue(
+    project_key: str,
+    summary: str,
+    *,
+    issue_type: str = "",
+    priority: str = "",
+    description: str = "",
+    labels: Sequence[str] = (),
+    conversation: Mapping[str, Any] | None = None,
+    idempotency_key: str = "",
+    ruleset: leak.Ruleset | None = None,
+    binary: str | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Create a Colophon issue after scanning summary & description for secrets/leaks."""
+    clean_summary = " ".join(summary.split()).strip()
+    if not clean_summary:
+        raise HarnessError("work_summary_required")
+    ensure_no_leaks(
+        [("summary", clean_summary), ("description", description)],
+        ruleset=ruleset,
+    )
+    args = ["issue", "create", "--project", project_key, "--summary", clean_summary]
+    if issue_type.strip():
+        args.extend(["--type", issue_type.strip()])
+    if priority.strip():
+        args.extend(["--priority", priority.strip()])
+    clean_labels = [lb.strip() for lb in labels if lb.strip()]
+    if clean_labels:
+        args.extend(["--labels", ",".join(clean_labels)])
+    if conversation:
+        args.extend(
+            ["--created-in", json.dumps(dict(conversation), separators=(",", ":"))]
+        )
+    if idempotency_key.strip():
+        args.extend(["--idempotency-key", idempotency_key.strip()])
+
+    tmp_path: str | None = None
+    try:
+        if description.strip():
+            fd, tmp_path = tempfile.mkstemp(prefix="harness-colophon-", suffix=".md")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(description)
+            args.extend(["--description-file", tmp_path])
+        proc = _run_colophon(args, binary=binary, timeout=timeout)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_create_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
+        )
+    parsed = _parse_json_or_key(proc.stdout)
+    if not parsed.get("key"):
+        raise HarnessError(
+            "colophon_create_no_key",
+            detail={"stdout": proc.stdout.strip()[:200]},
+        )
+    return parsed
+
+
+def comment_issue(
+    issue_key: str,
+    body: str,
+    *,
+    kind: str = "",
+    idempotency_key: str = "",
+    ruleset: leak.Ruleset | None = None,
+    binary: str | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Post a leak-screened comment on a Colophon issue."""
+    clean_body = body.strip()
+    if not clean_body:
+        raise HarnessError("work_comment_empty")
+    ensure_no_leaks([("comment", clean_body)], ruleset=ruleset)
+    args = ["issue", "comment", issue_key]
+    if kind.strip():
+        args.extend(["--kind", kind.strip()])
+    if idempotency_key.strip():
+        args.extend(["--idempotency-key", idempotency_key.strip()])
+    proc = _run_colophon(
+        args, binary=binary, stdin_text=clean_body + "\n", timeout=timeout
+    )
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_comment_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
+        )
+    return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
+
+
+def edit_issue(
+    issue_key: str,
+    *,
+    sets: Mapping[str, str] | None = None,
+    working_in: Mapping[str, Any] | str | None = None,
+    if_version: int | None = None,
+    idempotency_key: str = "",
+    ruleset: leak.Ruleset | None = None,
+    binary: str | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Edit fields or active working conversation on a Colophon issue (leak-screened)."""
+    pairs = list((sets or {}).items())
+    ensure_no_leaks([(f"field:{k}", str(v)) for k, v in pairs], ruleset=ruleset)
+    args = ["issue", "edit", issue_key]
+    for k, v in pairs:
+        args.extend(["--set", f"{k}={v}"])
+    if working_in == "clear":
+        args.extend(["--working-in", "clear"])
+    elif isinstance(working_in, Mapping):
+        args.extend(
+            ["--working-in", json.dumps(dict(working_in), separators=(",", ":"))]
+        )
+    if if_version is not None:
+        args.extend(["--if-version", str(if_version)])
+    if idempotency_key.strip():
+        args.extend(["--idempotency-key", idempotency_key.strip()])
+    proc = _run_colophon(args, binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_edit_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
+        )
+    return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
+
+
+def move_issue(
+    issue_key: str,
+    transition: str,
+    *,
+    comment: str = "",
+    kind: str = "",
+    if_version: int | None = None,
+    idempotency_key: str = "",
+    ruleset: leak.Ruleset | None = None,
+    binary: str | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Transition a Colophon issue cleanly (leak-screened comment)."""
+    if comment.strip():
+        ensure_no_leaks([("comment", comment)], ruleset=ruleset)
+    args = ["issue", "move", issue_key, transition]
+    if comment.strip():
+        args.extend(["--comment", comment.strip()])
+        if kind.strip():
+            args.extend(["--kind", kind.strip()])
+    if if_version is not None:
+        args.extend(["--if-version", str(if_version)])
+    if idempotency_key.strip():
+        args.extend(["--idempotency-key", idempotency_key.strip()])
+    proc = _run_colophon(args, binary=binary, timeout=timeout)
+    if proc.returncode != 0:
+        raise HarnessError(
+            "colophon_move_failed",
+            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
+        )
+    return {
+        "ok": True,
+        "key": issue_key,
+        "transition": transition,
+        **_parse_json_or_key(proc.stdout),
+    }

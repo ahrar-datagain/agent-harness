@@ -30,6 +30,7 @@
 - **Reuse, never rebuild:** Extend existing components/helpers/endpoints; variants are states, not second implementations. Minimal diffs, boring over clever.
 - **Configurability before customization:** Model customer/org/role/jurisdiction/time variation as validated, DB-backed settings applied through shared code — no customer-specific branches (`arch.hardcoded_customer_branch`).
 - **No loops over rows (`arch.n_plus_one_loop`):** Set-based SQL / batched I/O only; prove constant statement count at 1 vs. 1,000 items. Bounded writes, outbox/jobs for derived work, idempotent keys with `tenant_id`, no locks across network calls.
+- **Independent cross-provider reviews & second opinions:** Route code reviews and stuck-loop or high-risk second opinions to a different provider than the author via `delegate_task` (`harness consult`, honoring workspace model allowlists), giving the reviewer full read-only codebase/architecture access, repo docs, callers, and requirement context instead of an isolated diff.
 - **Host browser hygiene:** Fresh Playwright context per role; always close owned contexts/browsers in teardown; never kill shared services or existing user sessions.
 
 ## "Present" is not "supported"

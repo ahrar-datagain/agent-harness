@@ -6,6 +6,7 @@ in one command (`harness eval add-case ... --from-git-fix <path>`).
 
 from __future__ import annotations
 
+import difflib
 import json
 import subprocess
 from pathlib import Path
@@ -65,6 +66,31 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     ]
 
 
+def _safe_fixture_path(root: Path, raw_rel: str) -> Path:
+    """Validate that an eval fixture relative path stays strictly inside `root` and avoids `.git`."""
+    rel = str(raw_rel or "").strip()
+    if not rel or rel.startswith(("/", "\\")):
+        raise ValueError(f"Unsafe eval fixture path (must be relative): {raw_rel!r}")
+    p = Path(rel)
+    if (
+        p.is_absolute()
+        or ".." in p.parts
+        or any(part.lower() == ".git" for part in p.parts)
+    ):
+        raise ValueError(
+            f"Unsafe eval fixture path (traversal or .git forbidden): {raw_rel!r}"
+        )
+    root_resolved = root.resolve()
+    candidate = (root_resolved / p).resolve(strict=False)
+    try:
+        candidate.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(
+            f"Unsafe eval fixture path escapes temporary workspace: {raw_rel!r}"
+        ) from exc
+    return candidate
+
+
 def calibrate_case(case: dict[str, Any]) -> dict[str, Any]:
     """Prove one sensor-backed case fails on bad_code and passes on good_code."""
     rule = str(case["sensor_rule"])
@@ -73,14 +99,57 @@ def calibrate_case(case: dict[str, Any]) -> dict[str, Any]:
     bad_code = str(case["bad_code"])
     good_code = str(case["good_code"])
     extras = cast(dict[str, str], case.get("extra_files") or {})
+    committed = cast(dict[str, str], case.get("git_committed_files") or {})
 
     with TemporaryDirectory(prefix="harness-eval-") as tmp:
         ws = Path(tmp)
-        for rel, body in extras.items():
-            fp = ws / rel
+        target = _safe_fixture_path(ws, filename)
+        validated_committed = [
+            (rel, _safe_fixture_path(ws, rel), body) for rel, body in committed.items()
+        ]
+        validated_extras = [
+            (_safe_fixture_path(ws, rel), body) for rel, body in extras.items()
+        ]
+
+        if validated_committed:
+            subprocess.run(
+                ["git", "-C", str(ws), "init", "-q", "-b", "main"],
+                check=True,
+                timeout=15,
+            )
+            subprocess.run(
+                ["git", "-C", str(ws), "config", "user.email", "eval@example.com"],
+                check=True,
+                timeout=15,
+            )
+            subprocess.run(
+                ["git", "-C", str(ws), "config", "user.name", "Eval"],
+                check=True,
+                timeout=15,
+            )
+            for _rel, fp, body in validated_committed:
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(body, encoding="utf-8")
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(ws),
+                    "add",
+                    "--",
+                    *sorted(rel for rel, _, _ in validated_committed),
+                ],
+                check=True,
+                timeout=15,
+            )
+            subprocess.run(
+                ["git", "-C", str(ws), "commit", "-q", "-m", "base"],
+                check=True,
+                timeout=15,
+            )
+        for fp, body in validated_extras:
             fp.parent.mkdir(parents=True, exist_ok=True)
             fp.write_text(body, encoding="utf-8")
-        target = ws / filename
         target.parent.mkdir(parents=True, exist_ok=True)
 
         target.write_text(bad_code, encoding="utf-8")
@@ -101,18 +170,39 @@ def calibrate_case(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def calibrate_sensors(cases: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run sensor calibration across every sensor-backed eval case."""
+    """Run sensor calibration across every sensor-backed eval case with pass-rate & per-rule breakdown."""
     results: list[dict[str, Any]] = []
-    all_ok = True
+    per_rule: dict[str, dict[str, int]] = {}
+    passed = 0
     for case in cases:
         if not isinstance(case.get("sensor_rule"), str):
             continue
         row = calibrate_case(case)
-        all_ok &= bool(row["passed"])
+        ok = bool(row["passed"])
+        if ok:
+            passed += 1
+        rule = str(row["rule"])
+        bucket = per_rule.setdefault(rule, {"checked": 0, "passed": 0})
+        bucket["checked"] += 1
+        if ok:
+            bucket["passed"] += 1
         results.append(row)
+    total = len(results)
+    pass_rate = round((passed / total) * 100.0, 1) if total else 0.0
     return {
-        "ok": all_ok and len(results) > 0,
-        "checked": len(results),
+        "ok": passed == total and total > 0,
+        "checked": total,
+        "passed": passed,
+        "failed": total - passed,
+        "pass_rate_pct": pass_rate,
+        "per_rule": [
+            {
+                "rule": r,
+                "checked": b["checked"],
+                "passed": b["passed"],
+            }
+            for r, b in sorted(per_rule.items())
+        ],
         "results": results,
     }
 
@@ -156,27 +246,65 @@ def score_responses(
     }
 
 
-def extract_git_fix_pair(repo: Path, rel_path: str) -> tuple[str, str]:
-    """Read (HEAD bad_code, working-tree good_code) for a fixed file in a git repo."""
+def extract_git_fix_pair(
+    repo: Path, rel_path: str, *, commit: str = ""
+) -> tuple[str, str]:
+    """Read (bad_code, good_code) for a fixed file: working-tree vs HEAD, or `commit~1` vs `commit`."""
     rp = repo.resolve()
-    full = (rp / rel_path).resolve()
-    if not full.is_file():
-        raise HarnessError("eval_fix_file_missing")
-    rel = full.relative_to(rp).as_posix()
-    proc = subprocess.run(
-        ["git", "-C", str(rp), "show", f"HEAD:{rel}"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise HarnessError("eval_git_head_missing")
-    bad_code = proc.stdout
-    good_code = full.read_text(encoding="utf-8")
+    rel = Path(rel_path).as_posix().lstrip("./")
+    if commit.strip():
+        rev = commit.strip()
+        bad_p = subprocess.run(
+            ["git", "-C", str(rp), "show", f"{rev}~1:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        good_p = subprocess.run(
+            ["git", "-C", str(rp), "show", f"{rev}:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if bad_p.returncode != 0 or good_p.returncode != 0:
+            raise HarnessError("eval_git_commit_missing")
+        bad_code, good_code = bad_p.stdout, good_p.stdout
+    else:
+        full = (rp / rel).resolve()
+        if not full.is_file():
+            raise HarnessError("eval_fix_file_missing")
+        rel = full.relative_to(rp).as_posix()
+        proc = subprocess.run(
+            ["git", "-C", str(rp), "show", f"HEAD:{rel}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise HarnessError("eval_git_head_missing")
+        bad_code = proc.stdout
+        good_code = full.read_text(encoding="utf-8")
     if bad_code == good_code:
         raise HarnessError("eval_git_fix_unchanged")
     return bad_code, good_code
+
+
+def diff_summary(bad_code: str, good_code: str, filename: str) -> str:
+    """Produce a concise unified diff snippet between bad_code and good_code."""
+    lines = list(
+        difflib.unified_diff(
+            bad_code.splitlines(),
+            good_code.splitlines(),
+            fromfile=f"bad/{filename}",
+            tofile=f"good/{filename}",
+            lineterm="",
+            n=2,
+        )
+    )
+    return "\n".join(lines[:40])
 
 
 def add_case(
@@ -188,6 +316,7 @@ def add_case(
     bad_code: str,
     good_code: str,
     prompt: str = "",
+    category: str = "",
     must_include_any: list[str] | None = None,
     must_avoid: list[str] | None = None,
     extra_files: dict[str, str] | None = None,
@@ -199,6 +328,7 @@ def add_case(
         raise HarnessError("eval_case_id_invalid")
     entry: dict[str, Any] = {
         "id": cid,
+        "category": category.strip() or "regression",
         "sensor_rule": rule,
         "prompt": prompt
         or f"Regression case for {rule} captured from real fix in {filename}.",
@@ -212,11 +342,13 @@ def add_case(
         entry["extra_files"] = extra_files
 
     cal = calibrate_case(entry)
+    summary_diff = diff_summary(bad_code, good_code, filename)
     if not cal["passed"]:
         return {
             "ok": False,
             "saved": False,
             "calibration": cal,
+            "diff": summary_diff,
             "path": str(cases_path),
         }
 
@@ -246,6 +378,7 @@ def add_case(
         "ok": True,
         "saved": True,
         "calibration": cal,
+        "diff": summary_diff,
         "path": str(cases_path),
         "total_cases": len(existing),
     }

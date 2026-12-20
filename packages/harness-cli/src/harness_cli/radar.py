@@ -329,7 +329,7 @@ def run_brief(argv: Sequence[str]) -> int:
 def run_land_check(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness land-check",
-        description="Pre-landing safety check for path-scoped commits on a shared checkout.",
+        description="Pre-landing safety check for path-scoped commits with Tree-SHA receipt reuse.",
     )
     cli.add_argument(
         "paths",
@@ -341,6 +341,16 @@ def run_land_check(argv: Sequence[str]) -> int:
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     cli.add_argument(
+        "--strict",
+        action="store_true",
+        help="Enforce a passing verification receipt (running verify if needed) plus all AST/leak/collision gates.",
+    )
+    cli.add_argument(
+        "--no-receipt",
+        action="store_true",
+        help="Skip Tree-SHA verification receipt reuse and re-scan directly.",
+    )
+    cli.add_argument(
         "--skip-sensors",
         action="store_true",
         help="Skip architectural AST sensors (run collisions + leak scan only).",
@@ -348,7 +358,7 @@ def run_land_check(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--review-packet",
         action="store_true",
-        help="Emit an author-conclusion-free cold review packet for cross-model critique.",
+        help="Emit a context-rich, architecture-grounded review packet for cross-provider critique.",
     )
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -364,6 +374,8 @@ def run_land_check(argv: Sequence[str]) -> int:
         ruleset=ruleset,
         include_sensors=not opts.skip_sensors,
         review_packet=opts.review_packet,
+        strict=opts.strict,
+        use_receipt=not opts.no_receipt,
     )
     if opts.review_packet:
         if not report["targets"]:
@@ -386,6 +398,7 @@ def run_land_check(argv: Sequence[str]) -> int:
         leaks = cast(list[dict[str, Any]], report["leak_hits"])
         arch_hits = cast(list[dict[str, Any]], report.get("sensor_findings", []))
         scratch = cast(list[dict[str, Any]], report["scratch_warnings"])
+        rcpt = cast(dict[str, Any] | None, report.get("receipt"))
         if not targets:
             print(
                 "No target paths provided and no active Radar claims for this thread. "
@@ -393,11 +406,16 @@ def run_land_check(argv: Sequence[str]) -> int:
             )
             return 2
         status = "OK" if report["ok"] else "BLOCKED"
+        rcpt_tag = (
+            f", receipt={rcpt['receipt_id']}{'[cached]' if rcpt.get('cached') else ''}"
+            if rcpt
+            else ""
+        )
         print(
             f"land-check: {status} ({len(targets)} path(s), "
             f"{len(collisions)} peer collision(s), {len(leaks)} leak hit(s), "
             f"{len(arch_hits)} arch sensor hit(s), "
-            f"{report['unrelated_dirty_count']} unrelated dirty file(s))"
+            f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
         for col in collisions:
             peers = ", ".join(p["thread_id"] for p in col["peers"])
@@ -411,6 +429,11 @@ def run_land_check(argv: Sequence[str]) -> int:
                 f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
                 f"    fix: {sf['fix']}"
             )
+        for step in cast(list[dict[str, Any]], report.get("steps", [])):
+            if not step.get("ok"):
+                print(
+                    f"  [verify-FAIL] {step['repo']} / {step['name']} ({step['duration_ms']}ms)"
+                )
         for miss in cast(list[str], report["missing"])[:10]:
             print(f"  [missing] {miss}")
         if scratch:
@@ -418,6 +441,10 @@ def run_land_check(argv: Sequence[str]) -> int:
             print(
                 f"  [scratch] {top['path']} ({top['size_mb']} MB, {top['age_hours']}h old)"
             )
+        if report.get("same_provider_review_warning"):
+            print(f"  [review-warning] {report['same_provider_review_warning']}")
+        if report.get("consult_suggestion"):
+            print(f"  [consult] {report['consult_suggestion']}")
         if report["ok"] and report["safe_git_add"]:
             print(f"Safe path-scoped stage: {report['safe_git_add']}")
     return 0 if report["ok"] else 3
@@ -480,8 +507,8 @@ def run_sensors(argv: Sequence[str]) -> int:
 
 def run_verify_changed(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
-        prog="harness verify-changed",
-        description="Changed-files-only fast verification loop (AST sensors + lint + typecheck + mapped tests).",
+        prog="harness verify",
+        description="Changed-files-only fast verification loop with Tree-SHA receipts (AST sensors + lint + typecheck + mapped tests).",
     )
     cli.add_argument(
         "paths",
@@ -495,6 +522,16 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         "--no-tests",
         action="store_true",
         help="Skip mapped unit tests (lint/typecheck/sensors only).",
+    )
+    cli.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Force re-running all checks instead of reusing a fresh Tree-SHA receipt.",
+    )
+    cli.add_argument(
+        "--no-flaky-retry",
+        action="store_true",
+        help="Disable 1x quarantine retry for known-flaky test steps.",
     )
     cli.add_argument(
         "--fix",
@@ -513,6 +550,8 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         opts.paths,
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
+        use_cache=not opts.no_cache,
+        retry_flaky=not opts.no_flaky_retry,
     )
     if opts.json:
         print(json.dumps(report))
@@ -523,10 +562,16 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         status = "OK" if report["ok"] else "FAILED"
         steps = cast(list[dict[str, Any]], report["steps"])
         arch_hits = cast(list[dict[str, Any]], report["sensor_findings"])
-        print(
-            f"verify-changed: {status} ({len(report['targets'])} path(s), "
-            f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms)"
+        cache_tag = " [receipt cached]" if report.get("cached") else ""
+        rcpt_tag = (
+            f", receipt={report['receipt_id']}" if report.get("receipt_id") else ""
         )
+        print(
+            f"verify: {status}{cache_tag} ({len(report['targets'])} path(s), "
+            f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
+        )
+        for fw in cast(list[str], report.get("flaky_warnings", [])):
+            print(f"  [FLAKY] {fw}")
         for sf in arch_hits[:10]:
             print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
             print(f"    fix: {sf['fix']}")
@@ -550,15 +595,31 @@ def run_gc(argv: Sequence[str]) -> int:
         "--workspace", type=Path, help="Workspace root (auto-detected by default)."
     )
     cli.add_argument(
+        "--worktrees",
+        action="store_true",
+        help="Inspect (and with --fix, safely remove) clean fully-merged linked worktrees.",
+    )
+    cli.add_argument(
+        "--branches",
+        action="store_true",
+        help="Inspect (and with --fix, safely delete via `git branch -d`) merged non-protected local branches.",
+    )
+    cli.add_argument(
         "--fix",
         action="store_true",
-        help="Safely remove expired claims, dead >24h git locks, and open=0 stale scratch dirs.",
+        help="Safely remove expired claims, dead >24h git locks, open=0 stale scratch dirs, and (with --worktrees/--branches) merged worktrees/branches.",
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
-    report = gc.run_gc(config, ws, apply=opts.fix)
+    report = gc.run_gc(
+        config,
+        ws,
+        apply=opts.fix,
+        include_worktrees=opts.worktrees,
+        include_branches=opts.branches,
+    )
     if opts.json:
         print(json.dumps(report))
     else:

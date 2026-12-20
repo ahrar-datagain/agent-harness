@@ -166,7 +166,7 @@ def test_verify_changed_and_cold_review_packet(
     assert res["ok"] is True
     assert res["sensor_findings"] == []
 
-    # Review packet emits clean diff + rubric with no author rationalization.
+    # Review packet emits clean diff + architecture-grounded independent rubric.
     assert (
         harness_cli.main(
             ["land-check", "--workspace", str(ws), "--review-packet", "src/calc.py"]
@@ -174,9 +174,9 @@ def test_verify_changed_and_cold_review_packet(
         == 0
     )
     packet = capsys.readouterr().out
-    assert "# Cold Cross-Model Review Packet" in packet
+    assert "# Cross-Provider Architecture-Aware Review Packet" in packet
     assert "return a + b + 0" in packet
-    assert "Independent Review Rubric" in packet
+    assert "Independent Review Rubric (Full Codebase & Architecture Access)" in packet
 
     # Introduce an N+1 loop -> sensors, verify-changed, and land-check all fail loud with fix hint.
     mod.write_text(

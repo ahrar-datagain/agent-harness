@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, radar, sensors, telemetry
+from harness_core import paths, radar, receipts, sensors, telemetry
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class StepResult:
         return asdict(self)
 
 
-def _group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
+def group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
     """Map workspace-relative paths to their owning git repo and repo-relative path."""
     ws = workspace.resolve()
     repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
@@ -52,6 +53,9 @@ def _group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list
     return grouped
 
 
+_group_by_repo = group_by_repo
+
+
 def _find_tool(repo: Path, name: str) -> list[str] | None:
     """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH."""
     for venv_bin in (repo / ".venv/bin" / name, repo / "venv/bin" / name):
@@ -70,10 +74,14 @@ def _find_tool(repo: Path, name: str) -> list[str] | None:
     found = shutil.which(name)
     if found:
         return [found]
+    if name in ("ruff", "pyright", "pytest"):
+        sibling = Path(sys.executable).parent / name
+        if sibling.is_file():
+            return [str(sibling)]
     return None
 
 
-def _discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[str]:
+def discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[str]:
     """Find directly matching test files for changed Python modules without scanning the whole repo."""
     tests: list[str] = []
     seen: set[str] = set()
@@ -104,6 +112,9 @@ def _discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[s
                     seen.add(rel_t)
                     tests.append(rel_t)
     return tests
+
+
+_discover_mapped_python_tests = discover_mapped_python_tests
 
 
 def _run_step(
@@ -170,8 +181,11 @@ def verify_changed(
     *,
     run_tests: bool = True,
     fix_format: bool = False,
+    use_cache: bool = True,
+    retry_flaky: bool = True,
+    max_receipt_age_s: int = receipts.DEFAULT_RECEIPT_MAX_AGE_S,
 ) -> dict[str, Any]:
-    """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests)."""
+    """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests) with Tree-SHA receipts."""
     ws = workspace.resolve()
     t_start = time.monotonic()
     if raw_paths:
@@ -193,14 +207,121 @@ def verify_changed(
             "targets": [],
             "sensor_findings": [],
             "steps": [],
+            "actionable_failures": [],
+            "flaky_warnings": [],
+            "cached": False,
+            "receipt_id": None,
+            "tree_sha": None,
             "duration_ms": 0.0,
             "hint": "Pass explicit paths or claim files with `harness radar claim` first.",
         }
 
+    grouped = group_by_repo(ws, targets)
+    has_mapped_tests = False
+    if run_tests:
+        for repo, repo_paths in grouped.items():
+            py_f = [p for p in repo_paths if p.endswith(".py")]
+            mjs_t = [p for p in repo_paths if p.endswith(".test.mjs")]
+            if mjs_t or (py_f and discover_mapped_python_tests(repo, py_f)):
+                has_mapped_tests = True
+                break
+
+    fingerprint = receipts.compute_tree_fingerprint(ws, targets)
+    if use_cache and not fix_format:
+        cached = receipts.lookup_fresh_receipt(
+            config,
+            ws,
+            fingerprint=fingerprint,
+            require_tests=(run_tests and has_mapped_tests),
+            max_age_s=max_receipt_age_s,
+        )
+        if cached is not None:
+            duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            telemetry.record(
+                config,
+                ws,
+                actor,
+                "verify_changed",
+                ok=True,
+                duration_ms=duration_ms,
+                count=0,
+                meta={
+                    "targets": len(targets),
+                    "steps": len(cached["steps"]),
+                    "cache_hit": True,
+                    "receipt_id": cached["receipt_id"],
+                    "tree_sha": fingerprint.tree_sha,
+                },
+            )
+            return {
+                "ok": True,
+                "workspace": str(ws),
+                "targets": targets,
+                "sensor_findings": cached["sensor_findings"],
+                "steps": cached["steps"],
+                "actionable_failures": [],
+                "flaky_warnings": list(cached.get("flaky_warnings", [])),
+                "cached": True,
+                "receipt_id": cached["receipt_id"],
+                "tree_sha": fingerprint.tree_sha,
+                "receipt": cached,
+                "duration_ms": duration_ms,
+            }
+
     # 1. Architectural AST sensors (<100ms, always runs first).
     findings = sensors.scan_paths(ws, targets)
     steps: list[StepResult] = []
-    grouped = _group_by_repo(ws, targets)
+    flaky_warnings: list[str] = []
+    known_flaky: set[tuple[str, str, str]] = (
+        receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
+    )
+
+    def _run_test_with_flaky_retry(
+        name: str, repo: Path, cmd: list[str], *, timeout: int = 90
+    ) -> StepResult:
+        res = _run_step(name, repo, ws, cmd, timeout=timeout)
+        if (
+            not res.ok
+            and retry_flaky
+            and (res.repo, name, fingerprint.targets_hash) in known_flaky
+        ):
+            # Record initial failure so history never forgets the flake, then retry ONCE.
+            receipts.record_step_attempt(
+                config,
+                ws,
+                repo=res.repo,
+                step_name=name,
+                targets_hash=fingerprint.targets_hash,
+                tree_sha=fingerprint.tree_sha,
+                ok=False,
+                duration_ms=res.duration_ms,
+            )
+            retry_res = _run_step(name, repo, ws, cmd, timeout=timeout)
+            telemetry.record(
+                config,
+                ws,
+                actor,
+                "flaky_test_retry",
+                ok=retry_res.ok,
+                duration_ms=retry_res.duration_ms,
+                rule=name,
+                meta={"repo": res.repo, "recovered": retry_res.ok},
+            )
+            if retry_res.ok:
+                flaky_warnings.append(
+                    f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt "
+                    f"and passed on 1x quarantine retry — fix or stabilize this test."
+                )
+                return StepResult(
+                    name=retry_res.name,
+                    repo=retry_res.repo,
+                    ok=True,
+                    duration_ms=round(res.duration_ms + retry_res.duration_ms, 1),
+                    command=retry_res.command,
+                    output=f"[flaky-retry-recovered] {retry_res.output}".strip(),
+                )
+            return retry_res
+        return res
 
     for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
         py_files = [p for p in repo_paths if p.endswith(".py")]
@@ -240,10 +361,9 @@ def verify_changed(
                 pytest_bin = _find_tool(repo, "pytest")
                 if mapped_tests and pytest_bin:
                     steps.append(
-                        _run_step(
+                        _run_test_with_flaky_retry(
                             "pytest-mapped",
                             repo,
-                            ws,
                             [*pytest_bin, "-q", *mapped_tests],
                             timeout=90,
                         )
@@ -253,7 +373,9 @@ def verify_changed(
             node = shutil.which("node")
             if node:
                 steps.append(
-                    _run_step("node-test", repo, ws, [node, "--test", *mjs_tests])
+                    _run_test_with_flaky_retry(
+                        "node-test", repo, [node, "--test", *mjs_tests], timeout=60
+                    )
                 )
 
         if ts_js_files:
@@ -263,8 +385,31 @@ def verify_changed(
                     steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
                     break
 
+    if fix_format:
+        # Recompute tree fingerprint after formatting writes so the receipt matches disk.
+        fingerprint = receipts.compute_tree_fingerprint(ws, targets)
+
     all_ok = not findings and all(s.ok for s in steps)
+    tests_executed = any(s.name in ("pytest-mapped", "node-test") for s in steps)
     duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+    finding_dicts = [f.to_dict() for f in findings]
+    step_dicts = [s.to_dict() for s in steps]
+    saved_receipt = receipts.save_receipt(
+        config,
+        ws,
+        actor,
+        fingerprint=fingerprint,
+        targets=targets,
+        sensor_findings=finding_dicts,
+        steps=step_dicts,
+        ok=all_ok,
+        duration_ms=duration_ms,
+        run_tests=(run_tests and tests_executed),
+    )
+    actionable = receipts.format_actionable_failures(
+        sensor_findings=finding_dicts,
+        failed_steps=step_dicts,
+    )
     telemetry.record(
         config,
         ws,
@@ -273,13 +418,26 @@ def verify_changed(
         ok=all_ok,
         duration_ms=duration_ms,
         count=len(findings),
-        meta={"targets": len(targets), "steps": len(steps)},
+        meta={
+            "targets": len(targets),
+            "steps": len(steps),
+            "cache_hit": False,
+            "receipt_id": saved_receipt["receipt_id"],
+            "tree_sha": fingerprint.tree_sha,
+            "failed_steps": [s.name for s in steps if not s.ok],
+        },
     )
     return {
         "ok": all_ok,
         "workspace": str(ws),
         "targets": targets,
-        "sensor_findings": [f.to_dict() for f in findings],
-        "steps": [s.to_dict() for s in steps],
+        "sensor_findings": finding_dicts,
+        "steps": step_dicts,
+        "actionable_failures": actionable,
+        "flaky_warnings": flaky_warnings,
+        "cached": False,
+        "receipt_id": saved_receipt["receipt_id"],
+        "tree_sha": fingerprint.tree_sha,
+        "receipt": saved_receipt,
         "duration_ms": duration_ms,
     }
