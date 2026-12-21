@@ -1111,3 +1111,37 @@ def test_latest_work_event_uses_index(workspace: Path) -> None:
     print(plan)
     assert not any("TEMP B-TREE" in detail for detail in plan)
     assert any("work_events_lifecycle" in detail for detail in plan)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "stored", "expected"),
+    [
+        ("pending", "", "none"),
+        ("approved", "self_declared", "self_declared"),
+        ("rejected", "", "legacy_unknown"),
+        ("approved", None, "legacy_unknown"),
+    ],
+)
+def test_walkthrough_identity_source_in_handoff(
+    workspace: Path, verdict: str, stored: str | None, expected: str
+) -> None:
+    cfg = paths.resolve()
+    with receipts.open_db(cfg, workspace, write=True) as db:
+        db.execute(
+            """INSERT INTO walkthrough_receipts(walkthrough_id,work_id,contract_gen,repo,tree_sha,
+                   targets_hash,policy_hash,review_verdict,created_at,updated_at,evaluator_identity_source)
+                   VALUES('a','W0',2,'repo','abc','x','y',?,1,1,?)""",
+            (verdict, stored or ""),
+        )
+        if stored is None:
+            db.execute(
+                "ALTER TABLE walkthrough_receipts DROP COLUMN evaluator_identity_source"
+            )
+    items: list[dict[str, Any]] = [{"id": "W0", "generation": 2}]
+    handoff._evidence(cfg, workspace, [], items, 4)  # pyright: ignore[reportPrivateUsage]
+    assert items[0]["evaluation"]["evaluator_identity_source"] == expected
+    if stored is None:
+        with receipts.open_db(cfg, workspace) as db:
+            assert "evaluator_identity_source" not in {
+                r["name"] for r in db.execute("PRAGMA table_info(walkthrough_receipts)")
+            }

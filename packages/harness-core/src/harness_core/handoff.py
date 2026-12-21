@@ -385,16 +385,26 @@ def _evidence(
         active = {item["id"]: item for item in items if item["generation"]}
         if active:
             scope = {k: v["generation"] for k, v in active.items()}
+            columns = {
+                r["name"] for r in db.execute("PRAGMA table_info(walkthrough_receipts)")
+            }
+            source = (
+                "w.evaluator_identity_source"
+                if "evaluator_identity_source" in columns
+                else "''"
+            )
             for record in db.execute(
-                """
+                f"""
                 SELECT w.work_id,w.walkthrough_id,w.tree_sha,w.environment,w.state,w.ok,
-                       w.review_verdict,w.cross_provider,w.certified_eligible,w.updated_at
+                       w.review_verdict,{source} AS evaluator_identity_source,
+                       w.cross_provider,w.certified_eligible,w.updated_at
                 FROM json_each(?) j JOIN walkthrough_receipts w ON w.rowid=(
                   SELECT rowid FROM walkthrough_receipts WHERE work_id=j.key AND contract_gen=j.value
                   ORDER BY created_at DESC,attempt_seq DESC,rowid DESC LIMIT 1)""",
                 (json.dumps(scope),),
             ):
                 row = dict(record)
+                row["evaluator_identity_source"] = receipts.identity_source(record)
                 active[row.pop("work_id")]["evaluation"] = row
     return heads
 
