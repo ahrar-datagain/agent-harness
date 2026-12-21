@@ -413,6 +413,13 @@ def build_work_context(
     if decision is not None and not decision.get("ok"):
         for r in cast(list[str], decision.get("reasons", []))[:6]:
             evidence_gaps.append(r)
+    elif decision is not None:
+        # The close would pass. Say before it what it would lack to be certified.
+        stated = cast(dict[str, Any], decision["certification"])
+        evidence_gaps.extend(
+            f"A close now would be verified, not certified: {r}"
+            for r in cast(list[str], stated["reasons"])[:3]
+        )
 
     # 8. Ranked suggested next files (two-step query pattern: inspect map -> read exact 4-6 files).
     suggested_files: list[str] = []

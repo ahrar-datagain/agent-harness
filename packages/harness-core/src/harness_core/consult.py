@@ -1865,6 +1865,7 @@ def record_review_outcome(
         reviewer_run_id=reviewer_run_id,
         dispatch_id=dispatch_id,
         require_independent=require_independent,
+        targets=targets,
         now=now,
     )
     telemetry.record(

@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import sys
 import time
@@ -2406,17 +2407,11 @@ def submit_work(
     ):
         decision: dict[str, Any]
         if live_tree_err:
-            decision = {
-                "ok": False,
-                "certified_eligible": False,
-                "work_id": str(item["id"]),
-                "contract_gen": int(item.get("active_contract_gen", 0)),
-                "required_count": 0,
-                "satisfied_count": 0,
-                "unresolved": [],
-                "waivers_used": [],
-                "reasons": [live_tree_err],
-            }
+            decision = _undecided(
+                str(item["id"]),
+                int(item.get("active_contract_gen", 0)),
+                [live_tree_err],
+            )
         else:
             decision = evaluate_completion_decision(
                 config,
@@ -2709,17 +2704,9 @@ def land_work(
     # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
     decision: dict[str, Any]
     if live_tree_err:
-        decision = {
-            "ok": False,
-            "certified_eligible": False,
-            "work_id": str(item["id"]),
-            "contract_gen": int(item.get("active_contract_gen", 0)),
-            "required_count": 0,
-            "satisfied_count": 0,
-            "unresolved": [],
-            "waivers_used": [],
-            "reasons": [live_tree_err],
-        }
+        decision = _undecided(
+            str(item["id"]), int(item.get("active_contract_gen", 0)), [live_tree_err]
+        )
     else:
         decision = evaluate_completion_decision(
             config,
@@ -2811,7 +2798,7 @@ def land_work(
             }
     vis_rcpt: dict[str, Any] | None = None
     wt_rcpt = cast(dict[str, Any] | None, decision.get("evaluator_receipt"))
-    identity_source = wt_rcpt["evaluator_identity_source"] if wt_rcpt else "none"
+    identity_source = str(decision["evaluator_identity_source"])
     if landed_tree_sha and landed_repo_key:
         vis_rcpt = receipts.latest_visual_receipt(
             config, ws, repo=landed_repo_key, tree_sha=landed_tree_sha
@@ -5055,6 +5042,113 @@ def get_contract_spec(
     }
 
 
+def _some(codes: Sequence[str]) -> str:
+    """A few of them by name and the rest by number, so a line stays one line."""
+    shown = ", ".join(codes[:5])
+    return shown if len(codes) <= 5 else f"{shown} and {len(codes) - 5} more"
+
+
+def _certification(
+    ok: bool, blocking: int, missing: Sequence[str], basis: dict[str, Any]
+) -> dict[str, Any]:
+    """The named state of a close decision, and every part of certification it lacks.
+
+    certified: the decision passes, every required criterion rests on machine evidence,
+    an independent evaluator passed the item's files on that tree and, where one was
+    asked for, the deployment was shown. verified: the decision passes and a part is
+    missing. unverified: the decision does not pass.
+    """
+    if not ok:
+        said = "reason blocks" if blocking == 1 else "reasons block"
+        return {
+            "state": "unverified",
+            "reasons": [f"close_blocked: {blocking} {said} the close."],
+            "basis": basis,
+        }
+    return {
+        "state": "verified" if missing else "certified",
+        "reasons": list(missing),
+        "basis": basis,
+    }
+
+
+def _undecided(
+    work_id: str, gen: int, reasons: Sequence[str], required: int = 0
+) -> dict[str, Any]:
+    """The result where there is nothing to decide from: no store, or no tree to judge."""
+    ok = not reasons
+    return {
+        "ok": ok,
+        "certified_eligible": False,
+        "certification": _certification(
+            ok,
+            len(reasons),
+            [
+                "no_machine_proof: no work item or contract is recorded here, so"
+                " nothing is proved by machine evidence."
+            ],
+            {},
+        ),
+        "evaluator_identity_source": "none",
+        "work_id": work_id,
+        "contract_gen": gen,
+        "required_count": required,
+        "satisfied_count": 0,
+        "unresolved": [],
+        "waivers_used": [],
+        "reasons": list(reasons),
+    }
+
+
+def without_certification(
+    decision: dict[str, Any], codes: Sequence[str]
+) -> dict[str, Any]:
+    """Take certification from a decision for reasons found outside it, in place.
+
+    For a caller that checks something the decision cannot see, such as whether the
+    work is published. Each code becomes one reason, unchanged. The state and the flag
+    move together: a decision that passes becomes verified, one that does not stays
+    unverified. Without a code nothing changes.
+    """
+    if not codes:
+        return decision
+    held = cast(dict[str, Any] | None, decision.get("certification"))
+    decision["certification"] = {
+        "state": "verified" if decision.get("ok") else "unverified",
+        "reasons": [*(held["reasons"] if held else []), *codes],
+        "basis": held["basis"] if held else {},
+    }
+    decision["certified_eligible"] = False
+    return decision
+
+
+def _review_shortfall(review: receipts.TreeVerdict | None, files: Sequence[str]) -> str:
+    """Why no code review evaluates these files, and the command that asks for one."""
+    if not files:
+        return (
+            "evaluation_does_not_cover: this item names no files, so no code review can"
+            " be shown to cover it. Record them with `harness work verify <paths>`,"
+            " then ask for a code review of them: `harness consult <paths>`."
+        )
+    named = shlex.join(files) if len(files) <= 4 else "<its files>"
+    ask = f" Ask for a code review of its files: `harness consult {named}`."
+    if review is None or not review.passed_id:
+        return (
+            "evaluation_missing: no independent evaluator has passed this item's tree."
+            + ask
+        )
+    if not review.passed_scoped:
+        return (
+            f"evaluation_scope_unrecorded: code review {review.passed_id} passed this"
+            " tree, but it does not record which paths it was given, so it cannot be"
+            " shown to cover this item." + ask
+        )
+    return (
+        f"evaluation_does_not_cover: code review {review.passed_id} passed this tree,"
+        " but the paths it was given do not include every file of this item." + ask
+    )
+
+
 def evaluate_completion_decision(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -5069,9 +5163,11 @@ def evaluate_completion_decision(
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
     expected_deployment_id: str = "",
+    environment: str = "",
     require_proof: bool = False,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
+    require_deployed: bool = False,
     allow_cross_thread: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
@@ -5081,6 +5177,13 @@ def evaluate_completion_decision(
     scope, latest attempts, contract invariants & routes, on-disk artifact integrity, deployment
     binding, active waivers, and authenticated independent evaluator verdicts. Uses a fixed number
     of batched reads regardless of the number of criteria or evidence references.
+
+    The result names its state in `certification` (see `_certification`). A flag here
+    decides only whether a missing part blocks the close; none makes a part hold.
+    `require_deployed` is the caller saying that the line the work landed on requires a
+    deployment: the close is then refused until one is shown. `environment` names the
+    deployment by its profile; `expected_environment` is the same value under its
+    older name.
     """
     from harness_core import ui_proof
 
@@ -5089,34 +5192,32 @@ def evaluate_completion_decision(
     policy = ui_proof.load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
     eff_wt = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
+    # Until a deployment can be observed on its own, a walkthrough against it is the
+    # only thing that shows one.
+    gate_wt = eff_wt or require_deployed
+    if environment.strip():
+        named = expected_environment.strip()
+        if named and named.lower() != environment.strip().lower():
+            raise HarnessError(
+                "environment_conflict",
+                detail={
+                    "environment": environment.strip(),
+                    "expected_environment": named,
+                },
+            )
+        expected_environment, _ = ui_proof.resolve_environment(ws, environment.strip())
 
     with open_db(config, ws, write=False) as conn:
         if conn is None:
-            if require_proof or eff_wt or eff_eval:
-                return {
-                    "ok": False,
-                    "certified_eligible": False,
-                    "work_id": work_id,
-                    "contract_gen": 0,
-                    "required_count": 0,
-                    "satisfied_count": 0,
-                    "unresolved": [],
-                    "waivers_used": [],
-                    "reasons": [
+            if require_proof or gate_wt or eff_eval:
+                return _undecided(
+                    work_id,
+                    0,
+                    [
                         "No active work item or contract found to satisfy required proof policy."
                     ],
-                }
-            return {
-                "ok": True,
-                "certified_eligible": False,
-                "work_id": work_id,
-                "contract_gen": 0,
-                "required_count": 0,
-                "satisfied_count": 0,
-                "unresolved": [],
-                "waivers_used": [],
-                "reasons": [],
-            }
+                )
+            return _undecided(work_id, 0, [])
         item = _resolve_active_item(
             conn, actor, work_id, allow_cross_thread=allow_cross_thread
         )
@@ -5164,17 +5265,12 @@ def evaluate_completion_decision(
             )
         except HarnessError as exc:
             if exc.code == "live_tree_resolution_failed":
-                return {
-                    "ok": False,
-                    "certified_eligible": False,
-                    "work_id": wid,
-                    "contract_gen": gen,
-                    "required_count": len(req_criteria),
-                    "satisfied_count": 0,
-                    "unresolved": [],
-                    "waivers_used": [],
-                    "reasons": [f"live_tree_resolution_failed: {exc.detail}"],
-                }
+                return _undecided(
+                    wid,
+                    gen,
+                    [f"live_tree_resolution_failed: {exc.detail}"],
+                    len(req_criteria),
+                )
             raise
         if eff_repo:
             if eff_repo in live_rt:
@@ -5191,7 +5287,7 @@ def evaluate_completion_decision(
             eff_repo, eff_tree, eff_repo_trees = live_r, live_t, live_rt
 
     commits = expected_repo_commits
-    if eff_wt:
+    if gate_wt:
         commits = commits or {}
         affected = set(eff_repo_trees or {eff_repo: eff_tree})
         if not commits or set(commits) != affected:
@@ -5209,7 +5305,7 @@ def evaluate_completion_decision(
     vis_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
     rcpt_cache: dict[str, tuple[bool, str]] = {}
     machine_verified = 0
-    manual_used = 0
+    by_hand: list[str] = []
 
     refs: dict[str, list[str]] = {"receipt": [], "visual": [], "walkthrough": []}
     for criterion in req_criteria:
@@ -5227,7 +5323,8 @@ def evaluate_completion_decision(
     # A rejection is evidence about a tree: read for every affected repository and
     # every kind of verdict, whatever this item's criteria or flags.
     judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
-    verdicts = receipts.tree_verdicts(config, ws, judged, excluding=hands)
+    files = cast(list[str], item.get("files") or [])
+    verdicts = receipts.tree_verdicts(config, ws, judged, excluding=hands, files=files)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
@@ -5525,7 +5622,7 @@ def evaluate_completion_decision(
                     f"{code}: manual proof candidate_sha ({cand_s[:12] or 'none'}) does not match target tree {eff_tree[:12]}."
                 )
                 continue
-            manual_used += 1
+            by_hand.append(code)
 
         satisfied += 1
 
@@ -5546,7 +5643,8 @@ def evaluate_completion_decision(
     )
 
     evaluator_receipt: dict[str, Any] | None = None
-    if eff_wt or eff_eval:
+    walked: dict[str, Any] | None = None
+    if gate_wt or eff_eval:
         gate_repo, gate_tree = eff_repo, eff_tree
         # A combined workspace tree has no capture of its own. Pin the gate to
         # the walkthrough's real member tree and check every service on its manifest.
@@ -5569,7 +5667,7 @@ def evaluate_completion_decision(
             tree_sha=gate[1],
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
-            require_walkthrough=eff_wt,
+            require_walkthrough=gate_wt,
             require_evaluator=eff_eval,
             expected_environment=expected_environment,
             expected_frontend_sha=expected_frontend_sha,
@@ -5582,8 +5680,20 @@ def evaluate_completion_decision(
         evaluator_receipt = cast(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
         )
+        if require_deployed and evaluator_receipt is None:
+            where = f" on {expected_environment}" if expected_environment else ""
+            repos = ", ".join(sorted(eff_repo_trees or {eff_repo: eff_tree}))
+            reasons.append(
+                f"deployment_unproven: {repos}: a deployment is"
+                f" required{where} and no walkthrough of this item shows"
+                " its landed commit running there. Capture one against the deployment:"
+                " `harness ui walkthrough --url <url> --flow <flow.json>`."
+            )
         if not wt_gate["ok"]:
             reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
+        elif wt_gate["required"]:
+            # Required and accepted: this is the receipt the gate validated.
+            walked = evaluator_receipt
 
     reasons.extend(
         f"evaluation_rejected: {v.reason()} To close the item as it is:"
@@ -5592,15 +5702,92 @@ def evaluate_completion_decision(
         if v.stands
     )
     ok = len(reasons) == 0
-    certified_eligible = bool(
-        ok
-        and len(waivers_used) == 0
-        and manual_used == 0
-        and (machine_verified > 0 or eff_wt or eff_eval)
+
+    # Certification has three parts. Each is worked out here, each time it is stated.
+    missing: list[str] = []
+    waived = [str(w["code"]) for w in waivers_used]
+    if waived:
+        missing.append(
+            f"proof_waived: {_some(waived)} {'is' if len(waived) == 1 else 'are'}"
+            " waived, not proved."
+        )
+    if by_hand:
+        missing.append(
+            f"proof_by_hand: {_some(by_hand)} rest{'s' if len(by_hand) == 1 else ''}"
+            " on an entry made by hand, not on machine evidence."
+        )
+    if machine_verified == 0 and not (eff_wt or eff_eval or waived or by_hand):
+        missing.append(
+            "no_machine_proof: this item's contract requires nothing, so nothing is"
+            " proved by machine evidence."
+            if gen > 0
+            else "no_machine_proof: this item has no contract, so nothing is proved by"
+            f' machine evidence. Write one: `harness work spec {wid} --ac "AC-1|test|..."`.'
+        )
+    # An evaluator's pass of the item's own walkthrough, or, where no walkthrough is
+    # asked for, an independent code review that was given the item's files.
+    review = None if eff_wt or eff_eval else verdicts.get(("review", eff_repo))
+    if review is not None and review.tree_sha != eff_tree:
+        review = None
+    evaluation = {"kind": "", "id": "", "identity_source": "none"}
+    if walked is not None and walked["review_verdict"] == "pass":
+        evaluation = {
+            "kind": "walkthrough",
+            "id": str(walked["walkthrough_id"]),
+            "identity_source": str(walked["evaluator_identity_source"]),
+        }
+    elif review is not None and review.evaluated_id:
+        evaluation = {
+            "kind": "review",
+            "id": review.evaluated_id,
+            "identity_source": "self_declared",
+        }
+    elif walked is not None and (eff_wt or eff_eval):
+        missing.append(
+            f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no"
+            " independent evaluator's pass. Ask for its evaluation: `harness consult"
+            f" --mode evaluate --walkthrough-receipt {walked['walkthrough_id']}`."
+        )
+    else:
+        missing.append(_review_shortfall(review, files))
+    matches: dict[str, Any] = (
+        cast(dict[str, Any], evaluator_receipt.get("deployment_matches", {}))
+        if evaluator_receipt
+        else {}
+    )
+    certification = _certification(
+        ok,
+        len(reasons),
+        missing,
+        {
+            "proof": {
+                "machine": machine_verified,
+                "manual": len(by_hand),
+                "waived": len(waived),
+                "not_counted_waivers": len(waivers_not_counted),
+            },
+            "evaluation": evaluation,
+            "deployment": {
+                "required": "by_caller"
+                if require_deployed
+                else "by_walkthrough_gate"
+                if eff_wt
+                else "not_asked",
+                "environment": expected_environment.strip(),
+                "matches": matches,
+            },
+            "trees": {repo: tree for repo, tree in judged.items() if repo and tree},
+        },
     )
     return {
         "ok": ok,
-        "certified_eligible": certified_eligible,
+        "certified_eligible": certification["state"] == "certified",
+        "certification": certification,
+        "evaluator_identity_source": evaluation["identity_source"]
+        if evaluation["kind"]
+        else evaluator_receipt["evaluator_identity_source"]
+        if evaluator_receipt
+        else "none",
         "work_id": wid,
         "contract_gen": gen,
         "required_count": len(req_criteria),
@@ -5609,9 +5796,7 @@ def evaluate_completion_decision(
         "waivers_used": waivers_used,
         "waivers_not_counted": waivers_not_counted,
         "evaluator_receipt": evaluator_receipt,
-        "deployment_matches": evaluator_receipt.get("deployment_matches", {})
-        if evaluator_receipt
-        else {},
+        "deployment_matches": matches,
         "reasons": reasons,
     }
 

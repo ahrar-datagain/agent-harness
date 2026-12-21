@@ -168,6 +168,16 @@ def _decide(
     )
 
 
+def _counts(decided: dict[str, Any]) -> bool:
+    """The close passes and the receipt is the machine proof of the criteria.
+
+    Whether the item is also certified is another question: that needs an independent
+    evaluation, which these items do not have.
+    """
+    proof = decided["certification"]["basis"]["proof"]
+    return decided["ok"] and proof["machine"] == decided["satisfied_count"] > 0
+
+
 def _strict(cfg: paths.HarnessPaths, group: Path, now: int) -> dict[str, Any] | None:
     return receipts.lookup_fresh_receipt(
         cfg,
@@ -188,7 +198,7 @@ def test_a_receipt_stops_counting_when_the_settings_ask_for_other_tests_or_anoth
     tree = receipts.compute_tree_fingerprint(group, TARGET)
     assert _strict(cfg, group, 1002)
     counted = _decide(cfg, group, wid, 1002)
-    assert counted["ok"] and counted["certified_eligible"]
+    assert _counts(counted)
     # The settings change. The repository's tree does not.
     if change == "a second required test":
         _settings(group, "common.py", "other.py")
@@ -217,7 +227,7 @@ def test_a_receipt_stops_counting_when_the_settings_ask_for_other_tests_or_anoth
     # A run of today's plan, attached, is proof again.
     again = _run(cfg, group, 1004)
     _attach(cfg, group, wid, again["receipt_id"], 1005)
-    assert _decide(cfg, group, wid, 1006)["certified_eligible"]
+    assert _counts(_decide(cfg, group, wid, 1006))
 
 
 def test_work_done_refuses_a_stale_receipt_and_work_verify_restores_the_proof(
@@ -241,7 +251,7 @@ def test_work_done_refuses_a_stale_receipt_and_work_verify_restores_the_proof(
     assert again["ok"] and not again["verify"]["cached"]
     assert again["verify"]["steps"][-1]["command"][-2:] == ["common.py", "other.py"]
     closed = work.done_work(cfg, group, WRITER, work_id=wid)
-    assert closed["ok"] and closed["certified"] and closed["status"] == "done"
+    assert closed["status"] == "done" and _counts(closed["decision"])
 
 
 def test_a_later_failed_run_of_the_same_check_cancels_a_receipt(
@@ -257,7 +267,7 @@ def test_a_later_failed_run_of_the_same_check_cancels_a_receipt(
     # A failed run of other paths on the same tree is another check.
     elsewhere = _run(cfg, group, 1012, ok=False, tests=False, targets=["api/common.py"])
     assert elsewhere["tree_sha"] == passed["tree_sha"]
-    assert _decide(cfg, group, wid, 1013)["certified_eligible"]
+    assert _counts(_decide(cfg, group, wid, 1013))
     # The same check on the same paths and tree fails later.
     failed = _run(cfg, group, 1020, ok=False)
     refused = _decide(cfg, group, wid, 1021)
@@ -273,7 +283,7 @@ def test_a_later_failed_run_of_the_same_check_cancels_a_receipt(
     # A tested pass newer than the failure, attached, counts.
     again = _run(cfg, group, 1040)
     _attach(cfg, group, wid, again["receipt_id"], 1041)
-    assert _decide(cfg, group, wid, 1042)["certified_eligible"]
+    assert _counts(_decide(cfg, group, wid, 1042))
 
 
 def test_within_one_second_the_run_recorded_later_is_the_later_one(
@@ -287,7 +297,7 @@ def test_within_one_second_the_run_recorded_later_is_the_later_one(
     # A tested pass recorded after that failure, in the same second, is not cancelled by it.
     again = _run(cfg, group, 1000)
     _attach(cfg, group, wid, again["receipt_id"], 1000)
-    assert _decide(cfg, group, wid, 1000)["certified_eligible"]
+    assert _counts(_decide(cfg, group, wid, 1000))
 
 
 def test_a_receipt_that_would_not_count_is_refused_when_it_is_attached(
@@ -311,7 +321,7 @@ def test_a_receipt_that_would_not_count_is_refused_when_it_is_attached(
     assert cancelled.value.detail["reason"] == "failed_later"
     again = _run(cfg, group, 1005)
     assert _attach(cfg, group, wid, again["receipt_id"], 1006)
-    assert _decide(cfg, group, wid, 1007)["certified_eligible"]
+    assert _counts(_decide(cfg, group, wid, 1007))
 
 
 def test_a_run_without_tests_counts_only_where_tests_are_not_asked_for(
@@ -385,7 +395,7 @@ def test_the_decision_reads_the_same_however_many_runs_or_criteria_share_the_rec
         return decided, (len(opened), len(statements)), len(rebuilt)
 
     one = measure()
-    assert one[0]["certified_eligible"] and one[2] == 1
+    assert _counts(one[0]) and one[2] == 1
     # A thousand later runs without tests on the same paths and tree, and a thousand
     # criteria that all rest on the one receipt.
     numbers = json.dumps(list(range(2, 1002)))
@@ -422,7 +432,7 @@ def test_the_decision_reads_the_same_however_many_runs_or_criteria_share_the_rec
         now=1501,
     )
     many = measure()
-    assert many[0]["certified_eligible"] and many[0]["satisfied_count"] == 1000
+    assert _counts(many[0]) and many[0]["satisfied_count"] == 1000
     # The same connections and statements, and the plan is rebuilt once.
     assert many[1] == one[1] and many[2] == 1
     print("decision connections and statements at 1 and at 1,000:", one[1], many[1])

@@ -1207,6 +1207,14 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     return 0 if report["ok"] else 3
 
 
+# What a close is worth, as `work done` and `work land` print it.
+_CLOSE_STATES = (
+    " The close prints CERTIFIED (every required criterion rests on machine evidence,"
+    " an independent evaluator passed the item's files on that tree and any required"
+    " deployment was shown), VERIFIED with the part it lacks, or CLOSED-UNVERIFIED."
+)
+
+
 def _approver_refused(exc: HarnessError, as_json: bool) -> int:
     """A person reads the sentence. A script reads the tokens."""
     if "caller_was" not in exc.detail:
@@ -1582,7 +1590,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     land_p = sub.add_parser(
         "land",
         parents=[sub_common],
-        help="Record landed commit SHA + receipt on Colophon ticket, transition state, and release claims/locks/migrations.",
+        help="Record landed commit SHA + receipt on Colophon ticket, transition state, and release claims/locks/migrations."
+        + _CLOSE_STATES,
     )
     land_p.add_argument("work_id", nargs="?", default="")
     land_p.add_argument("--sha", dest="landed_sha", default="")
@@ -1603,7 +1612,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     done_p = sub.add_parser(
         "done",
         parents=[sub_common],
-        help="Mark work item done (enforcing contract & walkthrough proof gates) and release Radar claims/locks.",
+        help="Mark work item done (enforcing contract & walkthrough proof gates) and release Radar claims/locks."
+        + _CLOSE_STATES,
     )
     done_p.add_argument("work_id", nargs="?", default="")
     done_p.add_argument("--transition", default="")
@@ -2243,15 +2253,25 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     if res.get("transitioned_to")
                     else ""
                 )
-                cert_s = (
-                    " [CLOSED-UNVERIFIED]"
-                    if res.get("unverified_close")
-                    else (" [CERTIFIED]" if res.get("certified") else "")
-                )
+                # What the close is worth: certified, verified with the first part it
+                # lacks, or closed without verification.
+                lacks: list[str] = []
+                if res.get("unverified_close"):
+                    cert_s = " [CLOSED-UNVERIFIED]"
+                elif res.get("certified"):
+                    cert_s = " [CERTIFIED]"
+                else:
+                    dec = cast(dict[str, Any], res.get("decision") or {})
+                    stated = cast(dict[str, Any], dec.get("certification") or {})
+                    lacks = list(cast(list[str], stated.get("reasons", [])))
+                    first = lacks[0].split(":", 1)[0] if lacks else "not_stated"
+                    cert_s = f" [VERIFIED, not certified: {first}]"
                 print(
                     f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
                     f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
                 )
+                for reason in lacks:
+                    print(f"  - {reason}")
                 _print_ticket_warnings(res)
         return 0 if res.get("ok", True) else 3
 

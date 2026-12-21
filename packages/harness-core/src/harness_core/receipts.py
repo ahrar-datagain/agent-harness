@@ -24,7 +24,7 @@ import subprocess
 import time
 import warnings
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -365,6 +365,8 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
                 ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
                 ("authenticated", "INTEGER NOT NULL DEFAULT 0"),
+                # The paths a review was given. Empty for a row that does not say.
+                ("targets_json", "TEXT"),
             ):
                 if col_name not in rev_cols:
                     # harness: allow-loop-io bounded one-time DDL schema migration
@@ -1985,6 +1987,23 @@ def _complete_dispatch(
     return row
 
 
+def _review_targets(workspace: Path, targets: Sequence[str] | None) -> list[str] | None:
+    """The paths a review was given, as they are stored.
+
+    Each is already in the one form the workspace uses for a path, the form an item's
+    files are kept in, so the two compare as text. Anything else is refused, not
+    rewritten: an absolute path, one that leaves the workspace, one with `.` or `..`.
+    """
+    if targets is None:
+        return None
+    if any(radar.normalize_claim_path(workspace, path) != path for path in targets):
+        raise HarnessError(
+            "review_targets_invalid",
+            detail={"hint": "give_paths_relative_to_the_workspace"},
+        )
+    return sorted(set(targets))
+
+
 def save_review_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2001,13 +2020,20 @@ def save_review_receipt(
     reviewer_run_id: str = "",
     dispatch_id: str = "",
     require_independent: bool = False,
+    targets: Sequence[str] | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record a code review. Unassigned notes retain provider attribution only."""
+    """Record a code review. Unassigned notes retain provider attribution only.
+
+    `targets` are the paths the review was given, relative to the workspace. A pass
+    counts as the evaluation of an item only when they cover the item's files, so a
+    review recorded without them evaluates no item.
+    """
     ts = int(time.time()) if now is None else now
     verdict = verdict.strip().lower()
     if verdict not in {"pass", "changes_requested", "fail"}:
         raise HarnessError("invalid_review_verdict")
+    given = _review_targets(workspace, targets)
     clean_author = author_provider.strip() or "unknown"
     clean_reviewer = reviewer_provider.strip() or "unknown"
     eff_author_thread = author_thread.strip()
@@ -2052,8 +2078,9 @@ def save_review_receipt(
                  review_id, repo, tree_sha, targets_hash, author_provider,
                  reviewer_provider, reviewer_model, cross_provider,
                  verdict, summary, thread_id, created_at,
-                 author_thread, reviewer_thread, reviewer_run_id, dispatch_id, authenticated
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 author_thread, reviewer_thread, reviewer_run_id, dispatch_id, authenticated,
+                 targets_json
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 review_id,
                 fingerprint.repo,
@@ -2072,6 +2099,7 @@ def save_review_receipt(
                 eff_run_id,
                 clean_dispatch,
                 1 if authenticated else 0,
+                None if given is None else json.dumps(given, separators=(",", ":")),
             ),
         )
     return {
@@ -2079,6 +2107,7 @@ def save_review_receipt(
         "repo": fingerprint.repo,
         "tree_sha": fingerprint.tree_sha,
         "targets_hash": fingerprint.targets_hash,
+        "targets": given,
         "author_provider": clean_author,
         "author_thread": eff_author_thread,
         "reviewer_provider": clean_reviewer,
@@ -3677,7 +3706,12 @@ VERDICT_NAMES: Final = {
 
 @dataclass(frozen=True)
 class TreeVerdict:
-    """The newest rejection of one kind on one tree, and the newest assigned pass there."""
+    """The newest rejection of one kind on one tree, and the newest assigned pass there.
+
+    `evaluated_id` is the newest assigned code review, newer than any rejection, that
+    was given paths covering every file asked about. `passed_scoped` says whether the
+    newest pass records its paths at all.
+    """
 
     kind: str
     repo: str
@@ -3687,6 +3721,8 @@ class TreeVerdict:
     rejected_summary: str
     passed_id: str
     stands: bool
+    evaluated_id: str = ""
+    passed_scoped: bool = False
 
     def reason(self) -> str:
         """The rejection by kind, ID and repository, and the two ways it clears."""
@@ -3747,14 +3783,44 @@ _ON_TREE: Final = (
 # Named, because a store with no pass to offer never reads the second one.
 _TREES: Final = ":trees"
 _BARRED: Final = ":barred"
+_COVERS: Final = "covers_item_files"
 
 
-def _tree_verdicts_sql(kind: str, passes: bool) -> str:
+def _covering(files: Sequence[str]) -> Callable[[str | None], int]:
+    """Whether the paths one review recorded cover every one of these files.
+
+    A path covers a file when it is that file or a folder above it. A review that
+    records no paths covers nothing, and no review covers an empty list of files.
+    The work is the review's paths plus the files times their depth, not their product.
+    """
+    # Each file with every folder above it, in the workspace's own form for a path.
+    chains = [
+        ["/".join(parts[:depth]) for depth in range(len(parts), 0, -1)]
+        for parts in (file.split("/") for file in files)
+    ]
+
+    def covers(targets_json: str | None) -> int:
+        if targets_json is None or not chains:
+            return 0
+        given = json.loads(targets_json)
+        if not isinstance(given, list):
+            raise ValueError("review paths are not a list")
+        paths_given = set(cast(list[str], given))
+        return int(all(not paths_given.isdisjoint(chain) for chain in chains))
+
+    return covers
+
+
+def _tree_verdicts_sql(kind: str, passes: bool, scoped: bool = False) -> str:
     """One kind's newest rejection and newest assigned pass for every tree asked about.
 
     Each is a seek on (repository, tree, verdict, assigned or not) in verdict order, so
     neither grows with a tree's history. No index is named: a store an older build wrote
     has none, and there the same statement scans.
+
+    `scoped` adds the newest assigned pass whose recorded paths cover the files asked
+    about, by the function `tree_verdicts` registers on its connection. That seek steps
+    over the newer passes on the same tree that do not cover them.
     """
     v = _VERDICT_TABLES[kind]
     newest = ", ".join(f"{column} DESC" for column in v.order)
@@ -3766,8 +3832,12 @@ def _tree_verdicts_sql(kind: str, passes: bool) -> str:
         for said in v.rejecting
         for flag in (0, 1)
     )
-    passed = (
-        f"""SELECT w.rowid FROM {v.table} w
+
+    def counted(also: str = "") -> str:
+        """The newest pass given under a completed assignment by nobody barred."""
+        if not passes:
+            return "SELECT NULL"
+        return f"""SELECT w.rowid FROM {v.table} w
               JOIN review_dispatches d ON d.dispatch_id=w.dispatch_id
              WHERE w.{_ON_TREE.replace(" tree_sha=", " w.tree_sha=")} AND w.{v.verdict}='pass'
                AND w.cross_provider=1 AND d.state='completed' AND d.verdict='pass'
@@ -3775,15 +3845,28 @@ def _tree_verdicts_sql(kind: str, passes: bool) -> str:
                AND NOT EXISTS (
                  SELECT 1 FROM json_each({_BARRED}) barred
                   WHERE barred.value=d.reviewer_thread OR barred.value IN (
-                    SELECT value FROM json_each(d.reviewer_ids_json)))
+                    SELECT value FROM json_each(d.reviewer_ids_json))){also}
              ORDER BY {", ".join(f"w.{column} DESC" for column in v.order)} LIMIT 1"""
-        if passes
-        else "SELECT NULL"
-    )
 
     def order_of(row: str) -> str:
         return ", ".join(f"{row}.{column}" for column in v.order)
 
+    covering = passes and scoped and kind == "review"
+    evaluated = (
+        f"""COALESCE(CASE WHEN f.rowid IS NULL OR ({order_of("e")}) > ({order_of("f")})
+                               THEN e.{v.key} END,'') AS evaluated_id,
+                 p.targets_json IS NOT NULL AS passed_scoped"""
+        if covering
+        else "'' AS evaluated_id, 0 AS passed_scoped"
+    )
+    covered_by = (
+        f"""
+            LEFT JOIN {v.table} e ON e.rowid=({
+            counted(f" AND w.targets_json IS NOT NULL AND {_COVERS}(w.targets_json)")
+        })"""
+        if covering
+        else ""
+    )
     return f"""SELECT '{kind}' AS kind, json_extract(t.value,'$[0]') AS repo,
                  json_extract(t.value,'$[1]') AS tree_sha,
                  COALESCE(f.{v.key},'') AS rejected_id,
@@ -3791,11 +3874,12 @@ def _tree_verdicts_sql(kind: str, passes: bool) -> str:
                  COALESCE(f.{v.summary},'') AS rejected_summary,
                  COALESCE(p.{v.key},'') AS passed_id,
                  f.rowid IS NOT NULL
-                   AND (p.rowid IS NULL OR ({order_of("f")}) > ({order_of("p")})) AS stands
+                   AND (p.rowid IS NULL OR ({order_of("f")}) > ({order_of("p")})) AS stands,
+                 {evaluated}
             FROM json_each({_TREES}) t
             LEFT JOIN {v.table} f ON f.rowid=(
                  SELECT rowid FROM ({seeks}) ORDER BY {newest} LIMIT 1)
-            LEFT JOIN {v.table} p ON p.rowid=({passed})
+            LEFT JOIN {v.table} p ON p.rowid=({counted()}){covered_by}
            WHERE f.rowid IS NOT NULL OR p.rowid IS NOT NULL"""
 
 
@@ -3805,6 +3889,7 @@ def tree_verdicts(
     repo_trees: Mapping[str, str],
     *,
     excluding: Iterable[str] = (),
+    files: Sequence[str] = (),
 ) -> dict[tuple[str, str], TreeVerdict]:
     """By kind and repository: the newest rejection on each tree, and whether it stands.
 
@@ -3816,7 +3901,12 @@ def tree_verdicts(
     `excluding` names every ID recorded for a producer of the item being decided. A pass
     one of them gave, for whatever item, clears nothing for that item.
 
-    One statement, however many repositories, verdicts or IDs.
+    `files` are the files of the item being decided, relative to the workspace. A code
+    review evaluates them only when the paths it was given cover every one of them. A
+    review that records no paths, and any review in a store from before they were
+    recorded, covers nothing.
+
+    One statement, however many repositories, verdicts, IDs, files or paths.
     """
     pairs = sorted((repo, tree) for repo, tree in repo_trees.items() if repo and tree)
     if not pairs:
@@ -3831,9 +3921,10 @@ def tree_verdicts(
             identified = {"evaluator_identity_source", "reviewer_ids_json"} <= {
                 r["name"] for r in conn.execute("PRAGMA table_info(review_dispatches)")
             }
-            assigned = {"dispatch_id", "authenticated"} <= {
+            review_columns = {
                 r["name"] for r in conn.execute("PRAGMA table_info(review_receipts)")
             }
+            assigned = {"dispatch_id", "authenticated"} <= review_columns
             # A store from before a kind of evidence existed holds no verdict of that kind.
             tables = {
                 r["name"]
@@ -3844,10 +3935,13 @@ def tree_verdicts(
             kinds = [k for k, v in _VERDICT_TABLES.items() if v.table in tables]
             if not kinds:
                 return {}
+            conn.create_function(_COVERS, 1, _covering(sorted({f for f in files if f})))
             rows = conn.execute(
                 " UNION ALL ".join(
                     _tree_verdicts_sql(
-                        kind, identified and (kind != "review" or assigned)
+                        kind,
+                        identified and (kind != "review" or assigned),
+                        "targets_json" in review_columns,
                     )
                     for kind in kinds
                 ),
@@ -3868,6 +3962,8 @@ def tree_verdicts(
             r["rejected_summary"],
             r["passed_id"],
             bool(r["stands"]),
+            r["evaluated_id"],
+            bool(r["passed_scoped"]),
         )
         for r in rows
     }

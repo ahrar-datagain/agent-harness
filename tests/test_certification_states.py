@@ -1,0 +1,963 @@
+"""Certified is proof, an independent evaluation of the item's files and, where asked, a deployment. Less has its own name."""
+
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import (
+    consult,
+    context_pack,
+    paths,
+    radar,
+    receipts,
+    verify,
+    verify_policy,
+    work,
+)
+from harness_core.errors import HarnessError
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+WRITER = radar.Actor("writer", "codex", True)
+EVALUATOR = radar.Actor("evaluator", "claude", True)
+LEAD = radar.Actor("lead", "claude", True)
+MODEL = "claude-test-1"
+TARGET = ["api/a.txt"]
+ASK = " Ask for a code review of its files: `harness consult api/a.txt`."
+NO_EVALUATION = (
+    "evaluation_missing: no independent evaluator has passed this item's tree." + ASK
+)
+APP = "https://app.example.org"
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> paths.HarnessPaths:
+    return paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "HOME": str(repo.parent),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.test",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.test",
+        },
+    ).stdout.strip()
+
+
+def _settings(group: Path, more: str = "") -> None:
+    """The container's settings: the test the source requires, and how it is run."""
+    (group / ".harness.toml").write_text(
+        '[verify.mappings]\n"api/a.txt" = ["api/common.py"]\n[verify.commands.api]\n'
+        'pytest = [".venv/bin/python", "-m", "pytest", "-q"]\n' + more
+    )
+
+
+@pytest.fixture
+def group(tmp_path: Path) -> Path:
+    """A plain container folder with the settings file and one repository in it."""
+    root = tmp_path / "group"
+    api = root / "api"
+    api.mkdir(parents=True)
+    _settings(root)
+    _git(api, "init", "-q", "-b", "main")
+    (api / "a.txt").write_text("content")
+    # A file whose name is the start of another's, to tell a path from a prefix.
+    (api / "a").write_text("content")
+    (api / "common.py").write_text("def test_local():\n    assert True\n")
+    _git(api, "add", "--", "a.txt", "a", "common.py")
+    _git(api, "commit", "-qm", "base")
+    # The runner is this interpreter's environment, kept out of the tree.
+    (api / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (api / ".git/info/exclude").write_text(".venv\n")
+    return root
+
+
+def _proved(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    now: int,
+    *,
+    owner: radar.Actor = WRITER,
+    files: list[str] | None = None,
+    criteria: list[dict[str, Any]] | None = None,
+) -> str:
+    """An item whose test criterion rests on its owner's own verification receipt."""
+    named = TARGET if files is None else files
+    wid = work.start_work(
+        cfg,
+        group,
+        owner,
+        title=f"Example {now} {owner.thread_id}",
+        offline=True,
+        raw_files=named,
+        now=now,
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        group,
+        owner,
+        work_id=wid,
+        criteria=criteria
+        or [{"code": "AC-1", "text": "Checks pass", "proof_class": "test"}],
+        now=now,
+    )
+    plans, _ = verify.plan_tests(
+        group, verify.group_by_repo(group, TARGET), verify_policy.load(group)
+    )
+    ran = receipts.save_receipt(
+        cfg,
+        group,
+        owner,
+        fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
+        targets=TARGET,
+        sensor_findings=[],
+        steps=[
+            {
+                "name": plan.name,
+                "repo": plan.label,
+                "status": "passed",
+                "ok": True,
+                "plan_hash": plan.signature,
+                "command": [*plan.command, *plan.tests],
+                "duration_ms": 1.0,
+            }
+            for batch in plans.values()
+            for plan in batch
+        ],
+        ok=True,
+        duration_ms=1.0,
+        run_tests=True,
+        now=now,
+    )
+    work.record_proof_attempt(
+        cfg,
+        group,
+        owner,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=ran["receipt_id"],
+        ok=True,
+        now=now,
+    )
+    return wid
+
+
+def _review(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    given: list[str],
+    now: int,
+    *,
+    verdict: str = "pass",
+    says_paths: bool = True,
+) -> dict[str, Any]:
+    """An assigned code review of these paths on the live tree, by the evaluator."""
+    fp = receipts.compute_tree_fingerprint(group, given)
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        group,
+        WRITER,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        kind="review",
+        author_provider="codex",
+        target_provider="claudeAgent",
+        target_model=MODEL,
+        manifest_sha=receipts.review_manifest_sha(fp),
+        now=now,
+    )
+    who: dict[str, Any] = dict(
+        reviewer_provider="claudeAgent",
+        reviewer_model=MODEL,
+        reviewer_thread=EVALUATOR.thread_id,
+        reviewer_run_id=f"run-{now}",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        verdict=verdict,
+        now=now,
+    )
+    if says_paths:
+        # The way the command records it: the paths go in with the verdict.
+        return consult.record_review_outcome(
+            cfg, group, EVALUATOR, raw_paths=given, **who
+        )
+    # A caller that does not say which paths the review was given.
+    return receipts.save_review_receipt(
+        cfg, group, EVALUATOR, fingerprint=fp, author_provider="", **who
+    )
+
+
+def _decide(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    wid: str,
+    now: int,
+    actor: radar.Actor = WRITER,
+    **flags: Any,
+) -> dict[str, Any]:
+    return work.evaluate_completion_decision(
+        cfg, group, actor, work_id=wid, now=now, **flags
+    )
+
+
+def _state(decided: dict[str, Any]) -> str:
+    """The named state. The flag an older reader takes says the same, always."""
+    state = decided["certification"]["state"]
+    assert decided["certified_eligible"] == (state == "certified")
+    assert (state == "unverified") == (not decided["ok"])
+    return state
+
+
+def _why(decided: dict[str, Any]) -> list[str]:
+    return decided["certification"]["reasons"]
+
+
+def _evaluation(decided: dict[str, Any]) -> dict[str, str]:
+    return decided["certification"]["basis"]["evaluation"]
+
+
+def test_a_close_on_the_writers_own_test_run_is_verified_not_certified(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    decided = _decide(cfg, group, wid, 1010)
+    # Every criterion is proved and nothing blocks the close.
+    assert decided["ok"] and decided["satisfied_count"] == 1
+    # Nobody independent has looked: that is verified, and the line says what to ask for.
+    assert _state(decided) == "verified"
+    assert _why(decided) == [NO_EVALUATION]
+    assert decided["certification"]["basis"] == {
+        "proof": {"machine": 1, "manual": 0, "waived": 0, "not_counted_waivers": 0},
+        "evaluation": {"kind": "", "id": "", "identity_source": "none"},
+        "deployment": {"required": "not_asked", "environment": "", "matches": {}},
+        "trees": {"api": tree.tree_sha},
+    }
+    assert decided["evaluator_identity_source"] == "none"
+    # The close itself, not only the decision.
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=1011)
+    assert closed["ok"] and closed["status"] == "done" and not closed["certified"]
+    assert _state(closed["decision"]) == "verified"
+    assert closed["evaluator_identity_source"] == "none"
+
+
+@pytest.mark.parametrize(
+    "given", [["api/a.txt"], ["api"], ["api/common.py", "api/a.txt"]]
+)
+def test_an_independent_review_that_covers_the_items_files_certifies(
+    cfg: paths.HarnessPaths, group: Path, given: list[str]
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    review = _review(cfg, group, given, 1005)
+    # The paths are stored as the review was given them, relative to the workspace.
+    assert review["targets"] == sorted(given)
+    decided = _decide(cfg, group, wid, 1010)
+    assert _state(decided) == "certified" and _why(decided) == []
+    assert _evaluation(decided) == {
+        "kind": "review",
+        "id": review["review_id"],
+        "identity_source": "self_declared",
+    }
+    assert decided["evaluator_identity_source"] == "self_declared"
+    closed = work.done_work(cfg, group, WRITER, work_id=wid, now=1011)
+    assert closed["ok"] and closed["certified"]
+    assert closed["evaluator_identity_source"] == "self_declared"
+
+
+@pytest.mark.parametrize("given", [["api/common.py"], ["api/a"]])
+def test_a_review_of_other_paths_on_the_same_tree_does_not_certify(
+    cfg: paths.HarnessPaths, group: Path, given: list[str]
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    other = _review(cfg, group, given, 1005)
+    # It is an independent pass on this very tree.
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    assert (other["repo"], other["tree_sha"]) == (tree.repo, tree.tree_sha)
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        f"evaluation_does_not_cover: code review {other['review_id']} passed this"
+        " tree, but the paths it was given do not include every file of this item."
+        + ASK
+    ]
+    assert _evaluation(decided)["id"] == ""
+
+
+def test_two_narrow_reviews_do_not_add_up_to_one_that_covers(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    both = ["api/a", "api/a.txt"]
+    wid = _proved(cfg, group, 1000, files=both)
+    _review(cfg, group, ["api/a.txt"], 1005)
+    second = _review(cfg, group, ["api/a"], 1006)
+    decided = _decide(cfg, group, wid, 1010)
+    assert _state(decided) == "verified"
+    assert _why(decided) == [
+        f"evaluation_does_not_cover: code review {second['review_id']} passed this"
+        " tree, but the paths it was given do not include every file of this item."
+        " Ask for a code review of its files: `harness consult api/a api/a.txt`."
+    ]
+    whole = _review(cfg, group, both, 1007)
+    certified = _decide(cfg, group, wid, 1011)
+    assert _state(certified) == "certified"
+    assert _evaluation(certified)["id"] == whole["review_id"]
+
+
+def test_a_review_that_does_not_record_its_paths_never_certifies(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    unsaid = _review(cfg, group, TARGET, 1005, says_paths=False)
+    assert unsaid["targets"] is None
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        f"evaluation_scope_unrecorded: code review {unsaid['review_id']} passed this"
+        " tree, but it does not record which paths it was given, so it cannot be shown"
+        " to cover this item." + ASK
+    ]
+
+    def read() -> receipts.TreeVerdict:
+        return receipts.tree_verdicts(
+            cfg, group, {tree.repo: tree.tree_sha}, files=TARGET
+        )["review", tree.repo]
+
+    # As a verdict on the tree it counts like any other pass.
+    assert read().passed_id == unsaid["review_id"] and not read().passed_scoped
+    assert read().evaluated_id == ""
+    # A review that records its paths certifies, and goes on doing so when a newer
+    # pass on the tree does not record them.
+    said = _review(cfg, group, TARGET, 1011)
+    assert _state(_decide(cfg, group, wid, 1012)) == "certified"
+    later = _review(cfg, group, TARGET, 1013, says_paths=False)
+    again = _decide(cfg, group, wid, 1014)
+    assert _state(again) == "certified"
+    assert _evaluation(again)["id"] == said["review_id"]
+    assert read().passed_id == later["review_id"]
+    assert read().evaluated_id == said["review_id"]
+
+
+def test_a_covering_pass_older_than_a_rejection_is_no_evaluation(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    _review(cfg, group, TARGET, 1005)
+    assert _state(_decide(cfg, group, wid, 1006)) == "certified"
+    _review(cfg, group, ["api/common.py"], 1010, verdict="changes_requested")
+    blocked = _decide(cfg, group, wid, 1011)
+    assert not blocked["ok"] and _state(blocked) == "unverified"
+    assert _why(blocked) == ["close_blocked: 1 reason blocks the close."]
+    # A newer pass of other paths clears the rejection. It evaluates nothing of this item.
+    narrow = _review(cfg, group, ["api/common.py"], 1015)
+    cleared = _decide(cfg, group, wid, 1016)
+    assert cleared["ok"] and _state(cleared) == "verified"
+    assert _why(cleared)[0].startswith(
+        f"evaluation_does_not_cover: code review {narrow['review_id']} passed"
+    )
+    # A covering review newer than the rejection certifies again.
+    whole = _review(cfg, group, TARGET, 1020)
+    certified = _decide(cfg, group, wid, 1021)
+    assert _state(certified) == "certified"
+    assert _evaluation(certified)["id"] == whole["review_id"]
+
+
+def test_a_review_by_someone_with_a_hand_in_the_item_is_no_evaluation(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    theirs = _proved(cfg, group, 1000)
+    mine = _proved(cfg, group, 1001, owner=EVALUATOR)
+    _review(cfg, group, TARGET, 1005)
+    # For the writer's item the evaluator is independent.
+    assert _state(_decide(cfg, group, theirs, 1010)) == "certified"
+    # For the item the evaluator owns, its own review is nobody's evaluation.
+    own = _decide(cfg, group, mine, 1010, actor=EVALUATOR)
+    assert own["ok"] and _state(own) == "verified"
+    assert _why(own) == [NO_EVALUATION]
+
+
+def test_a_waived_or_hand_proved_criterion_is_verified_whoever_reviewed(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(
+        cfg,
+        group,
+        1000,
+        criteria=[
+            {"code": "AC-1", "text": "Checks pass", "proof_class": "test"},
+            {"code": "AC-2", "text": "Read by a person", "proof_class": "manual"},
+            {"code": "AC-3", "text": "Load holds", "proof_class": "test"},
+        ],
+    )
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    work.record_proof_attempt(
+        cfg,
+        group,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-2"],
+        evidence_kind="manual",
+        candidate_sha=tree.tree_sha,
+        note="Read the output",
+        ok=True,
+        now=1001,
+    )
+    work.grant_waiver(
+        cfg,
+        group,
+        LEAD,
+        work_id=wid,
+        criterion_code="AC-3",
+        reason="Load test rig is down",
+        now=1002,
+    )
+    _review(cfg, group, TARGET, 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and decided["satisfied_count"] == 3
+    assert _state(decided) == "verified"
+    assert _why(decided) == [
+        "proof_waived: AC-3 is waived, not proved.",
+        "proof_by_hand: AC-2 rests on an entry made by hand, not on machine evidence.",
+    ]
+    assert decided["certification"]["basis"]["proof"] == {
+        "machine": 1,
+        "manual": 1,
+        "waived": 1,
+        "not_counted_waivers": 0,
+    }
+    # The evaluation is there. It does not stand in for proof.
+    assert _evaluation(decided)["kind"] == "review"
+
+
+def test_an_item_without_a_contract_is_never_certified(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = work.start_work(
+        cfg, group, WRITER, title="Loose", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    _review(cfg, group, TARGET, 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        "no_machine_proof: this item has no contract, so nothing is proved by machine"
+        f' evidence. Write one: `harness work spec {wid} --ac "AC-1|test|..."`.'
+    ]
+
+
+def test_an_item_that_names_no_files_is_covered_by_no_review(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000, files=[])
+    whole = _review(cfg, group, ["api"], 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    tree = receipts.compute_tree_fingerprint(group, TARGET)
+    assert (whole["repo"], whole["tree_sha"]) == (tree.repo, tree.tree_sha)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided) == [
+        "evaluation_does_not_cover: this item names no files, so no code review can be"
+        " shown to cover it. Record them with `harness work verify <paths>`, then ask"
+        " for a code review of them: `harness consult <paths>`."
+    ]
+
+
+def _walked(
+    cfg: paths.HarnessPaths, group: Path, wid: str, commit: str, now: int
+) -> dict[str, Any]:
+    """A passing walkthrough of the item against the deployment of this commit."""
+    # A two-pixel-square RGB screenshot, so the on-disk check has a real file.
+    png = group.parent / "shot.png"
+    png.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73"
+            "0000000b49444154789c6360400600000e0001a99173b10000000049454e44ae426082"
+        )
+    )
+    shot = {
+        "path": str(png),
+        "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+        "kind": "fold",
+        "viewport": "2x2",
+    }
+    started = receipts.save_walkthrough_receipt(
+        cfg,
+        group,
+        WRITER,
+        fingerprint=receipts.compute_tree_fingerprint(group, TARGET),
+        base_url=APP,
+        routes=["/"],
+        work_id=wid,
+        contract_gen=1,
+        environment="test",
+        deployed_frontend_sha=commit,
+        now=now,
+    )
+    return receipts.finalize_walkthrough_receipt(
+        cfg,
+        group,
+        walkthrough_id=started["walkthrough_id"],
+        steps=[{"route": "/", "ok": True, "screenshots": [shot]}],
+        observations=[],
+        assertions=[{"id": "total", "ok": True}],
+        ok=True,
+        now=now,
+    )
+
+
+def _evaluated(
+    cfg: paths.HarnessPaths, group: Path, walked: dict[str, Any], now: int
+) -> dict[str, Any]:
+    """The evaluator's assigned pass of a walkthrough."""
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        group,
+        WRITER,
+        repo=walked["repo"],
+        tree_sha=walked["tree_sha"],
+        kind="evaluate",
+        author_provider="codex",
+        target_provider="claudeAgent",
+        target_model=MODEL,
+        work_id=walked["work_id"],
+        contract_gen=walked["contract_gen"],
+        receipt_id=walked["walkthrough_id"],
+        manifest_sha=walked["manifest_sha"],
+        now=now,
+    )
+    return receipts.record_walkthrough_review(
+        cfg,
+        group,
+        walkthrough_id=walked["walkthrough_id"],
+        reviewer_provider="claudeAgent",
+        reviewer_model=MODEL,
+        reviewer_thread=EVALUATOR.thread_id,
+        reviewer_run_id=f"run-{now}",
+        caller_thread=EVALUATOR.thread_id,
+        caller_provider="claude",
+        dispatch_id=assignment["dispatch_id"],
+        require_independent=True,
+        verdict="pass",
+        now=now,
+    )
+
+
+def test_a_required_walkthrough_is_the_only_evaluation_and_needs_its_evaluators_pass(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    commit = _git(group / "api", "rev-parse", "HEAD")
+    wid = _proved(cfg, group, 1000)
+    # A covering code review is on the tree. With a walkthrough required it plays no part.
+    _review(cfg, group, TARGET, 1005)
+    assert _state(_decide(cfg, group, wid, 1006)) == "certified"
+    landed: dict[str, Any] = dict(
+        require_walkthrough=True, expected_repo_commits={"api": commit}
+    )
+    none = _decide(cfg, group, wid, 1007, **landed)
+    assert not none["ok"] and _state(none) == "unverified"
+    assert _evaluation(none) == {"kind": "", "id": "", "identity_source": "none"}
+    # The walkthrough is captured against the deployment and nobody has evaluated it.
+    walked = _walked(cfg, group, wid, commit, 1010)
+    unjudged = _decide(cfg, group, wid, 1011, **landed)
+    assert unjudged["ok"], unjudged["reasons"]
+    assert _state(unjudged) == "verified"
+    assert _why(unjudged) == [
+        f"evaluation_missing: walkthrough {walked['walkthrough_id']} has no independent"
+        " evaluator's pass. Ask for its evaluation: `harness consult --mode evaluate"
+        f" --walkthrough-receipt {walked['walkthrough_id']}`."
+    ]
+    deployment = unjudged["certification"]["basis"]["deployment"]
+    assert deployment["required"] == "by_walkthrough_gate"
+    assert deployment["matches"]["frontend"]["landed_commit"] == commit
+    # Asking for the evaluator makes its absence block. It makes nothing hold.
+    asked = _decide(cfg, group, wid, 1012, require_evaluator=True, **landed)
+    assert not asked["ok"] and _state(asked) == "unverified"
+    # The evaluator's pass of that walkthrough certifies.
+    _evaluated(cfg, group, walked, 1015)
+    for evaluator_asked in (False, True):
+        judged = _decide(
+            cfg, group, wid, 1016, require_evaluator=evaluator_asked, **landed
+        )
+        assert judged["ok"], judged["reasons"]
+        assert _state(judged) == "certified"
+        assert _evaluation(judged) == {
+            "kind": "walkthrough",
+            "id": walked["walkthrough_id"],
+            "identity_source": "self_declared",
+        }
+        assert judged["evaluator_identity_source"] == "self_declared"
+
+
+def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _settings(group, f'[ui]\nbase_url = "{APP}"\n')
+    commit = _git(group / "api", "rev-parse", "HEAD")
+    wid = _proved(cfg, group, 1000)
+    _review(cfg, group, TARGET, 1005)
+    # Nobody asked: certified, and the result says that nobody asked.
+    plain = _decide(cfg, group, wid, 1006)
+    assert _state(plain) == "certified"
+    assert plain["certification"]["basis"]["deployment"] == {
+        "required": "not_asked",
+        "environment": "",
+        "matches": {},
+    }
+    unproven = (
+        "deployment_unproven: api: a deployment is required and no walkthrough of this"
+        " item shows its landed commit running there. Capture one against the"
+        " deployment: `harness ui walkthrough --url <url> --flow <flow.json>`."
+    )
+    # The caller says the line requires a deployment and does not say which commit landed.
+    bare = _decide(cfg, group, wid, 1007, require_deployed=True)
+    assert not bare["ok"] and _state(bare) == "unverified"
+    assert bare["reasons"][:2] == [
+        "deployment_expected_revision_missing: supply the landed commit for each"
+        " affected repository.",
+        unproven,
+    ]
+    # It says which commit landed. Nothing shows it deployed.
+    landed: dict[str, Any] = dict(
+        require_deployed=True, expected_repo_commits={"api": commit}
+    )
+    absent = _decide(cfg, group, wid, 1008, **landed)
+    assert not absent["ok"] and absent["reasons"][0] == unproven
+    assert absent["certification"]["basis"]["deployment"]["required"] == "by_caller"
+    # A walkthrough of another commit's deployment is a mismatch, said as one.
+    other = _walked(cfg, group, wid, "f" * 40, 1010)
+    wrong = _decide(cfg, group, wid, 1011, **landed)
+    assert not wrong["ok"] and unproven not in wrong["reasons"]
+    assert [r for r in wrong["reasons"] if r.startswith("deployment_revision_mismatch")]
+    assert other["walkthrough_id"]
+    # A walkthrough of this commit's deployment proves it. The code review evaluates.
+    walked = _walked(cfg, group, wid, commit, 1015)
+    proved = _decide(cfg, group, wid, 1016, **landed)
+    assert proved["ok"], proved["reasons"]
+    assert _state(proved) == "certified"
+    deployment = proved["certification"]["basis"]["deployment"]
+    assert deployment["required"] == "by_caller"
+    assert deployment["matches"]["frontend"]["landed_commit"] == commit
+    assert _evaluation(proved)["kind"] == "review" and walked["walkthrough_id"]
+
+
+def test_the_environment_is_a_known_name_and_one_value(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _settings(
+        group,
+        '[land.environments.test]\nbase_url = "https://test.example.org"\n'
+        '[land.environments.live]\nbase_url = "https://live.example.org"\n',
+    )
+    wid = _proved(cfg, group, 1000)
+
+    def named(**flags: Any) -> str:
+        decided = _decide(cfg, group, wid, 1010, **flags)
+        return decided["certification"]["basis"]["deployment"]["environment"]
+
+    assert named() == ""
+    assert named(environment="test") == "test"
+    # The older keyword is the same value under another name.
+    assert named(expected_environment="live") == "live"
+    assert named(environment="live", expected_environment="live") == "live"
+    with pytest.raises(HarnessError) as unknown:
+        named(environment="missing")
+    assert unknown.value.code == "workspace_policy_invalid"
+    assert unknown.value.detail["key"] == "land.environments.missing"
+    with pytest.raises(HarnessError) as both:
+        named(environment="test", expected_environment="live")
+    assert both.value.code == "environment_conflict"
+    assert both.value.detail == {"environment": "test", "expected_environment": "live"}
+
+
+def test_a_caller_takes_certification_away_by_code_and_the_flag_follows(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    _review(cfg, group, TARGET, 1005)
+    decided = _decide(cfg, group, wid, 1010)
+    assert _state(decided) == "certified"
+    # Nothing to take it away for: nothing changes.
+    assert work.without_certification(decided, []) is decided
+    assert _state(decided) == "certified"
+    codes = ["publication_missing: api", "parity_enforcement_disabled"]
+    assert work.without_certification(decided, codes) is decided
+    assert _state(decided) == "verified" and _why(decided) == codes
+    # A decision that already blocks stays unverified and keeps its own reason first.
+    _review(cfg, group, TARGET, 1011, verdict="changes_requested")
+    blocked = work.without_certification(_decide(cfg, group, wid, 1012), codes)
+    assert _state(blocked) == "unverified"
+    assert _why(blocked) == ["close_blocked: 1 reason blocks the close.", *codes]
+    # A result that carries only the flag gets the state the flag can no longer claim.
+    bare = work.without_certification({"ok": True, "certified_eligible": True}, codes)
+    assert bare == {
+        "ok": True,
+        "certified_eligible": False,
+        "certification": {"state": "verified", "reasons": codes, "basis": {}},
+    }
+
+
+def test_a_result_made_without_a_decision_carries_a_state_too(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    # No item has ever been opened here: nothing to decide from.
+    nothing = _decide(cfg, group, "", 1000)
+    assert nothing["ok"] and _state(nothing) == "verified"
+    assert _why(nothing)[0].startswith("no_machine_proof:")
+    asked = _decide(cfg, group, "", 1000, require_proof=True)
+    assert not asked["ok"] and _state(asked) == "unverified"
+    assert _why(asked) == ["close_blocked: 1 reason blocks the close."]
+
+
+@pytest.mark.parametrize("state", ["certified", "verified", "unverified"])
+def test_the_close_prints_the_state_and_what_is_missing(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+) -> None:
+    monkeypatch.setenv("HOME", str(group.parent))
+    monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    monkeypatch.setenv("CODEX_THREAD_ID", "writer-native")
+    # Two items on the same file: one closed for a script, one for a person.
+    caller = radar.current_actor()
+    scripted = _proved(cfg, group, 1000, owner=caller)
+    wid = _proved(cfg, group, 1001, owner=caller)
+    extra: list[str] = ["--workspace", str(group)]
+    if state == "certified":
+        _review(cfg, group, TARGET, 1005)
+    if state == "unverified":
+        _review(cfg, group, TARGET, 1005, verdict="changes_requested")
+        assert harness_cli.main(["work", "done", wid, *extra]) == 3
+        assert f"work done ({wid}): BLOCKED" in capsys.readouterr().out
+        extra += ["--unverified-close", "--reason", "Superseded by the next item"]
+    assert harness_cli.main(["work", "done", scripted, *extra, "--json"]) == 0
+    told = json.loads(capsys.readouterr().out)
+    assert told["decision"]["certification"]["state"] == state
+    assert told["certified"] == (state == "certified")
+    assert harness_cli.main(["work", "done", wid, *extra]) == 0
+    said = capsys.readouterr().out.splitlines()
+    released = "[released: claims=0, locks=0, migrations=0]"
+    if state == "certified":
+        assert said == [
+            f"work done ({wid}): OK [CERTIFIED]"
+            f" evaluator_identity_source=self_declared {released}"
+        ]
+    elif state == "verified":
+        assert said == [
+            f"work done ({wid}): OK [VERIFIED, not certified: evaluation_missing]"
+            f" evaluator_identity_source=none {released}",
+            f"  - {NO_EVALUATION}",
+        ]
+    else:
+        assert said == [
+            f"work done ({wid}): OK [CLOSED-UNVERIFIED]"
+            f" evaluator_identity_source=none {released}"
+        ]
+
+
+def _review_columns(db: sqlite3.Connection) -> list[sqlite3.Row]:
+    return db.execute("PRAGMA table_info(review_receipts)").fetchall()
+
+
+def test_a_store_from_before_the_paths_were_recorded_is_read_and_then_upgraded_in_place(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    review = _review(cfg, group, TARGET, 1005)
+    assert _state(_decide(cfg, group, wid, 1006)) == "certified"
+    store = receipts.db_path(cfg, group)
+    # The store as an older build left it: the same rows, without the column.
+    with closing(sqlite3.connect(store)) as db, db:
+        db.execute("ALTER TABLE review_receipts DROP COLUMN targets_json")
+        before = db.execute("SELECT * FROM review_receipts").fetchall()
+    # A read never changes a store, and reads this one: the pass counts as a verdict
+    # and certifies nothing.
+    decided = _decide(cfg, group, wid, 1010)
+    assert decided["ok"] and _state(decided) == "verified"
+    assert _why(decided)[0].startswith(
+        f"evaluation_scope_unrecorded: code review {review['review_id']} passed"
+    )
+    with closing(sqlite3.connect(store)) as db:
+        db.row_factory = sqlite3.Row
+        assert "targets_json" not in [c["name"] for c in _review_columns(db)]
+    # The first write adds the column at the end, empty, and rewrites no row.
+    said = _review(cfg, group, TARGET, 1011)
+    with closing(sqlite3.connect(store)) as db, db:
+        db.row_factory = sqlite3.Row
+        added = _review_columns(db)[-1]
+        assert (added["name"], added["type"]) == ("targets_json", "TEXT")
+        assert not added["notnull"] and added["dflt_value"] is None
+        rows = db.execute("SELECT * FROM review_receipts ORDER BY rowid").fetchall()
+        assert [tuple(r)[:-1] for r in rows[: len(before)]] == before
+        assert [r["targets_json"] for r in rows] == [None, json.dumps(TARGET)]
+        # An older build writes with its own list of columns and reads by name.
+        db.execute(
+            """INSERT INTO review_receipts(review_id, repo, tree_sha, targets_hash,
+                 author_provider, reviewer_provider, reviewer_model, cross_provider,
+                 verdict, summary, thread_id, created_at, author_thread,
+                 reviewer_thread, reviewer_run_id, dispatch_id, authenticated)
+               SELECT 'rev-older-build', repo, tree_sha, targets_hash, author_provider,
+                 reviewer_provider, reviewer_model, 0, 'pass', '', thread_id,
+                 created_at + 1, '', '', '', '', 0
+               FROM review_receipts WHERE review_id = ?""",
+            (said["review_id"],),
+        )
+        older = db.execute(
+            "SELECT verdict, targets_json FROM review_receipts"
+            " WHERE review_id = 'rev-older-build'"
+        ).fetchone()
+        assert tuple(older) == ("pass", None)
+    certified = _decide(cfg, group, wid, 1012)
+    assert _state(certified) == "certified"
+    assert _evaluation(certified)["id"] == said["review_id"]
+
+
+def test_the_missing_part_is_shown_before_the_close(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    wid = _proved(cfg, group, 1000)
+
+    def gaps() -> list[str]:
+        pack = context_pack.build_work_context(
+            cfg, group, WRITER, work_id=wid, now=1010
+        )
+        return pack["evidence"]["gaps"]
+
+    assert f"A close now would be verified, not certified: {NO_EVALUATION}" in gaps()
+    _review(cfg, group, TARGET, 1011)
+    assert not [gap for gap in gaps() if "not certified" in gap]
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["/etc/passwd"],
+        ["../outside.txt"],
+        ["api/../x"],
+        ["./api/a.txt"],
+        ["api/"],
+        ["api/a.txt", ""],
+    ],
+)
+def test_a_review_records_only_paths_in_the_form_the_workspace_keeps_them(
+    cfg: paths.HarnessPaths, group: Path, given: list[str]
+) -> None:
+    fp = receipts.compute_tree_fingerprint(group, TARGET)
+    with pytest.raises(HarnessError) as refused:
+        receipts.save_review_receipt(
+            cfg,
+            group,
+            EVALUATOR,
+            fingerprint=fp,
+            author_provider="codex",
+            reviewer_provider="claudeAgent",
+            targets=given,
+            now=1000,
+        )
+    assert refused.value.code == "review_targets_invalid"
+    with receipts.open_db(cfg, group) as db:
+        assert db is None or not db.execute("SELECT 1 FROM review_receipts").fetchall()
+
+
+@pytest.mark.parametrize("stored", ['{"api/a.txt": 1}', "not json"])
+def test_stored_paths_that_cannot_be_read_are_an_error_and_not_a_no(
+    cfg: paths.HarnessPaths, group: Path, stored: str
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    review = _review(cfg, group, TARGET, 1005)
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE review_receipts SET targets_json = ? WHERE review_id = ?",
+            (stored, review["review_id"]),
+        )
+    with pytest.raises(HarnessError) as broken:
+        _decide(cfg, group, wid, 1010)
+    assert broken.value.code == "receipt_read_failed"
+
+
+def test_the_decision_reads_the_same_however_many_paths_files_or_passes_there_are(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wid = _proved(cfg, group, 1000)
+    first = _review(cfg, group, TARGET, 1005)
+    connect = sqlite3.connect
+
+    def measure() -> tuple[dict[str, Any], tuple[int, int]]:
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            decided = _decide(cfg, group, wid, 2000)
+        return decided, (len(opened), len(statements))
+
+    one = measure()
+    assert _state(one[0]) == "certified"
+    # A thousand files on the item, a thousand paths on the review that covers them,
+    # and a thousand later passes on the tree that cover none of them.
+    files = sorted(f"api/src/m{n:04}.py" for n in range(1000))
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE work_items SET files_json = ? WHERE id = ?",
+            (json.dumps([*TARGET, *files]), wid),
+        )
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE review_receipts SET targets_json = ? WHERE review_id = ?",
+            (json.dumps(sorted([*TARGET, *files])), first["review_id"]),
+        )
+        db.execute(
+            """INSERT INTO review_receipts(review_id, repo, tree_sha, targets_hash,
+                 author_provider, reviewer_provider, reviewer_model, cross_provider,
+                 verdict, summary, thread_id, created_at, author_thread,
+                 reviewer_thread, reviewer_run_id, dispatch_id, authenticated,
+                 targets_json)
+               SELECT 'rev-later-' || n.value, repo, tree_sha, targets_hash,
+                 author_provider, reviewer_provider, reviewer_model, cross_provider,
+                 verdict, summary, thread_id, created_at + n.value, author_thread,
+                 reviewer_thread, reviewer_run_id, dispatch_id, authenticated,
+                 '["api/elsewhere"]'
+               FROM review_receipts, json_each(?) n WHERE review_id = ?""",
+            (json.dumps(list(range(1, 1001))), first["review_id"]),
+        )
+    # The item's tree is read from the working copy: keep that part as it was.
+    live = receipts.workspace_live_repo_trees(group, TARGET)
+
+    def unchanged(*_: object) -> tuple[str, str, dict[str, str]]:
+        return live
+
+    monkeypatch.setattr(receipts, "workspace_live_repo_trees", unchanged)
+    many = measure()
+    assert _state(many[0]) == "certified"
+    assert _evaluation(many[0])["id"] == first["review_id"]
+    assert many[1] == one[1]
+    print("decision connections and statements at 1 and at 1,000:", one[1], many[1])
