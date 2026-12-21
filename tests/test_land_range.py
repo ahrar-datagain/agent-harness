@@ -8,6 +8,8 @@ import pytest
 import harness_cli
 from harness_core import land, leak, paths, radar
 
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.run(
@@ -25,9 +27,6 @@ def git(repo: Path, *args: str) -> str:
 def test_range_matches_land(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    for var in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        monkeypatch.delenv(var, raising=False)
     cfg = paths.resolve()
     repo = tmp_path / "repo"
     repo.mkdir()

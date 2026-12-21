@@ -15,6 +15,8 @@ import harness_cli
 from harness_cli import onboarding
 from harness_core import colophon_tickets, gc, land, parity, paths, radar
 
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
 LINE = "refs/remotes/origin/main"
 ACTOR = radar.Actor("writer", "codex", True)
 
@@ -50,7 +52,6 @@ def commit(repo: Path, path: str, value: str) -> str:
 
 @pytest.fixture
 def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("T3CODE_THREAD_ID", "writer")
     return paths.resolve()

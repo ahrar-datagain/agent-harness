@@ -25,6 +25,8 @@ import pytest
 from harness_cli import review_hooks
 from harness_core import paths, radar, scale, telemetry, verify
 
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
 
 def _init_git(repo: Path) -> None:
     repo.mkdir(parents=True, exist_ok=True)
