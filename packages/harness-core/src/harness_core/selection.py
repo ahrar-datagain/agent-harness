@@ -1,4 +1,4 @@
-"""One private host ledger. Only sync imports runs, only people supply judgments."""
+"""One private host ledger. Only people supply judgments."""
 
 import json
 import os
@@ -31,7 +31,7 @@ CREATE TABLE state(
  floor REAL NOT NULL, high INTEGER, before INTEGER NOT NULL DEFAULT 0,
  refresh INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 1,
  migration INTEGER, synced REAL, retired_at REAL NOT NULL DEFAULT 0,
- retired_key TEXT NOT NULL DEFAULT ''
+ retired_key TEXT NOT NULL DEFAULT '', rows_not_accepted INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE TABLE runs(
  run_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL,
@@ -244,6 +244,10 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             state = db.execute("SELECT * FROM state").fetchone()
         elif state["host"] != host:
             raise HarnessError("t3_run_source_changed")
+        if "rows_not_accepted" not in state.keys():
+            db.execute(
+                "ALTER TABLE state ADD COLUMN rows_not_accepted INTEGER NOT NULL DEFAULT 0"
+            )
         keys = db.execute(
             """SELECT rowid,run_id FROM runs INDEXED BY pending
               WHERE rowid>?1 AND (stop_class IS NULL OR completed_at IS NULL)
@@ -261,6 +265,17 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             size=size,
             salt=salt,
         )
+        if (
+            page.rejected
+            and db.execute(
+                """SELECT 1 FROM json_each(?) j
+            JOIN runs r ON r.run_id=(j.value->>0)
+            WHERE r.thread_id IS NOT (j.value->>1) OR r.ordinal IS NOT (j.value->>2)
+            LIMIT 1""",
+                (json.dumps(page.rejected),),
+            ).fetchone()
+        ):
+            raise HarnessError("selection_identity_changed")
         _merge(
             db,
             page.rows,
@@ -268,8 +283,16 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
         )
         pending = page.more or bool(refresh)
         db.execute(
-            """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?""",
-            (page.high, page.before, refresh, pending, page.migration, now),
+            """UPDATE state SET high=?,before=?,refresh=?,pending=?,migration=?,synced=?,rows_not_accepted=?""",
+            (
+                page.high,
+                page.before,
+                refresh,
+                pending,
+                page.migration,
+                now,
+                len(page.rejected),
+            ),
         )
         pruned = _prune(db, now, size)
         total, unknown = db.execute(
@@ -283,6 +306,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             runs=total,
             unknown=unknown,
             missing=page.missing,
+            rows_not_accepted=len(page.rejected),
             more=pending,
             pruned=pruned,
             capacity_warning=total >= 0.8 * MAX_ROWS,
@@ -353,6 +377,7 @@ def report(*, days: int = 7) -> dict[str, Any]:
         return dict(
             source=health,
             days=days,
+            rows_not_accepted=dict(state).get("rows_not_accepted", 0),
             lines=lines,
             incomplete=start < max(state["floor"], state["retired_at"]),
             sync_age_seconds=max(0, int(end - state["synced"])),

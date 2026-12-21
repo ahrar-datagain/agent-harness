@@ -299,6 +299,7 @@ class Page(NamedTuple):
     more: bool
     migration: int
     missing: int
+    rejected: list[tuple[str | None, str | None, int | None]]
 
 
 def _failures(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
@@ -448,19 +449,21 @@ def read_page(
             high = int(new[-1][0]) if new else high
             ids = set(refresh)
             for _, run, raw in back + new + overlap:
-                instant = _seconds(raw)
-                if instant is None:
-                    raise HarnessError("t3_run_schema")
-                if instant >= floor:
+                try:
+                    instant = _seconds(raw)
+                except HarnessError, TypeError, ValueError, OverflowError, OSError:
+                    instant = None
+                if instant is None or instant >= floor:
                     ids.add(run)
-            rows = _collect(db, ids)
+            rows, rejected = _collect(db, ids)
             return Page(
                 rows,
                 high,
                 before,
                 bool(before or high < maximum),
                 migration,
-                len(ids) - len(rows),
+                len(ids) - len(rows) - len(rejected),
+                rejected,
             )
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError) as exc:
         if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", 0) in (
@@ -490,12 +493,31 @@ def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
     db.set_authorizer(_sync_authorize)
 
 
-def _collect(db: sqlite3.Connection, ids: set[str]) -> list[tuple[Any, ...]]:
+def _collect(
+    db: sqlite3.Connection, ids: set[str]
+) -> tuple[list[tuple[Any, ...]], list[tuple[str | None, str | None, int | None]]]:
     failures = _failures(db, list(ids))
     db.row_factory = sqlite3.Row
     data = db.execute(_ROWS, (json.dumps(list(ids)), json.dumps(sorted(EFFORT_IDS))))
-    rows = [_normalize(row, failures) for row in data]
-    return rows
+    rows: list[tuple[Any, ...]] = []
+    rejected: list[tuple[str | None, str | None, int | None]] = []
+    for row in data:
+        try:
+            rows.append(_normalize(row, failures))
+        except HarnessError, ValueError, TypeError, OverflowError, OSError:
+            # Keep only safe identity fields momentarily to detect reassignment
+            # of an existing key. None of the rejected record is persisted.
+            run, thread, ordinal = row[:3]
+            rejected.append(
+                (
+                    run if isinstance(run, str) and _ID.fullmatch(run) else None,
+                    thread
+                    if isinstance(thread, str) and _ID.fullmatch(thread)
+                    else None,
+                    ordinal if type(ordinal) is int else None,
+                )
+            )
+    return rows, rejected
 
 
 def latest_finished(key: str, salt: bytes) -> list[tuple[Any, ...]]:
@@ -511,6 +533,6 @@ def latest_finished(key: str, salt: bytes) -> list[tuple[Any, ...]]:
                   ORDER BY ordinal DESC LIMIT 1) LIMIT 1""",
                 (key, json.dumps(FINISHED)),
             ).fetchone()
-            return _collect(db, {result[0]}) if result else []
+            return _collect(db, {result[0]})[0] if result else []
     except OSError, sqlite3.Error, TypeError, ValueError, OverflowError:
         raise HarnessError("t3_run_lookup_failed") from None

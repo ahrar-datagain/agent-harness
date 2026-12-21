@@ -54,3 +54,8 @@ Completed detail expires at 180 days or 50,000 rows, with a warning at 80%
 of capacity. Retirement batches fold counts into monthly summaries. Active
 records are retained until resolved. A partial window is never extrapolated
 from monthly totals.
+
+Both sync and report show how many individual rows the last sync page
+could not accept. Malformed identifiers, selectors or timestamps are skipped
+without keeping their values. An existing run ID reassigned to another thread
+or ordinal still rejects the entire page, as does a changed required schema.

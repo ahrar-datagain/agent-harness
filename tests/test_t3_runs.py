@@ -416,3 +416,34 @@ def test_batch_same_rules(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     }
     host.unlink()
     assert t3_runs.models_at([("t", NOW)]) == {("t", start): None}
+
+
+def test_bad_row_and_changed_identity(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import selection
+    from harness_core.errors import HarnessError
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    _populate(ledger, 5)
+    with closing(sqlite3.connect(ledger)) as db:
+        db.executescript("""
+        UPDATE orchestration_v2_projection_runs SET requested_at=NULL WHERE run_id='r2';
+        UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection.model','bad value') WHERE run_id='r3';
+        UPDATE orchestration_v2_projection_runs SET run_id='unsafe@id' WHERE run_id='r4';
+        """)
+    result = selection.sync()
+    assert result["rows_not_accepted"] == 3 and result["runs"] == 2
+    assert selection.sync()["rows_not_accepted"] == 3
+    assert selection.report()["rows_not_accepted"] == 3
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute(
+            "UPDATE orchestration_v2_projection_runs SET requested_at=NULL,ordinal=7 WHERE run_id='r'"
+        )
+        db.commit()
+    with pytest.raises(HarnessError, match="identity_changed"):
+        selection.sync()
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        assert db.execute("SELECT ordinal FROM runs WHERE run_id='r'").fetchone() == (
+            1,
+        )

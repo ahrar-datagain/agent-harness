@@ -96,6 +96,7 @@ def _show(result: dict[str, Any]) -> None:
     print(
         f"Source {result['source']} · child threads with nothing recorded {result['unrecorded_children']}"
     )
+    print(f"Last sync page · rows not accepted: {result['rows_not_accepted']}")
     if "runs" in result:
         print(
             f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
