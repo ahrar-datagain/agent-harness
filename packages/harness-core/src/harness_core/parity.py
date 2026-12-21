@@ -258,9 +258,11 @@ def checked_workspace(workspace: Path) -> Path:
     return ws
 
 
-def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
+def git_environment(repo: Path) -> dict[str, str]:
+    """Use the same repository and configuration for inspection and execution."""
+    env = os.environ.copy()
     if any(
-        key in os.environ
+        key in env
         for key in (
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -272,6 +274,20 @@ def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
         )
     ):
         raise HarnessError("parity_ambiguous_environment")
+    # Only git-config honors this file selector. Leaving it in place can
+    # hide settings that git status and git merge-tree will still use.
+    env.pop("GIT_CONFIG", None)
+    env.update(
+        GIT_CEILING_DIRECTORIES=str(repo.absolute().parent),
+        GIT_ALLOW_PROTOCOL="",
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_NO_LAZY_FETCH="1",
+        GIT_TERMINAL_PROMPT="0",
+    )
+    return env
+
+
+def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
     return git(
         repo,
         "--no-optional-locks",
@@ -279,11 +295,7 @@ def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
         "core.fsmonitor=false",
         *args,
         data=data,
-        env={
-            **os.environ,
-            "GIT_ALLOW_PROTOCOL": "",
-            "GIT_CEILING_DIRECTORIES": str(repo.parent),
-        },
+        env=git_environment(repo),
     )
 
 

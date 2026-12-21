@@ -1,6 +1,7 @@
 """Batch Git's object-only merge operation without touching any checkout."""
 
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -9,8 +10,42 @@ from typing import NamedTuple
 
 from harness_core import parity, radar
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import OID, oid
+from harness_core.leak.repository import OID, git, oid
 from harness_core.processes import finish_group
+
+
+class GitControls:
+    """One invocation's effective config, shared by checkout status and preview."""
+
+    def __init__(self, repo: Path) -> None:
+        self.repo = repo
+        self.environment = parity.git_environment(repo)
+        keys = git(
+            repo,
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "config",
+            "--name-only",
+            "--null",
+            "--list",
+            env=self.environment,
+        ).split(b"\0")
+        self.external_driver = any(
+            k.startswith(b"merge.") and k.endswith(b".driver") for k in keys
+        )
+        filters = {
+            os.fsdecode(k.rsplit(b".", 1)[0])
+            for k in keys
+            if k.startswith(b"filter.")
+            and k.endswith((b".clean", b".smudge", b".process"))
+        }
+        self.filters = [
+            arg
+            for key in sorted(filters)
+            for option in ("clean=", "smudge=", "process=", "required=false")
+            for arg in ("-c", f"{key}.{option}")
+        ]
 
 
 class Preview(NamedTuple):
@@ -50,6 +85,7 @@ def previews(
     *,
     workspace: Path | None,
     timeout: float = 30,
+    controls: GitControls | None = None,
 ) -> list[Preview]:
     """A workspace requests disposable objects. Landing needs the objects afterward."""
     if not tips:
@@ -58,12 +94,37 @@ def previews(
     def unavailable(reason: str) -> list[Preview]:
         return [Preview("", (), reason)] * len(tips)
 
+    try:
+        env = parity.git_environment(repo)
+    except HarnessError as exc:
+        return unavailable(exc.code)
+
+    try:
+        checkout = parity.checked_checkout(repo)
+        common = radar.canonical_workspace(checkout)
+        objects = parity.checked_path(common / ".git" / "objects", allow_missing=True)
+        if not stat.S_ISDIR(objects.lstat().st_mode):
+            return unavailable("object_directory_missing")
+    except FileNotFoundError:
+        return unavailable("object_directory_missing")
+    except OSError, HarnessError:
+        return unavailable("object_directory_unavailable")
+
+    if controls is None or controls.repo != repo or controls.environment != env:
+        try:
+            controls = GitControls(repo)
+        except HarnessError:
+            return unavailable("merge_config_unavailable")
+    if controls.external_driver:
+        return unavailable("external_merge_driver")
+    env = controls.environment.copy()
     argv = [
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
         "-c",
         "core.hooksPath=/dev/null",
+        *controls.filters,
         "merge-tree",
         "--stdin",
         "--write-tree",
@@ -71,13 +132,6 @@ def previews(
         "--no-messages",
         "-z",
     ]
-    env = dict(
-        os.environ,
-        GIT_NO_REPLACE_OBJECTS="1",
-        GIT_NO_LAZY_FETCH="1",
-        GIT_ALLOW_PROTOCOL="",
-        GIT_TERMINAL_PROMPT="0",
-    )
     command = ["git", *argv]
     if workspace is not None:
         try:
@@ -88,7 +142,6 @@ def previews(
                 or not os.access(scratch, os.W_OK | os.X_OK)
             ):
                 return unavailable("scratch_unavailable")
-            objects = parity.checked_path(repo / ".git" / "objects")
             if os.pathsep in str(objects):
                 return unavailable("object_path_unsupported")
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(objects)

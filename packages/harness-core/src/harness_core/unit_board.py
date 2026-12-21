@@ -190,20 +190,7 @@ def _inventory(board: _Board, ws: Path, repo: Path, policy: Row) -> Inventory:
         graph={},
     )
     board.repos.append(header)
-    # Inspect only configuration key names. Do not execute user merge drivers.
-    keys = parity.read(repo, "config", "--name-only", "--null", "--list").split(b"\0")
-    drivers = any(k.startswith(b"merge.") and k.endswith(b".driver") for k in keys)
-    filters = {
-        os.fsdecode(k.rsplit(b".", 1)[0])
-        for k in keys
-        if k.startswith(b"filter.") and k.endswith((b".clean", b".process"))
-    }
-    controls = [
-        arg
-        for key in sorted(filters)
-        for n in ("clean=", "process=", "required=false")
-        for arg in ("-c", f"{key}.{n}")
-    ]
+    controls = merge_preview.GitControls(repo)
     shallow = (
         parity.read(repo, "rev-parse", "--is-shallow-repository").strip() != b"false"
     )
@@ -248,7 +235,7 @@ def _inventory(board: _Board, ws: Path, repo: Path, policy: Row) -> Inventory:
                 parity.checked_checkout(path, main=repo)
                 dirty = parity.read(
                     path,
-                    *controls,
+                    *controls.filters,
                     "status",
                     "--porcelain=v1",
                     "-z",
@@ -351,10 +338,9 @@ def _inventory(board: _Board, ws: Path, repo: Path, policy: Row) -> Inventory:
             matches = None
             board.issue("patch_equivalent", "patch_comparison_failed", header)
     pairs = list(by_tip)
-    if drivers:
-        outcomes = [merge_preview.Preview("", (), "external_merge_driver")] * len(pairs)
-    else:
-        outcomes = merge_preview.previews(repo, base, pairs, workspace=ws)
+    outcomes = merge_preview.previews(
+        repo, base, pairs, workspace=ws, controls=controls
+    )
     previews = dict(zip(pairs, outcomes, strict=True))
     for unit in sources:
         row = unit.row

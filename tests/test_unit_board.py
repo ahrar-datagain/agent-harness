@@ -14,14 +14,11 @@ pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 
 def git(repo: Path, *args: str, data: str = "") -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        input=data,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
-    ).stdout.strip()
+    from harness_core.leak import repository
+
+    # Use the harness Git deadline and process-group teardown. Importing
+    # 1,000 distinct refs can take over ten seconds on a busy filesystem.
+    return repository.git(repo, *args, data=data.encode()).decode().strip()
 
 
 def init(repo: Path) -> Path:
@@ -526,3 +523,111 @@ def test_terminal_evidence_and_unavailable_store(tmp_path: Path) -> None:
     assert any(i["reason"] == "selection_unsafe" for i in report["unknowns"])
     assert "thread" not in report["units"][0]
     assert selection.db_path().stat().st_mode & 0o777 == 0o644
+
+
+def test_standalone_preview_refuses_inherited_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import patch
+
+    from harness_core import merge_preview, parity
+    from harness_core.errors import HarnessError
+
+    repo = init(tmp_path / "repo")
+    tip = git(repo, "rev-parse", "HEAD")
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        with (
+            monkeypatch.context() as mp,
+            patch(
+                "subprocess.Popen", side_effect=AssertionError("unexpected Git launch")
+            ) as launch,
+        ):
+            mp.setenv(key, "")
+            with pytest.raises(HarnessError, match="parity_ambiguous_environment"):
+                parity.read(repo, "rev-parse", "HEAD")
+            for workspace in (repo, None):
+                (result,) = merge_preview.previews(
+                    repo, tip, [tip], workspace=workspace
+                )
+                assert (
+                    result.error == "parity_ambiguous_environment" and not result.tree
+                )
+            launch.assert_not_called()
+
+
+@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
+def test_preview_linked_common_objects_and_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import merge_preview
+
+    repo = init(tmp_path / "repo")
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "-b", "topic", str(linked))
+    tip = commit(linked, "topic")
+    base = git(repo, "rev-parse", "HEAD")
+    expected = git(linked, "rev-parse", "HEAD^{tree}")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path / "outside"))
+    monkeypatch.setenv("EXPECTED_PARENT", str(tmp_path))
+    marker = shim(
+        linked,
+        monkeypatch,
+        '''  test "$GIT_CEILING_DIRECTORIES" = "$EXPECTED_PARENT" || exit 99
+  exec "$REAL_GIT" "$@"''',
+    )
+    (result,) = merge_preview.previews(linked, base, [tip], workspace=linked)
+    assert result.tree == expected and not result.error
+    assert not Path(marker.read_text().strip()).exists()
+    (repo / ".git" / "objects").rename(tmp_path / "moved-objects")
+    (result,) = merge_preview.previews(linked, base, [tip], workspace=linked)
+    assert result.error == "object_directory_missing" and not result.tree
+
+
+@pytest.mark.parametrize("source", ["count", "global", "config_only"])
+def test_preview_effective_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from harness_core import merge_preview, parity, paths, unit_board
+
+    repo = init(tmp_path / "repo")
+    git(repo, "branch", "topic")
+    tip = git(repo, "rev-parse", "HEAD")
+    prior = merge_preview.GitControls(repo)
+    if source == "count":
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "merge.fixture.driver")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+        monkeypatch.setenv("GIT_CONFIG_KEY_1", "filter.fixture.clean")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_1", "cat")
+    else:
+        config = tmp_path / "global"
+        config.write_text(
+            '[merge "fixture"]\n  driver = false\n[filter "fixture"]\n  clean = cat\n'
+        )
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        if source == "config_only":
+            monkeypatch.setenv("GIT_CONFIG", "/dev/null")
+    keys = parity.read(repo, "config", "--name-only", "--null", "--list").split(b"\0")
+    assert b"merge.fixture.driver" in keys and b"filter.fixture.clean" in keys
+    controls = merge_preview.GitControls(repo)
+    assert controls.external_driver and "filter.fixture.clean=" in controls.filters
+    assert (
+        merge_preview.previews(repo, tip, [tip], workspace=repo, controls=prior)[
+            0
+        ].error
+        == "external_merge_driver"
+    )
+    report = unit_board.observe(paths.resolve(), repo)
+    assert report["units"][0]["merge"] is None
+    assert any(i["reason"] == "external_merge_driver" for i in report["unknowns"])
+    for workspace in (repo, None):
+        (result,) = merge_preview.previews(repo, tip, [tip], workspace=workspace)
+        assert result.error == "external_merge_driver" and not result.tree

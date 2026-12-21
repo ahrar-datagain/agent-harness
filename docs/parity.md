@@ -141,3 +141,15 @@ one-file conflict per distinct source, the largest measured allocations at
 `du -sk` after the batch. Larger files and more conflicts can use more memory.
 SQLite can manage its normal read locks and WAL sidecars. No board table,
 checkout, branch, claim, receipt or work item is written.
+
+Killing the cleanup helper itself is different from killing the caller.
+A forced kill of the helper can leave its private object directory behind.
+Git is in its own session. It normally finishes the submitted input and
+exits on EOF, but the helper can no longer enforce its timeout.
+
+Currently `harness gc --fix --scratch` only considers directories reported
+by the scratch warnings. With the default settings a directory must be at
+least 12 hours old and at least 50 MiB, carry this workspace's prefix, belong
+to the current user and have no open handles. Smaller abandoned previews,
+including all three examples above, stay behind under the current sweep
+rule even after 12 hours.
