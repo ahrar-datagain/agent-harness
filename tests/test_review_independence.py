@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import consult, leak, paths, radar, receipts
+from harness_core import consult, leak, paths, radar, receipts, work
 from harness_core.errors import HarnessError
 
 WRITER = radar.Actor("writer", "antigravity", True)
@@ -33,8 +33,9 @@ def _capture(
     kind: str,
     *,
     fp: receipts.TreeFingerprint = FP,
-    work_id: str = "work",
-    generation: int = 2,
+    author: radar.Actor = WRITER,
+    work_id: str = "",
+    generation: int = 0,
 ) -> dict[str, Any]:
     # A two-pixel-square RGB screenshot. Exercise the real on-disk verification.
     png = ws / "shot.png"
@@ -65,7 +66,7 @@ def _capture(
     started = receipts.save_walkthrough_receipt(
         cfg,
         ws,
-        WRITER,
+        author,
         fingerprint=fp,
         base_url="",
         routes=["/"],
@@ -371,8 +372,8 @@ def test_walkthrough_assignment_is_scoped_even_for_identical_artifacts(
         author_provider=WRITER.provider,
         target_provider=REVIEWER.provider,
         target_model="model-a",
-        work_id="work",
-        contract_gen=2,
+        work_id="",
+        contract_gen=0,
         receipt_id=current["walkthrough_id"],
         manifest_sha=current["manifest_sha"],
     )
@@ -526,3 +527,98 @@ def test_evaluator_issuance_and_run(
     with pytest.raises(HarnessError) as replay:
         record("other")
     assert replay.value.code == "review_dispatch_already_used"
+
+
+def test_original_writer_cannot_approve_lead_capture(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.toml").write_text("value=1")
+    creator = radar.Actor("owner", "codex", True)
+    lead = radar.Actor("lead", "claude", True)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "owner")
+    monkeypatch.setenv("CODEX_THREAD_ID", "owner-native")
+    monkeypatch.delenv("HARNESS_AUTHOR_MODEL", raising=False)
+    wid = work.start_work(
+        cfg, ws, creator, title="Example", offline=True, raw_files=["app.toml"]
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        ws,
+        creator,
+        work_id=wid,
+        criteria=[{"text": "Run checks", "proof_class": "test"}],
+    )
+    work.verify_work(cfg, ws, creator, work_id=wid)
+    fp = receipts.compute_tree_fingerprint(ws, ["app.toml"])
+    rec = _capture(cfg, ws, "evaluate", fp=fp, work_id=wid, generation=1, author=lead)
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        lead,
+        mode="evaluate",
+        author_provider=lead.provider,
+        raw_paths=["app.toml"],
+        work_id=wid,
+        walkthrough_receipt_id=rec["walkthrough_id"],
+        prefer_provider=creator.provider,
+    )
+    assignment = packet["dispatch"]
+    assert assignment["target_provider"] not in {"codex", "claudeAgent"}
+    assert not packet["selection"]["alternates"]
+    with pytest.raises(HarnessError, match="self_review_rejected"):
+        receipts.create_review_dispatch(
+            cfg,
+            ws,
+            lead,
+            repo=fp.repo,
+            tree_sha=fp.tree_sha,
+            kind="evaluate",
+            author_provider=lead.provider,
+            target_provider="codex",
+            target_model="gpt",
+            work_id=wid,
+            contract_gen=1,
+            receipt_id=rec["walkthrough_id"],
+            manifest_sha=rec["manifest_sha"],
+        )
+
+    def record(thread: str, run: str) -> dict[str, Any]:
+        return receipts.record_walkthrough_review(
+            cfg,
+            ws,
+            walkthrough_id=rec["walkthrough_id"],
+            verdict="pass",
+            reviewer_provider=assignment["target_provider"],
+            reviewer_model=assignment["target_model"],
+            reviewer_thread=thread,
+            caller_thread=thread,
+            caller_provider=assignment["target_provider"],
+            reviewer_run_id=run,
+            dispatch_id=packet["dispatch_id"],
+        )
+
+    with pytest.raises(HarnessError, match="self_review_rejected"):
+        record("owner-native", "run")
+    with pytest.raises(HarnessError, match="reviewer_run_id_invalid"):
+        record("evaluator", "owner-native")
+    approved = record("evaluator", "run")
+    assert receipts.is_authenticated_capture_pass(cfg, ws, approved)
+    assert (
+        work.get_contract_spec(cfg, ws, creator, work_id=wid)[
+            "evaluator_identity_source"
+        ]
+        == "self_declared"
+    )
+    work.define_contract(
+        cfg,
+        ws,
+        radar.Actor("evaluator", "antigravity", True),
+        work_id=wid,
+        allow_cross_thread=True,
+        criteria=[{"code": "AC-2", "text": "Added later", "proof_class": "test"}],
+    )
+    assert not receipts.is_authenticated_capture_pass(cfg, ws, approved)

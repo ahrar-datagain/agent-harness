@@ -402,6 +402,15 @@ CREATE INDEX IF NOT EXISTS proof_waivers_live
 CREATE INDEX IF NOT EXISTS proof_waivers_lookup
   ON proof_waivers(work_id, generation, criterion_code, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS work_producers(
+  work_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  role TEXT NOT NULL,
+  PRIMARY KEY(work_id,thread_id,provider,model,role)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS work_events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_id TEXT NOT NULL,
@@ -460,6 +469,14 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN certified INTEGER NOT NULL DEFAULT 0"
                 )
+            if "producers_recorded" not in {
+                r["name"] for r in conn.execute("PRAGMA table_info(work_events)")
+            }:
+                conn.execute(
+                    "ALTER TABLE work_events ADD COLUMN producers_recorded INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute("""CREATE INDEX IF NOT EXISTS work_unattributed ON work_events(work_id)
+                WHERE producers_recorded=0 AND kind IN ('start','contract_updated','verify','submit','proof_attempt')""")
             # Remove legacy non-partial `work_items_synced` index so SQLite always seeks `work_items_pending_queue`.
             conn.execute("DROP INDEX IF EXISTS work_items_synced")
             try:
@@ -686,6 +703,106 @@ def _match_transition(
     return None, ver
 
 
+def _note_producer(
+    conn: sqlite3.Connection,
+    wid: str,
+    role: str,
+    *,
+    actor: radar.Actor | None = None,
+    source: Mapping[str, Any] | None = None,
+) -> None:
+    """Retain every observed identity and role, including aliases no longer in the environment."""
+    if actor is not None:
+        from harness_core import consult
+
+        provider, model, ids = (
+            actor.provider,
+            consult.detect_author_model(),
+            sorted(radar.actor_ids(actor)),
+        )
+    elif source is not None and source.get("author_model") is not None:
+        provider = str(source.get("provider") or source.get("author_provider") or "")
+        model = str(source["author_model"])
+        ids = list(cast(list[str], source.get("author_ids", [])))
+    else:
+        provider, model, ids = "", "", []
+    conn.execute(
+        """INSERT INTO work_producers(work_id,thread_id,provider,model,role)
+           SELECT ?,value,?,?,? FROM json_each(?) WHERE true ON CONFLICT DO NOTHING""",
+        (wid, provider, model, role, json.dumps(ids or [""])),
+    )
+
+
+def note_evidence_producer(
+    config: paths.HarnessPaths,
+    ws: Path,
+    wid: str,
+    source: Mapping[str, Any],
+    *,
+    role: str = "verifier",
+) -> None:
+    with open_db(config, ws, write=True) as db:
+        item = db.execute(
+            "SELECT id FROM work_items WHERE id=? OR colophon_key=? LIMIT 1",
+            (wid, wid.upper()),
+        ).fetchone()
+        if item is None:
+            raise HarnessError("work_item_not_found")
+        _note_producer(db, item["id"], role, source=source)
+        if db.execute("SELECT changes()").fetchone()[0]:
+            db.execute(
+                "UPDATE work_items SET certified=0,version=version+1 WHERE id=?",
+                (item["id"],),
+            )
+
+
+def producer_history(
+    config: paths.HarnessPaths, ws: Path, wid: str, generation: int
+) -> list[sqlite3.Row]:
+    """Legacy events cannot establish prior ownership, even after a new contract."""
+    with open_db(config, ws) as conn:
+        if conn is None or "producers_recorded" not in {
+            r["name"] for r in conn.execute("PRAGMA table_info(work_events)")
+        }:
+            raise HarnessError("work_provenance_incomplete")
+        conn.execute("BEGIN")
+        item = conn.execute(
+            """SELECT w.thread_id,w.provider,w.active_contract_gen,c.author_thread
+              FROM work_items w LEFT JOIN work_contracts c ON c.work_id=w.id AND c.generation=w.active_contract_gen
+              WHERE w.id=?""",
+            (wid,),
+        ).fetchone()
+        if item is None or int(item["active_contract_gen"]) != generation:
+            raise HarnessError("work_contract_changed")
+        if conn.execute(
+            """SELECT 1 FROM work_events WHERE work_id=? AND producers_recorded=0
+           AND kind IN ('start','contract_updated','verify','submit','proof_attempt') LIMIT 1""",
+            (wid,),
+        ).fetchone():
+            raise HarnessError("work_provenance_incomplete")
+        rows = conn.execute(
+            "SELECT * FROM work_producers WHERE work_id=?", (wid,)
+        ).fetchall()
+        if (
+            not all(r["thread_id"].strip() for r in rows)
+            or not any(
+                r["role"] == "owner"
+                and r["thread_id"] == item["thread_id"]
+                and r["provider"] == item["provider"]
+                for r in rows
+            )
+            or (
+                generation
+                and not any(
+                    r["role"] == "contract" and r["thread_id"] == item["author_thread"]
+                    for r in rows
+                )
+            )
+        ):
+            raise HarnessError("work_provenance_incomplete")
+        return rows
+
+
 def start_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -853,7 +970,7 @@ def start_work(
             )
             conn.execute(
                 """UPDATE work_items
-                   SET title=?, status='in_progress', thread_id=?, provider=?,
+                   SET title=?, status='in_progress', certified=0, thread_id=?, provider=?,
                        checkout=?, branch=?, repo=?, files_json=?,
                        colophon_workspace_id=CASE WHEN colophon_workspace_id='' THEN ? ELSE colophon_workspace_id END,
                        synced=CASE WHEN ? = 1 AND pending_sync_json = '[]' THEN 1 ELSE synced END,
@@ -900,8 +1017,9 @@ def start_work(
                     ts,
                 ),
             )
+        _note_producer(conn, work_id, "owner", actor=actor)
         conn.execute(
-            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
                 work_id,
                 "start",
@@ -1064,7 +1182,7 @@ def verify_work(
         with open_db(config, ws, write=True) as conn:
             assert conn is not None
             conn.execute(
-                "UPDATE work_items SET last_receipt_id=?, last_tree_sha=?, updated_at=? WHERE id=?",
+                "UPDATE work_items SET last_receipt_id=?, last_tree_sha=?, updated_at=?, certified=0, version=version+1 WHERE id=?",
                 (
                     str(rep["receipt_id"]),
                     str(rep.get("tree_sha") or ""),
@@ -1072,8 +1190,9 @@ def verify_work(
                     item["id"],
                 ),
             )
+            _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
             conn.execute(
-                "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+                "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
                 (
                     item["id"],
                     "verify",
@@ -1121,8 +1240,10 @@ def verify_work(
                             now=ts,
                         )
                         auto_proof_attempts.append(att)
-                except HarnessError:
-                    pass
+                except HarnessError as exc:
+                    raise HarnessError(
+                        "verification_proof_failed", detail={"cause": exc.code}
+                    ) from exc
     return {
         "ok": bool(rep["ok"]),
         "work_id": item["id"] if item else "",
@@ -1242,6 +1363,12 @@ def submit_work(
         use_receipt=True,
         now=ts,
     )
+    rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
+    if rcpt:
+        origin = receipts.get_receipt(config, ws, rcpt["receipt_id"])
+        if origin is None:
+            raise HarnessError("verification_receipt_invalid")
+        note_evidence_producer(config, ws, item["id"], origin)
     if not lc["ok"]:
         return {
             "ok": False,
@@ -1253,7 +1380,6 @@ def submit_work(
             "comment_posted": False,
         }
 
-    rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
     # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
     # can never narrow away an edited declared file!
     all_scope_paths = sorted(
@@ -1413,7 +1539,7 @@ def submit_work(
             cur_pending.append(new_pending_op)
         conn.execute(
             """UPDATE work_items
-               SET status='submitted',
+               SET status='submitted', certified=0,
                    last_receipt_id=CASE WHEN ? != '' THEN ? ELSE last_receipt_id END,
                    last_tree_sha=CASE WHEN ? != '' THEN ? ELSE last_tree_sha END,
                    last_review_ref=CASE WHEN ? != '' THEN ? ELSE last_review_ref END,
@@ -1435,8 +1561,9 @@ def submit_work(
                 item["id"],
             ),
         )
+        _note_producer(conn, item["id"], "submitter", actor=actor)
         conn.execute(
-            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
                 item["id"],
                 "submit",
@@ -2857,8 +2984,9 @@ def define_contract(
             "UPDATE work_items SET active_contract_gen=?, certified=0, version=version+1, updated_at=? WHERE id=?",
             (next_gen, ts, wid),
         )
+        _note_producer(conn, wid, "contract", actor=actor)
         conn.execute(
-            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
                 wid,
                 "contract_updated",
@@ -3016,6 +3144,7 @@ def record_proof_attempt(
     eff_dep_id = ""
     eff_env = ""
     manifest_sha = ""
+    proof_source: Mapping[str, Any] | None = None
 
     if clean_kind == "walkthrough":
         wt = receipts.latest_walkthrough_receipt(config, ws, walkthrough_id=clean_ref)
@@ -3140,6 +3269,7 @@ def record_proof_attempt(
                     "walkthrough_receipt_superseded",
                     detail={"walkthrough_id": clean_ref, "reasons": wt_reasons[:3]},
                 )
+        proof_source = wt
         eff_cand_sha = str(wt["tree_sha"])
         eff_fe_sha = str(wt["deployed_frontend_sha"])
         eff_be_sha = str(wt["deployed_backend_sha"])
@@ -3204,6 +3334,7 @@ def record_proof_attempt(
                     "visual_receipt_incomplete",
                     detail={"visual_id": clean_ref, "errors": art_errs[:3]},
                 )
+        proof_source = vis
         eff_cand_sha = str(vis["tree_sha"])
         manifest_sha = str(vis.get("manifest_sha", ""))
     elif clean_kind == "receipt":
@@ -3243,6 +3374,7 @@ def record_proof_attempt(
                 raise HarnessError(
                     "verification_receipt_invalid", detail={"receipt_id": clean_ref}
                 )
+        proof_source = rc
         eff_cand_sha = str(rc["tree_sha"])
     else:
         eff_cand_sha = typed_cand_sha
@@ -3304,8 +3436,18 @@ def record_proof_attempt(
                 json.dumps(rows_to_insert, separators=(",", ":")),
             ),
         )
+        if proof_source is not None:
+            _note_producer(
+                conn,
+                wid,
+                "verifier" if clean_kind == "receipt" else "capture",
+                source=proof_source,
+            )
         conn.execute(
-            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
+        )
+        conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
                 wid,
                 "proof_attempt",
@@ -3436,6 +3578,9 @@ def grant_waiver(
                 ts,
             ),
         )
+        conn.execute(
+            "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
+        )
     return {
         "ok": True,
         "waiver_id": waiver_id,
@@ -3462,6 +3607,11 @@ def revoke_waiver(
             "UPDATE proof_waivers SET revoked_at = ? WHERE waiver_id = ? AND revoked_at = 0",
             (ts, waiver_id.strip()),
         )
+        if cur.rowcount:
+            conn.execute(
+                "UPDATE work_items SET certified=0, version=version+1 WHERE id=(SELECT work_id FROM proof_waivers WHERE waiver_id=?)",
+                (waiver_id.strip(),),
+            )
     return {
         "ok": cur.rowcount > 0,
         "waiver_id": waiver_id.strip(),
@@ -3768,6 +3918,20 @@ def evaluate_completion_decision(
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
+    history = None
+    if any(
+        entry.record["review_verdict"] == "pass" and entry.record["dispatch_id"]
+        for entry in walkthroughs.values()
+    ):
+        try:
+            history = producer_history(config, ws, wid, gen)
+        except HarnessError as exc:
+            if exc.code not in ("work_contract_changed", "work_provenance_incomplete"):
+                raise
+            reasons.append(
+                f"{exc.code}: start a fresh item with complete producer history."
+            )
+            walkthroughs = {}
     visuals = receipts.get_capture_snapshots(
         config, ws, refs["visual"], walkthrough=False
     )
@@ -3863,6 +4027,7 @@ def evaluate_completion_decision(
                                 require_certified_sandbox=True,
                                 require_evaluator=eff_eval,
                                 _snapshot=walkthroughs[ev_ref],
+                                _history=history,
                                 now=ts,
                             )
                         )

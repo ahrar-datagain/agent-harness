@@ -302,11 +302,33 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 conn.execute(
                     "ALTER TABLE walkthrough_receipts ADD COLUMN evaluator_identity_source TEXT NOT NULL DEFAULT ''"
                 )
-            # Additive migrations for pre-V3.3 visual_receipts / review_receipts schemas.
             vis_cols = {
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(visual_receipts)").fetchall()
             }
+            verification_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(receipts)")
+            }
+            for table, columns in (
+                ("receipts", verification_cols),
+                ("visual_receipts", vis_cols),
+                ("walkthrough_receipts", wt_cols),
+            ):
+                if "author_model" not in columns:
+                    # harness: allow-loop-io bounded one-time DDL migration
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN author_model TEXT")
+                if "author_ids_json" not in columns:
+                    # harness: allow-loop-io bounded one-time DDL migration
+                    conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
+                    )
+            for column in ("issuer_ids_json", "reviewer_ids_json"):
+                if column not in disp_cols:
+                    # harness: allow-loop-io bounded one-time DDL migration
+                    conn.execute(
+                        f"ALTER TABLE review_dispatches ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
+                    )
+            # Additive migrations for pre-V3.3 visual_receipts / review_receipts schemas.
             for col_name, col_ddl in (
                 ("state", "TEXT NOT NULL DEFAULT 'captured'"),
                 ("manifest_sha", "TEXT NOT NULL DEFAULT ''"),
@@ -818,6 +840,21 @@ def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
         )
 
 
+def _source_actor(actor: radar.Actor) -> tuple[str, str]:
+    from harness_core import consult
+
+    return consult.detect_author_model(), json.dumps(sorted(radar.actor_ids(actor)))
+
+
+def _source_fields(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "author_model": row["author_model"] if "author_model" in row.keys() else None,
+        "author_ids": json.loads(row["author_ids_json"])
+        if "author_ids_json" in row.keys()
+        else [],
+    }
+
+
 def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
     def _loads_list(raw: object) -> list[Any]:
         try:
@@ -839,6 +876,7 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
                 )
 
     return {
+        **_source_fields(row),
         "receipt_id": str(row["receipt_id"]),
         "repo": str(row["repo"]),
         "tree_sha": str(row["tree_sha"]),
@@ -893,16 +931,19 @@ def save_receipt(
         for s in steps
     ]
 
+    model, author_ids = _source_actor(actor)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         try:
             conn.execute(
-                """INSERT INTO receipts(
+                """INSERT INTO receipts(author_model, author_ids_json,
                      receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
                      run_tests, ok, targets_json, sensor_findings_json, steps_json,
                      duration_ms, thread_id, provider, created_at
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
+                    model,
+                    author_ids,
                     receipt_id,
                     fingerprint.repo,
                     fingerprint.tree_sha,
@@ -1502,8 +1543,83 @@ def _same_family(left: str, right: str) -> bool:
     return family is not None and family == resolve_model_families(right)
 
 
+@dataclass(frozen=True)
+class EvaluationProducers:
+    threads: frozenset[str]
+    families: frozenset[str]
+    exclusions: dict[str, str]
+
+
+def evaluation_producers(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    capture: Mapping[str, Any],
+    history: Sequence[sqlite3.Row] | None = None,
+) -> EvaluationProducers:
+    """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families."""
+    from harness_core import work
+
+    wid = str(capture["work_id"])
+    rows = (
+        history
+        if history is not None
+        else work.producer_history(config, workspace, wid, int(capture["contract_gen"]))
+        if wid
+        else []
+    )
+    threads = {str(r["thread_id"]).strip() for r in rows}
+    threads.update(cast(list[str], capture.get("author_ids", [])))
+    if (
+        capture.get("author_model") is None
+        or not capture["author_thread"]
+        or capture["author_thread"] not in threads
+    ):
+        raise HarnessError("work_provenance_incomplete")
+    by_role: dict[str, set[str]] = {}
+    for role, provider, model in [
+        ("capture", capture["author_provider"], capture["author_model"]),
+        *(
+            (r["role"], r["provider"], r["model"])
+            for r in rows
+            if r["role"] in ("owner", "submitter")
+        ),
+    ]:
+        resolved = resolve_model_families(provider, model=model)
+        if not resolved:
+            raise HarnessError("work_provenance_incomplete")
+        by_role.setdefault(role, set()).update(resolved)
+    return EvaluationProducers(
+        frozenset(threads),
+        frozenset(f for group in by_role.values() for f in group),
+        {k: ".".join(sorted(v)) for k, v in by_role.items()},
+    )
+
+
+def _require_target(producers: EvaluationProducers, provider: str, model: str) -> bool:
+    families = resolve_model_families(provider, model=model)
+    return bool(families and families.isdisjoint(producers.families))
+
+
+def _actor_aliases(raw: object) -> frozenset[str]:
+    if not isinstance(raw, str) or not raw:
+        return frozenset()
+    try:
+        values = json.loads(raw)
+    except ValueError as exc:
+        raise HarnessError("review_dispatch_mismatch") from exc
+    if not isinstance(values, list) or not all(
+        isinstance(v, str) and v.strip() for v in cast(list[Any], values)
+    ):
+        raise HarnessError("review_dispatch_mismatch")
+    return frozenset(cast(list[str], values))
+
+
 def _evaluation_error(
-    dispatch: Mapping[str, Any], reviewer_thread: str, run_id: str
+    dispatch: Mapping[str, Any],
+    reviewer_thread: str,
+    run_id: str,
+    producers: EvaluationProducers,
+    reviewer_ids: frozenset[str],
 ) -> str:
     """A local assignment binds declarations, without authenticating the OS user."""
     issuer = str(dispatch.get("issuer_thread", "")).strip()
@@ -1514,8 +1630,13 @@ def _evaluation_error(
         reviewer_model=dispatch["target_model"],
     ):
         return "review_dispatch_mismatch"
-    excluded = {issuer, dispatch["author_thread"]}
-    if reviewer_thread in excluded:
+    issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
+    if issuer not in issuer_ids or reviewer_thread not in reviewer_ids:
+        return "review_dispatch_mismatch"
+    excluded = producers.threads | issuer_ids
+    if not reviewer_ids.isdisjoint(excluded) or not _require_target(
+        producers, dispatch["target_provider"], dispatch["target_model"]
+    ):
         return "self_review_rejected"
     if not run_id.strip():
         return "reviewer_run_id_required"
@@ -1539,6 +1660,7 @@ def _complete_dispatch(
     reviewer_run_id: str,
     verdict: str,
     now: int,
+    producers: EvaluationProducers | None = None,
 ) -> sqlite3.Row:
     """Consume one assignment inside the transaction that records its outcome."""
     if not dispatch_id:
@@ -1579,13 +1701,20 @@ def _complete_dispatch(
         or (author_thread and row["author_thread"] != author_thread)
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
+    reviewer_ids = radar.actor_ids(
+        radar.Actor(reviewer_thread, reviewer_provider, False)
+    )
     if subject.kind == "evaluate":
-        error = _evaluation_error(dict(row), reviewer_thread, reviewer_run_id)
+        if producers is None:
+            raise HarnessError("work_provenance_incomplete")
+        error = _evaluation_error(
+            dict(row), reviewer_thread, reviewer_run_id, producers, reviewer_ids
+        )
         if error:
             raise HarnessError(error, detail=detail)
     updated = conn.execute(
         """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
-               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?,
+               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?, reviewer_ids_json=?,
                evaluator_identity_source=CASE WHEN kind='evaluate' THEN 'self_declared' ELSE '' END
            WHERE dispatch_id=? AND state='dispatched'""",
         (
@@ -1595,6 +1724,7 @@ def _complete_dispatch(
             reviewer_run_id,
             verdict,
             now,
+            json.dumps(sorted(reviewer_ids)),
             dispatch_id,
         ),
     )
@@ -1831,6 +1961,10 @@ def create_review_dispatch(
             or capture["review_verdict"] != "pending"
         ):
             raise HarnessError("review_dispatch_mismatch")
+        if not _require_target(
+            evaluation_producers(config, workspace, capture), clean_target, target_model
+        ):
+            raise HarnessError("self_review_rejected")
         clean_author = capture["author_provider"]
         author_thread = capture["author_thread"]
         author_model = str(capture.get("author_model") or "")
@@ -1866,8 +2000,8 @@ def create_review_dispatch(
             """INSERT INTO review_dispatches(
                  dispatch_id, kind, receipt_id, work_id, contract_gen, repo, tree_sha,
                  manifest_sha, author_provider, author_model, author_thread,
-                 issuer_thread, issuer_provider, issuer_model, target_provider, target_model, state, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
+                 issuer_thread, issuer_provider, issuer_model, issuer_ids_json, target_provider, target_model, state, created_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
             (
                 dispatch_id,
                 kind,
@@ -1883,6 +2017,7 @@ def create_review_dispatch(
                 actor.thread_id,
                 actor.provider,
                 issuer_model,
+                json.dumps(sorted(radar.actor_ids(actor))),
                 clean_target,
                 target_model.strip(),
                 ts,
@@ -2053,6 +2188,7 @@ def _normalize_visual_route(route: str) -> str:
 def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
     keys = set(row.keys())
     return {
+        **_source_fields(row),
         "visual_id": str(row["visual_id"]),
         "repo": str(row["repo"]),
         "tree_sha": str(row["tree_sha"]),
@@ -2587,20 +2723,23 @@ def save_visual_receipt(
         else ""
     )
     eff_author = author_provider.strip() or actor.provider or "unknown"
+    model, author_ids = _source_actor(actor)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         # Strict INSERT for new attempts: preserves immutable original `rowid` & `created_at`
         # ordering; finalization must call `finalize_visual_receipt` (conditional UPDATE-only).
         conn.execute(
-            """INSERT INTO visual_receipts(
+            """INSERT INTO visual_receipts(author_model, author_ids_json,
                  visual_id, repo, tree_sha, targets_hash, policy_hash,
                  base_url, routes_json, captures_json, spec_refs_json,
                  ok, state, manifest_sha, review_verdict, author_provider,
                  author_thread, reviewer_provider, reviewer_model,
                  reviewer_thread, reviewer_run_id, dispatch_id,
                  cross_provider, review_summary, thread_id, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
             (
+                model,
+                author_ids,
                 vid,
                 fingerprint.repo,
                 fingerprint.tree_sha,
@@ -2738,7 +2877,9 @@ def _visual_manifest_matches(rec: Mapping[str, Any]) -> bool:
 
 
 def _review_matches_capture(
-    rec: Mapping[str, Any], dispatch: Mapping[str, Any] | None
+    rec: Mapping[str, Any],
+    dispatch: Mapping[str, Any] | None,
+    producers: EvaluationProducers | None = None,
 ) -> bool:
     """Check the persisted assignment again at the point of use."""
     if not dispatch or not rec["cross_provider"] or rec["review_verdict"] != "pass":
@@ -2747,7 +2888,15 @@ def _review_matches_capture(
     if subject.kind == "evaluate" and (
         rec.get("evaluator_identity_source") != "self_declared"
         or dispatch.get("evaluator_identity_source") != "self_declared"
-        or _evaluation_error(dispatch, rec["reviewer_thread"], rec["reviewer_run_id"])
+        or producers is None
+        or dispatch.get("author_model") != rec.get("author_model")
+        or _evaluation_error(
+            dispatch,
+            rec["reviewer_thread"],
+            rec["reviewer_run_id"],
+            producers,
+            _actor_aliases(dispatch.get("reviewer_ids_json")),
+        )
     ):
         return False
     return (
@@ -2873,6 +3022,9 @@ def _record_capture_review(
                 conn,
                 dispatch_id,
                 _ReviewSubject.capture(rec),
+                producers=evaluation_producers(config, workspace, rec)
+                if walkthrough
+                else None,
                 author_provider=rec["author_provider"],
                 author_thread=rec["author_thread"] or rec["thread_id"],
                 caller_provider=caller_provider,
@@ -3137,7 +3289,23 @@ def is_authenticated_capture_pass(
     disp_id = str(rec.get("dispatch_id", "")).strip()
     if not disp_id:
         return False
-    return _review_matches_capture(rec, get_review_dispatch(config, workspace, disp_id))
+    try:
+        producers = (
+            evaluation_producers(config, workspace, rec)
+            if "walkthrough_id" in rec
+            else None
+        )
+        return _review_matches_capture(
+            rec, get_review_dispatch(config, workspace, disp_id), producers
+        )
+    except HarnessError as exc:
+        if exc.code in (
+            "work_contract_changed",
+            "work_provenance_incomplete",
+            "review_dispatch_mismatch",
+        ):
+            return False
+        raise
 
 
 def latest_rejected_visual_receipt(
@@ -3618,6 +3786,7 @@ def latest_evaluator_source(
 
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return {
+        **_source_fields(row),
         "walkthrough_id": str(row["walkthrough_id"]),
         "attempt_seq": int(row["attempt_seq"]),
         "work_id": str(row["work_id"]),
@@ -3914,6 +4083,23 @@ def save_walkthrough_receipt(
         )
         wid = "wt-" + _sha256_bytes(seed.encode("utf-8"))[:16]
     eff_author = author_provider.strip() or actor.provider or "unknown"
+    model, author_ids = _source_actor(actor)
+    if not _same_family(eff_author, actor.provider) and eff_author != actor.provider:
+        raise HarnessError("review_author_mismatch")
+    if work_id.strip():
+        from harness_core import work
+
+        work.note_evidence_producer(
+            config,
+            workspace,
+            work_id.strip(),
+            {
+                "author_model": model,
+                "author_ids": json.loads(author_ids),
+                "author_provider": eff_author,
+            },
+            role="capture",
+        )
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         seq_row = conn.execute(
@@ -3921,7 +4107,7 @@ def save_walkthrough_receipt(
         ).fetchone()
         next_seq = (int(seq_row[0]) if seq_row is not None else 0) + 1
         conn.execute(
-            """INSERT INTO walkthrough_receipts(
+            """INSERT INTO walkthrough_receipts(author_model, author_ids_json,
                  walkthrough_id, attempt_seq, work_id, contract_gen,
                  repo, tree_sha, targets_hash, policy_hash,
                  environment, base_url, deployed_frontend_sha,
@@ -3932,9 +4118,11 @@ def save_walkthrough_receipt(
                  reviewer_provider, reviewer_model, reviewer_thread,
                  reviewer_run_id, dispatch_id, cross_provider,
                  review_summary, thread_id, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '',
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '',
                         'started', 0, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
             (
+                model,
+                author_ids,
                 wid,
                 next_seq,
                 work_id.strip(),
@@ -4199,6 +4387,7 @@ def lookup_fresh_walkthrough_receipt(
     require_evaluator: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
+    _history: Sequence[sqlite3.Row] | None = None,
     _snapshot: CaptureSnapshot | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants."""
@@ -4282,6 +4471,30 @@ def lookup_fresh_walkthrough_receipt(
             f"Walkthrough receipt {rec['walkthrough_id']} has {len(failed_a)} failed assertion(s): "
             + ", ".join(str(a.get("id") or a.get("kind")) for a in failed_a[:4])
         )
+    independent = False
+    if rec["review_verdict"] == "pass" and rec["dispatch_id"]:
+        try:
+            producers = evaluation_producers(config, workspace, rec, _history)
+            assignment = (
+                _snapshot.dispatch
+                if _snapshot
+                else get_review_dispatch(config, workspace, rec["dispatch_id"])
+            )
+            independent = _review_matches_capture(rec, assignment, producers)
+        except HarnessError as exc:
+            if exc.code not in (
+                "work_contract_changed",
+                "work_provenance_incomplete",
+                "review_dispatch_mismatch",
+            ):
+                raise
+            reasons.append(
+                f"{exc.code}: cannot establish evaluator independence. Start a fresh item with complete producer history."
+            )
+        if not independent:
+            reasons.append(
+                "evaluator_not_independent: walkthrough lacks a matching independent evaluator assignment and run."
+            )
     if rec["review_verdict"] == "fail":
         reasons.append(
             f"Walkthrough receipt {rec['walkthrough_id']} was rejected by evaluator ({rec['reviewer_provider']}): {rec['review_summary'] or 'CHANGES_REQUESTED'}."
@@ -4299,15 +4512,7 @@ def lookup_fresh_walkthrough_receipt(
                 contract_gen=contract_gen,
             )
         )
-        if sticky_wt_fail is not None and not (
-            rec["review_verdict"] == "pass"
-            and _review_matches_capture(
-                rec,
-                _snapshot.dispatch
-                if _snapshot
-                else get_review_dispatch(config, workspace, rec["dispatch_id"]),
-            )
-        ):
+        if sticky_wt_fail is not None and not independent:
             reasons.append(
                 f"Earlier walkthrough {sticky_wt_fail['walkthrough_id']} on this candidate was rejected by evaluator "
                 f"({sticky_wt_fail['reviewer_provider'] or 'unknown'}); requires an independent evaluator pass bound to a dispatch."
@@ -4320,15 +4525,6 @@ def lookup_fresh_walkthrough_receipt(
         if rec["review_verdict"] != "pass":
             reasons.append(
                 f"Walkthrough receipt {rec['walkthrough_id']} lacks independent evaluator approval (review_verdict={rec['review_verdict']!r})."
-            )
-        elif not _review_matches_capture(
-            rec,
-            _snapshot.dispatch
-            if _snapshot
-            else get_review_dispatch(config, workspace, rec["dispatch_id"]),
-        ):
-            reasons.append(
-                f"Walkthrough receipt {rec['walkthrough_id']} lacks a matching independent evaluator assignment and run."
             )
     arts_ok, art_errs = verify_walkthrough_artifacts_on_disk(rec)
     if not arts_ok:

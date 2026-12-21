@@ -745,16 +745,121 @@ def build_consult_packet(
         claims, _ = radar.active_claims(config, ws)
         targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
 
-    pick = pick_reviewer_target(
-        ws,
-        author_provider=author_provider,
-        author_model=author_model,
-        prefer_provider=prefer_provider,
-        env=env,
-        target_paths=targets,
-    )
     high_risk = match_high_risk_paths(targets, policy)
     review_ctx = gather_review_context(config, ws, actor, targets, ruleset=ruleset)
+
+    active_work = cast(dict[str, Any] | None, review_ctx.get("active_work"))
+    is_evaluate = mode == "evaluate"
+    expected_repo_trees: set[tuple[str, str]] = set()
+    fp_now: receipts.TreeFingerprint | None = None
+    # Share one snapshot across code, visual and walkthrough dispatches, including
+    # evaluation with visual attachments disabled.
+    if include_visual or targets or is_evaluate or walkthrough_receipt_id.strip():
+        fp_targets_vis = list(targets)
+        if not fp_targets_vis and (
+            force_visual
+            or visual_receipt_id.strip()
+            or is_evaluate
+            or walkthrough_receipt_id.strip()
+        ):
+            for r in radar.discover_repos(ws):
+                st_r = radar.git_repo_status(r, r)
+                prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
+                for d in st_r.dirty:
+                    if d.path.endswith(
+                        (
+                            ".tsx",
+                            ".jsx",
+                            ".ts",
+                            ".js",
+                            ".mjs",
+                            ".css",
+                            ".scss",
+                            ".sass",
+                            ".less",
+                        )
+                    ):
+                        fp_targets_vis.append(f"{prefix}{d.path}")
+        if fp_targets_vis:
+            fp_now = receipts.compute_tree_fingerprint(ws, fp_targets_vis)
+            expected_repo_trees.add((fp_now.repo, fp_now.tree_sha))
+            for r_k, r_t in fp_now.repo_trees.items():
+                expected_repo_trees.add((r_k, r_t))
+        else:
+            fp_now = None
+            for r in radar.discover_repos(ws):
+                h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
+                if h_tree:
+                    expected_repo_trees.add(
+                        (receipts.canonical_repo_key(r, ws), h_tree)
+                    )
+
+    contract_spec_ctx: dict[str, Any] | None = None
+    eff_work_id = work_id.strip() or (
+        str(active_work["id"]) if active_work is not None else ""
+    )
+    wt_rec: dict[str, Any] | None = None
+    if walkthrough_receipt_id.strip():
+        wt_rec = receipts.latest_walkthrough_receipt(
+            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
+        )
+        if wt_rec is None:
+            raise HarnessError("walkthrough_receipt_not_found")
+        eff_work_id = eff_work_id or str(wt_rec["work_id"])
+
+    if eff_work_id:
+        contract_spec_ctx = work.get_contract_spec(
+            config, ws, actor, work_id=eff_work_id
+        )
+        eff_work_id = str(contract_spec_ctx["item"]["id"])
+    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
+    if is_evaluate and wt_rec is None:
+        if fp_now is not None or len(expected_repo_trees) == 1:
+            repo, tree = (
+                (fp_now.repo, fp_now.tree_sha)
+                if fp_now
+                else next(iter(expected_repo_trees))
+            )
+            wt_rec = receipts.latest_walkthrough_receipt(
+                config,
+                ws,
+                repo=repo,
+                tree_sha=tree,
+                work_id=eff_work_id,
+                contract_gen=generation,
+            )
+        elif eff_work_id:
+            wt_rec = receipts.latest_walkthrough_receipt(
+                config, ws, work_id=eff_work_id, contract_gen=generation
+            )
+        if wt_rec is None:
+            raise HarnessError("walkthrough_receipt_not_found")
+    if wt_rec is not None and (
+        (wt_rec["repo"], wt_rec["tree_sha"]) not in expected_repo_trees
+        or wt_rec["work_id"] != eff_work_id
+        or wt_rec["contract_gen"] != generation
+    ):
+        raise HarnessError("walkthrough_scope_mismatch")
+
+    producers = (
+        receipts.evaluation_producers(config, ws, wt_rec)
+        if is_evaluate and wt_rec
+        else None
+    )
+    try:
+        pick = pick_reviewer_target(
+            ws,
+            author_provider=author_provider,
+            author_model=author_model,
+            prefer_provider=prefer_provider,
+            env=env,
+            target_paths=targets,
+            excluded_families=producers.families if producers else frozenset(),
+        )
+    except HarnessError as exc:
+        if producers and exc.code == "consult_no_eligible_target":
+            raise HarnessError(exc.code, detail=producers.exclusions) from exc
+        raise
 
     clean_context = context.strip()
     leak_hits: list[dict[str, Any]] = []
@@ -789,7 +894,6 @@ def build_consult_packet(
             review_packet_text = radar.build_review_packet(ws, lc, context=review_ctx)
 
     is_second_opinion = mode == "second-opinion"
-    is_evaluate = mode == "evaluate"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
     # path header lines mask `str(ws)` / verified PNG paths to prevent `path.home` self-blocking on
     # `/Users/<user>/...` hosts, while EVERY user/repo/diff/commit/context/DOM line stays 100% unmasked).
@@ -832,7 +936,6 @@ def build_consult_packet(
             for r in repos_info
         ]
         _add_line("- Repositories: " + ", ".join(repo_summaries))
-    active_work = cast(dict[str, Any] | None, review_ctx.get("active_work"))
     if active_work:
         _add_line(
             f"- Active Work Item: `{active_work['id']}` [{active_work['status']}] — {active_work['title']}"
@@ -930,50 +1033,6 @@ def build_consult_packet(
         "artifact_errors": [],
     }
     v_rec: dict[str, Any] | None = None
-    expected_repo_trees: set[tuple[str, str]] = set()
-    fp_now: receipts.TreeFingerprint | None = None
-    # Share one snapshot across code, visual and walkthrough dispatches, including
-    # evaluation with visual attachments disabled.
-    if include_visual or targets or is_evaluate or walkthrough_receipt_id.strip():
-        fp_targets_vis = list(targets)
-        if not fp_targets_vis and (
-            force_visual
-            or visual_receipt_id.strip()
-            or is_evaluate
-            or walkthrough_receipt_id.strip()
-        ):
-            for r in radar.discover_repos(ws):
-                st_r = radar.git_repo_status(r, r)
-                prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
-                for d in st_r.dirty:
-                    if d.path.endswith(
-                        (
-                            ".tsx",
-                            ".jsx",
-                            ".ts",
-                            ".js",
-                            ".mjs",
-                            ".css",
-                            ".scss",
-                            ".sass",
-                            ".less",
-                        )
-                    ):
-                        fp_targets_vis.append(f"{prefix}{d.path}")
-        if fp_targets_vis:
-            fp_now = receipts.compute_tree_fingerprint(ws, fp_targets_vis)
-            expected_repo_trees.add((fp_now.repo, fp_now.tree_sha))
-            for r_k, r_t in fp_now.repo_trees.items():
-                expected_repo_trees.add((r_k, r_t))
-        else:
-            fp_now = None
-            for r in radar.discover_repos(ws):
-                h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
-                if h_tree:
-                    expected_repo_trees.add(
-                        (receipts.canonical_repo_key(r, ws), h_tree)
-                    )
-
     if include_visual:
         ui_impact: dict[str, Any] = (
             ui_proof.analyze_ui_impact(ws, targets)
@@ -1179,53 +1238,6 @@ def build_consult_packet(
 
     dispatch_record: dict[str, Any] | None = None
     walkthrough_ctx: dict[str, Any] | None = None
-    contract_spec_ctx: dict[str, Any] | None = None
-    eff_work_id = work_id.strip() or (
-        str(active_work["id"]) if active_work is not None else ""
-    )
-    wt_rec: dict[str, Any] | None = None
-    if walkthrough_receipt_id.strip():
-        wt_rec = receipts.latest_walkthrough_receipt(
-            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
-        )
-        if wt_rec is None:
-            raise HarnessError("walkthrough_receipt_not_found")
-        eff_work_id = eff_work_id or str(wt_rec["work_id"])
-
-    if eff_work_id:
-        contract_spec_ctx = work.get_contract_spec(
-            config, ws, actor, work_id=eff_work_id
-        )
-        eff_work_id = str(contract_spec_ctx["item"]["id"])
-    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
-    if is_evaluate and wt_rec is None:
-        if fp_now is not None or len(expected_repo_trees) == 1:
-            repo, tree = (
-                (fp_now.repo, fp_now.tree_sha)
-                if fp_now
-                else next(iter(expected_repo_trees))
-            )
-            wt_rec = receipts.latest_walkthrough_receipt(
-                config,
-                ws,
-                repo=repo,
-                tree_sha=tree,
-                work_id=eff_work_id,
-                contract_gen=generation,
-            )
-        elif eff_work_id:
-            wt_rec = receipts.latest_walkthrough_receipt(
-                config, ws, work_id=eff_work_id, contract_gen=generation
-            )
-        if wt_rec is None:
-            raise HarnessError("walkthrough_receipt_not_found")
-    if wt_rec is not None and (
-        (wt_rec["repo"], wt_rec["tree_sha"]) not in expected_repo_trees
-        or wt_rec["work_id"] != eff_work_id
-        or wt_rec["contract_gen"] != generation
-    ):
-        raise HarnessError("walkthrough_scope_mismatch")
-
     if contract_spec_ctx and int(contract_spec_ctx.get("generation", 0)) > 0:
         _add_line("")
         _add_line(

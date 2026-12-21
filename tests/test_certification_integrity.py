@@ -10,6 +10,7 @@ import pytest
 
 import harness_cli
 from harness_core import paths, radar, receipts, work
+from harness_core.errors import HarnessError
 
 
 @pytest.fixture
@@ -299,3 +300,52 @@ def test_capture_batches_preserve_scope_and_sticky_rejection(
         )
         counts.append((len(calls), len(statements)))
     assert counts[0] == counts[1]
+
+
+def test_contract_and_verification_only_exclude_threads_and_legacy_events_block(
+    item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
+) -> None:
+    cfg, ws, actor, wid = item
+    contract = radar.Actor("contract", "claude", True)
+    work.define_contract(
+        cfg,
+        ws,
+        contract,
+        work_id=wid,
+        allow_cross_thread=True,
+        criteria=[{"text": "Run checks", "proof_class": "test"}],
+    )
+    fp = receipts.TreeFingerprint("repo", "a" * 40, "t", "d", "p", {})
+    evidence = receipts.save_receipt(
+        cfg,
+        ws,
+        radar.Actor("verifier", "claude", True),
+        fingerprint=fp,
+        targets=[],
+        sensor_findings=[],
+        steps=[],
+        ok=False,
+        duration_ms=1,
+    )
+    work.note_evidence_producer(cfg, ws, wid, evidence)
+    rec = receipts.save_walkthrough_receipt(
+        cfg,
+        ws,
+        actor,
+        work_id=wid,
+        contract_gen=1,
+        fingerprint=fp,
+        base_url="",
+        routes=["/"],
+    )
+    authors = receipts.evaluation_producers(cfg, ws, rec)
+    assert {"contract", "writer", "writer-native", "verifier"} <= authors.threads
+    assert authors.families == {"openai"}
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "INSERT INTO work_events(work_id,kind,created_at) VALUES(?,'start',42)",
+            (wid,),
+        )
+    with pytest.raises(HarnessError, match="work_provenance_incomplete"):
+        receipts.evaluation_producers(cfg, ws, rec)
+    assert work.get_contract_spec(cfg, ws, actor, work_id=wid)["generation"] == 1

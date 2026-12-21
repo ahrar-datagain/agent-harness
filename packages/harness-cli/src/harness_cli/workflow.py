@@ -2281,25 +2281,51 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     extra_context = "\n\n".join(p for p in extra_context_parts if p)
 
     ruleset = scan.ruleset(ws)
-    packet = consult.build_consult_packet(
-        config,
-        ws,
-        actor,
-        topic=opts.topic,
-        context=extra_context,
-        raw_paths=opts.paths,
-        mode=opts.mode,
-        author_provider=opts.author_provider,
-        author_model=opts.author_model,
-        prefer_provider=opts.prefer_provider,
-        visual_receipt_id=opts.visual_receipt,
-        walkthrough_receipt_id=opts.walkthrough_receipt,
-        work_id=opts.work_id,
-        include_visual=True,
-        force_visual=opts.visual,
-        screenshot_paths=_split_csv(opts.screenshots),
-        ruleset=ruleset,
-    )
+    try:
+        packet = consult.build_consult_packet(
+            config,
+            ws,
+            actor,
+            topic=opts.topic,
+            context=extra_context,
+            raw_paths=opts.paths,
+            mode=opts.mode,
+            author_provider=opts.author_provider,
+            author_model=opts.author_model,
+            prefer_provider=opts.prefer_provider,
+            visual_receipt_id=opts.visual_receipt,
+            walkthrough_receipt_id=opts.walkthrough_receipt,
+            work_id=opts.work_id,
+            include_visual=True,
+            force_visual=opts.visual,
+            screenshot_paths=_split_csv(opts.screenshots),
+            ruleset=ruleset,
+        )
+    except HarnessError as exc:
+        if opts.mode == "evaluate" and exc.code in (
+            "work_provenance_incomplete",
+            "consult_no_eligible_target",
+        ):
+            hint = (
+                "Start a fresh item with complete producer history. Waivers remain available for unverified work."
+                if exc.code == "work_provenance_incomplete"
+                else "Use an allowed evaluator from a family outside the listed producer families."
+            )
+            if opts.json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "code": exc.code,
+                            "excluded_families": exc.detail,
+                            "hint": hint,
+                        }
+                    )
+                )
+            else:
+                print(f"{exc}. {hint}")
+            return 1
+        raise
     if opts.json:
         print(json.dumps(packet, indent=2))
     else:

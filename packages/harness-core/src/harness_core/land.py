@@ -798,6 +798,8 @@ def land_branch(
                 f"{source_label} ({source_sha[:12]})."
             )
 
+    if work_id.strip() and cached_receipt:
+        work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
     review_policy = consult.load_policy(ws)
     high_risk = consult.match_high_risk_paths(changed_files, review_policy)
     consult_target = consult.pick_reviewer_target(ws)
