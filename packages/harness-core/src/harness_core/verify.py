@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from harness_core import (
     changed_findings,
@@ -29,6 +30,9 @@ from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.rules import Ruleset
 from harness_core.mapped_runner import StepResult
+
+if TYPE_CHECKING:
+    from harness_core.strict_verification import StrictCheck
 
 
 def group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
@@ -133,7 +137,12 @@ class Selection:
 
 
 def select_tests(
-    ws: Path, repo: Path, sources: Sequence[str], policy: verify_policy.VerifyPolicy
+    ws: Path,
+    repo: Path,
+    sources: Sequence[str],
+    policy: verify_policy.VerifyPolicy,
+    *,
+    by_source: dict[str, set[str]] | None = None,
 ) -> Selection:
     """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
     prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
@@ -161,6 +170,8 @@ def select_tests(
             tests.append(test.removeprefix(prefix))
         if not tests:
             untested.append(prefix + source)
+        if by_source is not None:
+            by_source[prefix + source] = {prefix + test for test in tests}
         selected.update(tests)
     for test in selected:
         path = repo / test
@@ -237,10 +248,15 @@ def _run_step(
 
 
 def plan_tests(
-    ws: Path, grouped: dict[Path, list[str]], policy: verify_policy.VerifyPolicy
+    ws: Path,
+    grouped: dict[Path, list[str]],
+    policy: verify_policy.VerifyPolicy,
+    *,
+    by_source: dict[str, set[str]] | None = None,
 ) -> tuple[dict[Path, list[verify_plan.Plan]], list[str]]:
     selections = {
-        repo: select_tests(ws, repo, files, policy) for repo, files in grouped.items()
+        repo: select_tests(ws, repo, files, policy, by_source=by_source)
+        for repo, files in grouped.items()
     }
     plans = {
         repo: [
@@ -298,6 +314,7 @@ def verify_changed(
     use_cache: bool = True,
     retry_flaky: bool = True,
     max_receipt_age_s: int = receipts.DEFAULT_RECEIPT_MAX_AGE_S,
+    strict_check: StrictCheck | None = None,
 ) -> dict[str, Any]:
     """Run fast, path-scoped verification (AST sensors + lint + typecheck + mapped tests) with Tree-SHA receipts."""
     ws = workspace.resolve()
@@ -331,8 +348,8 @@ def verify_changed(
             "hint": "Pass explicit paths or claim files with `harness radar claim` first.",
         }
 
-    policy = verify_policy.load(ws)
-    grouped = group_by_repo(ws, targets)
+    policy = strict_check.policy if strict_check else verify_policy.load(ws)
+    grouped = strict_check.grouped if strict_check else group_by_repo(ws, targets)
     steps: list[StepResult] = []
     if fix_format:
         for repo, files in grouped.items():
@@ -344,10 +361,16 @@ def verify_changed(
         if whole_tree
         else compare_paths(config, ws, grouped)
     )
-    plans, untested = plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
     from harness_core import unmapped
 
-    gaps = unmapped.import_gaps(config, ws, grouped, plans, policy)
+    if strict_check:
+        plans, untested = strict_check.plans, strict_check.untested
+        gaps = strict_check.gaps()
+    else:
+        plans, untested = (
+            plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
+        )
+        gaps = unmapped.import_gaps(config, ws, grouped, plans, policy)
     expected = [plan for batch in plans.values() for plan in batch]
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
     if not whole_tree:
@@ -409,6 +432,16 @@ def verify_changed(
     known_flaky: set[tuple[str, str, str]] = (
         receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
     )
+    pending: list[Callable[[], None]] = []
+
+    def record_retry[**P](
+        write: Callable[P, None], *args: P.args, **kwargs: P.kwargs
+    ) -> None:
+        # A refused strict submission must leave both history stores untouched.
+        if strict_check and strict_check.submit:
+            pending.append(partial(write, *args, **kwargs))
+        else:
+            write(*args, **kwargs)
 
     def _run_test_with_flaky_retry(plan: verify_plan.Plan) -> StepResult:
         name = plan.name
@@ -419,7 +452,8 @@ def verify_changed(
             and (res.repo, name, fingerprint.targets_hash) in known_flaky
         ):
             # Record initial failure so history never forgets the flake, then retry ONCE.
-            receipts.record_step_attempt(
+            record_retry(
+                receipts.record_step_attempt,
                 config,
                 ws,
                 repo=res.repo,
@@ -430,7 +464,8 @@ def verify_changed(
                 duration_ms=res.duration_ms,
             )
             retry_res = plan.execute().after_retry(res)
-            telemetry.record(
+            record_retry(
+                telemetry.record,
                 config,
                 ws,
                 actor,
@@ -540,6 +575,14 @@ def verify_changed(
     duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
     finding_dicts = findings
     step_dicts = [s.to_dict() for s in steps]
+    if strict_check and strict_check.required:
+        strict_check.validate(
+            {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
+        )
+        if strict_check.submit and not strict_check.satisfied:
+            return {"ok": False, "steps": step_dicts, "receipt_id": None}
+    for write in pending:
+        write()
     saved_receipt = receipts.save_receipt(
         config,
         ws,

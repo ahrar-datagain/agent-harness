@@ -1,0 +1,236 @@
+"""Per-target execution evidence for callers opting into strict land-check."""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import (
+    paths,
+    radar,
+    receipts,
+    unmapped,
+    verify,
+    verify_plan,
+    verify_policy,
+    workspace_policy,
+)
+
+
+def can_name(test: str) -> bool:
+    """Only conventional test names select themselves as explicit CLI targets."""
+    return verify.is_test_file(Path(test))
+
+
+def _observed(step: dict[str, Any], plan: verify_plan.Plan) -> set[str] | None:
+    """Decode only this plan's final attempt. Missing legacy evidence needs a refresh."""
+    data = step.get("execution")
+    count = len(plan.tests)
+    if not isinstance(data, dict) or not count:
+        return None
+    execution = cast(dict[str, Any], data)
+    attempts = execution.get("attempts")
+    command = step.get("command")
+    if (
+        step.get("repo") != plan.label
+        or step.get("name") != plan.name
+        or not plan.signature
+        or step.get("plan_hash") != plan.signature
+        or type(execution.get("schema")) is not int
+        or execution["schema"] != 1
+        or type(execution.get("selected_count")) is not int
+        or execution["selected_count"] != count
+        or not isinstance(command, list)
+        or command[-count - 1 :] != ["--", *plan.tests]
+        or not isinstance(attempts, list)
+        or not attempts
+        or not isinstance(attempts[-1], dict)
+    ):
+        return None
+    attempt = cast(dict[str, Any], attempts[-1])
+    if (
+        attempt.get("status") != step.get("status")
+        or attempt.get("stream_complete") is not True
+    ):
+        return None
+    if "selected" in execution:
+        return None  # Preflight only. No test command was observed.
+    if attempt.get("complete") is True and "observed_indexes" not in attempt:
+        return set(plan.tests)
+    indexes = attempt.get("observed_indexes")
+    if attempt.get("complete") is not False or not isinstance(indexes, list):
+        return None
+    positions = cast(list[object], indexes)
+    if not all(type(i) is int and 0 <= i < count for i in positions):
+        return None
+    if len(positions) >= count:
+        return None  # Incomplete evidence cannot claim the entire selection.
+    return {plan.tests[i] for i in cast(list[int], positions)}
+
+
+class StrictCheck:
+    def __init__(
+        self,
+        config: paths.HarnessPaths,
+        ws: Path,
+        targets: list[str],
+        grouped: dict[Path, list[str]],
+        *,
+        submit: bool,
+    ) -> None:
+        self.submit = submit
+        self.ws = ws
+        self.config = config
+        self.grouped = grouped
+        self.policy = verify_policy.load(ws)
+        choices: dict[str, set[str]] = {}
+        self.plans, self.untested = verify.plan_tests(
+            ws, grouped, self.policy, by_source=choices
+        )
+        self.expected = [plan for batch in self.plans.values() for plan in batch]
+        declared = unmapped.declared_tests(self.policy)
+        policy_file = workspace_policy.location(ws).path
+        canonical = radar.canonical_workspace(ws)
+        prefix = (
+            canonical.relative_to(policy_file.parent)
+            if policy_file and canonical.is_relative_to(policy_file.parent)
+            else Path()
+        )
+        self.required: dict[str, set[str]] = {}
+        self.owner_misses: dict[str, str] = {}
+        for target in targets:
+            key = (prefix / target).as_posix()
+            explicit = can_name(target) or key in declared
+            if not (
+                explicit
+                or unmapped.is_source(Path(target), declared)
+                or key in self.policy.mappings
+            ):
+                continue
+            chosen = choices.get(target, set())
+            self.required[target] = {target} if explicit else chosen
+            if key != target and key in self.policy.mappings and not chosen:
+                self.owner_misses[target] = key
+        self.failures: list[dict[str, Any]] = []
+        self.selected_imports: dict[str, set[str]] = {}
+        self.satisfied = not self.required
+
+    def validate(
+        self, receipt: dict[str, Any], gaps: dict[str, Any] | None = None
+    ) -> bool:
+        """Return False on an unusable cached step so the caller can refresh once."""
+        valid = receipts.receipt_has_executed_tests(receipt)
+        steps = [
+            s
+            for s in receipt["steps"]
+            if s.get("name") in (verify_plan.PYTEST, verify_plan.NODE)
+        ]
+        if len(steps) != len(self.expected):
+            return False
+        observed: set[str] = set()
+        for step, plan in zip(steps, self.expected, strict=True):
+            matches = _observed(step, plan)
+            if matches is None:
+                valid = False
+                continue
+            if len(matches) != len(plan.tests):
+                valid = False
+            prefix = plan.repo.relative_to(self.ws)
+            observed.update((prefix / path).as_posix() for path in matches)
+        if gaps is None and not valid:
+            return False
+        self._assess(observed, gaps)
+        self.satisfied = valid and not self.failures
+        return True
+
+    def gaps(self) -> dict[str, Any]:
+        return unmapped.import_gaps(
+            self.config,
+            self.ws,
+            self.grouped,
+            self.plans,
+            self.policy,
+            selected_imports=self.selected_imports,
+            read_only=self.submit,
+        )
+
+    def _assess(self, observed: set[str], gaps: dict[str, Any] | None) -> None:
+        if all(not choices.isdisjoint(observed) for choices in self.required.values()):
+            return
+        if gaps is None:
+            gaps = self.gaps()
+        direct = {
+            source
+            for test in observed
+            for source in self.selected_imports.get(test, ())
+        }
+        for source, chosen in self.required.items():
+            if source in direct or not chosen.isdisjoint(observed):
+                continue
+            command = ""
+            if source in self.owner_misses:
+                key = self.owner_misses[source]
+                rule = "strict.owner_mapping"
+                message = "A mapping in the owning workspace selected no tests from this checkout."
+                command = shlex.join(
+                    ["harness", "land-check", "--strict", "--workspace", ".", "--", key]
+                )
+                fix = "From the owning workspace run " + command
+            elif chosen and source in chosen and not can_name(source):
+                rule = "strict.not_observed"
+                message = (
+                    "This test was not observed. Its name does not select it directly."
+                )
+                fix = "Run it through its mapped source or use a recognized test filename."
+            elif chosen:
+                rule = "strict.not_observed"
+                message = "No executed test was observed for this file."
+                fix = (
+                    "Check the runner, collection, filters and skips for "
+                    + shlex.join(sorted(chosen))
+                    + "."
+                )
+            else:
+                rule = "strict.no_test"
+                message = "No test was run for this file."
+                names = gaps["sources"].get(source, {}).get("tests", [])
+                runnable: list[str] = []
+                other: list[str] = []
+                for test in names:
+                    (runnable if can_name(test) else other).append(test)
+                fix = "Add a mapping in [verify.mappings]."
+                if runnable:
+                    command = shlex.join(
+                        [
+                            "harness",
+                            "land-check",
+                            "--strict",
+                            "--workspace",
+                            ".",
+                            "--",
+                            source,
+                            runnable[0],
+                        ]
+                    )
+                    fix = (
+                        "Pass one of these importing tests with the source: "
+                        + shlex.join(runnable)
+                        + ", or add a mapping in [verify.mappings]."
+                    )
+                if other:
+                    fix += (
+                        " These importer names require a mapping because the selector "
+                        "does not recognize them as tests: " + shlex.join(other) + "."
+                    )
+            self.failures.append(
+                dict(
+                    category="verify",
+                    rule=rule,
+                    path=source,
+                    line=1,
+                    message=message,
+                    fix=fix,
+                    command=command,
+                )
+            )

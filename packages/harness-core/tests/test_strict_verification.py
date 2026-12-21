@@ -1,0 +1,442 @@
+"""Strict land-check must attribute actual test execution to each input."""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import paths, radar, receipts, verify, verify_policy, work
+from harness_core.leak.repository import git
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    (folder / "pytest.ini").touch()
+    (folder / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    return folder
+
+
+def _invoke(
+    capsys: pytest.CaptureFixture[str], root: Path, *args: str, expected: int
+) -> dict[str, Any]:
+    code = harness_cli.main([*args, "--workspace", str(root), "--json"])
+    out = capsys.readouterr()
+    assert code == expected, (out.out, out.err)
+    return json.loads(out.out)
+
+
+def _member(group: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    (group / "t3.json").write_text("{}")
+    (group / ".harness.toml").write_text(
+        '[verify.mappings]\n"api/a.txt" = ["api/common.py"]\n'
+        '[verify.commands.api]\npytest=[".venv/bin/python", "-m", "pytest", "-q"]\n'
+    )
+    api = group / "api"
+    api.mkdir()
+    git(api, "init", "-q", "-b", "main")
+    git(api, "config", "user.name", "Fixture")
+    git(api, "config", "user.email", "fixture@example.org")
+    (api / "a.txt").write_text("before")
+    (api / "common.py").write_text("def test_local():\n    assert True\n")
+    git(api, "add", "--", "a.txt", "common.py")
+    git(api, "commit", "-qm", "base")
+    (api / "a.txt").write_text("after")
+    (api / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (api / "pytest.ini").touch()
+    monkeypatch.chdir(api)
+    return api
+
+
+def _work_item(root: Path, files: list[str]) -> None:
+    with work.open_db(paths.resolve(), root, write=True) as db:
+        assert db is not None
+        db.execute(
+            """INSERT INTO work_items(id, title, thread_id, files_json, created_at, updated_at)
+        VALUES('sample', 'sample', ?, ?, 1, 1)""",
+            (radar.current_actor().thread_id, json.dumps(files)),
+        )
+
+
+def _state() -> dict[str, bytes]:
+    state = paths.resolve().state
+    return {
+        str(p.relative_to(state)): p.read_bytes()
+        for p in state.rglob("*")
+        if p.is_file() and not p.name.endswith(("-shm", "-wal"))
+    }
+
+
+@pytest.mark.parametrize("submit", [False, True])
+def test_owner_mapping_not_selected_from_member(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    submit: bool,
+) -> None:
+    api = _member(repo, monkeypatch)
+    assert verify.select_tests(
+        repo, api, ["a.txt"], verify_policy.load(repo)
+    ).python == ["common.py"]
+    assert (
+        verify.select_tests(api, api, ["a.txt"], verify_policy.load(api)).python == []
+    )
+    regular = _invoke(capsys, api, "verify", "a.txt", expected=0)
+    assert regular["status"] == "untested" and not regular["receipt"]["run_tests"]
+    assert _invoke(capsys, api, "land-check", "a.txt", expected=0)["ok"]
+    if submit:
+        _work_item(api, ["a.txt"])
+    args = (
+        ["work", "submit", "sample", "--strict"]
+        if submit
+        else ["land-check", "--strict", "a.txt"]
+    )
+    before = _state()
+    result = _invoke(capsys, api, *args, expected=3)
+    if submit:
+        assert not result["comment_posted"] and _state() == before
+        result = result["land_check"]
+    failures = result["actionable_failures"]
+    assert not result["ok"] and [(f["path"], f["rule"]) for f in failures] == [
+        ("a.txt", "strict.owner_mapping")
+    ]
+    assert failures[0]["category"] == "verify"
+    assert "api/a.txt" in failures[0]["command"]
+    assert failures[0]["command"] in failures[0]["fix"]
+    assert harness_cli.main([*args, "--workspace", str(api)]) == 3
+    text = capsys.readouterr().out
+    assert "api/a.txt" in text and "owning workspace" in text
+    if submit:
+        assert _state() == before
+    else:
+        import shlex
+
+        monkeypatch.chdir(repo)
+        command = shlex.split(failures[0]["command"])
+        assert command[0] == "harness" and harness_cli.main(command[1:]) == 0
+
+
+def test_a_passing_test_does_not_cover_another_mapped_input(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = _member(repo, monkeypatch)
+    (api / "b.py").write_text("value = 1\n")
+    (api / "test_b.py").write_text("def test_b():\n    pass\n")
+    regular = _invoke(capsys, api, "verify", "a.txt", "b.py", expected=0)
+    assert (
+        regular["receipt"]["run_tests"]
+        and regular["steps"][-1]["execution"]["attempts"][-1]["complete"]
+    )
+    result = _invoke(capsys, api, "land-check", "--strict", "a.txt", "b.py", expected=3)
+    assert [r["path"] for r in result["actionable_failures"]] == ["a.txt"]
+    assert result["receipt"]["cached"]
+    _work_item(api, ["a.txt", "b.py"])
+    before = _state()
+    blocked = _invoke(capsys, api, "work", "submit", "sample", "--strict", expected=3)
+    assert blocked["land_check"]["receipt"]["receipt_id"] == regular["receipt_id"]
+    assert not blocked["comment_posted"] and _state() == before
+
+
+def test_explicit_importer_and_nonstandard_name(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "service.py").write_text("value = 1\n")
+    (repo / "other.py").touch()
+    (repo / ".harness.toml").write_text(
+        '[verify.mappings]\n"other.py" = ["contract.py"]\n'
+    )
+    for test in ("test_behavior.py", "contract.py"):
+        (repo / test).write_text(
+            "import service\n\n\ndef test_service():\n    assert service.value == 1\n"
+        )
+    args = ["land-check", "--strict", "service.py"]
+    result = _invoke(capsys, repo, *args, "contract.py", expected=3)
+    failures = {f["path"]: f for f in result["actionable_failures"]}
+    assert "service.py" in failures and "contract.py" in failures
+    hint = failures["service.py"]["fix"]
+    assert "test_behavior.py" in hint and "mapping" in hint and "name" in hint
+    assert failures["service.py"]["command"].endswith("-- service.py test_behavior.py")
+    assert failures["contract.py"]["command"] == ""
+    assert _invoke(capsys, repo, *args, "test_behavior.py", expected=0)["ok"]
+    assert _invoke(capsys, repo, *args, "test_behavior.py", expected=0)["receipt"][
+        "cached"
+    ]
+
+
+@pytest.mark.parametrize("exclude", ["skip", "filter"])
+def test_selected_but_unobserved(
+    repo: Path, capsys: pytest.CaptureFixture[str], exclude: str
+) -> None:
+    (repo / "service.py").write_text("value = 1\n")
+    (repo / "test_service.py").write_text(
+        "import pytest\n\n\ndef test_service():\n    pytest.skip()\n"
+        if exclude == "skip"
+        else "def test_service():\n    pass\n"
+    )
+    if exclude == "filter":
+        (repo / "pytest.ini").write_text("[pytest]\naddopts = -k missing_case\n")
+    selected = ["service.py", "test_service.py"]
+    result = _invoke(capsys, repo, "land-check", "--strict", *selected, expected=3)
+    assert result["steps"][-1]["status"] == "unverified"
+    failures = [
+        r for r in result["actionable_failures"] if r["rule"].startswith("strict.")
+    ]
+    assert [(r["path"], r["rule"]) for r in failures] == [
+        (f, "strict.not_observed") for f in selected
+    ]
+    _work_item(repo, selected)
+    before = _state()
+    refused = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
+    assert not refused["comment_posted"] and _state() == before
+
+
+@pytest.mark.parametrize(
+    "kind", ["installed", "type_only", "legacy", "empty", "wrong_tail"]
+)
+def test_unknown_evidence_refreshed_once(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    from harness_core import verify_plan
+
+    (repo / "sample.py").write_text("value = 1\n")
+    (repo / "test_sample.py").write_text("def test_sample():\n    pass\n")
+    first = _invoke(capsys, repo, "verify", "sample.py", expected=0)
+    steps = first["steps"]
+    step = steps[-1]
+    if kind == "installed":
+        steps = [
+            {
+                "name": "pytest-mapped",
+                "repo": repo.name,
+                "ok": True,
+                "command": ["pytest", "-q", "test_sample.py"],
+            }
+        ]
+    elif kind == "type_only":
+        steps = [{"name": "pyright", "repo": repo.name, "ok": True, "status": "passed"}]
+    elif kind == "legacy":
+        del step["execution"]
+    elif kind == "wrong_tail":
+        step["command"][-2] = "-q"
+    else:
+        step["execution"]["attempts"][0].update(complete=False, observed_indexes=[])
+    with receipts.open_db(paths.resolve(), repo, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE receipts SET steps_json=?,run_tests=1 WHERE receipt_id=?",
+            (json.dumps(steps), first["receipt_id"]),
+        )
+
+    actual = verify_plan.Plan.execute
+    calls: list[str] = []
+
+    def count(plan: verify_plan.Plan):
+        calls.append(plan.name)
+        return actual(plan)
+
+    monkeypatch.setattr(verify_plan.Plan, "execute", count)
+    args = ["land-check", "--strict", "sample.py"]
+    refreshed = _invoke(capsys, repo, *args, expected=0)
+    assert not refreshed["receipt"]["cached"]
+    assert refreshed["receipt"]["receipt_id"] != first["receipt_id"]
+    assert _invoke(capsys, repo, *args, expected=0)["receipt"]["cached"]
+    assert calls == ["pytest-mapped"]
+
+
+def test_strict_no_code_and_plain_modes(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("notes.md", "options.toml", "script.sh"):
+        (repo / name).touch()
+    args = ["land-check", "--strict", "notes.md", "options.toml", "script.sh"]
+    assert (
+        _invoke(capsys, repo, *args, expected=0)["strict_note"]
+        == "no code source among the targets"
+    )
+    assert harness_cli.main([*args, "--workspace", str(repo)]) == 0
+    assert "no code source among the targets" in capsys.readouterr().out
+    for name in ("worker.py", "client.ts"):
+        (repo / name).touch()
+    regular = _invoke(capsys, repo, "verify", "worker.py", "client.ts", expected=0)
+    assert (
+        regular["status"] == "untested"
+        and _invoke(capsys, repo, "land-check", "worker.py", "client.ts", expected=0)[
+            "ok"
+        ]
+    )
+    blocked = _invoke(capsys, repo, *args, "worker.py", "client.ts", expected=3)
+    assert {r["path"] for r in blocked["actionable_failures"]} == {
+        "worker.py",
+        "client.ts",
+    }
+    assert "strict_note" not in blocked
+
+
+def test_strict_does_not_run_an_importer_without_selection(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "service.py").write_text("value = 1\n")
+    (repo / "test_api.py").write_text(
+        'import service\nraise AssertionError("never execute")\n'
+    )
+    strict = ["land-check", "--strict", "service.py"]
+    blocked = _invoke(capsys, repo, *strict, expected=3)
+    assert blocked["steps"] == []
+    assert "test_api.py" in blocked["actionable_failures"][0]["fix"]
+    assert harness_cli.main([*strict, "--workspace", str(repo)]) == 3
+    assert "test_api.py" in capsys.readouterr().out
+
+
+def test_strict_submit_failed_retry_does_not_write(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    test = "test_broken.py"
+    (repo / test).write_text("def test_broken():\n    assert False\n")
+    _work_item(repo, [test])
+
+    def known(*args: object) -> set[tuple[str, str, str]]:
+        return {(repo.name, "pytest-mapped", receipts.targets_hash_for([test]))}
+
+    monkeypatch.setattr(receipts, "known_flaky_steps", known)
+    before = _state()
+    blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
+    assert len(blocked["land_check"]["steps"][-1]["execution"]["attempts"]) == 2
+    assert _state() == before
+
+
+def test_strict_process_count_and_isolation(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import sqlite3
+    import subprocess
+
+    git(repo, "init", "-q", "-b", "main")
+    paths_to_check = [f"module{i}.py" for i in range(1000)]
+    source = repo / "body.txt"
+    source.write_text("value = 1\n")
+    for path in paths_to_check:
+        os.link(source, repo / path)
+    (repo / "test_many.py").write_text(
+        "".join(f"import module{i}\n" for i in range(1000)) + "raise AssertionError\n"
+    )
+    cfg, actor = paths.resolve(), radar.current_actor()
+    commands: list[str] = []
+    statements: list[str] = []
+    connect = sqlite3.connect
+    launch = subprocess.Popen
+
+    def track_db(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(lambda stmt: statements.append(stmt.split()[0]))
+        return db
+
+    def track(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        commands.append(Path(cmd[0]).name)
+        return launch(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", track_db)
+    monkeypatch.setattr(subprocess, "Popen", track)
+
+    def run(size: int) -> tuple[list[str], int]:
+        commands.clear()
+        statements.clear()
+        report = radar.land_check(
+            cfg,
+            repo,
+            actor,
+            paths_to_check[:size],
+            strict=True,
+            include_reviewer_suggestion=False,
+        )
+        assert not report["ok"] and not report["steps"]
+        gaps = [
+            r for r in report["actionable_failures"] if r["rule"] == "strict.no_test"
+        ]
+        assert len(gaps) == size and all("test_many.py" in r["fix"] for r in gaps)
+        assert "python" not in commands and "pytest" not in commands
+        return commands.copy(), len(statements)
+
+    run(1)
+    one, many = run(1), run(1000)
+    print("strict costs", one, many)
+    assert one == many
+
+
+def test_mixed_observed_and_skipped_files_are_named_independently(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for source in ("one.py", "two.py"):
+        (repo / source).write_text("n = 1\n")
+    (repo / "test_one.py").write_text("def test_one():\n    pass\n")
+    (repo / "test_two.py").write_text(
+        "import pytest\n\n\ndef test_two():\n    pytest.skip()\n"
+    )
+    result = _invoke(
+        capsys, repo, "land-check", "--strict", "one.py", "two.py", expected=3
+    )
+    failed = [
+        f["path"]
+        for f in result["actionable_failures"]
+        if f["rule"].startswith("strict.")
+    ]
+    assert failed == ["two.py"]
+
+
+def test_strict_submit_cannot_hide_an_uncovered_file(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "app.py").write_text("n = 1\n")
+    (repo / "test_other.py").write_text("def test_other():\n    pass\n")
+    _work_item(repo, ["app.py"])
+    before = _state()
+    blocked = _invoke(
+        capsys,
+        repo,
+        "work",
+        "submit",
+        "sample",
+        "--strict",
+        "--files",
+        "test_other.py",
+        expected=3,
+    )
+    assert blocked["land_check"]["actionable_failures"][0]["path"] == "app.py"
+    assert not blocked["comment_posted"] and _state() == before
+
+
+def test_direct_import_is_bound_to_the_executing_repository(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("left", "right"):
+        member = repo / name
+        member.mkdir()
+        git(member, "init", "-q")
+        (member / "pytest.ini").touch()
+        (member / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+        (member / "item.py").write_text("value = 1\n")
+        (member / "test_contract.py").write_text(
+            "import item\n\n\ndef test_value():\n    assert item.value == 1\n"
+        )
+    args = [
+        "land-check",
+        "--strict",
+        "left/item.py",
+        "right/item.py",
+        "left/test_contract.py",
+    ]
+    result = _invoke(capsys, repo, *args, expected=3)
+    assert [(r["path"], r["rule"]) for r in result["actionable_failures"]] == [
+        ("right/item.py", "strict.no_test")
+    ]
+    assert "right/test_contract.py" in result["actionable_failures"][0]["fix"]
+    assert _invoke(capsys, repo, *args, "right/test_contract.py", expected=0)["ok"]

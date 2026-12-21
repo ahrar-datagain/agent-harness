@@ -1509,6 +1509,9 @@ def submit_work(
                 "hint": "submit_work cannot record reviewer verdicts; record reviews from the reviewer thread via `harness consult --record-verdict --dispatch-id ...`."
             },
         )
+    if strict:
+        # A submitted subset must not hide an untested declared source.
+        target_paths = sorted(set(target_paths) | set(item["files"]))
     lc = radar.land_check(
         config,
         ws,
@@ -1517,11 +1520,12 @@ def submit_work(
         ruleset=ruleset,
         include_sensors=True,
         strict=strict,
+        submitting=strict,
         use_receipt=True,
         now=ts,
     )
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
-    if rcpt:
+    if rcpt and (not strict or lc["ok"]):
         origin = receipts.get_receipt(config, ws, rcpt["receipt_id"])
         if origin is None:
             raise HarnessError("verification_receipt_invalid")

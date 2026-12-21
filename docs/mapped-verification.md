@@ -143,6 +143,29 @@ nested root other than `src` can be missed, as can dynamic imports,
 indirect calls, custom discovery and JavaScript/TypeScript imports.
 An import alone does not show that a test exercised the changed behavior.
 
+## Strict landing and submission
+
+`harness land-check --strict` and `harness work submit --strict` require
+evidence for each source, explicitly targeted test and input declared in
+the owning workspace's test mappings. A source without a selected test
+could previously pass strict checks. It now blocks with exit 3 in both
+text and JSON. Plain verification and ordinary land-check keep their
+existing behavior. Documentation and settings alone need no test unless
+mapped. All other safety checks still apply.
+
+An observed test counts for a source if the selector chose it for that
+source or if the Python test imports it directly in the same repository.
+For example, if `tests/test_delivery.py` imports `queue.py`, use
+`harness land-check --strict queue.py tests/test_delivery.py`. Strict mode
+never starts importers automatically. For a test with an unrecognized
+filename, add a mapping. If the owning workspace declares a mapping that
+the member checkout cannot select, rerun from the owning workspace.
+
+An explicit test must itself run. A skipped or filtered-out file cannot
+supply evidence. A cached result missing current file evidence triggers
+one fresh verification. A strict submission refused for missing evidence
+leaves the work item, receipt history and outbound queue untouched.
+
 ## Repository commands
 
 Each batch starts in the actual checkout that owns its paths. The current

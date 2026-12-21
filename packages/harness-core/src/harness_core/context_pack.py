@@ -145,6 +145,7 @@ def cached_file_facts(
     parser_version: str,
     extract: Callable[[str, str], list[dict[str, Any]]],
     now: int | None = None,
+    read_only: bool = False,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Batch-read and batch-write file facts keyed by parser, path and blob SHA-256."""
     if not file_entries:
@@ -187,6 +188,8 @@ def cached_file_facts(
             continue
         syms = extract(rp, text)
         results[(rk, rp)] = syms
+        if read_only:
+            continue
         misses.append(
             {
                 "repo_key": rk,

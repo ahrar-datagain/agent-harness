@@ -1722,6 +1722,7 @@ def land_check(
     review_packet: bool = False,
     strict: bool = False,
     use_receipt: bool = True,
+    submitting: bool = False,
     require_visual: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
@@ -1771,10 +1772,11 @@ def land_check(
             existing.append(t)
         else:
             missing.append(t)
+    grouped = verify_mod.group_by_repo(ws, existing)
     comparison = verify_mod.compare_paths(
         config,
         ws,
-        verify_mod.group_by_repo(ws, existing),
+        grouped,
         include_sensors=include_sensors,
         ruleset=ruleset,
         scan=scan,
@@ -1788,7 +1790,12 @@ def land_check(
     review_receipt: dict[str, Any] | None = None
     verify_steps: list[dict[str, Any]] = []
     receipt_hit = False
+    coverage = None
     if existing and use_receipt and safe_comparison:
+        if strict and not collisions:
+            from harness_core.strict_verification import StrictCheck
+
+            coverage = StrictCheck(config, ws, targets, grouped, submit=submitting)
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         review_receipt = receipts_mod.latest_review_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
@@ -1796,6 +1803,13 @@ def land_check(
         cached = receipts_mod.lookup_fresh_receipt(
             config, ws, fingerprint=fp, require_tests=strict, now=now
         )
+        if (
+            cached is not None
+            and coverage
+            and coverage.required
+            and not coverage.validate(cached)
+        ):
+            cached = None
         if cached is not None:
             receipt_hit = True
             receipt_info = {
@@ -1807,9 +1821,15 @@ def land_check(
                 "cached": True,
             }
             verify_steps = list(cached["steps"])
-        elif strict and not collisions:
+        elif coverage is not None:
             vrep = verify_mod.verify_changed(
-                config, ws, actor, targets, run_tests=True, use_cache=False
+                config,
+                ws,
+                actor,
+                targets,
+                run_tests=True,
+                use_cache=False,
+                strict_check=coverage,
             )
             strict_ok = bool(vrep["ok"])
             verify_steps = vrep["steps"]
@@ -1922,6 +1942,7 @@ def land_check(
         and not collisions
         and safe_comparison
         and strict_ok
+        and (coverage is None or coverage.satisfied)
         and visual_ok
         and (not strict or (steps_ok and receipt_info is not None))
     )
@@ -1936,8 +1957,10 @@ def land_check(
             else ()
         ),
     )
+    if coverage is not None:
+        actionable_failures = coverage.failures + actionable_failures
     safe_git_add = "git add -- " + " ".join(targets) if targets else ""
-    if targets:
+    if targets and not (submitting and strict and not ok):
         telemetry.record(
             config,
             ws,
@@ -1976,6 +1999,11 @@ def land_check(
         "visual_proof": visual_gate,
         "steps": verify_steps,
         "strict": strict,
+        **(
+            {"strict_note": "no code source among the targets"}
+            if coverage is not None and not coverage.required
+            else {}
+        ),
         "unrelated_dirty_count": unrelated_dirty,
         "scratch_warnings": [
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}

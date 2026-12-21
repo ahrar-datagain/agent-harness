@@ -383,6 +383,16 @@ def _quick_files(
     return resolved
 
 
+def print_strict_evidence(report: dict[str, Any]) -> None:
+    if note := report.get("strict_note"):
+        print(f"  [strict] {note}")
+    for failure in report.get("actionable_failures", []):
+        if failure["rule"].startswith("strict."):
+            print(
+                f"  [{failure['rule']}] {failure['path']} — {failure['message']}\n    {failure['fix']}"
+            )
+
+
 @private_list.with_report
 def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
@@ -441,6 +451,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         require_visual=opts.require_visual,
     )
     if opts.review_packet:
+        print_strict_evidence(report)
         if not report["targets"]:
             print(
                 "No target paths provided and no active Radar claims for this thread.",
@@ -491,6 +502,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
         _print_comparison(report)
+        print_strict_evidence(report)
         if rcpt and rcpt.get("unselected_importers") is not None:
             print(
                 f"  [receipt] {rcpt['unselected_importers']} importing Python test file(s) outside that selection"

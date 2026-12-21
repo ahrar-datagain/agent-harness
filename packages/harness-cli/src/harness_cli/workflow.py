@@ -2005,7 +2005,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 ruleset=ruleset,
             ),
         )
-        watchdog.command_result(config, ws, actor, "work " + action, res)
+        if not opts.strict or res["ok"]:
+            watchdog.command_result(config, ws, actor, "work " + action, res)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -2016,6 +2017,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     else ("queued for sync" if res.get("queued_sync") else "local")
                 )
                 print(f"work submit ({res['work_id']}): OK ({posted})")
+                if opts.strict:
+                    radar_cli.print_strict_evidence(res["land_check"])
                 if res.get("same_provider_review_warning"):
                     print(f"  [warning] {res['same_provider_review_warning']}")
                 if res.get("high_risk_paths") and not (
@@ -2033,7 +2036,12 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                         )
             else:
                 print(f"work submit ({res['work_id']}): BLOCKED")
-                for fail in res["land_check"].get("actionable_failures", [])[:8]:
+                radar_cli.print_strict_evidence(res["land_check"])
+                for fail in [
+                    f
+                    for f in res["land_check"].get("actionable_failures", [])
+                    if not f["rule"].startswith("strict.")
+                ][:8]:
                     print(
                         f"  [{fail['rule']}] {fail['path']}:{fail['line']} — {fail['message']}\n"
                         f"    fix: {fail['fix']}"

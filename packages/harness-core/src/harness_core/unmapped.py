@@ -23,6 +23,7 @@ LIMITATIONS = (
 )
 # Limit display only. All importers contribute to both counts.
 _SAMPLE = 10
+SOURCE_SUFFIXES = (".py", *verify.JS_SUFFIXES)
 _SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".nox"}
 
 
@@ -58,22 +59,30 @@ def _files(repo: Path, suffixes: tuple[str, ...]) -> Iterator[Path]:
                     yield path.relative_to(repo)
 
 
-def _declared_tests(policy: verify_policy.VerifyPolicy) -> set[str]:
+def declared_tests(policy: verify_policy.VerifyPolicy) -> set[str]:
     return {test for tests in policy.mappings.values() for test in tests}
+
+
+def is_source(path: Path, declared: set[str]) -> bool:
+    """Classify a workspace-relative path for the inventory, import report and strict check."""
+    return (
+        path.name.endswith(SOURCE_SUFFIXES)
+        and not verify.is_test_file(path)
+        and path.name != "conftest.py"
+        and path.as_posix() not in declared
+    )
 
 
 def inventory(ws: Path) -> dict[str, Any]:
     """Report source files for which the normal selector finds no tests."""
     policy = verify_policy.load(ws)
-    declared = _declared_tests(policy)
+    declared = declared_tests(policy)
     missing: list[str] = []
     for repo in radar.discover_repos(ws) or [ws]:
         sources = [
             path.as_posix()
-            for path in _files(repo, (".py", *verify.JS_SUFFIXES))
-            if not verify.is_test_file(path)
-            and path.name != "conftest.py"
-            and (repo / path).relative_to(ws).as_posix() not in declared
+            for path in _files(repo, SOURCE_SUFFIXES)
+            if is_source((repo / path).relative_to(ws), declared)
         ]
         missing.extend(verify.select_tests(ws, repo, sources, policy).untested)
     return {
@@ -140,9 +149,12 @@ def import_gaps(
     grouped: dict[Path, list[str]],
     plans: dict[Path, list[verify_plan.Plan]],
     policy: verify_policy.VerifyPolicy,
+    *,
+    selected_imports: dict[str, set[str]] | None = None,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """Index tests once per checkout, independent of the number of sources."""
-    declared = _declared_tests(policy)
+    declared = declared_tests(policy)
     sources: dict[tuple[str, str], list[str]] = defaultdict(list)
     entries: list[tuple[str, str, str]] = []
     incomplete: list[str] = []
@@ -151,12 +163,7 @@ def import_gaps(
         has_sources = False
         for source in files:
             full = (repo / source).relative_to(ws).as_posix()
-            if (
-                source.endswith(".py")
-                and not verify.is_test_file(Path(source))
-                and Path(source).name != "conftest.py"
-                and full not in declared
-            ):
+            if source.endswith(".py") and is_source(Path(full), declared):
                 for module in _modules(source):
                     sources[key, module].append(full)
                 has_sources = True
@@ -167,9 +174,11 @@ def import_gaps(
             for path in _files(repo, (".py",)):
                 test = path.as_posix()
                 name = (repo / path).relative_to(ws).as_posix()
-                if test in selected or not (
-                    verify.is_test_file(path) or name in declared
-                ):
+                if test in selected:
+                    if selected_imports is None:
+                        continue
+                    selected_imports[name] = set()
+                elif not (verify.is_test_file(path) or name in declared):
                     continue
                 try:
                     with tokenize.open(repo / path) as stream:
@@ -194,6 +203,7 @@ def import_gaps(
                 entries,
                 parser_version="python-imports-v2",
                 extract=parse_imports,
+                read_only=read_only,
             )
         except HarnessError, OSError, ValueError, TypeError:
             # Cache access is advisory. Retain the answer from the live files.
@@ -209,6 +219,9 @@ def import_gaps(
             matched = {
                 src for module in modules for src in sources.get((key, module), ())
             }
+            if selected_imports is not None and name in selected_imports:
+                selected_imports[name] = matched
+                continue
             if matched:
                 distinct.add(name)
             for source in matched:
