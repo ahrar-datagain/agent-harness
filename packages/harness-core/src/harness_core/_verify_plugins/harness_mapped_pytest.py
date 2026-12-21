@@ -13,7 +13,8 @@ if previous:
 else:
     del os.environ["PYTHONPATH"]
 
-_root = os.getcwd()
+_invocation = os.getcwd()
+_root = _invocation
 
 
 def _send(phase: str, path: str = "") -> None:
@@ -22,7 +23,8 @@ def _send(phase: str, path: str = "") -> None:
 
 
 def pytest_sessionstart(session: Any) -> None:
-    global _root
+    global _root, _invocation
+    _invocation = str(session.config.invocation_params.dir)
     _root = str(session.config.rootpath)
     _send("collection")
 
@@ -32,11 +34,14 @@ def pytest_collectstart(collector: Any) -> None:
     if path:
         # Pytest can revisit a directory for each explicit file before
         # collecting the first module. Each visit is a new collection step.
-        _send("collect" if path.suffix == ".py" else "scan", os.path.relpath(str(path)))
+        _send(
+            "collect" if path.suffix == ".py" else "scan",
+            os.path.relpath(str(path), _invocation),
+        )
 
 
 def _file(nodeid: str) -> str:
-    return os.path.relpath(os.path.join(_root, nodeid.partition("::")[0]))
+    return os.path.relpath(os.path.join(_root, nodeid.partition("::")[0]), _invocation)
 
 
 def pytest_runtest_logstart(nodeid: str) -> None:
