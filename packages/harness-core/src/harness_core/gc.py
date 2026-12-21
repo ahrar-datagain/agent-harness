@@ -232,26 +232,9 @@ def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
 
 def _remove_task_folder(folder: Path) -> bool:
     """Only unlink symlinks in a verified task container. Never recurse."""
-    parity.checked_path(folder)
-    with tree.directory(folder.parent) as parent, tree.directory(folder) as fd:
-        names = os.listdir(fd)
-        if any(
-            not stat.S_ISLNK(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode)
-            for n in names
-        ):
-            return False
-        for name in names:
-            if not stat.S_ISLNK(
-                os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
-            ):
-                return False
-            os.unlink(name, dir_fd=fd)
-        if not os.path.samestat(
-            os.fstat(fd), os.stat(folder.name, dir_fd=parent, follow_symlinks=False)
-        ):
-            return False
-        os.rmdir(folder.name, dir_fd=parent)
-    return True
+    # The registered T3 worktrees root contains a project and a task.
+    with fs.SafeDir.open(folder.parent, root=folder.parent.parent) as parent:
+        return parent.remove_link_folder(folder.name)
 
 
 def cleanup_worktrees_and_branches(
@@ -543,7 +526,7 @@ def cleanup_worktrees_and_branches(
         except parity.UnsafeCheckout as exc:
             report["issues"].append(exc.issue())
             report["skipped_folders"].append(str(folder))
-        except OSError:
+        except OSError, HarnessError:
             report["skipped_folders"].append(str(folder))
     return report
 

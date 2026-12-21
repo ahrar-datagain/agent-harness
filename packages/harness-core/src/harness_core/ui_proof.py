@@ -1311,7 +1311,7 @@ def _run_capture(
 ) -> tuple[int, str, str]:
     with tempfile.TemporaryDirectory(prefix="harness-ui-") as tmp_dir:
         tmp_path = Path(tmp_dir).resolve(strict=True)
-        with fs.SafeDir.open(tmp_path) as tmp:
+        with fs.SafeDir.open(tmp_path, root=tmp_path) as tmp:
             tmp.write_new("runner.cjs", script.encode())
             tmp.write_new("config.json", json.dumps(runner_cfg).encode())
         with fs.SafeDir.open(out_dir, root=config.state, expected=expected) as area:

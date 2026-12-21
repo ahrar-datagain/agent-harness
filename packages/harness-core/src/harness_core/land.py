@@ -154,13 +154,15 @@ def _merge_tree_preview(
     )
 
 
-def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
+def _rewrite_down_revision(
+    path: Path, old_rev: str, new_rev: str, *, root: Path
+) -> bool:
     """Safely rewrite a top-level string `down_revision` literal verified by AST."""
-    with fs.SafeDir.open(path.parent) as parent:
+    with fs.SafeDir.open(path.parent, root=root) as parent:
         info = parent.info(path.name)
         if info is None:
             return False
-        text = file_tree.read(path, info).decode("utf-8")
+        text = file_tree.read(parent.path / path.name, info).decode("utf-8")
         new_text = _rechain_text(path, text, old_rev, new_rev)
         if new_text is None:
             return False
@@ -269,7 +271,7 @@ def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -
     with TemporaryDirectory(prefix="harness-rechain-") as scratch:
         root = Path(scratch).resolve(strict=True)
         names: list[str] = []
-        with fs.SafeDir.open(root) as area:
+        with fs.SafeDir.open(root, root=root) as area:
             for i, item in enumerate(plan):
                 path = item["path"]
                 if path not in sources:
@@ -277,7 +279,7 @@ def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -
                 name = f"revision-{i}.py"
                 area.write_new(name, sources[path].encode())
                 if not _rewrite_down_revision(
-                    root / name, item["current_down"], item["target_down"]
+                    root / name, item["current_down"], item["target_down"], root=root
                 ):
                     raise HarnessError("land_rewrite_failed", paths=[Path(path)])
                 names.append(str(root / name))

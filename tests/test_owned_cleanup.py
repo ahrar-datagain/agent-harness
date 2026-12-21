@@ -79,7 +79,7 @@ def test_file_cleanup_rejects_redirected_parent(tmp_path: Path) -> None:
     original.write_bytes(b"synthetic")
     (tmp_path / "alias").symlink_to(outside)
     with pytest.raises(HarnessError):
-        creds._shred_unlink(tmp_path / "alias/test.dat")  # pyright: ignore[reportPrivateUsage]
+        creds._shred_unlink(tmp_path / "alias/test.dat", root=tmp_path)  # pyright: ignore[reportPrivateUsage]
     assert original.read_bytes() == b"synthetic"
 
 
@@ -92,7 +92,7 @@ def test_rechain_rejects_redirected_file(tmp_path: Path) -> None:
     alias = tmp_path / "migration.py"
     alias.symlink_to(outside)
     with pytest.raises(HarnessError):
-        land._rewrite_down_revision(alias, "old", "other")  # pyright: ignore[reportPrivateUsage]
+        land._rewrite_down_revision(alias, "old", "other", root=tmp_path)  # pyright: ignore[reportPrivateUsage]
     assert outside.read_text() == contents
 
 
@@ -174,3 +174,61 @@ writeOutput(path.join(output.out_dir, 'extra.png'), 'never written');
     assert code != 0 and "Artifact directory changed" in error
     assert (cfg.state / "output-moved/shot.png").read_text() == "first"
     assert list(foreign.iterdir()) == []
+
+
+def test_task_directory_moved_before_unlink_keeps_all_links(tmp_path: Path) -> None:
+    import os
+
+    from harness_core import gc
+
+    parent = tmp_path / "worktrees/project"
+    task = parent / "t3-unit"
+    task.mkdir(parents=True)
+    (task / "mirror").symlink_to(tmp_path / "missing")
+    parked = parent / "preserved"
+    original = task.stat()
+    listing = os.listdir
+
+    def change(fd: int) -> list[str]:
+        names = listing(fd)
+        if os.path.samestat(original, os.fstat(fd)) and not parked.exists():
+            task.rename(parked)
+            task.mkdir()
+            (task / "other").symlink_to(tmp_path)
+        return names
+
+    with patch.object(os, "listdir", side_effect=change):
+        with pytest.raises(HarnessError):
+            gc._remove_task_folder(task)  # pyright: ignore[reportPrivateUsage]
+    assert (parked / "mirror").is_symlink()
+    assert (task / "other").is_symlink()
+
+
+def test_handle_requires_a_registered_boundary(tmp_path: Path) -> None:
+    import inspect
+
+    from harness_core import fs
+
+    assert (
+        inspect.signature(fs.SafeDir.open).parameters["root"].default
+        is inspect.Parameter.empty
+    )
+
+
+def test_registered_link_and_physical_descendant_are_equivalent(tmp_path: Path) -> None:
+    from harness_core import fs
+
+    real = tmp_path / "disk"
+    sub = real / "workspace/private"
+    sub.mkdir(parents=True)
+    alias = tmp_path / "volume"
+    alias.symlink_to(real)
+    for path in (sub, alias / "workspace/private"):
+        with fs.SafeDir.open(path, root=alias / "workspace") as area:
+            assert area.path == sub
+    (real / "workspace/redirect").symlink_to(sub)
+    with (
+        pytest.raises(HarnessError),
+        fs.SafeDir.open(alias / "workspace/redirect", root=alias / "workspace"),
+    ):
+        pytest.fail("untrusted descendant was followed")

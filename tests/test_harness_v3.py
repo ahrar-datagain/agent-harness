@@ -1676,7 +1676,7 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
     _git(ws_m, "add", ".")
     _git(ws_m, "commit", "-q", "-m", "0003")
 
-    def _fail_rewrite(_path: Path, _old: str, _new: str) -> bool:
+    def _fail_rewrite(_path: Path, _old: str, _new: str, *, root: Path) -> bool:
         return False
 
     monkeypatch.setattr(land, "_rewrite_down_revision", _fail_rewrite)

@@ -37,13 +37,17 @@ class SafeDir:
         cls,
         path: Path,
         *,
-        root: Path = Path("/"),
+        root: Path,
         expected: os.stat_result | None = None,
     ) -> Generator[SafeDir]:
         """Resolve only a registered boundary, then open descendants without following links."""
         try:
-            relative = path.absolute().relative_to(root.absolute())
-            physical = root.resolve(strict=True) / relative
+            boundary = root.resolve(strict=True)
+            absolute = path.absolute()
+            # Either spelling can enter the registered boundary. No descendant
+            # is resolved, including a link that leads back into the same tree.
+            prefix = boundary if absolute.is_relative_to(boundary) else root.absolute()
+            physical = boundary / absolute.relative_to(prefix)
             with tree.directory(physical) as fd:
                 if expected is not None:
                     _check(os.path.samestat(expected, os.fstat(fd)), path)
@@ -69,14 +73,42 @@ class SafeDir:
         _check(kind and info.st_uid == os.geteuid(), self.path / name)
         return info
 
-    def remove_tree(self, name: str, expected: os.stat_result) -> None:
+    def remove_link_folder(self, name: str) -> bool:
+        """Remove only the inspected directory and its original mirror links."""
+        expected = self.info(name, directory=True)
+        if expected is None:
+            return False
+        fd = os.open(_name(name), tree.DIR, dir_fd=self.fd)
+        try:
+            path = self.path / name
+            _check(os.path.samestat(expected, os.fstat(fd)), path)
+            mirrors = dict(tree.children(fd, checkout=False))
+            if any(not stat.S_ISLNK(item.st_mode) for item in mirrors.values()):
+                return False
+            for child, original in mirrors.items():
+                target = os.stat(_name(child), dir_fd=fd, follow_symlinks=False)
+                _check(
+                    stat.S_ISLNK(target.st_mode) and os.path.samestat(original, target),
+                    path / child,
+                )
+                self._same_folder(name, expected)
+                os.unlink(child, dir_fd=fd)
+            self._same_folder(name, expected)
+            os.rmdir(name, dir_fd=self.fd)
+            return True
+        finally:
+            os.close(fd)
+
+    def _same_folder(self, name: str, expected: os.stat_result) -> None:
         current = self.info(name, directory=True)
         _check(
-            current is not None
-            and os.path.samestat(current, expected)
-            and shutil.rmtree.avoids_symlink_attacks,
+            current is not None and os.path.samestat(current, expected),
             self.path / name,
         )
+
+    def remove_tree(self, name: str, expected: os.stat_result) -> None:
+        self._same_folder(name, expected)
+        _check(shutil.rmtree.avoids_symlink_attacks, self.path / name)
         shutil.rmtree(_name(name), dir_fd=self.fd)
 
     def unlink(self, name: str, expected: os.stat_result) -> None:

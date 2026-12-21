@@ -277,7 +277,7 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     return res.stdout
 
 
-def _shred_unlink(path: Path, *, root: Path = Path("/")) -> None:
+def _shred_unlink(path: Path, *, root: Path) -> None:
     if not os.path.lexists(path):
         return
     with fs.SafeDir.open(path.parent, root=root) as parent:
