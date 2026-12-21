@@ -18,7 +18,8 @@ from harness_core.leak.repository import git
 LIMITATIONS = (
     "Import advice checks Python test_*.py, *_test.py and mapped Python tests. "
     "This misses dynamic imports, calls through another module, and JavaScript or TypeScript imports. "
-    "Selection does not measure coverage."
+    "Dotted suffixes can match multiple packages. A single-part import under a nested root "
+    "other than src can be missed. Selection does not measure coverage."
 )
 # Limit display only. All importers contribute to both counts.
 _SAMPLE = 10
@@ -83,13 +84,14 @@ def inventory(ws: Path) -> dict[str, Any]:
 
 
 def _modules(path: str) -> set[str]:
-    """Include both import roots when src itself can be a package."""
+    """Include possible import roots within a checkout, without matching every bare stem."""
     parts = Path(path).with_suffix("").parts
     if parts[-1] == "__init__":
         parts = parts[:-1]
     names = {".".join(parts)}
-    if "src" in parts[:-1]:
-        names.add(".".join(parts[parts.index("src") + 1 :]))
+    names.update(".".join(parts[i:]) for i in range(1, len(parts) - 1))
+    if len(parts) >= 2 and parts[-2] == "src":
+        names.add(parts[-1])
     return names
 
 
@@ -181,7 +183,7 @@ def import_gaps(
     # few names per source, even if a large suite imports the same module.
     counts: Counter[str] = Counter()
     samples: dict[str, list[str]] = defaultdict(list)
-    distinct = 0
+    distinct: set[str] = set()
     if entries:
         from harness_core import context_pack
 
@@ -208,7 +210,7 @@ def import_gaps(
                 src for module in modules for src in sources.get((key, module), ())
             }
             if matched:
-                distinct += 1
+                distinct.add(name)
             for source in matched:
                 counts[source] += 1
                 if counts[source] <= _SAMPLE:
@@ -226,7 +228,8 @@ def import_gaps(
             else "",
         }
     return {
-        "count": distinct if sources and not incomplete else None,
+        "count": len(distinct) if sources and not incomplete else None,
+        "tests": sorted(distinct),
         "sources": details,
         "incomplete": sorted(incomplete)[:_SAMPLE],
         "limitations": LIMITATIONS,

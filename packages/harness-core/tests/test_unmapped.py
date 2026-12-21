@@ -64,6 +64,7 @@ def test_both_aliases_and_receipt_reuse(
     assert report["status"] == "untested" and not report["steps"]
     assert report["untested"] == ["policy.yml", "service.py"]
     assert report["import_gaps"]["count"] == 1
+    assert report["import_gaps"]["tests"] == ["test_other.py"]
     assert list(report["import_gaps"]["sources"]) == ["service.py"]
     assert report["receipt"]["unselected_importers"] == 1
     assert harness_cli.main(["verify-changed", *args]) == 0
@@ -90,6 +91,10 @@ def test_both_aliases_and_receipt_reuse(
     assert harness_cli.main(["verify", *args, "--json"]) == 0
     updated = json.loads(capsys.readouterr().out)
     assert updated["cached"] and updated["import_gaps"]["count"] == 0
+    assert updated["import_gaps"]["tests"] == []
+    assert "dynamic imports" in updated["import_gaps"]["limitations"]
+    assert harness_cli.main(["verify", *args]) == 0
+    assert "dynamic imports" not in capsys.readouterr().out
     assert updated["receipt"]["unselected_importers"] == 1
 
 
@@ -110,6 +115,7 @@ def test_shared_importer_and_selected_union(repo: Path) -> None:
     assert report["ok"] and report["status"] == "passed", report
     gaps = report["import_gaps"]
     assert gaps["count"] == report["receipt"]["unselected_importers"] == 1
+    assert gaps["tests"] == ["test_shared.py"]
     for name in ("a.py", "b.py"):
         assert gaps["sources"][name]["tests"] == ["test_shared.py"]
         assert gaps["sources"][name]["count"] == 1
@@ -254,6 +260,9 @@ def test_import_index_cost_and_skew(
     many = run(1000)
     assert calls == ["git"] and len(queries) == count
     assert many["count"] == 1001 and many["sources"][files[0]] == row
+    assert many["tests"] == sorted(
+        ["test_many.py", *(f"test_different_{i}.py" for i in range(1000))]
+    )
     assert all(many["sources"][f]["tests"] == ["test_many.py"] for f in files[1:])
     # Other parser keys in the shared cache cannot replace these import facts.
     context_pack.cached_file_facts(
@@ -278,7 +287,7 @@ def test_non_python_untested_is_separate(
     assert harness_cli.main(args) == 0
     text = capsys.readouterr().out
     assert "[untested] workflow.yml" in text
-    assert "0 distinct importing" not in text and "JavaScript" in text
+    assert "0 distinct importing" not in text and "JavaScript" not in text
     assert harness_cli.main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["import_gaps"]["count"] is None
@@ -318,3 +327,40 @@ def test_package_aliases_count_a_file_only_once(repo: Path) -> None:
         paths.resolve(), repo, {repo: [source]}, {}, verify_policy.validate_verify({})
     )
     assert gaps["count"] == gaps["sources"][source]["count"] == 2
+
+
+def test_nested_roots_and_complete_names(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sources = ["backend/app/services/x.py", "packages/demo/lib/example/y.py"]
+    for source in sources:
+        (repo / source).parent.mkdir(parents=True)
+        (repo / source).write_text("value = 1\n")
+    names = [f"test_import_{i:02}.py" for i in range(13)]
+    for name in reversed(names):
+        (repo / name).write_text("from app.services import x\nimport example.y\n")
+    args = ["verify", "--workspace", str(repo), *sources]
+    assert harness_cli.main([*args, "--json"]) == 0
+    gaps = json.loads(capsys.readouterr().out)["import_gaps"]
+    assert gaps["count"] == 13 and gaps["tests"] == names
+    for source in sources:
+        assert gaps["sources"][source]["count"] == 13
+        assert gaps["sources"][source]["tests"] == names[:10]
+    assert harness_cli.main(args) == 0
+    text = capsys.readouterr().out
+    assert text.count("3 more") == 2 and names[9] in text and names[10] not in text
+    assert "single-part" in text and "dynamic imports" in text
+
+
+def test_import_advisory_is_mapped_to_all_its_producers() -> None:
+    root = Path(__file__).resolve().parents[3]
+    policy = verify_policy.validate_verify(
+        tomllib.loads((root / ".harness.toml").read_text())["verify"]
+    )
+    for module in ("verify", "context_pack", "receipts"):
+        selection = verify.select_tests(
+            root, root, [f"packages/harness-core/src/harness_core/{module}.py"], policy
+        )
+        assert "packages/harness-core/tests/test_unmapped.py" in selection.python, (
+            module
+        )

@@ -95,10 +95,12 @@ and creates no verification receipt. Add `--json` for `count` and `unmapped`.
 
 For a normal verification, `import_gaps.sources` lists each changed Python
 module, the count of direct importing tests outside the combined selection
-and up to ten names. Add the suggested line under `[verify.mappings]`, replacing
-the old entry for that source if present. It keeps existing mappings. Run
-verification again to see any remaining names. With `--no-tests`, first
-omit that flag to enable normal selection.
+and up to ten names. In JSON, `import_gaps.tests` contains the complete,
+sorted list of missed test files, each once across all sources. The text
+report shows how many additional files appear in JSON. Add the suggested
+line under `[verify.mappings]`, replacing the entry for that source if
+present. It keeps existing mappings. With `--no-tests`, first omit that
+flag to enable normal selection.
 
 A test selected through a second source or passed explicitly counts as
 selected for the whole run. A missed test importing two changed modules
@@ -111,9 +113,11 @@ when no test imports it.
 
 This advice leaves exit codes and test selection unchanged. It recognizes
 static Python imports in `test_*.py`, `*_test.py` and mapped Python tests
-within the same checkout. Dynamic imports, indirect calls, custom discovery
-and JavaScript/TypeScript imports can be missed. An import alone does not
-show that a test exercised the changed behavior.
+within the same checkout. When import roots vary, a dotted name can match
+more than one package with the same suffix. Bare module names under a
+nested root other than `src` can be missed, as can dynamic imports,
+indirect calls, custom discovery and JavaScript/TypeScript imports.
+An import alone does not show that a test exercised the changed behavior.
 
 ## Repository commands
 

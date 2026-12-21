@@ -590,6 +590,8 @@ def run_sensors(argv: Sequence[str]) -> int:
 
 
 def _print_import_gaps(gaps: dict[str, Any], disabled: bool) -> None:
+    if not gaps["incomplete"] and not gaps["count"]:
+        return
     if gaps["incomplete"]:
         print("  [incomplete] Could not inspect " + ", ".join(gaps["incomplete"]))
     elif gaps["sources"]:
@@ -600,8 +602,10 @@ def _print_import_gaps(gaps: dict[str, Any], disabled: bool) -> None:
         print("  Omit --no-tests to run mapped tests.")
     for source, row in gaps["sources"].items():
         if row["count"]:
+            remaining = row["count"] - len(row["tests"])
+            more = f" ({remaining} more in --json)" if remaining else ""
             print(
-                f"  [not selected] {source} has {row['count']} importing test file(s), showing {len(row['tests'])}"
+                f"  [not selected] {source} has {row['count']} importing test file(s){more}"
             )
             print(f"    [verify.mappings] entry  {row['mapping']}")
     print("  " + gaps["limitations"])
