@@ -1517,14 +1517,12 @@ def is_independent_reviewer_actor(
     at = author_thread.strip()
     rt = reviewer_thread.strip()
     ct = caller_thread.strip()
-    if at and rt and at == rt:
+    if require_distinct_thread and (not at or not rt):
         return False
-    if ct and (ct == at or ct != rt):
+    reviewer_ids = radar.owner_ids(rt)
+    if at and at in reviewer_ids:
         return False
-    if require_distinct_thread:
-        if not at or not rt or at == rt:
-            return False
-    return True
+    return not ct or ct in reviewer_ids
 
 
 def review_manifest_sha(fingerprint: TreeFingerprint) -> str:
@@ -1727,9 +1725,7 @@ def _complete_dispatch(
         or (author_thread and row["author_thread"] != author_thread)
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
-    reviewer_ids = radar.actor_ids(
-        radar.Actor(reviewer_thread, reviewer_provider, False)
-    )
+    reviewer_ids = radar.owner_ids(reviewer_thread)
     if subject.kind == "evaluate":
         if producers is None:
             raise HarnessError("work_provenance_incomplete")
@@ -1738,6 +1734,8 @@ def _complete_dispatch(
         )
         if error:
             raise HarnessError(error, detail=detail)
+    elif not reviewer_ids.isdisjoint(_actor_aliases(row["issuer_ids_json"])):
+        raise HarnessError("self_review_rejected", detail=detail)
     updated = conn.execute(
         """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
                reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?, reviewer_ids_json=?,
@@ -1965,6 +1963,7 @@ def create_review_dispatch(
         raise HarnessError("self_review_rejected")
     issuer_model = author_model.strip()
     author_thread = actor.thread_id
+    issuer_ids = radar.actor_ids(actor)
     capture = None
     if kind == "evaluate":
         capture = latest_walkthrough_receipt(
@@ -2015,6 +2014,21 @@ def create_review_dispatch(
             ).fetchone()
             if current is None or _row_to_walkthrough_receipt(current) != capture:
                 raise HarnessError("review_receipt_changed")
+        elif kind == "visual":
+            # The issuer may use another co-present ID. Keep the receipt's
+            # original author for exact matching after the issuer exits.
+            visual = conn.execute(
+                "SELECT author_thread, author_provider, author_ids_json FROM visual_receipts WHERE visual_id=?",
+                (receipt_id,),
+            ).fetchone()
+            if (
+                visual is None
+                or visual["author_thread"] not in issuer_ids
+                or not _same_family(visual["author_provider"], clean_author)
+            ):
+                raise HarnessError("review_dispatch_mismatch")
+            author_thread = visual["author_thread"]
+            issuer_ids = issuer_ids | _actor_aliases(visual["author_ids_json"])
         # Bound cleanup even if a workspace has accumulated a long dispatch history.
         conn.execute(
             """DELETE FROM review_dispatches WHERE rowid IN (
@@ -2043,7 +2057,7 @@ def create_review_dispatch(
                 actor.thread_id,
                 actor.provider,
                 issuer_model,
-                json.dumps(sorted(radar.actor_ids(actor))),
+                json.dumps(sorted(issuer_ids)),
                 clean_target,
                 target_model.strip(),
                 ts,
@@ -2911,6 +2925,12 @@ def _review_matches_capture(
     if not dispatch or not rec["cross_provider"] or rec["review_verdict"] != "pass":
         return False
     subject = _ReviewSubject.capture(rec)
+    if subject.kind == "visual":
+        reviewer_ids = radar.owner_ids(rec["reviewer_thread"]) | _actor_aliases(
+            dispatch.get("reviewer_ids_json")
+        )
+        if not reviewer_ids.isdisjoint(_actor_aliases(dispatch.get("issuer_ids_json"))):
+            return False
     if subject.kind == "evaluate" and (
         rec.get("evaluator_identity_source") != "self_declared"
         or dispatch.get("evaluator_identity_source") != "self_declared"

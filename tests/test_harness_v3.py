@@ -735,6 +735,7 @@ def test_watchdog_stale_worktrees_and_brief_bloat(tmp_path: Path) -> None:
     assert len(brief_txt.splitlines()) <= 10
 
 
+@pytest.mark.usefixtures("isolated_agent_environment")
 def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

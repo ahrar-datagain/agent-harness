@@ -2547,6 +2547,13 @@ def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
     raise HarnessError("invalid_reference_kind", detail={"kind": kind})
 
 
+def _independent_approver(actor: radar.Actor, owner: str, author: str) -> bool:
+    """An owner or contract author cannot become the approver by switching ID."""
+    return bool(actor.thread_id.strip()) and radar.actor_ids(actor).isdisjoint(
+        (owner, author)
+    )
+
+
 def define_contract(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -2747,10 +2754,8 @@ def define_contract(
             else ""
         )
         item_owner_thread = str(item.get("thread_id") or "").strip()
-        is_distinct_approver_actor = bool(
-            actor.thread_id.strip()
-            and actor.thread_id != item_owner_thread
-            and (not prev_author_thread or actor.thread_id != prev_author_thread)
+        is_distinct_approver_actor = _independent_approver(
+            actor, item_owner_thread, prev_author_thread
         )
         if not is_distinct_approver_actor:
             for old_c in prev_criteria:
@@ -3545,18 +3550,15 @@ def grant_waiver(
             else ""
         )
         item_owner = str(item.get("thread_id") or "").strip()
-        if require_independent:
-            if (
-                not actor.thread_id.strip()
-                or actor.thread_id == item_owner
-                or (contract_author and actor.thread_id == contract_author)
-            ):
-                raise HarnessError(
-                    "self_waiver_rejected",
-                    detail={
-                        "hint": "Waivers must be executed from a distinct approver thread (neither item owner nor contract author)."
-                    },
-                )
+        if require_independent and not _independent_approver(
+            actor, item_owner, contract_author
+        ):
+            raise HarnessError(
+                "self_waiver_rejected",
+                detail={
+                    "hint": "Waivers must be executed from a distinct approver thread (neither item owner nor contract author)."
+                },
+            )
         recorded_approver = (
             f"{actor.thread_id}:{clean_label}"
             if (clean_label and clean_label != actor.thread_id)

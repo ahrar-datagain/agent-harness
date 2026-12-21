@@ -1428,7 +1428,7 @@ def build_consult_packet(
                 and (
                     is_evaluate
                     or (
-                        capture["author_thread"] == actor.thread_id
+                        radar.owns_thread(actor, capture["author_thread"])
                         and normalize_provider(capture["author_provider"])
                         == pick["author_provider"]
                     )

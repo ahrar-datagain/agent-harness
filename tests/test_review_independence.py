@@ -56,7 +56,7 @@ def _capture(
         return receipts.save_visual_receipt(
             cfg,
             ws,
-            WRITER,
+            author,
             fingerprint=fp,
             base_url="",
             routes=["/"],
@@ -622,3 +622,163 @@ def test_original_writer_cannot_approve_lead_capture(
         criteria=[{"code": "AC-2", "text": "Added later", "proof_class": "test"}],
     )
     assert not receipts.is_authenticated_capture_pass(cfg, ws, approved)
+
+
+@pytest.fixture
+def aliased_actor(
+    isolated_agent_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> radar.Actor:
+    # The session running the tests must not become a third party's shared ID.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    monkeypatch.setenv("CODEX_THREAD_ID", "native")
+    monkeypatch.setenv("CODEX_SESSION_ID", "session")
+    return radar.current_actor()
+
+
+@pytest.mark.parametrize("role", ["owner", "contract"])
+@pytest.mark.parametrize("action", ["waive", "weaken"])
+def test_alias_cannot_approve_own_work(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    role: str,
+    action: str,
+) -> None:
+    owner = replace(aliased_actor, thread_id="native") if role == "owner" else WRITER
+    author = (
+        replace(aliased_actor, thread_id="session") if role == "contract" else WRITER
+    )
+    wid = work.start_work(cfg, tmp_path, owner, title="Example", offline=True)["item"][
+        "id"
+    ]
+    criterion = {"code": "AC-1", "text": "Verify the result", "proof_class": "test"}
+    work.define_contract(
+        cfg,
+        tmp_path,
+        author,
+        work_id=wid,
+        criteria=[criterion],
+        allow_cross_thread=True,
+    )
+    if action == "waive":
+        with pytest.raises(HarnessError, match="self_waiver_rejected"):
+            work.grant_waiver(
+                cfg,
+                tmp_path,
+                aliased_actor,
+                work_id=wid,
+                criterion_code="AC-1",
+                reason="Exception",
+            )
+    else:
+        with pytest.raises(HarnessError, match="contract_weakening_rejected"):
+            work.define_contract(
+                cfg,
+                tmp_path,
+                aliased_actor,
+                work_id=wid,
+                criteria=[{**criterion, "required": False}],
+                allow_cross_thread=True,
+            )
+    spec = work.get_contract_spec(cfg, tmp_path, aliased_actor, work_id=wid)
+    assert (
+        spec["generation"] == 1 and spec["criteria"][0]["derived_status"] == "pending"
+    )
+
+
+def test_alias_review_requires_the_actual_caller(aliased_actor: radar.Actor) -> None:
+    def independent(author: str, reviewer: str, caller: str) -> bool:
+        return receipts.is_independent_reviewer_actor(
+            author_provider="claude",
+            author_thread=author,
+            reviewer_provider=aliased_actor.provider,
+            reviewer_thread=reviewer,
+            caller_thread=caller,
+        )
+
+    assert not independent("native", "host", "host")
+    assert not independent("host", "session", "session")
+    assert not independent("native", "session", "")
+    assert independent("another", "session", "host")
+    assert not independent("another", "outsider", "host")
+
+
+def test_alias_visual_dispatch_preserves_original_author(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.py").write_text("value = 1")
+    targets = ["app.py"]
+    fp = receipts.compute_tree_fingerprint(ws, targets)
+    rec = _capture(
+        cfg, ws, "visual", fp=fp, author=replace(aliased_actor, thread_id="native")
+    )
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        aliased_actor,
+        author_provider=aliased_actor.provider,
+        raw_paths=targets,
+        visual_receipt_id=rec["visual_id"],
+        force_visual=True,
+    )
+    assert packet["dispatch_id"]
+    assignment = packet["dispatch"]
+    assert (
+        assignment["author_thread"] == "native"
+        and assignment["issuer_thread"] == "host"
+    )
+    provider = assignment["target_provider"]
+    monkeypatch.setenv("T3CODE_THREAD_ID", "independent")
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    saved = receipts.record_visual_review(
+        cfg,
+        ws,
+        visual_id=rec["visual_id"],
+        verdict="pass",
+        reviewer_provider=provider,
+        reviewer_model=assignment["target_model"],
+        caller_thread="independent",
+        caller_provider=provider,
+        dispatch_id=packet["dispatch_id"],
+        require_independent=True,
+    )
+    assert receipts.is_authenticated_capture_pass(cfg, ws, saved)
+
+
+def test_stored_issuer_alias_cannot_consume_assignment(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = receipts.create_review_dispatch(
+        cfg,
+        tmp_path,
+        aliased_actor,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        manifest_sha=receipts.review_manifest_sha(FP),
+        author_provider=aliased_actor.provider,
+        target_provider="claude",
+        target_model="claude",
+    )
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    with pytest.raises(HarnessError, match="self_review_rejected"):
+        receipts.save_review_receipt(
+            cfg,
+            tmp_path,
+            radar.Actor("session", "claude", False),
+            fingerprint=FP,
+            author_provider="codex",
+            reviewer_provider="claude",
+            reviewer_model="claude",
+            dispatch_id=dispatch["dispatch_id"],
+        )
