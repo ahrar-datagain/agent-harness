@@ -38,6 +38,10 @@ unchecked. Built-in checks still run.
 Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
+
+Wait for green pull request checks, fast-forward main to the same commit,
+then delete the temporary branch. Install only that verified commit.
+
 ## Refresh installed hooks
 
 After installing verified wheels in their durable environment and switching the
