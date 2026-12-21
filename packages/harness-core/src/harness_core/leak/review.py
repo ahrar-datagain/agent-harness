@@ -85,10 +85,10 @@ class Review:
             and (not approvals or self.signature(m) not in approvals)
         ]
 
-    def inspect(self, selection: Selection) -> list[Match]:
+    def inspect(self, selection: Selection, *, use_cache: bool = True) -> list[Match]:
         with ExitStack() as stack:
             batch = stack.enter_context(object_batch(self.repo.root))
-            cache = cache_for(stack)
+            cache = cache_for(stack) if use_cache else None
             before: dict[str, list[BlobRef]] = {}
             after = list(selection.direct)
             for commit, change in selection.changes.items():

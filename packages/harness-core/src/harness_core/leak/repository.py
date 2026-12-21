@@ -86,10 +86,15 @@ class Repository:
 
     @classmethod
     def current(cls) -> Repository:
+        return cls.at(Path.cwd())
+
+    @classmethod
+    def at(cls, folder: Path) -> Repository:
+        """Resolve the actual Git directories without changing process cwd."""
         try:
             root, gitdir, common = (
                 git(
-                    Path.cwd(),
+                    folder,
                     "rev-parse",
                     "--show-toplevel",
                     "--absolute-git-dir",

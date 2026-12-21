@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
@@ -40,6 +41,9 @@ from harness_core import (
     work,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.registration import State
+from harness_core.leak.repository import Repository
+from harness_core.leak.review import Review
 
 
 def _run_git(
@@ -493,6 +497,7 @@ def land_branch(
     expected_backend_sha: str = "",
     expected_deployment_id: str = "",
     ruleset: leak.Ruleset | None = None,
+    range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
     ws = workspace.resolve()
@@ -607,40 +612,36 @@ def land_branch(
     )
     migrations = _inspect_range_migrations(repo, merge_base, source_sha, target_ref)
 
-    # Leak scan on the commit range diff.
+    # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []
-    if ahead > 0:
-        ruleset = ruleset or leak.Ruleset.local()
-        diff_p = _run_git(
-            repo,
-            [
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                f"{merge_base}..{source_sha}",
-                "--",
-            ],
-            timeout=30,
-        )
-        if diff_p.returncode or (changed_files and not diff_p.stdout):
-            return _result(
-                state, "BLOCKED", "Cannot read the source diff. Leak scan incomplete."
-            )
-        if diff_p.stdout:
-            scan_res = leak.scan_text(
-                ruleset,
-                diff_p.stdout,
-                path=f"{merge_base[:8]}..{source_sha[:8]}",
-            )
-            for hit in scan_res.hits:
-                leak_hits.append(
-                    {
-                        "path": hit.path,
-                        "line": hit.line,
-                        "col": hit.col,
-                        "pattern": hit.pattern_id,
-                    }
+    if range_check and ruleset is not None:
+        raise HarnessError("land_conflicting_scan_policy")
+    if ahead:
+        try:
+            repository = Repository.at(repo)
+            span = f"{merge_base}..{source_sha}"
+            if range_check:
+                hits = range_check(repository, span)
+            else:
+                review = Review(
+                    repository,
+                    ruleset or leak.Ruleset.local(),
+                    State(strict=True),
+                    {},
+                    None,
                 )
+                hits = [
+                    match.hit
+                    for match in review.inspect(
+                        repository.commit_range(span), use_cache=False
+                    )
+                ]
+        except HarnessError as exc:
+            return _result(state, "BLOCKED", f"Leak scan incomplete ({exc.code}).")
+        leak_hits = [
+            {"path": h.path, "line": h.line, "col": h.col, "pattern": h.pattern_id}
+            for h in hits
+        ]
 
     # AST sensors always run on changed files (worktree on disk OR committed tree via batched git archive).
     sensor_findings: list[dict[str, Any]] = []

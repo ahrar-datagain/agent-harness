@@ -26,6 +26,7 @@ from harness_core import (
     work,
 )
 
+from . import leak as leak_cli
 from . import private_list
 from . import radar as radar_cli
 
@@ -1054,7 +1055,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         expected_frontend_sha=opts.expected_frontend_sha,
         expected_backend_sha=opts.expected_backend_sha,
         expected_deployment_id=opts.expected_deployment_id,
-        ruleset=ruleset,
+        range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
     )
     if (
         report["applied"]

@@ -499,16 +499,33 @@ def _show(
     return 3 if blocking else 0
 
 
-@private_list.with_report
-def _check(
-    scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace
-) -> int:
+def _workspace_review(scan: private_list.WorkspaceScan, repo: Repository) -> Review:
     state = hooks.load(repo)
-    check = _review(
+    return _review(
         repo,
         state or hooks.State(),
         scan=None if state or hooks.included(repo) else scan,
     )
+
+
+def range_hits(
+    scan: private_list.WorkspaceScan, repo: Repository, expr: str
+) -> list[leak.Hit]:
+    """The CLI range verdict without writing approvals or printing diagnostics."""
+    check = _workspace_review(scan, repo)
+    findings = check.inspect(repo.commit_range(expr), use_cache=False)
+    return [
+        group.first.hit
+        for group in _group(findings, check.state.strict, "")
+        if not group.note
+    ]
+
+
+@private_list.with_report
+def _check(
+    scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace
+) -> int:
+    check = _workspace_review(scan, repo)
     records = check.state.evidence()
     if args.tree:
         leak.scan_tree(
