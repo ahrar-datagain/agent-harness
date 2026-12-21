@@ -111,8 +111,8 @@ def test_lookup_denies_unapproved_column(
     monkeypatch.setattr(
         t3_runs,
         "_AT",
-        """SELECT 'local','chosen',message
-          FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND ?2 IS NOT NULL""",
+        """SELECT 0,'local','chosen',message
+          FROM orchestration_v2_projection_runs WHERE ?1 IS NOT NULL""",
     )
     assert t3_runs.model_at("t", NOW) is None
 
@@ -374,3 +374,45 @@ def test_latest_finished_after_sync(
     assert selection.outcome("t", verdict="helpful", cause="model", rounds=1) == "r2"
     selection.sync()
     assert selection.report()["lines"][0]["handbacks"] == 1
+
+
+def test_batch_same_rules(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typing import Any
+
+    start = NOW.timestamp()
+    opened: list[int] = []
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        opened.append(1)
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    assert t3_runs.models_at([]) == {}
+    assert not opened
+    for n in (1, 1000, 1001):
+        opened.clear()
+        statements.clear()
+        instants = [start + i / 1000 for i in range(n)]
+        result = t3_runs.models_at([("t", x) for x in instants])
+        assert all(result["t", x] == ("local", "actual", "executed") for x in instants)
+        assert len(opened) == 1
+        assert statements.count("SELECT") == 1 + (n > 1000)
+    with closing(connect(host)) as db:
+        db.executescript("""INSERT INTO orchestration_v2_projection_runs
+          SELECT 'r2','u',2,'running',requested_at,NULL,json_set(payload_json,'$.activeAttemptId',NULL)
+          FROM orchestration_v2_projection_runs WHERE run_id='r';""")
+    mixed = t3_runs.models_at(
+        [("t", NOW), ("u", start), ("t", start - 10), ("missing", start), ("u", start)]
+    )
+    assert mixed == {
+        ("t", start): ("local", "actual", "executed"),
+        ("u", start): ("local", "chosen", "declared"),
+        ("t", start - 10): None,
+        ("missing", start): None,
+    }
+    host.unlink()
+    assert t3_runs.models_at([("t", NOW)]) == {("t", start): None}

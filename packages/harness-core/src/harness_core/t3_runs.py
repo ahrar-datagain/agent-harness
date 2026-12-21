@@ -5,9 +5,10 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -55,6 +56,12 @@ def _authorize(
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_READ and name in _COLUMNS and column in _COLUMNS[name]:
         return sqlite3.SQLITE_OK
+    if (
+        action == sqlite3.SQLITE_READ
+        and name == "json_each"
+        and column in ("value", "key")
+    ):
+        return sqlite3.SQLITE_OK
     if action == sqlite3.SQLITE_SELECT or (
         action == sqlite3.SQLITE_FUNCTION and column in ("json_extract", "julianday")
     ):
@@ -96,6 +103,8 @@ def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
         _check_shape(db, ledger)
+        # Initialize the built-in virtual table before denying DDL.
+        db.execute("PRAGMA main.table_info(json_each)")
         if ledger:
             _check_sync(db)
         db.set_authorizer(_deny)
@@ -113,35 +122,18 @@ _MODEL = f"""
         AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1)
 """
 _AT = f"""
-    SELECT {_MODEL} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE r.thread_id=?1 AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
-       AND julianday(json_extract(r.payload_json,'$.startedAt')) <= julianday(?2)
+    SELECT pairs.key, {_MODEL}
+      FROM json_each(?1) pairs CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+     WHERE r.thread_id=json_extract(pairs.value,'$[0]') AND r.status IN ('running','waiting','interrupted','completed','cancelled','failed')
+       AND julianday(json_extract(r.payload_json,'$.startedAt')) <= julianday(json_extract(pairs.value,'$[1]'))
        AND ((r.status IN ('running','waiting') AND r.completed_at IS NULL)
-         OR julianday(r.completed_at) >= julianday(?2))
-     LIMIT 2
+         OR julianday(r.completed_at) >= julianday(json_extract(pairs.value,'$[1]')))
 """
 
+type Instant = datetime | int | float
 
-def model_at(thread_id: str, instant: datetime | int | float) -> ModelAt | None:
-    """Return the unique started run covering an aware instant or Unix second."""
-    try:
-        when = (
-            instant
-            if isinstance(instant, datetime)
-            else datetime.fromtimestamp(instant, UTC)
-        )
-        if not thread_id or when.utcoffset() is None:
-            return None
-        with reader() as db:
-            db.set_authorizer(_authorize)
-            rows = db.execute(
-                _AT, (thread_id, when.astimezone(UTC).isoformat())
-            ).fetchall()
-    except OSError, sqlite3.Error, ValueError, OverflowError, HarnessError:
-        return None
-    if len(rows) != 1:
-        return None
-    instance, declared, executed = rows[0]
+
+def _model(instance: object, declared: object, executed: object) -> ModelAt | None:
     model = declared if executed is None else executed
     if (
         not isinstance(instance, str)
@@ -150,6 +142,54 @@ def model_at(thread_id: str, instant: datetime | int | float) -> ModelAt | None:
     ):
         return None
     return ModelAt(instance, model, "declared" if executed is None else "executed")
+
+
+def models_at(
+    pairs: Sequence[tuple[str, Instant]],
+) -> dict[tuple[str, float], ModelAt | None]:
+    """Resolve each unique (thread, Unix seconds) in one read snapshot."""
+    requested: dict[tuple[str, float], str] = {}
+    result: dict[tuple[str, float], ModelAt | None] = {}
+    for thread, instant in pairs:
+        try:
+            if isinstance(instant, datetime):
+                if instant.utcoffset() is None:
+                    # A naive time has no Unix key. Do not apply a local timezone.
+                    continue
+                stamp = instant.timestamp()
+                when = instant.astimezone(UTC)
+            else:
+                stamp = float(instant)
+                result[thread, stamp] = None
+                when = datetime.fromtimestamp(stamp, UTC)
+            result[thread, stamp] = None
+            if thread:
+                requested[thread, stamp] = when.isoformat()
+        except ValueError, OverflowError, OSError:
+            continue
+    if not requested:
+        return result
+    try:
+        with reader() as db:
+            db.set_authorizer(_authorize)
+            for page in batched(requested, 1000):
+                data = json.dumps([(key[0], requested[key]) for key in page])
+                seen: set[int] = set()
+                # harness: allow-loop-io one indexed lookup per page of 1,000 pairs
+                rows = db.execute(_AT, (data,))
+                for pos, instance, declared, executed in rows:
+                    result[page[pos]] = (
+                        None if pos in seen else _model(instance, declared, executed)
+                    )
+                    seen.add(pos)
+    except OSError, sqlite3.Error, ValueError, OverflowError, HarnessError:
+        return dict.fromkeys(result)
+    return result
+
+
+def model_at(thread_id: str, instant: Instant) -> ModelAt | None:
+    """Return the unique started run covering an aware instant or Unix second."""
+    return next(iter(models_at([(thread_id, instant)]).values()), None)
 
 
 _THREADS = "orchestration_v2_projection_threads"
@@ -205,8 +245,6 @@ def _check_sync(db: sqlite3.Connection) -> None:
         r"\bWHERE\s+type\s*=\s*'error'\s+AND\s+status\s*=\s*'failed'\s*$", row[0], re.I
     ):
         raise HarnessError("t3_run_schema")
-    # Initialize SQLite's built-in JSON virtual table before denying DDL.
-    db.execute("SELECT value FROM json_each('[]')")
 
 
 def _sync_authorize(
@@ -221,7 +259,6 @@ def _sync_authorize(
             (name in _SYNC_COLUMNS and column in _SYNC_COLUMNS[name])
             or (name == _RUNS and column in ("ROWID", ""))
             or (name == "effect_sql_migrations" and column == "")
-            or (name == "json_each" and column in ("value", "key"))
         ):
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_FUNCTION and column in (
