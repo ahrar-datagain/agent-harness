@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,6 +13,29 @@ _NATIVE = {
     "CLAUDE_CODE_SESSION_ID": "claude",
     "ANTIGRAVITY_CONVERSATION_ID": "antigravity",
 }
+_PROFILES = {
+    "codex": "CODEX_HOME",
+    "claude": "CLAUDE_CONFIG_DIR",
+    "antigravity": "ANTIGRAVITY_HOME",
+}
+
+
+def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
+    """Keep local routing hints separate across hosts and provider profiles."""
+    source = os.environ if env is None else env
+    names = (
+        "T3CODE_ENVIRONMENT_ID",
+        "T3CODE_HOME",
+        "T3CODE_PROVIDER_INSTANCE_ID",
+        _PROFILES[provider],
+    )
+    fields = [provider, *(source.get(name, "") for name in names)]
+    return hashlib.sha256("\0".join(fields).encode()).hexdigest()
+
+
+def link_scopes() -> list[str]:
+    # A hook with only a session ID has no reliable provider label.
+    return [link_scope(provider) for provider in _PROFILES]
 
 
 @dataclass(frozen=True)

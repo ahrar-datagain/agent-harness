@@ -29,6 +29,7 @@ from harness_core import files, paths
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
+from harness_core.actor import link_scopes
 from harness_core.actor import owner_ids as owner_ids
 from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
@@ -143,6 +144,55 @@ def actor_ref(thread_id: str) -> str:
 
         return "actor-" + actor_for_thread(thread_id)
     return thread_id
+
+
+def ensure_actor_links(conn: sqlite3.Connection) -> None:
+    """Add the optional routing index inside an existing CLI write transaction."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
+        return
+    conn.execute("""CREATE TABLE actor_links(
+        native_id TEXT NOT NULL, scope TEXT NOT NULL, provider TEXT NOT NULL,
+        kind TEXT NOT NULL, host_id TEXT NOT NULL, observed_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL, source TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 1, conflict INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(native_id,scope)
+    ) STRICT""")
+    conn.execute("CREATE INDEX links_by_host ON actor_links(host_id,scope,expires_at)")
+    conn.execute("CREATE INDEX links_by_expiry ON actor_links(expires_at)")
+    conn.execute("PRAGMA user_version=3")
+
+
+def shadow_links(
+    conn: sqlite3.Connection | None, native_ids: set[str], *, now: int
+) -> dict[str, tuple[str, str]]:
+    """Return contact candidates only. Never expand an actor's ownership set."""
+    if (
+        not native_ids
+        or conn is None
+        or conn.execute("PRAGMA user_version").fetchone()[0] < 3
+    ):
+        return {}
+    rows = conn.execute(
+        """SELECT a.* FROM json_each(?) n CROSS JOIN json_each(?) s
+           CROSS JOIN actor_links a WHERE a.native_id=n.value AND a.scope=s.value""",
+        (json.dumps(sorted(native_ids)), json.dumps(link_scopes())),
+    )
+    results: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        key = row["native_id"]
+        if row["expires_at"] <= now:
+            results.setdefault(key, ("expired", ""))
+        elif (
+            row["source"] != "cli"
+            or not row["host_id"]
+            or row["observed_at"] > now
+            or row["conflict"]
+            or (key in results and results[key][0] != "expired")
+        ):
+            results[key] = ("conflict", "")
+        else:
+            results[key] = ("matched", row["host_id"])
+    return results
 
 
 def remember_message_target(

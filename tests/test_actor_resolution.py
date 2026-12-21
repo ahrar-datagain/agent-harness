@@ -228,3 +228,51 @@ def test_neutral_snapshot_never_infers_self(
         len(own["threads"]) == 2 and own["claimed_count"] == 1 and not own["collisions"]
     )
     assert "across 1 active thread" in radar.format_radar_text(own)
+
+
+def test_shadow_lookup_is_scoped_indexed_and_read_only(
+    isolated: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import actor
+
+    ws = tmp_path / "project"
+    ws.mkdir()
+    with radar.open_db(isolated, ws) as db:
+        assert db is None and not radar.shadow_links(db, {"native"}, now=10)
+    with radar.open_db(isolated, ws, write=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    with radar.open_db(isolated, ws) as db:
+        assert not radar.shadow_links(db, {"native"}, now=10)
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    with radar.open_db(isolated, ws, write=True) as db:
+        radar.ensure_actor_links(db)
+        radar.ensure_actor_links(db)
+        db.execute(
+            """INSERT INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
+            VALUES('native',?, 'codex','CODEX_THREAD_ID','host',5,20,'cli')""",
+            (actor.link_scope("codex"),),
+        )
+        steps: list[int] = []
+        for n in (1, 1000):
+            db.execute(
+                """INSERT OR IGNORE INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
+                SELECT 'other' || j.value, ?, 'codex','CODEX_SESSION_ID','host',5,20,'cli'
+                FROM json_each(?) j""",
+                (actor.link_scope("codex"), str(list(range(n)))),
+            )
+            progress: list[int] = []
+            db.set_progress_handler(lambda: progress.append(1) or 0, 1)
+            assert radar.shadow_links(db, {"native"}, now=10) == {
+                "native": ("matched", "host")
+            }
+            db.set_progress_handler(None, 0)
+            steps.append(len(progress))
+        print("Shadow lookup VM steps", steps)
+        assert steps[1] <= steps[0] + 10
+    with radar.open_db(isolated, ws) as db:
+        assert radar.shadow_links(db, {"native"}, now=20) == {"native": ("expired", "")}
+        monkeypatch.setenv("T3CODE_ENVIRONMENT_ID", "other")
+        assert not radar.shadow_links(db, {"native"}, now=10)
+        monkeypatch.delenv("T3CODE_ENVIRONMENT_ID")
+        monkeypatch.setenv("CODEX_HOME", "other")
+        assert not radar.shadow_links(db, {"native"}, now=10)
