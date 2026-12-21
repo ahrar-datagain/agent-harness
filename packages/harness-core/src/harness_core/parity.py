@@ -135,7 +135,7 @@ def checked_path(path: Path, *, allow_missing: bool = False) -> Path:
     return current
 
 
-def _pointer(path: Path, *, prefix: str = "") -> Path:
+def _pointer(path: Path, *, prefix: str = "", allow_missing: bool = False) -> Path:
     checked_path(path)
     try:
         value = os.fsdecode(tree.read(path)).removesuffix("\n")
@@ -147,7 +147,59 @@ def _pointer(path: Path, *, prefix: str = "") -> Path:
         or any(c in value for c in "\0\n\r")
     ):
         raise UnsafeCheckout(path)
-    return checked_path(path.parent / value.removeprefix(prefix))
+    return checked_path(
+        path.parent / value.removeprefix(prefix), allow_missing=allow_missing
+    )
+
+
+def worktree_registrations(repo: Path) -> dict[Path, Path]:
+    """Git permits a checked-out directory to vanish while its index survives."""
+    slots: dict[Path, Path] = {}
+    common = repo / ".git"
+    for slot in checked_path(common / "worktrees").iterdir():
+        checked_path(slot)
+        dot = _pointer(slot / "gitdir", allow_missing=True)
+        if (
+            dot.name != ".git"
+            or dot.parent in slots
+            or _pointer(slot / "commondir") != common
+        ):
+            raise UnsafeCheckout(slot)
+        slots[dot.parent] = slot
+    return slots
+
+
+def registration_clean(repo: Path, slot: Path | None, path: Path, tip: str) -> bool:
+    if slot is None or os.path.lexists(path):
+        return False
+    checked_path(path, allow_missing=True)
+    if _pointer(slot / "gitdir", allow_missing=True) != path / ".git":
+        return False
+    for part in ("HEAD", "index", "config.worktree"):
+        checked_path(slot / part, allow_missing=part == "config.worktree")
+    if any(
+        (slot / name).exists()
+        for name in (
+            "index.lock",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+        )
+    ):
+        return False
+    return not read(
+        repo,
+        f"--git-dir={slot}",
+        f"--work-tree={repo}",
+        "diff-index",
+        "--cached",
+        "--name-only",
+        "--no-ext-diff",
+        "-z",
+        tip,
+        "--",
+    )
 
 
 def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
@@ -665,7 +717,10 @@ def _scan(
             missing = "prunable" in t or not os.path.lexists(path)
             if idx and not advisory:
                 try:
-                    checked_checkout(path, main=repo)
+                    if "prunable" in t and not os.path.lexists(path):
+                        checked_path(path, allow_missing=True)
+                    else:
+                        checked_checkout(path, main=repo)
                 except UnsafeCheckout as exc:
                     issue(
                         "unsafe_checkout",
@@ -726,7 +781,8 @@ def _scan(
                     b
                     and b not in protected
                     and not holders
-                    and mk == "merged"
+                    and kind(b) == "merged"
+                    and (not missing or "prunable" in t and not os.path.lexists(path))
                     and not entries
                     and "locked" not in t
                 ),

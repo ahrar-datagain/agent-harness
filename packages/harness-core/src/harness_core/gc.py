@@ -305,7 +305,12 @@ def cleanup_worktrees_and_branches(
                     raise parity.UnsafeCheckout(root)
                 parity.checked_checkout(root, main=root)
                 for wt in repo["worktrees"]:
-                    parity.checked_checkout(Path(wt["path"]), main=root)
+                    if wt["merge_kind"] == "prunable" and not os.path.lexists(
+                        wt["path"]
+                    ):
+                        parity.checked_path(Path(wt["path"]), allow_missing=True)
+                    else:
+                        parity.checked_checkout(Path(wt["path"]), main=root)
     except parity.UnsafeCheckout as exc:
         report["issues"].append(exc.issue())
         return report
@@ -366,9 +371,11 @@ def cleanup_worktrees_and_branches(
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
         unsafe = unknown or not snap["complete"] or bool(repo.get("unknown_claims"))
+        registrations: dict[Path, Path] | None = None
         for wt in candidate_trees:
             path = Path(wt["path"])
             reason = ""
+            missing = wt["merge_kind"] == "prunable"
             if (
                 unsafe
                 or wt["protected"]
@@ -379,7 +386,7 @@ def cleanup_worktrees_and_branches(
             ):
                 reason = "protected_or_active_worktree"
             elif (
-                not wt["clean"]
+                (not missing and not wt["clean"])
                 or Path.cwd().is_relative_to(path)
                 or workspace.resolve().is_relative_to(path)
             ):
@@ -390,6 +397,7 @@ def cleanup_worktrees_and_branches(
                 reason = "requires_line_ancestry"
             else:
                 try:
+                    contents: tuple[list[str], list[str]] = ([], [])
                     current = parity.worktrees(root)
                     live = next(
                         (x for x in current if x["worktree"] == str(path)),
@@ -401,13 +409,18 @@ def cleanup_worktrees_and_branches(
                         or "locked" in live
                     ):
                         reason = "source_advanced"
-                    elif not parity.checkout_idle(path):
+                    elif missing and ("prunable" not in live or os.path.lexists(path)):
+                        reason = "source_advanced"
+                    elif not missing and not parity.checkout_idle(path):
                         reason = "busy_worktree"
                     elif (
-                        contents := parity.cleanup_contents(
-                            path, snap["regenerable_dirs"]
-                        )
-                    )[1]:
+                        not missing
+                        and (
+                            contents := parity.cleanup_contents(
+                                path, snap["regenerable_dirs"]
+                            )
+                        )[1]
+                    ):
                         wt = {**wt, "retained_paths": contents[1]}
                         reason = "ignored_or_dirty_content"
                     elif parity.read(
@@ -417,7 +430,18 @@ def cleanup_worktrees_and_branches(
                     ):
                         reason = "base_advanced"
                     else:
-                        parity.checked_checkout(path, main=root)
+                        if missing:
+                            if registrations is None:
+                                registrations = parity.worktree_registrations(root)
+                            if not parity.registration_clean(
+                                root, registrations.get(path), path, wt["oid"]
+                            ):
+                                report["skipped_worktrees"].append(
+                                    {**wt, "skip_reason": "unverified_registration"}
+                                )
+                                continue
+                        else:
+                            parity.checked_checkout(path, main=root)
                         parity.read(root, "worktree", "remove", "--", str(path))
                         report["removed_worktrees"].append(
                             {**wt, "removed_ignored_dirs": contents[0]}
@@ -684,16 +708,7 @@ def run_gc(
     inventory = snap["leftovers"]
     if apply and wt_branch_report:
         inventory = parity.leftovers_snapshot(config, ws, now=int(ts))
-    errors = any(
-        parity.is_config_error(i["code"])
-        or i["code"]
-        in (
-            "parity_unsafe_checkout",
-            "parity_scan_failed",
-            "parity_changed_during_scan",
-        )
-        for i in inventory["issues"]
-    )
+    errors = not inventory["complete"]
     repair_failed = bool(
         requested
         and (
