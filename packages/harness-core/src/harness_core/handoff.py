@@ -13,7 +13,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files, locks, paths, radar, receipts, work
+from harness_core import (
+    files,
+    locks,
+    paths,
+    radar,
+    receipts,
+    tasks,
+    work,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
@@ -81,22 +90,36 @@ def safe_point(
     if not me or me.startswith("shell:"):
         problems.add(("identity_unknown", "thread"))
     own_ids = set(state.get("actor_ids", [me]))
-    peers = {row["thread_id"] for row in state["threads"]} - own_ids
-    named = validate_names(in_flight, peers)
-    waiting = {
-        row["id"]
-        for row in state["work"]
-        if row["thread_id"] in own_ids and row["between"]
-    }
-    for key in waiting - validate_names(carry, waiting):
-        problems.add(("work_between_verify_and_done", key))
+    peers = {row["thread_id"] for row in state["threads"]}
+    waiting: dict[str, str] = {}
+    for row in (*state["work"], *state.get("tasks", ())):
+        if not row["thread_id"] or row["thread_id"] in own_ids:
+            waiting[row["id"]] = (
+                "work_between_verify_and_done" if row.get("between") else "work_open"
+            )
+        else:
+            peers.add(row["thread_id"])
+    for key in waiting.keys() - validate_names(carry, set(waiting)):
+        problems.add((waiting[key], key))
     for row in state["locks"]:
-        if row["owner_thread"] in own_ids:
-            problems.add(("lock_held", row["name"]))
+        problems.add(("lock_held", row["name"]))
     for row in state["migrations"]:
-        if row["owner_thread"] in own_ids:
-            problems.add(("migration_reserved", f"{row['repo']}:{row['revision']}"))
+        problems.add(("migration_reserved", f"{row['repo']}:{row['revision']}"))
     parity = state["parity"]
+    for repo in parity["repos"]:
+        for checkout in repo.get("worktrees", []):
+            peers.update(checkout["owners"])
+            if (
+                not own_ids.isdisjoint(checkout["owners"])
+                and checkout.get("merge_kind") != "merged"
+            ):
+                problems.add(("self_worktree", repo["repo"]))
+    peers.difference_update(own_ids)
+    holders = {
+        r["owner_thread"] for r in (*state["locks"], *state["migrations"])
+    } - own_ids
+    named = validate_names(in_flight, peers | holders)
+    problems.update(("peer_not_listed", t) for t in peers - named)
     # An empty workspace is legitimate. A failed discovery is not evidence of emptiness.
     issues = [
         i
@@ -153,12 +176,81 @@ def safe_point(
                     problems.add(("self_dirty", entry["path"]))
                 elif owner not in peers:
                     problems.add(("state_changed", key))
-                elif owner not in named:
-                    problems.add(("peer_not_listed", owner))
     return {
         "safe": not problems,
         "reasons": [{"code": c, "subject": s} for c, s in sorted(problems)],
+        "scope": "local",
+        "remote": state.get("remote", []),
     }
+
+
+def describe_verdict(verdict: Mapping[str, Any]) -> str:
+    lines = [
+        "Local checks passed."
+        if verdict["safe"]
+        else "Local checks failed. " + json.dumps(verdict["reasons"])
+    ]
+    for remote in verdict.get("remote", []):
+        age = remote["last_fetch_age_s"]
+        when = "last fetch unknown" if age is None else f"last fetched {age}s ago"
+        lines.append(f"{json.dumps(remote['repo'])} remote state not verified, {when}.")
+    lines.append("Check host jobs, CI and claimless children separately.")
+    return "\n".join(lines)
+
+
+def _remote(repo: Row, ts: int) -> Row:
+    # FETCH_HEAD timestamps the last local fetch, never proves which ref is current.
+    path = Path(repo["path"]) / ".git" / "FETCH_HEAD"
+    age = None
+    if path.is_file(follow_symlinks=False):
+        age = ts - int(path.stat(follow_symlinks=False).st_mtime)
+    return {
+        "repo": repo["repo"],
+        "verified": False,
+        "last_fetch_age_s": age if age is not None and age >= 0 else None,
+    }
+
+
+def _tasks(cfg: paths.HarnessPaths, ws: Path) -> list[Row]:
+    with tasks.open_db(cfg, ws) as db:
+        if db is None:
+            return []
+        return [
+            dict(row)
+            for row in db.execute(
+                """SELECT 'task:'||id AS id, owner_thread AS thread_id,status,title
+               FROM tasks WHERE status IN ('open','in_progress','blocked') ORDER BY id"""
+            )
+        ]
+
+
+def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[Row]:
+    from harness_core.coordination.store import Store, session
+    from harness_core.coordination.view import View
+
+    store = Store(cfg, ws)
+    if not store.file.is_file():
+        return []
+    principal = session()
+    with store.open() as db:
+        view = View(store, db, principal)
+        if not view.wide:
+            raise HarnessError("handoff_team_scope_unavailable")
+        # Use the team principal for authorization. Do not copy private notes or job payloads.
+        return [
+            {
+                "id": "team:" + r["id"],
+                "status": "active",
+                "thread_id": actor.thread_id
+                if r["owner"] == principal
+                else "actor-" + r["owner"]
+                if r["owner"]
+                else "",
+            }
+            for r in db.execute(
+                "SELECT id,owner FROM tasks WHERE settled=0 AND cancelled=0 ORDER BY created"
+            )
+        ]
 
 
 def _open_work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[Row]:
@@ -175,9 +267,9 @@ def _open_work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[
         generation = "active_contract_gen" if "active_contract_gen" in columns else "0"
         # start can also be a rebind. Only a terminal event ends a verification interval.
         lifecycle = (
-            """(SELECT kind FROM work_events e WHERE e.work_id=w.id
-                         AND kind IN ('verify','submit','land','done','closed_unverified')
-                         ORDER BY e.id DESC LIMIT 1)"""
+            """(SELECT kind FROM work_events WHERE id=(
+                    SELECT MAX(id) FROM work_events WHERE work_id=w.id
+                    AND kind IN ('verify','submit','land','done','closed_unverified')))"""
             if "work_events" in tables
             else "NULL"
         )
@@ -391,6 +483,7 @@ def collect_state(
             problems.append(label)
             return default
 
+    read("policy", lambda: workspace_policy.validate(ws), None)
     claims, settings = read(
         "claims",
         lambda: radar.active_claims(config, ws, now=ts, include_expired=True),
@@ -405,6 +498,17 @@ def collect_state(
         {"repos": [], "issues": [], "complete": False, "ready": False},
     )
     items = read("work", lambda: _open_work(config, ws, ts, full), [])
+    open_tasks = read("tasks", lambda: _tasks(config, ws), [])
+    open_tasks.extend(read("team", lambda: _team_tasks(config, ws, actor), []))
+    remote = read(
+        "fetch_metadata",
+        lambda: [
+            _remote(r, ts)
+            for r in facts["repos"]
+            if r.get("line_source") != "no_remote"
+        ],
+        [],
+    )
     state: Row = {
         "thread_id": radar.actor_ref(actor.thread_id),
         "actor_ids": sorted(radar.actor_ref(t) for t in radar.actor_ids(actor)),
@@ -414,6 +518,8 @@ def collect_state(
         "parity": facts,
         "no_repositories": not facts["repos"] and "repositories" not in problems,
         "work": items,
+        "tasks": open_tasks,
+        "remote": remote,
         "threads": _claims(claims, ts - lease * 60),
         "locks": read(
             "locks", lambda: locks.list_locks(config, ws, now=ts, strict=True), []
@@ -425,7 +531,7 @@ def collect_state(
     }
     # Only typed identifiers use aliases. Free text and every rendered field
     # still pass through the normal handoff screen.
-    for item in items:
+    for item in (*items, *open_tasks):
         item["thread_id"] = radar.actor_ref(item["thread_id"])
     for resource in (*state["locks"], *state["migrations"]):
         resource["owner_thread"] = radar.actor_ref(resource["owner_thread"])
@@ -475,7 +581,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
     """Quote machine fields as JSON data, keeping arbitrary line breaks out of headings."""
     rows = [
         "# Lead handoff",
-        "Draft" if not notes or not verdict["safe"] else "Prepared",
+        "Draft" if state["draft"] else "Prepared",
     ]
 
     def section(title: str, data: Any) -> None:
@@ -534,7 +640,9 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
         "Parity compares local tracking refs. Confirm remote freshness before transfer."
     )
     section("Installed harness and source HEAD", state["runtime"])
-    section("Open work, contracts, proof and evaluation", state["work"])
+    section(
+        "Open work, contracts, proof and evaluation", [*state["work"], *state["tasks"]]
+    )
     rows.append(
         "Recorded proof and evaluation are historical. Recheck current coverage before completion."
     )
@@ -549,6 +657,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
     )
     section("Latest verification for each HEAD", state["verification"])
     section("Safe point", verdict)
+    rows.append(describe_verdict(verdict))
     for key, title in NOTES.items():
         rows.extend(("", "## " + title))
         if notes:
@@ -591,6 +700,7 @@ def save_packet(
             raise HarnessError("handoff_state_in_repository")
     config.ensure_state_dir(root)
     with files.exclusive_lock(root / ".publish.lock"):
+        latest = latest_packet(config, workspace)
         previous = sorted(
             (p for p in root.iterdir() if _NAME.fullmatch(p.name)), reverse=True
         )
@@ -599,9 +709,13 @@ def save_packet(
         target = root / f"{version:020d}-{secrets.token_hex(12)}-{status}.md"
         if not files.atomic_write(target, packet["markdown"].encode(), replace=False):
             raise HarnessError("handoff_packet_exists")
-        files.atomic_write(
-            root / "latest.json", json.dumps({"name": target.name}).encode()
-        )
+        if packet["draft"] and latest and latest.name.endswith("-prepared.md"):
+            previous.remove(latest)
+            previous.insert(0, latest)
+        else:
+            files.atomic_write(
+                root / "latest.json", json.dumps({"name": target.name}).encode()
+            )
         for old in previous[_KEEP - 1 :]:
             old.unlink()
         return target

@@ -89,9 +89,14 @@ def run(capsys: pytest.CaptureFixture[str]) -> Callable[..., Row]:
 def test_check_reads_only(workspace: Path, run: Callable[..., Row]) -> None:
     init(workspace)
     config = paths.resolve()
-    assert run("--check") == {"safe": True, "reasons": []}
+    initial = run("--check")
+    assert initial["safe"] and not initial["reasons"] and initial["scope"] == "local"
+    assert initial["remote"] == [
+        dict(repo="project", verified=False, last_fetch_age_s=None)
+    ]
     locks.acquire_lock(config, workspace, radar.current_actor(), "deploy")
     assert run("--check", expected=3) == {
+        **initial,
         "safe": False,
         "reasons": [{"code": "lock_held", "subject": "deploy"}],
     }
@@ -141,7 +146,7 @@ def test_all_reasons_and_explicit_carry() -> None:
         line_oid="a",
         dirty=[dict(path="src", owners=["peer"])],
     )
-    state.update(locks=[], migrations=[])
+    state.update(locks=[], migrations=[], threads=[dict(thread_id="peer")])
     assert handoff.safe_point(state, in_flight=["peer"], carry=["W1"])["safe"]
     for invalid in (["W2"], ["W1", "W1"], ["unknown"]):
         with pytest.raises(HarnessError):
@@ -154,7 +159,7 @@ def test_all_reasons_and_explicit_carry() -> None:
         issues=[{"code": "parity_no_repositories"}],
         repos=[],
     )
-    assert handoff.safe_point(state, carry=["W1"])["safe"]
+    assert handoff.safe_point(state, in_flight=["peer"], carry=["W1"])["safe"]
 
 
 def test_strict_missing_table(workspace: Path) -> None:
@@ -304,11 +309,13 @@ def test_packet_without_repositories_and_carry(workspace: Path) -> None:
     actor = radar.current_actor()
     seed_work(workspace, 1)
     packet = context_pack.build_work_handoff(cfg, workspace, actor, mode="lead")
-    assert packet["ok"], packet["leak_hits"]
+    assert not packet["ok"] and not packet["leak_hits"]
     assert packet["context"]["no_repositories"]
     assert packet["safe_point"] == {
         "safe": False,
         "reasons": [{"code": "work_between_verify_and_done", "subject": "W0"}],
+        "scope": "local",
+        "remote": [],
     }
     assert packet["draft"]
     prepared = context_pack.build_work_handoff(
@@ -518,6 +525,8 @@ def test_no_hidden_or_unreadable_inputs(workspace: Path) -> None:
     assert report == {
         "safe": False,
         "reasons": [{"code": "state_unavailable", "subject": "migrations"}],
+        "scope": "local",
+        "remote": [],
     }
 
 
@@ -546,7 +555,7 @@ def test_cli_screened_save_and_discovery(
     assert main(["brief", "--quiet-if-clean", "--json"]) == 0
     assert ready["saved_path"] in json.loads(capsys.readouterr().out)["brief"]
     assert main(["work", "handoff", "--check"]) == 0
-    assert capsys.readouterr().out.strip() == "SAFE"
+    assert "Local checks passed." in capsys.readouterr().out
     config.leak_denylist.parent.mkdir(exist_ok=True, parents=True)
     config.leak_denylist.write_text("ForbiddenExample\n")
     monkeypatch.setattr(
@@ -882,3 +891,210 @@ def test_only_final_outer_results_count(
             assert not capsys.readouterr().err
     counts = handoff_interval.status(cfg, "outgoing")
     assert counts["observed_commands"] == 11 and counts["boundary_events"] == 5
+
+
+def test_all_open_owners_and_peer_resources(
+    workspace: Path, run: Callable[..., Row]
+) -> None:
+    from harness_core import tasks
+
+    config = paths.resolve()
+    me = radar.current_actor()
+    peer = radar.Actor("peer", "codex", False)
+    item = work.start_work(config, workspace, me, title="Open issue", offline=True)[
+        "item"
+    ]
+    tasks.add_task(config, workspace, me, title="Keep task", task_id="t")
+    tasks.claim_task(config, workspace, me, "t", claim_radar=False)
+    work.start_work(config, workspace, peer, title="Peer issue", offline=True)
+    radar.claim_paths(
+        config, workspace, radar.Actor("clean", "codex", False), ["clean.md"]
+    )
+    locks.acquire_lock(
+        config, workspace, radar.Actor("lock-peer", "agent", False), "deploy"
+    )
+    with locks.open_db(config, workspace, write=True) as db:
+        db.execute("""INSERT INTO migration_slots(repo,revision,parent_revision,owner_thread,provider,created_at,updated_at)
+                   VALUES ('app','001','base','slot-peer','agent',1,1)""")
+    check = run("--check", expected=3)
+    reasons = {(r["code"], r["subject"]) for r in check["reasons"]}
+    assert {
+        ("work_open", item["id"]),
+        ("work_open", "task:t"),
+        ("peer_not_listed", "peer"),
+        ("peer_not_listed", "clean"),
+        ("lock_held", "deploy"),
+        ("migration_reserved", "app:001"),
+    } <= reasons
+    args = (
+        "--carry",
+        item["id"],
+        "--carry",
+        "task:t",
+        "--in-flight",
+        "peer",
+        "--in-flight",
+        "clean",
+    )
+    waiting = run(
+        "--check",
+        *args,
+        "--in-flight",
+        "lock-peer",
+        "--in-flight",
+        "slot-peer",
+        expected=3,
+    )
+    assert {r["code"] for r in waiting["reasons"]} == {
+        "lock_held",
+        "migration_reserved",
+    }
+    locks.release_lock(config, workspace, me, "deploy", force=True)
+    locks.close_migration_slot(config, workspace, me, "001", force=True)
+    assert run("--check", *args)["safe"]
+
+
+def test_team_carry_and_peer(workspace: Path, run: Callable[..., Row]) -> None:
+    from harness_core.coordination import commands, engine
+    from harness_core.coordination.store import Store, actor_for_thread
+
+    store = Store(paths.resolve(), workspace)
+    lead = actor_for_thread("outgoing")
+    commands.initialize(store, lead, name="Demo")
+    for tid, owner in (("unit", lead), ("another", actor_for_thread("assistant"))):
+        engine.execute(
+            store,
+            lead,
+            {
+                "op": "work",
+                "id": tid,
+                "generation": 1,
+                "request": "start-" + tid,
+                "objective": "Review",
+                "done_when": "Complete",
+                "owner": owner,
+            },
+        )
+    check = run("--check", expected=3)
+    assert {"team:unit", "actor-" + actor_for_thread("assistant")} <= {
+        r["subject"] for r in check["reasons"]
+    }
+    assert run(
+        "--check",
+        "--carry",
+        "team:unit",
+        "--in-flight",
+        "actor-" + actor_for_thread("assistant"),
+    )["safe"]
+
+
+def test_clean_unmerged_checkout_requires_owner(
+    workspace: Path, run: Callable[..., Row]
+) -> None:
+    init(workspace)
+    linked = workspace.parent / "other" / "linked"
+    git(workspace, "worktree", "add", "-qb", "topic", str(linked))
+    try:
+        (linked / "new.md").write_text("candidate")
+        git(linked, "add", "--", "new.md")
+        git(linked, "commit", "-qm", "change")
+        cfg = paths.resolve()
+        own = radar.current_actor()
+        radar.claim_paths(cfg, linked, own, ["new.md"])
+        assert "self_worktree" in {
+            r["code"] for r in run("--check", expected=3)["reasons"]
+        }
+        radar.release_paths(cfg, linked, own.thread_id)
+        radar.claim_paths(
+            cfg, linked, radar.Actor("worker", "agent", False), ["new.md"]
+        )
+        assert "peer_not_listed" in {
+            r["code"] for r in run("--check", expected=3)["reasons"]
+        }
+        assert run("--check", "--in-flight", "worker")["safe"]
+    finally:
+        git(workspace, "worktree", "remove", str(linked))
+
+
+def test_unsafe_notes_no_publish_or_cadence_reset(
+    workspace: Path, run: Callable[..., Row], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import watchdog
+
+    cfg = paths.resolve()
+    me = radar.current_actor()
+    watchdog.record_observation(
+        cfg, workspace, me, kind="command", boundary="verify", now=100
+    )
+    notes = json.dumps(dict.fromkeys(handoff.NOTES, "none"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(notes))
+    prepared = run("--lead", "--notes", "-")
+    target = cfg.state / prepared["saved_path"]
+    before = watchdog.thread_slot(cfg, me.thread_id).read_bytes()
+    locks.acquire_lock(cfg, workspace, me, "deploy")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(notes))
+    denied = run("--lead", "--notes", "-", expected=3)
+    assert (
+        not denied["ok"]
+        and not denied["safe_point"]["safe"]
+        and "saved_path" not in denied
+    )
+    assert (
+        handoff.latest_packet(cfg, workspace) == target
+        and len(list(target.parent.glob("*.md"))) == 1
+    )
+    assert watchdog.thread_slot(cfg, me.thread_id).read_bytes() == before
+    assert (
+        telemetry.summarize(cfg, workspace=workspace)["handoff"]["packets_written"] == 1
+    )
+    assert not run("--lead", expected=3)["ok"]
+    for _ in range(9):
+        draft = run("--lead", "--draft")
+        assert draft["draft"] and draft["ok"]
+    assert (
+        handoff.latest_packet(cfg, workspace) == target
+        and len(list(target.parent.glob("*.md"))) == 8
+    )
+
+
+def test_policy_and_remote_disclosure(workspace: Path, run: Callable[..., Row]) -> None:
+    (workspace / ".harness.toml").write_text("[handoff]\nunknown=2\n")
+    assert not run("--check", expected=3)["safe"]
+    (workspace / ".harness.toml").unlink()
+    init(workspace)
+    fetched = workspace / ".git/FETCH_HEAD"
+    fetched.write_text("test")
+    t = time.time() - 30
+    os.utime(fetched, (t, t))
+    result = run("--check")
+    assert result["safe"] and result["scope"] == "local"
+    assert result["remote"][0]["verified"] is False
+    assert result["remote"][0]["last_fetch_age_s"] >= 29
+
+
+def test_latest_work_event_uses_index(workspace: Path) -> None:
+    cfg = paths.resolve()
+    seed_work(workspace, 1)
+    with work.open_db(cfg, workspace, write=True) as db:
+        db.execute(
+            """INSERT INTO work_events(work_id,kind,created_at)
+                      SELECT 'W0','note',3 FROM json_each(?)""",
+            (json.dumps(list(range(1000))),),
+        )
+    traced: list[str] = []
+    connect = sqlite3.connect
+
+    def track(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(traced.append)
+        return db
+
+    with patch("sqlite3.connect", side_effect=track):
+        row = handoff._open_work(cfg, workspace, 4, False)[0]  # pyright: ignore[reportPrivateUsage]
+    assert row["between"]
+    query = next(q for q in traced if "AS lifecycle" in q)
+    with work.open_db(cfg, workspace) as db:
+        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + query)]
+    print(plan)
+    assert not any("TEMP B-TREE" in detail for detail in plan)
+    assert any("work_events_lifecycle" in detail for detail in plan)

@@ -562,6 +562,7 @@ def build_work_handoff(
     ruleset: leak.Ruleset | None = None,
     now: int | None = None,
     mode: Literal["work", "lead", "check"] = "work",
+    draft: bool = False,
     in_flight: Sequence[str] = (),
     carry: Sequence[str] = (),
     notes: Mapping[str, str] | None = None,
@@ -576,7 +577,7 @@ def build_work_handoff(
             mode not in ("lead", "check")
             or work_id
             or raw_targets
-            or (mode == "check" and (notes is not None or source is not None))
+            or (mode == "check" and (notes is not None or source is not None or draft))
         ):
             raise HarnessError("handoff_invalid_selection")
         if notes is not None and (
@@ -600,9 +601,13 @@ def build_work_handoff(
         peers, carried = set(in_flight), set(carry)
         for owner in ctx["threads"]:
             owner["in_flight"] = owner["thread_id"] in peers
-        for item in ctx["work"]:
+        for item in (*ctx["work"], *ctx["tasks"]):
             item["carried"] = item["id"] in carried
-        ctx.update(notes=notes, safe_point=verdict)
+        ctx.update(
+            notes=notes,
+            safe_point=verdict,
+            draft=draft or notes is None or not verdict["safe"],
+        )
         markdown = handoff.render(ctx, verdict, notes)
         hits = _handoff_hits(ws, ctx, markdown, markdown, (), ruleset)
         if hits:
@@ -614,17 +619,17 @@ def build_work_handoff(
                 "context": None,
             }
         return {
-            "ok": True,
+            "ok": bool(verdict["safe"] or draft),
             "mode": mode,
             "leak_hits": [],
             "workspace": ws.name,
             "work_id": "",
-            "draft": notes is None or not verdict["safe"],
+            "draft": ctx["draft"],
             "safe_point": verdict,
             "markdown": markdown,
             "context": ctx,
         }
-    if in_flight or carry or notes is not None or source is not None:
+    if in_flight or carry or notes is not None or source is not None or draft:
         raise HarnessError("handoff_invalid_selection")
     ctx = build_work_context(
         config, ws, actor, raw_targets=raw_targets, work_id=work_id, full=False, now=now

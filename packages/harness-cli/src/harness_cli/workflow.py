@@ -1467,14 +1467,19 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         action="append",
         default=[],
         metavar="THREAD_ID",
-        help="Acknowledge this live peer's edits (repeatable).",
+        help="Account for a peer holding claims, work or tasks (repeatable).",
+    )
+    ho_p.add_argument(
+        "--draft",
+        action="store_true",
+        help="Save an explicitly unprepared lead draft even if local checks fail.",
     )
     ho_p.add_argument(
         "--carry",
         action="append",
         default=[],
         metavar="WORK_ID",
-        help="Hand over this verified or submitted item (repeatable).",
+        help="Carry an open work ID, task:ID or team:ID (repeatable).",
     )
     ho_p.add_argument(
         "--notes",
@@ -1850,8 +1855,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             )
         if not (opts.lead or opts.check) and (opts.in_flight or opts.carry):
             cli.error("--in-flight and --carry require --lead or --check.")
-        if opts.notes and not opts.lead:
-            cli.error("--notes requires --lead.")
+        if (opts.notes or opts.draft) and not opts.lead:
+            cli.error("--notes and --draft require --lead.")
         source = None
         if opts.lead:
             try:
@@ -1870,6 +1875,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 raw_targets=_split_csv(opts.files),
                 ruleset=ruleset,
                 mode="lead" if opts.lead else "check" if opts.check else "work",
+                draft=opts.draft,
                 in_flight=opts.in_flight,
                 carry=opts.carry,
                 notes=handoff.parse_notes(sys.stdin.read()) if opts.notes else None,
@@ -1883,7 +1889,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             if as_json:
                 print(json.dumps(ho))
             else:
-                print("SAFE" if ho["safe"] else "UNSAFE " + json.dumps(ho["reasons"]))
+                print(handoff.describe_verdict(ho))
             return 0 if ho["safe"] else 3
         if opts.lead and ho["ok"]:
             target = handoff.save_packet(config, ws, ho)
@@ -1891,6 +1897,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             watchdog.record_packet(config, ws, actor, ho)
         if as_json:
             print(json.dumps(ho, indent=2))
+        elif not ho["ok"] and ho.get("safe_point"):
+            print(handoff.describe_verdict(ho["safe_point"]))
         elif not ho["ok"]:
             print("Handoff withheld by leak screening.", file=sys.stderr)
         else:

@@ -420,6 +420,8 @@ CREATE TABLE IF NOT EXISTS work_events(
   created_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS work_events_work ON work_events(work_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS work_events_lifecycle ON work_events(work_id, id DESC)
+  WHERE kind IN ('verify','submit','land','done','closed_unverified');
 """
 
 
