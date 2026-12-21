@@ -1791,11 +1791,13 @@ def land_check(
     verify_steps: list[dict[str, Any]] = []
     receipt_hit = False
     coverage = None
-    if existing and use_receipt and safe_comparison:
+    if (existing or (strict and targets)) and use_receipt and safe_comparison:
         if strict and not collisions:
             from harness_core.strict_verification import StrictCheck
 
-            coverage = StrictCheck(config, ws, targets, grouped, submit=submitting)
+            # Deletions belong to the receipt tree, but only existing paths
+            # participate in test selection, including the new side of a rename.
+            coverage = StrictCheck(config, ws, existing, grouped, submit=submitting)
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         review_receipt = receipts_mod.latest_review_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha

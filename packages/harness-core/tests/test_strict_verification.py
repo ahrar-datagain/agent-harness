@@ -519,3 +519,55 @@ def test_direct_import_is_bound_to_the_executing_repository(
     ]
     assert "right/test_contract.py" in result["actionable_failures"][0]["fix"]
     assert _invoke(capsys, repo, *args, "right/test_contract.py", expected=0)["ok"]
+
+
+@pytest.mark.parametrize("entry", ["land", "submit", "claim", "rename", "only"])
+def test_removed_target_needs_no_mapping(
+    repo: Path, capsys: pytest.CaptureFixture[str], entry: str
+) -> None:
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.org")
+    (repo / ".git/info/exclude").write_text(".venv\n")
+    src = repo / "src"
+    src.mkdir()
+    keep, gone = "src/keep.py", "src/gone.py"
+    for filename in (keep, gone):
+        (repo / filename).write_text("value = 1\n")
+    (src / "test_keep.py").write_text("def test_keep():\n    pass\n")
+    (src / "test_old.py").write_text(
+        "import gone\nraise AssertionError('not selected')\n"
+    )
+    git(repo, "add", "--", "src", "pytest.ini")
+    git(repo, "commit", "-qm", "base")
+    selected = [gone] if entry == "only" else [keep, gone]
+    if entry == "submit":
+        _work_item(repo, selected)
+    if entry == "claim":
+        radar.claim_paths(paths.resolve(), repo, radar.current_actor(), selected)
+    if entry == "rename":
+        git(repo, "mv", "--", gone, "src/new.py")
+        (src / "test_new.py").write_text("def test_new():\n    pass\n")
+        selected.append("src/new.py")
+    else:
+        git(repo, "rm", "-q", "--", gone)
+    if entry != "only":
+        (repo / keep).write_text("value = 2\n")
+    if entry == "submit":
+        result = _invoke(
+            capsys, repo, "work", "submit", "sample", "--strict", expected=0
+        )["land_check"]
+    else:
+        args = [] if entry == "claim" else selected
+        result = _invoke(capsys, repo, "land-check", "--strict", *args, expected=0)
+    assert result["missing"] == [gone] and set(result["targets"]) == set(selected)
+    assert not result["actionable_failures"]
+    assert result["receipt"]["run_tests"] == (entry != "only")
+    assert (
+        result["receipt"]["tree_sha"]
+        == receipts.compute_tree_fingerprint(repo, selected).tree_sha
+    )
+    if entry == "rename":
+        (src / "test_new.py").unlink()
+        blocked = _invoke(capsys, repo, "land-check", "--strict", *selected, expected=3)
+        assert [f["path"] for f in blocked["actionable_failures"]] == ["src/new.py"]
