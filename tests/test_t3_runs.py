@@ -447,3 +447,88 @@ def test_bad_row_and_changed_identity(
         assert db.execute("SELECT ordinal FROM runs WHERE run_id='r'").fetchone() == (
             1,
         )
+
+
+def test_owned_source(ledger: Path) -> None:
+    assert t3_runs.status() == "ok"
+    assert t3_runs.model_at("t", NOW) == ("local", "actual", "executed")
+    assert t3_runs.source_id(b"test") == t3_runs.source_id(b"test")
+
+
+@pytest.mark.parametrize("part", ["home", "userdata", "file"])
+@pytest.mark.parametrize("problem", ["linked", "foreign_owner"])
+def test_untrusted_source(
+    ledger: Path, part: str, problem: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import stat
+
+    from harness_core.errors import HarnessError
+
+    home = ledger.parent.parent
+    target = {"home": home, "userdata": ledger.parent, "file": ledger}[part]
+    if problem == "linked":
+        if target == home:
+            link = home / "linked-home"
+            link.symlink_to(home, target_is_directory=True)
+            monkeypatch.setenv("T3CODE_HOME", str(link))
+        else:
+            moved = target.rename(home / "moved")
+            target.symlink_to(moved, target_is_directory=part == "userdata")
+    else:
+        original = Path.lstat
+
+        def foreign_owner(path: Path) -> os.stat_result:
+            info = original(path)
+            if path != target:
+                return info
+            values = list(info)
+            values[stat.ST_UID] = os.geteuid() + 1
+            return os.stat_result(values)
+
+        monkeypatch.setattr(Path, "lstat", foreign_owner)
+
+    def unexpected_open(*args: object, **kwargs: object) -> None:
+        pytest.fail("SQLite must not be opened for an untrusted source")
+
+    monkeypatch.setattr(sqlite3, "connect", unexpected_open)
+    assert t3_runs.status() == "source_missing"
+    assert t3_runs.model_at("t", NOW) is None
+    with pytest.raises(HarnessError, match="t3_run_source_missing"):
+        t3_runs.source_id(b"test")
+
+
+def test_aliased_file(ledger: Path) -> None:
+    from harness_core.errors import HarnessError
+
+    ledger.with_name("second-name").hardlink_to(ledger)
+    assert t3_runs.status() == "source_missing"
+    with pytest.raises(HarnessError, match="t3_run_source_missing"):
+        t3_runs.source_id(b"test")
+
+
+def test_sync_discards_unsafe_models(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import selection
+
+    monkeypatch.setattr(selection, "now_seconds", lambda: NOW.timestamp() + 100)
+    _populate(ledger, 3)
+    with closing(sqlite3.connect(ledger)) as db:
+        db.execute(
+            """UPDATE orchestration_v2_projection_runs
+                      SET payload_json=json_set(payload_json,'$.modelSelection.model',?,'$.activeAttemptId','a')
+                      WHERE run_id='r2'""",
+            ("one/two/three",),
+        )
+        db.execute(
+            """UPDATE orchestration_v2_projection_provider_turns
+                      SET payload_json=json_set(payload_json,'$.model',?)
+                      WHERE run_attempt_id='b'""",
+            ("m" * 4096,),
+        )
+        db.commit()
+    result = selection.sync()
+    assert result["rows_not_accepted"] == 2
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        assert db.execute("SELECT run_id FROM runs").fetchall() == [("r",)]

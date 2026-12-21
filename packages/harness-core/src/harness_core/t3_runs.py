@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -87,18 +88,38 @@ def _deny(*_: object) -> int:
     return sqlite3.SQLITE_DENY
 
 
+def _source() -> tuple[Path, os.stat_result]:
+    """Check each component before traversing it. Never change host permissions."""
+    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    if not home.is_absolute():
+        raise HarnessError("t3_run_source_missing")
+    path = home / "userdata" / "statev2.sqlite"
+    uid = os.geteuid()
+    try:
+        for directory in (home, path.parent):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                raise HarnessError("t3_run_source_missing")
+        info = path.lstat()
+    except OSError:
+        raise HarnessError("t3_run_source_missing") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
+        raise HarnessError("t3_run_source_missing")
+    return path, info
+
+
 @contextmanager
 def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
     """Deny even allowlisted columns outside the adapter's fixed statements."""
-    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
-    path = home / "userdata" / "statev2.sqlite"
-    if not path.is_absolute() or not path.is_file() or path.is_symlink():
-        raise HarnessError("t3_run_source_missing")
+    path, info = _source()
     with closing(
         sqlite3.connect(
             path.as_uri() + "?mode=ro", uri=True, timeout=0.25, cached_statements=0
         )
     ) as db:
+        # SQLite accepts a pathname. Detect a replacement before the first query.
+        if not os.path.samestat(info, _source()[1]):
+            raise HarnessError("t3_run_source_missing")
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
@@ -475,14 +496,8 @@ def read_page(
 
 
 def source_id(salt: bytes) -> str:
-    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
-    try:
-        info = (home / "userdata" / "statev2.sqlite").stat()
-        return hashlib.sha256(
-            salt + f"{info.st_dev}:{info.st_ino}".encode()
-        ).hexdigest()
-    except OSError:
-        raise HarnessError("t3_run_source_missing") from None
+    _, info = _source()
+    return hashlib.sha256(salt + f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()
 
 
 def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
