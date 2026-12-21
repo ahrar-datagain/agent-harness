@@ -4,43 +4,56 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from graphlib import CycleError, TopologicalSorter
+from typing import cast
+
+from harness_core.errors import HarnessError
 
 from . import focus, measurement
 from .store import Doc, Store, canonical, key, positive, require
 
-# Compute revisions from authoritative inputs at read time. A publication is one
-# write regardless of subscriber count. Include a task's direct prerequisites as
-# roots too, so we can independently check their proof against all their inputs.
-# A late proof of an ancestor changes every dependent stamp, never its siblings'.
-_GRAPH = """
-WITH RECURSIVE page(id) AS MATERIALIZED ({select_ids}),
-roots(id) AS (
- SELECT id FROM page UNION SELECT r.upstream FROM page CROSS JOIN requires r ON r.task=page.id
-),
-reach(root,id) AS (
- SELECT id,id FROM roots UNION
- SELECT g.root,d.upstream FROM reach g JOIN requires d ON d.task=g.id
-),
-versions(id,version) AS (
- SELECT r.root, max(max(t.seq,coalesce(f.seq,0),
-    CASE WHEN r.id!=r.root THEN coalesce(p.reviewed,p.submitted,0) ELSE 0 END))
- FROM reach r JOIN tasks t ON t.id=r.id LEFT JOIN needs u ON u.task=t.id
- LEFT JOIN topics f ON f.id=u.topic LEFT JOIN proofs p ON p.task=t.id
- GROUP BY r.root
-),
-ready(id,version,proved) AS MATERIALIZED (
- SELECT v.id,v.version,coalesce(p.version=v.version AND p.verdict='pass' AND p.judge IS NOT NULL AND p.author=t.owner
-    AND t.hold IS NULL AND NOT t.cancelled,0)
- FROM versions v JOIN tasks t ON t.id=v.id LEFT JOIN proofs p ON p.task=v.id
-),
-blocked(task,waiting) AS MATERIALIZED (
- SELECT r.task,json_group_array(r.upstream) FROM page
- CROSS JOIN requires r ON r.task=page.id
- CROSS JOIN ready a ON a.id=r.upstream
- WHERE a.proved=0 GROUP BY r.task
+# Deduplicate by id before joining any input. A diamond or chain must not
+# produce a separate copy of the same ancestor for each page root. Keep the
+# edges separate from topic aggregation to avoid a topics x prerequisites join.
+_INPUTS = """
+WITH RECURSIVE page_inputs(id) AS MATERIALIZED (
+ SELECT value FROM json_each(:page)
+ UNION SELECT r.upstream FROM page_inputs d CROSS JOIN requires r ON r.task=d.id
 )
-SELECT t.*,coalesce(b.waiting,'[]') waiting,v.version,v.proved,p.version proof_version,p.author,p.submitted,p.reviewed,
+SELECT t.id,max(t.seq,coalesce(max(f.seq),0)),coalesce(p.reviewed,p.submitted,0),
+       CASE WHEN p.verdict='pass' AND p.judge IS NOT NULL AND p.author=t.owner
+         AND t.hold IS NULL AND NOT t.cancelled THEN p.version END,
+       t.input_pins,NULL
+ FROM page_inputs d CROSS JOIN tasks t ON t.id=d.id
+ LEFT JOIN proofs p ON p.task=t.id LEFT JOIN needs u ON u.task=t.id
+ LEFT JOIN topics f ON f.id=u.topic GROUP BY t.id
+UNION ALL
+SELECT r.task,NULL,NULL,NULL,NULL,r.upstream FROM page_inputs d CROSS JOIN requires r ON r.task=d.id
+"""
+
+
+@dataclass(slots=True)
+class _Input:
+    version: int
+    publication: int
+    passed_at: int | None
+
+
+class GraphError(HarnessError):
+    """Only wide readers can receive repair IDs, never private ancestor text."""
+
+    def __init__(self, kind: str, names: Iterable[str], *, wide: bool):
+        super().__init__("team_graph_" + kind)
+        self.task_ids = list(dict.fromkeys(key(n) for n in names)) if wide else []
+
+
+_GRAPH = """
+WITH page(id) AS MATERIALIZED ({select_ids})
+SELECT t.*,p.version proof_version,p.author,p.submitted,p.reviewed,
        retired.actor IS NOT NULL owner_retired, retired_judge.actor IS NOT NULL judge_retired,
        writer_label.label owner_label, judge_label.label reviewer_label,
        released.task IS NOT NULL claims_released,
@@ -58,8 +71,7 @@ SELECT t.*,coalesce(b.waiting,'[]') waiting,v.version,v.proved,p.version proof_v
        json_extract(result_event.detail,'$.stance') review_stance,
        json_extract(result_event.detail,'$.evidence') review_evidence,
        {projection}
- FROM page JOIN tasks t ON t.id=page.id JOIN ready v ON v.id=t.id
- LEFT JOIN blocked b ON b.task=t.id
+ FROM page JOIN tasks t ON t.id=page.id
  LEFT JOIN retired ON retired.actor=t.owner
  LEFT JOIN retired retired_judge ON retired_judge.actor=t.reviewer
  LEFT JOIN released ON released.task=t.id
@@ -250,27 +262,17 @@ class View:
             },
         )
 
-    def _check_pins(self, roots: list[str]) -> set[str]:
-        if not self.meta["tenant"]:
+    def _check_pins(self, pinned: dict[str, str]) -> set[str]:
+        if not pinned:
             return set()
         from harness_core import decisions, leak
 
-        # Independently recorded evidence may be invalidated in the formal
-        # decision store without a task edit. Re-read all pins in one snapshot.
-        records = self.db.execute(
-            """
-          WITH RECURSIVE tree(root,id) AS (
-            SELECT value,value FROM json_each(?) UNION
-            SELECT tree.root,r.upstream FROM tree JOIN requires r ON r.task=tree.id
-          ) SELECT tree.root,t.input_pins FROM tree JOIN tasks t ON t.id=tree.id
-            WHERE t.input_pins!='[]'""",
-            (canonical(roots),),
-        )
-        refs = [
-            (row["root"], decisions.VersionRef.from_dict(pin))
-            for row in records
-            for pin in json.loads(row["input_pins"])
-        ]
+        # A reference may be pinned on several tasks. Check its current
+        # decision exactly once, then propagate gaps through the graph.
+        refs: dict[decisions.VersionRef, list[str]] = defaultdict(list)
+        for name, raw in pinned.items():
+            for value in json.loads(raw):
+                refs[decisions.VersionRef.from_dict(value)].append(name)
         if not refs:
             return set()
         conf = self.store.config
@@ -286,16 +288,83 @@ class View:
             denylist=policy,
             clock=self.store.timer,
         )
-        views = ds.check_many(tuple(pin for _, pin in refs))
+        views = ds.check_many(tuple(refs))
         return {
-            root
-            for (root, _), v in zip(refs, views, strict=True)
-            if v.status != "current" or v.gaps
+            name
+            for names, view in zip(refs.values(), views, strict=True)
+            if view.status != "current" or view.gaps
+            for name in names
         }
+
+    def _graph_rows(self, query: str, params: Doc) -> list[Doc]:
+        """Load the selected records without exposing ancestors to the caller."""
+        cur = self.db.cursor()
+        cur.row_factory = None
+        cur.execute(self.graph(query), params)
+        columns = tuple(col[0] for col in cur.description)
+        return [dict(zip(columns, x, strict=True)) for x in cur]
+
+    def _resolve_inputs(self, rows: list[Doc]) -> None:
+        """Reduce each reachable task once, including private prerequisites."""
+        if not rows:
+            return
+        cur = self.db.cursor()
+        cur.row_factory = None
+        nodes: dict[str, _Input] = {}
+        parents: dict[str, list[str]] = defaultdict(list)
+        pinned: dict[str, str] = {}
+        page = canonical([t["id"] for t in rows])
+        for name, version, publication, passed, pins, upstream in cur.execute(
+            _INPUTS, {"page": page}
+        ):
+            if upstream is not None:
+                parents[name].append(upstream)
+            else:
+                nodes[name] = _Input(version, publication, passed)
+                if self.meta["tenant"] and pins != "[]":
+                    pinned[name] = pins
+
+        for child, inputs in parents.items():
+            for upstream in inputs:
+                if upstream not in nodes:
+                    raise GraphError("missing", (child, upstream), wide=self.wide)
+
+        stale = self._check_pins(pinned)
+        try:
+            for child in TopologicalSorter(parents).static_order():
+                node = nodes[child]
+                for upstream in parents.get(child, ()):
+                    base = nodes[upstream]
+                    # A review advances consumers, never its own input version.
+                    node.version = max(node.version, base.version, base.publication)
+                    if upstream in stale:
+                        stale.add(child)
+        except CycleError as exc:
+            raise GraphError(
+                "cycle", cast(list[str], exc.args[1]), wide=self.wide
+            ) from None
+
+        for row in rows:
+            name = row["id"]
+            node = nodes[name]
+            row["version"] = node.version
+            row["proved"] = int(node.passed_at == node.version)
+            row["after"] = sorted(parents.get(name, ()))
+            row["waiting"] = [
+                parent
+                for parent in row["after"]
+                if nodes[parent].passed_at != nodes[parent].version
+            ]
+            row["stale_evidence"] = name in stale
 
     def withheld(self, proposals: set[str]) -> set[str]:
         """A simultaneous lead role or another visible task cannot reveal a proposal."""
+        return self._resolve_scope([], proposals)
+
+    def _resolve_scope(self, rows: list[Doc], proposals: set[str]) -> set[str]:
+        """Use one evidence snapshot for the page and off-page review checks."""
         if not proposals:
+            self._resolve_inputs(rows)
             return set()
         # Evaluate all reviewer tasks sharing these proposals together, using
         # the same transitive versions as a task brief, even off this page.
@@ -306,20 +375,14 @@ class View:
             query += """ UNION SELECT n.task FROM json_each(:topics) j
                 JOIN needs n ON n.topic=j.value JOIN tasks t ON t.id=n.task
                 JOIN mandates w ON w.task=t.id WHERE t.owner=:me AND NOT t.cancelled AND w.next_due IS NULL"""
-        candidates = [
-            dict(t)
-            for t in self.db.execute(
-                self.graph(query),
-                {"topics": canonical(sorted(proposals)), "me": self.actor},
-            )
-        ]
-        if not candidates:
-            return set()
-        stale = self._check_pins([t["id"] for t in candidates])
+        candidates = self._graph_rows(
+            query, {"topics": canonical(sorted(proposals)), "me": self.actor}
+        )
+        self._resolve_inputs(rows + candidates)
         blocked = [
             t["id"]
             for t in candidates
-            if t["id"] in stale
+            if t["stale_evidence"]
             or (
                 not self.first_recorded(t)
                 if t["owner"] == self.actor
@@ -469,40 +532,14 @@ class View:
         return self._hydrate(query, {"ids": canonical(ids), "actor": self.actor})
 
     def _hydrate(self, query: str, params: Doc) -> list[Doc]:
-        # sqlite3.Row looks up each name by a linear scan. Decode this wide
-        # projection by ordinal once instead of paying that cost per field.
-        cur = self.db.cursor()
-        cur.row_factory = None
-        cur.execute(self.graph(query), params)
-        names = tuple(col[0] for col in cur.description)
-        rows: list[Doc] = [dict(zip(names, x, strict=True)) for x in cur.fetchall()]
+        rows = self._graph_rows(query, params)
         if not rows:
             return []
         ids = [t["id"] for t in rows]
         batch = canonical(ids)
         grouped = {t["id"]: t for t in rows}
-        stale = self._check_pins(ids)
         for t in rows:
-            self.projection(t)
-            t["waiting"] = sorted(json.loads(t["waiting"]))
             t["needs"] = []
-            t["after"] = []
-            t["claims"] = []
-            t["pending"] = []
-            t["proposals"] = []
-            t["counts"] = json.loads(t["counts"]) if t["counts"] else None
-            t["stale_evidence"] = t["id"] in stale
-            t["current_proof"] = (
-                t["proof_version"] == t["version"]
-                and t["author"] == t["owner"]
-                and not t["stale_evidence"]
-            )
-            t["active_failure"] = self.failed_review(t)
-            t["blind"] = t["reviewer"] == self.actor and (
-                not (t["current_proof"] or t["active_failure"])
-                or not t["assessment"]
-                or t["judge"] not in (None, self.actor)
-            )
         # A fact with a thousand consumers should cross the SQLite boundary
         # once. Only collect the edge IDs for the caller's visible page.
         for x in self.db.execute(
@@ -528,15 +565,32 @@ class View:
             }
             for name in recipients:
                 grouped[name]["needs"].append(item)
-        hidden = self.withheld(
+        hidden = self._resolve_scope(
+            rows,
             {
                 m["id"]
                 for t in rows
                 for m in t["needs"]
                 if m["origin"] in ("proposal", "decision", "constraint")
-            }
+            },
         )
         for t in rows:
+            self.projection(t)
+            t["claims"] = []
+            t["pending"] = []
+            t["proposals"] = []
+            t["counts"] = json.loads(t["counts"]) if t["counts"] else None
+            t["current_proof"] = (
+                t["proof_version"] == t["version"]
+                and t["author"] == t["owner"]
+                and not t["stale_evidence"]
+            )
+            t["active_failure"] = self.failed_review(t)
+            t["blind"] = t["reviewer"] == self.actor and (
+                not (t["current_proof"] or t["active_failure"])
+                or not t["assessment"]
+                or t["judge"] not in (None, self.actor)
+            )
             t["needs"] = [
                 {"id": m["id"], "seq": m["seq"], "origin": "withheld"}
                 if m["origin"] in ("proposal", "decision", "constraint")
@@ -544,12 +598,6 @@ class View:
                 else m
                 for m in t["needs"]
             ]
-        for x in self.db.execute(
-            """SELECT r.task,r.upstream FROM json_each(?) j JOIN requires r ON r.task=j.value
-             ORDER BY r.task,r.upstream""",
-            (batch,),
-        ):
-            grouped[x["task"]]["after"].append(x["upstream"])
         self.claims_and_questions(batch, grouped)
         for x in self.db.execute(
             """WITH page AS MATERIALIZED (SELECT key AS id,value AS version FROM json_each(?))

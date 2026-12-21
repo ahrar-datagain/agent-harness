@@ -34,7 +34,7 @@ from harness_core.coordination.store import (
     session,
     unique,
 )
-from harness_core.coordination.view import View
+from harness_core.coordination.view import GraphError, View
 from harness_core.errors import HarnessError
 from harness_guardd import team_gate
 
@@ -78,6 +78,8 @@ HELP = {
     "extend": "Extend the review window as the active lead (same generation) or operator.",
 }
 SUGGESTIONS = {
+    "graph_cycle": "Prerequisites form a cycle. Ask the lead to check the affected tasks.",
+    "graph_missing": "A prerequisite is missing. Ask the lead to check the affected tasks.",
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
     "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
     "claim_conflict": "An active task holds a requested resource. Coordinate the overlap with its owner before editing. Unrelated work can continue.",
@@ -828,6 +830,11 @@ def run(argv: Sequence[str]) -> int:
             canonical(
                 {
                     "code": code,
+                    **(
+                        {"task_ids": exc.task_ids}
+                        if isinstance(exc, GraphError) and exc.task_ids
+                        else {}
+                    ),
                     "hint": SUGGESTIONS.get(
                         code[5:], "Check the project, assignment and command fields."
                     ),
