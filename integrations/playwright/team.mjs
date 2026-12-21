@@ -17,6 +17,25 @@ function team(thread, ...args) {
     env: { HOME: home, T3CODE_THREAD_ID: thread, PATH: process.env.PATH },
   });
 }
+async function checkPrompt(page, font) {
+  const prompt = page.locator("#details .prompt");
+  const box = await prompt.boundingBox();
+  const action = await prompt.locator("h3 + p").boundingBox();
+  const viewport = page.viewportSize();
+  const scrollY = await page.evaluate(() => window.scrollY);
+  const geometry = JSON.stringify({ font, viewport, scrollY, prompt: box, action });
+  assert.equal(scrollY, 0, geometry);
+  assert(box && box.y < 740, `Next action must start above 740px: ${geometry}`);
+  assert(
+    action &&
+      action.height > 0 &&
+      action.y >= 0 &&
+      action.y + action.height <= viewport.height &&
+      action.x >= 0 &&
+      action.x + action.width <= viewport.width,
+    `First action must fit before scrolling: ${geometry}`,
+  );
+}
 async function check(browser, width, report) {
   const ctx = await browser.newContext({ viewport: { width, height: 850 }, serviceWorkers: "block" });
   try {
@@ -39,7 +58,19 @@ async function check(browser, width, report) {
     assert.match(await page.locator("#subtitle").innerText(), /Snapshot/);
     if (width <= 720) {
       assert.equal(await page.locator("#list").isVisible(), false);
-      assert((await page.locator("#details .prompt").boundingBox()).y < 740);
+      await checkPrompt(page, "default");
+      if (width === 320) {
+        // Wider system fonts wrap the owner and reviewer onto separate lines.
+        const style = await page.addStyleTag({
+          content: 'body { font-family: "DejaVu Sans", Verdana, system-ui; }',
+        });
+        const [owner, reviewer] = await page.locator("#details .stack > span").evaluateAll(
+          (labels) => labels.map((label) => label.getBoundingClientRect().top),
+        );
+        assert(reviewer > owner, "Wide-font control did not wrap the two assignees");
+        await checkPrompt(page, "wide");
+        await style.evaluate((node) => node.remove());
+      }
       await page.getByRole("button", { name: /^Show tasks/ }).click();
       assert(await page.locator("#list").isVisible());
     }
