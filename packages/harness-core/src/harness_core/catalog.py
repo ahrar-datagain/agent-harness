@@ -22,6 +22,10 @@ DEFAULT_MAX_AGE_HOURS: Final = 24
 _IMPLICIT: Final = ("codex", "claudeAgent")
 _INSTANCE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 _TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
+# Model or namespace/model. The longest observed token was 28 characters.
+_MAX_IDENTIFIER = 96
+_MAX_TOKEN = 64
+_MAX_NAMESPACES = 1
 _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
 _SNAPSHOT = re.compile(r"-([0-9]{8}|(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2})$")
 EFFORT_IDS: Final = frozenset(
@@ -35,7 +39,11 @@ type Report = dict[str, Any]
 
 
 def _identifier(value: str) -> bool:
-    return all(_TOKEN.fullmatch(part) for part in value.split("/"))
+    if len(value) > _MAX_IDENTIFIER or value.count("/") > _MAX_NAMESPACES:
+        return False
+    return all(
+        len(part) <= _MAX_TOKEN and _TOKEN.fullmatch(part) for part in value.split("/")
+    )
 
 
 def valid_selector(instance: str, line: str, effort: str | None = None) -> bool:

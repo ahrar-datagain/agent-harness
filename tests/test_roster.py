@@ -98,6 +98,39 @@ def test_history_and_advice_share_the_resolver_contract() -> None:
     assert len(set(roster_contract.REASONS)) == len(roster_contract.REASONS)
 
 
+@pytest.mark.parametrize(
+    ("identifier", "accepted"),
+    [
+        ("a" * 64, True),
+        ("a" * 65, False),
+        ("a" * 64 + "/b", True),
+        ("a" * 65 + "/b", False),
+        ("a/" + "b" * 65, False),
+        ("a" * 31 + "/" + "b" * 64, True),
+        ("a" * 32 + "/" + "b" * 64, False),
+        ("vendor/sky-2.1-fast", True),
+        ("org/vendor/sky", False),
+        ("src/example/package/file.py", False),
+        pytest.param("x" * 5000, False, id="oversized"),
+    ],
+)
+def test_model_identifier_boundaries(identifier: str, accepted: bool) -> None:
+    from harness_core import catalog
+
+    assert catalog.valid_selector("north", identifier) is accepted
+
+
+@pytest.mark.parametrize("as_alias", [False, True])
+def test_invalid_catalog_identifier_is_not_returned(
+    home: Path, capsys: Capture, as_alias: bool
+) -> None:
+    invalid = "src/example/package/file.py"
+    snapshot(home, model("sky", aliases=[invalid]) if as_alias else model(invalid))
+    result = cli(capsys, "resolve", "north/sky", rc=1)
+    assert result["code"] == "catalog_invalid" and result["target"] is None
+    assert invalid not in json.dumps(result)
+
+
 def test_next_invocation_uses_new_version_descriptor_and_ceiling(
     home: Path, capsys: Capture
 ) -> None:
