@@ -237,21 +237,17 @@ def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
 
 
 def _apply_effort(model: _Model, requested: str) -> str | None:
-    if requested in model.efforts:
-        return requested
-    # Provider-specific tiers are only comparable with the common scale.
-    tiers = _TIERS
-    for extra in (("ultra", "persistent"), ("ultrathink",)):
-        if requested in extra:
-            tiers += extra
-    if (
-        not model.efforts
-        or requested not in tiers
-        or not set(model.efforts).issubset(tiers)
-    ):
+    tier = requested.lower()
+    if tier not in _TIERS:
+        # Native modes may control orchestration or inject a prompt. Never rank them.
+        return requested if requested in model.efforts else None
+    shared = {e.lower(): e for e in model.efforts if e.lower() in _TIERS}
+    if tier in shared:
+        return shared[tier]
+    if not shared:
         return None
-    highest = max(model.efforts, key=tiers.index)
-    return highest if tiers.index(requested) > tiers.index(highest) else None
+    highest = max(shared, key=_TIERS.index)
+    return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
 
 
 @dataclass
@@ -411,7 +407,7 @@ class _Provider:
                     "Choose an offered effort or omit --effort.",
                 )
             target["options"] = {model.option: applied}
-            if applied != effort:
+            if applied.lower() != effort.lower():
                 warnings.append(
                     f"Requested effort {effort} lowered to {applied}, the highest offered."
                 )

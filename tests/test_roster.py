@@ -694,3 +694,47 @@ def test_optional_usage_values(
     assert harness_cli.main(["roster"]) == 0
     text = capsys.readouterr().out
     assert "0% used" in text and ("usage probe unavailable" in text) is expected
+
+
+@pytest.mark.parametrize(
+    ("tiers", "requested", "applied"),
+    [
+        (("low", "high", "ultrathink"), "MAX", "high"),
+        (("low", "high", "max", "persistent"), "HIGH", "high"),
+        (("low", "High", "max", "ultra"), "high", "High"),
+        (("low", "high", "ultrathink"), "ultrathink", "ultrathink"),
+        (("high", "max", "persistent"), "persistent", "persistent"),
+        (("high", "max", "ultra"), "ultra", "ultra"),
+        (("low", "high", "max", "ultra"), "ultrathink", None),
+        (("high", "ultrathink"), "persistent", None),
+        (("low", "high", "max"), "ultra", None),
+        (("low", "high", "max"), "persistent", None),
+        (("low", "high"), "ultrathink", None),
+        (("ultrathink",), "max", None),
+        (("ultrathink",), "ULTRATHINK", None),
+    ],
+)
+def test_shared_tiers_ignore_native_modes(
+    home: Path,
+    capsys: Capture,
+    tiers: tuple[str, ...],
+    requested: str,
+    applied: str | None,
+) -> None:
+    snapshot(home, model("sky-1", "effort", *tiers))
+    result = cli(
+        capsys,
+        "resolve",
+        "north/sky",
+        "--effort",
+        requested,
+        rc=1 if applied is None else 0,
+    )
+    if applied is None:
+        assert result["code"] == "effort_unsupported" and result["target"] is None
+        return
+    assert result["target"]["options"] == {"effort": applied}
+    assert (
+        result["requested_effort"] == requested and result["applied_effort"] == applied
+    )
+    assert bool(result["warnings"]) == (applied.lower() != requested.lower())
