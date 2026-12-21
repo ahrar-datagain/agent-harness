@@ -281,6 +281,7 @@ def cleanup_worktrees_and_branches(
         "skipped_branches": [],
         "removed_folders": [],
         "skipped_folders": [],
+        "pending_siblings": [],
     }
     folders: set[Path] = set()
     report["issues"] = [
@@ -340,8 +341,24 @@ def cleanup_worktrees_and_branches(
             if (not wt_path or t["path"] == str(wt_path))
             and (not only_branch or t["branch"] == only_branch)
         ]
-        if sibling and not candidate_trees:
-            continue
+        if sibling:
+            # One request lands one repository. A second member with its
+            # own work keeps the task folder until that member is landed.
+            member = next(
+                (t for t in repo["worktrees"] if t["path"] == str(wt_path)), None
+            )
+            if member is None:
+                continue
+            if (
+                not candidate_trees
+                or not member["safe_to_remove"]
+                or not member["clean"]
+                or parity.cleanup_contents(
+                    Path(member["path"]), snap["regenerable_dirs"]
+                )[1]
+            ):
+                report["pending_siblings"].append(member)
+                continue
         candidates = [
             b
             for b in repo["branches"]
@@ -515,6 +532,8 @@ def cleanup_worktrees_and_branches(
                 )
             else:
                 report["deleted_branches"].extend(deletions)
+    if task and report["pending_siblings"]:
+        folders.discard(task)
     for folder in folders:
         try:
             if _remove_task_folder(folder):
@@ -769,6 +788,10 @@ def cleanup_details(wb: dict[str, Any]) -> list[str]:
             lines.append(
                 f"  Removed ignored build directories under {removed['path']!r}: {removed['removed_ignored_dirs']!r}"
             )
+    for pending in wb.get("pending_siblings", []):
+        lines.append(
+            f"  Retained sibling {pending['repo']} at {pending['path']!r} for separate landing."
+        )
     for name in ("skipped_branches", "skipped_worktrees"):
         for item in wb.get(name, []):
             if item.get("retained_paths"):

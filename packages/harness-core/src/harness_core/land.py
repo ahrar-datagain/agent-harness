@@ -7,7 +7,7 @@ target (e.g. `origin/qa`) without mutating the working tree during preflight:
 3. Inspects newly added Alembic migrations via AST against the target ref's real linear head
    and produces an exact `down_revision` re-chain plan (or applies it with `--rechain-migrations`).
 4. Runs secret/private leak scan on the full commit range diff and AST architectural sensors.
-5. With `--apply`, safely lands the clean commits via cherry-pick and closes migration slots.
+5. With `--apply`, safely lands the clean commits in one fast-forward after validating the result, then closes migration slots.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import stat
 import subprocess
 import tarfile
 from collections.abc import Callable
@@ -43,7 +44,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
-from harness_core.leak.repository import Repository, lines
+from harness_core.leak.repository import Repository, git, lines
 from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
@@ -211,6 +212,168 @@ def _rechain_text(path: Path, text: str, old_rev: str, new_rev: str) -> str | No
     return new_text
 
 
+def _replay(
+    repo: Path,
+    base: str,
+    target: str,
+    source: str,
+    commits: list[str],
+    predicted: str,
+) -> str:
+    """Prepare a linear integration without changing any ref, working file or the index."""
+    if target == base:
+        return source
+    # Merge the cumulative change at each tip against the same target. Refuse
+    # intermediate conflicts before publishing even the first commit.
+    history = parity.read(
+        repo,
+        "log",
+        "--reverse",
+        "-z",
+        "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B",
+        f"{base}..{source}",
+        "--",
+    ).split(b"\0")
+    if len(history) != 6 * len(commits) + 1 or history[-1]:
+        raise HarnessError("land_invalid_history")
+    parent = target
+    previous = base
+    for index, commit in enumerate(commits):
+        ident, parents, name, email, date, message = history[6 * index : 6 * index + 6]
+        if ident.decode() != commit or parents.decode() != previous:
+            raise HarnessError("land_non_linear_history")
+        tree = predicted
+        if commit != source:
+            tree, conflicts, error = _merge_tree_preview(repo, target, commit)
+            if conflicts or error or not tree:
+                raise HarnessError("land_intermediate_conflict")
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": os.fsdecode(name),
+            "GIT_AUTHOR_EMAIL": os.fsdecode(email),
+            "GIT_AUTHOR_DATE": date.decode(),
+        }
+        parent = (
+            git(repo, "commit-tree", tree, "-p", parent, data=message, env=env)
+            .decode()
+            .strip()
+        )
+        previous = commit
+    return parent
+
+
+def _rechain_candidate(repo: Path, candidate: str, plan: list[dict[str, Any]]) -> str:
+    """Prepare all replacement blobs together in a short-lived private index."""
+    directories = sorted({str(Path(item["path"]).parent) for item in plan})
+    sources = locks.git_alembic_sources(repo, directories, candidate)
+    with TemporaryDirectory(prefix="harness-rechain-") as scratch:
+        root = Path(scratch).resolve(strict=True)
+        names: list[str] = []
+        with fs.SafeDir.open(root) as area:
+            for i, item in enumerate(plan):
+                path = item["path"]
+                if path not in sources:
+                    raise HarnessError("missing_migration_source", paths=[Path(path)])
+                name = f"revision-{i}.py"
+                area.write_new(name, sources[path].encode())
+                if not _rewrite_down_revision(
+                    root / name, item["current_down"], item["target_down"]
+                ):
+                    raise HarnessError("land_rewrite_failed", paths=[Path(path)])
+                names.append(str(root / name))
+        env = {
+            **os.environ,
+            "GIT_INDEX_FILE": str(root / "index"),
+            "GIT_OPTIONAL_LOCKS": "0",
+        }
+        git(repo, "read-tree", candidate, env=env)
+        rows = git(
+            repo,
+            "--literal-pathspecs",
+            "ls-files",
+            "-s",
+            "-z",
+            "--",
+            *directories,
+            env=env,
+        )
+        modes = {
+            os.fsdecode(row.partition(b"\t")[2]): row.partition(b" ")[0]
+            for row in rows.split(b"\0")
+            if row
+        }
+        blobs = git(
+            repo,
+            "hash-object",
+            "-w",
+            "--stdin-paths",
+            data=os.fsencode("\n".join(names) + "\n"),
+            env=env,
+        ).splitlines()
+        updates = b"".join(
+            modes[item["path"]]
+            + b" "
+            + blob
+            + b"\t"
+            + os.fsencode(item["path"])
+            + b"\0"
+            for item, blob in zip(plan, blobs, strict=True)
+        )
+        git(repo, "update-index", "-z", "--index-info", data=updates, env=env)
+        tree = git(repo, "write-tree", env=env).decode().strip()
+        return (
+            git(
+                repo,
+                "commit-tree",
+                tree,
+                "-p",
+                candidate,
+                "-m",
+                "Re-chain Alembic revisions onto the integration head",
+            )
+            .decode()
+            .strip()
+        )
+
+
+def _prepare_candidate(
+    repo: Path,
+    base: str,
+    target: str,
+    source: str,
+    commits: list[str],
+    predicted: str,
+    migrations: dict[str, Any],
+) -> tuple[str, str]:
+    tip = _replay(repo, base, target, source, commits, predicted)
+    if receipts.git_tree_sha_for_commit(repo, tip) != predicted:
+        raise HarnessError("land_integrated_tree_mismatch")
+    if migrations["rechain_needed"]:
+        tip = _rechain_candidate(repo, tip, migrations["rechain_needed"])
+    directories = sorted(
+        {str(Path(item["path"]).parent) for item in migrations["added"]}
+    )
+    for path, (graph, heads) in locks.git_alembic_graphs(
+        repo, directories, tip
+    ).items():
+        if len(heads) != 1 or any(
+            len(parents) > 1 or any(p not in graph for p in parents)
+            for parents in graph.values()
+        ):
+            raise HarnessError("land_non_linear_migrations", paths=[Path(path)])
+        visited: set[str] = set()
+        current = heads
+        while current and current[0] not in visited:
+            visited.add(current[0])
+            current = graph[current[0]]
+        if current or len(visited) != len(graph):
+            raise HarnessError("land_non_linear_migrations", paths=[Path(path)])
+    tree = receipts.git_tree_sha_for_commit(repo, tip)
+    if not tree:
+        raise HarnessError("land_integrated_tree_missing")
+    return tip, tree
+
+
 def _inspect_range_migrations(
     repo: Path, merge_base: str, source_sha: str, into_ref: str
 ) -> dict[str, Any]:
@@ -373,6 +536,7 @@ def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
     if state is None:
         raise HarnessError("parity_scope_unknown")
     state["nested"] = ws != repo
+    state["regenerable_dirs"] = snap["regenerable_dirs"]
     state["config_errors"] = [
         parity.describe(i) for i in snap["issues"] if parity.is_config_error(i["code"])
     ]
@@ -505,39 +669,92 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
     return ""
 
 
-def _catch_up(repo: Path, state: dict[str, Any]) -> str:
+type Edit = tuple[str, int, bytes]
+type Edits = tuple[dict[str, Edit], set[str]]
+
+
+def _peer_file(repo: Path, rel: str, code: str) -> Edit:
+    path = repo / rel
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return code, 0, b""
+    mode = info.st_mode
+    if stat.S_ISLNK(mode):
+        data = os.fsencode(os.readlink(path))
+    elif stat.S_ISREG(mode):
+        data = file_tree.read(path, info, digest=True)
+    else:
+        data = str(file_tree.key(info)).encode()
+    return code, mode, data
+
+
+def _peer_edits(repo: Path) -> Edits:
+    """Capture status, type and content, without descending into ignored build directories."""
+    entries: dict[str, Edit] = {}
+    ignored: set[str] = set()
+    for name, status in parity.dirty_entries(repo, ignored=True):
+        if status == "!!" and name.endswith("/"):
+            ignored.add(name.rstrip("/"))
+        else:
+            # An ignore rule may change. The peer's file must not.
+            code = "??" if status == "!!" else status
+            entries[name] = _peer_file(repo, name, code)
+    return entries, ignored
+
+
+def _preserved(repo: Path, before: Edits) -> bool:
+    prior, hidden = before
+    current, ignored = _peer_edits(repo)
+    for name, entry in prior.items():
+        if name in current:
+            if current.pop(name) != entry:
+                return False
+        elif (
+            entry[0] != "??"
+            or not any(str(p) in ignored for p in Path(name).parents)
+            or _peer_file(repo, name, "??") != entry
+        ):
+            return False
+    return all(
+        entry[0] == "??" and any(str(p) in hidden for p in Path(name).parents)
+        for name, entry in current.items()
+    )
+
+
+def _advance(repo: Path, state: dict[str, Any], tip: str, before: Edits) -> str:
+    """One final ref and edit check followed by one non-forcing root update."""
     if error := _root_error(repo, state):
         return error
-    if parity.read(repo, "rev-parse", "HEAD").decode().strip() != state["head_oid"]:
-        return "Root changed before apply."
-    if not state["line_oid"]:
+    refs = ["HEAD"] + ([state["line"]] if state["line_oid"] else [])
+    expected = [state["head_oid"]] + ([state["line_oid"]] if state["line_oid"] else [])
+    if parity.read(
+        repo, "rev-parse", *refs
+    ).decode().splitlines() != expected or not _preserved(repo, before):
+        return "Root edits or cached line changed before apply. Retry."
+    if tip == state["head_oid"]:
         return ""
-    if (
-        parity.read(repo, "rev-parse", state["line"]).decode().strip()
-        != state["line_oid"]
-    ):
-        return "Cached line changed before apply. Retry."
-    if not state["behind"]:
-        return ""
-    if error := _overlap(repo, state):
-        return error
     proc = _run_git(
-        repo,
-        ["merge", "--ff-only", "--no-overwrite-ignore", state["line_oid"]],
-        timeout=60,
+        repo, ["merge", "--ff-only", "--no-overwrite-ignore", tip], timeout=60
     )
     if proc.returncode:
         return "Fast-forward refused. Inspect with checkout-audit."
-    heads = parity.read(repo, "rev-parse", "HEAD", state["line"]).decode().splitlines()
-    current = dict(parity.dirty_entries(repo))
-    previous = {p: d["code"] for p, d in _root_dirty(state).items()}
+    expected[0] = tip
     if (
-        heads != [state["line_oid"]] * 2
+        parity.read(repo, "rev-parse", *refs).decode().splitlines() != expected
         or not parity.checkout_idle(repo)
-        or previous != current
+        or not _preserved(repo, before)
     ):
         return "Root edits or cached line changed during fast-forward. Inspect with checkout-audit."
     return ""
+
+
+def _catch_up(repo: Path, state: dict[str, Any]) -> str:
+    if state["behind"] and (error := _overlap(repo, state)):
+        return error
+    return _advance(
+        repo, state, state["line_oid"] or state["head_oid"], _peer_edits(repo)
+    )
 
 
 def fast_forward(
@@ -557,6 +774,8 @@ def fast_forward(
         _state(config, workspace, repo),
         "BLOCKED"
         if error
+        else "LINE_UNPUBLISHED"
+        if state.get("line_source") == "line_unpublished"
         else "NO_REMOTE_LINE"
         if not state["line_oid"]
         else "FAST_FORWARDED"
@@ -575,10 +794,23 @@ def _last_apply(
     source_oid: str = "",
     *,
     save: bool = False,
+    branch: str = "",
+    checkout: Path | None = None,
 ) -> bool:
     """One bounded replay marker per target, independent of the removed source."""
     key = "last_apply:" + repo.name
-    value = json.dumps([source, head, source_oid])
+    spellings = {source}
+    if branch:
+        spellings.update((branch, "refs/heads/" + branch))
+    if checkout:
+        spellings.add(str(checkout))
+        if (
+            ws != repo
+            and checkout.name == repo.name
+            and parity.task_folder(checkout.parent, config)
+        ):
+            spellings.add(str(checkout.parent))
+    value = json.dumps([source, head, source_oid, sorted(spellings)])
     with radar.open_db(config, ws, write=save) as conn:
         if conn is None:
             return False
@@ -591,8 +823,11 @@ def _last_apply(
         if not row:
             return False
         saved = json.loads(row["value"])
-        return saved[:2] == [source, head] and (
-            not source_oid or saved[2] == source_oid
+        names = saved[3] if len(saved) > 3 else [saved[0]]
+        return (
+            saved[1] == head
+            and (source in names or os.path.abspath(source) in names)
+            and (not source_oid or saved[2] == source_oid)
         )
 
 
@@ -623,7 +858,7 @@ def land_branch(
     ruleset: leak.Ruleset | None = None,
     range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
 ) -> dict[str, Any]:
-    """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
+    """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree."""
     try:
         ws = parity.checked_workspace(workspace)
         repo, repo_key = _resolve_target_repo(ws, repo_rel)
@@ -742,7 +977,7 @@ def land_branch(
     predicted_tree_sha, conflicts, merge_tree_error = (
         _merge_tree_preview(repo, target_sha, source_sha) if ahead > 0 else ("", [], "")
     )
-    migrations = _inspect_range_migrations(repo, merge_base, source_sha, target_ref)
+    migrations = _inspect_range_migrations(repo, merge_base, source_sha, target_sha)
 
     # Use commit objects, including intermediate revisions and their before-images.
     leak_hits: list[dict[str, Any]] = []
@@ -1014,134 +1249,92 @@ def land_branch(
             f"{len(migrations['rechain_needed'])} migration(s) need down_revision re-chained onto {target_ref} head."
         )
 
-    if (
-        apply
-        and verdict in ("READY", "UP_TO_DATE", "NEEDS_RECHAIN")
-        and (verdict != "NEEDS_RECHAIN" or rechain_migrations)
-    ):
-        try:
-            if cleanup_wt:
-                parity.checked_checkout(cleanup_wt, main=repo)
-        except parity.UnsafeCheckout as exc:
-            return unsafe_result(exc)
-        if error := _catch_up(repo, state):
-            return _result(state, "BLOCKED", error)
     applied = False
     rechained: list[dict[str, Any]] = []
     apply_error = ""
     landed_sha = ""
     landed_tree_sha = ""
     tree_changed_on_land = False
-    if apply and ahead > 0 and verdict in ("READY", "NEEDS_RECHAIN"):
+    original_edits: Edits = ({}, set())
+    if apply and verdict in ("READY", "UP_TO_DATE", "NEEDS_RECHAIN"):
         if verdict == "NEEDS_RECHAIN" and not rechain_migrations:
-            apply_error = "Migration re-chaining required; re-run with --rechain-migrations --apply."
+            apply_error = "Migration re-chaining required. Re-run with --rechain-migrations --apply."
         else:
-            apply_error = _overlap(repo, state, commits)
-            if apply_error:
-                reasons.append(apply_error)
-            elif (
-                not parity.checkout_idle(repo)
-                or parity.read(repo, "rev-parse", "HEAD").decode().strip() != target_sha
-            ):
-                apply_error = "Root changed during preflight. Retry."
-            else:
-                try:
-                    parity.checked_checkout(repo, main=repo)
-                    if cleanup_wt:
-                        parity.checked_checkout(cleanup_wt, main=repo)
-                except parity.UnsafeCheckout as exc:
-                    return unsafe_result(exc)
-                cp = _run_git(repo, ["cherry-pick", *commits], timeout=60)
-                if cp.returncode != 0:
-                    _run_git(repo, ["cherry-pick", "--abort"])
-                    apply_error = f"git cherry-pick failed: {(cp.stderr or cp.stdout).strip()[:300]}"
+            try:
+                if cleanup_wt:
+                    parity.checked_checkout(cleanup_wt, main=repo)
+                # Refuse known overlaps and protected files before moving even a behind root.
+                if ahead and (error := _overlap(repo, state, commits)):
+                    return _result(state, "BLOCKED", error)
+                if state["behind"] and (error := _overlap(repo, state)):
+                    return _result(state, "BLOCKED", error)
+                if not ahead:
+                    if error := _catch_up(repo, state):
+                        return _result(state, "BLOCKED", error)
                 else:
-                    rechain_ok = True
-                    if rechain_migrations and migrations["rechain_needed"]:
-                        for item in migrations["rechain_needed"]:
-                            try:
-                                fpath = parity.checked_path(repo / item["path"])
-                                if not fpath.is_relative_to(repo):
-                                    raise parity.UnsafeCheckout(fpath)
-                            except parity.UnsafeCheckout as exc:
-                                rechain_ok = False
-                                apply_error = parity.describe(exc.issue())
-                                break
-                            if not fpath.is_file() or not _rewrite_down_revision(
-                                fpath, item["current_down"], item["target_down"]
-                            ):
-                                rechain_ok = False
-                                apply_error = (
-                                    f"Failed to rewrite down_revision in {item['path']} "
-                                    f"({item['current_down']} -> {item['target_down']})."
-                                )
-                                break
-                            add_p = _run_git(repo, ["add", "--", item["path"]])
-                            if add_p.returncode != 0:
-                                rechain_ok = False
-                                apply_error = (
-                                    f"git add failed for rechained migration {item['path']}: "
-                                    f"{(add_p.stderr or add_p.stdout).strip()[:200]}"
-                                )
-                                break
-                            rechained.append(item)
-                        if rechain_ok and rechained:
-                            cm_p = _run_git(
-                                repo,
-                                [
-                                    "commit",
-                                    "--no-verify",
-                                    "-m",
-                                    f"Re-chain Alembic down_revision onto {target_ref} head",
-                                ],
-                            )
-                            if cm_p.returncode != 0:
-                                rechain_ok = False
-                                apply_error = (
-                                    "git commit failed for rechained migrations: "
-                                    f"{(cm_p.stderr or cm_p.stdout).strip()[:200]}"
-                                )
-                    # UNCONDITIONALLY verify resulting Alembic graph on HEAD whenever ANY migration was added!
-                    if rechain_ok and migrations["added"]:
-                        touched_dirs = sorted(
-                            {str(Path(it["path"]).parent) for it in migrations["added"]}
+                    original_edits = _peer_edits(repo)
+                    candidate, candidate_tree = _prepare_candidate(
+                        repo,
+                        merge_base,
+                        target_sha,
+                        source_sha,
+                        commits,
+                        predicted_tree_sha,
+                        migrations,
+                    )
+                    if cleanup and cleanup_wt:
+                        parity.checked_checkout(cleanup_wt, main=repo)
+                        _, held = parity.cleanup_contents(
+                            cleanup_wt, state["regenerable_dirs"]
                         )
-                        for vdir, (_, new_heads) in locks.git_alembic_graphs(
-                            repo, touched_dirs, "HEAD"
-                        ).items():
-                            if len(new_heads) != 1:
-                                rechain_ok = False
-                                apply_error = (
-                                    f"Post-land Alembic graph in {vdir} is not linear "
-                                    f"(heads={list(new_heads)})."
-                                )
-                                break
-                    if rechain_ok:
-                        applied = True
-                        head_p = _run_git(repo, ["rev-parse", "HEAD"])
-                        if head_p.returncode == 0:
-                            full_head = head_p.stdout.strip()
-                            landed_sha = full_head
-                            landed_tree_sha = receipts.git_tree_sha_for_commit(
-                                repo, full_head
+                        if held or not parity.checkout_idle(cleanup_wt):
+                            return _result(
+                                state,
+                                "BLOCKED",
+                                f"Source checkout contains protected files {held!r} or is busy. Retry with --keep.",
                             )
-                            if (
-                                landed_tree_sha
-                                and source_tree_sha
-                                and landed_tree_sha != source_tree_sha
-                            ):
-                                tree_changed_on_land = True
-                                warnings.append(
-                                    f"Integrated HEAD tree ({landed_tree_sha[:12]}) differs from branch tip "
-                                    f"({source_tree_sha[:12]}) after cherry-pick — re-verify on integrated HEAD before QA certification."
-                                )
-                        verdict = (
-                            "APPLIED_PUSH_REQUIRED"
-                            if state["line_source"] != "no_remote"
-                            else "APPLIED_LOCALLY"
+                    if (
+                        local_source
+                        and parity.read(
+                            repo, "rev-parse", "refs/heads/" + local_source["branch"]
                         )
-                    else:
-                        verdict = "BLOCKED"
+                        .decode()
+                        .strip()
+                        != source_sha
+                    ):
+                        return _result(
+                            state, "BLOCKED", "Source changed before apply. Retry."
+                        )
+                    if error := _advance(repo, state, candidate, original_edits):
+                        return _result(state, "BLOCKED", error)
+                    landed_sha = candidate
+                    landed_tree_sha = candidate_tree
+                    rechained = migrations["rechain_needed"]
+                    applied = True
+                    tree_changed_on_land = bool(
+                        source_tree_sha and landed_tree_sha != source_tree_sha
+                    )
+                    if tree_changed_on_land and source_tree_sha:
+                        warnings.append(
+                            f"Integrated HEAD tree ({landed_tree_sha[:12]}) differs from branch tip "
+                            f"({source_tree_sha[:12]}). Re-verify on integrated HEAD before QA certification."
+                        )
+                    verdict = (
+                        "APPLIED_PUSH_REQUIRED"
+                        if state["line_source"] != "no_remote"
+                        else "APPLIED_LOCALLY"
+                    )
+            except parity.UnsafeCheckout as exc:
+                return unsafe_result(exc)
+            except (HarnessError, OSError, UnicodeError, SyntaxError) as exc:
+                reason = (
+                    exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+                )
+                return _result(
+                    state,
+                    "BLOCKED",
+                    f"Could not prepare or apply integration ({reason}). Inspect with checkout-audit.",
+                )
 
     cleanup_report: dict[str, Any] | None = None
     if applied:
@@ -1158,7 +1351,7 @@ def land_branch(
             ).strip()
             != str(len(commits) + int(bool(rechained))).encode()
             or not parity.checkout_idle(repo)
-            or set(_root_dirty(after)) != set(before_dirty)
+            or not _preserved(repo, original_edits)
             or (not rechained and landed_tree_sha != predicted_tree_sha)
         ):
             apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
@@ -1195,11 +1388,21 @@ def land_branch(
             state["head_oid"] != landed_sha
             or state["line_oid"] != expected_line
             or not parity.checkout_idle(repo)
-            or set(_root_dirty(state)) != set(before_dirty)
+            or not _preserved(repo, original_edits)
         ):
             apply_error = "Applied locally. Root changed during cleanup."
         if not apply_error:
-            _last_apply(config, ws, repo, source, landed_sha, source_sha, save=True)
+            _last_apply(
+                config,
+                ws,
+                repo,
+                source,
+                landed_sha,
+                source_sha,
+                save=True,
+                branch=local_source["branch"] if local_source else "",
+                checkout=cleanup_wt,
+            )
             locks.close_migration_slots(
                 config,
                 ws,

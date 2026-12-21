@@ -318,7 +318,9 @@ def test_local_apply_without_published_line(
         git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
     source = "line_unpublished" if with_remote else "no_remote"
     assert snapshot(cfg, repo)["ready"] is not with_remote
-    assert land.fast_forward(cfg, repo)["verdict"] == "NO_REMOTE_LINE"
+    assert land.fast_forward(cfg, repo)["verdict"] == (
+        "LINE_UNPUBLISHED" if with_remote else "NO_REMOTE_LINE"
+    )
     wt = tmp_path / "linked"
     git(repo, "worktree", "add", "-qb", "patch", str(wt))
     commit(wt, "b", "feature")
@@ -424,12 +426,15 @@ def test_regenerable_ignored_content(
     (wt / directory).mkdir()
     file = wt / directory / "one"
     file.write_text("test")
+    before = git(repo, "rev-parse", "HEAD")
     result = land.land_branch(cfg, repo, ACTOR, str(wt), apply=True)
-    assert result["applied"] and result["ok"] == (kind != "private"), result
+    assert result["applied"] == result["ok"] == (kind != "private"), result
     if kind == "private":
-        assert file.read_text() == "test" and "personal" in str(
-            result["cleanup"]["skipped_worktrees"]
-        )
+        assert git(repo, "rev-parse", "HEAD") == before
+        assert file.read_text() == "test" and "personal" in str(result["reasons"])
+        assert "--keep" in str(result["reasons"])
+        kept = land.land_branch(cfg, repo, ACTOR, str(wt), cleanup=False, apply=True)
+        assert kept["ok"] and file.is_file()
     else:
         assert not wt.exists() and directory in str(
             result["cleanup"]["removed_worktrees"]
@@ -581,3 +586,187 @@ def test_broken_policy_blocks_mutation(
         assert result["verdict"] == "BLOCKED" and not result["applied"]
         assert "workspace_policy_parse" in str(result)
         assert git(repo, "rev-parse", "HEAD") == old
+
+
+def test_overlap_refuses_before_catching_up(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    upstream = tmp_path / "upstream"
+    git(repo, "worktree", "add", "-qb", "upstream", str(upstream))
+    remote = commit(upstream, "new", "upstream")
+    git(repo, "update-ref", LINE, remote)
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "feature", str(topic))
+    commit(topic, "a", "candidate")
+    (repo / "a").write_text("peer edit")
+    result = land.land_branch(cfg, repo, ACTOR, "feature", apply=True)
+    assert not result["ok"] and "overlap" in result["apply_error"]
+    assert git(repo, "rev-parse", "HEAD") == old
+    assert (repo / "a").read_text() == "peer edit"
+    assert not (repo / "new").exists()
+
+
+@pytest.mark.parametrize("ff", [False, True])
+def test_untracked_becoming_ignored_keeps_peer_bytes(
+    cfg: paths.HarnessPaths, tmp_path: Path, ff: bool
+) -> None:
+    repo = init(tmp_path / "repo")
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    head = commit(topic, ".gitignore", "notes.txt")
+    (repo / "notes.txt").write_text("peer note")
+    if ff:
+        git(repo, "update-ref", LINE, head)
+        report = land.fast_forward(cfg, repo)
+    else:
+        report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert report["ok"], report
+    assert (repo / "notes.txt").read_text() == "peer note"
+    assert git(repo, "status", "--short", "--ignored") == "!! notes.txt"
+
+
+def test_same_status_peer_change_is_reported(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    head = commit(topic, "b", "feature")
+    git(repo, "update-ref", LINE, head)
+    (repo / "a").write_text("first")
+    run = land._run_git  # pyright: ignore[reportPrivateUsage]
+
+    def mutate(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        response = run(*args, **kwargs)
+        if args[1][0] == "merge":
+            (repo / "a").write_text("other")
+        return response
+
+    with patch.object(land, "_run_git", side_effect=mutate):
+        result = land.fast_forward(cfg, repo)
+    assert not result["ok"] and "changed" in str(result["reasons"])
+    assert (repo / "a").read_text() == "other"
+
+
+def test_pending_sibling_lands_separately_and_replays(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "group"
+    task = cfg.home / ".t3/worktrees/project/t3-session"
+    task.mkdir(parents=True)
+    for name in ("api", "web"):
+        repo = init(ws / name)
+        git(repo, "worktree", "add", "-qb", "t3/topic", str(task / name))
+        commit(task / name, "feature", name)
+    monkeypatch.chdir(task.parent)
+    for name in ("api", "web"):
+        result = land.land_branch(
+            cfg, ws, ACTOR, "./t3-session", repo_rel=name, apply=True
+        )
+        assert result["ok"], result
+        assert (ws / name / "feature").read_text() == name + "\n"
+        assert not (task / name).exists()
+        for source in (str(task), str(task / name), "t3/topic", "refs/heads/t3/topic"):
+            replay = land.land_branch(cfg, ws, ACTOR, source, repo_rel=name, apply=True)
+            assert replay["verdict"] == "ALREADY_APPLIED", replay
+        if name == "api":
+            assert (task / "web/feature").read_text() == "web\n"
+            assert not (ws / "web/feature").exists()
+    assert not task.exists()
+
+
+def test_non_linear_rechain_refuses_before_root_change(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    directory = "alembic/versions"
+    (repo / directory).mkdir(parents=True)
+    commit(repo, f"{directory}/base.py", "revision='base'\ndown_revision=None")
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    for revision in ("left", "right"):
+        commit(
+            topic,
+            f"{directory}/{revision}.py",
+            f"revision='{revision}'\ndown_revision='base'",
+        )
+    before = commit(
+        repo, f"{directory}/other.py", "revision='other'\ndown_revision='base'"
+    )
+    git(repo, "update-ref", LINE, before)
+    result = land.land_branch(
+        cfg, repo, ACTOR, "topic", apply=True, rechain_migrations=True
+    )
+    assert not result["ok"], result
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert not git(repo, "status", "--porcelain")
+    assert topic.is_dir()
+
+
+def test_failed_rechain_cannot_move_root_or_stage_a_file(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    folder = "alembic/versions"
+    (repo / folder).mkdir(parents=True)
+    commit(repo, f"{folder}/base.py", "revision='base'\ndown_revision=None")
+    topic = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    commit(topic, f"{folder}/new.py", "revision='new'\ndown_revision=(\n    'base'\n)")
+    before = commit(
+        repo, f"{folder}/other.py", "revision='other'\ndown_revision='base'"
+    )
+    git(repo, "update-ref", LINE, before)
+    with patch.object(land, "_rewrite_down_revision", return_value=False) as rewrite:
+        result = land.land_branch(
+            cfg, repo, ACTOR, "topic", apply=True, rechain_migrations=True
+        )
+    rewrite.assert_called_once()
+    assert not result["ok"] and not result["applied"], result
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert not git(repo, "status", "--porcelain")
+    assert topic.is_dir()
+    retry = land.land_branch(
+        cfg, repo, ACTOR, "topic", apply=True, rechain_migrations=True
+    )
+    assert retry["ok"] and retry["applied"], retry
+    assert "    'other'" in (repo / folder / "new.py").read_text()
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_prepared_integration_keeps_authors_order_and_messages(
+    cfg: paths.HarnessPaths, tmp_path: Path, diverged: bool
+) -> None:
+    repo = init(tmp_path / "repo")
+    folder = tmp_path / "feature"
+    git(repo, "worktree", "add", "-qb", "topic", str(folder))
+    for label in ("one", "two"):
+        (folder / label).write_text("feature\n")
+        git(folder, "add", "--", label)
+        git(
+            folder,
+            "commit",
+            "-q",
+            "--author",
+            f"{label} <{label}@example.org>",
+            "-m",
+            label,
+            "-m",
+            "body\ncontinued",
+        )
+    source = git(folder, "rev-parse", "HEAD")
+    expected = git(
+        folder, "log", "--reverse", "--format=%an %ae %aI %B", "HEAD~2..HEAD"
+    )
+    if diverged:
+        commit(repo, "other", "sibling")
+    applied = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert applied["ok"], applied
+    assert (
+        git(repo, "log", "--reverse", "--format=%an %ae %aI %B", "HEAD~2..HEAD")
+        == expected
+    )
+    assert (git(repo, "rev-parse", "HEAD") != source) is diverged
+    assert not folder.exists()
