@@ -2725,8 +2725,43 @@ _APPROVER_REMEDY: Final = {
 }
 
 
+# What a refused change would have weakened: the token a script reads, the words a person reads.
+_WEAKENING: Final = {
+    "criterion_removed_or_made_optional": "removes it or makes it optional",
+    "proof_class_weakened": "weakens or swaps its kind of proof",
+    "criterion_text_rewritten": "rewrites its text",
+    "criterion_invariant_changed": "drops or changes its invariant",
+    "criterion_route_changed": "drops or changes its route",
+    "invariant_removed_or_changed": "removes or changes it",
+}
+
+
+def _weakening(
+    conflict: Mapping[str, str], weakening: str, **named: str
+) -> HarnessError:
+    """One refusal for every way to weaken a contract: what, on which criterion or invariant, and by whom."""
+    return HarnessError(
+        "contract_weakening_rejected",
+        detail={**conflict, "weakening": weakening, **named},
+    )
+
+
 def approver_remedy(error: HarnessError) -> str:
-    """The sentence for a refused approver: what the caller is recorded as, and who may approve."""
+    """The sentence for a refused approver: what the change would weaken, what the caller is recorded as, and who may approve."""
+    detail = error.detail
+    what = _WEAKENING.get(str(detail.get("weakening")), "")
+    changed = ""
+    if what:
+        kind = "Required criterion" if "criterion" in detail else "Invariant"
+        name = str(detail.get("criterion") or detail.get("invariant_id") or "")
+        # A name that is not a plain token does not survive in error text.
+        subject = kind if name in ("", "redacted") else f"{kind} {name}"
+        classes = (
+            f" ({detail['old_proof_class']} to {detail['new_proof_class']})"
+            if "new_proof_class" in detail
+            else ""
+        )
+        changed = f"{subject}: this change {what}{classes}. "
     roles = str(error.detail.get("caller_roles") or "")
     if roles:
         was = (
@@ -2740,7 +2775,7 @@ def approver_remedy(error: HarnessError) -> str:
             else ""
         )
     return (
-        f"{was} A waiver or a weaker contract needs a thread that has not worked on this"
+        f"{changed}{was} A waiver or a weaker contract needs a thread that has not worked on this"
         " item in any role: the group's reviewer, an evaluator that only judged it, or"
         " another lead."
     ).strip()
@@ -3007,58 +3042,38 @@ def define_contract(
                     continue
                 new_c = merged_crit_by_code.get(old_c["code"])
                 if new_c is None or not new_c["required"]:
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "code": old_c["code"],
-                            "hint": "Cannot remove or mark optional an existing required criterion from the authoring thread; a distinct approver thread must revise the contract.",
-                        },
+                    raise _weakening(
+                        conflict,
+                        "criterion_removed_or_made_optional",
+                        criterion=old_c["code"],
                     )
                 if not _is_allowed_proof_class_transition(
                     old_c["proof_class"], new_c["proof_class"]
                 ):
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "code": old_c["code"],
-                            "old_proof_class": old_c["proof_class"],
-                            "new_proof_class": new_c["proof_class"],
-                            "hint": "Cannot weaken or laterally swap required criterion proof_class from the authoring thread.",
-                        },
+                    raise _weakening(
+                        conflict,
+                        "proof_class_weakened",
+                        criterion=old_c["code"],
+                        old_proof_class=old_c["proof_class"],
+                        new_proof_class=new_c["proof_class"],
                     )
                 if new_c["text"].strip() != old_c["text"].strip():
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "code": old_c["code"],
-                            "hint": "Cannot rewrite existing required criterion text from the authoring thread; add a new criterion or have a distinct approver thread revise it.",
-                        },
+                    raise _weakening(
+                        conflict, "criterion_text_rewritten", criterion=old_c["code"]
                     )
                 if (
                     old_c.get("invariant_id")
                     and new_c.get("invariant_id", "") != old_c["invariant_id"]
                 ):
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "code": old_c["code"],
-                            "invariant_id": old_c["invariant_id"],
-                            "hint": "Cannot drop or alter required criterion invariant_id from the authoring thread.",
-                        },
+                    raise _weakening(
+                        conflict,
+                        "criterion_invariant_changed",
+                        criterion=old_c["code"],
+                        invariant_id=old_c["invariant_id"],
                     )
                 if old_c.get("route") and new_c.get("route", "") != old_c["route"]:
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "code": old_c["code"],
-                            "route": old_c["route"],
-                            "hint": "Cannot drop or alter required criterion route from the authoring thread.",
-                        },
+                    raise _weakening(
+                        conflict, "criterion_route_changed", criterion=old_c["code"]
                     )
             for old_inv in prev_invariants:
                 new_inv = merged_inv_by_id.get(old_inv["id"])
@@ -3075,13 +3090,10 @@ def define_contract(
                     old_inv["route"],
                     old_inv["observation_key"],
                 ):
-                    raise HarnessError(
-                        "contract_weakening_rejected",
-                        detail={
-                            **conflict,
-                            "invariant_id": old_inv["id"],
-                            "hint": "Cannot remove or alter an existing invariant from the authoring thread.",
-                        },
+                    raise _weakening(
+                        conflict,
+                        "invariant_removed_or_changed",
+                        invariant_id=old_inv["id"],
                     )
         # Never persist a spoofed `approved_by` label from the authoring thread!
         effective_approved_by = (

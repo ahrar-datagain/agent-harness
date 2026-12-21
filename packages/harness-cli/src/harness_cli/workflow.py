@@ -1213,12 +1213,7 @@ def _approver_refused(exc: HarnessError, as_json: bool) -> int:
         raise exc
     hint = work.approver_remedy(exc)
     if as_json:
-        tokens = {
-            k: exc.detail.get(k)
-            for k in ("caller_was", "caller_roles", "approver", "qualifies")
-            if k in exc.detail
-        }
-        print(json.dumps({"ok": False, "code": exc.code, **tokens, "hint": hint}))
+        print(json.dumps({"ok": False, "code": exc.code, **exc.detail, "hint": hint}))
     else:
         print(f"{exc}. {hint}")
     return 1

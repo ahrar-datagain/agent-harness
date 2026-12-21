@@ -1255,6 +1255,14 @@ def test_a_party_is_every_id_recorded_for_it_on_the_item(
     assert f"code={_REFUSAL[action]}" in said
     assert f"caller_roles={role}" in said
     assert said.strip().endswith(work.approver_remedy(refused.value))
+    if action == "weaken":
+        # The command says which criterion the change would weaken, and how.
+        assert "weakening=criterion_removed_or_made_optional" in said
+        assert "criterion=AC-1" in said
+        assert (
+            "Required criterion AC-1: this change removes it or makes it optional."
+            in said
+        )
     assert f"now or earlier, under one of its IDs, as: {role}." in said
     assert "a thread that has not worked on this item in any role" in said
     assert harness_cli.main([*command, "--json"]) == 1
@@ -1262,6 +1270,9 @@ def test_a_party_is_every_id_recorded_for_it_on_the_item(
     assert told["code"] == _REFUSAL[action] and not told["ok"]
     assert told["caller_roles"] == role
     assert _WHO_MAY_APPROVE.items() <= told.items()
+    if action == "weaken":
+        assert told["weakening"] == "criterion_removed_or_made_optional"
+        assert told["criterion"] == "AC-1"
     assert told["hint"] == work.approver_remedy(refused.value)
     stored = radar.Actor("host", "codex", True) if role == "owner" else WRITER
     spec = work.get_contract_spec(cfg, tmp_path, stored, work_id=wid)
@@ -1399,6 +1410,165 @@ def test_the_approver_check_reads_once_however_many_ids_are_recorded(
         _approve(cfg, tmp_path, radar.Actor("alias-999", "codex", True), wid, "waive")
     with pytest.raises(HarnessError, match="self_waiver_rejected"):
         _approve(cfg, tmp_path, radar.Actor("", "codex", False), wid, "waive")
+
+
+_TOTALS = {
+    "code": "AC-1",
+    "text": "Totals hold live",
+    "proof_class": "api_calc",
+    "invariant_id": "INV-1",
+    "route": "/dashboard",
+}
+_DESIGN = {
+    "code": "AC-2",
+    "text": "Dashboard matches the design",
+    "proof_class": "visual",
+    "route": "/dashboard",
+}
+_FLOW = {"code": "AC-3", "text": "The flow works live", "proof_class": "walkthrough"}
+_PARTITION = {
+    "id": "INV-1",
+    "kind": "partition",
+    "label": "Totals partition",
+    "unit": "INR",
+    "route": "/dashboard",
+    "total": "m.total",
+    "parts": ["m.a", "m.b"],
+}
+
+
+@pytest.mark.parametrize(
+    ("weakening", "change", "named", "said"),
+    [
+        (
+            "criterion_removed_or_made_optional",
+            {"criteria": [{**_FLOW, "required": False}]},
+            {"criterion": "AC-3"},
+            "Required criterion AC-3: this change removes it or makes it optional.",
+        ),
+        (
+            "proof_class_weakened",
+            {"criteria": [{**_FLOW, "proof_class": "manual"}]},
+            {
+                "criterion": "AC-3",
+                "old_proof_class": "walkthrough",
+                "new_proof_class": "manual",
+            },
+            "Required criterion AC-3: this change weakens or swaps its kind of proof"
+            " (walkthrough to manual).",
+        ),
+        (
+            "criterion_text_rewritten",
+            {"criteria": [{**_FLOW, "text": "The flow mostly works"}]},
+            {"criterion": "AC-3"},
+            "Required criterion AC-3: this change rewrites its text.",
+        ),
+        (
+            "criterion_invariant_changed",
+            {"criteria": [{**_TOTALS, "invariant_id": ""}]},
+            {"criterion": "AC-1", "invariant_id": "INV-1"},
+            "Required criterion AC-1: this change drops or changes its invariant.",
+        ),
+        (
+            "criterion_route_changed",
+            {"criteria": [{**_DESIGN, "route": ""}]},
+            {"criterion": "AC-2"},
+            "Required criterion AC-2: this change drops or changes its route.",
+        ),
+        (
+            "invariant_removed_or_changed",
+            {"invariants": [{**_PARTITION, "parts": ["m.a"]}]},
+            {"invariant_id": "INV-1"},
+            "Invariant INV-1: this change removes or changes it.",
+        ),
+    ],
+)
+def test_a_refused_weakening_says_what_it_would_weaken_and_on_what(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    weakening: str,
+    change: dict[str, Any],
+    named: dict[str, str],
+    said: str,
+) -> None:
+    owner = radar.Actor("owner", "codex", True)
+    wid = work.start_work(cfg, tmp_path, owner, title="Example", offline=True)["item"][
+        "id"
+    ]
+    work.define_contract(
+        cfg,
+        tmp_path,
+        owner,
+        work_id=wid,
+        criteria=[_TOTALS, _DESIGN, _FLOW],
+        invariants=[_PARTITION],
+    )
+    with pytest.raises(HarnessError) as refused:
+        work.define_contract(cfg, tmp_path, owner, work_id=wid, **change)
+    assert refused.value.code == "contract_weakening_rejected"
+    # A script reads what was weakened and on what. Nothing in the refusal is lost or blanked.
+    told = {"weakening": weakening, **named, "caller_roles": "contract.owner"}
+    assert told.items() <= refused.value.detail.items()
+    assert "redacted" not in str(refused.value)
+    assert "redacted_keys" not in refused.value.detail
+    # A person reads it as a sentence, followed by who may approve.
+    sentence = work.approver_remedy(refused.value)
+    assert sentence.startswith(said)
+    assert "under one of its IDs, as: contract, owner." in sentence
+    assert "a thread that has not worked on this item in any role" in sentence
+
+
+def test_a_criterion_name_that_is_not_a_plain_token_is_left_out_of_the_sentence(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    owner = radar.Actor("owner", "codex", True)
+    spaced = {"code": "LOGIN FLOW", "text": "Sign-in works", "proof_class": "test"}
+    wid = work.start_work(cfg, tmp_path, owner, title="Example", offline=True)["item"][
+        "id"
+    ]
+    work.define_contract(cfg, tmp_path, owner, work_id=wid, criteria=[spaced])
+    with pytest.raises(HarnessError) as refused:
+        work.define_contract(
+            cfg, tmp_path, owner, work_id=wid, criteria=[{**spaced, "text": "Works"}]
+        )
+    # Error text carries tokens only, so this name is blanked there. The kind of
+    # weakening still arrives, and the sentence does not repeat the blank.
+    assert refused.value.detail["weakening"] == "criterion_text_rewritten"
+    assert refused.value.detail["criterion"] == "redacted"
+    assert work.approver_remedy(refused.value).startswith(
+        "Required criterion: this change rewrites its text. This caller is recorded"
+    )
+    # The command prints the refusal as the error screened it: the blanked form, in
+    # text and in JSON, and the name nowhere.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("CODEX_THREAD_ID", owner.thread_id)
+    command = ["work", "spec", wid, "--ac", "LOGIN FLOW|test|Works"]
+    command += ["--workspace", str(tmp_path)]
+    for extra in ([], ["--json"]):
+        assert harness_cli.main([*command, *extra]) == 1
+        printed = capsys.readouterr()
+        assert "LOGIN" not in printed.out + printed.err
+        assert "FLOW" not in printed.out + printed.err
+        if extra:
+            told = json.loads(printed.out)
+            assert told["criterion"] == "redacted"
+            assert told["weakening"] == "criterion_text_rewritten"
+            assert told == {
+                "ok": False,
+                "code": "contract_weakening_rejected",
+                **refused.value.detail,
+                "hint": work.approver_remedy(refused.value),
+            }
+        else:
+            assert "criterion=redacted" in printed.out
+            assert "weakening=criterion_text_rewritten" in printed.out
 
 
 def _lead_item(cfg: paths.HarnessPaths, ws: Path, lead: radar.Actor) -> str:
