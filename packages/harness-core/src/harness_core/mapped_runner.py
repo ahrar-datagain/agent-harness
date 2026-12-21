@@ -3,9 +3,13 @@
 import json
 import os
 import selectors
+import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +42,7 @@ class StepResult:
 
 @dataclass
 class _Progress:
+    termination: int = 0
     phase: str = "startup"
     file: str = ""
     last: float = field(default_factory=time.monotonic)
@@ -86,6 +91,43 @@ class _Progress:
                 self.warned = False
 
 
+@contextmanager
+def _defer_termination(progress: _Progress) -> Generator[None]:
+    """Never interrupt Popen between creating the session and returning its PID."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def request(signum: int, _frame: object) -> None:
+        progress.termination = progress.termination or signum
+
+    previous = {
+        sig: signal.signal(sig, request) for sig in (signal.SIGTERM, signal.SIGINT)
+    }
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if progress.termination:
+            signal.raise_signal(progress.termination)
+            raise SystemExit(128 + progress.termination)
+
+
+def _wait_for_group(pid: int) -> None:
+    # Killing the leader and waiting on it need not wait for a grandchild.
+    # After reaping the leader only observe the old group, never signal it again.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Mapped test group did not exit")
+        time.sleep(0.01)
+
+
 def _monitor(
     child: subprocess.Popen[bytes],
     reader: int,
@@ -100,6 +142,8 @@ def _monitor(
         selector.register(reader, selectors.EVENT_READ)
         selector.register(child.stdout, selectors.EVENT_READ)
         while True:
+            if progress.termination:
+                return False
             quiet = time.monotonic() - progress.last
             if not progress.warned and quiet >= 0.8 * idle:
                 print(
@@ -224,7 +268,11 @@ def _run(
         )
 
     reader, writer = os.pipe()
-    with os.fdopen(reader, "rb") as events, os.fdopen(writer, "wb") as channel:
+    with (
+        _defer_termination(progress),
+        os.fdopen(reader, "rb") as events,
+        os.fdopen(writer, "wb") as channel,
+    ):
         env["HARNESS_PROGRESS_FD"] = str(writer)
         try:
             child = subprocess.Popen(
@@ -252,6 +300,8 @@ def _run(
                 return result("unverified", "Invalid test progress report.")
             finally:
                 finish_group(child)
+                if progress.termination:
+                    _wait_for_group(child.pid)
     if timed_out:
         return result(
             "timeout",
