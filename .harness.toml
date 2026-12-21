@@ -44,3 +44,6 @@ options = { thought_level = "xhigh" }
 "packages/harness-core/src/harness_core/consult.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
 ]
+
+[verify.commands."."]
+node = ["node", "--test"]

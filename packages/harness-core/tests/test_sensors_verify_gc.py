@@ -161,6 +161,8 @@ def test_verify_changed_and_cold_review_packet(
 
     # Edit calc.py cleanly and run verify-changed + land-check --review-packet.
     mod.write_text("def add(a: int, b: int) -> int:\n    return a + b + 0\n")
+    (ws / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (ws / "pytest.ini").touch()
     actor = radar.current_actor()
     res = verify.verify_changed(cfg, ws, actor, ["src/calc.py"], run_tests=True)
     assert res["ok"] is True

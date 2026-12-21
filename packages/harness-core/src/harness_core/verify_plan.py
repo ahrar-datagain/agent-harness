@@ -1,0 +1,165 @@
+"""Resolve a per-checkout test command and bind the selected inputs to its receipt."""
+
+import hashlib
+import json
+import os
+import shutil
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from harness_core import mapped_runner
+from harness_core.errors import HarnessError
+from harness_core.verify_policy import VerifyPolicy
+
+PYTEST = "pytest-mapped"
+NODE = "node-test"
+_PY_MANIFESTS = (
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "pyproject.toml",
+    "setup.cfg",
+    "tox.ini",
+)
+
+
+def _pytest_declared(repo: Path) -> bool:
+    if any((repo / name).is_file() for name in _PY_MANIFESTS[:4]):
+        return True
+    for name in ("setup.cfg", "tox.ini"):
+        config = repo / name
+        if config.is_file() and any(
+            line.strip() in ("[tool:pytest]", "[pytest]")
+            for line in config.read_text().splitlines()
+        ):
+            return True
+    project = repo / "pyproject.toml"
+    if not project.is_file():
+        return False
+    with project.open("rb") as stream:
+        return "pytest" in tomllib.load(stream).get("tool", {})
+
+
+def _node_declared(repo: Path) -> bool:
+    manifest = repo / "package.json"
+    if not manifest.is_file():
+        return False
+    doc: dict[str, Any] = json.loads(manifest.read_bytes())
+    # Never run a shell or lifecycle scripts just because package.json declares one.
+    return doc.get("scripts", {}).get("test") == "node --test"
+
+
+def _command(repo: Path, owner: str, step: str, policy: VerifyPolicy) -> list[str]:
+    runner = "pytest" if step == PYTEST else "node"
+    declared = policy.commands.get(owner, {}).get(runner)
+    if declared:
+        exe, *args = declared
+        if exe != "node":
+            return [str(repo / exe), *args]
+    elif step == PYTEST:
+        if not _pytest_declared(repo):
+            return []
+        for env in (".venv", "venv"):
+            python = repo / env / "bin/python"
+            if python.is_file():
+                return [str(python), "-m", "pytest"]
+        return [str(repo / ".venv/bin/python"), "-m", "pytest"]
+    elif _node_declared(repo):
+        args = ["--test"]
+    else:
+        return []
+    env = mapped_runner.project_env(repo)
+    node = shutil.which("node", path=env["PATH"])
+    return [node or str(repo / "node_modules/.bin/node"), *args]
+
+
+@dataclass(frozen=True)
+class Plan:
+    name: str
+    repo: Path
+    label: str
+    command: list[str]
+    tests: list[str]
+    signature: str
+    idle: float
+
+    def execute(self) -> mapped_runner.StepResult:
+        if not self.command:
+            return mapped_runner.StepResult(
+                self.name,
+                self.label,
+                "unverified",
+                0,
+                [],
+                f"no test command known for {self.label}",
+            )
+        run = (
+            mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
+        )
+        return run(self.repo, self.label, self.command, self.tests, self.idle)
+
+
+def resolve(
+    ws: Path, repo: Path, step: str, tests: list[str], policy: VerifyPolicy
+) -> Plan:
+    owner = repo.relative_to(ws).as_posix()
+    label = repo.name if owner == "." else owner
+    try:
+        cmd = _command(repo, owner, step, policy)
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    "mapped-v1",
+                    owner,
+                    step,
+                    cmd,
+                    tests,
+                    policy.test_idle_seconds,
+                    policy.mappings,
+                ],
+                sort_keys=True,
+            ).encode()
+        )
+        if cmd and os.access(cmd[0], os.X_OK) and Path(cmd[0]).is_file():
+            # Never resolve the symlink for execution. Its spelling selects the venv.
+            info = os.stat(cmd[0])
+            digest.update(
+                str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
+            )
+            configs = _PY_MANIFESTS if step == PYTEST else ("package.json",)
+            for name in (*configs, *tests):
+                path = repo / name
+                if path.is_file():
+                    digest.update(os.fsencode(name))
+                    with path.open("rb") as stream:
+                        digest.update(hashlib.file_digest(stream, "sha256").digest())
+            signature = digest.hexdigest()
+        else:
+            signature = ""
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise HarnessError(
+            "verify_plan_invalid", detail={"reason": type(exc).__name__}
+        ) from None
+    return Plan(step, repo, label, cmd, tests, signature, policy.test_idle_seconds)
+
+
+def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
+    """No step from another checkout, earlier runner or partial plan can cover a missing one."""
+    actual = [s for s in steps if s.get("name") in (NODE, PYTEST)]
+    if len(actual) != len(plans):
+        return False
+    for step, plan in zip(actual, plans, strict=True):
+        if not (
+            plan.signature
+            and step.get("plan_hash") == plan.signature
+            and step.get("status") == "passed"
+            and step.get("ok") is True
+            and step.get("repo") == plan.label
+            and step.get("name") == plan.name
+            and step.get("command", [])[-len(plan.tests) :] == plan.tests
+        ):
+            return False
+    return True

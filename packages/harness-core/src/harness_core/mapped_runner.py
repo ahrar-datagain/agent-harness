@@ -26,6 +26,7 @@ class StepResult:
     phase: str = ""
     active_file: str = ""
     idle_seconds: float | None = None
+    plan_hash: str = ""
 
     @property
     def ok(self) -> bool:
@@ -132,6 +133,38 @@ def _monitor(
                     del output[:-3000]
 
 
+def project_env(repo: Path, executable: str = "") -> dict[str, str]:
+    """Remove inherited import roots and prefer this checkout's own tools."""
+    env = os.environ.copy()
+    foreign = {Path(sys.prefix) / "bin"}
+    if active := env.pop("VIRTUAL_ENV", None):
+        foreign.add(Path(active) / "bin")
+    for key in (
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "NODE_PATH",
+        "NODE_OPTIONS",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_PROJECT",
+    ):
+        env.pop(key, None)
+    local = [repo / "node_modules/.bin"]
+    if executable and Path(executable).name.startswith(("python", "pytest")):
+        binary = Path(executable).parent
+        local.insert(0, binary)
+        if (binary.parent / "pyvenv.cfg").is_file():
+            env["VIRTUAL_ENV"] = str(binary.parent)
+    host = [
+        Path(p)
+        for p in os.get_exec_path()
+        if Path(p).is_absolute() and Path(p) not in foreign
+    ]
+    env["PATH"] = os.pathsep.join(map(str, (*local, *host)))
+    return env
+
+
 def run_pytest(
     repo: Path,
     label: str,
@@ -139,11 +172,9 @@ def run_pytest(
     tests: list[str],
     idle: float,
 ) -> StepResult:
-    env = os.environ.copy()
+    env = project_env(repo, command[0])
     plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
-    env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (plugin_dir, env.get("PYTHONPATH")))
-    )
+    env["PYTHONPATH"] = plugin_dir
     cmd = [*command, "-p", "harness_mapped_pytest", "-q", "--", *tests]
 
     return _run("pytest-mapped", repo, label, cmd, tests, idle, env)
@@ -162,7 +193,7 @@ def run_node(
         "--",
         *tests,
     ]
-    return _run("node-test", repo, label, cmd, tests, idle, os.environ.copy())
+    return _run("node-test", repo, label, cmd, tests, idle, project_env(repo))
 
 
 def _run(

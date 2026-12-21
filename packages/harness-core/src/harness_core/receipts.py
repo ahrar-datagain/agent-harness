@@ -1002,15 +1002,32 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     steps = cast(list[Any], rec.get("steps") or [])
     if not steps:
         return False
-    return any(
-        isinstance(s, dict)
-        and bool(cast(dict[str, Any], s).get("ok"))
-        and "test" in str(cast(dict[str, Any], s).get("name", "")).lower()
-        for s in steps
-    )
+    tested = False
+    for value in steps:
+        if not isinstance(value, dict):
+            return False
+        step = cast(dict[str, Any], value)
+        name = str(step.get("name", ""))
+        if "test" not in name.lower():
+            continue
+        if step.get("ok") is not True:
+            return False
+        if name in ("pytest-mapped", "node-test") and (
+            step.get("status") != "passed" or not step.get("plan_hash")
+        ):
+            return False
+        tested = True
+    return tested
 
 
-_receipt_has_executed_tests = receipt_has_executed_tests
+def _reusable(workspace: Path, rec: dict[str, Any], require_tests: bool) -> bool:
+    if not rec["run_tests"]:
+        return not require_tests
+    if not receipt_has_executed_tests(rec):
+        return False
+    from harness_core import verify
+
+    return verify.matches_receipt(workspace, rec)
 
 
 def lookup_fresh_receipt(
@@ -1055,9 +1072,8 @@ def lookup_fresh_receipt(
         if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
             return None
         rec = _row_to_receipt(row)
-        if require_tests and not _receipt_has_executed_tests(rec):
-            return None
-        return rec
+    # Do not keep a SQLite snapshot open while resolving the current tools and files.
+    return rec if _reusable(workspace, rec, require_tests) else None
 
 
 def lookup_latest_receipt_by_tree(
@@ -1106,9 +1122,8 @@ def lookup_latest_receipt_by_tree(
         if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
             return None
         rec = _row_to_receipt(row)
-        if require_tests and not _receipt_has_executed_tests(rec):
-            return None
-        return rec
+    # Do not keep a SQLite snapshot open while resolving the current tools and files.
+    return rec if _reusable(workspace, rec, require_tests) else None
 
 
 def get_receipts(

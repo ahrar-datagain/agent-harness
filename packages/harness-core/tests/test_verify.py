@@ -198,7 +198,7 @@ def test_mapped_batch_cost_is_independent_of_path_count(
         result = _verify(repo, *files[:size])
         assert result["ok"], result["steps"]
         assert f"{size} passed" in result["steps"][-1]["output"]
-        assert commands.count("pytest") == 1
+        assert commands.count("python") == 1
         return len(statements), commands.copy()
 
     # Start with a populated schema in both measurements.

@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import (
-    mapped_runner,
     paths,
     radar,
     receipts,
     sensors,
     telemetry,
+    verify_plan,
     verify_policy,
 )
 from harness_core.errors import HarnessError
@@ -64,14 +64,14 @@ def _find_tool(repo: Path, name: str) -> list[str] | None:
     ):
         if nm_bin.is_file():
             return [str(nm_bin)]
-    if name in ("ruff", "pyright", "pytest") and (repo / "pyproject.toml").is_file():
+    if name in ("ruff", "pyright") and (repo / "pyproject.toml").is_file():
         uv = shutil.which("uv")
         if uv and (repo / ".venv").is_dir():
             return [uv, "run", "--no-sync", name]
     found = shutil.which(name)
     if found:
         return [found]
-    if name in ("ruff", "pyright", "pytest"):
+    if name in ("ruff", "pyright"):
         sibling = Path(sys.executable).parent / name
         if sibling.is_file():
             return [str(sibling)]
@@ -222,6 +222,35 @@ def _run_step(
         )
 
 
+def plan_tests(
+    ws: Path, grouped: dict[Path, list[str]], policy: verify_policy.VerifyPolicy
+) -> tuple[dict[Path, list[verify_plan.Plan]], list[str]]:
+    selections = {
+        repo: select_tests(ws, repo, files, policy) for repo, files in grouped.items()
+    }
+    plans = {
+        repo: [
+            verify_plan.resolve(ws, repo, name, files, policy)
+            for name, files in (
+                (verify_plan.PYTEST, sel.python),
+                (verify_plan.NODE, sel.node),
+            )
+            if files
+        ]
+        for repo, sel in sorted(selections.items())
+    }
+    return plans, sorted(p for sel in selections.values() for p in sel.untested)
+
+
+def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
+    """Check all declared commands and inputs before reusing a test receipt."""
+    grouped = group_by_repo(ws, rec["targets"])
+    plans, _ = plan_tests(ws, grouped, verify_policy.load(ws))
+    return verify_plan.matches(
+        rec["steps"], [plan for batch in plans.values() for plan in batch]
+    )
+
+
 def verify_changed(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -268,22 +297,8 @@ def verify_changed(
 
     policy = verify_policy.load(ws)
     grouped = group_by_repo(ws, targets)
-    selections = (
-        {repo: select_tests(ws, repo, files, policy) for repo, files in grouped.items()}
-        if run_tests
-        else {}
-    )
-    untested = (
-        sorted(p for sel in selections.values() for p in sel.untested)
-        if run_tests
-        else targets
-    )
-    expected = {
-        (repo.name if repo == ws else repo.relative_to(ws).as_posix(), name): files
-        for repo, sel in selections.items()
-        for name, files in (("pytest-mapped", sel.python), ("node-test", sel.node))
-        if files
-    }
+    plans, untested = plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
+    expected = [plan for batch in plans.values() for plan in batch]
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
     if use_cache and not fix_format:
         cached = receipts.lookup_fresh_receipt(
@@ -294,17 +309,7 @@ def verify_changed(
             max_age_s=max_receipt_age_s,
         )
         if cached is not None and (
-            not run_tests
-            or expected
-            == {
-                (step["repo"], step["name"]): step["command"][
-                    step["command"].index("--") + 1 :
-                ]
-                for step in cached["steps"]
-                if step.get("name") in ("pytest-mapped", "node-test")
-                and step.get("idle_seconds") == policy.test_idle_seconds
-                and "--" in step.get("command", [])
-            }
+            not run_tests or bool(cached["run_tests"]) == bool(expected)
         ):
             duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             telemetry.record(
@@ -348,19 +353,9 @@ def verify_changed(
         receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
     )
 
-    def _run_test_with_flaky_retry(
-        name: str, repo: Path, cmd: list[str], tests: list[str]
-    ) -> StepResult:
-        def run() -> StepResult:
-            label = repo.name if repo == ws else repo.relative_to(ws).as_posix()
-            run_tests = (
-                mapped_runner.run_pytest
-                if name == "pytest-mapped"
-                else mapped_runner.run_node
-            )
-            return run_tests(repo, label, cmd, tests, policy.test_idle_seconds)
-
-        res = run()
+    def _run_test_with_flaky_retry(plan: verify_plan.Plan) -> StepResult:
+        name = plan.name
+        res = plan.execute()
         if (
             res.status == "failed"
             and retry_flaky
@@ -377,7 +372,7 @@ def verify_changed(
                 ok=False,
                 duration_ms=res.duration_ms,
             )
-            retry_res = run()
+            retry_res = plan.execute()
             telemetry.record(
                 config,
                 ws,
@@ -403,7 +398,6 @@ def verify_changed(
 
     for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
         py_files = [p for p in repo_paths if p.endswith(".py")]
-        selection = selections.get(repo)
         ts_js_files = [
             p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))
         ]
@@ -434,23 +428,9 @@ def verify_changed(
                     _run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90)
                 )
 
-        if selection and selection.python:
-            pytest_bin = _find_tool(repo, "pytest")
-            if pytest_bin:
-                steps.append(
-                    _run_test_with_flaky_retry(
-                        "pytest-mapped", repo, pytest_bin, selection.python
-                    )
-                )
-
-        if selection and selection.node:
-            node = shutil.which("node")
-            if node:
-                steps.append(
-                    _run_test_with_flaky_retry(
-                        "node-test", repo, [node, "--test"], selection.node
-                    )
-                )
+        for plan in plans.get(repo, []):
+            result = _run_test_with_flaky_retry(plan)
+            steps.append(replace(result, plan_hash=plan.signature))
 
         if ts_js_files:
             for linter in ("oxlint", "eslint"):
@@ -463,8 +443,24 @@ def verify_changed(
         # Recompute tree fingerprint after formatting writes so the receipt matches disk.
         fingerprint = receipts.compute_tree_fingerprint(ws, targets)
 
+    if expected and all(s.ok for s in steps):
+        current = [
+            verify_plan.resolve(ws, p.repo, p.name, p.tests, policy) for p in expected
+        ]
+        if current != expected:
+            steps.append(
+                StepResult(
+                    "test-plan",
+                    ws.name,
+                    "unverified",
+                    0,
+                    [],
+                    "Mapped tests or runner changed during verification. Verify again.",
+                )
+            )
+
     all_ok = not findings and all(s.ok for s in steps)
-    tests_executed = any(s.name in ("pytest-mapped", "node-test") for s in steps)
+    tests_executed = bool(expected) and all_ok
     outcomes = {s.status for s in steps}
     status = next(
         (

@@ -341,6 +341,8 @@ def test_tree_sha_receipts_cache_invalidation_flakes_and_branch_ast_gate(
     _git(repo, "add", "calc.py", "tests/test_calc.py")
     _git(repo, "commit", "-q", "-m", "init")
 
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (repo / "pytest.ini").touch()
     actor = radar.Actor("t-rcpt", "antigravity", True)
 
     # 1. First verify misses cache and saves a Tree-SHA receipt; second hits cache immediately!
@@ -1322,13 +1324,13 @@ def test_flaky_test_detection_quarantine_retry_and_stats_flaky(
 
     # 2. First attempt fails (n=1), quarantine retries ONCE (n=2 -> passes!) and emits loud warning!
     actor = radar.current_actor()
-    pytest_bin = shutil.which("pytest") or str(Path(sys.executable).parent / "pytest")
-    assert Path(pytest_bin).is_file()
+    (ws / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (ws / "pytest.ini").touch()
 
-    def _find_pytest(_repo: Path, name: str) -> list[str] | None:
-        return [pytest_bin] if name == "pytest" else None
+    def _no_linter(_repo: Path, _name: str) -> None:
+        return None
 
-    monkeypatch.setattr(verify, "_find_tool", _find_pytest)
+    monkeypatch.setattr(verify, "_find_tool", _no_linter)
     rep_recovered = verify.verify_changed(
         cfg, ws, actor, ["tests/test_demo.py"], run_tests=True, use_cache=False
     )
@@ -2025,26 +2027,13 @@ def test_codex_round2_regressions_atomic_workspace_receipts_and_js_routes(
         is None
     )
     # Save genuine tested pass, then a newer failing `--no-tests` receipt -> BOTH lookups MUST return None!
-    receipts.save_receipt(
-        cfg,
-        ws_rc,
-        actor,
-        fingerprint=fp,
-        targets=["a.py"],
-        sensor_findings=[],
-        steps=[
-            {
-                "repo": ws_rc.name,
-                "name": "pytest-mapped",
-                "ok": True,
-                "duration_ms": 5.0,
-            }
-        ],
-        ok=True,
-        duration_ms=5.0,
-        run_tests=True,
-        now=2005,
-    )
+    (ws_rc / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (ws_rc / "pytest.ini").touch()
+    (ws_rc / "test_a.py").write_text("def test_a():\n    pass\n")
+    with monkeypatch.context() as frozen:
+        frozen.setattr("time.time", lambda: 2005)
+        verified = verify.verify_changed(cfg, ws_rc, actor, ["a.py"], use_cache=False)
+        assert verified["status"] == "passed", verified
     assert (
         receipts.lookup_fresh_receipt(
             cfg, ws_rc, fingerprint=fp, require_tests=True, now=2006

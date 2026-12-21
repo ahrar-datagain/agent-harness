@@ -40,6 +40,7 @@ the outcome. The process exit code describes the whole invocation.
 | --- | ---: | --- |
 | passed | 0 | All required checks passed and mapped tests ran. |
 | untested | 0 | Other checks passed. There was no mapped test or tests were explicitly disabled. No test proof is recorded. |
+| usage_error | 2 | No paths were selected in text or JSON mode. |
 | failed | 3 | A check found a defect or the runner reported a test failure. |
 | timeout | 124 | The supervisor reached the idle deadline. |
 | unverified | 3 | A runner reported no completion, or a file had no cases collected or all cases skipped or deselected. |
@@ -75,3 +76,34 @@ runs once per attempt, even if several sources share it. A missing mapped
 file is a configuration error. Unmapped sources appear under `untested`,
 including when other files in the selection have tests. The review context
 uses this same selection.
+
+## Repository commands
+
+Each batch starts in the actual checkout that owns its paths. The current
+directory of the caller and the Python running the CLI do not select a test
+runner. A repository declaring pytest via pytest.ini, pytest.toml, setup.cfg,
+tox.ini or the pytest table in pyproject.toml uses its own .venv/bin/python
+or venv/bin/python with -m pytest. An exact native node --test script in the
+root package.json selects the Node reporter. No shell script is evaluated.
+
+Override either in the owning workspace's policy. Use "." for a single
+checkout, or name each repository relative to the container. Commands are
+argument arrays. Omit test paths, which come from the selection. Use
+repository-relative executables for virtual environments. A bare node uses
+the checkout's local binary directory followed by the host search path.
+
+```toml
+[verify.commands.backend]
+pytest = ["tools/bin/python", "-m", "pytest", "--strict-markers"]
+
+[verify.commands.frontend]
+node = ["node", "--test"]
+```
+
+A mapped selection without a declared command reports
+`no test command known for <repo>` and exits 3 as unverified. A declared
+executable that cannot start reports unavailable_runner and exits 3.
+Checks in other repositories still run. A partial selection never certifies
+the combined result. Reuse requires matching commands, interpreter identity,
+selected test paths and contents, project settings and timeout policy.
+Historical receipts remain readable but cannot substitute for these checks.

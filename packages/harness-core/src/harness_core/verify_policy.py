@@ -20,6 +20,7 @@ _DEFAULTS = tomllib.loads(
 class VerifyPolicy:
     test_idle_seconds: float
     mappings: dict[str, tuple[str, ...]]
+    commands: dict[str, dict[str, tuple[str, ...]]]
 
 
 def _invalid(key: str, reason: str) -> HarnessError:
@@ -63,9 +64,55 @@ def _mappings(raw: object) -> dict[str, tuple[str, ...]]:
     return result
 
 
+def _commands(raw: object) -> dict[str, dict[str, tuple[str, ...]]]:
+    if not isinstance(raw, dict):
+        raise _invalid("commands", "expected_table")
+    commands: dict[str, dict[str, tuple[str, ...]]] = {}
+    for owner, runners in cast(dict[str, object], raw).items():
+        if owner != ".":
+            _literal_path(owner)
+        if not isinstance(runners, dict) or not runners:
+            raise _invalid("commands", "expected_runners")
+        commands[owner] = {}
+        for kind, argv in cast(dict[str, object], runners).items():
+            if (
+                not isinstance(argv, list)
+                or not argv
+                or not all(
+                    isinstance(a, str) and a and "\0" not in a
+                    for a in cast(list[object], argv)
+                )
+            ):
+                raise _invalid("commands", "expected_argv")
+            command = tuple(cast(list[str], argv))
+            exe = command[0]
+            if exe != "node":
+                _literal_path(exe)
+            if (
+                kind == "pytest"
+                and Path(exe).name in ("python", "python3")
+                and command[1:3] == ("-m", "pytest")
+            ):
+                options = command[3:]
+            elif kind == "pytest" and Path(exe).name == "pytest":
+                options = command[1:]
+            elif (
+                kind == "node"
+                and Path(exe).name == "node"
+                and command[1:2] == ("--test",)
+            ):
+                options = command[2:]
+            else:
+                raise _invalid("commands", "unsupported_runner")
+            if any(not a.startswith("-") or a == "--" for a in options):
+                raise _invalid("commands", "unexpected_target")
+            commands[owner][kind] = command
+    return commands
+
+
 def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
     for key in raw:
-        if key not in {"test_idle_seconds", "mappings"}:
+        if key not in {"test_idle_seconds", "mappings", "commands"}:
             raise HarnessError(
                 "workspace_policy_invalid",
                 detail={"key": f"verify.{key}", "reason": "unknown_key"},
@@ -79,7 +126,11 @@ def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
                 "reason": "expected_positive_seconds",
             },
         )
-    return VerifyPolicy(float(seconds), _mappings(raw.get("mappings", {})))
+    return VerifyPolicy(
+        float(seconds),
+        _mappings(raw.get("mappings", {})),
+        _commands(raw.get("commands", {})),
+    )
 
 
 def load(workspace: Path) -> VerifyPolicy:
