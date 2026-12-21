@@ -340,6 +340,51 @@ def _worktree_check(
     )
 
 
+def reviewer_check(workspace: Path) -> Check:
+    """Show the actual configured targets without echoing arbitrary provider options."""
+    from harness_core import consult
+
+    try:
+        policy = consult.load_policy(workspace)
+    except HarnessError as exc:
+        return Check(
+            "agents",
+            "workspace.review_policy",
+            "you",
+            str(exc),
+            "Correct the review policy and run doctor again.",
+        )
+    source = (
+        "default"
+        if policy.allowed_models is consult.DEFAULT_ALLOWED_MODELS
+        else policy.source
+    )
+    labels: list[str] = []
+    for model in policy.allowed_models:
+        label = f"{model.providerInstanceId}/{model.model}"
+        for key in ("reasoningEffort", "thought_level", "effort"):
+            if key in model.options:
+                level = model.options[key]
+                if level not in (
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                ):
+                    level = "configured"
+                label += f" {key}={level}"
+        labels.append(label)
+    return Check(
+        "agents",
+        "workspace.review_policy",
+        "ok",
+        f"Reviewers source={source} " + ", ".join(labels),
+    )
+
+
 def ui_policy_check(workspace: Path) -> Check:
     """Report effective requirements without exposing URLs, storage or assertion values."""
     try:
@@ -953,6 +998,7 @@ def run(command: str, argv: Sequence[str]) -> int:
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
     if command == "doctor":
+        result.checks.append(reviewer_check(workspace_path or Path.cwd()))
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )

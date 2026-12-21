@@ -114,3 +114,59 @@ def test_packet_selection_uses_normalized_targets(roster: Path, tmp_path: Path) 
     assert packet["ok"]
     assert packet["delegate_task"]["target"]["providerInstanceId"] == "antigravity"
     assert packet["selection"]["alternates"] == []
+
+
+def test_doctor_roster_source_and_option_privacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    from unittest.mock import patch
+
+    import harness_cli
+    from harness_cli import onboarding
+    from harness_cli.probes import Check
+
+    monkeypatch.chdir(tmp_path)
+    for key in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+
+    def doctor() -> str:
+        with (
+            patch.object(onboarding, "inspect", return_value=onboarding.Inspection()),
+            patch.object(
+                onboarding.guard,
+                "note",
+                return_value=Check("agents", "guard", "ok", "guard"),
+            ),
+            patch.object(onboarding.hooks, "inspect", return_value=([], [])),
+            patch.object(onboarding.ticket_hooks, "inspect_all", return_value=([], [])),
+            patch.object(
+                onboarding.review_hooks, "inspect_runtime_hooks", return_value=([], [])
+            ),
+        ):
+            assert harness_cli.main(["doctor", "--json"]) == 0
+        checks = json.loads(capsys.readouterr().out)["checks"]
+        found = [
+            row["message"] for row in checks if row["code"] == "workspace.review_policy"
+        ]
+        assert len(found) == 1
+        return str(found[0])
+
+    default = doctor()
+    assert "source=default" in default
+    for model in consult.DEFAULT_ALLOWED_MODELS:
+        assert f"{model.providerInstanceId}/{model.model}" in default
+    config = tmp_path / ".harness.toml"
+    config.write_text('[review]\nhigh_risk_paths=["special"]\n')
+    assert doctor() == default
+    config.write_text("""
+[[review.allowed_models]]
+provider="codex"
+providerInstanceId="custom"
+model="custom-reviewer"
+options={reasoningEffort="high", other="private value"}
+""")
+    assert (
+        doctor()
+        == "Reviewers source=.harness.toml custom/custom-reviewer reasoningEffort=high"
+    )
