@@ -31,6 +31,9 @@ providerInstanceId = "antigravity"
 model = "gemini-4-neon"
 options = { thought_level = "xhigh" }
 
+[verify]
+isolate_tests = true
+
 [verify.mappings]
 "packages/harness-core/src/harness_core/land.py" = [
   "tests/test_harness_v2.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",

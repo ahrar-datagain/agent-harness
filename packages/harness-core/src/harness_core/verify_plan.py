@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness_core import mapped_runner, verify_inputs
+from harness_core import mapped_runner, suite_home, verify_inputs
 from harness_core.errors import HarnessError
 from harness_core.verify_policy import VerifyPolicy
 
@@ -88,6 +88,7 @@ class Plan:
     inputs: verify_inputs.Snapshot = field(
         default=verify_inputs.Snapshot("", "unknown"), compare=False
     )
+    isolate_tests: bool = False
 
     @property
     def signature(self) -> str:
@@ -106,7 +107,14 @@ class Plan:
         run = (
             mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
         )
-        return run(self.repo, self.label, self.command, self.tests, self.idle)
+        return run(
+            self.repo,
+            self.label,
+            self.command,
+            self.tests,
+            self.idle,
+            isolate_tests=self.isolate_tests,
+        )
 
 
 def snapshot(
@@ -154,6 +162,10 @@ def resolve(
             digest.update(
                 str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
             )
+            if policy.isolate_tests:
+                # Preserve the old signature for workspaces that did not opt in.
+                digest.update(b"\0private-suite\0")
+                digest.update(Path(suite_home.__file__).read_bytes())
             if step == NODE:
                 # A pass from a reporter that accepted weaker evidence must expire.
                 digest.update(mapped_runner.NODE_REPORTER.read_bytes())
@@ -180,6 +192,7 @@ def resolve(
         signature,
         policy.test_idle_seconds,
         inputs=inputs,
+        isolate_tests=policy.isolate_tests,
     )
 
 

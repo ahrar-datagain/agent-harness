@@ -4,17 +4,19 @@ import json
 import os
 import re
 import selectors
+import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
+from harness_core import suite_home
 from harness_core.processes import finish_group
 
 # Per-file summaries are a capability floor. The matrix is coverage, not an allowlist.
@@ -247,9 +249,11 @@ def _monitor(
                     del output[:-3000]
 
 
-def project_env(repo: Path, executable: str = "") -> dict[str, str]:
+def project_env(
+    repo: Path, executable: str = "", *, base: dict[str, str] | None = None
+) -> dict[str, str]:
     """Remove inherited import roots and prefer this checkout's own tools."""
-    env = os.environ.copy()
+    env = os.environ.copy() if base is None else base.copy()
     foreign = {Path(sys.prefix) / "bin"}
     if active := env.pop("VIRTUAL_ENV", None):
         foreign.add(Path(active) / "bin")
@@ -272,7 +276,7 @@ def project_env(repo: Path, executable: str = "") -> dict[str, str]:
             env["VIRTUAL_ENV"] = str(binary.parent)
     host = [
         Path(p)
-        for p in os.get_exec_path()
+        for p in os.get_exec_path(env)
         if Path(p).is_absolute() and Path(p) not in foreign
     ]
     env["PATH"] = os.pathsep.join(map(str, (*local, *host)))
@@ -285,18 +289,28 @@ def run_pytest(
     command: list[str],
     tests: list[str],
     idle: float,
+    *,
+    isolate_tests: bool = False,
 ) -> StepResult:
-    env = project_env(repo, command[0])
+    env = {} if isolate_tests else project_env(repo, command[0])
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
     env["PYTHONPATH"] = plugin_dir
     cmd = [*command, "-p", "harness_mapped_pytest", "-q", "--", *tests]
 
-    return _run("pytest-mapped", repo, label, cmd, tests, idle, env)
+    return _run(
+        "pytest-mapped", repo, label, cmd, tests, idle, env, isolate_tests=isolate_tests
+    )
 
 
 def run_node(
-    repo: Path, label: str, command: list[str], tests: list[str], idle: float
+    repo: Path,
+    label: str,
+    command: list[str],
+    tests: list[str],
+    idle: float,
+    *,
+    isolate_tests: bool = False,
 ) -> StepResult:
     cmd = [
         *command,
@@ -307,10 +321,17 @@ def run_node(
         "--",
         *tests,
     ]
-    env = project_env(repo)
+    env = {} if isolate_tests else project_env(repo)
     # Check the selected executable, which can differ between sibling projects.
     probe = _run(
-        "node-version", repo, label, [command[0], "--version"], [], idle, env.copy()
+        "node-version",
+        repo,
+        label,
+        [command[0], "--version"],
+        [],
+        idle,
+        env.copy(),
+        isolate_tests=isolate_tests,
     )
     if not probe.ok:
         return replace(
@@ -339,7 +360,9 @@ def run_node(
             else item
             for item in cmd
         ]
-    result = _run("node-test", repo, label, cmd, tests, idle, env)
+    result = _run(
+        "node-test", repo, label, cmd, tests, idle, env, isolate_tests=isolate_tests
+    )
     return replace(
         result,
         runtime=runtime,
@@ -355,6 +378,8 @@ def _run(
     tests: list[str],
     idle: float,
     env: dict[str, str],
+    *,
+    isolate_tests: bool = False,
 ) -> StepResult:
     """Run one batch in a private process group with an inherited event pipe."""
     started = time.monotonic()
@@ -386,7 +411,23 @@ def _run(
         _defer_termination(progress),
         os.fdopen(reader, "rb") as events,
         os.fdopen(writer, "wb") as channel,
+        ExitStack() as cleanup,
     ):
+        if isolate_tests:
+            # The root must be gone before _defer_termination replays a signal.
+            try:
+                private = cleanup.enter_context(suite_home.environment())
+            except (OSError, subprocess.SubprocessError) as exc:
+                return result("unavailable_runner", f"Could not isolate tests: {exc}")
+            if name == "pytest-mapped":
+                # Keep the private basetemp off descendants' PYTEST_ADDOPTS.
+                index = cmd.index("--")
+                cmd = [
+                    *cmd[:index],
+                    *shlex.split(private["PYTEST_ADDOPTS"]),
+                    *cmd[index:],
+                ]
+            env = project_env(repo, cmd[0], base=private) | env
         env["HARNESS_PROGRESS_FD"] = str(writer)
         try:
             child = subprocess.Popen(

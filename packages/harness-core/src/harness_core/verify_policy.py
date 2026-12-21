@@ -21,6 +21,7 @@ class VerifyPolicy:
     test_idle_seconds: float
     mappings: dict[str, tuple[str, ...]]
     commands: dict[str, dict[str, tuple[str, ...]]]
+    isolate_tests: bool = False
 
 
 def _invalid(key: str, reason: str) -> HarnessError:
@@ -112,11 +113,14 @@ def _commands(raw: object) -> dict[str, dict[str, tuple[str, ...]]]:
 
 def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
     for key in raw:
-        if key not in {"test_idle_seconds", "mappings", "commands"}:
+        if key not in {"test_idle_seconds", "mappings", "commands", "isolate_tests"}:
             raise HarnessError(
                 "workspace_policy_invalid",
                 detail={"key": f"verify.{key}", "reason": "unknown_key"},
             )
+    isolate_tests = raw.get("isolate_tests", False)
+    if not isinstance(isolate_tests, bool):
+        raise _invalid("isolate_tests", "expected_boolean")
     seconds = raw.get("test_idle_seconds", _DEFAULTS["test_idle_seconds"])
     if type(seconds) not in (int, float) or seconds <= 0 or not math.isfinite(seconds):
         raise HarnessError(
@@ -130,6 +134,7 @@ def validate_verify(raw: Mapping[str, Any]) -> VerifyPolicy:
         float(seconds),
         _mappings(raw.get("mappings", {})),
         _commands(raw.get("commands", {})),
+        isolate_tests=isolate_tests,
     )
 
 
