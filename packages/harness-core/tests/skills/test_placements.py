@@ -290,6 +290,7 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
             "target_missing": 2,
         },
         "receipts": {"equal_unproven": 4, "none": 8},
+        "release_receipts": {"none": 12},
     }
     first = document["placements"][0]  # type: ignore[index]
     assert first == {
@@ -309,6 +310,14 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
             "checkout": False,
             "release_id": world.pin,
             "pins_reference": True,
+        },
+        "release_receipt": {
+            "state": "none",
+            "reason": None,
+            "mode": None,
+            "checkout": None,
+            "release_id": None,
+            "pins_reference": None,
         },
     }
 
@@ -883,6 +892,103 @@ def test_records_that_are_unfinished_unreadable_or_orphaned(world: World) -> Non
     assert rows(world.list(home))["linked", "second"].record == "none"
 
 
+def test_a_placement_reports_the_record_of_each_folder(world: World) -> None:
+    """Records made from a release live apart from those made from a checkout."""
+    home = world.home("linked")
+    release_state = world.base / "state-release"
+    world.from_checkout(home)
+
+    def listed() -> placements.Inventory:
+        return placements.inventory(
+            [home],
+            state_dir=world.state,
+            release_state_dir=release_state,
+            store=world.store,
+            reference=world.reference,
+        )
+
+    def both(result: placements.Inventory, name: str) -> tuple[str, str, str]:
+        row = rows(result)["linked", name]
+        return row.kind, row.record, row.release_record
+
+    # A folder of release records that does not exist yet holds none, and is no error.
+    # An equal link made later matches a link's record too, so it proves no more than that.
+    first = listed()
+    assert both(first, "example") == ("checkout_link", "equal_unproven", "none")
+    assert (first.records_reason, first.release_records_reason) == (None, None)
+    assert not release_state.exists()
+
+    # The placement now comes from the release. Its checkout record stayed behind.
+    (home.skills_dir / "example").unlink()
+    placed = skills.repair(
+        world.root,
+        [home],
+        pin=world.pin,
+        state_dir=release_state,
+        releases_root=world.store.releases,
+    )
+    assert [row.action for row in placed.rows] == ["restored", "none"]
+    moved = listed()
+    assert both(moved, "example") == (
+        "release_link",
+        "identity_changed",
+        "equal_unproven",
+    )
+    # Its neighbour is a checkout link the release folder knows nothing of.
+    assert both(moved, "second") == ("checkout_link", "equal_unproven", "none")
+    document = moved.to_dict(str, str)
+    entry = document["placements"][0]  # type: ignore[index]
+    assert entry["release_receipt"]["pins_reference"] is True
+    assert entry["receipt"]["state"] == "identity_changed"
+    assert document["summary"]["release_receipts"] == {"equal_unproven": 1, "none": 1}  # type: ignore[index]
+
+    # A release record that is unfinished, then one that cannot be read.
+    path = home.skills_dir.resolve() / "example"
+    dest = ownership.Destination(path, release_state, path, None, "link")
+    held = dest.read({})
+    assert held is not None
+    dest.save(replace(held, pending=ownership.Pending(None, "stage", False, None)))
+    assert both(listed(), "example") == (
+        "release_link",
+        "identity_changed",
+        "pending",
+    )
+    dest.receipt.write_text("{")
+    row = rows(listed())["linked", "example"]
+    assert (row.release_record, row.release_reason, row.release_receipt) == (
+        "invalid",
+        "skill_receipt_invalid",
+        None,
+    )
+
+
+@needs_copy
+def test_a_copy_recorded_only_by_a_release_is_still_a_copy(world: World) -> None:
+    home = world.home("copies", "copy")
+    release_state = world.base / "state-release"
+    placed = skills.repair(
+        world.root,
+        [home],
+        pin=world.pin,
+        state_dir=release_state,
+        releases_root=world.store.releases,
+    )
+    assert placed.ok, placed.to_dict()
+    result = placements.inventory(
+        [home],
+        state_dir=world.state,
+        release_state_dir=release_state,
+        store=world.store,
+        reference=world.reference,
+    )
+    assert {
+        (row.kind, row.match, row.record, row.release_record)
+        for row in result.placements
+    } == {("copy", "match", "none", "current")}
+    # Without the release folder the same folders are plain directories.
+    assert {row.kind for row in world.list(home).placements} == {"directory"}
+
+
 def test_a_placement_known_only_by_an_unreadable_record_is_still_named(
     world: World,
 ) -> None:
@@ -1155,26 +1261,38 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
     store = bundle.Store(
         tmp_path / "data/skill-releases", tmp_path / "data/skill-revisions"
     )
-    state = tmp_path / "state"
-    folders, links = tmp_path / "homes/folders", tmp_path / "homes/links"
+    state, release_state = tmp_path / "state", tmp_path / "state-release"
+    folders, links, released = (
+        tmp_path / "homes/folders",
+        tmp_path / "homes/links",
+        tmp_path / "homes/released",
+    )
     shutil.copytree(release / "skills", folders)
     (folders / "manifest.json").unlink()
-    links.mkdir()
-    state.mkdir(mode=0o700)
-    # Every placement in the links home has a receipt. Those in the other have none.
-    for name in reference.manifest.skills if reference.manifest else ():
-        (links / name).symlink_to(folders / name)
-        dest = ownership.Destination(links / name, state, links / name, None, "link")
-        placed = ownership.identify(dest.path)
-        assert placed is not None
-        dest.private.mkdir(mode=0o700)
-        dest.receipt.write_text(
-            json.dumps(
-                ownership.Receipt(dest.key, name, placed, pin, 1, None).document()
+    # Every placement in the two link homes has a receipt, each home in its own
+    # folder of records. The placements of the third home have none.
+    for home, records in ((links, state), (released, release_state)):
+        home.mkdir()
+        records.mkdir(mode=0o700)
+        for name in reference.manifest.skills if reference.manifest else ():
+            (home / name).symlink_to(folders / name)
+            dest = ownership.Destination(
+                home / name, records, home / name, None, "link"
             )
-        )
-        dest.receipt.chmod(0o600)
-    homes = [skills.Home("folders", folders), skills.Home("links", links)]
+            placed = ownership.identify(dest.path)
+            assert placed is not None
+            dest.private.mkdir(mode=0o700)
+            dest.receipt.write_text(
+                json.dumps(
+                    ownership.Receipt(dest.key, name, placed, pin, 1, None).document()
+                )
+            )
+            dest.receipt.chmod(0o600)
+    homes = [
+        skills.Home("folders", folders),
+        skills.Home("links", links),
+        skills.Home("released", released),
+    ]
     receipt_reads = 0
     real_read_state = files.read_state
 
@@ -1204,27 +1322,32 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
     monkeypatch.setattr(os, "scandir", scandir)
     with watched() as attempts:
         result = placements.inventory(
-            homes, state_dir=state, store=store, reference=reference
+            homes,
+            state_dir=state,
+            release_state_dir=release_state,
+            store=store,
+            reference=reference,
         )
     monkeypatch.undo()
 
     assert attempts == []
-    assert len(result.placements) == 2 * count
-    assert Counter(row.match for row in result.placements) == {"match": 2 * count}
-    # One pass over each home and one over the records, whatever the number of skills.
-    assert listed[identity(folders)] == 1
-    assert listed[identity(links)] == 1
-    assert listed[identity(state)] == 1
-    # Beyond those three, one listing per skill folder: each tree is read once,
-    # although two placements reach it.
-    assert sum(listed.values()) == 3 + count
+    assert len(result.placements) == 3 * count
+    assert Counter(row.match for row in result.placements) == {"match": 3 * count}
+    # One pass over each home and one over each folder of records, whatever the
+    # number of skills.
+    for folder in (folders, links, released, state, release_state):
+        assert listed[identity(folder)] == 1
+    # Beyond those five, one listing per skill folder: each tree is read once,
+    # although three placements reach it.
+    assert sum(listed.values()) == 5 + count
     assert result.hashed_files == count
     # Each receipt is read once, in the pass, and never again for its placement.
-    assert Counter(row.record for row in result.placements) == {
-        "equal_unproven": count,
-        "none": count,
-    }
-    assert receipt_reads == count
+    for record in ("record", "release_record"):
+        assert Counter(getattr(row, record) for row in result.placements) == {
+            "equal_unproven": count,
+            "none": 2 * count,
+        }
+    assert receipt_reads == 2 * count
 
 
 @pytest.mark.parametrize("count", [1, 1000])

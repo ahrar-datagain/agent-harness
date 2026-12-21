@@ -140,6 +140,70 @@ owner and its inode number, and a link made later by hand can have all three.
 `record current` is said only where the record holds an identity that no other
 object can have, which today is a copied folder on Linux.
 
+## Skills on a machine with an installed release
+
+The machine decides where skills come from. When `~/.local/bin/harness` leads
+into the harness runtime folder, every agent's skills come from the installed
+release's bundle. A checkout is never a source there, and no flag or setting
+changes that. On any other machine the checkout is the source, as before.
+
+The machine stays one with an installed release while an upgrade replaces the
+files, while the release record cannot be read and while something on the way
+to the runtime is a link. Nothing is placed then, and the row says why. It is
+not one where no launcher stands or where the launcher leads elsewhere.
+
+`harness doctor` shows one row per placement and exits 3 while any of them is
+`[fix]` or `[you]`.
+
+| Row | What it means | What to do |
+| --- | --- | --- |
+| `[ok] … comes from the installed release.` | A link into the bundle, or a copy with the bundle's exact files. | Nothing. |
+| `[fix] … is missing.` or `… is in need of repair.` | Nothing is placed, a link leads to an earlier or absent bundle, or a copy changed. | `harness doctor --fix` |
+| `[you] … left as it is. It links into a checkout, so saved edits there reach agents at once.` | The placement was made from a checkout before the release was installed. | `harness skills move` |
+| `[you] … It links into a checkout that is gone, so agents cannot load it.` | The same, and the checkout or the skill no longer exists. | `harness skills move` |
+| `[you] … It is a copy made from a checkout` that matches or differs from the installed release. | A copy placed from a checkout. | `harness skills move` |
+| `[you] … Its move to the installed release stopped half-way.` | A move was interrupted. Nothing else writes to that agent's folder until it is settled. | `harness skills move` finishes or undoes it. |
+| `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | If it is yours to replace, move it out of the agent's skills folder and run `harness doctor --fix`. |
+| `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | Nothing removes it yet. `harness skills inventory` shows where it leads. |
+| `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
+
+`harness skills install`, `harness onboard` and `harness doctor --fix` do the
+same three things and nothing else. They create a missing placement from the
+bundle. They repair a placement that already comes from a release. They leave
+every other placement exactly as it is and print its row. Only
+`harness skills move` changes where an existing placement comes from. Without a
+usable bundle all three place nothing and exit 3. `harness skills install`
+refuses `--release-root` there (`skill_release_only`).
+
+What a release placed is told by its record and by nothing else. A link that
+leads into the harness data folder and has no record is somebody's own, and all
+three leave it alone.
+
+Records for release placements are kept in `skills-release` in the harness
+state folder, beside `skills`, which holds the records of placements made from
+a checkout. An older harness build reads only `skills`, so it treats a release
+placement as not its own and leaves it alone. It can still add a checkout link
+where nothing is placed. Doctor then shows that link as a `[you]` row.
+
+### When the next release is installed
+
+One digest names the whole bundle, so after an installation every link leads to
+the earlier bundle and doctor marks it `[fix]`. `harness doctor --fix` then
+exchanges each link for one into the new bundle. The exchange is one step: at
+every moment the name leads to a complete, verified skill, either the earlier
+one or the new one. The earlier bundle stays on disk.
+
+A session that reads a skill during the exchange gets one of the two. For a
+skill the release did not change, both hold the same bytes, so the session
+cannot tell and nothing differs. For a changed skill, a running session keeps
+what it has already read and gets the new text for any file it opens
+afterwards. A new session reads only the new text. A copy is replaced only when
+its files differ from the new bundle, in one exchange of folders, and the
+replaced folder is kept beside its record. An unchanged copy is left in place.
+
+An agent's folder whose records name two different earlier releases is left as
+it is (`skill_generation_conflict`). Inspect it with `harness skills inventory`.
+
 ## Refresh installed hooks
 
 After installing verified wheels in their durable environment and switching the
@@ -160,6 +224,7 @@ and their positions are unchanged. Only the provider can confirm trust.
 Open a fresh session to load changed settings.
 
 Keep the temporary build and test installation separate from this step.
-When doctor reports skill links into the development checkout, saved changes
-to those skills can reach running agents immediately. Hook repair leaves the
-skill installation method alone.
+When doctor reports skill links into a checkout, saved changes to those skills
+can reach running agents immediately. Hook repair leaves those placements
+alone. `harness doctor --fix` also creates and repairs release placements, as
+[the section above](#skills-on-a-machine-with-an-installed-release) describes.

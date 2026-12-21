@@ -1,8 +1,12 @@
 """What every provider home holds for each skill the harness knows. Reads only.
 
 Nothing here creates a folder, takes a lock, probes a volume or makes a key.
-One pass lists each home and one pass lists the receipts. A link that leads
-somewhere unrelated is reported and never opened.
+One pass lists each home and one pass lists each folder of receipts. A link
+that leads somewhere unrelated is reported and never opened.
+
+Receipts live in two folders: one for placements made from a checkout and one
+for placements made from an installed release. A placement can have a receipt
+in both only while it is being moved from the first kind to the second.
 
 Where a link leads is the system's answer and is never worked out here. One
 look through the link says what is there, or why nothing can be reached. A
@@ -76,6 +80,19 @@ type Verdict = tuple[Match, str | None]
 type Proposal = tuple[Literal["tree", "home"], Path, Identity | None, str]
 
 
+def _document(
+    state: Record, reason: str | None, held: Receipt | None, pin: str | None
+) -> dict[str, object]:
+    return {
+        "state": state,
+        "reason": reason,
+        "mode": held.identity.mode if held else None,
+        "checkout": held.checkout if held else None,
+        "release_id": held.release_id if held else None,
+        "pins_reference": held.release_id == pin if held and pin else None,
+    }
+
+
 @dataclass(frozen=True)
 class Placement:
     home: int
@@ -93,11 +110,16 @@ class Placement:
     receipt: Receipt | None
     # The link's text, letter for letter.
     text: str | None = None
+    # The same three for the receipt of a placement made from a release.
+    release_record: Record = "none"
+    release_reason: str | None = None
+    release_receipt: Receipt | None = None
+    # The name of this placement's folder in either folder of receipts.
+    key: str = ""
 
     def to_dict(
         self, pin: str | None, show: Show, label: Label, written: Written | None = None
     ) -> dict[str, object]:
-        held = self.receipt
         literal: str | None = None
         if self.text is not None and self.target is not None:
             # Without a screen for the text itself, the place it names is shown instead.
@@ -112,14 +134,10 @@ class Placement:
             "release_id": self.release_id,
             "bundle": self.match,
             "reason": self.reason,
-            "receipt": {
-                "state": self.record,
-                "reason": self.record_reason,
-                "mode": held.identity.mode if held else None,
-                "checkout": held.checkout if held else None,
-                "release_id": held.release_id if held else None,
-                "pins_reference": held.release_id == pin if held and pin else None,
-            },
+            "receipt": _document(self.record, self.record_reason, self.receipt, pin),
+            "release_receipt": _document(
+                self.release_record, self.release_reason, self.release_receipt, pin
+            ),
         }
 
 
@@ -154,6 +172,8 @@ class Inventory:
     # read. None where only the release's skills were asked about.
     entries_listed: int | None = None
     records_read: int | None = None
+    # Why the receipts of placements made from a release could not be read.
+    release_records_reason: str | None = None
 
     def to_dict(
         self, show: Show, label: Label, written: Written | None = None
@@ -164,6 +184,7 @@ class Inventory:
             "schema": SCHEMA,
             "reference": self.reference.to_dict(),
             "records_reason": self.records_reason,
+            "release_records_reason": self.release_records_reason,
             "homes": [view.to_dict(label) for view in self.homes],
             "placements": [row.to_dict(pin, show, label, written) for row in rows],
             "summary": {
@@ -171,6 +192,9 @@ class Inventory:
                 "kinds": dict(sorted(Counter(row.kind for row in rows).items())),
                 "bundle": dict(sorted(Counter(row.match for row in rows).items())),
                 "receipts": dict(sorted(Counter(row.record for row in rows).items())),
+                "release_receipts": dict(
+                    sorted(Counter(row.release_record for row in rows).items())
+                ),
             },
             "census": None
             if self.entries_listed is None
@@ -186,12 +210,18 @@ def _ident(info: os.stat_result) -> Identity:
     return info.st_dev, info.st_ino
 
 
-def _key(folder: Path, state: Path, name: str) -> str:
-    return Destination(folder / name, state, folder / name, None, "link").key
+def _key(folder: Path, name: str) -> str:
+    """The receipt folder name of a destination. It depends on the path alone."""
+    path = folder / name
+    return Destination(path, path, path, None, "link").key
 
 
-def _standing(held: Receipt, obj: ownership.Identity | None) -> Record:
-    """What a readable record says about the object in its place."""
+def standing(
+    held: Receipt | None, reason: str | None, obj: ownership.Identity | None
+) -> Record:
+    """What a record says about the object in its place. The one place this is judged."""
+    if held is None:
+        return "invalid" if reason else "none"
     if held.pending is not None:
         return "pending"
     if obj is None or held.identity != obj:
@@ -239,14 +269,16 @@ def _own_form(text: str, name: str) -> bool:
     )
 
 
-def _recorded(held: Receipt | None, text: str) -> bool:
-    """True if the record of this very placement names a link by this text."""
-    if held is None:
-        return False
-    return held.identity.target == text or (
-        held.pending is not None
-        and held.pending.old is not None
-        and held.pending.old.target == text
+def _recorded(known: Sequence[Receipt], text: str) -> bool:
+    """True if a record of this very placement names a link by this text."""
+    return any(
+        held.identity.target == text
+        or (
+            held.pending is not None
+            and held.pending.old is not None
+            and held.pending.old.target == text
+        )
+        for held in known
     )
 
 
@@ -309,23 +341,80 @@ def _records_linked(state_dir: Path) -> bool:
         return True
 
 
+class _Records:
+    """The receipts of one folder. No folder means no receipts.
+
+    The writers refuse a records folder that is reached through a link
+    (`presence.check`). The listing keeps that rule: it follows no link to the
+    records, reads none there and says so.
+    """
+
+    def __init__(self, state: Path | None, *, whole: bool) -> None:
+        """``whole`` reads every receipt in one pass. Without it each is read by its own key."""
+        self.state = state.absolute() if state is not None else None
+        self.reason: str | None = None
+        # None until the one pass over the receipts has succeeded.
+        self.index: Mapping[str, Receipt] | None = {} if state is None else None
+        self.unread: set[str] = set()
+        if self.state is None:
+            return
+        try:
+            if _records_linked(self.state):
+                self.reason = "skill_locations_invalid"
+            elif whole:
+                self.index = ownership.records(self.state, unread=self.unread)
+        except HarnessError as failure:
+            self.reason = failure.code
+        except OSError:
+            self.reason = "skill_io_error"
+
+    @property
+    def names(self) -> set[str]:
+        return {record.skill for record in (self.index or {}).values()}
+
+    @property
+    def read(self) -> int:
+        return len(self.index or {}) + len(self.unread)
+
+    def knows(self, key: str) -> bool:
+        return key in (self.index or {}) or key in self.unread
+
+    def held(self, path: Path) -> tuple[Receipt | None, str | None]:
+        """The receipt of a destination from the one pass, or why it cannot be used.
+
+        The file is read again only where the pass left a receipt out, for the
+        reason, and where the pass itself could not run.
+        """
+        if self.state is None:
+            return None, None
+        dest = Destination(path, self.state, path, None, "link")
+        if self.index is None or dest.key in self.unread:
+            try:
+                return dest.read({}), None
+            except HarnessError as failure:
+                return None, failure.code
+        found = self.index.get(dest.key)
+        if found is not None and found.skill != path.name:
+            return None, "skill_receipt_invalid"
+        return found, None
+
+
 class _Survey:
     """One inventory run: what the system was asked, the folders kept open and the comparison cache."""
 
     def __init__(
         self,
         folders: set[Path],
-        state: Path,
+        records: _Records,
+        release_records: _Records,
         store: bundle.Store,
         reference: bundle.Reference,
     ) -> None:
         self.folders = folders
-        self.state = state
+        self.records = records
+        self.release_records = release_records
         self.store = store
         self.reference = reference
-        # None until the one pass over the receipts has succeeded.
-        self.index: Mapping[str, Receipt] | None = None
-        self.unread: set[str] = set()
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
         # One comparison per folder, however many placements reach it.
@@ -470,7 +559,7 @@ class _Survey:
     # --- which kind of link, and where to walk to prove it --------------------------------------------------------
 
     def by_text(
-        self, written: Path, name: str, text: str, held: Receipt | None
+        self, written: Path, name: str, text: str, known: Sequence[Receipt]
     ) -> tuple[Kind, str | None, str | None]:
         """The kind of a link that leads nowhere: read from its text and its record alone.
 
@@ -490,7 +579,7 @@ class _Survey:
             return "other_link", None, issue
         if named.parent in self.folders:
             return "other_link", None, None
-        if _recorded(held, text):
+        if _recorded(known, text):
             if _own_form(text, name):
                 return "checkout_link", None, None
             return "other_link", None, "skill_target_form"
@@ -504,7 +593,7 @@ class _Survey:
         folder: Path,
         name: str,
         text: str,
-        held: Receipt | None,
+        known: Sequence[Receipt],
     ) -> tuple[Kind, str | None, str | None, Proposal | None]:
         """Where a link comes from, and where to walk to prove it, before anything it leads to is opened.
 
@@ -528,7 +617,7 @@ class _Survey:
                     # The text names the store's folder for that release, however
                     # it gets to the store. That folder has to be the release itself.
                     root = self.store.root(names[-3])
-            if root is None and _recorded(held, text):
+            if root is None and _recorded(known, text):
                 root = self.proposes(folder, piece)
                 if root is None:
                     return "checkout_link", None, "skill_tree_changed", None
@@ -565,7 +654,7 @@ class _Survey:
             if self.previewed(where, name):
                 root = where.parent.parent
                 return "checkout_link", None, None, ("tree", root, None, name)
-        if _recorded(held, text):
+        if _recorded(known, text):
             return "other_link", None, "skill_target_form", None
         return "other_link", None, None, None
 
@@ -691,37 +780,20 @@ class _Survey:
         self.compared[key] = verdict
         return verdict
 
-    def held(self, dest: Destination) -> tuple[Receipt | None, str | None]:
-        """The receipt of a destination from the one pass, or why it cannot be used.
-
-        The file is read again only where the pass left a receipt out, for the
-        reason, and where the pass itself could not run.
-        """
-        if self.index is None or dest.key in self.unread:
-            try:
-                return dest.read({}), None
-            except HarnessError as failure:
-                return None, failure.code
-        found = self.index.get(dest.key)
-        if found is not None and found.skill != dest.path.name:
-            return None, "skill_receipt_invalid"
-        return found, None
-
     def place(
-        self, index: int, home: Home, folder: Path, name: str, present: bool, fd: int
+        self, index: int, folder: Path, name: str, present: bool, fd: int
     ) -> Placement:
-        dest = Destination(
-            folder / name, self.state, folder / name, self.store.releases, home.mode
-        )
+        path = folder / name
         unreadable = False
         try:
-            obj = identify(dest.path, dir_fd=fd) if present else None
+            obj = identify(path, dir_fd=fd) if present else None
         except OSError:
             obj, unreadable = None, True
-        receipt, record_reason = self.held(dest)
-        record: Record = "invalid" if record_reason else "none"
-        if receipt is not None:
-            record = _standing(receipt, obj)
+        receipt, record_reason = self.records.held(path)
+        record = standing(receipt, record_reason, obj)
+        release_receipt, release_reason = self.release_records.held(path)
+        release_record = standing(release_receipt, release_reason, obj)
+        known = tuple(held for held in (receipt, release_receipt) if held is not None)
 
         spec = self.spec
         compared = spec is not None and name in spec.skills
@@ -746,12 +818,12 @@ class _Survey:
                 # The system follows the link. Its answer stands, whatever the text looks like.
                 found = os.stat(name, dir_fd=fd)
             except OSError as failure:
-                kind, release_id, issue = self.by_text(target, name, text, receipt)
+                kind, release_id, issue = self.by_text(target, name, text, known)
                 lost = _lost(failure)
                 verdict = lost[0], lost[1] or issue
             else:
                 kind, release_id, issue, proposal = self.origin(
-                    fd, folder, name, text, receipt
+                    fd, folder, name, text, known
                 )
                 seen = _ident(found)
                 if proposal is None:
@@ -760,10 +832,12 @@ class _Survey:
                 elif not stat.S_ISDIR(found.st_mode):
                     verdict = "not_compared", "skill_tree_type"
                 if verdict is not None or not compared:
-                    where = self.leads(dest.path)
+                    where = self.leads(path)
         elif obj.mode == "copy":
             kind = (
-                "copy" if receipt and receipt.identity.mode == "copy" else "directory"
+                "copy"
+                if any(held.identity.mode == "copy" for held in known)
+                else "directory"
             )
             seen = obj.dev, obj.ino
             proposal = ("home", folder, None, name)
@@ -790,7 +864,7 @@ class _Survey:
                 proposal, seen, name, kind == "checkout_link"
             )
             if text is not None:
-                where = proved or self.leads(dest.path)
+                where = proved or self.leads(path)
         return Placement(
             index,
             name,
@@ -804,6 +878,10 @@ class _Survey:
             record_reason,
             receipt,
             text,
+            release_record,
+            release_reason,
+            release_receipt,
+            _key(folder, name),
         )
 
 
@@ -813,39 +891,32 @@ def inventory(
     state_dir: Path,
     store: bundle.Store,
     reference: bundle.Reference,
+    release_state_dir: Path | None = None,
     census: bool = True,
 ) -> Inventory:
     """List every placement of every known skill in the given homes, changing nothing.
 
-    A skill is known if the reference release ships it, if a receipt names it,
-    or if a home entry links to it in a verified bundle or in the tree given as
-    the reference. Everything else in a home is counted and never named.
+    A skill is known if the reference release ships it, if a receipt in either
+    folder names it, or if a home entry links to it in a verified bundle or in
+    the tree given as the reference. Everything else in a home is counted and
+    never named.
 
     That is a census: it lists each home and reads every record once, and says
     how many of each. With ``census=False`` only the skills the reference ships
-    are asked about, each by its own name in each home and its record by its
-    own key. No folder is listed and no pass over the records is made, so the
-    work is that of the release's skills whatever else lies in a home or among
-    the records. Nothing else is named or counted then.
+    are asked about, and those a release placed here before. Each is asked for
+    by its own name in each home, and its checkout record by its own key. No
+    home is listed and no pass over the checkout records is made. The records
+    in ``release_state_dir`` are read whole, because they alone tell of a skill
+    that a later release dropped: that folder holds one for each placement the
+    harness made from a release and nothing else. So the work is that of the
+    release's skills and of those placements, whatever else lies in a home.
+    Nothing else is named or counted then.
     """
-    # The writers refuse a records folder that is reached through a link
-    # (`presence.check`). The listing keeps that rule: it follows no link to the
-    # records, reads none there and says so.
-    state = state_dir.absolute()
-    records_reason: str | None = None
-    passed: Mapping[str, Receipt] | None = None
-    unread: set[str] = set()
-    try:
-        if _records_linked(state_dir):
-            records_reason = "skill_locations_invalid"
-        elif census:
-            passed = ownership.records(state, unread=unread)
-    except HarnessError as failure:
-        records_reason = failure.code
-    except OSError:
-        records_reason = "skill_io_error"
-    index: Mapping[str, Receipt] = passed or {}
-    recorded = {record.skill for record in index.values()}
+    both = (
+        _Records(state_dir, whole=census),
+        _Records(release_state_dir, whole=True),
+    )
+    recorded = both[0].names | both[1].names
     shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
 
     located: list[tuple[Home, Path | None, str | None]] = []
@@ -856,11 +927,10 @@ def inventory(
             located.append((home, None, "skill_tree_path"))
     survey = _Survey(
         {folder for _, folder, _ in located if folder is not None},
-        state,
+        *both,
         store,
         reference,
     )
-    survey.index, survey.unread = passed, unread
 
     views: list[HomeView] = []
     rows: list[Placement] = []
@@ -896,12 +966,16 @@ def inventory(
                 except OSError:
                     views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
                     continue
+                names = set(shipped)
+                names.update(
+                    name
+                    for name in recorded
+                    if any(records.knows(_key(folder, name)) for records in both)
+                )
                 if not census:
-                    for name in sorted(shipped):
-                        rows.append(
-                            survey.place(position, home, folder, name, True, fd)
-                        )
-                    views.append(HomeView(home, "ok", None, len(shipped), None))
+                    for name in sorted(names):
+                        rows.append(survey.place(position, folder, name, True, fd))
+                    views.append(HomeView(home, "ok", None, len(names), None))
                     continue
                 # The one pass over a home: each name and whether it is a link.
                 # Names and listed types only, so an entry the harness does not
@@ -914,24 +988,19 @@ def inventory(
                     views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
                     continue
                 listed += len(entries)
-                names = set(shipped)
-                names.update(
-                    name for name in recorded if _key(folder, state, name) in index
-                )
                 for name, link in entries.items():
                     if name in names or not _plain(name):
                         continue
-                    key = _key(folder, state, name)
+                    key = _key(folder, name)
                     if (
                         name in recorded
-                        or key in index
-                        or key in unread
+                        or any(records.knows(key) for records in both)
                         or (link and survey.known_link(fd, folder, name))
                     ):
                         names.add(name)
                 for name in sorted(names):
                     rows.append(
-                        survey.place(position, home, folder, name, name in entries, fd)
+                        survey.place(position, folder, name, name in entries, fd)
                     )
                 named = sum(1 for name in names if name in entries)
                 views.append(
@@ -944,8 +1013,9 @@ def inventory(
         reference,
         tuple(views),
         tuple(rows),
-        records_reason,
+        both[0].reason,
         hashed,
         listed if census else None,
-        len(index) + len(unread) if census else None,
+        both[0].read + both[1].read if census else None,
+        both[1].reason,
     )

@@ -126,6 +126,48 @@ def installed(config: paths.HarnessPaths) -> Installation:
     return Installation(prefix, None, "installed_revision_unavailable")
 
 
+def _launcher_there(config: paths.HarnessPaths) -> bool:
+    """False only where nothing at all stands at the launcher's place. Whatever cannot be told counts as there."""
+    try:
+        os.lstat(config.home / ".local/bin/harness")
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def managed(config: paths.HarnessPaths, found: Installation) -> bool:
+    """Whether this machine has an installed release, also while nothing of it can be read.
+
+    ``found`` is what `installed` answered. A machine stays one while an upgrade
+    replaces its files, while its record is damaged and while something on the
+    way to its runtime is a link: only what it holds is unknown then, and
+    whoever asks must not take the machine for one without a release. It is
+    not one where no launcher stands, or where the launcher leads elsewhere.
+    """
+    if found.prefix is not None:
+        return True
+    if found.reason != "runtime_unreadable":
+        return found.reason != "unmanaged_launcher"
+    if not _launcher_there(config):
+        return False
+    link = config.home / ".local/bin/harness"
+    try:
+        data = config.data.resolve()
+        try:
+            os.stat(link)
+        except FileNotFoundError:
+            # It leads to nothing. Where the system stops says what it led to.
+            return Path(os.path.realpath(link)).is_relative_to(
+                data / "runtime"
+            ) or _names_runtime(link, (data, config.data.absolute()))
+    except OSError, RuntimeError:
+        pass
+    # Something is there, and nobody can tell where it leads.
+    return True
+
+
 def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
     """True when ``code``, the file some running harness code was loaded from, lies inside the managed
     installation: the prefix the user's launcher points to. ``None`` when a launcher is there and could
@@ -142,13 +184,7 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
             return False
         # That reason stands for two states. A home with no launcher at all is every checkout, test and
         # CI run: a plain no. Anything else under it could not be read.
-        try:
-            os.lstat(config.home / ".local/bin/harness")
-        except FileNotFoundError, NotADirectoryError:
-            return False
-        except OSError:
-            pass
-        return None
+        return None if _launcher_there(config) else False
     try:
         # Not strict: code inside an archive has no file of its own to follow, and lies where its path says.
         return code.resolve().is_relative_to(prefix)

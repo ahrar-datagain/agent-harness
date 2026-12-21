@@ -484,7 +484,7 @@ def test_the_installed_reference_follows_the_release_record(release: Path) -> No
     assert store.releases == config.data.resolve() / "skill-releases"
 
     none = bundle.installed(config, store)
-    assert (none.state, none.reason) == ("no_release", "runtime_unreadable")
+    assert (none.state, none.reason) == ("unmanaged", "runtime_unreadable")
     assert none.manifest is None and none.revision is None
     # A launcher that leads into a checkout or anywhere else is not an installation.
     elsewhere = config.home / "checkout/.venv/bin/harness"
@@ -494,7 +494,7 @@ def test_the_installed_reference_follows_the_release_record(release: Path) -> No
     launcher.parent.mkdir(parents=True)
     launcher.symlink_to(elsewhere)
     unmanaged = bundle.installed(config, store)
-    assert (unmanaged.state, unmanaged.reason) == ("no_release", "unmanaged_launcher")
+    assert (unmanaged.state, unmanaged.reason) == ("unmanaged", "unmanaged_launcher")
     launcher.unlink()
 
     install(REVISION)
@@ -594,8 +594,9 @@ def test_an_installation_is_only_the_runtimes_own_launcher_that_can_run(
     found = installation.installed(config)
     assert (found.prefix, found.revision, found.reason) == (None, None, expected)
     reference = bundle.installed(config, store)
+    # Only a launcher of somebody else's says that this machine has no release at all.
     assert (reference.state, reference.reason, reference.revision) == (
-        "no_release",
+        "unmanaged" if expected == "unmanaged_launcher" else "no_release",
         expected,
         None,
     )
@@ -679,6 +680,106 @@ def test_a_revisions_folder_that_is_not_the_harness_own_folder_is_never_read(
         REVISION,
     )
     assert found.release_id is None and found.manifest is None
+
+
+def is_managed(config: paths.HarnessPaths) -> bool:
+    return installation.managed(config, installation.installed(config))
+
+
+@pytest.mark.parametrize("record", ["garbage", "link", "missing"])
+def test_a_machine_stays_a_managed_one_when_its_record_cannot_be_read(
+    release: Path, record: str
+) -> None:
+    config = install(REVISION)
+    prefix = (config.data / "runtime").resolve() / ("1" * 40)
+    path = prefix / "release.json"
+    path.unlink()
+    if record == "garbage":
+        path.write_text("{")
+    elif record == "link":
+        path.symlink_to(prefix / "bin/harness")
+    found = installation.installed(config)
+    # The machine has an installed release. Only its revision is unknown.
+    assert found.revision is None and is_managed(config)
+    assert found.reason == (
+        "installed_revision_unavailable"
+        if record == "missing"
+        else "runtime_unreadable"
+    )
+    state = bundle.installed(config, bundle.Store.of(config))
+    assert (state.state, state.reason) == ("no_release", found.reason)
+
+    # No launcher at all: not a managed machine.
+    (config.home / ".local/bin/harness").unlink()
+    absent = bundle.installed(config, bundle.Store.of(config))
+    assert (absent.state, absent.reason) == ("unmanaged", "runtime_unreadable")
+    assert not is_managed(config)
+
+
+@pytest.mark.parametrize("gone", ["launcher", "prefix", "mode", "linked", "loop"])
+def test_a_machine_stays_a_managed_one_while_its_launcher_leads_nowhere(
+    release: Path, gone: str
+) -> None:
+    """An upgrade replaces the files under the prefix. The machine is not an unmanaged one meanwhile."""
+    config = install(REVISION)
+    prefix = (config.data / "runtime").resolve() / ("1" * 40)
+    launcher = config.home / ".local/bin/harness"
+    if gone == "launcher":
+        (prefix / "bin/harness").unlink()
+    elif gone == "prefix":
+        shutil.rmtree(prefix)
+    elif gone == "mode":
+        (prefix / "bin/harness").chmod(0o600)
+    elif gone == "linked":
+        (prefix / "bin").rename(config.data / "kept")
+        (prefix / "bin").symlink_to(config.data / "kept")
+    else:
+        launcher.unlink()
+        launcher.symlink_to(launcher)
+    found = installation.installed(config)
+    assert found.prefix is None and is_managed(config)
+    reference, store = bundle.source(config)
+    assert (reference.state, reference.reason) == ("no_release", found.reason)
+    assert reference.manifest is None and store is not None
+
+    # A link that dangles anywhere else is no installation.
+    launcher.unlink()
+    launcher.symlink_to(config.home / "checkout/.venv/bin/harness")
+    assert not is_managed(config)
+    assert bundle.source(config)[0].state == "unmanaged"
+
+
+def test_a_managed_machine_whose_data_folder_is_elsewhere_has_no_usable_source(
+    release: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = install(REVISION)
+
+    def refused(cls: type[bundle.Store], config: paths.HarnessPaths) -> bundle.Store:
+        raise HarnessError("skill_data_folder_changed")
+
+    monkeypatch.setattr(bundle.Store, "of", classmethod(refused))
+    reference, store = bundle.source(config)
+    assert store is None and reference.manifest is None
+    assert (reference.state, reference.reason) == (
+        "no_release",
+        "skill_data_folder_changed",
+    )
+    # A machine without a release needs no store, so none is looked for.
+    (config.home / ".local/bin/harness").unlink()
+    assert bundle.source(config)[0].state == "unmanaged"
+
+
+def test_the_records_of_a_placement_follow_the_tree_it_was_made_from(
+    release: Path,
+) -> None:
+    config = install(REVISION)
+    store = bundle.Store.of(config)
+    root = store.root("a" * 64)
+    # Nothing is published yet, and a checkout is no release.
+    assert bundle.records_dir(config, root) == config.skills_dir
+    root.mkdir(parents=True)
+    assert bundle.records_dir(config, root) == config.skill_release_records_dir
+    assert bundle.records_dir(config, release) == config.skills_dir
 
 
 @pytest.mark.parametrize(

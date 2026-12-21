@@ -45,6 +45,8 @@ __all__ = [
 ]
 
 APP: Final = "agent-harness"
+# The state folder for receipts of placements made from an installed release.
+SKILL_RELEASE_RECORDS: Final = "skills-release"
 
 type Platform = Literal["linux", "darwin"]
 
@@ -241,6 +243,12 @@ class HarnessPaths:
     @property
     def skills_dir(self) -> Path:
         return self.state / "skills"
+
+    @property
+    def skill_release_records_dir(self) -> Path:
+        """Receipts of placements made from an installed release. Apart from `skills_dir`, whose receipts an
+        older build in checkout mode acts on."""
+        return self.state / SKILL_RELEASE_RECORDS
 
     @property
     def triggers_dir(self) -> Path:

@@ -307,26 +307,55 @@ def test_the_listing_says_in_words_why_no_installed_release_was_found(
     )
     assert harness_cli.main(["skills", "inventory", "--json"]) == 0
     reference = json.loads(capsys.readouterr().out)["reference"]
-    assert (reference["state"], reference["reason"]) == ("no_release", reason)
+    # Only a launcher that leads elsewhere leaves the machine without a release.
+    # In the other cases it has one, and what it holds cannot be told.
+    state = "unmanaged" if case == "from_a_checkout" else "no_release"
+    assert (reference["state"], reference["reason"]) == (state, reason)
 
 
+@pytest.mark.parametrize("made_from", ["checkout", "release"])
 def test_a_linked_records_folder_is_said_in_words(
-    home: Path, capsys: pytest.CaptureFixture[str]
+    home: Path, capsys: pytest.CaptureFixture[str], made_from: str
 ) -> None:
     config = paths.resolve()
     elsewhere = home / "records-elsewhere"
     elsewhere.mkdir()
     config.state.mkdir(parents=True)
-    config.skills_dir.symlink_to(elsewhere)
+    folder, key = {
+        "checkout": (config.skills_dir, "records_reason"),
+        "release": (config.skill_release_records_dir, "release_records_reason"),
+    }[made_from]
+    folder.symlink_to(elsewhere)
     assert harness_cli.main(["skills", "inventory"]) == 0
     out, _ = capsys.readouterr()
     assert (
-        "The folder of installation records is a link, so no record was read. "
+        f"The folder of {made_from} installation records is a link, so no record was read. "
         "[skill_locations_invalid]"
     ) in out.splitlines()
     assert harness_cli.main(["skills", "inventory", "--json"]) == 0
     document = json.loads(capsys.readouterr().out)
-    assert document["records_reason"] == "skill_locations_invalid"
+    assert document[key] == "skill_locations_invalid"
+
+
+def test_each_folder_of_records_that_cannot_be_read_is_named(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = paths.resolve()
+    # Something that is not a folder where the release records belong.
+    config.skill_release_records_dir.parent.mkdir(parents=True)
+    config.skill_release_records_dir.write_text("not a folder")
+    assert harness_cli.main(["skills", "inventory"]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[2] == (
+        "The release installation records could not be read. [skill_io_error]"
+    )
+    assert "checkout installation records" not in out and not err
+    assert harness_cli.main(["skills", "inventory", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert (document["records_reason"], document["release_records_reason"]) == (
+        None,
+        "skill_io_error",
+    )
 
 
 def test_inventory_against_the_installed_bundle_and_a_candidate(
@@ -356,7 +385,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         store.root(pin),
         [claude],
         pin=pin,
-        state_dir=config.skills_dir,
+        state_dir=config.skill_release_records_dir,
         releases_root=store.releases,
     )
     assert placed.ok
@@ -385,8 +414,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         f"Compared with the installed release {REVISION[:12]} (skills digest {pin[:12]}, 2 skills).",
         "Entries not named: Claude Code 0, Codex 1, Antigravity 0.",
         "Claude Code",
-        f"  example  link into a release   matches; record matches but cannot prove it is the same link, for this release  -> {data}example",
-        f"  second   link into a release   matches; record matches but cannot prove it is the same link, for this release  -> {data}second",
+        f"  example  link into a release   matches; release record matches but cannot prove it is the same link, for this release  -> {data}example",
+        f"  second   link into a release   matches; release record matches but cannot prove it is the same link, for this release  -> {data}second",
         "Codex",
         "  example  directory             differs: a file has another size [skill_file_size]; no record",
         "  second   link elsewhere        its target is gone; no record  -> <path:redacted>",
@@ -401,7 +430,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "placements": 4,
         "kinds": {"directory": 1, "other_link": 1, "release_link": 2},
         "bundle": {"differs": 1, "match": 2, "target_missing": 1},
-        "receipts": {"equal_unproven": 2, "none": 2},
+        "receipts": {"none": 4},
+        "release_receipts": {"equal_unproven": 2, "none": 2},
     }
     assert document["placements"][2] == {
         "home": 1,
@@ -414,6 +444,14 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "bundle": "differs",
         "reason": "skill_file_size",
         "receipt": {
+            "state": "none",
+            "reason": None,
+            "mode": None,
+            "checkout": None,
+            "release_id": None,
+            "pins_reference": None,
+        },
+        "release_receipt": {
             "state": "none",
             "reason": None,
             "mode": None,
@@ -444,7 +482,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         f"Compared with the tree given as --release-root (skills digest {later[:12]}, 2 skills)."
     )
     assert (
-        "  example  link into a release   matches; record matches but cannot prove it is the same link, for another release"
+        "  example  link into a release   matches; release record matches but cannot prove it is the same link, for another release"
         in lines[3]
     )
     assert (
@@ -621,7 +659,7 @@ def test_a_step_that_is_no_folder_and_a_recorded_text_of_another_form_are_said_i
         "[skill_target_path]; no record  -> $HOME/tree/a-file/skills/example",
         "  second   link elsewhere        not compared: the harness recorded this link, its text "
         "is not in the form the harness writes and it leads to nothing the harness knows, so it "
-        "was not opened: install the skill again [skill_target_form]; record matches but cannot "
+        "was not opened: install the skill again [skill_target_form]; checkout record matches but cannot "
         "prove it is the same link, for this release  -> $HOME/tree/skills/example",
     ]
 

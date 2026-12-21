@@ -8,7 +8,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import NamedTuple, Never
@@ -298,7 +298,17 @@ _MESSAGES = {
         "This volume cannot publish a folder in one step.",
         "Keep the harness data folder on a local volume.",
     ),
+    "skill_records_linked": (
+        "A folder of installation records in the harness state folder is reached through a link.",
+        "Make skills and skills-release there the folders themselves. Nothing was changed.",
+    ),
+    "skill_release_only": (
+        "This machine has an installed release, so skills come from it and never from a checkout.",
+        "Remove --release-root. To try an unreleased skill, use a scratch home (docs/adding-a-skill.md).",
+    ),
 }
+# The one command that changes where an existing placement comes from.
+MOVE = "harness skills move"
 
 
 def _hint(rule: str) -> str:
@@ -648,9 +658,18 @@ def _home(item: str) -> skills.Home:
 
 
 def link_refusal(
-    reason: str | None, receipt_key: str | None = None
+    reason: str | None,
+    receipt_key: str | None = None,
+    *,
+    release: bool = False,
+    records: str | None = None,
 ) -> tuple[str, str, str]:
-    """Return the explanation, next step and diagnostic code for a link left alone."""
+    """Return the explanation, next step and diagnostic code for a link left alone.
+
+    ``release``: the placement was checked against the installed release, whose
+    records are in their own folder and whose repair needs no checkout.
+    ``records`` names the other folder where the record in question is there.
+    """
     code = reason or "skill_io_error"
     if receipt_key and code in (
         "skill_receipt_invalid",
@@ -659,17 +678,25 @@ def link_refusal(
         base = (
             "$XDG_STATE_HOME" if os.environ.get("XDG_STATE_HOME") else "~/.local/state"
         )
-        folder = f"{base}/{paths.APP}/skills/{receipt_key}"
+        records = records or (paths.SKILL_RELEASE_RECORDS if release else "skills")
+        folder = f"{base}/{paths.APP}/{records}/{receipt_key}"
+        # Without its record nothing proves a placement is the harness's own, so
+        # on a machine with a release doctor names what is left to do.
+        again = (
+            "run harness doctor for the next step."
+            if release
+            else "run uv run harness skills install again."
+        )
         if code == "skill_receipt_folder_invalid":
             return (
                 f"left alone. Check ownership and permissions on {folder}.",
-                "If this is your folder, set its permissions to 0700 and run uv run harness skills install again.",
+                f"If this is your folder, set its permissions to 0700 and {again}",
                 code,
             )
         record = f"{folder}/receipt.json"
         return (
             f"left alone. Cannot read the installation record {record}.",
-            "Delete that file and run uv run harness skills install again.",
+            f"Delete that file and {again}",
             code,
         )
     what, fix = _MESSAGES.get(
@@ -780,6 +807,302 @@ def check_homes(
     return issue, tuple(names), merged_rows
 
 
+@dataclass(frozen=True)
+class Refusal:
+    """Why install, onboard and doctor leave an existing placement as it is."""
+
+    what: str
+    fix: str
+    code: str
+
+
+@dataclass(frozen=True)
+class ReleaseRows:
+    names: tuple[str, ...]
+    rows: list[skills.Row]
+    notes: dict[tuple[int, int], Refusal]
+    retired: list[tuple[int, str]]
+
+
+def release_blocked(found: bundle.Reference) -> Refusal:
+    """A managed machine whose release cannot supply skills: reads go on, writes refuse."""
+    revision = found.revision or ""
+    if found.state == "no_bundle":
+        return Refusal(
+            f"The installed release {revision[:12]} carries no skill bundle.",
+            f"Publish it with harness skills bundle --release-root CLEAN_TREE --revision {revision} "
+            "--pin DIGEST (docs/release-check.md).",
+            found.reason or "skill_bundle_unrecorded",
+        )
+    if found.state == "bundle_invalid":
+        return Refusal(
+            f"The skill bundle of the installed release {revision[:12]} fails its check.",
+            "Leave it in place and report it. A bundle is never repaired while agents may read it.",
+            found.reason or "skill_bundle_damaged",
+        )
+    code = found.reason or "runtime_unreadable"
+    if code in _MESSAGES:
+        return Refusal(*_MESSAGES[code], code)
+    why = _NO_RELEASE.get(code, "")
+    return Refusal(
+        "The record of the installed release cannot be read.",
+        (f"{why} " if why else "")
+        + "Install the release again (docs/release-check.md).",
+        code,
+    )
+
+
+# The words for a record that names the very object in its place, proven or not.
+_EQUAL: frozenset[placements.Record] = frozenset(("current", "equal_unproven"))
+
+
+def _left_alone(row: placements.Placement) -> Refusal | None:
+    """Name what an existing placement is when it was not made from a release.
+
+    Only the move changes where such a placement comes from. The three
+    commands report it and name the step that settles it.
+    """
+    held = row.release_receipt
+    plan = held.pending if held is not None else None
+    if plan is not None and plan.old is not None and plan.previous_pin is None:
+        # It displaces an object that no release placed: a move, not a repair.
+        return Refusal(
+            "left as it is. Its move to the installed release stopped half-way.",
+            f"Finish or undo it with {MOVE}.",
+            "skill_move_unfinished",
+        )
+    if (
+        row.kind == "missing"
+        or row.release_record in _EQUAL
+        or row.release_record in ("pending", "invalid")
+    ):
+        return None
+    if row.record == "invalid":
+        what, fix, code = link_refusal(
+            row.record_reason, row.key, release=True, records="skills"
+        )
+        return Refusal(what, fix, code)
+    if row.record in _EQUAL and row.release_record == "none":
+        if row.text is not None:
+            gone = row.match == "target_missing"
+            return Refusal(
+                "left as it is. It links into a checkout"
+                + (
+                    " that is gone, so agents cannot load it."
+                    if gone
+                    else ", so saved edits there reach agents at once."
+                ),
+                f"Move it to the installed release with {MOVE}.",
+                "skill_checkout_link",
+            )
+        compared = {
+            "match": " that matches the installed release",
+            "differs": " that differs from the installed release",
+        }.get(row.match, "")
+        return Refusal(
+            f"left as it is. It is a copy made from a checkout{compared}.",
+            f"Move it to the installed release with {MOVE}.",
+            "skill_checkout_copy",
+        )
+    return Refusal(
+        f"left as it is. {_unproven(row)}",
+        "If it is yours to replace, move it out of the agent's skills folder and run harness doctor --fix.",
+        "skill_unproven",
+    )
+
+
+def _unproven(row: placements.Placement) -> str:
+    """What stands in a skill's place that no record proves is the harness's own, and how it compares."""
+    what = (
+        "A link"
+        if row.text is not None
+        else "A folder"
+        if row.kind in ("copy", "directory")
+        else "Something that is no folder"
+    )
+    why = _WHY.get(row.reason or "", "")
+    compared = {
+        "match": " It holds the installed release's files.",
+        "differs": f" It differs from the installed release: {why or 'see the inventory'}.",
+        "target_missing": " It leads to nothing, so agents cannot load it.",
+    }.get(row.match, " It was not compared with the installed release.")
+    return f"{what} stands there that no record proves is the harness's own.{compared}"
+
+
+def release_homes(
+    found: bundle.Reference,
+    store: bundle.Store,
+    homes: Sequence[skills.Home],
+    *,
+    repair: bool,
+) -> ReleaseRows:
+    """Check or repair homes against the installed release's bundle.
+
+    A missing placement is created from the bundle, and a release placement
+    follows the installed release. A placement made from a checkout is left as
+    it is and explained. A home with a move that stopped half-way gets no write.
+
+    What a release placed is told by its record and by nothing else. That a
+    link leads into the store proves nothing, so the older rule for an approved
+    releases root is not used and the store is not handed on.
+    """
+    spec, root, pin = found.manifest, found.root, found.release_id
+    if spec is None or root is None or pin is None:
+        raise HarnessError("skill_source_invalid")
+    config = paths.resolve()
+    records = config.skill_release_records_dir
+    seen = placements.inventory(
+        homes,
+        state_dir=config.skills_dir,
+        release_state_dir=records,
+        store=store,
+        reference=found,
+        census=False,
+    )
+    if "skill_locations_invalid" in (seen.records_reason, seen.release_records_reason):
+        raise HarnessError("skill_records_linked")
+    names = tuple(spec.skills)
+    position = {name: index for index, name in enumerate(names)}
+    notes: dict[tuple[int, int], Refusal] = {}
+    retired: list[tuple[int, str]] = []
+    earlier: dict[int, set[str]] = {}
+    for row in seen.placements:
+        held = row.release_receipt
+        if row.skill not in position:
+            if held is not None:
+                retired.append((row.home, row.skill))
+            continue
+        if held is not None and held.pending is None and held.release_id != pin:
+            earlier.setdefault(row.home, set()).add(held.release_id)
+        note = _left_alone(row)
+        if note is not None:
+            notes[row.home, position[row.skill]] = note
+    stopped = {
+        home
+        for (home, _), note in notes.items()
+        if note.code == "skill_move_unfinished"
+    }
+    # A home whose receipts name one earlier release follows to this one. Homes
+    # on different earlier releases are checked apart, each with its own.
+    groups: dict[tuple[bool, str | None], list[int]] = {}
+    for index in range(len(homes)):
+        pins = earlier.get(index, set())
+        previous = next(iter(pins)) if len(pins) == 1 else None
+        groups.setdefault((index not in stopped and repair, previous), []).append(index)
+    merged: list[skills.Row] = []
+    for (write, previous), members in groups.items():
+        report = skills.check(
+            root,
+            [homes[index] for index in members],
+            pin=pin,
+            previous_pin=previous,
+            state_dir=records,
+            repair=write,
+        )
+        if report.issue:
+            # Verified a moment ago and no longer what the digest names.
+            raise HarnessError("skill_bundle_damaged")
+        merged.extend(replace(row, home=members[row.home]) for row in report.rows)
+    merged.sort(key=lambda row: (row.home, row.skill))
+    for row in merged:
+        if row.state == "ok":
+            continue
+        if row.home in stopped:
+            notes.setdefault(
+                (row.home, row.skill),
+                Refusal(
+                    "left as it is. Another placement in this agent's folder has a move that stopped half-way.",
+                    f"Finish or undo it with {MOVE}.",
+                    "skill_move_unfinished",
+                ),
+            )
+        elif row.reason == "skill_generation_conflict":
+            notes.setdefault(
+                (row.home, row.skill),
+                Refusal(
+                    "left as it is. This agent's folder holds placements from more than one earlier release.",
+                    "Inspect them with harness skills inventory.",
+                    "skill_generation_conflict",
+                ),
+            )
+    return ReleaseRows(names, merged, notes, retired)
+
+
+def row_words(
+    row: skills.Row, *, dry: bool, note: Refusal | None, release: bool = False
+) -> tuple[str, bool]:
+    """One line for a placement, and whether it needs the user. Shared by both sources."""
+    if note is not None and row.state != "ok":
+        return f"{note.what} {note.fix} [{note.code}]", True
+    change = link_action(row.action)
+    if change:
+        return change, False
+    if row.state == "ok":
+        return ("already installed" if row.action == "none" else "installed"), False
+    if dry and row.reason == "skill_pending":
+        # A check that may not write cannot finish it. The next write does.
+        return link_action("would_recover") or "", False
+    if dry and row.state in (
+        "missing",
+        "stale_link",
+        "broken_link",
+        "layout_mismatch",
+        "drifted",
+    ):
+        return "would install", False
+    what, fix, code = link_refusal(row.reason, row.receipt_key, release=release)
+    return f"{what} {fix} [{code}]", True
+
+
+def _install_release(
+    args: argparse.Namespace, found: bundle.Reference, store: bundle.Store | None
+) -> int:
+    """`skills install` on a machine with an installed release. The checkout is not a source."""
+    ruleset, _ = rules(args, quiet=True)
+    scanner = Scanner(ruleset)
+    if args.release_root is not None:
+        print(message(validation.Problem("", "skill_release_only")), file=sys.stderr)
+        return 3
+    if found.manifest is None or store is None:
+        refusal = release_blocked(found)
+        print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
+        return 3
+    homes = args.home or discover(paths.resolve().home)
+    if not homes:
+        print(
+            "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
+        )
+        return 0
+    report = release_homes(found, store, homes, repair=not args.dry_run)
+    blocked = False
+    for row in report.rows:
+        label = scanner.display(homes[row.home].provider)
+        name = scanner.display(report.names[row.skill])
+        words, needs_user = row_words(
+            row,
+            dry=args.dry_run,
+            note=report.notes.get((row.home, row.skill)),
+            release=True,
+        )
+        blocked |= needs_user
+        print(f"{label} / {name}  {words}")
+    for home, name in report.retired:
+        blocked = True
+        print(
+            f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
+            "left as it is. It is no longer part of the installed release, and nothing removes it yet. [skill_retired]"
+        )
+    print(
+        f"Skills come from the installed release {(found.revision or '')[:12]}. "
+        "Installing a new release updates them."
+    )
+    if blocked:
+        return 3
+    count = len(report.names)
+    print(f"ok: {count} skill{'s' if count != 1 else ''}")
+    return 0
+
+
 def _install(
     root: Path,
     release: skills.Manifest,
@@ -807,24 +1130,9 @@ def _install(
     for row in rows:
         label = scanner.display(homes[row.home].provider)
         name = scanner.display(names[row.skill])
-        change = link_action(row.action)
-        if change:
-            message = change
-        elif row.state == "ok":
-            message = "already installed" if row.action == "none" else "installed"
-        elif dry and row.state in (
-            "missing",
-            "stale_link",
-            "broken_link",
-            "layout_mismatch",
-            "drifted",
-        ):
-            message = "would install"
-        else:
-            blocked = True
-            what, fix, code = link_refusal(row.reason, row.receipt_key)
-            message = f"{what} {fix} [{code}]"
-        print(f"{label} / {name}  {message}")
+        words, needs_user = row_words(row, dry=dry, note=None)
+        blocked |= needs_user
+        print(f"{label} / {name}  {words}")
     print(
         "Use git pull to update existing skills. Run uv run harness skills install again for new skills."
     )
@@ -834,6 +1142,11 @@ def _install(
 def _author(args: argparse.Namespace) -> int:
     scanner = None
     try:
+        if args.action == "install":
+            # The machine decides the source. No flag or setting can.
+            found, store = bundle.source(paths.resolve())
+            if found.state != "unmanaged":
+                return _install_release(args, found, store)
         root = checkout(args.release_root)
         ruleset, _ = rules(args, quiet=args.action == "install")
         scanner = Scanner(ruleset)
@@ -1016,13 +1329,25 @@ def _compared(row: placements.Placement) -> str:
 
 
 def _recorded(row: placements.Placement, pin: str | None) -> str:
-    words = _RECORD[row.record]
-    if row.record_reason:
-        words += f" [{row.record_reason}]"
-    if row.receipt and pin:
-        same = row.receipt.release_id == pin
-        words += ", for this release" if same else ", for another release"
-    return words
+    """Both receipts of a placement: the one from a checkout and the one from a release."""
+    parts: list[str] = []
+    for kind, state, reason, held in (
+        ("release", row.release_record, row.release_reason, row.release_receipt),
+        ("checkout", row.record, row.record_reason, row.receipt),
+    ):
+        if state == "none":
+            continue
+        words = f"{kind} {_RECORD[state]}"
+        if reason:
+            words += f" [{reason}]"
+        if held and pin:
+            words += (
+                ", for this release"
+                if held.release_id == pin
+                else ", for another release"
+            )
+        parts.append(words)
+    return "; ".join(parts) or "no record"
 
 
 # Why no installed release could be named, one sentence for each reason the
@@ -1064,7 +1389,7 @@ def _reference(found: bundle.Reference) -> list[str]:
         return [
             f"Compared with {what} (skills digest {digest}, {count} skill{'s' if count != 1 else ''})."
         ]
-    if found.state == "no_release":
+    if found.state in ("unmanaged", "no_release"):
         why = _NO_RELEASE.get(found.reason or "", "")
         first = (
             "No installed release was found, so there is nothing to compare with. "
@@ -1277,7 +1602,11 @@ def _listing(args: argparse.Namespace) -> int:
     else:
         found = bundle.installed(config, store)
     result = placements.inventory(
-        homes, state_dir=config.skills_dir, store=store, reference=found
+        homes,
+        state_dir=config.skills_dir,
+        release_state_dir=config.skill_release_records_dir,
+        store=store,
+        reference=found,
     )
     # The key that names an outside path is created on first use. Never create it here.
     shown = _Shown(config.roots(), scanner.display)
@@ -1290,13 +1619,17 @@ def _listing(args: argparse.Namespace) -> int:
     pin = found.release_id if found.manifest is not None else None
     for line in _reference(found):
         print(line)
-    if result.records_reason == "skill_locations_invalid":
-        print(
-            "The folder of installation records is a link, so no record was read. "
-            f"[{result.records_reason}]"
-        )
-    elif result.records_reason:
-        print(f"The installation records could not be read. [{result.records_reason}]")
+    for made_from, reason in (
+        ("checkout", result.records_reason),
+        ("release", result.release_records_reason),
+    ):
+        if reason == "skill_locations_invalid":
+            print(
+                f"The folder of {made_from} installation records is a link, so no record was read. "
+                f"[{reason}]"
+            )
+        elif reason:
+            print(f"The {made_from} installation records could not be read. [{reason}]")
     print(
         "Entries not named: "
         + ", ".join(
@@ -1379,7 +1712,8 @@ def run(argv: Sequence[str]) -> int:
             previous_pin=args.previous_pin,
             releases_root=args.releases_root,
             ownership=args.ownership,
-            state_dir=args.state_dir or paths.resolve().skills_dir,
+            state_dir=args.state_dir
+            or bundle.records_dir(paths.resolve(), args.release_root),
             repair=args.action == "repair" or args.repair,
         )
         if args.json:

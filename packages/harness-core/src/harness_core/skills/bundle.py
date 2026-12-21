@@ -27,7 +27,9 @@ SCHEMA = "agent-harness/skill-revision/1"
 # so a second emit waits two minutes before it gives up loudly.
 LOCK_WAIT_S = 120.0
 
-type State = Literal["ok", "no_release", "no_bundle", "bundle_invalid"]
+# "unmanaged": no installed release on this machine. Every other state has one,
+# and only "ok" can be a source of skills.
+type State = Literal["ok", "unmanaged", "no_release", "no_bundle", "bundle_invalid"]
 type Source = Literal["installed", "candidate"]
 
 
@@ -273,6 +275,30 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
 def installed(config: paths.HarnessPaths, store: Store) -> Reference:
     """Resolve the installed release's bundle and verify it. Opens nothing for writing."""
     found = installation.installed(config)
+    if not installation.managed(config, found):
+        return Reference("installed", "unmanaged", found.reason)
+    return _resolved(found, store)
+
+
+def source(config: paths.HarnessPaths) -> tuple[Reference, Store | None]:
+    """The installed release as this machine's source of skills, with its store.
+
+    The machine decides, and nothing else. A machine without an installed
+    release takes its skills from a checkout and needs no store, so none is
+    looked for. One with a release whose data folder is not where its path
+    leads has a source that cannot be used, and the reason says so.
+    """
+    found = installation.installed(config)
+    if not installation.managed(config, found):
+        return Reference("installed", "unmanaged", found.reason), None
+    try:
+        store = Store.of(config)
+    except HarnessError as failure:
+        return Reference("installed", "no_release", failure.code, found.revision), None
+    return _resolved(found, store), store
+
+
+def _resolved(found: installation.Installation, store: Store) -> Reference:
     revision = found.revision
     if revision is None:
         return Reference("installed", "no_release", found.reason)
@@ -290,6 +316,20 @@ def installed(config: paths.HarnessPaths, store: Store) -> Reference:
             "installed", "bundle_invalid", failure.code, revision, release_id
         )
     return Reference("installed", "ok", None, revision, release_id, root, spec)
+
+
+def records_dir(config: paths.HarnessPaths, root: Path) -> Path:
+    """Where the receipts of placements made from the tree at ``root`` are kept.
+
+    A tree in the store is a release, and its placements have a folder of
+    records of their own. Every other tree is a checkout or an older release.
+    """
+    try:
+        if os.path.samefile(root.parent, config.skill_releases_dir):
+            return config.skill_release_records_dir
+    except OSError:
+        pass
+    return config.skills_dir
 
 
 def candidate(source: Path, pin: str) -> Reference:

@@ -18,6 +18,7 @@ from harness_core import clock, leak, publication, skills
 from harness_core import decisions as d
 from harness_core.checks import intake
 from harness_core.errors import HarnessError, value_free_main
+from harness_core.skills import bundle
 
 from .project import Administration, open_project
 
@@ -150,7 +151,7 @@ def _read(
             args.release_root,
             [home],
             pin=args.pin,
-            state_dir=locations.skills_dir,
+            state_dir=bundle.records_dir(locations, args.release_root),
             releases_root=args.releases_root,
             ownership=args.ownership,
             repair=False,

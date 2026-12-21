@@ -7,12 +7,10 @@ describe the last observation, changes only the work of this invocation.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shlex
 import shutil
-import stat
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -37,7 +35,8 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
-from harness_core.skills import manifest, tree, validation
+from harness_core.skills import bundle, manifest, tree, validation
+from harness_core.skills.snapshot import Visit
 
 from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
 from . import skills as authoring
@@ -46,31 +45,53 @@ from .probes import Check, agent_checks, git_checks, t3_check
 
 VALIDATE = "Run uv run harness skills validate for details."
 RETRY = "Run uv run harness onboard."
+RELEASE_RETRY = "Run harness doctor --fix."
 
 
 @dataclass
 class Links:
-    root: Path
+    """The placements of one source: the checkout, or the installed release on a managed machine."""
+
+    root: Path | None
     release: skills.Manifest
     homes: list[skills.Home]
     state: Path
     scanner: Scanner
+    found: bundle.Reference | None = None
+    store: bundle.Store | None = None
+    retired: list[str] = field(default_factory=list[str])
 
-    def rows(self, *, repair: bool) -> Iterator[tuple[Path, str, skills.Row]]:
-        issue, names, rows = authoring.check_homes(
-            self.root,
-            self.release,
-            self.homes,
-            state_dir=self.state,
-            repair=repair,
-        )
-        if issue:
-            raise HarnessError(issue)
+    def rows(
+        self, *, repair: bool
+    ) -> Iterator[tuple[Path, str, skills.Row, authoring.Refusal | None]]:
+        notes: dict[tuple[int, int], authoring.Refusal] = {}
+        self.retired = []
+        if self.found is not None and self.store is not None:
+            report = authoring.release_homes(
+                self.found, self.store, self.homes, repair=repair
+            )
+            names, rows, notes = report.names, report.rows, report.notes
+            self.retired = [
+                f"{self.homes[home].provider} / {self.scanner.display(name)}"
+                for home, name in report.retired
+            ]
+        else:
+            if self.root is None:
+                raise HarnessError("skill_checkout_missing")
+            issue, names, rows = authoring.check_homes(
+                self.root,
+                self.release,
+                self.homes,
+                state_dir=self.state,
+                repair=repair,
+            )
+            if issue:
+                raise HarnessError(issue)
         for row in rows:
             home = self.homes[row.home]
             name = names[row.skill]
             label = f"{home.provider} / {self.scanner.display(name)}"
-            yield home.skills_dir / name, label, row
+            yield home.skills_dir / name, label, row, notes.get((row.home, row.skill))
 
 
 @dataclass
@@ -161,48 +182,26 @@ def validate(result: Inspection, root: Path) -> tuple[skills.Manifest, Scanner] 
 def _matches_release_copy(
     dest_path: Path, expected_entries: tuple[manifest.Entry, ...]
 ) -> bool:
-    """Read-only check whether an external physical skill copy (or symlink to one) matches the release manifest byte-for-byte."""
+    """Whether an unrecorded folder, or a link to one, holds exactly the checkout's files.
+
+    Read-only and bounded: the walk stops at the first entry the skill does not
+    have, and a file is read only when its size already matches.
+    """
+    if not expected_entries:
+        return False
     try:
-        resolved = dest_path.resolve(strict=True)
-        info = resolved.lstat()
-    except OSError:
+        # The system says where it leads. What is compared is that very folder,
+        # reached again without following a link and read through its handle.
+        seen = os.stat(dest_path)
+        real = Path(os.path.realpath(dest_path, strict=True))
+        with tree.directory(real, owned=True) as at:
+            found = os.fstat(at)
+            if (found.st_dev, found.st_ino) != (seen.st_dev, seen.st_ino):
+                return False
+            issue = Visit().compare(real, "", expected_entries, bounded=True, at=at)
+    except OSError, HarnessError:
         return False
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
-        return False
-    expected = {entry.path: entry.sha256 for entry in expected_entries}
-    if not expected:
-        return False
-    seen: dict[str, str] = {}
-    stack = [resolved]
-    while stack:
-        cur = stack.pop()
-        try:
-            with os.scandir(cur) as it:
-                for entry in it:
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        return False
-                    if stat.S_ISDIR(st.st_mode):
-                        stack.append(Path(entry.path))
-                    elif stat.S_ISREG(st.st_mode):
-                        rel = Path(entry.path).relative_to(resolved).as_posix()
-                        if rel not in expected:
-                            return False
-                        try:
-                            digest = hashlib.sha256(
-                                Path(entry.path).read_bytes()
-                            ).hexdigest()
-                        except OSError:
-                            return False
-                        if digest != expected[rel]:
-                            return False
-                        seen[rel] = digest
-                    else:
-                        return False
-        except OSError:
-            return False
-    return len(seen) == len(expected)
+    return issue is None
 
 
 def link_check(
@@ -211,13 +210,26 @@ def link_check(
     *,
     path: Path | None = None,
     release_entries: tuple[manifest.Entry, ...] | None = None,
+    note: authoring.Refusal | None = None,
+    release: bool = False,
 ) -> Check:
+    """``release``: the row is judged against the installed release, not a checkout."""
+    if note is not None and row.state != "ok":
+        return Check("skills", "skills.link", "you", f"{label}  {note.what}", note.fix)
+    retry = RELEASE_RETRY if release else RETRY
     action = authoring.link_action(row.action)
     if action and row.action.startswith("would_"):
-        return Check("skills", "skills.link", "fix", f"{label}  {action}.", RETRY)
+        return Check("skills", "skills.link", "fix", f"{label}  {action}.", retry)
     if row.state == "ok":
         if row.action == "kept" and action:
             return Check("skills", "skills.link", "ok", f"{label}  {action}", note=True)
+        if release:
+            return Check(
+                "skills",
+                "skills.link",
+                "ok",
+                f"{label} comes from the installed release.",
+            )
         return Check("skills", "skills.link", "ok", f"{label} is linked.")
     if (
         row.state == "foreign"
@@ -238,10 +250,13 @@ def link_check(
         or row.reason == "skill_pending"
     ):
         reason = "missing" if row.state == "missing" else "in need of repair"
-        return Check(
-            "skills", "skills.link", "fix", f"The link for {label} is {reason}.", RETRY
+        words = (
+            f"{label} is {reason}." if release else f"The link for {label} is {reason}."
         )
-    what, fix, code = authoring.link_refusal(row.reason, row.receipt_key)
+        return Check("skills", "skills.link", "fix", words, retry)
+    what, fix, code = authoring.link_refusal(
+        row.reason, row.receipt_key, release=release
+    )
     needs_user = row.state == "foreign" or code in (
         "skill_darwin_copy_unsupported",
         "skill_identity_unsupported",
@@ -944,7 +959,15 @@ def inspect(
         )
         return result
     result.checks.extend(agent_checks(homes, config.home))
-    if verified is None or root is None:
+    # The machine decides where skills come from. A managed one never uses a checkout.
+    found, store = bundle.source(config)
+    managed = found.state != "unmanaged"
+    if managed and found.manifest is None:
+        refusal = authoring.release_blocked(found)
+        result.checks.append(
+            Check("skills", "skills.no_bundle", "you", refusal.what, refusal.fix)
+        )
+    elif not managed and (verified is None or root is None):
         result.checks.append(
             Check(
                 "skills",
@@ -965,23 +988,49 @@ def inspect(
             )
         )
     else:
-        release, scanner = verified
-        result.links = Links(root, release, homes, config.skills_dir, scanner)
+        if managed and found.manifest is not None:
+            scanner = (
+                verified[1]
+                if verified is not None
+                else Scanner(
+                    authoring.rules(argparse.Namespace(action="install"), quiet=True)[0]
+                )
+            )
+            result.links = Links(
+                root,
+                found.manifest,
+                homes,
+                config.skill_release_records_dir,
+                scanner,
+                found,
+                store,
+            )
+        else:
+            assert verified is not None
+            result.links = Links(
+                root, verified[0], homes, config.skills_dir, verified[1]
+            )
+        links = result.links
         try:
-            for path, label, row in result.links.rows(repair=False):
-                skill_name = path.name
+            for path, label, row, note in links.rows(repair=False):
                 item = link_check(
                     label,
                     row,
                     path=path,
-                    release_entries=release.skills.get(skill_name),
+                    release_entries=None
+                    if managed
+                    else links.release.skills.get(path.name),
+                    note=note,
+                    release=managed,
                 )
                 # A failed write can look like a missing link again. Show the
                 # installer diagnosis only while the same link still needs work.
                 if failures and item.state == "fix":
                     item = failures.get(path, item)
                 if (
-                    item.state == "ok"
+                    not managed
+                    and root is not None
+                    and item.state == "ok"
                     and path.is_symlink()
                     and path.resolve().is_relative_to(root / "skills")
                 ):
@@ -991,6 +1040,16 @@ def inspect(
                         + " This link points into the checkout. Saved edits are immediately live.",
                     )
                 result.checks.append(item)
+            for label in links.retired:
+                result.checks.append(
+                    Check(
+                        "skills",
+                        "skills.retired",
+                        "you",
+                        f"{label} is no longer part of the installed release.",
+                        "Nothing removes it yet. Inspect it with harness skills inventory.",
+                    )
+                )
         except OSError, HarnessError:
             result.failed = True
             result.checks.append(
@@ -1020,13 +1079,18 @@ def onboard(
         return result
     failures: dict[Path, Check] = {}
     try:
-        for path, label, row in links.rows(repair=True):
+        release = links.found is not None
+        for path, label, row, note in links.rows(repair=True):
             if row.action == "failed":
                 failures[path] = link_check(
                     label,
                     row,
                     path=path,
-                    release_entries=links.release.skills.get(path.name),
+                    release_entries=None
+                    if release
+                    else links.release.skills.get(path.name),
+                    note=note,
+                    release=release,
                 )
             elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
