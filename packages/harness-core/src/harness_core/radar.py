@@ -170,6 +170,21 @@ def actor_ids(actor: Actor) -> frozenset[str]:
     return frozenset(ids if actor.thread_id in ids else (actor.thread_id,))
 
 
+def owns_thread(actor: Actor, thread_id: str) -> bool:
+    """Use actor_ids once outside a loop when comparing many owners."""
+    return thread_id in actor_ids(actor)
+
+
+def owner_ids(thread_id: str) -> frozenset[str]:
+    """Expand a stored owner only if it identifies the current actor."""
+    return actor_ids(Actor(thread_id, "agent", False))
+
+
+def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[str]:
+    """One path per logical claim even if both the CLI and a hook recorded it."""
+    return sorted({c.path for c in claims if c.thread_id in owners})
+
+
 def actor_ref(thread_id: str) -> str:
     """A stable local lookup key for a typed host ID in a screened handoff."""
     if thread_id.startswith(("mcp:", "thread:", "node:")):
@@ -589,36 +604,48 @@ def release_thread_everywhere(
     thread_id: str,
     *,
     extra_workspace: Path | None = None,
+    state: Path | None = None,
 ) -> int:
-    """Release all Radar claims for thread_id across every workspace it touched."""
-    workspaces: list[Path] = []
-    seen: set[str] = set()
-    slot = _thread_index_slot(config, thread_id)
-    saved = files.read_state(slot)
-    if isinstance(saved, dict):
-        raw_list = saved.get("workspaces")
-        if isinstance(raw_list, list):
-            for raw in raw_list:
-                if isinstance(raw, str) and raw not in seen:
-                    seen.add(raw)
-                    workspaces.append(Path(raw))
+    """Close each workspace once, including indexes left by native hooks."""
+    from harness_core.errors import render
+
+    ids = owner_ids(thread_id)
+    workspaces: set[Path] = set()
+    indexes: list[Path] = []
+    for tid in ids:
+        slot = _thread_index_slot(config, tid)
+        try:
+            saved = files.read_state(slot)
+            raw_list = saved.get("workspaces", []) if isinstance(saved, dict) else None
+            if not isinstance(raw_list, list) or not all(
+                isinstance(w, str) and Path(w).is_absolute() for w in raw_list
+            ):
+                raise HarnessError("radar_thread_index_invalid")
+            workspaces.update(Path(w) for w in cast(list[str], raw_list))
+            indexes.append(slot)
+        except (OSError, HarnessError) as exc:
+            print("warning radar index " + render(exc), file=sys.stderr)
     if extra_workspace is not None:
-        ws_str = str(extra_workspace.resolve())
-        if ws_str not in seen:
-            seen.add(ws_str)
-            workspaces.append(extra_workspace.resolve())
+        workspaces.add(extra_workspace.resolve())
     total = 0
-    for ws in workspaces:
+    failed = False
+    for ws in {canonical_workspace(w) for w in workspaces}:
         try:
-            total += release_paths(config, ws, thread_id)
-        except OSError, sqlite3.Error, HarnessError:
-            continue
-    for cleanup in (slot, _pending_slot(config.state / "radar", thread_id)):
+            total += _release_claims(config, ws, ids)
+        except (OSError, sqlite3.Error, HarnessError) as exc:
+            failed = True
+            print("warning radar release " + render(exc), file=sys.stderr)
+    # Keep workspace pointers available for retry on partial failure.
+    cleanup = [] if failed else indexes
+    roots = {config.state / "radar"}
+    if state is not None:
+        roots.add(state)
+    cleanup.extend(_pending_slot(root, tid) for root in roots for tid in ids)
+    for path in cleanup:
         try:
-            if cleanup.exists():
-                cleanup.unlink()
-        except OSError:
-            pass
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            print("warning radar cleanup " + render(exc), file=sys.stderr)
     return total
 
 
@@ -694,9 +721,9 @@ def claim_paths(
                FROM claims c
                JOIN json_each(?) j ON j.value = c.path
                JOIN threads t ON t.thread_id = c.thread_id
-               WHERE c.thread_id != ? AND c.updated_at >= ?
+               WHERE c.thread_id NOT IN (SELECT value FROM json_each(?)) AND c.updated_at >= ?
                ORDER BY c.path, c.updated_at DESC""",
-            (payload, actor.thread_id, cutoff),
+            (payload, json.dumps(sorted(actor_ids(actor))), cutoff),
         ).fetchall()
     _record_thread_workspace(config, actor.thread_id, ws)
     collisions = [
@@ -721,29 +748,43 @@ def release_paths(
     thread_id: str,
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
-    """Release specific paths or all claims held by thread_id (O(1) single statement)."""
+    """Release only this owner's claims, including co-present aliases."""
+    return _release_claims(config, workspace, owner_ids(thread_id), raw_paths)
+
+
+def _release_claims(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    ids: frozenset[str],
+    raw_paths: Sequence[str | Path] | None = None,
+) -> int:
     ws = workspace.resolve()
     if not _db_path(config, ws).is_file():
         return 0
-    with open_db(config, ws, write=True) as conn:
-        assert conn is not None
-        if not raw_paths:
-            cur = conn.execute("DELETE FROM claims WHERE thread_id = ?", (thread_id,))
-            conn.execute("DELETE FROM threads WHERE thread_id = ?", (thread_id,))
-            return cur.rowcount
+    owners = json.dumps(sorted(ids))
+    query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
+    args = [owners]
+    if raw_paths:
         normalized = sorted(
             {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
         )
         if not normalized:
             return 0
-        cur = conn.execute(
-            "DELETE FROM claims WHERE thread_id = ? AND path IN (SELECT value FROM json_each(?))",
-            (thread_id, json.dumps(normalized)),
+        query += " AND path IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(normalized))
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        cur = conn.execute(query, args)
+        conn.execute(
+            """DELETE FROM threads WHERE thread_id IN (SELECT value FROM json_each(?))
+               AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)""",
+            (owners,),
         )
         conn.execute(
-            "DELETE FROM threads WHERE thread_id = ? "
-            "AND NOT EXISTS(SELECT 1 FROM claims WHERE thread_id = ?)",
-            (thread_id, thread_id),
+            """DELETE FROM meta WHERE key IN (
+                SELECT 'contact:' || value FROM json_each(?) j
+                WHERE NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value))""",
+            (owners,),
         )
         return cur.rowcount
 
@@ -1136,10 +1177,15 @@ def snapshot(
         for r in inventory["repos"]
     ]
 
-    by_path: dict[str, list[ClaimRecord]] = {}
+    owner = self_thread or current_actor().thread_id
+    own_ids = owner_ids(owner)
+    by_path: dict[str, dict[str, ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
     for c in claims:
-        by_path.setdefault(c.path, []).append(c)
+        # Latest first. Count this actor once in a collision, but retain each
+        # original thread ID in the contact list for handoff lookup.
+        key = owner if c.thread_id in own_ids else c.thread_id
+        by_path.setdefault(c.path, {}).setdefault(key, c)
         by_thread.setdefault(c.thread_id, []).append(c)
 
     collisions: list[dict[str, Any]] = []
@@ -1155,7 +1201,7 @@ def snapshot(
                             "goal": h.goal,
                             "age_min": max(0, (ts - h.updated_at) // 60),
                         }
-                        for h in holders
+                        for h in holders.values()
                     ],
                 }
             )
@@ -1185,7 +1231,7 @@ def snapshot(
                 "thread_id": tid,
                 "actor_ref": actor_ref(tid),
                 "message_thread_id": latest.message_thread_id or tid,
-                "is_self": self_thread is not None and tid == self_thread,
+                "is_self": self_thread is not None and tid in own_ids,
                 "provider": latest.provider,
                 "goal": latest.goal,
                 "age_min": max(0, (ts - latest.updated_at) // 60),
@@ -1589,16 +1635,17 @@ def land_check(
 
     ws = workspace.resolve()
     claims, cfg = active_claims(config, ws, now=now)
+    own_ids = actor_ids(actor)
     if raw_paths:
         targets = sorted(
             {p for raw in raw_paths if (p := normalize_claim_path(ws, raw)) is not None}
         )
     else:
-        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+        targets = owned_paths(claims, own_ids)
 
     peer_map: dict[str, list[ClaimRecord]] = {}
     for c in claims:
-        if c.thread_id != actor.thread_id:
+        if c.thread_id not in own_ids:
             peer_map.setdefault(c.path, []).append(c)
 
     collisions: list[dict[str, Any]] = []
@@ -2199,9 +2246,9 @@ def _merge_pending_notice(
     files.update_state(slot, _update, timeout_s=1.0)
 
 
-def _drain_pending_notice(slot: Path) -> str:
+def _drain_pending_notice(slot: Path) -> list[str]:
     if not files.read_state(slot):
-        return ""
+        return []
     taken: list[files.JSON] = []
 
     def take(current: files.JSON) -> files.JSON:
@@ -2211,7 +2258,7 @@ def _drain_pending_notice(slot: Path) -> str:
     files.update_state(slot, take, timeout_s=1.0)
     record = taken[0]
     if not isinstance(record, dict) or not record:
-        return ""
+        return []
     parts: list[str] = []
     legacy = record.get("notice")
     if isinstance(legacy, str) and legacy.strip():
@@ -2227,7 +2274,7 @@ def _drain_pending_notice(slot: Path) -> str:
     wd = record.get("watchdog")
     if isinstance(wd, list):
         parts.extend(w.strip() for w in wd if isinstance(w, str) and w.strip())
-    return "\n\n".join(parts)
+    return parts
 
 
 def _tool_failed(data: dict[str, Any]) -> bool:
@@ -2299,7 +2346,8 @@ def _recent_shell_dirty_paths(
     ts = time.time() if now is None else now
     ws = workspace.resolve()
     claims, _ = active_claims(config, ws, now=int(ts))
-    peer_claimed = {c.path for c in claims if c.thread_id != actor.thread_id}
+    own_ids = actor_ids(actor)
+    peer_claimed = {c.path for c in claims if c.thread_id not in own_ids}
     recent: list[tuple[float, str]] = []
     for repo in _all_repo_statuses(ws, directories=True):
         for entry in repo.dirty:
@@ -2360,8 +2408,9 @@ def context(
     if event == "SessionEnd":
         from harness_core import watchdog as watchdog_mod
 
-        release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws)
-        watchdog_mod.clear_thread(cfg, actor.thread_id)
+        release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws, state=state)
+        for tid in actor_ids(actor):
+            watchdog_mod.clear_thread(cfg, tid)
         _session_end_hygiene(cfg, ws)
         return ""
 
@@ -2534,7 +2583,17 @@ def acp_context(
     if event != "PreInvocation":
         return ""
     actor = current_actor(session_id=sid)
-    return _drain_pending_notice(_pending_slot(state, actor.thread_id))
+    from harness_core.errors import render
+
+    notices: dict[str, None] = {}
+    for tid in sorted(actor_ids(actor)):
+        try:
+            notices.update(
+                dict.fromkeys(_drain_pending_notice(_pending_slot(state, tid)))
+            )
+        except (OSError, HarnessError) as exc:
+            print("warning radar notice " + render(exc), file=sys.stderr)
+    return "\n\n".join(notices)
 
 
 def hook() -> None:
