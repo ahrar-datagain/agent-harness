@@ -18,8 +18,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, paths, radar, sensors
+from harness_core import files, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
+from harness_core.leak.git import object_batch
 
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
@@ -269,65 +270,66 @@ def prune_expired_locks(
         return cur.rowcount
 
 
+def git_alembic_sources(
+    repo: Path, rel_dirs: Sequence[str], ref: str
+) -> dict[str, str]:
+    """One tree listing and one batch reader for all selected versions directories."""
+    if not rel_dirs:
+        return {}
+    raw = parity.read(
+        repo, "--literal-pathspecs", "ls-tree", "-r", "-z", ref, "--", *rel_dirs
+    )
+    dirs = set(rel_dirs)
+    blobs: dict[str, str] = {}
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        path = Path(os.fsdecode(name))
+        if (
+            path.suffix != ".py"
+            or path.name == "__init__.py"
+            or path.parent.as_posix() not in dirs
+        ):
+            continue
+        mode, kind, oid = meta.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise HarnessError("invalid_migration_source", paths=[path])
+        blobs[path.as_posix()] = oid.decode("ascii")
+    sources: dict[str, str] = {}
+    if blobs:
+        with object_batch(repo) as batch:
+            for path_name, ident in blobs.items():
+                answer = batch.request(ident)
+                if answer is None or answer[0] != "blob":
+                    raise HarnessError(
+                        "missing_migration_source", paths=[Path(path_name)]
+                    )
+                sources[path_name] = batch.whole(answer[1]).decode("utf-8")
+    return sources
+
+
+def git_alembic_graphs(
+    repo: Path, rel_dirs: Sequence[str], ref: str
+) -> dict[str, tuple[dict[str, tuple[str, ...]], tuple[str, ...]]]:
+    revisions: dict[str, dict[str, tuple[str, ...]]] = {name: {} for name in rel_dirs}
+    for path, text in git_alembic_sources(repo, rel_dirs, ref).items():
+        revision, downs = sensors.parse_alembic_source(text, filename=Path(path).name)
+        if revision:
+            graph = revisions[str(Path(path).parent)]
+            if revision in graph:
+                raise HarnessError("duplicate_migration_revision", paths=[Path(path)])
+            graph[revision] = downs
+    return {
+        name: (graph, tuple(sorted(set(graph).difference(*graph.values()))))
+        for name, graph in revisions.items()
+    }
+
+
 def git_alembic_graph_at_ref(
     repo: Path, rel_dir: str, ref: str
 ) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
-    """Read Alembic revisions directly from a git ref (e.g. origin/qa) via one batch cat-file."""
-    ls = subprocess.run(
-        ["git", "-C", str(repo), "ls-tree", "-r", ref, "--", rel_dir],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    if ls.returncode != 0 or not ls.stdout.strip():
-        return {}, ()
-    blobs: list[tuple[str, str]] = []
-    for line in ls.stdout.splitlines():
-        # Format: "<mode> blob <sha>\t<path>"
-        if "\t" not in line:
-            continue
-        meta, fpath = line.split("\t", 1)
-        parts = meta.split()
-        if len(parts) < 3 or parts[1] != "blob":
-            continue
-        name = Path(fpath).name
-        if not name.endswith(".py") or name == "__init__.py":
-            continue
-        blobs.append((parts[2], name))
-    if not blobs:
-        return {}, ()
-    batch_in = "\n".join(sha for sha, _ in blobs) + "\n"
-    cat = subprocess.run(
-        ["git", "-C", str(repo), "cat-file", "--batch"],
-        input=batch_in.encode("utf-8"),
-        capture_output=True,
-        timeout=15,
-        check=False,
-    )
-    if cat.returncode != 0:
-        return {}, ()
-    raw = cat.stdout
-    pos = 0
-    revs: dict[str, tuple[str, ...]] = {}
-    referenced: set[str] = set()
-    for _, name in blobs:
-        nl = raw.find(b"\n", pos)
-        if nl == -1:
-            break
-        header = raw[pos:nl].decode("utf-8", errors="replace").split()
-        pos = nl + 1
-        if len(header) < 3 or header[1] != "blob":
-            continue
-        size = int(header[2])
-        body = raw[pos : pos + size].decode("utf-8", errors="replace")
-        pos += size + 1  # trailing LF
-        rev, downs = sensors.parse_alembic_source(body, filename=name)
-        if rev:
-            revs[rev] = downs
-            referenced.update(downs)
-    heads = tuple(sorted(set(revs) - referenced))
-    return revs, heads
+    return git_alembic_graphs(repo, [rel_dir], ref)[rel_dir]
 
 
 def _resolve_migration_repo(
@@ -551,50 +553,58 @@ def close_migration_slot(
     force: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Mark a migration slot as 'released' or 'landed'."""
+    result = close_migration_slots(
+        config,
+        workspace,
+        actor,
+        [revision],
+        repo_rel=repo_rel,
+        status=status,
+        force=force,
+        now=now,
+    )
+    return {**result, "revision": revision}
+
+
+def close_migration_slots(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    revisions: Sequence[str],
+    *,
+    repo_rel: str = "",
+    status: str = "released",
+    force: bool = False,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Check all owners in the same transaction that closes the reservation set."""
     if status not in ("released", "landed"):
         raise HarnessError("invalid_migration_status", detail={"status": status})
-    if not db_path(config, workspace).is_file():
-        return {"ok": True, "updated": 0, "revision": revision}
+    if not revisions or not db_path(config, workspace).is_file():
+        return {"ok": True, "updated": 0}
     ts = int(time.time()) if now is None else now
+    where = "revision IN (SELECT value FROM json_each(?)) AND status = 'reserved'"
+    params = [json.dumps(sorted(set(revisions)))]
+    if repo_rel:
+        where += " AND repo = ?"
+        params.append(repo_rel)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
-        params: list[Any] = [revision]
-        repo_sql = ""
-        if repo_rel:
-            repo_sql = " AND repo = ?"
-            params.append(repo_rel)
-        rows = conn.execute(
-            f"SELECT * FROM migration_slots WHERE revision = ? AND status = 'reserved'{repo_sql}",
-            params,
-        ).fetchall()
-        if not rows:
-            return {"ok": True, "updated": 0, "revision": revision}
-        own_ids = radar.actor_ids(actor)
-        holder = next(
-            (str(r["owner_thread"]) for r in rows if r["owner_thread"] not in own_ids),
-            None,
-        )
-        if not force and holder is not None:
-            return {
-                "ok": False,
-                "updated": 0,
-                "revision": revision,
-                "owner_thread": holder,
-            }
-        upd_params: list[Any] = [status, ts, revision]
-        if repo_rel:
-            upd_params.append(repo_rel)
+        if not force:
+            foreign = conn.execute(
+                f"SELECT owner_thread FROM migration_slots WHERE {where} AND owner_thread NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
+                (*params, json.dumps(sorted(radar.actor_ids(actor)))),
+            ).fetchone()
+            if foreign:
+                return {"ok": False, "updated": 0, "owner_thread": str(foreign[0])}
         cur = conn.execute(
-            f"UPDATE migration_slots SET status = ?, updated_at = ? "
-            f"WHERE revision = ? AND status = 'reserved'{repo_sql}",
-            upd_params,
+            f"UPDATE migration_slots SET status = ?, updated_at = ? WHERE {where}",
+            (status, ts, *params),
         )
         return {
             "ok": True,
             "updated": cur.rowcount,
-            "revision": revision,
-            "status": status,
+            **({"status": status} if cur.rowcount else {}),
         }
 
 

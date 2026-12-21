@@ -215,30 +215,32 @@ def _inspect_range_migrations(
     repo: Path, merge_base: str, source_sha: str, into_ref: str
 ) -> dict[str, Any]:
     """Detect newly added Alembic migrations in merge_base..source_sha and check linear chaining vs into_ref."""
-    added_p = _run_git(
+    added = parity.read(
         repo,
-        ["diff", "--name-only", "--diff-filter=A", f"{merge_base}..{source_sha}"],
+        "diff",
+        "--name-only",
+        "-z",
+        "--diff-filter=A",
+        f"{merge_base}..{source_sha}",
     )
-    if added_p.returncode != 0:
-        return {"added": [], "rechain_needed": [], "target_heads": {}}
-    mig_files = [
-        line.strip()
-        for line in added_p.stdout.splitlines()
-        if line.strip().endswith(".py")
-        and Path(line.strip()).name != "__init__.py"
-        and len(line.strip().split("/")) >= 3
-        and line.strip().split("/")[-2] == "versions"
-        and line.strip().split("/")[-3] in ("alembic", "migrations")
-    ]
-    if not mig_files:
-        return {"added": [], "rechain_needed": [], "target_heads": {}}
-
+    mig_files: list[str] = []
+    for raw_path in added.split(b"\0"):
+        path = Path(os.fsdecode(raw_path))
+        if (
+            path.suffix == ".py"
+            and path.name != "__init__.py"
+            and path.parent.name == "versions"
+            and path.parent.parent.name in ("alembic", "migrations")
+        ):
+            mig_files.append(path.as_posix())
+    directories = sorted({str(Path(rel).parent) for rel in mig_files})
+    sources = locks.git_alembic_sources(repo, directories, source_sha)
+    targets = locks.git_alembic_graphs(repo, directories, into_ref)
     by_dir: dict[str, list[dict[str, Any]]] = {}
     for rel in sorted(mig_files):
-        show = _run_git(repo, ["show", f"{source_sha}:{rel}"])
-        if show.returncode != 0:
-            continue
-        rev, downs = sensors.parse_alembic_source(show.stdout, filename=Path(rel).name)
+        if rel not in sources:
+            raise HarnessError("missing_migration_source", paths=[Path(rel)])
+        rev, downs = sensors.parse_alembic_source(sources[rel], filename=Path(rel).name)
         if not rev:
             continue
         vdir = str(Path(rel).parent)
@@ -252,7 +254,7 @@ def _inspect_range_migrations(
     for vdir, items in by_dir.items():
         added_all.extend(items)
         added_revs = {item["revision"] for item in items}
-        _, heads = locks.git_alembic_graph_at_ref(repo, vdir, into_ref)
+        _, heads = targets[vdir]
         target_heads[vdir] = list(heads)
         if len(heads) != 1:
             continue
@@ -772,19 +774,10 @@ def land_branch(
             for h in hits
         ]
 
-    # AST sensors always run on changed files (worktree on disk OR committed tree via batched git archive).
-    sensor_findings: list[dict[str, Any]] = []
-    sensor_scan_error = ""
-    if changed_files:
-        if source_wt is not None:
-            existing_wt = [p for p in changed_files if (source_wt / p).is_file()]
-            sensor_findings = [
-                f.to_dict() for f in sensors.scan_paths(source_wt, existing_wt)
-            ]
-        else:
-            sensor_findings, sensor_scan_error = _scan_commit_sensors(
-                repo, source_sha, changed_files
-            )
+    # Preview and apply both inspect the exact candidate commit.
+    sensor_findings, sensor_scan_error = _scan_commit_sensors(
+        repo, source_sha, changed_files
+    )
 
     # Check or compute deterministic Tree-SHA verification receipt & review receipt.
     cached_receipt: dict[str, Any] | None = None
@@ -796,7 +789,7 @@ def land_branch(
         review_receipt = receipts.latest_review_receipt(
             config, ws, repo=repo_key, tree_sha=source_tree_sha
         )
-    if source_wt is not None and changed_files:
+    if source_wt is not None and changed_files and parity.safe_checkout(source_wt):
         fp = receipts.compute_tree_fingerprint(source_wt, changed_files)
         if review_receipt is None:
             review_receipt = receipts.latest_review_receipt(
@@ -1122,10 +1115,9 @@ def land_branch(
                         touched_dirs = sorted(
                             {str(Path(it["path"]).parent) for it in migrations["added"]}
                         )
-                        for vdir in touched_dirs:
-                            _, new_heads = locks.git_alembic_graph_at_ref(
-                                repo, vdir, "HEAD"
-                            )
+                        for vdir, (_, new_heads) in locks.git_alembic_graphs(
+                            repo, touched_dirs, "HEAD"
+                        ).items():
                             if len(new_heads) != 1:
                                 rechain_ok = False
                                 apply_error = (
@@ -1217,16 +1209,15 @@ def land_branch(
             apply_error = "Applied locally. Root changed during cleanup."
         if not apply_error:
             _last_apply(config, ws, repo, source, landed_sha, source_sha, save=True)
-            for item in migrations["added"]:
-                locks.close_migration_slot(
-                    config,
-                    ws,
-                    actor,
-                    item["revision"],
-                    repo_rel=repo_key,
-                    status="landed",
-                    force=True,
-                )
+            locks.close_migration_slots(
+                config,
+                ws,
+                actor,
+                [item["revision"] for item in migrations["added"]],
+                repo_rel=repo_key,
+                status="landed",
+                force=True,
+            )
         else:
             verdict = "BLOCKED"
     elif apply and verdict == "UP_TO_DATE":
