@@ -248,6 +248,34 @@ def test_within_one_second_the_verdict_on_the_later_capture_is_the_newer_one(
     assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_clock_stepping_back_leaves_a_rejection_standing(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, kind, fp, "fail", 2000)
+    # The machine's clock steps back, and the pass that follows is stamped earlier.
+    _judge(cfg, ws, kind, fp, "pass", 1000)
+    # A capture's verdict is ordered by its recorded time: the pass sorts older and the
+    # rejection stands. A code review keeps the order it was written in, so it clears.
+    assert _on(cfg, ws, fp, kind).stands is (kind != "review")  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_rejection_stamped_before_the_pass_it_follows_is_ordered_by_its_stamp(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    # The known limit of ordering capture verdicts by time, stated in the hand-back:
+    # a pass, the clock steps back, then a rejection.
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, kind, fp, "pass", 2000)
+    rejected = _judge(cfg, ws, kind, fp, "fail", 1000)
+    seen = _on(cfg, ws, fp, kind)
+    assert seen and seen.rejected_id == _id(rejected)
+    # Only a code review, ordered as written, still has the rejection standing.
+    assert seen.stands is (kind == "review")
+
+
 def _test_item(
     cfg: paths.HarnessPaths,
     ws: Path,

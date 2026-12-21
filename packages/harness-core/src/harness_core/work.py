@@ -2766,7 +2766,7 @@ def _item_parties(conn: sqlite3.Connection, wid: str) -> set[tuple[str, str]]:
 def item_hands(
     config: paths.HarnessPaths, workspace: Path, work_id: str
 ) -> frozenset[str]:
-    """Every ID recorded for anyone with a hand in the item: owner, contract author, submitter."""
+    """Every ID recorded for anyone with a hand in the item, whatever the role."""
     with open_db(config, workspace.resolve()) as conn:
         if conn is None:
             return frozenset()
