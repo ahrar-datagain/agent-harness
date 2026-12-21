@@ -334,7 +334,14 @@ def test_provider_family_independence_and_anti_self_certification(
     _make_demo_app_repo(ws)
 
     # 1. Model-family separation: unknown, unlisted, aliases, and Copilot Fusion are NEVER verified cross-provider!
-    assert receipts.is_cross_provider_pair("antigravity", "codex") is True
+    # A host of two vendors proves a family only with a recognised model.
+    assert receipts.is_cross_provider_pair("antigravity", "codex") is False
+    assert (
+        receipts.is_cross_provider_pair(
+            "antigravity", "codex", author_model="gemini-test-1"
+        )
+        is True
+    )
     assert receipts.is_cross_provider_pair("codex", "claudeAgent") is True
     assert receipts.is_cross_provider_pair("unknown", "codex") is False
     assert receipts.is_cross_provider_pair("codex", "unknown") is False
@@ -382,6 +389,7 @@ def test_provider_family_independence_and_anti_self_certification(
     assert (
         receipts.is_independent_reviewer_actor(
             author_provider="antigravity",
+            author_model="gemini-test-1",
             reviewer_provider="codex",
             author_thread="t-same",
             reviewer_thread="t-same",
@@ -392,6 +400,7 @@ def test_provider_family_independence_and_anti_self_certification(
     assert (
         receipts.is_independent_reviewer_actor(
             author_provider="antigravity",
+            author_model="gemini-test-1",
             reviewer_provider="codex",
             author_thread="t-author",
             reviewer_thread="",
@@ -402,6 +411,7 @@ def test_provider_family_independence_and_anti_self_certification(
     assert (
         receipts.is_independent_reviewer_actor(
             author_provider="antigravity",
+            author_model="gemini-test-1",
             reviewer_provider="codex",
             author_thread="t-author",
             reviewer_thread="t-eval",
@@ -412,6 +422,7 @@ def test_provider_family_independence_and_anti_self_certification(
     assert (
         receipts.is_independent_reviewer_actor(
             author_provider="antigravity",
+            author_model="gemini-test-1",
             reviewer_provider="codex",
             author_thread="t-author",
             reviewer_thread="t-eval",
@@ -441,9 +452,15 @@ model = "gpt-5.4"
     with pytest.raises(HarnessError, match="consult_unknown_author"):
         consult.pick_reviewer_target(ws, author_provider="unknown", env={})
 
-    picked = consult.pick_reviewer_target(ws, author_provider="antigravity", env={})
+    picked = consult.pick_reviewer_target(
+        ws, author_provider="antigravity", author_model="gemini-test-1", env={}
+    )
     assert picked["reviewer_provider"] == "codex"
     assert picked["cross_provider"] is True
+    # Without a model the two-vendor author has no family: the same pick is advice only.
+    unnamed = consult.pick_reviewer_target(ws, author_provider="antigravity", env={})
+    assert unnamed["reviewer_provider"] == "codex"
+    assert unnamed["cross_provider"] is False and unnamed["warning"]
 
     # 4. submit_work MUST loudly reject self-recorded --reviewer-provider (self_review_rejected)!
     actor = radar.Actor("t-writer-1", "antigravity", True)
@@ -935,6 +952,8 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     thread.start()
     base_url = f"http://127.0.0.1:{port}"
     writer = radar.Actor("t-writer-e2e", "antigravity", True)
+    # The writer's host serves two vendors: what it saves names the model it ran.
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gemini-test-1")
     try:
         (ws / ".harness.toml").write_text(f'[ui]\nbase_url = "{base_url}"\n')
         _git(ws, "add", ".harness.toml")
@@ -1978,6 +1997,8 @@ def test_claude_fable_r1_security_and_gate_regressions(
     monkeypatch.setattr(colophon_tickets, "whoami", _offline_whoami)
 
     writer = radar.Actor("t-r1-writer", "antigravity", True)
+    # The writer's host serves two vendors: what it saves names the model it ran.
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gemini-test-1")
     lead = radar.Actor("t-r1-lead", "claudeAgent", True)
     approver = radar.Actor("t-r1-approver", "codex", True)
 
@@ -2589,6 +2610,8 @@ def test_claude_fable_r2_all_nine_findings_regressions(
     monkeypatch.setattr(colophon_tickets, "whoami", _offline_whoami)
 
     writer = radar.Actor("t-r2-writer", "antigravity", True)
+    # The writer's host serves two vendors: what it saves names the model it ran.
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gemini-test-1")
     lead = radar.Actor("t-r2-lead", "claudeAgent", True)
 
     # --- Finding 4 (P1): Ambiguous/unseparated model IDs + author_model persistence & checks ---
@@ -2596,7 +2619,10 @@ def test_claude_fable_r2_all_nine_findings_regressions(
         receipts.resolve_model_families("antigravity", model="google/claude-sonnet-5-5")
         is None
     )
-    assert receipts.resolve_model_families("antigravity", model="claude4sonnet") is None
+    # A recognised model of either vendor the host offers names that vendor's family.
+    assert receipts.resolve_model_families(
+        "antigravity", model="claude4sonnet"
+    ) == frozenset({"anthropic"})
     assert receipts.resolve_model_families(
         "antigravity", model="gemini-4-neon"
     ) == frozenset({"google"})
@@ -2618,8 +2644,16 @@ def test_claude_fable_r2_all_nine_findings_regressions(
         author_provider="antigravity",
         author_model="claude-sonnet-5-5",
     )
-    assert pkt_cross_fam_author["selection"]["cross_provider"] is False
-    assert not pkt_cross_fam_author.get("dispatch_id")
+    # Work written there on the other vendor's model is reviewed, and never by that vendor.
+    assert pkt_cross_fam_author["selection"]["cross_provider"] is True
+    assert pkt_cross_fam_author["dispatch"]["author_model"] == "claude-sonnet-5-5"
+    assert "anthropic" not in (
+        receipts.resolve_model_families(
+            pkt_cross_fam_author["dispatch"]["target_provider"],
+            model=pkt_cross_fam_author["dispatch"]["target_model"],
+        )
+        or {"anthropic"}
+    )
 
     fp0 = receipts.compute_tree_fingerprint(ws, ["api/summary.py"])
     disp_am = receipts.create_review_dispatch(
@@ -3330,9 +3364,11 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
     monkeypatch.setattr(colophon_tickets, "whoami", _offline_whoami)
 
     writer = radar.Actor("t-r3-writer", "antigravity", True)
+    # The writer's host serves two vendors: what it saves names the model it ran.
+    monkeypatch.setenv("HARNESS_AUTHOR_MODEL", "gemini-test-1")
     lead = radar.Actor("t-r3-lead", "claudeAgent", True)
 
-    # --- R3-6 + P3-5: Empty model on Antigravity is NOT disjoint from Claude (disjoint from Codex);
+    # --- R3-6 + P3-5: Empty model on Antigravity proves no family, against any reviewer;
     # concatenated & new model patterns recognized ---
     assert (
         receipts.is_cross_provider_pair("antigravity", "claudeAgent", author_model="")
@@ -3348,9 +3384,14 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         is True
     )
     assert (
-        receipts.is_cross_provider_pair("antigravity", "codex", author_model="") is True
+        receipts.is_cross_provider_pair("antigravity", "codex", author_model="")
+        is False
     )
-    for bad_m in ("claudesonnet55", "mythos-5-2", "chatgpt-4o-latest", "o5-mini"):
+    for offered_m in ("claudesonnet55", "mythos-5-2"):
+        assert receipts.resolve_model_families(
+            "antigravity", model=offered_m
+        ) == frozenset({"anthropic"})
+    for bad_m in ("chatgpt-4o-latest", "o5-mini"):
         assert receipts.resolve_model_families("antigravity", model=bad_m) is None
 
     # --- R3-1 (P1): Flow assertion colliding with contract invariant ID rejected loudly + digest binding ---
@@ -4016,10 +4057,11 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
     )
     assert sat_missing_inv is False
 
-    # --- R4 F-3 (P2): Antigravity with unrecognized non-empty model stays dual-family (not Google-only) ---
-    assert receipts.resolve_model_families(
-        "antigravity", model="some-unlisted-alias"
-    ) == frozenset({"google", "anthropic"})
+    # --- R4 F-3 (P2): Antigravity with unrecognized non-empty model proves no family (never Google-only) ---
+    assert (
+        receipts.resolve_model_families("antigravity", model="some-unlisted-alias")
+        is None
+    )
     assert (
         receipts.is_cross_provider_pair(
             "antigravity", "claudeAgent", author_model="MODEL_PLACEHOLDER_M12"
@@ -4030,7 +4072,7 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         receipts.is_cross_provider_pair(
             "antigravity", "codex", author_model="MODEL_PLACEHOLDER_M12"
         )
-        is True
+        is False
     )
 
     # --- R4 P3 residuals: empty DOM dom_absent fails closed, empty tree_sha walkthrough gate fails closed,

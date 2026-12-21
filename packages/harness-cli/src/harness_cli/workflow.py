@@ -2353,17 +2353,20 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             "consult_no_eligible_target",
         ):
             hint = (
-                "Start a fresh item with complete producer history. Waivers remain available for unverified work."
+                f"{receipts.provenance_remedy(exc)} Waivers remain available for unverified work."
                 if exc.code == "work_provenance_incomplete"
                 else "Use an allowed evaluator from a family outside the listed producer families."
             )
+            # Whose family could not be shown is not a list of excluded families.
+            unknown = exc.detail.get("family_unknown")
             if opts.json:
                 print(
                     json.dumps(
                         {
                             "ok": False,
                             "code": exc.code,
-                            "excluded_families": exc.detail,
+                            "excluded_families": {} if unknown else exc.detail,
+                            **({"family_unknown": unknown} if unknown else {}),
                             "hint": hint,
                         }
                     )

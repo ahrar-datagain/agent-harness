@@ -16,6 +16,8 @@ from harness_core import consult, leak, paths, radar, receipts, work
 from harness_core.errors import HarnessError
 
 WRITER = radar.Actor("writer", "antigravity", True)
+# The writer's host serves two vendors. Only a recognised model says which one wrote.
+WRITER_MODEL = "gemini-test-1"
 REVIEWER = radar.Actor("reviewer", "codex", True)
 FP = receipts.TreeFingerprint("repo", "a" * 40, "paths", "files", "policy", {})
 
@@ -52,27 +54,31 @@ def _capture(
         "viewport": "2x2",
     }
     step = {"route": "/", "ok": True, "screenshots": [shot]}
-    if kind == "visual":
-        return receipts.save_visual_receipt(
+    with pytest.MonkeyPatch.context() as declared:
+        # A capture saves its author's declared model. Other authors declare none.
+        if author.provider == WRITER.provider:
+            declared.setenv("HARNESS_AUTHOR_MODEL", WRITER_MODEL)
+        if kind == "visual":
+            return receipts.save_visual_receipt(
+                cfg,
+                ws,
+                author,
+                fingerprint=fp,
+                base_url="",
+                routes=["/"],
+                captures=[step],
+                ok=True,
+            )
+        started = receipts.save_walkthrough_receipt(
             cfg,
             ws,
             author,
             fingerprint=fp,
             base_url="",
             routes=["/"],
-            captures=[step],
-            ok=True,
+            work_id=work_id,
+            contract_gen=generation,
         )
-    started = receipts.save_walkthrough_receipt(
-        cfg,
-        ws,
-        author,
-        fingerprint=fp,
-        base_url="",
-        routes=["/"],
-        work_id=work_id,
-        contract_gen=generation,
-    )
     return receipts.finalize_walkthrough_receipt(
         cfg,
         ws,
@@ -107,6 +113,7 @@ def test_author_override_cannot_create_an_independent_assignment(
             repo=FP.repo,
             tree_sha=FP.tree_sha,
             author_provider=WRITER.provider,
+            author_model=WRITER_MODEL,
             target_provider=REVIEWER.provider,
             target_model="model-a",
             manifest_sha=receipts.review_manifest_sha(FP),
@@ -170,6 +177,7 @@ def test_dispatch_cannot_be_substituted_or_replayed(
         tree_sha=FP.tree_sha,
         kind=kind,
         author_provider=WRITER.provider,
+        author_model=WRITER_MODEL,
         target_provider=REVIEWER.provider,
         target_model="model-a",
         work_id=rec.get("work_id", ""),
@@ -258,6 +266,7 @@ def test_consult_command_round_trip(
         ws,
         WRITER,
         author_provider=WRITER.provider,
+        author_model=WRITER_MODEL,
         raw_paths=targets,
         mode="evaluate" if kind == "evaluate" else "review",
         force_visual=kind == "visual",
@@ -320,6 +329,7 @@ def test_suppressed_brief_has_no_dispatch(
         ws,
         WRITER,
         author_provider=WRITER.provider,
+        author_model=WRITER_MODEL,
         raw_paths=["file.py"],
         context="Look up ExcludedWord",
         ruleset=leak.Ruleset.local(leak.Denylist.load(deny)),
@@ -351,6 +361,7 @@ def test_stale_walkthrough_cannot_enter_evaluator_brief(
             mode="evaluate",
             raw_paths=["source.py"],
             author_provider=WRITER.provider,
+            author_model=WRITER_MODEL,
             walkthrough_receipt_id=rec["walkthrough_id"],
         )
     assert err.value.code == "walkthrough_scope_mismatch"
@@ -372,6 +383,7 @@ def test_walkthrough_assignment_is_scoped_even_for_identical_artifacts(
         tree_sha=FP.tree_sha,
         kind="evaluate",
         author_provider=WRITER.provider,
+        author_model=WRITER_MODEL,
         target_provider=REVIEWER.provider,
         target_model="model-a",
         work_id="",
@@ -440,6 +452,7 @@ def test_code_dispatch_cannot_change_paths_or_cross_capture_kinds(
         repo=FP.repo,
         tree_sha=FP.tree_sha,
         author_provider=WRITER.provider,
+        author_model=WRITER_MODEL,
         target_provider=REVIEWER.provider,
         target_model="model-a",
         manifest_sha=receipts.review_manifest_sha(FP),
@@ -812,6 +825,7 @@ def _assign(
         tree_sha=fp.tree_sha,
         kind=kind,
         author_provider=issuer.provider,
+        author_model=WRITER_MODEL if issuer.provider == WRITER.provider else "",
         target_provider=target,
         target_model=model,
         work_id=rec.get("work_id", ""),

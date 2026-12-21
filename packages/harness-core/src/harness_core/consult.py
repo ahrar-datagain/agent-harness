@@ -1065,7 +1065,7 @@ def build_consult_packet(
     pick_author, pick_model = author_provider, author_model
     if producers is not None and wt_rec is not None:
         pick_author = str(wt_rec["author_provider"])
-        pick_model = str(wt_rec.get("author_model") or "") or "unknown"
+        pick_model = producers.capture_model or "unknown"
     try:
         pick = pick_reviewer_target(
             ws,
@@ -1731,8 +1731,8 @@ def build_consult_packet(
             config,
             ws,
             actor,
-            # An evaluation is issued by the caller, whose declared provider is
-            # still checked against it. Its author is read from the capture.
+            # An evaluation is issued by the caller, who is excluded by its IDs on
+            # whatever host it runs. Its author is read from the capture.
             author_provider=(
                 normalize_provider(author_provider)
                 if author_provider.strip()
@@ -1847,11 +1847,7 @@ def record_review_outcome(
         detected = detect_author_provider(env)
         author = (
             "unknown"
-            if (
-                detected != "unknown"
-                and receipts.resolve_model_families(detected)
-                == receipts.resolve_model_families(reviewer)
-            )
+            if detected != "unknown" and receipts.same_host(detected, reviewer)
             else detected
         )
     rec = receipts.save_review_receipt(

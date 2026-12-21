@@ -638,6 +638,8 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
         actor,
         raw_paths=["src/app/directory/page.tsx"],
         author_provider="antigravity",
+        # The author's host serves two vendors: it names the model it ran.
+        author_model="gemini-test-1",
         force_visual=True,
     )
     assert pkt["ok"] is True
@@ -754,6 +756,7 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
         repo=att2["receipt"]["repo"],
         tree_sha=att2["receipt"]["tree_sha"],
         author_provider="antigravity",
+        author_model="gemini-test-1",
         target_provider="codex",
         target_model="gpt-5.4",
         kind="visual",

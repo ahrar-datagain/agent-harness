@@ -25,14 +25,14 @@ import tempfile
 import time
 import warnings
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, NoReturn, cast
 from urllib.parse import unquote, urlparse
 
-from harness_core import files, fs, paths, radar, sensors
+from harness_core import files, fs, paths, radar, sensors, t3_runs
 from harness_core.errors import HarnessError
 
 DEFAULT_RECEIPT_MAX_AGE_S: Final = 3600
@@ -1378,11 +1378,9 @@ _MODEL_FAMILY_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
         "google",
     ),
 )
-# Antigravity can serve both Google Gemini and Anthropic Claude models (never OpenAI).
-# When no explicit model ID is supplied for Antigravity, conservatively report BOTH families
-# so Antigravity vs Claude requires an explicit Gemini model ID, while Antigravity vs Codex
-# remains provably disjoint ({google, anthropic} ∩ {openai} = ∅).
-_DUAL_FAMILY_EMPTY_MODEL_HOSTS: Final[dict[str, frozenset[str]]] = {
+# A host that serves the models of two vendors. Only a recognised model of a vendor
+# it offers says which family a record there has. Without one the family is unknown.
+_TWO_VENDOR_HOSTS: Final[dict[str, frozenset[str]]] = {
     "antigravity": frozenset({"google", "anthropic"}),
     "agy": frozenset({"google", "anthropic"}),
 }
@@ -1400,6 +1398,17 @@ def _infer_families_from_model(model: str) -> frozenset[str]:
     return frozenset(matched)
 
 
+def _host_vendors(provider: str) -> frozenset[str] | None:
+    """The vendors a recognised host offers. None for a blank, unlisted or routing host."""
+    p = provider.strip().lower()
+    if p in _UNKNOWN_PROVIDERS or any(tok in p for tok in _MULTI_MODEL_HOST_TOKENS):
+        return None
+    family = _SINGLE_FAMILY_PROVIDERS.get(p)
+    if family is None:
+        return None
+    return _TWO_VENDOR_HOSTS.get(p, frozenset({family}))
+
+
 def resolve_model_families(
     provider: str,
     *,
@@ -1409,14 +1418,13 @@ def resolve_model_families(
     """Resolve verified underlying model family set for independence checks.
 
     Separates execution host from underlying model family:
-    - Single-family providers (`gemini`/`google` -> `google`, `codex`/`openai` -> `openai`,
-      `claudeAgent`/`claude` -> `anthropic`) resolve to their single family ONLY when `model`
-      does not identify a different or ambiguous multi-family model.
-    - Antigravity (`antigravity`/`agy`) can host both Google Gemini and Anthropic Claude models:
-      with an empty model ID it conservatively resolves to `{"google", "anthropic"}` (disjoint
-      from OpenAI/Codex, NOT disjoint from Anthropic/Claude until an explicit Gemini model ID is
-      supplied); with a mismatched or ambiguous model ID (`claude-*`, `claudesonnet55`,
-      `google/claude-sonnet-5-5`, `gpt-*`, `mythos-*`) it returns advisory `None`.
+    - A host of one vendor (`gemini`/`google` -> `google`, `codex`/`openai` -> `openai`,
+      `claudeAgent`/`claude` -> `anthropic`) resolves to that family unless `model`
+      names a different or ambiguous one.
+    - A host of two vendors (`antigravity`/`agy`: Google and Anthropic) resolves only from
+      the model: a recognised model of a vendor it offers gives that vendor's family. An
+      empty, unknown or unrecognised model, or a model of a vendor it does not offer
+      (`gpt-*`), is `None`. The family is never taken from the host's name there.
     - Multi-model routers (`acpRegistry_github_copilot`, Copilot `default` / Fusion) and unlisted
       or unknown providers return `None` (advisory only) unless trusted run provenance explicitly
       supplies `observed_families` containing only verified families.
@@ -1431,32 +1439,30 @@ def resolve_model_families(
             resolved.add(fam)
         return frozenset(resolved) if resolved else None
 
-    p = provider.strip().lower()
-    if p in _UNKNOWN_PROVIDERS:
-        return None
-    if any(tok in p for tok in _MULTI_MODEL_HOST_TOKENS):
+    offered = _host_vendors(provider)
+    if offered is None:
         return None
     m = model.strip().lower()
     if m in {"default", "auto"} or any(tok in m for tok in _MULTI_MODEL_HOST_TOKENS):
         return None
-    fam = _SINGLE_FAMILY_PROVIDERS.get(p)
-    if fam is None:
-        return None
-    model_fams = _infer_families_from_model(m)
-    if len(model_fams) > 1:
-        return None
-    if len(model_fams) == 1 and next(iter(model_fams)) != fam:
-        return None
-    if not model_fams and p in _DUAL_FAMILY_EMPTY_MODEL_HOSTS:
-        # Both empty AND unrecognized non-empty aliases on Antigravity stay conservatively dual-family
-        # (`{"google", "anthropic"}`) until an explicit Google/Gemini model ID narrows it to `{"google"}`.
-        return _DUAL_FAMILY_EMPTY_MODEL_HOSTS[p]
-    return frozenset({fam})
+    named = _infer_families_from_model(m)
+    if len(offered) > 1:
+        return named if len(named) == 1 and named <= offered else None
+    return offered if named <= offered else None
 
 
 def is_known_provider(name: str) -> bool:
-    """Return True iff `name` maps to a verified single-family provider (never blank/unknown/unlisted/multi-model router)."""
-    return resolve_model_families(name) is not None
+    """Return True iff `name` is a recognised host (never blank/unknown/unlisted/multi-model router).
+
+    Its family can still depend on the model: see `resolve_model_families`.
+    """
+    return _host_vendors(name) is not None
+
+
+def same_host(left: str, right: str) -> bool:
+    """Whether two provider names are one recognised host. The model plays no part."""
+    vendors = _host_vendors(left)
+    return vendors is not None and vendors == _host_vendors(right)
 
 
 def is_cross_provider_pair(
@@ -1562,16 +1568,123 @@ class _ReviewSubject:
         )
 
 
-def _same_family(left: str, right: str) -> bool:
-    family = resolve_model_families(left)
-    return family is not None and family == resolve_model_families(right)
-
-
 @dataclass(frozen=True)
 class EvaluationProducers:
     threads: frozenset[str]
     families: frozenset[str]
     exclusions: dict[str, str]
+    # The capture's model: the one it saved, or the one the host recorded for it.
+    capture_model: str = ""
+
+
+RunModels = Mapping[tuple[str, float], t3_runs.ModelAt | None]
+
+
+@dataclass(frozen=True, order=True)
+class _Note:
+    """What one author saved about itself at one time: where it ran, and on what model."""
+
+    role: str
+    thread: str
+    provider: str
+    model: str
+    seen_at: int
+
+    def read(self) -> tuple[str, int] | None:
+        """Its own thread at its own time, when the host must say what the record does not.
+
+        A record with a model, with no thread or time, or on a host whose name settles
+        or cannot settle the family needs no read.
+        """
+        if (
+            not self.thread
+            or self.seen_at <= 0
+            or self.model.strip().lower() not in ("", "unknown")
+            or not is_known_provider(self.provider)
+            or resolve_model_families(self.provider) is not None
+        ):
+            return None
+        return self.thread, self.seen_at
+
+    def resolve(self, runs: RunModels) -> tuple[str, frozenset[str] | None]:
+        """The model this record proves, and its family. Without proof the family is None.
+
+        The host is believed only for a run on the record's own host.
+        """
+        asked = self.read()
+        if asked is None:
+            return self.model, resolve_model_families(self.provider, model=self.model)
+        run = runs.get(asked)
+        if run is None or not same_host(self.provider, run.instance):
+            return self.model, None
+        return run.model, resolve_model_families(self.provider, model=run.model)
+
+
+def _capture_note(capture: Mapping[str, Any]) -> _Note:
+    return _Note(
+        "capture",
+        str(capture["author_thread"]),
+        str(capture["author_provider"]),
+        str(capture["author_model"]),
+        int(capture.get("created_at") or 0),
+    )
+
+
+def _producer_notes(rows: Sequence[sqlite3.Row]) -> list[_Note]:
+    """An owner or submitter note is one row per ID the author had. Read it back as one.
+
+    A row that saved no model carries every time its thread acted, and each is its own
+    question to the host. A row from a store that an older build last wrote names neither
+    the thread that acted nor a time: its saved model is all it proves.
+    """
+    notes: set[_Note] = set()
+    for r in rows:
+        if r["role"] not in ("owner", "submitter"):
+            continue
+        keys = r.keys()
+        thread = str(r["actor_thread"]) if "actor_thread" in keys else ""
+        try:
+            seen: object = json.loads(r["seen_json"]) if "seen_json" in keys else []
+        except ValueError as exc:
+            raise HarnessError("work_provenance_incomplete") from exc
+        if not isinstance(seen, list) or not all(
+            isinstance(v, int) for v in cast(list[object], seen)
+        ):
+            raise HarnessError("work_provenance_incomplete")
+        for instant in (cast(list[int], seen) if thread else []) or [0]:
+            notes.add(
+                _Note(
+                    str(r["role"]), thread, str(r["provider"]), str(r["model"]), instant
+                )
+            )
+    return sorted(notes)
+
+
+def _read_runs(notes: Iterable[_Note]) -> RunModels:
+    """One read for every record that saved no model, however many there are."""
+    pairs = sorted({pair for note in notes if (pair := note.read())})
+    return t3_runs.models_at(pairs) if pairs else {}
+
+
+def lineage_runs(
+    captures: Iterable[Mapping[str, Any]], rows: Sequence[sqlite3.Row]
+) -> RunModels:
+    """What the host recorded for every model these captures and producers did not save.
+
+    The model behind a saved record is asked for by that record's own thread and time,
+    never by the caller's. A caller with many captures reads once and passes the answer on.
+
+    The answer is derived each time it is used and is never saved. A host that no longer
+    has the run (pruned history, a deleted thread) leaves the family unknown, and a pass
+    that rested on it stops counting, with `provenance_remedy` saying what to do. Pinned by
+    `test_a_capture_that_saved_no_model_is_evaluated_from_what_the_host_recorded`.
+    """
+    return _read_runs(
+        [
+            *(_capture_note(c) for c in captures if c.get("author_model") is not None),
+            *_producer_notes(rows),
+        ]
+    )
 
 
 def evaluation_producers(
@@ -1582,10 +1695,12 @@ def evaluation_producers(
     *,
     work_id: str | None = None,
     generation: int | None = None,
+    _runs: RunModels | None = None,
 ) -> EvaluationProducers:
     """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families.
 
     A visual capture carries no item. The item that uses it names itself with `work_id`.
+    `_runs` is the `lineage_runs` answer of a caller that reads once for many captures.
     """
     from harness_core import work
 
@@ -1606,24 +1721,40 @@ def evaluation_producers(
         or capture["author_thread"] not in threads
     ):
         raise HarnessError("work_provenance_incomplete")
+    notes = [_capture_note(capture), *_producer_notes(rows)]
+    runs = _read_runs(notes) if _runs is None else _runs
     by_role: dict[str, set[str]] = {}
-    for role, provider, model in [
-        ("capture", capture["author_provider"], capture["author_model"]),
-        *(
-            (r["role"], r["provider"], r["model"])
-            for r in rows
-            if r["role"] in ("owner", "submitter")
-        ),
-    ]:
-        resolved = resolve_model_families(provider, model=model)
+    models: dict[str, str] = {}
+    for note in notes:
+        model, resolved = note.resolve(runs)
         if not resolved:
-            raise HarnessError("work_provenance_incomplete")
-        by_role.setdefault(role, set()).update(resolved)
+            raise HarnessError(
+                "work_provenance_incomplete", detail={"family_unknown": note.role}
+            )
+        models.setdefault(note.role, model)
+        by_role.setdefault(note.role, set()).update(resolved)
     return EvaluationProducers(
         frozenset(threads),
         frozenset(f for group in by_role.values() for f in group),
         {k: ".".join(sorted(v)) for k, v in by_role.items()},
+        models["capture"],
     )
+
+
+def provenance_remedy(error: HarnessError) -> str:
+    """What to do about incomplete provenance, by what could not be shown."""
+    role = error.detail.get("family_unknown")
+    if role == "capture":
+        return (
+            "The capture's author saved no model that shows its family and the host has no "
+            "run record for it: record a new capture and request a new evaluation."
+        )
+    if role:
+        return (
+            f"The item's {role} saved no model that shows its family and the host has no run "
+            "record for it: start a fresh item from a thread whose model is recorded."
+        )
+    return "Start a fresh item with complete producer history."
 
 
 def _actor_aliases(raw: object) -> frozenset[str]:
@@ -1741,12 +1872,15 @@ def _complete_dispatch(
         raise HarnessError("review_dispatch_already_used", detail=detail)
     if (
         not caller_thread.strip()
-        or not _same_family(caller_provider, reviewer_provider)
+        or not same_host(caller_provider, reviewer_provider)
         or not is_independent_reviewer_actor(
             author_provider=row["author_provider"],
             author_model=str(row["author_model"] or "")
             if "author_model" in row.keys()
             else "",
+            # An evaluation's author can have saved no model. Its producers' families
+            # were read for it, and they are what the reviewer must differ from.
+            author_families=sorted(producers.families) if producers else (),
             reviewer_provider=reviewer_provider,
             author_thread=row["author_thread"],
             reviewer_thread=reviewer_thread,
@@ -1757,13 +1891,10 @@ def _complete_dispatch(
         raise HarnessError("self_review_rejected", detail=detail)
     if (
         not subject.matches(dict(row))
-        or not _same_family(row["target_provider"], reviewer_provider)
+        or not same_host(row["target_provider"], reviewer_provider)
         or not row["target_model"]
         or row["target_model"] != reviewer_model
-        or (
-            author_provider
-            and not _same_family(row["author_provider"], author_provider)
-        )
+        or (author_provider and not same_host(row["author_provider"], author_provider))
         or (author_thread and row["author_thread"] != author_thread)
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
@@ -1989,7 +2120,7 @@ def review_standing_note(review: Mapping[str, Any]) -> str:
         why = "was recorded before independence checks"
     elif problem:
         why = f"no longer matches its assignment ({problem})"
-    elif _same_family(review["reviewer_provider"], review["author_provider"]):
+    elif same_host(review["reviewer_provider"], review["author_provider"]):
         return (
             f"Review {review['review_id']} came from the same provider "
             f"({review['reviewer_provider']}) as the author ({review['author_provider']}); "
@@ -2035,19 +2166,19 @@ def create_review_dispatch(
         or (kind != "evaluate" and (work_id.strip() or contract_gen))
     ):
         raise HarnessError("review_dispatch_incomplete")
-    # The declared provider is the caller's own. For a code or visual review the
-    # caller is the author. For an evaluation the author is the capture's, below.
     target_families = resolve_model_families(clean_target, model=target_model)
-    if resolve_model_families(actor.provider) is None:
-        raise _refusal("lineage_unknown")
-    if not _same_family(actor.provider, clean_author):
-        raise HarnessError("self_review_rejected")
     if kind != "evaluate":
+        # The caller is the author and declares its own host. Its family is what its
+        # decision found for this run: a flag, the environment or the host's record.
         conflict = _lineage_conflict(
             resolve_model_families(clean_author, model=author_model), target_families
         )
-        if conflict:
-            raise _refusal(conflict)
+        if conflict == "lineage_unknown" or not is_known_provider(actor.provider):
+            raise _refusal("lineage_unknown")
+        if conflict or not same_host(actor.provider, clean_author):
+            raise HarnessError("self_review_rejected")
+    # Whoever dispatches an evaluation is excluded by its IDs, on any host. The
+    # families excluded are those of the capture's author and the item's producers.
     issuer_model = author_model.strip()
     author_thread = actor.thread_id
     issuer_ids = radar.actor_ids(actor)
@@ -2108,7 +2239,7 @@ def create_review_dispatch(
             if (
                 visual is None
                 or visual["author_thread"] not in issuer_ids
-                or not _same_family(visual["author_provider"], clean_author)
+                or not same_host(visual["author_provider"], clean_author)
                 or visual["state"] != "captured"
                 or not visual["ok"]
                 or visual["review_verdict"] != "pending"
@@ -3058,12 +3189,13 @@ def _verdict_problem(
         subject.matches(dispatch)
         and dispatch["verdict"] == "pass"
         and dispatch["author_thread"] == (rec["author_thread"] or rec["thread_id"])
-        and _same_family(dispatch["author_provider"], rec["author_provider"])
-        and _same_family(dispatch["target_provider"], rec["reviewer_provider"])
+        and same_host(dispatch["author_provider"], rec["author_provider"])
+        and same_host(dispatch["target_provider"], rec["reviewer_provider"])
         and dispatch["target_model"] == rec["reviewer_model"]
         and is_independent_reviewer_actor(
             author_provider=rec["author_provider"],
             author_model=str(dispatch.get("author_model", "")),
+            author_families=sorted(producers.families) if producers else (),
             reviewer_provider=rec["reviewer_provider"],
             reviewer_model=rec["reviewer_model"],
             author_thread=dispatch["author_thread"],
@@ -3174,12 +3306,18 @@ def _record_capture_review(
             raise HarnessError("review_dispatch_conflict", detail=detail)
         if not dispatch_id and rec["dispatch_id"]:
             raise HarnessError("review_dispatch_required", detail=detail)
-    if author_provider.strip() and not _same_family(
+    if author_provider.strip() and not same_host(
         author_provider, rec["author_provider"]
     ):
         raise HarnessError("review_author_mismatch", detail=detail)
     decode = _row_to_walkthrough_receipt if walkthrough else _row_to_visual_receipt
     select = f"SELECT * FROM {kind}_receipts WHERE {key} = ?"
+    # Read the item's producers and the host's run record before this store is locked.
+    producers = (
+        evaluation_producers(config, workspace, rec)
+        if walkthrough and dispatch_id
+        else None
+    )
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         if dispatch_id:
@@ -3187,9 +3325,7 @@ def _record_capture_review(
                 conn,
                 dispatch_id,
                 _ReviewSubject.capture(rec),
-                producers=evaluation_producers(config, workspace, rec)
-                if walkthrough
-                else None,
+                producers=producers,
                 author_provider=rec["author_provider"],
                 author_thread=rec["author_thread"] or rec["thread_id"],
                 caller_provider=caller_provider,
@@ -4230,7 +4366,7 @@ def _prune_walkthrough_receipts(
 
 def walkthrough_author(actor: radar.Actor, provider: str) -> str:
     author = provider.strip() or actor.provider or "unknown"
-    if not _same_family(author, actor.provider) and author != actor.provider:
+    if not same_host(author, actor.provider) and author != actor.provider:
         raise HarnessError("review_author_mismatch")
     return author
 
@@ -4674,6 +4810,7 @@ def lookup_fresh_walkthrough_receipt(
     now: int | None = None,
     _history: Sequence[sqlite3.Row] | None = None,
     _snapshot: CaptureSnapshot | None = None,
+    _runs: RunModels | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants."""
     ts = int(time.time()) if now is None else now
@@ -4786,7 +4923,9 @@ def lookup_fresh_walkthrough_receipt(
     independent = False
     if rec["review_verdict"] == "pass" and rec["dispatch_id"]:
         try:
-            producers = evaluation_producers(config, workspace, rec, _history)
+            producers = evaluation_producers(
+                config, workspace, rec, _history, _runs=_runs
+            )
             assignment = (
                 _snapshot.dispatch
                 if _snapshot
@@ -4806,7 +4945,7 @@ def lookup_fresh_walkthrough_receipt(
             ):
                 raise
             reasons.append(
-                f"{exc.code}: cannot establish evaluator independence. Start a fresh item with complete producer history."
+                f"{exc.code}: cannot establish evaluator independence. {provenance_remedy(exc)}"
             )
         if not independent:
             reasons.append(

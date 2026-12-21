@@ -411,6 +411,8 @@ CREATE TABLE IF NOT EXISTS work_producers(
   provider TEXT NOT NULL,
   model TEXT NOT NULL,
   role TEXT NOT NULL,
+  actor_thread TEXT NOT NULL DEFAULT '',
+  seen_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY(work_id,thread_id,provider,model,role)
 ) STRICT;
 
@@ -486,6 +488,19 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 )
             conn.execute("""CREATE INDEX IF NOT EXISTS work_unattributed ON work_events(work_id)
                 WHERE producers_recorded=0 AND kind IN ('start','contract_updated','verify','submit','proof_attempt')""")
+            # Which thread acted, and when. A row from before these columns has
+            # neither, and the model it did not save is never looked up.
+            noted = {
+                r["name"] for r in conn.execute("PRAGMA table_info(work_producers)")
+            }
+            if "actor_thread" not in noted:
+                conn.execute(
+                    "ALTER TABLE work_producers ADD COLUMN actor_thread TEXT NOT NULL DEFAULT ''"
+                )
+            if "seen_json" not in noted:
+                conn.execute(
+                    "ALTER TABLE work_producers ADD COLUMN seen_json TEXT NOT NULL DEFAULT '[]'"
+                )
             # Remove legacy non-partial `work_items_synced` index so SQLite always seeks `work_items_pending_queue`.
             conn.execute("DROP INDEX IF EXISTS work_items_synced")
             try:
@@ -735,22 +750,38 @@ def _match_transition(
     return None, ver
 
 
+def _author_model() -> str:
+    """The caller's declared model. Read it before a store is opened for writing."""
+    from harness_core import consult
+
+    return consult.detect_author_model()
+
+
 def _note_producer(
     conn: sqlite3.Connection,
     wid: str,
     role: str,
     *,
     actor: radar.Actor | None = None,
+    model: str = "",
+    seen_at: int = 0,
     source: Mapping[str, Any] | None = None,
 ) -> None:
-    """Retain every observed identity and role, including aliases no longer in the environment."""
-    if actor is not None:
-        from harness_core import consult
+    """Retain every observed identity and role, including aliases no longer in the environment.
 
-        provider, model, ids = (
-            actor.provider,
-            consult.detect_author_model(),
-            sorted(radar.actor_ids(actor)),
+    An actor's `model` and `seen_at` come from the caller, read before this transaction.
+    Every row of an actor's note names the thread that acted and when. An owner or
+    submitter that saved no model keeps the time of every later action too, so the host
+    can be asked what that thread ran each time. A row an older build made keeps no time
+    and gains none.
+    """
+    thread, seen, unnamed = "", "[]", False
+    if actor is not None:
+        provider, ids = actor.provider, sorted(radar.actor_ids(actor))
+        thread, seen = actor.thread_id, json.dumps([seen_at] if seen_at > 0 else [])
+        unnamed = role in ("owner", "submitter") and model.strip().lower() in (
+            "",
+            "unknown",
         )
     elif source is not None and source.get("author_model") is not None:
         provider = str(source.get("provider") or source.get("author_provider") or "")
@@ -759,9 +790,23 @@ def _note_producer(
     else:
         provider, model, ids = "", "", []
     conn.execute(
-        """INSERT INTO work_producers(work_id,thread_id,provider,model,role)
-           SELECT ?,value,?,?,? FROM json_each(?) WHERE true ON CONFLICT DO NOTHING""",
-        (wid, provider, model, role, json.dumps(ids or [""])),
+        """INSERT INTO work_producers(work_id,thread_id,provider,model,role,actor_thread,seen_json)
+           SELECT ?1,value,?2,?3,?4,?5,?6 FROM json_each(?7) WHERE true
+           ON CONFLICT(work_id,thread_id,provider,model,role) DO UPDATE
+             SET seen_json=json_insert(seen_json,'$[#]',?8)
+           WHERE ?9 AND actor_thread=?5 AND seen_json!='[]'
+             AND NOT EXISTS(SELECT 1 FROM json_each(seen_json) WHERE value=?8)""",
+        (
+            wid,
+            provider,
+            model,
+            role,
+            thread,
+            seen,
+            json.dumps(ids or [""]),
+            seen_at,
+            unnamed and seen_at > 0,
+        ),
     )
 
 
@@ -958,6 +1003,7 @@ def start_work(
             )
 
     work_id = colophon_key or _slug_local_id(clean_title, ts, thread_id=actor.thread_id)
+    model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         if item_col_ws:
@@ -1046,7 +1092,7 @@ def start_work(
                     ts,
                 ),
             )
-        _note_producer(conn, work_id, "owner", actor=actor)
+        _note_producer(conn, work_id, "owner", actor=actor, model=model, seen_at=ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -1592,6 +1638,7 @@ def submit_work(
             }
             queued_sync = True
 
+    model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         live, files, scope = _extend_scope(conn, item["id"], submitted, binding)
@@ -1624,7 +1671,9 @@ def submit_work(
                 item["id"],
             ),
         )
-        _note_producer(conn, item["id"], "submitter", actor=actor)
+        _note_producer(
+            conn, item["id"], "submitter", actor=actor, model=model, seen_at=ts
+        )
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -2622,6 +2671,7 @@ def define_contract(
     ts = int(time.time()) if now is None else now
     clean_approver = approved_by.strip()
 
+    model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         item = _resolve_active_item(
@@ -3047,7 +3097,7 @@ def define_contract(
             "UPDATE work_items SET active_contract_gen=?, certified=0, version=version+1, updated_at=? WHERE id=?",
             (next_gen, ts, wid),
         )
-        _note_producer(conn, wid, "contract", actor=actor)
+        _note_producer(conn, wid, "contract", actor=actor, model=model, seen_at=ts)
         conn.execute(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at, producers_recorded) VALUES(?, ?, ?, ?, ?,1)",
             (
@@ -3443,6 +3493,7 @@ def record_proof_attempt(
         eff_cand_sha = typed_cand_sha
         eff_env = typed_env
 
+    model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         item = _resolve_active_item(
@@ -3507,7 +3558,7 @@ def record_proof_attempt(
                 source=proof_source,
             )
         # Attaching evidence is taking part, whoever made the evidence.
-        _note_producer(conn, wid, "prover", actor=actor)
+        _note_producer(conn, wid, "prover", actor=actor, model=model, seen_at=ts)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )
@@ -3994,13 +4045,20 @@ def evaluate_completion_decision(
         config, ws, refs["visual"], walkthrough=False
     )
     history = None
+    runs: receipts.RunModels | None = None
     provenance_error = ""
+    remedy = "Start a fresh item with complete producer history."
     if any(
         entry.record["review_verdict"] == "pass" and entry.record["dispatch_id"]
         for entry in (*walkthroughs.values(), *visuals.values())
     ):
         try:
             history = producer_history(config, ws, wid, gen)
+            # One read of the host for every record here that saved no model.
+            runs = receipts.lineage_runs(
+                (e.record for e in (*walkthroughs.values(), *visuals.values())),
+                history,
+            )
         except HarnessError as exc:
             if exc.code not in ("work_contract_changed", "work_provenance_incomplete"):
                 raise
@@ -4106,6 +4164,7 @@ def evaluate_completion_decision(
                                 require_evaluator=eff_eval,
                                 _snapshot=walkthroughs[ev_ref],
                                 _history=history,
+                                _runs=runs,
                                 now=ts,
                             )
                         )
@@ -4165,15 +4224,22 @@ def evaluate_completion_decision(
                     if history is not None:
                         try:
                             vis_producers = receipts.evaluation_producers(
-                                config, ws, vis, history, work_id=wid, generation=gen
+                                config,
+                                ws,
+                                vis,
+                                history,
+                                work_id=wid,
+                                generation=gen,
+                                _runs=runs,
                             )
                         except HarnessError as exc:
                             if exc.code != "work_provenance_incomplete":
                                 raise
                             provenance_error = exc.code
+                            remedy = receipts.provenance_remedy(exc)
                     if eff_eval and provenance_error:
                         errs_v.append(
-                            f"Visual receipt {ev_ref}: {provenance_error}, its review cannot be shown to be independent of this item."
+                            f"Visual receipt {ev_ref}: {provenance_error}, its review cannot be shown to be independent of this item. {remedy}"
                         )
                     if not errs_v:
                         fresh_v, fresh_v_reasons = receipts.lookup_fresh_visual_receipt(

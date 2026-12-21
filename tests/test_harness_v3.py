@@ -756,7 +756,14 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
 
     # 1. Opposite-provider selection across all 3 author providers with default pool!
     for author_env, expected_author in (
-        ({"ANTIGRAVITY_CONVERSATION_ID": "c1"}, "antigravity"),
+        (
+            # The two-vendor host proves a family only with a recognised model.
+            {
+                "ANTIGRAVITY_CONVERSATION_ID": "c1",
+                "HARNESS_AUTHOR_MODEL": "gemini-test-1",
+            },
+            "antigravity",
+        ),
         ({"CODEX_THREAD_ID": "t1"}, "codex"),
         ({"CLAUDE_CODE_SESSION_ID": "s1"}, "claudeAgent"),
     ):
@@ -840,6 +847,9 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
                 str(ws),
                 "--mode",
                 "review",
+                # The author's host serves two vendors: it names the model it ran.
+                "--author-model",
+                "gemini-test-1",
                 "--json",
                 "auth/rls_policy.py",
             ]
