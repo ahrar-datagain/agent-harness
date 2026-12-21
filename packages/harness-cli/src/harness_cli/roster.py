@@ -4,8 +4,10 @@ import argparse
 import json
 from collections.abc import Sequence
 
-from harness_core import catalog
+from harness_core import catalog, roster_advice
 from harness_core.catalog import Report
+from harness_core.errors import HarnessError
+from harness_core.roster_contract import KINDS
 
 
 def _age(seconds: int | None) -> str:
@@ -67,18 +69,69 @@ def _line(row: Report) -> str:
     return f"{row['line']} → {row['target']['model']}{default} · {effort}"
 
 
+def _facts(row: Report) -> None:
+    for fact in row["facts"]:
+        due = " · review due" if fact["review_due"] else ""
+        scope = f"{fact['line']} · " if "line" in fact else ""
+        print(
+            f"    {scope}{fact['summary']} · observed {fact['observed_at']} · review by {fact['review_by']}{due} · {fact['source_url']}"
+        )
+
+
+def _advice(result: Report) -> None:
+    order = result["preference"]
+    print(
+        f"{result['kind']} · {order['source']} · {order['observed_at']} · review by {order['review_by']} · local evidence {result['local_evidence']}"
+    )
+    for warning in result["warnings"]:
+        print("Warning:", warning)
+    for entry in result["candidates"]:
+        mark = (
+            "Recommended"
+            if result["recommended"] == entry["selector"]
+            else "Eligible"
+            if entry["eligible"]
+            else "Excluded"
+        )
+        detail = (
+            entry["target"]["model"]
+            if entry["ok"]
+            else f"{entry['code']} · {entry['hint']}"
+        )
+        print(
+            f"{mark} · {entry['selector']} · {detail} · {entry['capacity']} · {entry['billing_model']}"
+        )
+        for warning in entry.get("warnings", []):
+            print("  Warning:", warning)
+        _facts(entry)
+        for prior in entry["priors"]:
+            flags = ", ".join(prior["stale"]) or "current"
+            print(
+                f"    {prior['metric']} {prior['score']} · {prior['tested_version']} · {prior['tested_effort']} · {prior['tested_harness']} · {prior['observed_at']} · {flags} · {prior['source_url']}"
+            )
+    if result["target"]:
+        print(json.dumps(result["target"]))
+
+
 def _render(result: Report) -> None:
+    if "preference" in result:
+        _advice(result)
+        return
     if "providers" in result:
         if not result["providers"]:
             print(_problem(result))
         for provider in result["providers"]:
-            print(f"{_header(provider)} · {_usage(provider['usage'])}")
+            print(
+                f"{_header(provider)} · {_usage(provider['usage'])} · {provider['billing_model']} · {provider['capacity']}"
+            )
+            _facts(provider)
             for warning in provider["warnings"]:
                 print("  Warning:", warning)
             if provider.get("code"):
                 print("  " + _problem(provider))
             for line in provider["lines"]:
-                print("  " + _line(line))
+                state = f" · {line['capacity']}" if "capacity" in line else ""
+                print("  " + _line(line) + state)
         return
     if "providerInstanceId" in result:
         print(_header(result))
@@ -104,7 +157,8 @@ def run(argv: Sequence[str]) -> int:
         allow_abbrev=False,
         epilog="Run records: sync, choice, handback, outcome, report (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
-    parser.add_argument("command", nargs="?", choices=["resolve"])
+    parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
+    parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")
     parser.add_argument("selector", nargs="?", metavar="INSTANCE/LINE")
     parser.add_argument("--effort", metavar="TIER")
     parser.add_argument(
@@ -115,9 +169,12 @@ def run(argv: Sequence[str]) -> int:
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    result: Report
     if args.max_age_hours is not None and args.max_age_hours <= 0:
         parser.error("--max-age-hours must be a positive integer")
-    if args.command:
+    if args.kind is not None and args.command != "advise":
+        parser.error("--kind requires advise")
+    if args.command == "resolve":
         instance, _, line = (args.selector or "").partition("/")
         if not catalog.valid_selector(instance, line, args.effort):
             parser.error(
@@ -127,9 +184,22 @@ def run(argv: Sequence[str]) -> int:
             instance, line, args.effort
         )
     else:
-        if args.effort is not None:
+        if args.effort is not None or args.selector is not None:
             parser.error("--effort requires resolve")
-        result = catalog.Catalog(max_age_hours=args.max_age_hours).roster()
+        if args.command == "advise" and args.kind is None:
+            parser.error("advise requires --kind")
+        try:
+            advice = roster_advice.Advice(
+                catalog.Catalog(max_age_hours=args.max_age_hours)
+            )
+            result = advice.advise(args.kind) if args.kind else advice.inventory()
+        except HarnessError as exc:
+            result = {
+                "ok": False,
+                "code": exc.code,
+                "hint": "Check roster-facts.toml in the harness config directory.",
+                "candidates": [],
+            }
     if args.json:
         print(json.dumps(result, indent=2))
     else:

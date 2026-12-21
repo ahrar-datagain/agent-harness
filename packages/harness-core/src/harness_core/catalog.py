@@ -210,6 +210,19 @@ def _usage(value: JSON, now: datetime) -> Report | None:
             window["id"] = _token(row["id"])
         if row.get("resetsAt") is not None:
             window["resetsAt"] = _timestamp(row["resetsAt"]).isoformat()
+        duration = row.get("windowDurationMins")
+        if duration is not None:
+            if type(duration) is not int or duration < 0:
+                raise ValueError
+            window["windowDurationMins"] = duration
+        for scope in ("modelIds", "providerIds"):
+            if row.get(scope) is not None:
+                identifiers = _array(row[scope])
+                if not all(
+                    isinstance(item, str) and _identifier(item) for item in identifiers
+                ):
+                    raise ValueError
+                window[scope] = identifiers
         windows.append(window)
     unavailable = usage.get("unavailable")
     if unavailable is not None and not isinstance(unavailable, (bool, dict)):
@@ -440,11 +453,24 @@ class _Provider:
                     )
                 else:
                     rows.append({"line": line, **self.choose(line, None)})
+        usage = self.usage
+        if usage and "windows" in usage:
+            # Scope and duration are inputs to advice, not display metadata.
+            usage = usage | {
+                "windows": [
+                    {
+                        k: v
+                        for k, v in window.items()
+                        if k in {"kind", "id", "usedPercent", "resetsAt"}
+                    }
+                    for window in usage["windows"]
+                ]
+            }
         return (
             self.metadata()
             | {
                 "lines": rows,
-                "usage": self.usage,
+                "usage": usage,
                 "warnings": self.warnings,
                 "ok": all(row["ok"] for row in rows)
                 and not (self.usage and "code" in self.usage),
@@ -566,6 +592,10 @@ class Catalog:
                 )
             self.providers[instance] = provider
         return self.providers[instance]
+
+    def usage_limits(self, instance: str) -> Report | None:
+        """Return the projected windows for this same command's snapshot."""
+        return self._get(instance).usage
 
     def resolve(self, instance: str, line: str, effort: str | None = None) -> Report:
         if not valid_selector(instance, line, effort):

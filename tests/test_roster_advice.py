@@ -1,0 +1,405 @@
+"""Advice is a read-only, scoped filter over model lines, not a launch."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+import harness_cli
+from harness_core import catalog, files, roster_contract
+
+type Row = dict[str, Any]
+type Capture = pytest.CaptureFixture[str]
+NOW = datetime(2026, 12, 21, 5, 19, tzinfo=UTC)
+
+
+@pytest.fixture
+def local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_catalog: Path
+) -> Path:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    for file in (review_catalog / "caches").glob("*.json"):
+        file.write_text(
+            json.dumps(json.loads(file.read_text()) | {"checkedAt": NOW.isoformat()})
+        )
+    folder = tmp_path / "config/agent-harness"
+    folder.mkdir(parents=True)
+    return folder / "roster-facts.toml"
+
+
+def window(used: float, key: str = "primary", **extra: Any) -> Row:
+    return {
+        "id": key,
+        "kind": "weekly",
+        "usedPercent": used,
+        "windowDurationMins": 10080,
+        "resetsAt": "2026-12-26T21:59:00Z",
+        **extra,
+    }
+
+
+def provider(
+    root: Path,
+    instance: str,
+    slugs: list[str],
+    windows: list[Row],
+    *,
+    now: datetime = NOW,
+    **extra: Any,
+) -> None:
+    path = root / "caches" / (instance + ".json")
+    doc = json.loads(path.read_text())
+    models: list[Row] = []
+    for slug in slugs:
+        options = {
+            "type": "select",
+            "id": "effort",
+            "options": [{"id": "high"}, {"id": "xhigh"}],
+        }
+        models.append({"slug": slug, "capabilities": {"optionDescriptors": [options]}})
+    doc.update(
+        checkedAt=now.isoformat(),
+        models=models,
+        usageLimits={"checkedAt": now.isoformat(), "windows": windows, **extra},
+    )
+    path.write_text(json.dumps(doc))
+
+
+def run(cap: Capture, *args: str, now: datetime = NOW, rc: int = 0) -> Row:
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=now)):
+        result = harness_cli.main(["roster", *args, "--json"])
+    out, err = cap.readouterr()
+    assert result == rc, (out, err)
+    assert not err
+    return json.loads(out)
+
+
+@pytest.mark.parametrize("percent", [21, 26])
+def test_writer_1049_synthetic_replay(
+    review_catalog: Path, local: Path, capsys: Capture, percent: int
+) -> None:
+    provider(review_catalog, "codex", ["gpt-2-astra", "gpt-1-sol"], [window(percent)])
+    local.write_text("""
+[billing]
+codex = "subscription_weekly"
+[[facts]]
+id="fixture"
+provider="codex"
+line="gpt-astra"
+kind="plan_rule"
+summary="Synthetic plan example"
+source_url="https://example.org/plan"
+observed_at=2026-12-01
+review_by=2027-01-01
+""")
+    result = run(capsys, "advise", "--kind", "writer")
+    assert result["recommended"] == "codex/gpt-astra"
+    assert result["target"] == {
+        "providerInstanceId": "codex",
+        "model": "gpt-2-astra",
+        "options": {"effort": "xhigh"},
+    }
+    top = result["candidates"][0]
+    assert (
+        top["capacity"] == "abundant" and top["billing_model"] == "subscription_weekly"
+    )
+    assert top["facts"][0]["summary"] == "Synthetic plan example"
+    assert (
+        result["local_evidence"] == "not available"
+        and not result["independence_verified"]
+    )
+    assert not result["preference"]["owner_ruling"]
+    assert "Synthetic plan example" in json.dumps(run(capsys))
+    assert not (local.parent / "selection.sqlite3").exists()
+
+
+def test_model_scoped_window_1118_synthetic_replay(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    later = NOW + timedelta(minutes=29)
+    provider(
+        review_catalog,
+        "claudeAgent",
+        ["claude-fable-3", "claude-opus-2"],
+        [window(52, "seven_day"), window(99, "seven_day_fable")],
+        now=later,
+    )
+    result = run(capsys, "advise", "--kind", "hard_change", now=later)
+    fable, opus, _ = result["candidates"]
+    assert fable["capacity"] == "exhausted" and not fable["eligible"]
+    assert opus["capacity"] == "tight" and opus["eligible"]
+    assert result["recommended"] == "claudeAgent/claude-opus"
+    assert result["target"]["model"] == "claude-opus-2"
+
+
+@pytest.mark.parametrize(
+    ("windows", "age", "expected"),
+    [
+        ([window(94)], 0, "tight"),
+        ([window(95)], 0, "exhausted"),
+        ([window(30)], 0, "tight"),
+        ([window(1)], 30, "abundant"),
+        ([window(99)], 31, "unknown"),
+        ([window(1, resetsAt=None)], 0, "unknown"),
+        ([window(80, resetsAt=None)], 0, "tight"),
+        ([window(95, resetsAt=None)], 0, "exhausted"),
+        ([window(100, resetsAt=NOW.isoformat())], 0, "unknown"),
+        ([], 0, "unknown"),
+        ([window(2, windowDurationMins=None)], 0, "unknown"),
+        ([window(10), window(99, "individual")], 0, "abundant"),
+        ([window(10), window(99, "secondary", modelIds=["gpt-1-sol"])], 0, "abundant"),
+        (
+            [window(10), window(99, "secondary", modelIds=["gpt-2-astra"])],
+            0,
+            "exhausted",
+        ),
+    ],
+)
+def test_boundaries_and_scope(
+    review_catalog: Path,
+    local: Path,
+    capsys: Capture,
+    windows: list[Row],
+    age: int,
+    expected: str,
+) -> None:
+    provider(
+        review_catalog,
+        "codex",
+        ["gpt-2-astra"],
+        windows,
+        checkedAt=(NOW - timedelta(minutes=age)).isoformat(),
+    )
+    result = run(
+        capsys, "advise", "--kind", "probe", rc=1 if expected == "exhausted" else 0
+    )
+    assert result["candidates"][0]["capacity"] == expected
+    assert (result["target"] is None) == (expected == "exhausted")
+    assert "modelIds" not in json.dumps(run(capsys))
+
+
+def test_override_reload_reversal_and_no_reordering(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(review_catalog, "codex", ["gpt-2-astra"], [window(95)])
+    provider(review_catalog, "claudeAgent", ["claude-fable-1"], [window(1)])
+    args = ("advise", "--kind", "writer")
+    assert run(capsys, *args)["recommended"] == "claudeAgent/claude-fable"
+    local.write_text("[thresholds]\nexhausted_percent=98\n")
+    result = run(capsys, *args)
+    assert (
+        result["recommended"] == "codex/gpt-astra"
+        and result["candidates"][0]["capacity"] == "tight"
+    )
+    local.unlink()
+    assert run(capsys, *args)["recommended"] == "claudeAgent/claude-fable"
+
+
+def test_prior_freshness_and_local_order(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    local.write_text("""
+[[preferences]]
+kinds=["review"]
+lines=["codex/gpt-test"]
+effort="high"
+observed_at=2026-12-01
+review_by=2026-12-20
+
+[[priors]]
+id="example"
+provider="codex"
+line="gpt-test"
+kind="review"
+tested_version="gpt-test-1"
+tested_effort="high"
+tested_harness="fixture"
+metric="synthetic"
+score=0.5
+source_url="https://example.org/measurement"
+observed_at=2026-12-01
+review_by=2026-12-21
+""")
+    provider(review_catalog, "codex", ["gpt-test-1"], [])
+    args = ("advise", "--kind", "review")
+    result = run(capsys, *args)
+    assert result["preference"]["review_due"] and not result["independence_verified"]
+    assert not result["candidates"][0]["priors"][0]["stale"]
+    later = NOW + timedelta(days=1)
+    provider(review_catalog, "codex", ["gpt-test-2"], [], now=later)
+    updated = run(capsys, *args, now=later)
+    assert updated["target"]["model"] == "gpt-test-2"
+    assert set(updated["candidates"][0]["priors"][0]["stale"]) == {
+        "review_due",
+        "untested_version",
+    }
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=later)):
+        assert harness_cli.main(["roster", *args]) == 0
+    text = capsys.readouterr().out
+    assert (
+        "cannot judge independence" in text.lower()
+        and "untested_version" in text
+        and "example.org" in text
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "[thresholds]\ntight_percent=100",
+        "[thresholds]\npace_factor=nan",
+        "[billing]\ncodex='OMITTED_METADATA'",
+        "[[facts]]\nid='incomplete'",
+        "[wrong]\nfoo=true",
+        "[[preferences]]\nkinds=['unknown']",
+    ],
+)
+def test_invalid_local_data_is_loud_but_does_not_break_resolve(
+    review_catalog: Path, local: Path, capsys: Capture, bad: str
+) -> None:
+    local.write_text(bad)
+    result = run(capsys, "advise", "--kind", "writer", rc=1)
+    assert (
+        "OMITTED_METADATA" not in json.dumps(result)
+        and result["code"] == "roster_config_invalid"
+    )
+    assert harness_cli.main(["roster", "resolve", "codex/default"]) == 0
+
+
+def test_all_kinds_and_unknown_data(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(review_catalog, "codex", ["gpt-1-astra"], [window(100)], unavailable=True)
+    provider(
+        review_catalog,
+        "claudeAgent",
+        ["claude-fable-1", "claude-opus-1"],
+        [],
+        needsUsageAccess=True,
+    )
+    provider(review_catalog, "antigravity", ["gemini-2-neon"], [])
+    for kind in roster_contract.KINDS:
+        result = run(capsys, "advise", "--kind", kind)
+        assert result["candidates"][0]["capacity"] == "unknown"
+        assert result["target"]["options"]["effort"] == (
+            "high" if kind in {"docs", "probe"} else "xhigh"
+        )
+        assert result["preference"]["review_by"] == "2027-01-20"
+    assert harness_cli.main(["roster", "advise"]) == 2
+    assert harness_cli.main(["roster", "--kind", "review"]) == 2
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_no_candidate_io(
+    review_catalog: Path, local: Path, capsys: Capture, size: int
+) -> None:
+    provider(
+        review_catalog, "codex", [f"gpt-x{i}-1" for i in range(size)], [window(10)]
+    )
+    lines = json.dumps([f"codex/gpt-x{i}" for i in range(size)])
+    local.write_text(f"""[[preferences]]
+kinds=["writer"]
+lines={lines}
+effort="high"
+observed_at=2026-12-21
+review_by=2027-01-20
+""")
+    with patch.object(files, "read_state", wraps=files.read_state) as read:
+        result = run(capsys, "advise", "--kind", "writer")
+    assert len(result["candidates"]) == size and read.call_count == 2
+
+
+@pytest.mark.parametrize("bad", ["[facts]", "[preferences]", "[priors]"])
+def test_malformed_advice_tables_are_not_silently_discarded(
+    review_catalog: Path, local: Path, capsys: Capture, bad: str
+) -> None:
+    local.write_text(bad)
+    assert run(capsys, rc=1)["code"] == "roster_config_invalid"
+
+
+def test_scope_and_expiry_do_not_cross_provider_boundaries(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(
+        review_catalog,
+        "antigravity",
+        ["gemini-2-neon", "claude-test-2"],
+        [window(1, "gemini-weekly"), window(99, "3p-weekly")],
+    )
+    provider(
+        review_catalog,
+        "claudeAgent",
+        ["claude-fable-3", "claude-opus-2"],
+        [
+            window(10, "seven_day"),
+            window(100, "monthly_spend"),
+            window(99, "seven_day_fable"),
+        ],
+    )
+    provider(
+        review_catalog,
+        "codex",
+        ["gpt-2-astra"],
+        [window(10), window(99, "secondary", providerIds=["other"])],
+    )
+    rows = run(capsys)["providers"]
+    limits = {
+        p["providerInstanceId"]: {x["line"]: x["capacity"] for x in p["lines"]}
+        for p in rows
+    }
+    assert limits["antigravity"] == {
+        "gemini-neon": "abundant",
+        "claude-test": "exhausted",
+    }
+    assert limits["claudeAgent"] == {
+        "claude-fable": "exhausted",
+        "claude-opus": "abundant",
+    }
+    assert limits["codex"] == {"gpt-astra": "abundant"}
+    assert all(
+        field not in json.dumps(rows)
+        for field in ("providerIds", "windowDurationMins", "modelIds")
+    )
+
+
+def test_retired_line_facts_remain_visible_with_a_warning(
+    local: Path, capsys: Capture
+) -> None:
+    local.write_text("""
+[[facts]]
+id="fixture"
+provider="codex"
+line="gpt-gone"
+kind="retirement"
+summary="Synthetic warning"
+source_url="https://example.org/retirement"
+observed_at=2026-11-01
+review_by=2026-12-01
+""")
+    rows = run(capsys)["providers"]
+    provider = next(p for p in rows if p["providerInstanceId"] == "codex")
+    assert provider["facts"][0]["review_due"]
+    assert provider["facts"][0]["line"] == "gpt-gone"
+    local.unlink()
+    local.symlink_to(local.parent / "missing")
+    assert run(capsys, rc=1)["code"] == "roster_config_invalid"
+
+
+def test_incomplete_coverage_still_shows_why_a_choice_was_excluded(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(review_catalog, "codex", ["gpt-4-astra"], [window(100)])
+    first = run(capsys, "advise", "--kind", "writer", rc=1)
+    assert first["target"] is None and not first["recommended"]
+    assert all(
+        not c["eligible"] and c["local_evidence"] is None for c in first["candidates"]
+    )
+    assert [c["reason"] for c in first["candidates"]] == [
+        "exhausted",
+        "line_not_found",
+        "line_not_found",
+    ]

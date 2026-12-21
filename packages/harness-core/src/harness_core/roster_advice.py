@@ -1,0 +1,424 @@
+"""Read-only, ordered advice using the same snapshot as roster resolution."""
+
+import math
+import os
+import re
+import stat
+import tomllib
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from importlib.resources import files
+from ipaddress import ip_address
+from pathlib import Path
+from typing import cast
+from urllib.parse import urlsplit
+
+from harness_core import catalog, paths
+from harness_core.catalog import Report
+from harness_core.errors import HarnessError
+from harness_core.roster_contract import KINDS
+from harness_core.skills import tree
+
+_FILE = "roster-facts.toml"
+_THRESHOLDS = {
+    "tight_percent",
+    "exhausted_percent",
+    "pace_factor",
+    "max_usage_age_minutes",
+}
+_FACTS = {
+    "plan_rule",
+    "operational_caveat",
+    "quota_multiplier",
+    "deprecation",
+    "retirement",
+}
+_INDEPENDENCE = "Advice cannot judge independence. Use harness consult with the actual review scope."
+
+
+def _require(condition: object) -> None:
+    if not condition:
+        raise ValueError
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError
+    return value
+
+
+def _sequence(value: object) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError
+    items = [_text(s) for s in cast(list[object], value)]
+    _require(len(set(items)) == len(items))
+    return items
+
+
+def _dated(row: Report, today: date) -> Report:
+    start, end = row["observed_at"], row["review_by"]
+    if type(start) is not date or type(end) is not date or end < start or start > today:
+        raise ValueError
+    return {
+        "observed_at": start.isoformat(),
+        "review_by": end.isoformat(),
+        "review_due": today > end,
+    }
+
+
+def _reference(row: Report, today: date, prior: bool) -> Report:
+    keys = {"id", "provider", "line", "kind", "source_url", "observed_at", "review_by"}
+    additions = (
+        {"metric", "score", "tested_version", "tested_effort", "tested_harness"}
+        if prior
+        else {"summary"}
+    )
+    _require(row.keys() <= keys | additions)
+    for key in ("id", "kind", "provider", "source_url"):
+        _text(row[key])
+    line = _text(row["line"]) if "line" in row else ""
+    _require(catalog.valid_selector(row["provider"], line or "default"))
+    _require(not line or catalog.model_line(line) == line)
+    url = urlsplit(_text(row["source_url"]))
+    host = url.hostname or ""
+    _require(
+        url.scheme == "https"
+        and "." in host
+        and url.username is None
+        and url.password is None
+        and url.port in (None, 443)
+        and not url.query
+        and not host.endswith((".local", ".internal", ".localhost"))
+    )
+    try:
+        addr = ip_address(host)
+    except ValueError:
+        _require(
+            all(part and re.fullmatch(r"[a-z0-9-]+", part) for part in host.split("."))
+        )
+    else:
+        _require(addr.is_global)
+    if prior:
+        _require(line and row["kind"] in KINDS)
+        for key in additions - {"score"}:
+            _text(row[key])
+        _require(type(row["score"]) in (int, float) and math.isfinite(row["score"]))
+    else:
+        _require(row["kind"] in _FACTS)
+        _text(row["summary"])
+    return row | _dated(row, today)
+
+
+@dataclass
+class _Policy:
+    thresholds: dict[str, float] = field(default_factory=dict[str, float])
+    billing: dict[str, str] = field(default_factory=dict[str, str])
+    orders: dict[str, Report] = field(default_factory=dict[str, Report])
+    facts: dict[str, Report] = field(default_factory=dict[str, Report])
+    priors: dict[str, Report] = field(default_factory=dict[str, Report])
+
+    def apply(self, doc: Report, today: date, source: str) -> None:
+        _require(
+            doc.keys() <= {"thresholds", "billing", "preferences", "facts", "priors"}
+        )
+        for section in ("preferences", "facts", "priors"):
+            _require(isinstance(doc.get(section, []), list))
+        limits = doc.get("thresholds", {})
+        _require(isinstance(limits, dict) and limits.keys() <= _THRESHOLDS)
+        self.thresholds.update(cast(dict[str, float], limits))
+        t = self.thresholds
+        _require(
+            all(
+                type(v) in (float, int) and math.isfinite(v) and v > 0
+                for v in t.values()
+            )
+        )
+        _require(0 < t["tight_percent"] < t["exhausted_percent"] <= 100)
+        for name, value in doc.get("billing", {}).items():
+            _require(
+                catalog.valid_selector(name, "default")
+                and value in ("subscription_weekly", "api_per_token", "unknown")
+            )
+            self.billing[name] = value
+        seen: set[str] = set()
+        for row in doc.get("preferences", []):
+            _require(
+                row.keys() == {"kinds", "lines", "effort", "observed_at", "review_by"}
+            )
+            lines = _sequence(row["lines"])
+            effort = _text(row["effort"])
+            for selector in lines:
+                instance, _, line = selector.partition("/")
+                _require(
+                    catalog.valid_selector(instance, line, effort)
+                    and catalog.model_line(line) == line
+                )
+            for kind in _sequence(row["kinds"]):
+                _require(kind in KINDS and kind not in seen)
+                seen.add(kind)
+                self.orders[kind] = {
+                    "lines": lines,
+                    "effort": effort,
+                    "source": source,
+                    "owner_ruling": False,
+                    **_dated(row, today),
+                }
+        for section, target in (("facts", self.facts), ("priors", self.priors)):
+            seen.clear()
+            for item in doc.get(section, []):
+                checked = _reference(item, today, section == "priors")
+                key = checked["id"]
+                _require(key not in seen)
+                seen.add(key)
+                target[key] = checked
+
+
+def _load(today: date, config: Path) -> _Policy:
+    result = _Policy()
+    try:
+        result.apply(
+            tomllib.loads(
+                files(__package__).joinpath(_FILE).read_text(encoding="utf-8")
+            ),
+            today,
+            "lead_working_order",
+        )
+        _require(set(result.orders) == set(KINDS))
+        try:
+            info = config.lstat()
+        except FileNotFoundError:
+            return result
+        _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid())
+        result.apply(
+            tomllib.loads(tree.read(config, info).decode("utf-8")), today, "local"
+        )
+    except (
+        OSError,
+        HarnessError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ):
+        raise HarnessError("roster_config_invalid") from None
+    return result
+
+
+def _state(
+    window: Report, checked: datetime, now: datetime, thresholds: dict[str, float]
+) -> str:
+    reset = datetime.fromisoformat(window["resetsAt"]) if "resetsAt" in window else None
+    if reset and reset <= now:
+        return "unknown"
+    used = window["usedPercent"]
+    if used >= thresholds["exhausted_percent"]:
+        return "exhausted"
+    if used >= thresholds["tight_percent"]:
+        return "tight"
+    minutes = window.get("windowDurationMins")
+    if not reset or not minutes:
+        return "unknown"
+    elapsed = 1 - (reset - checked).total_seconds() / (minutes * 60)
+    if not 0 <= elapsed <= 1:
+        return "unknown"
+    return "tight" if used > 100 * elapsed * thresholds["pace_factor"] else "abundant"
+
+
+# A missing clock cannot erase an applicable known limit.
+_STATES = ("abundant", "unknown", "tight", "exhausted")
+
+
+class _Capacity:
+    """Index general, per-family and per-model constraints once per instance."""
+
+    def __init__(
+        self,
+        driver: str,
+        usage: Report | None,
+        now: datetime,
+        thresholds: dict[str, float],
+    ):
+        self.driver = driver
+        self.limits: dict[str, str] = {}
+        if (
+            not usage
+            or usage.get("code")
+            or usage["needs_access"]
+            or usage["unavailable"]
+        ):
+            return
+        checked = datetime.fromisoformat(usage["checked_at"])
+        if (now - checked).total_seconds() > thresholds["max_usage_age_minutes"] * 60:
+            return
+        windows: list[Report] = usage["windows"]
+        ids = {w.get("id") for w in windows}
+        for window in windows:
+            key = window.get("id", "")
+            if (
+                driver == "codex"
+                and key == "individual"
+                and ids.intersection({"primary", "secondary"})
+            ):
+                continue
+            if (
+                driver == "claudeAgent"
+                and key == "monthly_spend"
+                and ids.intersection({"seven_day", "five_hour"})
+            ):
+                continue
+            state = _state(window, checked, now, thresholds)
+            models: list[str] | None = window.get("modelIds")
+            vendors: list[str] | None = window.get("providerIds")
+            if models is not None:
+                allowed = None if vendors is None else set(vendors)
+                for model in models:
+                    if allowed is None or model.partition("/")[0] in allowed:
+                        self._add("model:" + model, state)
+            elif vendors is not None:
+                for vendor in vendors:
+                    self._add("provider:" + vendor, state)
+            elif driver == "claudeAgent" and key.startswith("seven_day_"):
+                self._add("scope:" + key.removeprefix("seven_day_"), state)
+            elif driver == "antigravity" and key.startswith(("gemini-", "3p-")):
+                self._add("scope:" + key.split("-")[0], state)
+            else:
+                self._add("general", state)
+
+    def _add(self, key: str, state: str) -> None:
+        self.limits[key] = max(state, self.limits.get(key, state), key=_STATES.index)
+
+    def for_model(self, slug: str) -> str:
+        keys = ["general", "model:" + slug, "provider:" + slug.partition("/")[0]]
+        if self.driver == "claudeAgent":
+            tokens = re.split("[^a-z0-9]+", slug.lower())
+            keys.extend("scope:" + token for token in tokens)
+            keys.append("scope:" + "_".join(tokens))
+        elif self.driver == "antigravity":
+            if slug.startswith("gemini-"):
+                keys.append("scope:gemini")
+            elif slug.startswith(("claude-", "gpt-")):
+                keys.append("scope:3p")
+        return max(
+            (self.limits[k] for k in keys if k in self.limits),
+            key=_STATES.index,
+            default="unknown",
+        )
+
+
+class Advice:
+    """One read-only decision. Local evidence remains unavailable without the run store."""
+
+    def __init__(self, snapshot: catalog.Catalog, *, config: Path | None = None):
+        self.catalog = snapshot
+        self.policy = _load(
+            snapshot.now.date(), config or paths.resolve().config / _FILE
+        )
+        self.limits: dict[str, _Capacity] = {}
+        self.facts: dict[tuple[str, str], list[Report]] = {}
+        self.priors: dict[tuple[str, str, str], list[Report]] = {}
+        for fact in self.policy.facts.values():
+            self.facts.setdefault((fact["provider"], fact.get("line", "")), []).append(
+                fact
+            )
+        for prior in self.policy.priors.values():
+            self.priors.setdefault(
+                (prior["provider"], prior["line"], prior["kind"]), []
+            ).append(prior)
+
+    def _capacity(self, instance: str) -> _Capacity:
+        if instance not in self.limits:
+            self.limits[instance] = _Capacity(
+                self.catalog.instances.get(instance) or "",
+                self.catalog.usage_limits(instance),
+                self.catalog.now,
+                self.policy.thresholds,
+            )
+        return self.limits[instance]
+
+    def _instance(self, instance: str) -> Report:
+        return {
+            "billing_model": self.policy.billing.get(instance, "unknown"),
+            "facts": self.facts.get((instance, ""), []),
+            "capacity": self._capacity(instance).limits.get("general", "unknown"),
+        }
+
+    def inventory(self) -> Report:
+        roster = self.catalog.roster()
+        by_provider: dict[str, list[Report]] = {}
+        for fact in self.policy.facts.values():
+            by_provider.setdefault(fact["provider"], []).append(fact)
+        for provider in roster["providers"]:
+            instance = provider["providerInstanceId"]
+            provider.update(self._instance(instance))
+            # Keep retirement notices visible after their lines disappear.
+            provider["facts"] = by_provider.get(instance, [])
+            for line in provider["lines"]:
+                if line.get("target"):
+                    line["capacity"] = self._capacity(instance).for_model(
+                        line["target"]["model"]
+                    )
+        return roster
+
+    def advise(self, kind: str) -> Report:
+        order = self.policy.orders[kind]
+        candidates: list[Report] = []
+        recommended = None
+        target = None
+        for selector in order["lines"]:
+            instance, _, line = selector.partition("/")
+            result = self.catalog.resolve(instance, line, order["effort"])
+            entry: Report = {
+                "selector": selector,
+                **self._instance(instance),
+                **result,
+                "eligible": False,
+                "local_evidence": None,
+                "priors": [],
+            }
+            candidates.append(entry)
+            if not result["ok"]:
+                entry["reason"] = result["code"]
+                continue
+            slug = result["target"]["model"]
+            actual_line = catalog.model_line(slug)
+            entry["capacity"] = self._capacity(instance).for_model(slug)
+            entry["facts"] = entry["facts"] + self.facts.get(
+                (instance, actual_line), []
+            )
+            for prior in self.priors.get((instance, actual_line, kind), []):
+                flags: list[str] = []
+                if prior["review_due"]:
+                    flags.append("review_due")
+                if prior["tested_version"] != slug:
+                    flags.append("untested_version")
+                if prior["tested_effort"] != result["applied_effort"]:
+                    flags.append("effort_mismatch")
+                entry["priors"].append(prior | {"stale": flags})
+            entry["eligible"] = entry["capacity"] != "exhausted"
+            entry["reason"] = "eligible" if entry["eligible"] else "exhausted"
+            if entry["eligible"] and target is None:
+                recommended = selector
+                target = result["target"]
+                entry["reason"] = "first_eligible"
+        warnings: list[str] = []
+        if order["review_due"]:
+            warnings.append("Preference order is due for review.")
+        if kind in {"review", "evaluate"}:
+            warnings.append(_INDEPENDENCE)
+        if target is None:
+            warnings.append(
+                "No eligible line. Inspect the candidates and refresh the provider data."
+            )
+        return {
+            "ok": target is not None,
+            "kind": kind,
+            "preference": order,
+            "candidates": candidates,
+            "recommended": recommended,
+            "target": target,
+            "warnings": warnings,
+            "independence_verified": False,
+            "local_evidence": "not available",
+        }
