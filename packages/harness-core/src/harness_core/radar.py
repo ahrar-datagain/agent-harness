@@ -1801,7 +1801,12 @@ def land_check(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
         )
         cached = receipts_mod.lookup_fresh_receipt(
-            config, ws, fingerprint=fp, require_tests=strict, now=now
+            config,
+            ws,
+            fingerprint=fp,
+            require_tests=strict,
+            now=now,
+            expected=coverage.expected if coverage else None,
         )
         if (
             cached is not None

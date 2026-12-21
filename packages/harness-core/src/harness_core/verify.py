@@ -23,6 +23,7 @@ from harness_core import (
     receipts,
     sensors,
     telemetry,
+    verify_inputs,
     verify_plan,
     verify_policy,
 )
@@ -258,17 +259,20 @@ def plan_tests(
         repo: select_tests(ws, repo, files, policy, by_source=by_source)
         for repo, files in grouped.items()
     }
-    plans = {
-        repo: [
-            verify_plan.resolve(ws, repo, name, files, policy)
+    plans: dict[Path, list[verify_plan.Plan]] = {}
+    for repo, sel in sorted(selections.items()):
+        if not sel.python and not sel.node:
+            plans[repo] = []
+            continue
+        inputs = verify_plan.snapshot(repo, grouped[repo], sel.python, sel.node)
+        plans[repo] = [
+            verify_plan.resolve(ws, repo, name, files, policy, inputs)
             for name, files in (
                 (verify_plan.PYTEST, sel.python),
                 (verify_plan.NODE, sel.node),
             )
             if files
         ]
-        for repo, sel in sorted(selections.items())
-    }
     return plans, sorted(p for sel in selections.values() for p in sel.untested)
 
 
@@ -381,6 +385,7 @@ def verify_changed(
             ws,
             fingerprint=fingerprint,
             require_tests=bool(expected),
+            expected=expected if run_tests else None,
             max_age_s=max_receipt_age_s,
         )
         if cached is not None and (
@@ -536,10 +541,11 @@ def verify_changed(
         comparison.errors.append(
             "Selected files changed during verification. Verify again."
         )
+    reuse_error = ""
+    changed_inputs: set[str] = set()
     if expected and all(s.ok for s in steps):
-        current = [
-            verify_plan.resolve(ws, p.repo, p.name, p.tests, policy) for p in expected
-        ]
+        final, _ = plan_tests(ws, grouped, policy)
+        current = [plan for batch in final.values() for plan in batch]
         if current != expected:
             steps.append(
                 StepResult(
@@ -551,6 +557,16 @@ def verify_changed(
                     "Mapped tests or runner changed during verification. Verify again.",
                 )
             )
+        elif any(p.inputs.scope == "unknown" for p in (*expected, *current)):
+            reuse_error = verify_inputs.UNREADABLE
+        elif any(a.inputs != b.inputs for a, b in zip(expected, current, strict=True)):
+            reuse_error = verify_inputs.MOVED
+            for repo, batch in plans.items():
+                if batch:
+                    changed_inputs.update(
+                        (repo / name).relative_to(ws).as_posix()
+                        for name in batch[0].inputs.changes(final[repo][0].inputs)
+                    )
 
     all_ok = (
         not findings
@@ -575,6 +591,15 @@ def verify_changed(
     duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
     finding_dicts = findings
     step_dicts = [s.to_dict() for s in steps]
+    for step, plan in zip(
+        (s for s in step_dicts if s["name"] in (verify_plan.PYTEST, verify_plan.NODE)),
+        expected,
+        strict=True,
+    ):
+        if reuse_error:
+            step["reuse_error"] = reuse_error
+        if plan.inputs.scope == "plain":
+            step["input_note"] = verify_inputs.PLAIN_NOTE
     if strict_check and strict_check.required:
         strict_check.validate(
             {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
@@ -619,6 +644,15 @@ def verify_changed(
             "failed_steps": [s.name for s in steps if not s.ok],
         },
     )
+    # Only the local command result contains the path sample. Keep names out
+    # of the persisted receipt and telemetry, including on multi-repo runs.
+    if changed_inputs:
+        sample = ", ".join(repr(p) for p in sorted(changed_inputs)[:3])
+        for step in step_dicts:
+            if step.get("reuse_error"):
+                step["reuse_error"] += (
+                    f" Changed paths ({len(changed_inputs)}): {sample}"
+                )
     return {
         "ok": all_ok,
         "status": status,

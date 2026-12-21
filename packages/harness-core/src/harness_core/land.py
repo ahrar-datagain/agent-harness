@@ -1072,7 +1072,8 @@ def land_branch(
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
-                f"{source_label} ({source_sha[:12]})."
+                f"{source_label} ({source_sha[:12]}). Run verification again on the "
+                "source checkout without changes outside those paths."
             )
 
     if work_id.strip() and cached_receipt:

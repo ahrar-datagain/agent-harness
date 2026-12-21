@@ -28,11 +28,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, NamedTuple, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, cast
 from urllib.parse import unquote, urlparse
 
 from harness_core import files, fs, paths, radar, sensors, t3_runs
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core.verify_plan import Plan
 
 DEFAULT_RECEIPT_MAX_AGE_S: Final = 3600
 RETENTION_DAYS: Final = 30
@@ -393,6 +396,8 @@ def _sha256_bytes(data: bytes) -> str:
 def _policy_hash(workspace: Path) -> str:
     ws = workspace.resolve()
     h = hashlib.sha256()
+    # Older readers predate plan signatures. Separate their lookup keys too.
+    h.update(b"mapped-inputs-v2\n")
     h.update(("rules:" + ",".join(sensors.ALL_RULES) + "\n").encode("utf-8"))
     for candidate in (
         ws / ".harness-sensors.json",
@@ -1028,7 +1033,12 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
 
 
 def receipt_refusal(
-    workspace: Path, rec: dict[str, Any], *, require_tests: bool
+    workspace: Path,
+    rec: dict[str, Any],
+    *,
+    require_tests: bool,
+    expected: list[Plan] | None = None,
+    tree_only: bool = False,
 ) -> str:
     """Why a passing verification receipt does not count under today's settings. Empty when it counts.
 
@@ -1041,8 +1051,14 @@ def receipt_refusal(
         return "no_executed_tests" if require_tests else ""
     if not receipt_has_executed_tests(rec):
         return "no_executed_tests"
-    from harness_core import verify
+    from harness_core import verify, verify_plan
 
+    if tree_only and not verify_plan.tree_bound(rec["steps"]):
+        return "test_plan_changed"
+    if expected is not None:
+        return (
+            "" if verify_plan.matches(rec["steps"], expected) else "test_plan_changed"
+        )
     return "" if verify.matches_receipt(workspace, rec) else "test_plan_changed"
 
 
@@ -1051,6 +1067,7 @@ def lookup_fresh_receipt(
     workspace: Path,
     *,
     fingerprint: TreeFingerprint,
+    expected: list[Plan] | None = None,
     require_tests: bool = False,
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
@@ -1089,7 +1106,9 @@ def lookup_fresh_receipt(
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
-    refused = receipt_refusal(workspace, rec, require_tests=require_tests)
+    refused = receipt_refusal(
+        workspace, rec, require_tests=require_tests, expected=expected
+    )
     return None if refused else rec
 
 
@@ -1140,7 +1159,9 @@ def lookup_latest_receipt_by_tree(
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
-    refused = receipt_refusal(workspace, rec, require_tests=require_tests)
+    refused = receipt_refusal(
+        workspace, rec, require_tests=require_tests, tree_only=True
+    )
     return None if refused else rec
 
 

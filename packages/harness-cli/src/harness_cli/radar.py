@@ -396,7 +396,18 @@ def _quick_files(
     return resolved
 
 
+def _print_input_notes(steps: list[dict[str, Any]]) -> None:
+    for note in dict.fromkeys(
+        step[key]
+        for step in steps
+        for key in ("reuse_error", "input_note")
+        if key in step
+    ):
+        print(f"  [receipt] {note}")
+
+
 def print_strict_evidence(report: dict[str, Any]) -> None:
+    _print_input_notes(report.get("steps", []))
     if note := report.get("strict_note"):
         print(f"  [strict] {note}")
     for failure in report.get("actionable_failures", []):
@@ -739,6 +750,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")
+        _print_input_notes(steps)
         for sf in arch_hits[:10]:
             print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
             print(f"    fix: {sf['fix']}")

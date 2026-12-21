@@ -5,6 +5,28 @@ files that exercise them. Use `--no-cache` to repeat the checks instead of
 using a fresh receipt. A test file supplied explicitly joins the same batch
 as the tests discovered from source files.
 
+## When a result can be used again
+
+After this update every cached verification misses once. Run verification
+again to produce a current receipt. An older installation cannot repair
+proof it already accepted by receipt ID. Mapped pytest runs no longer
+write bytecode into the checkout.
+
+The verifier checks uncommitted changes outside the selected paths, including
+staged entries, deletions and untracked files. A change to a document also
+invalidates the result. Unchanged local edits allow a local cache hit. For
+proof by branch alone, verify in a checkout without edits outside the paths
+being verified. If other files change during a run, the executed result
+stands. The receipt cannot be reused. The command shows a count and a sample
+of changed paths so you can move generated files outside the checkout.
+
+The verifier checks ignored pytest configuration and conftest.py files
+and Node package.json files from each selected test up to the repository
+root. Other ignored files, installed packages behind a lockfile and files
+outside the repository are outside this check. Without Git, only the targets,
+selected tests and loader filenames are bound. Use `--no-cache` to check a
+change outside those boundaries.
+
 ## Quiet periods
 
 The pytest runner watches collection and test phases over a dedicated pipe.

@@ -5,11 +5,11 @@ import json
 import os
 import shutil
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness_core import mapped_runner
+from harness_core import mapped_runner, verify_inputs
 from harness_core.errors import HarnessError
 from harness_core.verify_policy import VerifyPolicy
 
@@ -83,8 +83,15 @@ class Plan:
     label: str
     command: list[str]
     tests: list[str]
-    signature: str
+    runner_hash: str
     idle: float
+    inputs: verify_inputs.Snapshot = field(
+        default=verify_inputs.Snapshot("", "unknown"), compare=False
+    )
+
+    @property
+    def signature(self) -> str:
+        return self.inputs.bind(self.runner_hash)
 
     def execute(self) -> mapped_runner.StepResult:
         if not self.command:
@@ -102,8 +109,26 @@ class Plan:
         return run(self.repo, self.label, self.command, self.tests, self.idle)
 
 
+def snapshot(
+    repo: Path, targets: list[str], python: list[str], node: list[str]
+) -> verify_inputs.Snapshot:
+    loaders: set[str] = set()
+    for batch, configs in (
+        (python, (*_PY_MANIFESTS, "conftest.py")),
+        (node, ("package.json",)),
+    ):
+        for directory in {d for test in batch for d in Path(test).parents}:
+            loaders.update((directory / name).as_posix() for name in configs)
+    return verify_inputs.capture(repo, targets, loaders)
+
+
 def resolve(
-    ws: Path, repo: Path, step: str, tests: list[str], policy: VerifyPolicy
+    ws: Path,
+    repo: Path,
+    step: str,
+    tests: list[str],
+    policy: VerifyPolicy,
+    inputs: verify_inputs.Snapshot,
 ) -> Plan:
     owner = repo.relative_to(ws).as_posix()
     label = repo.name if owner == "." else owner
@@ -112,7 +137,7 @@ def resolve(
         digest = hashlib.sha256(
             json.dumps(
                 [
-                    "mapped-v1",
+                    verify_inputs.DOMAIN,
                     owner,
                     step,
                     cmd,
@@ -146,7 +171,25 @@ def resolve(
         raise HarnessError(
             "verify_plan_invalid", detail={"reason": type(exc).__name__}
         ) from None
-    return Plan(step, repo, label, cmd, tests, signature, policy.test_idle_seconds)
+    return Plan(
+        step,
+        repo,
+        label,
+        cmd,
+        tests,
+        signature,
+        policy.test_idle_seconds,
+        inputs=inputs,
+    )
+
+
+def tree_bound(steps: list[dict[str, Any]]) -> bool:
+    """Local-only tests cannot stand in for an execution on the committed tree."""
+    return all(
+        str(step.get("plan_hash", "")).startswith(f"{verify_inputs.DOMAIN}:tree:")
+        for step in steps
+        if step.get("name") in (NODE, PYTEST)
+    )
 
 
 def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
@@ -157,6 +200,8 @@ def matches(steps: list[dict[str, Any]], plans: list[Plan]) -> bool:
     for step, plan in zip(actual, plans, strict=True):
         if not (
             plan.signature
+            and plan.inputs.scope != "unknown"
+            and not step.get("reuse_error")
             and step.get("plan_hash") == plan.signature
             and step.get("status") == "passed"
             and step.get("ok") is True
