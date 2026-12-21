@@ -2748,20 +2748,75 @@ def test_reopened_work_agrees_across_readers(
     check({})
 
 
-def test_lead_workload_includes_reopened_pass(project: Project) -> None:
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        ("empty", False),
+        ("unreported", True),
+        ("reported", False),
+        ("stale_report", True),
+        ("review", True),
+        ("verified", False),
+        ("stale_pass", True),
+        ("paused", False),
+        ("recurring", False),
+    ],
+)
+def test_lead_workload_and_retention(
+    project: Project, stage: str, expected: bool
+) -> None:
+    from unittest.mock import patch
+
     from harness_core.coordination import threads
 
     p = project
-    version = p.send("topic", "shape", version=0, note="first", source="report")[
-        "version"
-    ]
-    p.work("base", needs=["shape"], owner=LEAD)
-    p.verify("base", LEAD)
-    with p.store.open() as db:
-        assert not threads.busy(View(p.store, db, LEAD))
-    p.send("topic", "shape", version=version, note="second", source="report")
-    with p.store.open() as db:
-        assert threads.busy(View(p.store, db, LEAD))
+    if stage == "recurring":
+        p.send(
+            "plan",
+            "duty",
+            workflow="cleanup",
+            owner="lead",
+            reviewer=JUDGE,
+            cadence_hours=2,
+            due="2027-01-15T08:30:00Z",
+            source="manual",
+            objective="Review",
+            done_when="Checked",
+        )
+    elif stage != "empty":
+        own_report = stage in ("reported", "stale_report")
+        if own_report:
+            p.send("settings", who=OWNER, position=1, review=False)
+        version = p.send("topic", "shape", version=0, note="first", source="report")[
+            "version"
+        ]
+        if own_report:
+            # A self-report doesn't subscribe. A separate independent result
+            # watches this edition, which the same edit will retire.
+            p.work("watch", needs=["shape"])
+            p.verify("watch")
+        p.work(
+            "base", needs=["shape"], owner=LEAD, reviewer=None if own_report else JUDGE
+        )
+        if own_report or stage == "review":
+            p.submit("base", p.apply("base", LEAD), LEAD)
+            assert p.task("base")["status"] == ("reported" if own_report else "review")
+            assert [r["id"] for r in p.board(active=True)["tasks"]] == ["base"]
+        if stage in ("verified", "stale_pass"):
+            p.verify("base", LEAD)
+        if stage in ("stale_report", "stale_pass"):
+            p.send("topic", "shape", version=version, note="second", source="report")
+            assert p.task("base")["status"] == "refresh"
+        if stage == "paused":
+            p.send("pause", "base", version=p.task("base")["version"], reason="Hold")
+    with p.store.open() as db, patch.object(threads, "enabled", return_value=True):
+        lead = engine.Change(p.store, db, LEAD)
+        assert threads.busy(lead) is expected
+        if expected:
+            with pytest.raises(HarnessError, match="team_split_first"):
+                lead.retention({}, LEAD)
+        else:
+            lead.retention({}, LEAD)
 
 
 def test_reopen_only_the_affected_verified_results(project: Project) -> None:

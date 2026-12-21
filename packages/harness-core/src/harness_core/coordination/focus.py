@@ -204,7 +204,9 @@ def active(
     return " UNION ALL ".join(arms) + page
 
 
-def open_tasks(v: View, *, owner: str | None = None) -> tuple[str, Doc]:
+def open_tasks(
+    v: View, *, owner: str | None = None, exempt_reported: bool = False
+) -> tuple[str, Doc]:
     """Workspace identity query for aggregate and privileged readers in this snapshot.
 
     An invalidated subscription witnesses a change *after* the pass. Ordinary
@@ -213,16 +215,18 @@ def open_tasks(v: View, *, owner: str | None = None) -> tuple[str, Doc]:
     actual status. Validate those together, without hydrating all open work.
     """
     indexed = bool(v.meta["workflows"])
-    params: Doc = {"after": 0, "actor": owner}
+    params: Doc = {"after": 0, "actor": owner, "reports": exempt_reported}
     scope = "t.owner=:actor AND " if owner is not None else ""
     unfinished = "t.settled=0 AND " if indexed else ""
     check = f"""SELECT t.id FROM tasks t CROSS JOIN proofs p ON p.task=t.id
         WHERE {scope}{unfinished}t.cancelled=0 AND p.verdict='pass'
-          AND p.judge IS NOT NULL AND p.author=t.owner AND p.version>=t.seq"""
-    params["closed"] = canonical(v.closed_candidates(check, params))
+          AND (p.judge IS NOT NULL OR :reports) AND p.author=t.owner AND p.version>=t.seq"""
+    params["excluded"] = canonical(
+        v.excluded_passes(check, params, exempt_reported=exempt_reported)
+    )
     keys = active(True, complete=True, indexed=indexed, owner_only=owner is not None)
     return (
         f"""SELECT id, created FROM ({keys})
-            WHERE id NOT IN (SELECT value FROM json_each(:closed))""",
+            WHERE id NOT IN (SELECT value FROM json_each(:excluded))""",
         params,
     )

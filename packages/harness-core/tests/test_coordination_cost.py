@@ -412,6 +412,55 @@ def test_recent_assignment_does_not_bypass_the_active_index(tmp_path: Path) -> N
         assert not attention.assignments(v)["assignments"]
 
 
+def test_assignment_hydration_merges_one_page_and_recent_keys(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from harness_core.coordination import attention, focus
+
+    root = tmp_path / "work"
+    root.mkdir()
+    store = Store(paths.resolve({"HOME": str(tmp_path)}), root)
+    commands.initialize(store, LEAD, name="example")
+    topic: Doc = dict(op="topic", id="shared", generation=1, source="input")
+    engine.execute(store, LEAD, dict(topic, version=0, request="first", note="one"))
+    seed(store, 1000, WRITER)
+    with store.open(write=True) as db:
+        # Both roles have hundreds of open and independently passed items.
+        db.execute(
+            """UPDATE tasks SET owner=CASE WHEN created%2 THEN ? ELSE ? END,
+               reviewer=CASE WHEN created%2 THEN ? ELSE ? END""",
+            (WRITER, OTHER, OTHER, WRITER),
+        )
+        db.execute(
+            """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+               SELECT id,seq,seq,owner,'record','passed','pass',reviewer,seq
+               FROM tasks WHERE created<=502"""
+        )
+        focus.reconcile(db)
+    engine.execute(store, LEAD, dict(topic, version=2, request="second", note="two"))
+    with store.open(write=True) as db:
+        # The 50 most recent events concern distinct older, reopened tasks,
+        # disjoint from both limits' pages of newly created assignments.
+        db.execute(
+            """INSERT INTO events SELECT 1001+created,1,?,1,'assign',id,'a'||id,'fp','{}'
+               FROM tasks WHERE created BETWEEN 3 AND 52""",
+            (LEAD,),
+        )
+        db.execute("UPDATE project SET updated=(SELECT max(seq) FROM events)")
+    with store.open() as db:
+        v = View(store, db, WRITER)
+        for limit in (1, 50):
+            with patch.object(v, "selected", wraps=v.selected) as hydrate:
+                page = attention.assignments(v, limit=limit)
+            hydrate.assert_called_once()
+            keys: list[str] = hydrate.call_args.args[0]
+            assert len(keys) == len(set(keys)) == limit + 1 + 50
+            assert [r["id"] for r in page["assignments"]] == [
+                f"n{i}" for i in range(52, 52 - limit, -1)
+            ]
+            assert page["more"]
+
+
 def test_reopened_readers_batch_the_whole_fanout(tmp_path: Path) -> None:
     from typing import Any
     from unittest.mock import patch

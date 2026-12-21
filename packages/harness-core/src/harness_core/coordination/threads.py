@@ -69,7 +69,9 @@ def _lead(v: View, generation: int) -> None:
 
 def busy(v: View) -> bool:
     """Seek one current responsibility. The number of old messages is irrelevant."""
-    tasks, params = focus.open_tasks(v, owner=v.meta["lead"])
+    # A current opt-out self-report remains open on the board, but it does
+    # not require a retain reason. An input change ends that exemption.
+    tasks, params = focus.open_tasks(v, owner=v.meta["lead"], exempt_reported=True)
     return bool(
         v.db.execute(
             f"""SELECT 1 FROM ({tasks}) a CROSS JOIN tasks t ON t.id=a.id

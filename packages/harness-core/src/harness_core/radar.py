@@ -20,7 +20,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
@@ -1078,19 +1078,21 @@ def _read_team_context(
 ) -> dict[str, Any] | None:
     """Read-only peek at enrolled work.sqlite3 (if present) for brief generation."""
     db_file = config.state / "teams" / workspace_id(workspace) / "work.sqlite3"
-    if not db_file.is_file():
+    try:
+        db_file.stat()
+    except FileNotFoundError:
         return None
     from harness_core.coordination import focus
     from harness_core.coordination.store import Store
     from harness_core.coordination.view import View
 
-    try:
-        conn = sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+    with closing(
+        sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+    ) as conn:
         conn.row_factory = sqlite3.Row
-    except sqlite3.Error:
-        return None
-    try:
         conn.execute("BEGIN")
+        if conn.execute("SELECT 1 FROM project WHERE singleton=1").fetchone() is None:
+            return None
         # A workspace aggregate, without assuming the session has a team role.
         view = View(Store(config, canonical_workspace(workspace)), conn, "")
         proj = view.meta
@@ -1118,10 +1120,6 @@ def _read_team_context(
             "open_tasks": int(open_tasks),
             "decisions": topics,
         }
-    except sqlite3.Error, HarnessError, OSError, TypeError, ValueError, KeyError:
-        return None
-    finally:
-        conn.close()
 
 
 def _all_repo_statuses(
@@ -1342,7 +1340,14 @@ def snapshot(
         if include_scratch
         else []
     )
-    team = _read_team_context(config, ws)
+    team_error = None
+    try:
+        team = _read_team_context(config, ws)
+    except Exception:
+        # This optional reader also runs inside SessionStart. Surface the
+        # failure without passing ledger contents or exception text to hooks.
+        team = None
+        team_error = "open_count_unavailable"
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
     from harness_core import tasks as tasks_mod
@@ -1425,6 +1430,7 @@ def snapshot(
             for w in scratch
         ],
         "team": team,
+        **({"team_error": team_error} if team_error else {}),
         "tasks": task_summary,
         "work": work_summary,
         "contract_pointer": contract_pointer,
@@ -1591,6 +1597,8 @@ def build_brief(
     from harness_core.errors import render
 
     reminders: list[str] = []
+    if data.get("team_error"):
+        reminders.append("Team board open count unavailable.")
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:

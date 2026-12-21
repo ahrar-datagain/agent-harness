@@ -118,6 +118,15 @@ def when(seconds: int) -> str:
     return datetime.fromtimestamp(seconds, UTC).isoformat()
 
 
+def _input_pins(raw: str) -> list[object]:
+    try:
+        pins: object = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HarnessError("team_pins") from exc
+    require(type(pins) is list, "pins")
+    return cast(list[object], pins)
+
+
 class View:
     def __init__(
         self,
@@ -244,9 +253,15 @@ class View:
             },
         )
 
-    def closed_candidates(self, query: str, params: Doc) -> list[str]:
-        """Resolve possible live passes without exporting task details to a count."""
-        return [t["id"] for t in self._hydrate(query, params) if not focus.is_open(t)]
+    def excluded_passes(
+        self, query: str, params: Doc, *, exempt_reported: bool
+    ) -> list[str]:
+        """Resolve live passes without exporting task details to a count."""
+        return [
+            t["id"]
+            for t in self._hydrate(query, params)
+            if not focus.is_open(t) or (exempt_reported and t["status"] == "reported")
+        ]
 
     def _check_pins(self, pinned: dict[str, str]) -> set[str]:
         if not pinned:
@@ -257,7 +272,7 @@ class View:
         # decision exactly once, then propagate gaps through the graph.
         refs: dict[decisions.VersionRef, list[str]] = defaultdict(list)
         for name, raw in pinned.items():
-            for value in json.loads(raw):
+            for value in _input_pins(raw):
                 refs[decisions.VersionRef.from_dict(value)].append(name)
         if not refs:
             return set()
@@ -441,8 +456,13 @@ class View:
             ),
             ("application", "version stance note evidence"),
         ):
-            payload = json.loads(t[column]) if t[column] else None
-            t[column] = {k: payload[k] for k in fields.split()} if payload else None
+            if t[column] is not None:
+                payload = json.loads(t[column])
+                require(
+                    type(payload) is dict and all(k in payload for k in fields.split()),
+                    "state",
+                )
+                t[column] = {k: payload[k] for k in fields.split()}
         if t["last_inventory"]:
             t["last_inventory"] = json.loads(t["last_inventory"])["outcome_proof"]
         t["cycle_due"] = t["next_due"] is not None and self.now >= t["next_due"]

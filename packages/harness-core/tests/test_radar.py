@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,104 @@ def test_claim_and_release_constant_sql_1_vs_1000(tmp_path: Path) -> None:
     one_rel = count_sql(radar.release_paths, cfg, ws, actor.thread_id, ["src/f0.py"])
     thousand_rel = count_sql(radar.release_paths, cfg, ws, actor.thread_id, many_paths)
     assert one_rel == thousand_rel
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "no_project",
+        "healthy",
+        "bad_json",
+        "null",
+        "incomplete",
+        "broken_db",
+        "cycle",
+        "missing_edge",
+    ],
+)
+def test_team_count_failure_is_visible_even_in_quiet_brief(
+    tmp_path: Path, case: str
+) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    empty_shm = tmp_path / "shm"
+    empty_shm.mkdir()
+    store = Store(cfg, ws)
+    lead = actor_for_thread("lead")
+    if case != "missing":
+        commands.initialize(
+            store,
+            lead,
+            name="example",
+            tenant=actor_for_thread("tenant"),
+            project_key=actor_for_thread("project"),
+        )
+        if case == "broken_db":
+            store.file.write_bytes(b"invalid")
+        else:
+            with store.open(write=True) as db:
+                if case == "no_project":
+                    db.execute("DELETE FROM project")
+                else:
+                    # Incomplete legacy data is injected only after initialization.
+                    db.execute(
+                        """INSERT INTO events VALUES
+                       (2,1,?,1,'work','one','request','d','{"note":"private-marker"}')""",
+                        (lead,),
+                    )
+                    db.execute(
+                        """INSERT INTO tasks(id,created,seq,owner,reviewer,objective,done_when,cancelled,input_pins)
+                        VALUES('one',2,2,?,?,'inspect','checked',0,?)""",
+                        (
+                            lead,
+                            actor_for_thread("judge"),
+                            {"bad_json": "[", "null": "null"}.get(case, "[]"),
+                        ),
+                    )
+                    if case != "healthy":
+                        db.execute("""INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+                           SELECT id,seq,seq,owner,'record','passed','pass',reviewer,seq FROM tasks""")
+                    if case == "incomplete":
+                        db.execute("""INSERT INTO mandates(task,workflow,source,objective,done_when,applied_at)
+                            VALUES('one','change','a','observe','checked',2)""")
+            if case in ("cycle", "missing_edge"):
+                with closing(sqlite3.connect(store.file)) as db:
+                    db.execute("PRAGMA foreign_keys=OFF")
+                    if case == "cycle":
+                        db.execute(
+                            """INSERT INTO tasks(id,created,seq,owner,objective,done_when,cancelled,input_pins)
+                                    VALUES('two',3,2,?,'inspect','checked',0,'[]')""",
+                            (lead,),
+                        )
+                        db.execute("INSERT INTO requires VALUES ('two','one')")
+                    db.execute("INSERT INTO requires VALUES ('one','two')")
+                    db.commit()
+
+    text, snapshot = radar.build_brief(cfg, ws, quiet_if_clean=True, shm_root=empty_shm)
+    hook = radar.context(
+        "SessionStart",
+        {"hook_event_name": "SessionStart", "cwd": str(ws)},
+        cfg.state / "radar",
+        config=cfg,
+    )
+    if case in ("missing", "no_project", "healthy"):
+        assert "team_error" not in snapshot
+        assert not text
+        assert "unavailable" not in hook
+        if case == "healthy":
+            assert snapshot["team"]["open_tasks"] == 1
+        else:
+            assert snapshot["team"] is None
+    else:
+        assert snapshot["team"] is None
+        assert snapshot["team_error"] == "open_count_unavailable"
+        for message in (text, hook):
+            assert "Team board open count unavailable." in message.splitlines()
+            assert "private-marker" not in message and len(message.splitlines()) <= 10
+    if case == "missing":
+        assert not store.file.exists()
 
 
 def test_brief_land_check_and_scratch_warnings(tmp_path: Path) -> None:
