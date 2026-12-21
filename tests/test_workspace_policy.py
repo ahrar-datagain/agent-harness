@@ -178,7 +178,7 @@ def test_one_snapshot_per_command_and_no_stale_retry(group: Path) -> None:
     with (
         workspace_policy.command_scope(),
         patch.object(tomllib, "load", wraps=tomllib.load) as parsed,
-        patch.object(private_list, "read", wraps=private_list.read) as private,
+        patch.object(leak.Denylist, "load", wraps=leak.Denylist.load) as private,
     ):
         scan = private_list.WorkspaceScan()
         scan.ruleset(group)

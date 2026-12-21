@@ -42,9 +42,8 @@ from harness_core import (
     work,
 )
 from harness_core.errors import HarnessError
-from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, lines
-from harness_core.leak.review import Review
+from harness_core.leak.review import WorkspaceScan
 from harness_core.skills import tree as file_tree
 
 
@@ -754,19 +753,12 @@ def land_branch(
             if range_check:
                 hits = range_check(repository, span)
             else:
-                review = Review(
-                    repository,
-                    ruleset or leak.Ruleset.local(),
-                    State(strict=True),
-                    {},
-                    None,
-                )
-                hits = [
-                    match.hit
-                    for match in review.inspect(
-                        repository.commit_range(span), use_cache=False
+                from harness_core import workspace_policy
+
+                with workspace_policy.command_scope():
+                    hits = WorkspaceScan(config).range_hits(
+                        repository, span, ruleset=ruleset
                     )
-                ]
         except HarnessError as exc:
             return _result(state, "BLOCKED", f"Leak scan incomplete ({exc.code}).")
         leak_hits = [

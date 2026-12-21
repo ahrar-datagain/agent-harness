@@ -51,6 +51,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "workspace" / "api"
     root.mkdir(parents=True)
     git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "Tester")
+    git(root, "config", "user.email", "test@example.com")
     (root / "note.txt").write_text("ordinary\n")
     git(root, "add", "--", "note.txt")
     git(root, "commit", "-qm", "base")
@@ -359,3 +361,112 @@ def test_queued_work_rechecks_policy(
         assert harness_cli.main([*args, "sync"]) == 0
         assert capsys.readouterr().err == SUMMARY + "0\n"
         send.assert_called_once()
+
+
+def _range_candidate(repo: Path, value: str = NAME) -> None:
+    git(repo, "switch", "-qc", "candidate")
+    (repo / "note.txt").write_text(value + "\n")
+    git(repo, "add", "--", "note.txt")
+    git(repo, "commit", "-qm", "candidate")
+    git(repo, "switch", "-q", "main")
+
+
+@pytest.mark.parametrize(
+    "kind", ["product", "registered", "strict", "note", "blocked", "approved"]
+)
+def test_range_policy_matches_cli_and_default_api(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    from harness_core import land, radar
+    from harness_core.leak import registration
+    from harness_core.leak.repository import Repository
+
+    monkeypatch.chdir(repo)
+    _range_candidate(
+        repo,
+        ":".join(("thread", "delegated-task", "example")) if kind == "note" else NAME,
+    )
+    if kind in {"product", "registered", "strict"}:
+        (repo / ".harness.toml").write_text(ALLOW)
+    current = Repository.current()
+    if kind in {"registered", "strict", "approved"}:
+        registration.private(current).mkdir(mode=0o700, exist_ok=True)
+        registration.save(current, registration.State(strict=kind == "strict"))
+    args = ["leak", "scan", "--range", "main..candidate"]
+    if kind == "approved":
+        assert harness_cli.main(args) == 3
+        capsys.readouterr()
+        previous = registration.load(current)
+        assert previous and len(previous.approvals) == 1
+        next(iter(previous.approvals.values())).approved = True
+        registration.save(current, previous)
+
+    expected = 0 if kind in {"product", "note", "approved"} else 3
+    for cmd in (args, ["land", "candidate", "--into", "main", "--json"]):
+        assert harness_cli.main(cmd) == expected
+        out = capsys.readouterr()
+        assert (SUMMARY in out.err) == (kind == "product")
+        assert NAME not in out.err
+    result = land.land_branch(
+        paths.resolve(), repo, radar.current_actor(), "candidate", into_ref="main"
+    )
+    assert result["ok"] is (expected == 0)
+    assert bool(result["leak_hits"]) is (expected == 3)
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_range_invalid_protected_policy_precedes_scan_but_not_installed_hook(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    strict: bool,
+) -> None:
+    from unittest.mock import patch
+
+    from harness_core.leak import registration
+    from harness_core.leak.repository import Repository
+
+    monkeypatch.chdir(repo)
+    _range_candidate(repo, "ordinary content")
+    current = Repository.current()
+    registration.private(current).mkdir(mode=0o700, exist_ok=True)
+    state = registration.State(strict=strict)
+    state.identity = state.identity_token(current.identity())
+    registration.save(current, state)
+    (repo / ".harness.toml").write_text('[leak]\nprivate_names="bad-value"')
+    with patch.object(
+        Repository, "commit_range", side_effect=AssertionError
+    ) as inspect:
+        for cmd in (
+            ["leak", "scan", "--range", "main..candidate"],
+            ["land", "candidate", "--into", "main", "--json"],
+        ):
+            assert harness_cli.main(cmd) == 1
+            err = capsys.readouterr().err
+            assert "key=leak.private_names" in err and "bad-value" not in err
+        inspect.assert_not_called()
+    assert harness_cli.main(["leak", "_hook", "commit-msg", "note.txt"]) == 0
+    assert "workspace_policy" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_range_api_explicit_checks_only_add_protection(
+    repo: Path, configured: bool
+) -> None:
+    from harness_core import land, leak, radar
+
+    value = NAME if configured else "Supplementaryliteral"
+    _range_candidate(repo, value)
+    extra = leak.Denylist.empty() if configured else leak.Denylist.parse(value)
+    result = land.land_branch(
+        paths.resolve(),
+        repo,
+        radar.current_actor(),
+        "candidate",
+        into_ref="main",
+        ruleset=leak.Ruleset.local(extra),
+    )
+    assert not result["ok"] and result["leak_hits"][0]["pattern"] == "denylist:L1"

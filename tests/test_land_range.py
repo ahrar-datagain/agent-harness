@@ -11,9 +11,10 @@ from harness_core import land, leak, paths, radar
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
 
-def git(repo: Path, *args: str) -> str:
+def git(repo: Path, *args: str, data: str | None = None) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        input=data,
         capture_output=True,
         check=True,
         text=True,
@@ -90,3 +91,49 @@ def case():
         assert values[kind] not in str(result["leak_hits"])
     else:
         assert result["applied"] and test.exists()
+
+
+def test_range_review_uses_one_snapshot_and_batched_git(tmp_path: Path) -> None:
+    import sqlite3
+    import tomllib
+    from unittest.mock import patch
+
+    from harness_core import workspace_policy
+    from harness_core.leak.repository import Repository
+    from harness_core.leak.review import WorkspaceScan
+
+    repo = tmp_path / "source"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Writer")
+    git(repo, "config", "user.email", "dev@example.org")
+    git(repo, "commit", "-qm", "base", "--allow-empty")
+    cfg = paths.resolve()
+    cfg.leak_denylist.parent.mkdir(parents=True)
+    cfg.leak_denylist.write_text("Exampleliteral\n")
+    (repo / ".harness.toml").write_text('[leak]\nprivate_names="allow"\n')
+    source = Repository.at(repo)
+    blob = git(repo, "hash-object", "-w", "--stdin", data="Exampleliteral\n")
+    calls: list[int] = []
+    for count in (1, 1000):
+        tree = git(
+            repo,
+            "mktree",
+            data="".join(f"100644 blob {blob}\tfile-{i}.txt\n" for i in range(count)),
+        )
+        tip = git(repo, "commit-tree", tree, "-p", "main", "-m", "change")
+        scan = WorkspaceScan(cfg)
+        with (
+            workspace_policy.command_scope(),
+            patch.object(tomllib, "load", wraps=tomllib.load) as policy,
+            patch.object(leak.Denylist, "load", wraps=leak.Denylist.load) as private,
+            patch.object(sqlite3, "connect", side_effect=AssertionError) as sql,
+            patch.object(subprocess, "Popen", wraps=subprocess.Popen) as external,
+        ):
+            assert not scan.range_hits(source, f"main..{tip}")
+            assert scan.allowed_matches == count
+            assert policy.call_count == private.call_count == 1
+            assert sql.call_count == 0
+            calls.append(external.call_count)
+    print("Git calls at 1 and 1,000 paths", calls)
+    assert 0 < calls[0] == calls[1]

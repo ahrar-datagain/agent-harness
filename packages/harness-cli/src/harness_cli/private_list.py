@@ -3,11 +3,12 @@
 import os
 import sys
 from collections.abc import Callable
-from functools import cached_property, wraps
+from functools import wraps
 from pathlib import Path
 from typing import Concatenate
 
 from harness_core import leak, paths
+from harness_core.leak.review import WorkspaceScan as WorkspaceScan
 
 
 def location() -> str:
@@ -19,52 +20,15 @@ def read(
     explicit: Path | None = None, *, required: bool = False
 ) -> tuple[leak.Denylist, str | None]:
     source = explicit or paths.resolve().leak_denylist
-    try:
+    if explicit is not None or required:
         return leak.Denylist.load(source), None
-    except leak.LeakError as exc:
-        if (
-            exc.code != "leak_denylist_missing"
-            or explicit is not None
-            or source.is_symlink()
-            or required
-        ):
-            raise
-        return (
-            leak.Denylist.empty(),
-            f"Add one term per line to {location()}. Built-in secret checks still run.",
-        )
-
-
-class WorkspaceScan:
-    """One local policy decision and match counter per CLI invocation."""
-
-    def __init__(self) -> None:
-        self.allowed_matches: int | None = None
-
-    @cached_property
-    def private(self) -> leak.Denylist:
-        return read()[0]
-
-    def _count(self) -> None:
-        assert self.allowed_matches is not None
-        self.allowed_matches += 1
-
-    def ruleset(
-        self,
-        workspace: Path,
-        *,
-        classes: frozenset[str] = leak.STRICT,
-    ) -> leak.Ruleset:
-        from harness_core import workspace_policy
-
-        allow = workspace_policy.allow_private_names(workspace)
-        if allow and self.allowed_matches is None:
-            self.allowed_matches = 0
-        return leak.Ruleset.local(
-            self.private,
-            classes=classes,
-            on_allowed_literal=self._count if allow else None,
-        )
+    private = leak.Denylist.load_optional(source)
+    if private is not None:
+        return private, None
+    return (
+        leak.Denylist.empty(),
+        f"Add one term per line to {location()}. Built-in secret checks still run.",
+    )
 
 
 def with_report[**P](

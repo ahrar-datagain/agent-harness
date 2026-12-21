@@ -1043,8 +1043,6 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
         cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
-    ruleset = scan.ruleset(ws)
-
     report = land.land_branch(
         config,
         ws,
@@ -1082,7 +1080,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             work_id=opts.work_id,
             landed_sha=report["landed_sha"],
             allow_cross_thread=True,
-            ruleset=ruleset,
+            ruleset=scan.ruleset(ws),
             require_proof=opts.require_proof,
             require_walkthrough=opts.require_walkthrough,
             require_evaluator=opts.require_evaluator,
