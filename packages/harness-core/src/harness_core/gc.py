@@ -387,7 +387,11 @@ def cleanup_worktrees_and_branches(
         claims, _ = radar.active_claims(cfg, ws)
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
-        unsafe = unknown or not snap["complete"] or bool(repo.get("unknown_claims"))
+        unsafe = (
+            unknown
+            or not parity.full_inventory(snap)
+            or bool(repo.get("unknown_claims"))
+        )
         registrations: dict[Path, Path] | None = None
         for wt in candidate_trees:
             path = Path(wt["path"])
@@ -725,7 +729,7 @@ def run_gc(
     inventory = snap["leftovers"]
     if apply and wt_branch_report:
         inventory = parity.leftovers_snapshot(config, ws, now=int(ts))
-    errors = not inventory["complete"]
+    errors = not parity.full_inventory(inventory)
     repair_failed = bool(
         requested
         and (

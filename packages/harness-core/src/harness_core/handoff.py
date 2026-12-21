@@ -84,6 +84,8 @@ def safe_point(
     carry: Sequence[str] = (),
 ) -> Row:
     """Evaluate the same collected snapshot for --check and --lead. No I/O."""
+    from harness_core.parity import full_inventory
+
     me = state["thread_id"]
     problems: set[tuple[str, str]] = {
         ("state_unavailable", key) for key in state["unavailable"]
@@ -128,7 +130,7 @@ def safe_point(
         if i["code"] not in ("no_repositories", "parity_no_repositories")
     ]
     if parity["repos"] or issues:
-        if not parity["complete"]:
+        if not full_inventory(parity):
             problems.add(("parity_unknown", "workspace"))
         if not parity["ready"] and not issues:
             problems.add(("parity_not_ready", "workspace"))

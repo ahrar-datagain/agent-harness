@@ -27,7 +27,7 @@ def git(repo: Path, *args: str, data: str = "") -> str:
         input=data,
         capture_output=True,
         text=True,
-        timeout=8,
+        timeout=60 if args[0] == "fast-import" else 8,
         check=True,
     ).stdout.strip()
 
@@ -481,6 +481,149 @@ def test_directory_sampling_and_hook_cost(
         )
 
 
+def add_topics(repo: Path, start: str, first: int, end: int) -> None:
+    stamp = int(git(repo, "log", "-1", "--format=%ct", start)) + 1
+    records = "".join(
+        f"commit refs/heads/topic-{i}\ncommitter Writer <writer@example.org> {stamp} +0000\ndata 4\ntest\nfrom {start}\nM 100644 inline file-{i}\ndata 7\nchange\n\n"
+        for i in range(first, end)
+    )
+    git(repo, "fast-import", "--quiet", data=records)
+
+
+def test_orientation_avoids_topic_history(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    counts: dict[str, set[int]] = {"brief": set(), "radar": set(), "hook": set()}
+    sizes: dict[int, set[int]] = {1: set(), 1000: set()}
+    for tips in sizes:
+        repo = init(tmp_path / f"repo-{tips}")
+        fork = git(repo, "rev-parse", "HEAD")
+        stamp = int(git(repo, "log", "-1", "--format=%ct")) + 1
+        add_topics(repo, fork, 0, tips)
+        for previous, age in [(0, 100), (100, 10000)]:
+            parent = git(repo, "rev-parse", "HEAD")
+            records = "".join(
+                f"commit refs/heads/main\ncommitter Writer <writer@example.org> {stamp} +0000\ndata 4\nline\n"
+                + (f"from {parent}\n" if i == previous else "")
+                + f"M 100644 inline a\ndata 5\n{i:04d}\n\n"
+                for i in range(previous, age)
+            )
+            git(repo, "fast-import", "--quiet", data=records)
+            git(repo, "read-tree", "HEAD")
+            (repo / "a").write_text(f"{age - 1:04d}\n")
+            git(repo, "update-ref", LINE, "HEAD")
+            with patch.object(
+                parity, "_patch_ids", wraps=getattr(parity, "_patch_ids")
+            ) as ids:
+                for command in counts:
+                    with patch("subprocess.Popen", wraps=subprocess.Popen) as proc:
+                        if command == "hook":
+                            radar.build_brief(cfg, repo, advisory=True)
+                        else:
+                            assert (
+                                harness_cli.main([command, "--workspace", str(repo)])
+                                == 0
+                            )
+                            output = capsys.readouterr().out
+                            if command == "brief":
+                                assert output.strip()
+                                sizes[tips].add(len(output.encode()))
+                    argv = [call.args[0] for call in proc.call_args_list]
+                    counts[command].add(len(argv))
+                    assert not any(
+                        arg in ("patch-id", "diff-tree", "merge-base", "--boundary")
+                        or arg.startswith("--merged=")
+                        for cmd in argv
+                        for arg in cmd
+                    ), argv
+                ids.assert_not_called()
+                assert (
+                    harness_cli.main(
+                        ["radar", "--check", "--json", "--workspace", str(repo)]
+                    )
+                    == 3
+                )
+                full = json.loads(capsys.readouterr().out)["leftovers"]
+                assert full["complete"] and full["topic_comparison"] == "requested"
+                assert len(full["repos"][0]["branches"]) == tips + 1
+                ids.assert_called_once()
+                assert len(ids.call_args.args[1]) == tips + age
+    print("orientation Git calls", counts, "brief byte counts", sizes)
+    assert all(len(values) == 1 and min(values) > 0 for values in counts.values())
+    assert all(len(values) == 1 for values in sizes.values())
+
+
+def test_orientation_retains_evidence_without_authorizing_cleanup(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    git(repo, "branch", "unused")
+    head = git(repo, "rev-parse", "HEAD")
+    (wt / "a").write_text("held\n")
+    radar.claim_paths(cfg, wt, ACTOR, ["a"])
+    for command in ("brief", "radar"):
+        assert harness_cli.main([command, "--workspace", str(repo), "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        inventory = data.get("snapshot", data)["leftovers"]
+        assert inventory["complete"] and not inventory["compact_directories"]
+        state = inventory["repos"][0]
+        assert state["dirty"][0]["owners"] == ["writer"]
+        assert state["worktrees"][0]["owners"] == ["writer"]
+        assert all(
+            row["merge_kind"] == "unknown" and not row["safe_to_remove"]
+            for row in state["branches"] + state["worktrees"]
+        )
+        assert inventory["topic_comparison"] == "not_requested"
+    (wt / "a").write_text("initial\n")
+    radar.release_paths(cfg, wt, ACTOR.thread_id, ["a"])
+    _, view = radar.build_brief(cfg, repo)
+    ordinary = gc.cleanup_worktrees_and_branches(
+        repo, config=cfg, snapshot=view["leftovers"], apply=True
+    )
+    assert ordinary["skipped_worktrees"] and ordinary["skipped_branches"]
+    assert not ordinary["removed_worktrees"] and not ordinary["deleted_branches"]
+    for branch in ("topic", "unused"):
+        report = gc.cleanup_worktrees_and_branches(
+            repo,
+            config=cfg,
+            snapshot=view["leftovers"],
+            apply=True,
+            only_repo=repo,
+            only_branch=branch,
+            landed_branch_oid=head,
+            landed_head_oid=head,
+        )
+        assert not report["removed_worktrees"] and not report["deleted_branches"]
+        assert report["skipped_branches"]
+    assert wt.exists() and git(repo, "branch", "--list", "unused")
+
+
+def test_orientation_cannot_approve_handoff(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core import handoff
+
+    clean = init(tmp_path / "clean")
+    _, view = radar.build_brief(cfg, clean)
+    state: dict[str, Any] = dict(
+        thread_id="writer",
+        unavailable=[],
+        threads=[],
+        locks=[],
+        migrations=[],
+        work=[],
+        parity=view["leftovers"],
+    )
+    assert view["leftovers"]["complete"] and view["leftovers"]["ready"]
+    with patch.object(radar, "snapshot", return_value=view):
+        assert not gc.run_gc(cfg, clean, check_parity=True)["ok"]
+    assert not handoff.safe_point(state)["safe"]
+    state["parity"] = snapshot(cfg, clean)
+    assert handoff.safe_point(state)["safe"]
+
+
 def test_distinct_patch_comparisons_are_batched(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
@@ -490,11 +633,7 @@ def test_distinct_patch_comparisons_are_batched(
     git(repo, "update-ref", LINE, "HEAD")
     counts: list[int] = []
     for first, end in [(0, 1), (1, 250)]:
-        records = "".join(
-            f"commit refs/heads/topic-{i}\ncommitter Writer <writer@example.org> 1600000000 +0000\ndata 4\ntest\nfrom {start}\nM 100644 inline file-{i}\ndata 7\nchange\n\n"
-            for i in range(first, end)
-        )
-        git(repo, "fast-import", "--quiet", data=records)
+        add_topics(repo, start, first, end)
         with patch("subprocess.Popen", wraps=subprocess.Popen) as proc:
             inventory = snapshot(cfg, repo)
         counts.append(proc.call_count)

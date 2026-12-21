@@ -510,6 +510,7 @@ def _scan(
     cutoff: int,
     now: int,
     advisory: bool,
+    compare_topics: bool,
 ) -> Row:
     name = repo.name
     prefix = "" if repo == ws else name + "/"
@@ -693,7 +694,7 @@ def _scan(
                     "refs/heads",
                 ).splitlines()
             }
-            if base and not advisory
+            if base and compare_topics
             else set()
         )
         protected = PROTECTED_BRANCHES | {branch.removeprefix("refs/heads/")}
@@ -705,7 +706,7 @@ def _scan(
                 base,
                 {v for k, v in heads.items() if k not in merged and k not in protected},
             )
-            if base and not advisory
+            if base and compare_topics
             else set()
         )
 
@@ -714,7 +715,7 @@ def _scan(
                 return "merged"
             if heads.get(b) in matches:
                 return "advisory_patch_equivalent"
-            return "unmerged" if base else "unknown"
+            return "unmerged" if base and compare_topics else "unknown"
 
         owners = defaultdict[tuple[str, str], list[str]](list)
         live = defaultdict[str, set[str]](set)
@@ -892,7 +893,11 @@ def leftovers_snapshot(
     claims: Sequence[radar.ClaimRecord] | None = None,
     lease_minutes: int | None = None,
     advisory: bool = False,
+    compare_topics: bool = True,
 ) -> Row:
+    # Hooks never walk topic history, even if a caller requests comparisons.
+    compare_topics = compare_topics and not advisory
+    comparison = "requested" if compare_topics else "not_requested"
     try:
         ws = radar.canonical_workspace(checked_workspace(workspace))
     except UnsafeCheckout as exc:
@@ -903,6 +908,7 @@ def leftovers_snapshot(
             "regenerable_dirs": [],
             "display_limit": DEFAULT_DISPLAY_LIMIT,
             "compact_directories": advisory,
+            "topic_comparison": comparison,
             "ready": False,
             "complete": False,
             "issues": [exc.issue()],
@@ -947,7 +953,7 @@ def leftovers_snapshot(
     records = claims
 
     def scan(repo: Path) -> Row:
-        return _scan(repo, ws, settings, records, cutoff, ts, advisory)
+        return _scan(repo, ws, settings, records, cutoff, ts, advisory, compare_topics)
 
     if len(repos) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
@@ -982,6 +988,7 @@ def leftovers_snapshot(
         "display_limit": settings["display_limit"],
         "regenerable_dirs": settings["regenerable_dirs"],
         "compact_directories": advisory,
+        "topic_comparison": comparison,
         "ready": not issues and not advisory,
         "complete": not advisory
         and not any(
@@ -990,6 +997,18 @@ def leftovers_snapshot(
         "issues": issues,
         "repos": result,
     }
+
+
+def full_inventory(snapshot: Row) -> bool:
+    """Only a successful full read can support cleanup or a handoff.
+
+    Older snapshots always requested comparisons unless they were advisory,
+    in which case they already report complete=False.
+    """
+    return (
+        snapshot["complete"]
+        and snapshot.get("topic_comparison", "requested") == "requested"
+    )
 
 
 def describe(issue: Row, *, full: bool = False) -> str:

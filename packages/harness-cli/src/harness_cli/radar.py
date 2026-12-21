@@ -309,7 +309,7 @@ def run_radar(argv: Sequence[str]) -> int:
         return 0
 
     # status / who (no paths)
-    snap = radar.snapshot(config, ws, self_thread=actor.thread_id)
+    snap = radar.snapshot(config, ws, self_thread=actor.thread_id, compare_topics=check)
     if as_json:
         if not check:
             snap["leftovers"] = parity.display_snapshot(snap["leftovers"])

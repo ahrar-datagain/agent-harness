@@ -7,6 +7,14 @@ unresolved hygiene or parity findings. A failed repair exits nonzero. `harness d
 Exit 3 means action is required. All comparisons use local Git refs. Refresh
 those refs separately before relying on them for a release.
 
+For a quick overview, `harness brief` and plain `harness radar` list
+branches and linked checkouts without walking topic history. Their JSON
+reports `topic_comparison="not_requested"`. An unexamined branch has
+`merge_kind="unknown"` and cannot authorize cleanup. A true `complete`
+means the requested inventory succeeded. Run `harness radar --check`
+for the full comparison (`topic_comparison="requested"`). Cleanup and
+handoff decisions require a full inventory.
+
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout
 identity cannot account for two copies of the same file. Age is estimated

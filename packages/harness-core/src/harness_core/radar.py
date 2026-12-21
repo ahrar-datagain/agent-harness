@@ -1220,6 +1220,7 @@ def snapshot(
     *,
     self_thread: str | None = None,
     include_scratch: bool = True,
+    compare_topics: bool = True,
     use_scratch_cache: bool = False,
     advisory: bool = False,
     shm_root: Path = Path("/dev/shm"),
@@ -1239,6 +1240,7 @@ def snapshot(
         claims=records,
         lease_minutes=int(cfg["lease_minutes"]),
         advisory=advisory,
+        compare_topics=compare_topics,
     )
     repos = [
         RepoStatus(
@@ -1531,6 +1533,7 @@ def build_brief(
         workspace,
         self_thread=self_thread,
         include_scratch=True,
+        compare_topics=False,
         use_scratch_cache=use_scratch_cache,
         advisory=advisory,
         shm_root=shm_root,
