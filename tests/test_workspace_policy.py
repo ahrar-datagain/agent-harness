@@ -53,7 +53,16 @@ def group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_all_readers_share_owner(group: Path) -> None:
     task = group.parent / "task"
-    for start in (group, group / "api", group / "api/src/nested", task, task / "api"):
+    docs = group / "docs" / "nested"
+    docs.mkdir(parents=True)
+    for start in (
+        group,
+        docs,
+        group / "api",
+        group / "api/src/nested",
+        task,
+        task / "api",
+    ):
         assert consult.load_policy(start).high_risk_paths == ("specific/",)
         assert ui_proof.load_ui_policy(start).require_walkthrough
         assert colophon_tickets.discover_project(start, saved="OTHER") == (
@@ -63,6 +72,35 @@ def test_all_readers_share_owner(group: Path) -> None:
         assert parity.policy(start)["enforce"] is False
         assert workspace_policy.load_section(start, "handoff") == {"age_minutes": 30}
         assert not workspace_policy.allow_private_names(start)
+
+
+@pytest.mark.parametrize("relative", ["task", "task/api"])
+def test_linked_sources_cannot_supply_a_missing_owner_policy(
+    group: Path, relative: str
+) -> None:
+    (group / ".harness.toml").unlink()
+    linked = group.parent / relative
+    for filename in (
+        ".harness-review.json",
+        ".harness-work.json",
+        ".agent-harness/config.toml",
+    ):
+        path = linked / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("invalid")
+    (linked / ".harness.toml").write_text('[leak]\nprivate_names="allow"')
+    assert workspace_policy.discover_policy(linked) is None
+    assert not workspace_policy.allow_private_names(linked)
+    assert workspace_policy.location(linked).shadowed == (linked / ".harness.toml",)
+    assert consult.load_policy(linked).source == "default"
+    assert ui_proof.load_ui_policy(linked).source == "default"
+    assert colophon_tickets.read_workspace_config(linked) == {}
+    if relative == "task":
+        docs = linked / "docs"
+        docs.mkdir()
+        assert not workspace_policy.allow_private_names(docs)
+    (group / "api/.harness.toml").write_text('[leak]\nprivate_names="allow"')
+    assert workspace_policy.allow_private_names(group.parent / "task/api")
 
 
 def test_container_shadows_whole_member_file_and_warns_once(

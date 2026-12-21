@@ -179,6 +179,15 @@ def test_linked_folder_and_child(
         assert harness_cli.main(["land-check", "--workspace", str(ws), rel]) == 0
         assert capsys.readouterr().err == SUMMARY + "1\n"
 
+    # Neither a task mirror nor the incoming branch can opt in for its owner.
+    policy.unlink()
+    for ws, rel in ((task, "api/note.txt"), (child, "note.txt")):
+        (ws / ".harness.toml").write_text(ALLOW)
+        assert harness_cli.main(["land-check", "--workspace", str(ws), rel]) == 3
+        out = capsys.readouterr()
+        assert "workspace_policy_shadowed" in out.err and SUMMARY not in out.err
+        assert "denylist:L1" in out.out
+
 
 def test_landing_uses_destination_policy(
     repo: Path, capsys: pytest.CaptureFixture[str]

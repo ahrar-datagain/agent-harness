@@ -12,6 +12,13 @@ Existing `.harness-review.json`, `.harness-work.json` and
 `.agent-harness/config.toml` files can supply missing sections at the
 owning location. Use one spelling of each setting.
 
+Upgrade the installed harness and any checkout-local commands before adding
+new settings to the shared file. Test the proposed file with
+`harness doctor --workspace .` on each supported build before activating it.
+If you roll back, restore the previous policy file first, then the previous
+harness build. A linked checkout cannot supply its own policy when the
+owner has none.
+
 ## Select the rules
 
 - `[work]` accepts a ticket project key in `project`. The explicit project

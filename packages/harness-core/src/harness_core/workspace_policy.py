@@ -74,7 +74,8 @@ def _present(candidate: Path) -> bool:
     return True
 
 
-def _roots(start: Path) -> tuple[Path, ...]:
+def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """Return policy owners separately from mirrors that are diagnostic only."""
     from harness_core import radar
 
     if start.is_file():
@@ -83,36 +84,44 @@ def _roots(start: Path) -> tuple[Path, ...]:
     if repo is not None:
         canonical = radar.canonical_workspace(repo)
         owner = radar.resolve_workspace(canonical)
-        return tuple(dict.fromkeys((owner, canonical, repo)))
-    canonical = radar.canonical_workspace(start)
-    if canonical != start:
-        if any(
-            radar.canonical_workspace(child).parent != canonical
-            for child in radar.discover_repos(start)
-        ):
-            raise HarnessError("workspace_policy_ambiguous", detail={"file": _FILENAME})
-        return canonical, start
-    # A subdirectory of a plain container has no enclosing Git root.
-    for parent in start.parents:
-        if parent == Path.home() or parent.parent == parent or parent == Path("/tmp"):
+        mirrors = (repo,) if repo != canonical else ()
+        return tuple(dict.fromkeys((owner, canonical))), mirrors
+    # A plain subdirectory may belong to a linked task folder. Its mirror
+    # never becomes authoritative, even if the owner has no policy at all.
+    for folder in (start, *start.parents):
+        if folder == Path.home() or folder.parent == folder or folder == Path("/tmp"):
             break
-        if _present(parent / _FILENAME) and (
-            (parent / "t3.json").is_file() or radar.discover_repos(parent)
+        canonical = radar.canonical_workspace(folder)
+        if canonical != folder:
+            if any(
+                radar.canonical_workspace(child).parent != canonical
+                for child in radar.discover_repos(folder)
+            ):
+                raise HarnessError(
+                    "workspace_policy_ambiguous", detail={"file": _FILENAME}
+                )
+            return (canonical,), tuple(dict.fromkeys((folder, start)))
+        if (
+            folder != start
+            and _present(folder / _FILENAME)
+            and ((folder / "t3.json").is_file() or radar.discover_repos(folder))
         ):
-            return parent, start
-    return (start,)
+            return (folder,), (start,)
+    return (start,), ()
 
 
 def shadow_warning(shadowed: tuple[Path, ...]) -> str:
     names = ", ".join(quote(f"{p.parent.name}/{p.name}") for p in shadowed)
-    return f"workspace_policy_shadowed file={names} using owning workspace {_FILENAME}"
+    return f"workspace_policy_shadowed file={names} using owning workspace policy"
 
 
-def _shadowed(chosen: Path, candidate: Path) -> bool:
+def _shadowed(chosen: Path | None, candidate: Path) -> bool:
     # T3 can expose the owner's file through a link in its task folder.
     # Compare identity only. Never open a lower-priority file for parsing.
     if not _present(candidate):
         return False
+    if chosen is None:
+        return True
     try:
         return not candidate.samefile(chosen)
     except OSError:
@@ -137,12 +146,13 @@ def location(workspace: Path) -> Location:
     scope = _invocation.get()
     if scope is not None and start in scope.locations:
         return scope.locations[start]
-    roots = _roots(start)
+    roots, mirrors = _roots(start)
     files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
     # from a lower-priority checkout or its legacy sidecars.
-    shadowed = tuple(p for p in files[1:] if path and _shadowed(path, p))
+    alternatives = files[1:] + tuple(root / _FILENAME for root in mirrors)
+    shadowed = tuple(p for p in alternatives if _shadowed(path, p))
     result = Location((path.parent,) if path else roots, path, shadowed)
     if scope is not None:
         scope.locations[start] = result
