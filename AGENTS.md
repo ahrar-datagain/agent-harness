@@ -75,4 +75,5 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
+5. After the push, read CI for the pushed commit (`gh run list --commit <sha>`). Install only from a commit whose run is green.
+6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
