@@ -23,14 +23,14 @@ def _sync(path: Path) -> None:
         os.fsync(fd)
 
 
-def _copy(source: Path, destination: Path, *, preserve_links: bool = False) -> None:
+def copy_tree(source: Path, destination: Path, *, preserve_links: bool = False) -> None:
     """Populate an exclusively created root. Only the owner may retire the root."""
     for path in source.iterdir():
         target = destination / path.name
         info = path.lstat()
         if stat.S_ISDIR(info.st_mode):
             target.mkdir(mode=0o700)
-            _copy(path, target, preserve_links=preserve_links)
+            copy_tree(path, target, preserve_links=preserve_links)
         elif stat.S_ISREG(info.st_mode):
             files.atomic_write(target, tree.read(path, info), mode=info.st_mode & 0o777)
         elif preserve_links and stat.S_ISLNK(info.st_mode):
@@ -165,7 +165,7 @@ def _prepare(
         if backup and pending.cross:
             target = files.ensure_private_dir(dest.private / "backups") / name
             target.mkdir(mode=0o700)
-            _copy(dest.path, target, preserve_links=True)
+            copy_tree(dest.path, target, preserve_links=True)
             if not _same_backup(dest.path, target):
                 raise HarnessError("skill_backup_conflict")
         if dest.mode == "link":
@@ -190,7 +190,7 @@ def _prepare(
     )
     try:
         if identity.mode == "copy":
-            _copy(dest.source, stage)
+            copy_tree(dest.source, stage)
         _sync(work)
     except BaseException:
         abort(dest, record)

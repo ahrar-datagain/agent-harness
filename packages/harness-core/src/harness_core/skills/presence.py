@@ -67,9 +67,7 @@ def _locations(
     return modes
 
 
-def _sources(
-    root: Path, spec: manifest.Manifest, visit: Visit
-) -> dict[str, str | None]:
+def sources(root: Path, spec: manifest.Manifest, visit: Visit) -> dict[str, str | None]:
     issues = {
         name: visit.compare(root / "skills" / name, spec.release_id, rows)
         for name, rows in spec.skills.items()
@@ -238,7 +236,7 @@ def _process(
             old = identify(dest.path)
 
             def verify_source() -> None:
-                if any(_sources(dest.source.parents[1], spec, visit).values()):
+                if any(sources(dest.source.parents[1], spec, visit).values()):
                     raise HarnessError("skill_source_changed")
 
             if checkout:
@@ -422,7 +420,7 @@ def check(
         return Report(None, (), 0, "unverifiable")
     evidence = external(ownership)
     visit = Visit(None if repair else snapshot, clock, checkout=checkout)
-    issues = _sources(root, spec, visit)
+    issues = sources(root, spec, visit)
     listing: dict[tuple[Home, str], Outcome] = {}
     for probe in discoveries:
         if probe.release_id == pin:

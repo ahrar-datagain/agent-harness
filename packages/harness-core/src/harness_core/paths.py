@@ -284,6 +284,17 @@ class HarnessPaths:
     def user_guard_client(self) -> Path:
         return self.data / "bin" / "harness-guard"
 
+    @property
+    def skill_releases_dir(self) -> Path:
+        """Skill bundles, one folder per manifest digest. Beside the runtime, because a bundle must outlive a
+        prefix that is backed up and restored whole."""
+        return self.data / "skill-releases"
+
+    @property
+    def skill_revisions_dir(self) -> Path:
+        """One record per released revision, naming the digest of the bundle it shipped."""
+        return self.data / "skill-revisions"
+
     # --- runtime --------------------------------------------------------------------------------------------------
     def require_runtime(self) -> Path:
         """The runtime directory, or ``paths_runtime_dir_unset`` (Linux without ``XDG_RUNTIME_DIR``)."""

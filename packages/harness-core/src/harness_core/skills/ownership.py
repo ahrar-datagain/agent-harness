@@ -440,15 +440,13 @@ class Destination:
         return identity.target is not None and self.approved_link(identity.target)
 
 
-def retired(
-    state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
-) -> dict[Path, set[str]]:
-    """Index only checkout receipts for the requested physical homes.
+def records(state: Path) -> dict[str, Receipt]:
+    """Read every receipt in one pass over the state folder, by destination key.
 
-    Each candidate is read again under its destination lock before any change.
-    Old receipts had no checkout tag, so only this checkout can retire those.
+    A receipt that fails the usual checks has no trustworthy name and is left
+    out. Its destination reports the failure when it is read on its own.
     """
-    result: dict[Path, set[str]] = {}
+    result: dict[str, Receipt] = {}
     try:
         with tree.directory(state, owned=True) as parent:
             keys = os.listdir(parent)
@@ -460,11 +458,22 @@ def retired(
         try:
             record = _stored(state / key)
         except HarnessError:
-            # No trustworthy name for retirement. Active destinations report
-            # their own failure when read under the destination lock.
             continue
-        if not record:
-            continue
+        if record and record.destination_key == key:
+            result[key] = record
+    return result
+
+
+def retired(
+    state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
+) -> dict[Path, set[str]]:
+    """Index only checkout receipts for the requested physical homes.
+
+    Each candidate is read again under its destination lock before any change.
+    Old receipts had no checkout tag, so only this checkout can retire those.
+    """
+    result: dict[Path, set[str]] = {}
+    for key, record in records(state).items():
         name = record.skill
         if name in active or record.identity.mode != "link":
             continue

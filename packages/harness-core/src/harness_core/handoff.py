@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from harness_core import (
     files,
+    installation,
     locks,
     paths,
     radar,
@@ -413,29 +414,7 @@ def _evidence(
 
 def runtime_revision(config: paths.HarnessPaths, source: Path | None) -> Row:
     """Compare the managed launcher with harness source, independently of the caller's venv."""
-    revision: str | None = None
-    reason = "unmanaged_launcher"
-    try:
-        launcher = (config.home / ".local/bin/harness").resolve(strict=True)
-        install = launcher.parent.parent
-        if (
-            launcher.is_file()
-            and launcher.parent.name == "bin"
-            and install.parent == (config.data / "runtime").resolve()
-        ):
-            # Hook registrations pin this directory across in-place upgrades.
-            release = files.read_state(install / "release.json")
-            value = (
-                release.get("installed_revision") if isinstance(release, dict) else None
-            )
-            if isinstance(value, str) and re.fullmatch(
-                "(?:[0-9a-f]{40}|[0-9a-f]{64})", value
-            ):
-                revision = value
-            else:
-                reason = "installed_revision_unavailable"
-    except OSError, HarnessError:
-        reason = "runtime_unreadable"
+    _, revision, reason = installation.installed(config)
     head = None
     if source and (source / ".git").exists():
         git = subprocess.run(

@@ -4,9 +4,10 @@ import hashlib
 import os
 import stat
 import unicodedata
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Self
 
 from harness_core.errors import HarnessError
 
@@ -55,8 +56,52 @@ def leftover(name: str, mode: int) -> bool:
     )
 
 
-def children(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]]:
-    for name in os.listdir(fd):
+class Budget:
+    """What a tree may hold before it is certainly larger than a release's inventory."""
+
+    def __init__(self, entries: int, size: int) -> None:
+        self.entries = entries
+        self.size = size
+
+    @classmethod
+    def of(cls, files: Iterable[tuple[str, int]]) -> Self:
+        """Allow each listed file, each folder that holds one, and their total bytes."""
+        folders: set[str] = set()
+        count = size = 0
+        for rel, length in files:
+            count += 1
+            size += length
+            parts = rel.split("/")[:-1]
+            folders.update(
+                "/".join(parts[:depth]) for depth in range(1, len(parts) + 1)
+            )
+        return cls(count + len(folders), size)
+
+    def spend(self, info: os.stat_result) -> None:
+        self.entries -= 1
+        if self.entries < 0:
+            raise HarnessError("skill_tree_entries")
+        if stat.S_ISREG(info.st_mode):
+            self.size -= info.st_size
+            if self.size < 0:
+                raise HarnessError("skill_tree_bytes")
+
+
+def _names(fd: int, lazy: bool) -> Generator[str]:
+    if not lazy:
+        # A complete listing first: a caller may remove entries while it iterates.
+        yield from os.listdir(fd)
+        return
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            yield entry.name
+
+
+def children(
+    fd: int, *, checkout: bool, lazy: bool = False
+) -> Generator[tuple[str, os.stat_result]]:
+    """``lazy`` reads the folder as it goes, so a walk can stop inside a huge one."""
+    for name in _names(fd, lazy):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if not checkout or not leftover(name, info.st_mode):
             yield name, info
@@ -68,14 +113,21 @@ def inventory(
     checkout: bool = False,
     nested_git: list[str] | None = None,
     folders: set[str] | None = None,
+    budget: Budget | None = None,
 ) -> dict[str, os.stat_result]:
-    """Include dotfiles, refuse links/special files and ambiguous portable names."""
+    """Include dotfiles, refuse links/special files and ambiguous portable names.
+
+    With a budget the walk stops at the first entry or byte beyond it, however
+    large the tree is. Without one it visits every entry.
+    """
     result: dict[str, os.stat_result] = {}
 
     def walk(fd: int, prefix: str) -> None:
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(fd, checkout=checkout):
+        for name, info in children(fd, checkout=checkout, lazy=budget is not None):
+            if budget is not None:
+                budget.spend(info)
             if name.casefold() in names or not valid_path(name):
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())
