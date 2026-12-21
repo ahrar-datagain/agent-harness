@@ -206,18 +206,23 @@ def _usage(value: JSON, now: datetime) -> Report | None:
         # Never pass free-form labels, links, messages or credential metadata through.
         kind = row.get("kind")
         window["kind"] = kind if kind in ("weekly", "monthly", "session") else "other"
-        if "id" in row:
+        if row.get("id") is not None:
             window["id"] = _token(row["id"])
-        if "resetsAt" in row:
+        if row.get("resetsAt") is not None:
             window["resetsAt"] = _timestamp(row["resetsAt"]).isoformat()
         windows.append(window)
+    unavailable = usage.get("unavailable")
+    if unavailable is not None and not isinstance(unavailable, (bool, dict)):
+        raise ValueError
     return {
         "checked_at": checked.isoformat(),
         "age_seconds": int((now - checked).total_seconds()),
         "windows": windows,
-        "needs_access": _flag(usage, "needsUsageAccess"),
-        "zero_spend_cap": _flag(usage, "zeroSpendCap"),
-        "unavailable": "unavailable" in usage,
+        "needs_access": usage.get("needsUsageAccess") is not None
+        and _flag(usage, "needsUsageAccess"),
+        "zero_spend_cap": usage.get("zeroSpendCap") is not None
+        and _flag(usage, "zeroSpendCap"),
+        "unavailable": unavailable is True or isinstance(unavailable, dict),
     }
 
 
@@ -421,8 +426,20 @@ class _Provider:
     def inventory(self) -> Report:
         rows: list[Report] = []
         if not self.problem:
-            for line in sorted(self.lines):
-                rows.append({"line": line, **self.choose(line, None)})
+            for line, members in sorted(self.lines.items()):
+                # The reserved selector only follows a provider's explicit flag.
+                if all(m.legacy for m in members):
+                    rows.append(
+                        {"line": line, "status": "retired", "ok": True, "target": None}
+                    )
+                elif line == "default" and not any(
+                    m.default and not m.legacy for m in members
+                ):
+                    rows.append(
+                        {"line": line, "status": "reserved", "ok": True, "target": None}
+                    )
+                else:
+                    rows.append({"line": line, **self.choose(line, None)})
         return (
             self.metadata()
             | {

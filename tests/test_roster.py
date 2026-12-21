@@ -641,3 +641,56 @@ def test_version_aliases_explain_line_but_never_become_pins(
         assert result["model_line"] == "sky" and result["current_model"] == "sky-2.1"
         assert result["candidates"] == ["sky"] and alias in result["hint"]
     assert cli(capsys, "resolve", "north/blue")["target"]["model"] == "sky-2.1"
+
+
+def test_retired_and_reserved_lines_are_informational(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(home, model("sky-1"), model("retired-2", isLegacy=True), model("default"))
+    provider = cli(capsys)["providers"][0]
+    rows = {r["line"]: r for r in provider["lines"]}
+    assert provider["ok"] and rows["sky"]["target"]["model"] == "sky-1"
+    assert rows["retired"]["status"] == "retired" and rows["retired"]["target"] is None
+    assert rows["default"]["status"] == "reserved" and rows["default"]["target"] is None
+    assert harness_cli.main(["roster"]) == 0
+    text = capsys.readouterr().out
+    assert "retired" in text and "reserved" in text
+    assert cli(capsys, "resolve", "north/default", rc=1)["code"] == "default_missing"
+    assert cli(capsys, "resolve", "north/retired", rc=1)["code"] == "line_legacy"
+    snapshot(home, model("default"), model("sky-2", isDefault=True))
+    assert cli(capsys, "resolve", "north/default")["target"]["model"] == "sky-2"
+    assert cli(capsys)["providers"][0]["lines"][0]["status"] == "reserved"
+
+
+@pytest.mark.parametrize(
+    ("unavailable", "expected"),
+    [
+        (False, False),
+        (None, False),
+        (True, True),
+        ({"reason": "probeFailed", "message": "OMITTED_METADATA"}, True),
+    ],
+)
+def test_optional_usage_values(
+    home: Path, capsys: Capture, unavailable: object, expected: bool
+) -> None:
+    snapshot(
+        home,
+        model("sky-1"),
+        usageLimits={
+            "checkedAt": stamp(),
+            "windows": [
+                {"kind": "monthly", "id": None, "resetsAt": None, "usedPercent": 0}
+            ],
+            "unavailable": unavailable,
+            "zeroSpendCap": None,
+            "needsUsageAccess": None,
+        },
+    )
+    usage = cli(capsys)["providers"][0]["usage"]
+    assert usage["windows"] == [{"kind": "monthly", "usedPercent": 0}]
+    assert not usage["needs_access"] and not usage["zero_spend_cap"]
+    assert usage["unavailable"] is expected
+    assert harness_cli.main(["roster"]) == 0
+    text = capsys.readouterr().out
+    assert "0% used" in text and ("usage probe unavailable" in text) is expected

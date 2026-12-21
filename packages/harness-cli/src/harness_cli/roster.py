@@ -56,6 +56,8 @@ def _header(row: Report) -> str:
 
 
 def _line(row: Report) -> str:
+    if row.get("status") in ("retired", "reserved"):
+        return f"{row['line']} · {row['status']}"
     if not row["ok"]:
         return f"{row['line']} · {_problem(row, listing=True)}"
     effort = "no effort control"
