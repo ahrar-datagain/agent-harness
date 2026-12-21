@@ -17,8 +17,8 @@ from typing import Literal
 from harness_core.errors import HarnessError
 from harness_core.paths import safe_name
 
-from . import bundle, ownership, tree
-from .manifest import Manifest
+from . import bundle, manifest, ownership, tree
+from .manifest import DIGEST, Manifest
 from .ownership import Destination, Receipt, identify
 from .report import Home
 from .snapshot import Visit
@@ -182,36 +182,98 @@ class _Survey:
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
         self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
-        self.checkouts: dict[Path, bool] = {}
+        # Per digest: why the store's folder of that name is not that bundle, or None if it is.
+        self.bundles: dict[str, str | None] = {}
+        if (
+            reference.manifest is not None
+            and reference.release_id is not None
+            and reference.root == store.root(reference.release_id)
+        ):
+            # The reference was verified whole before this run began.
+            self.bundles[reference.release_id] = None
 
     def bundle_of(self, path: Path, name: str) -> str | None:
-        """The bundle a path lies in, if it is exactly that bundle's folder for this skill."""
+        """The digest a path names, if it has the form of a bundle's folder for this skill.
+
+        Only the form is judged here: a digest directly under the store's root
+        and the expected name. `unverified` says whether the folder is that bundle.
+        """
         version = path.parent.parent
         if (
             path.name == name
             and path.parent.name == "skills"
             and version.parent == self.store.releases
-            and _plain(version.name)
+            and DIGEST.fullmatch(version.name)
         ):
             return version.name
         return None
 
-    def in_checkout(self, path: Path) -> bool:
-        """True for ``<root>/skills/<name>`` where the root is a working copy of the harness."""
-        if path.parent.name != "skills":
-            return False
-        root = path.parent.parent
-        if root not in self.checkouts:
-            self.checkouts[root] = (
-                os.path.lexists(root / ".git")
-                and (root / "packages/harness-core").is_dir()
-                and (root / "skills/manifest.json").is_file()
-            )
-        return self.checkouts[root]
+    def unverified(self, release_id: str) -> str | None:
+        """Why the store's folder under this digest is not the bundle its name claims, else None.
 
-    def harness_link(self, path: Path, name: str) -> bool:
+        A bundle is what its manifest says, and its manifest must hash to the
+        folder's name. One small read per digest and run, through handles that
+        follow no link.
+        """
+        if release_id not in self.bundles:
+            try:
+                manifest.load(self.store.root(release_id), release_id)
+            except HarnessError as failure:
+                self.bundles[release_id] = failure.code
+            else:
+                self.bundles[release_id] = None
+        return self.bundles[release_id]
+
+    def previewed(self, where: Path, name: str) -> bool:
+        """True for this skill's folder in the tree given as the reference with ``--release-root``."""
+        found = self.reference
+        return (
+            found.source == "candidate"
+            and found.root is not None
+            and where == found.root / "skills" / name
+        )
+
+    def origin(
+        self, where: Path, name: str, text: str, held: Receipt | None, present: bool
+    ) -> tuple[Kind, str | None, str | None]:
+        """Where a link comes from, decided before anything it leads to is opened.
+
+        Returns the kind, the bundle's digest, and for a link that is not read
+        the reason. A release link leads into a verified bundle of the store. A
+        checkout link is one that a record for this very destination names by
+        its text, or one into the tree given as the reference. What a place
+        looks like proves nothing, so every other link is some other link.
+        """
+        release_id = self.bundle_of(where, name)
+        if release_id is not None:
+            # A bundle that is gone is named by the link's text alone. Nothing is read.
+            issue = self.unverified(release_id) if present else None
+            if issue is None:
+                return "release_link", release_id, None
+            return "other_link", None, issue
+        if where.parent in self.folders:
+            # Another listed folder's own entry. That placement is listed in its own right.
+            return "other_link", None, None
+        if where.name == name:
+            named = held is not None and (
+                held.identity.target == text
+                or (
+                    held.pending is not None
+                    and held.pending.old is not None
+                    and held.pending.old.target == text
+                )
+            )
+            if named or self.previewed(where, name):
+                return "checkout_link", None, None
+        return "other_link", None, None
+
+    def known_link(self, path: Path, name: str) -> bool:
+        """True if a link under a name nothing else knows leads to that skill in a verified bundle or the reference tree."""
         where = Path(os.path.realpath(path))
-        return self.bundle_of(where, name) is not None or self.in_checkout(where)
+        release_id = self.bundle_of(where, name)
+        if release_id is not None:
+            return self.unverified(release_id) is None
+        return self.previewed(where, name)
 
     def compare(
         self, real: Path, name: str, checkout: bool
@@ -289,6 +351,7 @@ class _Survey:
         target: Path | None = None
         real: Path | None = None
         release_id: str | None = None
+        unread: str | None = None
         if unreadable:
             kind = "other"
         elif obj is None:
@@ -297,14 +360,8 @@ class _Survey:
             target = Path(os.path.normpath(folder / obj.target))
             resolved = Path(os.path.realpath(dest.path))
             real = resolved if os.path.lexists(resolved) else None
-            where = real or target
-            release_id = self.bundle_of(where, name)
-            kind = (
-                "release_link"
-                if release_id
-                else "checkout_link"
-                if self.in_checkout(where)
-                else "other_link"
+            kind, release_id, unread = self.origin(
+                real or target, name, obj.target, receipt, real is not None
             )
         elif obj.mode == "copy":
             real = dest.path
@@ -329,9 +386,12 @@ class _Survey:
             match, reason = "not_compared", "skill_tree_type"
         elif real is None:
             match = "target_missing"
-        elif kind == "other_link" and real.parent not in self.folders:
-            # Not ours to open. Only another listed home's own entry is read.
-            match, reason = "not_compared", "skill_target_foreign"
+        elif kind == "other_link" and (
+            unread is not None or real.parent not in self.folders or real.name != name
+        ):
+            # Not ours to open. Only another listed home's own entry of this
+            # name is read: a placement the listing compares in its own right.
+            match, reason = "not_compared", unread or "skill_target_foreign"
         else:
             match, reason = self.compare(real, name, kind == "checkout_link")
         return Placement(
@@ -359,8 +419,8 @@ def inventory(
     """List every placement of every known skill in the given homes, changing nothing.
 
     A skill is known if the reference release ships it, if a receipt names it,
-    or if a home entry links into a harness checkout or a bundle. Everything
-    else in a home is counted and never named.
+    or if a home entry links to it in a verified bundle or in the tree given as
+    the reference. Everything else in a home is counted and never named.
     """
     state = state_dir.resolve()
     records_reason: str | None = None
@@ -419,7 +479,7 @@ def inventory(
                 or key in unread
                 or (
                     stat.S_ISLNK(info.st_mode)
-                    and survey.harness_link(folder / name, name)
+                    and survey.known_link(folder / name, name)
                 )
             ):
                 names.add(name)

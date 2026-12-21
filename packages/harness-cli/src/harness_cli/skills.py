@@ -952,7 +952,10 @@ _WHY = {
     "skill_tree_path": "it holds an ambiguous file name",
     "skill_nested_git": "it holds its own Git history",
     "skill_tree_owner": "another user owns it",
-    "skill_target_foreign": "the link leads outside the agents' folders",
+    "skill_target_foreign": "no record and no bundle says what the link leads to, so it was not opened",
+    "skill_manifest_missing": "the folder it leads into has a bundle's name and no manifest, so it was not opened",
+    "skill_manifest_pin": "the folder it leads into has a bundle's name that its manifest does not match, so it was not opened",
+    "skill_manifest_invalid": "the folder it leads into has a bundle's name and an unreadable manifest, so it was not opened",
 }
 _RECORD = {
     "none": "no record",

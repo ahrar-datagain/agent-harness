@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 
 import pytest
 
@@ -309,6 +310,170 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
     }
 
 
+def reads(world: World, *homes: skills.Home) -> tuple[placements.Inventory, set[Path]]:
+    """One listing, and every file it read."""
+    with mock.patch.object(tree, "read", wraps=tree.read) as read:
+        result = world.list(*homes)
+    return result, {Path(call.args[0]) for call in read.call_args_list}
+
+
+def test_what_a_link_leads_to_is_identified_before_it_is_opened(world: World) -> None:
+    """Looking like a checkout or lying in the store proves nothing: digest, record and name do."""
+    home, other = world.home("mine"), world.home("other")
+    home.skills_dir.mkdir(parents=True)
+    other.skills_dir.mkdir(parents=True)
+    text = (world.root / "skills/example/SKILL.md").read_bytes()
+
+    def folder(path: Path) -> Path:
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_bytes(text)
+        return path
+
+    # A tree with everything a working copy of the harness has, which no record names.
+    (world.base / "alike/skills").mkdir(parents=True)
+    alike = as_checkout(world.base / "alike")
+    (alike / "skills/manifest.json").write_text("not a manifest")
+    cases = {
+        "another name in a tree that looks like a checkout": (
+            folder(alike / "skills/different"),
+            "skill_target_foreign",
+        ),
+        "the right name in a tree that looks like a checkout": (
+            folder(alike / "skills/example"),
+            "skill_target_foreign",
+        ),
+        "a folder of the store whose name is no digest": (
+            folder(world.store.releases / "personal/skills/example"),
+            "skill_target_foreign",
+        ),
+        "a digest-named folder of the store without a manifest": (
+            folder(world.store.releases / ("c" * 64) / "skills/example"),
+            "skill_manifest_missing",
+        ),
+        "another agent's folder of another name": (
+            folder(other.skills_dir / "my-notes"),
+            "skill_target_foreign",
+        ),
+    }
+    wrong = world.store.releases / ("d" * 64)
+    shutil.copytree(world.root, wrong)
+    cases["a digest-named folder whose manifest hashes to another digest"] = (
+        wrong / "skills/example",
+        "skill_manifest_pin",
+    )
+    link = home.skills_dir / "example"
+    for what, (target, reason) in cases.items():
+        link.symlink_to(target)
+        result, read = reads(world, home, other)
+        row = rows(result)["mine", "example"]
+        assert (facts(row), row.release_id) == (
+            ("other_link", "not_compared", reason, "none"),
+            None,
+        ), what
+        assert row.target == row.resolves_to == target, what
+        # Not one file below what the link leads to was read.
+        assert not {path for path in read if target in path.parents}, what
+        link.unlink()
+
+    # Under a name that no release ships and no record names, such a link is counted and not named.
+    for name, target in (
+        ("made-up", alike / "skills/different"),
+        ("made-up-two", world.store.releases / "personal/skills/example"),
+        ("example", world.store.releases / ("c" * 64) / "skills/example"),
+    ):
+        (home.skills_dir / name).symlink_to(target)
+    result, read = reads(world, home)
+    assert sorted(row.skill for row in result.placements) == ["example", "second"]
+    assert (result.homes[0].placements, result.homes[0].unnamed) == (2, 2)
+    assert not {path for path in read if alike in path.parents}
+
+
+def test_a_link_into_another_listed_folder_is_compared_only_under_the_same_name(
+    world: World,
+) -> None:
+    home, other = world.home("mine"), world.home("other")
+    home.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", other.skills_dir / "example")
+    shutil.copytree(world.root / "skills/example", other.skills_dir / "kept-aside")
+    (home.skills_dir / "example").symlink_to(other.skills_dir / "example")
+    (home.skills_dir / "second").symlink_to(other.skills_dir / "kept-aside")
+    result, read = reads(world, home, other)
+    found = rows(result)
+    # The other folder's own entry of that name is a placement the listing compares anyway.
+    assert facts(found["mine", "example"]) == ("other_link", "match", None, "none")
+    assert facts(found["other", "example"]) == ("directory", "match", None, "none")
+    assert facts(found["mine", "second"]) == (
+        "other_link",
+        "not_compared",
+        "skill_target_foreign",
+        "none",
+    )
+    assert not {
+        path for path in read if other.skills_dir / "kept-aside" in path.parents
+    }
+
+
+def test_a_checkout_link_is_one_by_its_record_also_when_the_checkout_is_gone(
+    world: World,
+) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+    assert facts(rows(world.list(home))["linked", "example"])[0] == "checkout_link"
+    # A link made by hand with the same text, where no record is, proves nothing.
+    bare = world.home("bare")
+    bare.skills_dir.mkdir(parents=True)
+    (bare.skills_dir / "example").symlink_to(world.checkout / "skills/example")
+    assert facts(rows(world.list(bare))["bare", "example"]) == (
+        "other_link",
+        "not_compared",
+        "skill_target_foreign",
+        "none",
+    )
+
+    shutil.rmtree(world.checkout / "skills/example")
+    row = rows(world.list(home))["linked", "example"]
+    assert (row.kind, row.match, row.record != "none") == (
+        "checkout_link",
+        "target_missing",
+        True,
+    )
+    shutil.rmtree(world.checkout)
+    for name in ("example", "second"):
+        row = rows(world.list(home))["linked", name]
+        assert (row.kind, row.match, row.record != "none") == (
+            "checkout_link",
+            "target_missing",
+            True,
+        )
+        assert row.target == world.checkout / "skills" / name
+        assert row.resolves_to is None
+
+
+def test_a_link_into_the_tree_given_as_the_reference_needs_no_record(
+    world: World,
+) -> None:
+    """`--release-root` names a tree: a link to its folder for the skill is told apart and compared."""
+    home = world.home("previewed")
+    home.skills_dir.mkdir(parents=True)
+    (home.skills_dir / "example").symlink_to(world.checkout / "skills/example")
+    (home.skills_dir / "second").symlink_to(world.checkout / "skills/example")
+    named = bundle.candidate(world.checkout, seal(world.checkout))
+    found = rows(world.list(home, reference=named))
+    assert facts(found["previewed", "example"]) == (
+        "checkout_link",
+        "match",
+        None,
+        "none",
+    )
+    # The same folder under another skill's name is not that skill.
+    assert facts(found["previewed", "second"]) == (
+        "other_link",
+        "not_compared",
+        "skill_target_foreign",
+        "none",
+    )
+
+
 def test_a_link_to_a_file_inside_a_listed_home_is_not_read_as_a_skill(
     world: World,
 ) -> None:
@@ -438,12 +603,22 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
     for private in ("someone-elses-skill", "another-private-one"):
         (home.skills_dir / private).mkdir()
     (home.skills_dir / "private-link").symlink_to(world.base)
-    # A link into a harness working copy is listed even though nothing records it.
-    (world.checkout / "skills/unrecorded").mkdir()
+    # A link into a working copy that nothing records is one more private entry.
+    (world.checkout / "skills/stray").mkdir()
     other.skills_dir.mkdir(parents=True)
-    (other.skills_dir / "stray").symlink_to(world.checkout / "skills/unrecorded")
+    (other.skills_dir / "stray").symlink_to(world.checkout / "skills/stray")
     (other.skills_dir / "retired").mkdir()
-    (other.skills_dir / "not a name").symlink_to(world.checkout / "skills/unrecorded")
+    (other.skills_dir / "not a name").symlink_to(world.checkout / "skills/stray")
+    # A link into a verified bundle is listed under its name, also when no record
+    # names it and the reference release does not ship that skill.
+    older = world.base / "older"
+    shutil.copytree(world.root / "skills", older / "skills")
+    shutil.copytree(older / "skills/example", older / "skills/dropped")
+    earlier = seal(older)
+    bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
+    (other.skills_dir / "dropped").symlink_to(
+        world.store.root(earlier) / "skills/dropped"
+    )
 
     result = world.list(home, other)
     found = rows(result)
@@ -453,12 +628,10 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
         None,
         "current",
     )
-    assert facts(found["other", "stray"]) == (
-        "checkout_link",
-        "not_shipped",
-        None,
-        "none",
-    )
+    assert ("other", "stray") not in found
+    dropped = found["other", "dropped"]
+    assert facts(dropped) == ("release_link", "not_shipped", None, "none")
+    assert dropped.release_id == earlier
     # Known from another home's record, so the bare folder here is listed too.
     assert facts(found["other", "retired"]) == (
         "directory",
@@ -468,7 +641,7 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
     )
     assert [(view.placements, view.unnamed) for view in result.homes] == [
         (3, 3),
-        (4, 1),
+        (4, 2),
     ]
     text = str(result.to_dict(str, str))
     for private in (
@@ -476,6 +649,7 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
         "another-private-one",
         "private-link",
         "not a name",
+        "stray",
     ):
         assert private not in text
 
