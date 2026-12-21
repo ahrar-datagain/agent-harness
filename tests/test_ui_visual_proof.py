@@ -771,6 +771,7 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
         reviewer_thread=reviewer_actor.thread_id,
         caller_thread=reviewer_actor.thread_id,
         caller_provider=reviewer_actor.provider,
+        reviewer_run_id="run-visual-pass",
         dispatch_id=vis_disp["dispatch_id"],
         require_independent=True,
         summary="VISUAL_PASS: matches grouped sidebar and top tabs",

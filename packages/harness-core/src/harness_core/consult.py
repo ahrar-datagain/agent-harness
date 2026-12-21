@@ -976,11 +976,18 @@ def build_consult_packet(
         routing_paths.update(contract_spec_ctx["item"].get("files", ()))
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
+    # Whoever asks for an evaluation is excluded by its IDs when the verdict is
+    # recorded. The family that must differ is the producers', so the capture's
+    # recorded author stands in for the caller here, never the caller's own model.
+    pick_author, pick_model = author_provider, author_model
+    if producers is not None and wt_rec is not None:
+        pick_author = str(wt_rec["author_provider"])
+        pick_model = str(wt_rec.get("author_model") or "") or "unknown"
     try:
         pick = pick_reviewer_target(
             ws,
-            author_provider=author_provider,
-            author_model=author_model,
+            author_provider=pick_author,
+            author_model=pick_model,
             prefer_provider=prefer_provider,
             env=env,
             target_paths=sorted(routing_paths),
@@ -1486,11 +1493,14 @@ def build_consult_packet(
     if (
         not is_second_opinion
         and pick["cross_provider"]
-        and receipts.resolve_model_families(
-            actor.provider, model=str(pick.get("author_model", ""))
-        )
-        == receipts.resolve_model_families(
-            pick["author_provider"], model=str(pick.get("author_model", ""))
+        and (
+            is_evaluate
+            or receipts.resolve_model_families(
+                actor.provider, model=str(pick.get("author_model", ""))
+            )
+            == receipts.resolve_model_families(
+                pick["author_provider"], model=str(pick.get("author_model", ""))
+            )
         )
     ):
         reviewer = str(pick["reviewer_provider"])
@@ -1578,11 +1588,10 @@ def build_consult_packet(
             ]
             outcomes = "pass or changes_requested"
         if command:
-            if is_evaluate:
-                command.extend(["--reviewer-run-id", "RUN_ID"])
-                _add_line(
-                    "Replace RUN_ID with your actual evaluator run ID. Identity is self-declared."
-                )
+            command.extend(["--reviewer-run-id", "RUN_ID"])
+            _add_line(
+                "Replace RUN_ID with the ID of your own run. Identity is self-declared."
+            )
             _add_line(
                 f"Record your verdict from your own reviewer thread. Replace RESULT with {outcomes}."
             )
@@ -1639,8 +1648,18 @@ def build_consult_packet(
             config,
             ws,
             actor,
-            author_provider=pick["author_provider"],
-            author_model=str(pick.get("author_model", "")),
+            # An evaluation is issued by the caller, whose declared provider is
+            # still checked against it. Its author is read from the capture.
+            author_provider=(
+                normalize_provider(author_provider)
+                if author_provider.strip()
+                else actor.provider
+            )
+            if is_evaluate
+            else pick["author_provider"],
+            author_model=detect_author_model(env, explicit=author_model)
+            if is_evaluate
+            else str(pick.get("author_model", "")),
             target_provider=pick["reviewer_provider"],
             target_model=pick["reviewer_model"],
             **dispatch_fields,

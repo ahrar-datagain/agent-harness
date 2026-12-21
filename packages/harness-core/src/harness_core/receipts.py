@@ -1579,15 +1579,22 @@ def evaluation_producers(
     workspace: Path,
     capture: Mapping[str, Any],
     history: Sequence[sqlite3.Row] | None = None,
+    *,
+    work_id: str | None = None,
+    generation: int | None = None,
 ) -> EvaluationProducers:
-    """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families."""
+    """Every contributor excludes its aliases. Writers, submitters and this capture also exclude families.
+
+    A visual capture carries no item. The item that uses it names itself with `work_id`.
+    """
     from harness_core import work
 
-    wid = str(capture["work_id"])
+    wid = str(capture["work_id"]) if work_id is None else work_id
+    gen = int(capture["contract_gen"]) if generation is None else generation
     rows = (
         history
         if history is not None
-        else work.producer_history(config, workspace, wid, int(capture["contract_gen"]))
+        else work.producer_history(config, workspace, wid, gen)
         if wid
         else []
     )
@@ -1638,33 +1645,48 @@ def _actor_aliases(raw: object) -> frozenset[str]:
     return frozenset(cast(list[str], values))
 
 
-def _evaluation_error(
+def _verdict_error(
     dispatch: Mapping[str, Any],
     reviewer_thread: str,
     run_id: str,
-    producers: EvaluationProducers,
     reviewer_ids: frozenset[str],
+    producers: EvaluationProducers | None = None,
 ) -> str:
-    """A local assignment binds declarations, without authenticating the OS user."""
-    issuer = str(dispatch.get("issuer_thread", "")).strip()
-    if not issuer or not is_cross_provider_pair(
-        str(dispatch.get("issuer_provider", "")),
-        dispatch["target_provider"],
-        author_model=str(dispatch.get("issuer_model", "")),
-        reviewer_model=dispatch["target_model"],
-    ):
-        return "review_dispatch_mismatch"
+    """The one independence check, for a code review, a visual review and an evaluation.
+
+    A local assignment binds declarations to each other. It authenticates nobody.
+    Whoever only dispatches is excluded by its IDs. A family is excluded because
+    of who produced the work: the item's producers, or the author when no item is known.
+    """
+    issuer = str(dispatch.get("issuer_thread") or "").strip()
     issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
-    if issuer not in issuer_ids or reviewer_thread not in reviewer_ids:
+    if not issuer or issuer not in issuer_ids or reviewer_thread not in reviewer_ids:
         return "review_dispatch_mismatch"
-    excluded = producers.threads | issuer_ids
-    if not reviewer_ids.isdisjoint(excluded) or not _require_target(
-        producers, dispatch["target_provider"], dispatch["target_model"]
+    excluded = issuer_ids | {str(dispatch.get("author_thread") or "").strip()}
+    if producers is not None:
+        excluded |= producers.threads
+    excluded -= {""}
+    target = resolve_model_families(
+        dispatch["target_provider"], model=dispatch["target_model"]
+    )
+    barred = (
+        producers.families
+        if producers is not None
+        else resolve_model_families(
+            dispatch["author_provider"], model=str(dispatch.get("author_model") or "")
+        )
+    )
+    if (
+        not reviewer_ids.isdisjoint(excluded)
+        or not target
+        or not barred
+        or not target.isdisjoint(barred)
     ):
         return "self_review_rejected"
-    if not run_id.strip():
+    run = run_id.strip()
+    if not run:
         return "reviewer_run_id_required"
-    if run_id.strip() in excluded or run_id.strip() in {"RUN_ID", reviewer_thread}:
+    if run == "RUN_ID" or run in excluded or run in reviewer_ids:
         return "reviewer_run_id_invalid"
     return ""
 
@@ -1726,20 +1748,17 @@ def _complete_dispatch(
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
     reviewer_ids = radar.owner_ids(reviewer_thread)
-    if subject.kind == "evaluate":
-        if producers is None:
-            raise HarnessError("work_provenance_incomplete")
-        error = _evaluation_error(
-            dict(row), reviewer_thread, reviewer_run_id, producers, reviewer_ids
-        )
-        if error:
-            raise HarnessError(error, detail=detail)
-    elif not reviewer_ids.isdisjoint(_actor_aliases(row["issuer_ids_json"])):
-        raise HarnessError("self_review_rejected", detail=detail)
+    if subject.kind == "evaluate" and producers is None:
+        raise HarnessError("work_provenance_incomplete")
+    error = _verdict_error(
+        dict(row), reviewer_thread, reviewer_run_id, reviewer_ids, producers
+    )
+    if error:
+        raise HarnessError(error, detail=detail)
     updated = conn.execute(
         """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
                reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?, reviewer_ids_json=?,
-               evaluator_identity_source=CASE WHEN kind='evaluate' THEN 'self_declared' ELSE '' END
+               evaluator_identity_source='self_declared'
            WHERE dispatch_id=? AND state='dispatched'""",
         (
             reviewer_provider,
@@ -1890,6 +1909,28 @@ def latest_review_receipt(
         if row is None:
             return None
         keys = set(row.keys())
+        problem = ""
+        if "authenticated" in keys and row["authenticated"]:
+            try:
+                assignment = conn.execute(
+                    "SELECT * FROM review_dispatches WHERE dispatch_id=?",
+                    (row["dispatch_id"],),
+                ).fetchone()
+            except sqlite3.Error:
+                assignment = None
+            issued = dict(assignment) if assignment else None
+            problem = _assignment_problem(issued, {key: row[key] for key in keys}, None)
+            if (
+                issued
+                and not problem
+                and (
+                    issued["kind"] != "review"
+                    or issued["verdict"] != row["verdict"]
+                    or (issued["repo"], issued["tree_sha"])
+                    != (row["repo"], row["tree_sha"])
+                )
+            ):
+                problem = "review_dispatch_mismatch"
         return {
             "review_id": str(row["review_id"]),
             "repo": str(row["repo"]),
@@ -1908,10 +1949,12 @@ def latest_review_receipt(
             if "reviewer_run_id" in keys
             else "",
             "dispatch_id": str(row["dispatch_id"]) if "dispatch_id" in keys else "",
-            "cross_provider": bool(row["cross_provider"]),
-            "authenticated": bool(row["authenticated"])
+            # Derived on every read: the stored bits say only what was recorded.
+            "cross_provider": bool(row["cross_provider"]) and not problem,
+            "authenticated": bool(row["authenticated"]) and not problem
             if "authenticated" in keys
             else False,
+            "independence_problem": problem,
             "verdict": str(row["verdict"]),
             "summary": str(row["summary"]),
             "thread_id": str(row["thread_id"]),
@@ -1954,11 +1997,16 @@ def create_review_dispatch(
         or (kind != "evaluate" and (work_id.strip() or contract_gen))
     ):
         raise HarnessError("review_dispatch_incomplete")
-    if not _same_family(actor.provider, clean_author) or not is_cross_provider_pair(
-        clean_author,
-        clean_target,
-        author_model=author_model,
-        reviewer_model=target_model,
+    # The declared provider is the caller's own. For a code or visual review the
+    # caller is the author. For an evaluation the author is the capture's, below.
+    if not _same_family(actor.provider, clean_author) or (
+        kind != "evaluate"
+        and not is_cross_provider_pair(
+            clean_author,
+            clean_target,
+            author_model=author_model,
+            reviewer_model=target_model,
+        )
     ):
         raise HarnessError("self_review_rejected")
     issuer_model = author_model.strip()
@@ -2018,13 +2066,17 @@ def create_review_dispatch(
             # The issuer may use another co-present ID. Keep the receipt's
             # original author for exact matching after the issuer exits.
             visual = conn.execute(
-                "SELECT author_thread, author_provider, author_ids_json FROM visual_receipts WHERE visual_id=?",
+                """SELECT author_thread, author_provider, author_ids_json, state, ok, review_verdict
+                   FROM visual_receipts WHERE visual_id=?""",
                 (receipt_id,),
             ).fetchone()
             if (
                 visual is None
                 or visual["author_thread"] not in issuer_ids
                 or not _same_family(visual["author_provider"], clean_author)
+                or visual["state"] != "captured"
+                or not visual["ok"]
+                or visual["review_verdict"] != "pending"
             ):
                 raise HarnessError("review_dispatch_mismatch")
             author_thread = visual["author_thread"]
@@ -2916,52 +2968,65 @@ def _visual_manifest_matches(rec: Mapping[str, Any]) -> bool:
     )
 
 
-def _review_matches_capture(
-    rec: Mapping[str, Any],
+LEGACY_VERDICT: Final = "verdict_recorded_before_independence_checks"
+_REVIEWER_FIELDS: Final = (
+    "reviewer_thread",
+    "reviewer_provider",
+    "reviewer_model",
+    "reviewer_run_id",
+)
+
+
+def _assignment_problem(
     dispatch: Mapping[str, Any] | None,
-    producers: EvaluationProducers | None = None,
-) -> bool:
-    """Check the persisted assignment again at the point of use."""
-    if not dispatch or not rec["cross_provider"] or rec["review_verdict"] != "pass":
-        return False
-    subject = _ReviewSubject.capture(rec)
-    if subject.kind == "visual":
-        reviewer_ids = radar.owner_ids(rec["reviewer_thread"]) | _actor_aliases(
-            dispatch.get("reviewer_ids_json")
-        )
-        if not reviewer_ids.isdisjoint(_actor_aliases(dispatch.get("issuer_ids_json"))):
-            return False
-    if subject.kind == "evaluate" and (
-        rec.get("evaluator_identity_source") != "self_declared"
-        or dispatch.get("evaluator_identity_source") != "self_declared"
-        or producers is None
-        or dispatch.get("author_model") != rec.get("author_model")
-        or _evaluation_error(
+    rec: Mapping[str, Any],
+    producers: EvaluationProducers | None,
+) -> str:
+    """Checks shared by every kind when a recorded verdict is used."""
+    if not dispatch:
+        return "review_dispatch_required"
+    if dispatch.get("evaluator_identity_source") != "self_declared":
+        return LEGACY_VERDICT
+    if dispatch["state"] != "completed" or any(
+        dispatch[key] != rec[key] for key in _REVIEWER_FIELDS
+    ):
+        return "review_dispatch_mismatch"
+    try:
+        return _verdict_error(
             dispatch,
             rec["reviewer_thread"],
             rec["reviewer_run_id"],
-            producers,
             _actor_aliases(dispatch.get("reviewer_ids_json")),
+            producers,
         )
-    ):
-        return False
-    return (
+    except HarnessError as exc:
+        return exc.code
+
+
+def _verdict_problem(
+    rec: Mapping[str, Any],
+    dispatch: Mapping[str, Any] | None,
+    producers: EvaluationProducers | None = None,
+) -> str:
+    """Why a capture's recorded pass does not count now. Empty when it does."""
+    if not rec["cross_provider"] or rec["review_verdict"] != "pass":
+        return "review_dispatch_required"
+    subject = _ReviewSubject.capture(rec)
+    if subject.kind == "evaluate" and dispatch:
+        if rec.get("evaluator_identity_source") != "self_declared":
+            return LEGACY_VERDICT
+        if producers is None or dispatch.get("author_model") != rec.get("author_model"):
+            return "work_provenance_incomplete"
+    problem = _assignment_problem(dispatch, rec, producers)
+    if problem or not dispatch:
+        return problem
+    if not (
         subject.matches(dispatch)
-        and dispatch["state"] == "completed"
         and dispatch["verdict"] == "pass"
         and dispatch["author_thread"] == (rec["author_thread"] or rec["thread_id"])
         and _same_family(dispatch["author_provider"], rec["author_provider"])
         and _same_family(dispatch["target_provider"], rec["reviewer_provider"])
         and dispatch["target_model"] == rec["reviewer_model"]
-        and all(
-            dispatch[key] == rec[key]
-            for key in (
-                "reviewer_thread",
-                "reviewer_provider",
-                "reviewer_model",
-                "reviewer_run_id",
-            )
-        )
         and is_independent_reviewer_actor(
             author_provider=rec["author_provider"],
             author_model=str(dispatch.get("author_model", "")),
@@ -2970,7 +3035,18 @@ def _review_matches_capture(
             author_thread=dispatch["author_thread"],
             reviewer_thread=rec["reviewer_thread"],
         )
-    )
+    ):
+        return "review_dispatch_mismatch"
+    return ""
+
+
+def _review_matches_capture(
+    rec: Mapping[str, Any],
+    dispatch: Mapping[str, Any] | None,
+    producers: EvaluationProducers | None = None,
+) -> bool:
+    """Check the persisted assignment again at the point of use."""
+    return not _verdict_problem(rec, dispatch, producers)
 
 
 def _record_capture_review(
@@ -3085,9 +3161,10 @@ def _record_capture_review(
         current = conn.execute(select, (receipt_id,)).fetchone()
         if current is None or decode(current) != rec:
             raise HarnessError("review_receipt_changed", detail=detail)
+        # A capture takes one verdict. A different conclusion needs a fresh capture.
+        if rec["review_verdict"] != "pending":
+            raise HarnessError("review_dispatch_already_used", detail=detail)
         if walkthrough:
-            if rec["review_verdict"] != "pending":
-                raise HarnessError("review_dispatch_already_used", detail=detail)
             conn.execute(
                 "UPDATE walkthrough_receipts SET evaluator_identity_source='self_declared' WHERE walkthrough_id=?",
                 (receipt_id,),
@@ -3553,6 +3630,7 @@ def lookup_fresh_visual_receipt(
     max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
     now: int | None = None,
     _snapshot: CaptureSnapshot | None = None,
+    _producers: EvaluationProducers | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
 
@@ -3584,6 +3662,15 @@ def lookup_fresh_visual_receipt(
         reasons.append(
             f"Latest visual receipt {rec['visual_id']} failed capture checks (HTTP/console/page/auth/redirect/spec error)."
         )
+    problem = "review_dispatch_mismatch"
+    if rec["review_verdict"] == "pass" and _visual_manifest_matches(rec):
+        problem = _verdict_problem(
+            rec,
+            _snapshot.dispatch
+            if _snapshot
+            else get_review_dispatch(config, workspace, rec["dispatch_id"]),
+            _producers,
+        )
     if rec["review_verdict"] == "fail":
         reasons.append(
             f"Visual receipt {rec['visual_id']} was rejected by reviewer "
@@ -3599,16 +3686,7 @@ def lookup_fresh_visual_receipt(
                 config, workspace, repo=repo, tree_sha=tree_sha
             )
         )
-        if sticky_fail is not None and not (
-            rec["review_verdict"] == "pass"
-            and _visual_manifest_matches(rec)
-            and _review_matches_capture(
-                rec,
-                _snapshot.dispatch
-                if _snapshot
-                else get_review_dispatch(config, workspace, rec["dispatch_id"]),
-            )
-        ):
+        if sticky_fail is not None and problem:
             reasons.append(
                 f"Earlier visual capture {sticky_fail['visual_id']} on {repo} @ {tree_sha[:12]} was rejected by reviewer "
                 f"({sticky_fail['reviewer_provider'] or 'unknown'}); requires an authenticated independent pass."
@@ -3618,17 +3696,14 @@ def lookup_fresh_visual_receipt(
             f"Visual receipt {rec['visual_id']} has review_verdict={rec['review_verdict']!r} "
             "(expected 'pass' from multimodal visual review)."
         )
-    if require_cross_provider and not (
-        _visual_manifest_matches(rec)
-        and _review_matches_capture(
-            rec,
-            _snapshot.dispatch
-            if _snapshot
-            else get_review_dispatch(config, workspace, rec["dispatch_id"]),
-        )
-    ):
+    if require_cross_provider and problem:
         reasons.append(
-            f"Visual receipt {rec['visual_id']} lacks a matching independent review."
+            f"Visual receipt {rec['visual_id']} lacks a matching independent review"
+            + (
+                f" ({LEGACY_VERDICT}: request a new review of a fresh capture)."
+                if problem == LEGACY_VERDICT
+                else "."
+            )
         )
 
     captures = cast(list[dict[str, Any]], rec.get("captures", []))
@@ -3793,7 +3868,8 @@ def lookup_fresh_visual_receipt(
 # ---------------------------------------------------------------------------
 
 
-def _identity_source(row: sqlite3.Row) -> str:
+def identity_source(row: sqlite3.Row) -> str:
+    """How the evaluator of a walkthrough was identified: none, self_declared or legacy_unknown."""
     if row["review_verdict"] == "pending":
         return "none"
     if (
@@ -3827,7 +3903,7 @@ def latest_evaluator_source(
             ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
             (work_id, generation),
         ).fetchone()
-        return _identity_source(row) if row else "none"
+        return identity_source(row) if row else "none"
 
 
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
@@ -3859,7 +3935,7 @@ def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "manifest_sha": str(row["manifest_sha"]),
         "state": str(row["state"]),
         "ok": bool(row["ok"]),
-        "evaluator_identity_source": _identity_source(row),
+        "evaluator_identity_source": identity_source(row),
         "review_verdict": str(row["review_verdict"]),
         "author_provider": str(row["author_provider"]),
         "author_thread": str(row["author_thread"]),
@@ -4677,7 +4753,12 @@ def lookup_fresh_walkthrough_receipt(
                 if _snapshot
                 else get_review_dispatch(config, workspace, rec["dispatch_id"])
             )
-            independent = _review_matches_capture(rec, assignment, producers)
+            problem = _verdict_problem(rec, assignment, producers)
+            independent = not problem
+            if problem == LEGACY_VERDICT:
+                reasons.append(
+                    f"{LEGACY_VERDICT}: request a new evaluation of a fresh capture."
+                )
         except HarnessError as exc:
             if exc.code not in (
                 "work_contract_changed",

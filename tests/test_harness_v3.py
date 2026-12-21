@@ -862,6 +862,8 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
                 "pass",
                 "--dispatch",
                 rev_disp_id,
+                "--reviewer-run-id",
+                "run-rls-review",
                 "--reviewer-provider",
                 "codex",
                 "--reviewer-model",

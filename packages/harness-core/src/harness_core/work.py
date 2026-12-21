@@ -3463,6 +3463,8 @@ def record_proof_attempt(
                 "verifier" if clean_kind == "receipt" else "capture",
                 source=proof_source,
             )
+        # Attaching evidence is taking part, whoever made the evidence.
+        _note_producer(conn, wid, "prover", actor=actor)
         conn.execute(
             "UPDATE work_items SET certified=0, version=version+1 WHERE id=?", (wid,)
         )
@@ -3944,23 +3946,25 @@ def evaluate_completion_decision(
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
+    visuals = receipts.get_capture_snapshots(
+        config, ws, refs["visual"], walkthrough=False
+    )
     history = None
+    provenance_error = ""
     if any(
         entry.record["review_verdict"] == "pass" and entry.record["dispatch_id"]
-        for entry in walkthroughs.values()
+        for entry in (*walkthroughs.values(), *visuals.values())
     ):
         try:
             history = producer_history(config, ws, wid, gen)
         except HarnessError as exc:
             if exc.code not in ("work_contract_changed", "work_provenance_incomplete"):
                 raise
+            provenance_error = exc.code
             reasons.append(
                 f"{exc.code}: start a fresh item with complete producer history."
             )
             walkthroughs = {}
-    visuals = receipts.get_capture_snapshots(
-        config, ws, refs["visual"], walkthrough=False
-    )
 
     for c in req_criteria:
         code = str(c["code"])
@@ -4111,6 +4115,22 @@ def evaluate_completion_decision(
                     )
                     if not sc_ok:
                         errs_v.append(f"Visual receipt {ev_ref}: {sc_err}")
+                    # A visual capture carries no item, so the item that uses it
+                    # supplies its producers: none of them may be the reviewer.
+                    vis_producers: receipts.EvaluationProducers | None = None
+                    if history is not None:
+                        try:
+                            vis_producers = receipts.evaluation_producers(
+                                config, ws, vis, history, work_id=wid, generation=gen
+                            )
+                        except HarnessError as exc:
+                            if exc.code != "work_provenance_incomplete":
+                                raise
+                            provenance_error = exc.code
+                    if eff_eval and provenance_error:
+                        errs_v.append(
+                            f"Visual receipt {ev_ref}: {provenance_error}, its review cannot be shown to be independent of this item."
+                        )
                     if not errs_v:
                         fresh_v, fresh_v_reasons = receipts.lookup_fresh_visual_receipt(
                             config,
@@ -4120,6 +4140,7 @@ def evaluate_completion_decision(
                             require_review=eff_eval,
                             require_cross_provider=eff_eval,
                             _snapshot=visuals[ev_ref],
+                            _producers=vis_producers,
                             now=ts,
                         )
                         if fresh_v is None:

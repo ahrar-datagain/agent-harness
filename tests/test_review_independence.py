@@ -269,8 +269,7 @@ def test_consult_command_round_trip(
     cmd = shlex.split(packet["brief"].splitlines()[-1].strip("`"))
     assert cmd.pop(0) == "harness"
     cmd[cmd.index("RESULT")] = "pass"
-    if kind == "evaluate":
-        cmd[cmd.index("RUN_ID")] = "run-round-trip"
+    cmd[cmd.index("RUN_ID")] = "run-round-trip"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -751,6 +750,7 @@ def test_alias_visual_dispatch_preserves_original_author(
         reviewer_model=assignment["target_model"],
         caller_thread="independent",
         caller_provider=provider,
+        reviewer_run_id="run-independent",
         dispatch_id=packet["dispatch_id"],
         require_independent=True,
     )
@@ -788,3 +788,302 @@ def test_stored_issuer_alias_cannot_consume_assignment(
             reviewer_model="claude",
             dispatch_id=dispatch["dispatch_id"],
         )
+
+
+# One independence check for every kind of verdict (review round 1: B-04, B-07, B-14, B-18).
+
+
+def _assign(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    kind: str,
+    rec: dict[str, Any],
+    *,
+    issuer: radar.Actor = WRITER,
+    target: str = REVIEWER.provider,
+    model: str = "model-a",
+    fp: receipts.TreeFingerprint = FP,
+) -> dict[str, Any]:
+    return receipts.create_review_dispatch(
+        cfg,
+        ws,
+        issuer,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        kind=kind,
+        author_provider=issuer.provider,
+        target_provider=target,
+        target_model=model,
+        work_id=rec.get("work_id", ""),
+        contract_gen=rec.get("contract_gen", 0),
+        receipt_id=rec.get("walkthrough_id") or rec.get("visual_id", ""),
+        manifest_sha=rec.get("manifest_sha", receipts.review_manifest_sha(fp)),
+    )
+
+
+def _verdict(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    kind: str,
+    rec: dict[str, Any],
+    dispatch_id: str,
+    *,
+    run: str = "run-1",
+    reviewer: radar.Actor = REVIEWER,
+    model: str = "model-a",
+    fp: receipts.TreeFingerprint = FP,
+) -> dict[str, Any]:
+    common: dict[str, Any] = dict(
+        reviewer_provider=reviewer.provider,
+        reviewer_model=model,
+        reviewer_thread=reviewer.thread_id,
+        dispatch_id=dispatch_id,
+        reviewer_run_id=run,
+        require_independent=True,
+        verdict="pass",
+    )
+    if kind == "review":
+        return receipts.save_review_receipt(
+            cfg, ws, reviewer, fingerprint=fp, author_provider="", **common
+        )
+    common.update(caller_thread=reviewer.thread_id, caller_provider=reviewer.provider)
+    if kind == "visual":
+        return receipts.record_visual_review(
+            cfg, ws, visual_id=rec["visual_id"], **common
+        )
+    return receipts.record_walkthrough_review(
+        cfg, ws, walkthrough_id=rec["walkthrough_id"], **common
+    )
+
+
+@pytest.mark.parametrize("kind", ["review", "visual", "evaluate"])
+def test_every_kind_of_verdict_needs_a_run_of_its_own(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    kind: str,
+    isolated_agent_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec = _capture(cfg, tmp_path, kind) if kind != "review" else {}
+    did = _assign(cfg, tmp_path, kind, rec)["dispatch_id"]
+    # The reviewer is present under two ids. Neither is a run.
+    monkeypatch.setenv("T3CODE_THREAD_ID", REVIEWER.thread_id)
+    monkeypatch.setenv("CODEX_THREAD_ID", "reviewer-native")
+    for run in ("", " ", "RUN_ID", REVIEWER.thread_id, "reviewer-native", "writer"):
+        with pytest.raises(HarnessError) as err:
+            _verdict(cfg, tmp_path, kind, rec, did, run=run)
+        assert err.value.code in {
+            "reviewer_run_id_required",
+            "reviewer_run_id_invalid",
+        }, (kind, run)
+    pending = receipts.get_review_dispatch(cfg, tmp_path, did)
+    assert pending and pending["state"] == "dispatched"
+    _verdict(cfg, tmp_path, kind, rec, did)
+    done = receipts.get_review_dispatch(cfg, tmp_path, did)
+    assert done and done["evaluator_identity_source"] == "self_declared"
+
+
+def test_a_visual_capture_takes_one_verdict(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    rec = _capture(cfg, tmp_path, "visual")
+    first = _assign(cfg, tmp_path, "visual", rec)["dispatch_id"]
+    second = _assign(cfg, tmp_path, "visual", rec)["dispatch_id"]
+    saved = _verdict(cfg, tmp_path, "visual", rec, first)
+    with pytest.raises(HarnessError) as replaced:
+        _verdict(
+            cfg,
+            tmp_path,
+            "visual",
+            rec,
+            second,
+            run="run-2",
+            reviewer=replace(REVIEWER, thread_id="second-reviewer"),
+        )
+    assert replaced.value.code == "review_dispatch_already_used"
+    with pytest.raises(HarnessError) as reissued:
+        _assign(cfg, tmp_path, "visual", rec)
+    assert reissued.value.code == "review_dispatch_mismatch"
+    current = receipts.latest_visual_receipt(cfg, tmp_path, visual_id=rec["visual_id"])
+    assert current and current["dispatch_id"] == first == saved["dispatch_id"]
+    assert current["reviewer_thread"] == REVIEWER.thread_id
+
+
+@pytest.mark.parametrize("kind", ["review", "visual"])
+def test_a_verdict_recorded_before_the_checks_existed_does_not_count(
+    cfg: paths.HarnessPaths, tmp_path: Path, kind: str
+) -> None:
+    rec = _capture(cfg, tmp_path, kind) if kind != "review" else {}
+    did = _assign(cfg, tmp_path, kind, rec)["dispatch_id"]
+    saved = _verdict(cfg, tmp_path, kind, rec, did)
+
+    def counts() -> tuple[bool, str]:
+        if kind == "review":
+            row = receipts.latest_review_receipt(
+                cfg, tmp_path, repo=FP.repo, tree_sha=FP.tree_sha
+            )
+            assert row
+            return row["authenticated"] and row["cross_provider"], row[
+                "independence_problem"
+            ]
+        found, reasons = receipts.lookup_fresh_visual_receipt(
+            cfg,
+            tmp_path,
+            repo=FP.repo,
+            tree_sha=FP.tree_sha,
+            require_review=True,
+            require_cross_provider=True,
+        )
+        return found is not None, " ".join(reasons)
+
+    assert counts() == (True, "")
+    assert kind == "review" or receipts.is_authenticated_capture_pass(
+        cfg, tmp_path, saved
+    )
+    # What a build without these checks left behind: no run, no recorded source.
+    with receipts.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET evaluator_identity_source='' WHERE dispatch_id=?",
+            (did,),
+        )
+    ok, why = counts()
+    assert not ok and "verdict_recorded_before_independence_checks" in why
+    assert kind == "review" or not receipts.is_authenticated_capture_pass(
+        cfg, tmp_path, saved
+    )
+
+
+def test_a_dispatcher_is_excluded_by_its_ids_and_not_by_its_family(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.py").write_text("x=1")
+    fp = receipts.compute_tree_fingerprint(ws, ["app.py"])
+    writer = radar.Actor("writer-codex", "codex", True)
+    lead = radar.Actor("lead", "claude", True)
+    rec = _capture(cfg, ws, "evaluate", fp=fp, author=writer)
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        lead,
+        mode="evaluate",
+        author_provider=lead.provider,
+        raw_paths=["app.py"],
+        walkthrough_receipt_id=rec["walkthrough_id"],
+        prefer_provider="claudeAgent",
+    )
+    assignment = packet["dispatch"]
+    # Another thread of the lead's own vendor may evaluate work it did not produce.
+    assert assignment["target_provider"] == "claudeAgent"
+    assert assignment["issuer_thread"] == "lead"
+    assert assignment["author_thread"] == "writer-codex"
+
+    def record(thread: str) -> dict[str, Any]:
+        return receipts.record_walkthrough_review(
+            cfg,
+            ws,
+            walkthrough_id=rec["walkthrough_id"],
+            verdict="pass",
+            reviewer_provider=assignment["target_provider"],
+            reviewer_model=assignment["target_model"],
+            reviewer_thread=thread,
+            caller_thread=thread,
+            caller_provider="claude",
+            reviewer_run_id="run-eval",
+            dispatch_id=packet["dispatch_id"],
+        )
+
+    with pytest.raises(HarnessError, match="self_review_rejected"):
+        record("lead")
+    assert receipts.is_authenticated_capture_pass(cfg, ws, record("evaluator"))
+    # The writer's own vendor stays excluded, whoever dispatches.
+    again = _capture(cfg, ws, "evaluate", fp=fp, author=writer)
+    with pytest.raises(HarnessError, match="self_review_rejected"):
+        _assign(cfg, ws, "evaluate", again, issuer=lead, target="codex", fp=fp)
+
+
+def test_an_item_does_not_use_a_visual_verdict_given_by_its_own_producer(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.py").write_text("x=1")
+    owner = radar.Actor("owner", "codex", True)
+    lead = radar.Actor("lead", "claude", True)
+    wid = work.start_work(
+        cfg, ws, owner, title="Screen", offline=True, raw_files=["app.py"]
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        ws,
+        owner,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Looks right", "proof_class": "visual"}],
+    )
+    # Outside a repository the item's live tree is not the path fingerprint's tree.
+    repo, tree, _ = receipts.workspace_live_repo_trees(ws, ["app.py"])
+    fp = replace(
+        receipts.compute_tree_fingerprint(ws, ["app.py"]), repo=repo, tree_sha=tree
+    )
+
+    def reviewed(by: radar.Actor, target: str, model: str) -> list[str]:
+        rec = _capture(cfg, ws, "visual", fp=fp, author=lead)
+        did = _assign(
+            cfg, ws, "visual", rec, issuer=lead, target=target, model=model, fp=fp
+        )
+        _verdict(
+            cfg, ws, "visual", rec, did["dispatch_id"], reviewer=by, model=model, fp=fp
+        )
+        work.record_proof_attempt(
+            cfg,
+            ws,
+            owner,
+            work_id=wid,
+            criterion_codes=["AC-1"],
+            evidence_kind="visual",
+            evidence_ref=rec["visual_id"],
+            ok=True,
+        )
+        decision = work.evaluate_completion_decision(
+            cfg, ws, owner, work_id=wid, require_evaluator=True
+        )
+        return [r for r in decision["reasons"] if r.startswith("AC-1")]
+
+    # The owner wrote the change. Its pass on the lead's screenshots is not independent.
+    assert any("independent review" in r for r in reviewed(owner, "codex", "model-a"))
+    outsider = radar.Actor("outsider", "antigravity", True)
+    assert not reviewed(outsider, "antigravity", "gemini-test-1")
+
+
+def test_whoever_attaches_evidence_is_recorded_as_a_producer(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    owner = radar.Actor("owner", "codex", True)
+    wid = work.start_work(cfg, tmp_path, owner, title="Item", offline=True)["item"][
+        "id"
+    ]
+    work.define_contract(
+        cfg,
+        tmp_path,
+        owner,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Checked by hand", "proof_class": "manual"}],
+    )
+    work.record_proof_attempt(
+        cfg,
+        tmp_path,
+        radar.Actor("helper", "claude", True),
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        note="looked at it",
+        ok=True,
+        allow_cross_thread=True,
+    )
+    threads = {r["thread_id"] for r in work.producer_history(cfg, tmp_path, wid, 1)}
+    assert {"owner", "helper"} <= threads
