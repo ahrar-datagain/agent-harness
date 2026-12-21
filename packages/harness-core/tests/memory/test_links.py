@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from harness_core import paths
-from harness_core.memory import archive, links, policy, stores
+from harness_core.memory import archive, links, policy, startmap, stores
 
 RULES = policy.MemoryPolicy()
 
@@ -206,6 +206,26 @@ def test_a_file_saved_by_someone_else_while_it_was_being_edited_is_left_as_they_
     assert sorted(p.name for p in store.real.iterdir()) == ["MEMORY.md"]
     assert [row["op"] for row in rows(run)] == ["format", "edit", "abandoned"]
     assert rows(run)[2]["to"] == rows(run)[1]["original"]
+
+
+def test_a_generated_start_map_is_never_edited_line_by_line(
+    config: paths.HarnessPaths, store: stores.Store
+) -> None:
+    generated = startmap.sealed("# Notes\n\n- [Old plan](old-plan.md) — first cut\n")
+    (store.real / "MEMORY.md").write_text(generated)
+    (store.real / "plans.md").write_text(LIST)
+    run = archive.Run.create(config, tool="test")
+    done = links.edit(
+        store,
+        run,
+        ["MEMORY.md", "plans.md"],
+        gone("old-plan.md", "old-plan"),
+        limit=RULES.max_note_bytes,
+        pointer=True,
+    )
+    # Its own command writes it again; an edit here would make it look hand-written.
+    assert done.files == ["plans.md"] and done.left == []
+    assert (store.real / "MEMORY.md").read_text() == generated
 
 
 def test_a_linked_or_oversize_file_is_reported_and_never_edited(

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Final
 
 from harness_core.errors import HarnessError
-from harness_core.memory import archive, notes, stores
+from harness_core.memory import archive, notes, startmap, stores
 
 ASK: Final = "harness memory find --archived"
 POINTER: Final = (
@@ -126,6 +126,8 @@ def edit(
             continue
         data, info = got
         old = data.decode("utf-8", errors="surrogateescape")
+        if rel == notes.INDEX_NAME and startmap.is_generated(old):
+            continue  # a generated start map is written again by its own command, never edited line by line
         new, dropped, rewritten = relink(old, os.path.dirname(rel), fate)
         is_index = rel == notes.INDEX_NAME
         said = ASK in new or str(run.folder.parent) in new

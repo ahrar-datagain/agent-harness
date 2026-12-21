@@ -205,6 +205,9 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/memory/sharing.py" = [
   "packages/harness-core/tests/memory/test_write.py", "packages/harness-cli/tests/test_memory_cli.py",
 ]
+"packages/harness-core/src/harness_core/memory/startmap.py" = [
+  "packages/harness-core/tests/memory/test_startmap.py", "packages/harness-cli/tests/test_memory_cli.py",
+]
 "packages/harness-core/src/harness_core/memory/stores.py" = [
   "packages/harness-core/tests/memory/test_stores.py",
 ]

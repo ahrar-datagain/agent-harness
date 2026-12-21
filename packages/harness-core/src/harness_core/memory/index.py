@@ -573,6 +573,42 @@ class Index:
         )
         return rows, edges
 
+    def start(
+        self, *, limit: int
+    ) -> tuple[dict[str, int], int, list[tuple[str, str, str]]]:
+        """What the start map shows: how many live notes there are of each type, when the newest was written,
+        and up to ``limit`` notes (path, name, description) in the map's order: notes about the person, then
+        lists by how many notes they lead to, then the newest standing notes. Three statements at any size."""
+        counts = dict(
+            cast(
+                list[tuple[str, int]],
+                self._run(
+                    "SELECT type, count(*) FROM note WHERE state = 'live' GROUP BY type"
+                ),
+            )
+        )
+        newest = cast(
+            int,
+            self._run(
+                "SELECT coalesce(max(written), 0) FROM note WHERE state = 'live'"
+            )[0][0],
+        )
+        rows = cast(
+            list[tuple[str, str, str]],
+            self._run(
+                "SELECT rel, name, description FROM ("
+                " SELECT rel, name, description, 0 AS place, written AS weight FROM note"
+                "  WHERE state = 'live' AND type = 'user'"
+                " UNION ALL SELECT rel, name, description, 1, links FROM note"
+                "  WHERE state = 'live' AND type != 'user' AND links >= :list"
+                " UNION ALL SELECT rel, name, description, 2, written FROM note"
+                "  WHERE state = 'live' AND type IN ('feedback', 'reference') AND links < :list"
+                ") ORDER BY place, weight DESC, rel LIMIT :limit",
+                {"list": notes.HUB_LINKS, "limit": limit},
+            ),
+        )
+        return counts, newest, rows
+
     def linkers(self, targets: Sequence[str]) -> list[str]:
         """The live notes that link to any of ``targets`` (file names or ``[[names]]``), by path. One statement."""
         found = self._run(

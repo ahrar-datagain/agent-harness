@@ -169,8 +169,10 @@ def apply(
     run: archive.Run,
     *,
     limit: int,
+    edit_index: bool = True,
 ) -> Outcome:
-    """Move what ``plan`` chose out of ``store`` into ``run``, then bring the index and the list notes up to date."""
+    """Move what ``plan`` chose out of ``store`` into ``run``, then bring the index and the list notes up to date.
+    ``edit_index`` is false where the index file is a generated start map, which is written again instead."""
     if store.linked:
         raise HarnessError("memory_store_linked")
     outcome = Outcome()
@@ -240,7 +242,10 @@ def apply(
             outcome.edited = links.edit(
                 store,
                 run,
-                [notes.INDEX_NAME, *(rel for rel in plan.lists if rel not in gone)],
+                [
+                    *([notes.INDEX_NAME] if edit_index else []),
+                    *(rel for rel in plan.lists if rel not in gone),
+                ],
                 _archived(store, gone, plan.names),
                 limit=limit,
                 pointer=True,

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core.memory import notes, policy, stores
+from harness_core.memory import notes, policy, startmap, stores
 
 NOTE = """---
 name: {name}
@@ -830,6 +830,142 @@ def test_an_archived_machine_wide_note_is_returned_only_while_it_passes_the_priv
     code, out, err = run(capsys, "find", "--archived", "quokka", "--fresh")
     assert code == 0 and out.startswith("No note matched.")
     assert "1 machine-wide note(s) withheld" in err and "Quokka" not in err
+
+
+HAND = "- [Build cache](build-cache.md) — written by hand\n"
+OPT_IN = "[memory]\ngenerated_map = true\nmap_bytes = 1024\n"
+
+
+def test_map_prints_everywhere_and_is_written_only_where_the_workspace_opted_in(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index_file = world.folder / notes.INDEX_NAME
+    index_file.write_text(HAND)
+    code, out, err = run(capsys, "map")
+    assert code == 0 and not err and startmap.is_generated(out)
+    assert (
+        "`harness memory find WORDS`" in out
+        and "- 2 note(s): feedback 1, project 1." in out
+    )
+    assert (
+        "- [build-cache](build-cache.md) — Keep the build cache outside the checkout"
+        in out
+    )
+    assert len(out.encode()) <= 2048 and index_file.read_text() == HAND
+    code, out, err = run(capsys, "map", "--write")
+    assert code == 1 and not out and "memory_map_not_opted_in" in err
+    assert "generated_map = true" in err and index_file.read_text() == HAND
+    # Nothing else writes it either: not a question, not a status, not a new note.
+    for argv in (("find", "cache"), ("status",), (*ADD, "Keep the pool at 20")):
+        assert run(capsys, *argv)[0] == 0
+    assert index_file.read_text() == HAND
+    code, _, err = run(capsys, "map", "--restore")
+    assert code == 1 and "memory_map_no_history" in err
+
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    code, out, err = run(capsys, "map", "--write")
+    assert (
+        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
+    )
+    assert f"{index_file}: " in out and "of 1,024 bytes, 2 note(s) named" in out
+    assert "the file that was there is kept at " in out and "map --restore" in out
+    written = index_file.read_text()
+    assert startmap.is_generated(written) and len(written.encode()) <= 1024
+    code, out, err = run(capsys, "map", "--write")
+    assert (
+        code == 0 and not err and "it already said this, so nothing was written" in out
+    )
+    # A question and a status still write nothing; a new note writes it again, and says so once.
+    before = index_file.stat().st_mtime_ns
+    for argv in (("find", "cache", "--fresh"), ("status",)):
+        assert run(capsys, *argv)[0] == 0
+    assert index_file.stat().st_mtime_ns == before
+    code, out, err = run(
+        capsys, *ADD[:4], "pool-rule", "--description", "Keep the pool at 20"
+    )
+    assert (
+        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
+    )
+    assert "[pool-rule](pool-rule.md) — Keep the pool at 20" in index_file.read_text()
+
+    code, out, err = run(capsys, "map", "--restore")
+    assert code == 0 and not err and out.startswith(f"restored: {index_file} (from ")
+    assert "generated_map = true" in out and index_file.read_text() == HAND
+    assert harness_cli.main(["memory", "map", "--write", "--restore"]) == 2
+    world.be("codex")
+    (world.checkout / ".harness.toml").write_text(
+        OPT_IN + 'project_readers = ["claude"]\n'
+    )
+    for argv in (("map",), ("map", "--write"), ("map", "--restore")):
+        code, out, err = run(capsys, *argv)
+        assert code == 3 and not out and "Nothing was read or changed." in err
+    assert index_file.read_text() == HAND
+    capsys.readouterr()
+
+
+def test_where_the_map_is_generated_retire_and_undo_write_it_again_instead_of_editing_it(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    old = aged(world, "migration-status", 100, kind="project")
+    world.note("who", "Prefers short answers", "Text.", "user")
+    index_file = world.folder / notes.INDEX_NAME
+    index_file.write_text("- [Migration](migration-status.md) — by hand\n")
+    code, out, err = run(capsys, "retire", "--apply", "--json")
+    report = json.loads(out)
+    assert (
+        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
+    )
+    # The hand-written file was not edited line by line: it was kept whole and replaced.
+    assert report["stores"][0]["edited"] == [] and report["stores"][0]["moved"] == [
+        str(old)
+    ]
+    text = index_file.read_text()
+    assert startmap.is_generated(text) and "migration-status" not in text
+    assert "- [who](who.md) — Prefers short answers" in text
+    history = list(
+        (world.home / ".local/state/agent-harness/memory/stores").glob(
+            "*/map-history/*.md"
+        )
+    )
+    assert [p.read_text() for p in history] == [
+        "- [Migration](migration-status.md) — by hand\n"
+    ]
+    code, out, err = run(capsys, "retire", "--undo", report["run"], "--apply")
+    assert (
+        code == 0 and err == f"memory: the start map was written again: {index_file}\n"
+    )
+    assert old.is_file() and startmap.is_generated(index_file.read_text())
+    assert "- 4 note(s): user 1, feedback 1, project 2." in index_file.read_text()
+
+
+def test_the_opt_in_is_this_workspaces_and_never_replaces_another_projects_index(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.checkout / ".harness.toml").write_text(OPT_IN)
+    aged(world, "migration-status", 100)
+    other = world.home / ".claude" / "projects" / "-another-project" / "memory"
+    other.mkdir(parents=True)
+    for name, at in (("today", 1_600_000_000), ("long-ago", 1_600_000_000 - 90 * DAY)):
+        (other / f"{name}.md").write_text(
+            NOTE.format(name=name, description=name, kind="project", body="Text.")
+        )
+        os.utime(other / f"{name}.md", (at, at))
+    (other / notes.INDEX_NAME).write_text(
+        "- [Long ago](long-ago.md)\n- [Today](today.md)\n"
+    )
+    code, _, err = run(capsys, "retire", "--all-projects", "--apply")
+    assert code == 0
+    assert (
+        err
+        == f"memory: the start map was written again: {world.folder / notes.INDEX_NAME}\n"
+    )
+    assert startmap.is_generated((world.folder / notes.INDEX_NAME).read_text())
+    # The other project did not opt in through this workspace: its index is only kept right, by hand.
+    assert (other / notes.INDEX_NAME).read_text() == (
+        "- [Today](today.md)\n"
+        "- Older notes are archived, not deleted. Ask for them: `harness memory find --archived WORDS`.\n"
+    )
 
 
 def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:

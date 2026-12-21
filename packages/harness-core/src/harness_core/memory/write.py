@@ -22,7 +22,15 @@ from typing import Final
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import archive, index, links, notes, sharing, stores
+from harness_core.memory import (
+    archive,
+    index,
+    links,
+    notes,
+    sharing,
+    startmap,
+    stores,
+)
 from harness_core.memory.policy import MemoryPolicy
 
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -48,6 +56,8 @@ class Written:
     """Where the replaced note is kept. None with ``replaced`` set: someone removed it in the same moment."""
     left_out: tuple[int, ...]
     """Lines of the new note that match a credential pattern and so will not be searchable."""
+    map_written: bool = False
+    """The workspace keeps a generated start map and this call brought it up to date."""
     relinked: tuple[str, ...] = ()
     """Files (paths inside the store) whose links to the replaced note now point at this one."""
     not_relinked: tuple[tuple[str, str], ...] = ()
@@ -194,7 +204,9 @@ def add(
         if not rel:
             if not files.atomic_write(path, data, replace=False):
                 raise _refuse("memory_note_exists")
-            return Written(path, None, None, left_out)
+            return Written(
+                path, None, None, left_out, _map(config, store, policy, clock)
+            )
         former = store.real / rel
         same_name = former == path
         if not same_name and os.path.lexists(path):
@@ -256,20 +268,36 @@ def add(
                     "size": arrived[1],
                 }
             )
-        if following is None:
-            return Written(path, former, kept, left_out)
-        done = links.edit(
-            store,
-            run,
-            [target for target in following.targets if target != rel],
-            following.fate,
-            limit=policy.max_note_bytes,
-        )
-        if not following.searched:
-            done.left.append(("", "not_searched"))
+        done = links.Edited()
+        if following is not None:
+            # A generated start map is written again below, not edited line by line.
+            skip = {rel, notes.INDEX_NAME} if policy.generated_map else {rel}
+            done = links.edit(
+                store,
+                run,
+                [target for target in following.targets if target not in skip],
+                following.fate,
+                limit=policy.max_note_bytes,
+            )
+            if not following.searched:
+                done.left.append(("", "not_searched"))
         return Written(
-            path, former, kept, left_out, tuple(done.files), tuple(done.left)
+            path,
+            former,
+            kept,
+            left_out,
+            _map(config, store, policy, clock),
+            tuple(done.files),
+            tuple(done.left),
         )
+
+
+def _map(
+    config: paths.HarnessPaths, store: stores.Store, policy: MemoryPolicy, clock: Clock
+) -> bool:
+    """Bring the generated start map up to date, where the workspace keeps one. The caller holds the lock."""
+    written = startmap.regenerate(config, store, policy, clock=clock, locked=True)
+    return bool(written and written.changed)
 
 
 @dataclass(frozen=True)
