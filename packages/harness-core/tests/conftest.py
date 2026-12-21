@@ -1,6 +1,5 @@
 """Shared fixtures: subprocesses that are always reaped, and the filesystem type the concurrency proofs ran on."""
 
-import os
 import subprocess
 import sys
 from collections.abc import Generator, Sequence
@@ -8,35 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from harness_evidence.suite import filesystem_type
+
 WORKER = Path(__file__).with_name("worker_procs.py")
-
-
-def filesystem_type(path: Path) -> str:
-    """The filesystem type under ``path``: ``stat -f -c %T`` on Linux, the mount table on macOS."""
-    if sys.platform.startswith("linux"):
-        result = subprocess.run(
-            ["stat", "-f", "-c", "%T", str(path)],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        )
-        return result.stdout.strip()
-    result = subprocess.run(
-        ["mount"], capture_output=True, text=True, timeout=10, check=True
-    )
-    best, kind = "", "unknown"
-    real = os.path.realpath(path)
-    for line in result.stdout.splitlines():
-        # "<device> on <mount point> (<type>, <options>)"
-        if " on " not in line or " (" not in line:
-            continue
-        point = line.split(" on ", 1)[1].rsplit(" (", 1)[0]
-        if (real == point or real.startswith(point.rstrip("/") + "/")) and len(
-            point
-        ) > len(best):
-            best, kind = point, line.rsplit(" (", 1)[1].split(",", 1)[0].rstrip(")")
-    return kind
 
 
 @pytest.fixture
