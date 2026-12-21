@@ -18,8 +18,8 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -1893,17 +1893,23 @@ def scan_routes(
     }
 
 
+def _is_parameter(seg: str) -> bool:
+    return (
+        (seg.startswith("{") and seg.endswith("}"))
+        or (seg.startswith("[") and seg.endswith("]"))
+        or seg.startswith(":")
+    )
+
+
+def _template_segments(route_path: str) -> list[str]:
+    return [p for p in _join_paths(route_path).split("/") if p]
+
+
 def _route_template_regex(route_path: str) -> re.Pattern[str]:
     """Compile a mounted backend route template into a regex matching concrete FE paths & `${...}` interpolations."""
-    norm = _join_paths(route_path)
-    parts = [p for p in norm.split("/") if p]
     regex_parts: list[str] = []
-    for seg in parts:
-        if seg.startswith("{") and seg.endswith("}"):
-            regex_parts.append(r"[^/?#]+")
-        elif seg.startswith("[") and seg.endswith("]"):
-            regex_parts.append(r"[^/?#]+")
-        elif seg.startswith(":"):
+    for seg in _template_segments(route_path):
+        if _is_parameter(seg):
             regex_parts.append(r"[^/?#]+")
         else:
             regex_parts.append(re.escape(seg))
@@ -1938,60 +1944,81 @@ def _normalize_fe_call_path(raw: str) -> str | None:
     return _join_paths(text)
 
 
-def _is_dynamic_segment(seg: str) -> bool:
-    return (
-        (seg.startswith("{") and seg.endswith("}"))
-        or (seg.startswith("[") and seg.endswith("]"))
-        or seg.startswith(":")
-        or "*" in seg
+@dataclass(slots=True)
+class _RouteNode:
+    # None consumes one parameter. A star is a literal in the template regex.
+    children: dict[str | None, _RouteNode] = field(
+        default_factory=dict[str | None, "_RouteNode"]
     )
+    endpoint: tuple[re.Pattern[str], dict[int | None, set[str]]] | None = None
+
+    def matching_children(self, segment: str, last: bool) -> Iterator[_RouteNode]:
+        if literal := self.children.get(segment):
+            yield literal
+        # The regex ends in /?$ and can also finish before a final newline.
+        if last and segment.endswith("\n"):
+            if segment == "\n":
+                yield self
+            elif literal := self.children.get(segment[:-1]):
+                yield literal
+        if segment and "?" not in segment and "#" not in segment:
+            if parameter := self.children.get(None):
+                yield parameter
 
 
 class _RouteIndex:
-    """O(1) exact route lookup + (first_segment, seg_count) bucketed dynamic matcher.
-
-    Eliminates O(routes * callers) full regex sweeps at 1,000+ routes & callers.
-    """
+    """Exact paths plus a trie that visits only compatible template prefixes."""
 
     def __init__(self, path_methods: dict[str, set[str]]) -> None:
         self.exact: dict[str, set[str]] = {}
-        self.dynamic_buckets: dict[
-            tuple[str, int], list[tuple[re.Pattern[str], set[str]]]
-        ] = {}
-        self.dynamic_fallback: list[tuple[re.Pattern[str], set[str]]] = []
+        self.dynamic = _RouteNode()
         for path, methods in path_methods.items():
             norm = _join_paths(path)
             parts = [p for p in norm.split("/") if p]
-            if not any(_is_dynamic_segment(s) for s in parts):
+            if not any(_is_parameter(s) or "*" in s for s in parts):
                 self.exact.setdefault(norm, set()).update(methods)
                 continue
-            rx = _route_template_regex(norm)
-            has_wildcard = any("*" in s or "..." in s for s in parts)
-            if parts and not _is_dynamic_segment(parts[0]) and not has_wildcard:
-                self.dynamic_buckets.setdefault((parts[0], len(parts)), []).append(
-                    (rx, set(methods))
-                )
-            else:
-                self.dynamic_fallback.append((rx, set(methods)))
+            node = self.dynamic
+            for segment in _template_segments(norm):
+                key = None if _is_parameter(segment) else segment
+                if key not in node.children:
+                    node.children[key] = _RouteNode()
+                node = node.children[key]
+            if node.endpoint is None:
+                node.endpoint = _route_template_regex(norm), {}
+            # Preserve the old length check before the regex's second path
+            # normalization (which can strip whitespace exposed by a slash).
+            unrestricted = _is_parameter(parts[0]) or "*" in norm or "..." in norm
+            length = None if unrestricted else len(parts)
+            _, methods_by_length = node.endpoint
+            methods_by_length.setdefault(length, set()).update(methods)
 
     def match(self, call_path: str) -> tuple[bool, set[str]]:
         norm = _join_paths(call_path)
-        matched = False
-        methods: set[str] = set()
-        exact_m = self.exact.get(norm)
-        if exact_m is not None:
-            matched = True
-            methods.update(exact_m)
-        parts = [p for p in norm.split("/") if p]
-        if parts:
-            for rx, mset in self.dynamic_buckets.get((parts[0], len(parts)), ()):
-                if rx.match(norm):
-                    matched = True
-                    methods.update(mset)
-        for rx, mset in self.dynamic_fallback:
-            if rx.match(norm):
-                matched = True
-                methods.update(mset)
+        exact = self.exact.get(norm)
+        matched = exact is not None
+        methods = set(exact or ())
+        # A literal and a parameter may both match. Visit each reachable node
+        # once, without recursion or a scan of unrelated literal siblings.
+        nodes = [self.dynamic]
+        parts = norm.split("/")[1:]
+        for i, segment in enumerate(parts):
+            nodes = [
+                child
+                for node in nodes
+                for child in node.matching_children(segment, i == len(parts) - 1)
+            ]
+            if not nodes:
+                break
+        for node in nodes:
+            if node.endpoint is None:
+                continue
+            pattern, methods_by_length = node.endpoint
+            if pattern.match(norm):
+                for length in (None, len(parts)):
+                    if (verbs := methods_by_length.get(length)) is not None:
+                        matched = True
+                        methods.update(verbs)
         return matched, methods
 
 
