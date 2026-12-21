@@ -1,0 +1,32 @@
+# Agent Harness workspace policy (generic, zero private strings)
+
+[review]
+cross_provider_review = true
+high_risk_paths = [
+  "packages/harness-core/src/harness_core/receipts.py",
+  "packages/harness-core/src/harness_core/work.py",
+  "packages/harness-core/src/harness_core/ui_proof.py",
+  "packages/harness-core/src/harness_core/consult.py",
+  "packages/harness-core/src/harness_core/land.py",
+  "packages/harness-core/src/harness_core/locks.py",
+  "packages/harness-core/src/harness_core/leak/",
+  "packages/harness-core/src/harness_core/creds.py",
+]
+
+[[review.allowed_models]]
+provider = "claude"
+providerInstanceId = "claudeAgent"
+model = "claude-fable-5-2"
+options = { effort = "xhigh" }
+
+[[review.allowed_models]]
+provider = "codex"
+providerInstanceId = "codex"
+model = "gpt-6.3-astra"
+options = { reasoningEffort = "xhigh" }
+
+[[review.allowed_models]]
+provider = "antigravity"
+providerInstanceId = "antigravity"
+model = "gemini-4-neon"
+options = { thought_level = "xhigh" }
