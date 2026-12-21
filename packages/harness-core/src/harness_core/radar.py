@@ -1487,6 +1487,14 @@ def format_radar_text(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _policy_warning(error: str) -> str:
+    return (
+        f"Warning — invalid workspace policy. {error}\n"
+        "Correct the policy before continuing. Until then, landing, consult, "
+        "UI, work submit and work done will refuse to run."
+    )
+
+
 def build_brief(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1525,10 +1533,15 @@ def build_brief(
     any_behind = any(int(r.get("upstream_behind") or 0) > 0 for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
-    from harness_core import handoff, handoff_interval, watchdog
+    from harness_core import handoff, handoff_interval, parity, watchdog
     from harness_core.errors import render
 
     reminders: list[str] = []
+    issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
+    policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
+    if policy_error:
+        reminders.extend(_policy_warning(policy_error["message"]).splitlines())
+        issues = [i for i in issues if not parity.is_config_error(i["code"])]
     try:
         latest = handoff.latest_packet(config, workspace)
         if latest:
@@ -1540,8 +1553,12 @@ def build_brief(
         if self_thread and data["settings"]["enabled"]:
             counters = handoff_interval.status(config, self_thread, now=now)
             data["handoff"] = counters
-            if counters["available"] and watchdog.handoff_policy(workspace).due(
-                counters, int(time.time()) if now is None else now
+            if (
+                not policy_error
+                and counters["available"]
+                and watchdog.handoff_policy(workspace).due(
+                    counters, int(time.time()) if now is None else now
+                )
             ):
                 reminders.append(handoff_interval.ADVICE)
     except (OSError, HarnessError, ValueError) as exc:
@@ -1578,12 +1595,12 @@ def build_brief(
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
     lines.extend(reminders)
-    if data["leftovers"]["issues"]:
+    if issues:
         lines.append(
             "Workspace: "
             + ", ".join(
                 f"{i['repo']} {i['code'].removeprefix('parity_')}={i['count']}"
-                for i in data["leftovers"]["issues"][:5]
+                for i in issues[:5]
             )
             + ". Run harness radar for details."
         )
@@ -2524,11 +2541,7 @@ def context(
             try:
                 workspace_policy.validate(ws)
             except HarnessError as exc:
-                return (
-                    f"Warning — invalid workspace policy. {exc}\n"
-                    "Correct the policy before continuing. Until then, landing, consult, "
-                    "UI, work submit and work done will refuse to run."
-                )
+                return _policy_warning(str(exc))
             brief_text, _ = build_brief(
                 cfg,
                 ws,

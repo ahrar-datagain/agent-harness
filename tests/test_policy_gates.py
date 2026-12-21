@@ -205,3 +205,104 @@ def test_doctor_warns_about_unknown_table_without_failing(
         config.write_text("[ui]\ntypo=false")
         assert harness_cli.main(["doctor", "--json"]) == 3
         assert "ui.typo" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_explicit_brief_discloses_invalid_policy(
+    workspace: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    config = workspace / ".harness.toml"
+    config.write_text('[leak]\nprivate_names="hidden-value"')
+    args = ["brief", "--workspace", str(workspace), "--quiet-if-clean"]
+    if as_json:
+        args.append("--json")
+    assert harness_cli.main(args) == 0
+    output = capsys.readouterr()
+    message = json.loads(output.out)["brief"] if as_json else output.out
+    assert "Harness brief" in message
+    assert message.count("workspace_policy_invalid") == 1
+    assert "file=.harness.toml" in message and "key=leak.private_names" in message
+    assert "hidden-value" not in output.out + output.err
+    config.write_text('[leak]\nprivate_names="block"')
+    assert harness_cli.main(args) == 0
+    assert "workspace_policy_invalid" not in capsys.readouterr().out
+
+
+def test_direct_section_readers_reject_an_invalid_sibling(workspace: Path) -> None:
+    from harness_core import (
+        colophon_tickets,
+        consult,
+        parity,
+        ui_proof,
+        watchdog,
+        workspace_policy,
+    )
+    from harness_core.errors import HarnessError
+
+    policy = workspace / ".harness.toml"
+    policy.write_text(
+        '[leak]\nprivate_names="typo"\n[review]\ncross_provider_review=true'
+    )
+    for reader in (
+        consult.load_policy,
+        ui_proof.load_ui_policy,
+        colophon_tickets.read_workspace_config,
+        watchdog.handoff_policy,
+        parity.policy,
+    ):
+        with pytest.raises(HarnessError, match="key=leak.private_names"):
+            reader(workspace)
+    with pytest.raises(HarnessError, match="key=leak.private_names"):
+        workspace_policy.load_section(workspace, "handoff")
+    policy.write_text("[ui]\nrequire_walkthroug=true")
+    with pytest.raises(HarnessError, match="key=ui.require_walkthroug"):
+        workspace_policy.allow_private_names(workspace)
+
+
+@pytest.mark.parametrize("reads", [1, 1000])
+def test_one_complete_validation_per_owner_per_invocation(
+    workspace: Path, reads: int
+) -> None:
+    from harness_core import (
+        colophon_tickets,
+        consult,
+        handoff_interval,
+        ui_proof,
+        workspace_policy,
+    )
+
+    policy = workspace / ".harness.toml"
+    policy.write_text("[handoff]\nobserved_events=20")
+    with patch.object(
+        handoff_interval, "validate_handoff", wraps=handoff_interval.validate_handoff
+    ) as check:
+        with workspace_policy.command_scope():
+            for _ in range(reads):
+                consult.load_policy(workspace)
+                ui_proof.load_ui_policy(workspace)
+                colophon_tickets.read_workspace_config(workspace)
+            assert check.call_count == 1
+        policy.write_text("[handoff]\nobserved_events=0")
+        with workspace_policy.command_scope():
+            from harness_core.errors import HarnessError
+
+            with pytest.raises(HarnessError, match="handoff.observed_events"):
+                consult.load_policy(workspace)
+            with pytest.raises(HarnessError, match="handoff.observed_events"):
+                ui_proof.load_ui_policy(workspace)
+            assert check.call_count == 2
+
+
+def test_sibling_read_keeps_legacy_sources_stable_until_retry(workspace: Path) -> None:
+    from harness_core import colophon_tickets, consult, workspace_policy
+
+    legacy = workspace / ".harness-work.json"
+    with workspace_policy.command_scope():
+        consult.load_policy(workspace)
+        legacy.write_text('{"project":"DEMO"}')
+        assert colophon_tickets.read_workspace_config(workspace) == {}
+    with workspace_policy.command_scope():
+        consult.load_policy(workspace)
+        legacy.unlink()
+        assert colophon_tickets.read_workspace_config(workspace) == {"project": "DEMO"}
+    assert colophon_tickets.read_workspace_config(workspace) == {}

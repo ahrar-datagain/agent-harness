@@ -98,7 +98,6 @@ def test_range_review_uses_one_snapshot_and_batched_git(tmp_path: Path) -> None:
     import tomllib
     from unittest.mock import patch
 
-    from harness_core import workspace_policy
     from harness_core.leak.repository import Repository
     from harness_core.leak.review import WorkspaceScan
 
@@ -124,7 +123,6 @@ def test_range_review_uses_one_snapshot_and_batched_git(tmp_path: Path) -> None:
         tip = git(repo, "commit-tree", tree, "-p", "main", "-m", "change")
         scan = WorkspaceScan(cfg)
         with (
-            workspace_policy.command_scope(),
             patch.object(tomllib, "load", wraps=tomllib.load) as policy,
             patch.object(leak.Denylist, "load", wraps=leak.Denylist.load) as private,
             patch.object(sqlite3, "connect", side_effect=AssertionError) as sql,
@@ -137,3 +135,37 @@ def test_range_review_uses_one_snapshot_and_batched_git(tmp_path: Path) -> None:
             calls.append(external.call_count)
     print("Git calls at 1 and 1,000 paths", calls)
     assert 0 < calls[0] == calls[1]
+
+
+def test_landing_reuses_deployment_preflight_for_range_and_gate(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from harness_core import ui_proof
+
+    repo = tmp_path / "source"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.name", "Writer")
+    git(repo, "config", "user.email", "dev@example.org")
+    (repo / ".harness.toml").write_text(
+        '[land.environments.stage]\nbase_url="https://stage.example.org"\n'
+        'require_deployed_on=["origin/main"]\n'
+    )
+    git(repo, "add", "--", ".harness.toml")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-qc", "candidate")
+    (repo / "note.txt").write_text("ordinary")
+    git(repo, "add", "--", "note.txt")
+    git(repo, "commit", "-qm", "candidate")
+    git(repo, "switch", "-q", "main")
+    with patch.object(
+        ui_proof, "validate_deployment_lines", wraps=ui_proof.validate_deployment_lines
+    ) as check:
+        result = land.land_branch(
+            paths.resolve(), repo, radar.current_actor(), "candidate"
+        )
+        assert result["ok"], result
+        assert check.call_count == 1
+        assert harness_cli.main(["land", "candidate", "--workspace", str(repo)]) == 0
+        assert check.call_count == 2

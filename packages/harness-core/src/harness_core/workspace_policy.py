@@ -34,15 +34,29 @@ class Location:
     shadowed: tuple[Path, ...]
 
 
+type Owner = Path | tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class _Validated:
+    warning: str = ""
+    landing: dict[str, LandingEnvironment] = field(
+        default_factory=dict[str, "LandingEnvironment"]
+    )
+
+
 @dataclass
 class _Invocation:
     locations: dict[Path, Location] = field(default_factory=dict[Path, Location])
+    present: dict[Path, bool] = field(default_factory=dict[Path, bool])
     documents: dict[Path, dict[str, Any]] = field(
         default_factory=dict[Path, dict[str, Any]]
     )
     warnings: set[str] = field(default_factory=set[str])
-    landing: dict[Path, dict[str, LandingEnvironment]] = field(
-        default_factory=dict[Path, dict[str, "LandingEnvironment"]]
+    report_warnings: bool = True
+    validating: set[Owner] = field(default_factory=set[Owner])
+    checked: dict[Owner, _Validated | HarnessError] = field(
+        default_factory=dict[Owner, _Validated | HarnessError]
     )
 
 
@@ -52,32 +66,49 @@ _invocation: ContextVar[_Invocation | None] = ContextVar(
 
 
 @contextmanager
-def command_scope() -> Generator[None]:
+def command_scope(*, report_warnings: bool = True) -> Generator[None]:
     """Keep nested gate reads consistent. A retry or another caller takes a fresh snapshot."""
-    token = _invocation.set(_Invocation())
+    token = _invocation.set(_Invocation(report_warnings=report_warnings))
     try:
         yield
     finally:
         _invocation.reset(token)
 
 
+@contextmanager
+def reader_scope() -> Generator[None]:
+    """Share the caller's command, or give a standalone operation its own snapshot."""
+    if _invocation.get() is None:
+        with command_scope(report_warnings=False):
+            yield
+    else:
+        yield
+
+
 def _warn(message: str) -> None:
     scope = _invocation.get()
-    if scope is not None and message not in scope.warnings:
+    if scope is not None and scope.report_warnings and message not in scope.warnings:
         scope.warnings.add(message)
         print(f"warning {message}", file=sys.stderr)
 
 
 def _present(candidate: Path) -> bool:
+    scope = _invocation.get()
+    if scope is not None and candidate in scope.present:
+        return scope.present[candidate]
     try:
         candidate.lstat()
     except FileNotFoundError:
-        return False
+        present = False
     except OSError:
         raise HarnessError(
             "workspace_policy_unreadable", detail={"file": candidate.name}
         ) from None
-    return True
+    else:
+        present = True
+    if scope is not None:
+        scope.present[candidate] = present
+    return present
 
 
 def _roots(start: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
@@ -222,14 +253,41 @@ def invalid(source: str, key: str, reason: str = "invalid_value") -> HarnessErro
 
 def validate(workspace: Path) -> str:
     """Preflight every known section before a gate can act, including non-UI gates."""
-    if _invocation.get() is None:
+    return _validated(workspace).warning
+
+
+def _validated(workspace: Path) -> _Validated:
+    scope = _invocation.get()
+    if scope is None:
         with command_scope():
-            return validate(workspace)
+            return _validated(workspace)
     loc = location(workspace)
+    owner = loc.path or loc.roots
+    if owner in scope.checked:
+        result = scope.checked[owner]
+        if isinstance(result, HarnessError):
+            raise result.with_traceback(None) from None
+        return result
+    if owner in scope.validating:
+        # A domain validator may ask for its own section of this snapshot.
+        return _Validated()
+    scope.validating.add(owner)
+    try:
+        checked = _validate_document(workspace, loc)
+    except HarnessError as exc:
+        scope.checked[owner] = exc
+        raise
+    finally:
+        scope.validating.remove(owner)
+    scope.checked[owner] = checked
+    return checked
+
+
+def _validate_document(workspace: Path, loc: Location) -> _Validated:
     if loc.path is None and not any(
         _present(root / file) for root in loc.roots for file in _LEGACY.values()
     ):
-        return ""
+        return _Validated()
     doc = _read(loc.path) if loc.path else {}
     unknown: list[str] = []
     for name, section in doc.items():
@@ -263,9 +321,11 @@ def validate(workspace: Path) -> str:
     ui_proof.load_ui_policy(workspace)
     if "leak" in doc:
         allow_private_names(workspace)
+    profiles: dict[str, LandingEnvironment] = {}
     try:
-        if "land" in doc:
-            landing_profiles(workspace)
+        if loc.path is not None and "land" in doc:
+            profiles = ui_proof.validate_landing(doc["land"])
+            ui_proof.validate_deployment_lines(loc.path.parent, profiles)
         if "parity" in doc:
             from harness_core import parity
 
@@ -280,32 +340,24 @@ def validate(workspace: Path) -> str:
             handoff_interval.validate_handoff(doc["handoff"])
     except HarnessError as exc:
         raise HarnessError(exc.code, detail={"file": _FILENAME, **exc.detail}) from None
+    warning = ""
     if unknown:
         warning = f"workspace_policy_unknown_table file={_FILENAME} tables={','.join(sorted(unknown))}"
         _warn(warning)
-        return warning
-    return ""
+    return _Validated(warning, profiles)
 
 
 def landing_profiles(workspace: Path) -> dict[str, LandingEnvironment]:
-    """Bind the policy file's member names and local destinations once per command."""
-    from harness_core import ui_proof
-
-    section, source = section_with_source(workspace, "land")
-    if source is None:
-        return {}
-    scope = _invocation.get()
-    if scope is not None and source in scope.landing:
-        return scope.landing[source]
-    profiles = ui_proof.validate_landing(section)
-    ui_proof.validate_deployment_lines(source.parent, profiles)
-    if scope is not None:
-        scope.landing[source] = profiles
-    return profiles
+    """Return only the destinations verified with this owner's whole document."""
+    return _validated(workspace).landing
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:
     """Identify the original table spelling in an alias-aware error."""
+    # A standalone reader has already passed the alias-aware preflight.
+    # Do not reopen the file just to build a diagnostic for a valid option.
+    if _invocation.get() is None:
+        return f"{table}.{option}"
     path = discover_policy(workspace)
     if path:
         doc = _read(path)
@@ -318,6 +370,10 @@ def section_key(workspace: Path, table: str, option: str) -> str:
 def section_with_source(
     workspace: Path, name: str
 ) -> tuple[dict[str, Any], Path | None]:
+    if _invocation.get() is None:
+        with command_scope(report_warnings=False):
+            return section_with_source(workspace, name)
+    validate(workspace)
     loc = location(workspace)
     keys = _ALIASES.get(name, (name,))
     if loc.path:

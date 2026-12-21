@@ -40,6 +40,7 @@ from harness_core import (
     ui_proof,
     verify,
     work,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import Repository, lines
@@ -595,6 +596,7 @@ def _last_apply(
         )
 
 
+@workspace_policy.reader_scope()
 def land_branch(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -753,12 +755,9 @@ def land_branch(
             if range_check:
                 hits = range_check(repository, span)
             else:
-                from harness_core import workspace_policy
-
-                with workspace_policy.command_scope():
-                    hits = WorkspaceScan(config).range_hits(
-                        repository, span, ruleset=ruleset
-                    )
+                hits = WorkspaceScan(config).range_hits(
+                    repository, span, ruleset=ruleset
+                )
         except HarnessError as exc:
             return _result(state, "BLOCKED", f"Leak scan incomplete ({exc.code}).")
         leak_hits = [

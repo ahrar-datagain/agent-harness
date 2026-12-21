@@ -257,12 +257,13 @@ class WorkspaceScan:
         """Validate explicit scans even if Git protection forbids all exceptions."""
         from harness_core import workspace_policy
 
-        workspace_policy.validate(repo.root)
-        state = registration.load(repo)
-        protected = state is not None or registration.included(repo)
-        return repository_review(
-            repo, state or State(), self.private, scan=None if protected else self
-        )
+        with workspace_policy.reader_scope():
+            workspace_policy.validate(repo.root)
+            state = registration.load(repo)
+            protected = state is not None or registration.included(repo)
+            return repository_review(
+                repo, state or State(), self.private, scan=None if protected else self
+            )
 
     def range_hits(
         self, repo: Repository, expr: str, *, ruleset: Ruleset | None = None

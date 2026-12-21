@@ -511,8 +511,9 @@ def deployment_environment(workspace: Path, repo: str, line: str) -> str:
 
 
 def resolve_environment(workspace: Path, environment: str = "") -> tuple[str, UiPolicy]:
-    policy = load_ui_policy(workspace)
-    profiles = workspace_policy.landing_profiles(workspace)
+    with workspace_policy.reader_scope():
+        policy = load_ui_policy(workspace)
+        profiles = workspace_policy.landing_profiles(workspace)
     if not profiles:
         return environment, policy
     if not environment:

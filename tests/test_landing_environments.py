@@ -176,3 +176,30 @@ def test_new_command_rechecks_destinations(tmp_path: Path) -> None:
     with pytest.raises(HarnessError) as problem:
         workspace_policy.validate(member)
     assert problem.value.detail["reason"] == "unresolved_remote_line"
+
+
+def test_direct_profile_reads_use_one_preflight(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from harness_core import parity
+
+    member = repo(tmp_path / "web")
+    (tmp_path / ".harness.toml").write_text(
+        '[land.environments.stage]\nbase_url="https://stage.example.org"\n'
+        'require_deployed_on=["origin/main"]\n'
+    )
+    with patch.object(parity, "ref_inventory", wraps=parity.ref_inventory) as refs:
+        assert workspace_policy.landing_profiles(tmp_path)["stage"].lines("web") == (
+            "origin/main",
+        )
+        assert refs.call_count == 1
+        assert ui_proof.resolve_environment(tmp_path)[0] == "stage"
+        assert refs.call_count == 2
+
+        git(member, "update-ref", "-d", "refs/remotes/origin/main")
+        with workspace_policy.command_scope():
+            for reader in (workspace_policy.landing_profiles, ui_proof.load_ui_policy):
+                with pytest.raises(HarnessError) as error:
+                    reader(tmp_path)
+                assert error.value.detail["reason"] == "unresolved_remote_line"
+            assert refs.call_count == 3
