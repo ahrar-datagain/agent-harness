@@ -1,0 +1,250 @@
+"""Deployment observations are scoped to the app and explicitly trusted origins."""
+
+import http.server
+import json
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import paths, radar, receipts, ui_proof, work
+
+APP_SHA = "a" * 40
+API_SHA = "b" * 40
+
+
+@pytest.fixture
+def origins() -> Iterator[tuple[str, str, list[str]]]:
+    runtime = ui_proof.probe_browser_runtime(trusted_only=True)
+    if not runtime["ready"]:
+        pytest.skip(runtime["reason"])
+    requests: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            if self.path.startswith("/redirect/"):
+                self.send_response(302)
+                self.send_header("Location", api + self.path.removeprefix("/redirect"))
+                self.end_headers()
+                return
+            self.send_response(200)
+            if self.path == "/version":
+                self.send_header("Content-Type", "application/json")
+                raw = json.dumps({"backend_sha": API_SHA}).encode()
+            elif self.path.endswith(".js"):
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("x-backend-revision", API_SHA)
+                if self.path != "/api.js":
+                    self.send_header(
+                        "x-app-revision",
+                        "invalid" if self.path == "/bad.js" else API_SHA,
+                    )
+                    self.send_header("x-deployment-id", "other")
+                raw = b"document.body.dataset.loaded='yes';"
+            else:
+                self.send_header("Content-Type", "text/html")
+                self.send_header("x-frontend-revision", APP_SHA)
+                self.send_header("x-deployment-id", "app")
+                script = (
+                    ""
+                    if self.path == "/"
+                    else f'<script src="/redirect{self.path}.js"></script>'
+                )
+                raw = f"<html><body><main>Ready</main>{script}</body></html>".encode()
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with (
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as app_server,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as api_server,
+    ):
+        app = f"http://127.0.0.1:{app_server.server_port}"
+        api = f"http://127.0.0.1:{api_server.server_port}"
+        threads = [
+            threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            for server in (app_server, api_server)
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            yield app, api, requests
+        finally:
+            app_server.shutdown()
+            api_server.shutdown()
+            for thread in threads:
+                thread.join(timeout=2)
+                assert not thread.is_alive()
+
+
+def _capture(tmp_path: Path, route: str = "/", **kwargs: Any) -> dict[str, Any]:
+    cfg = paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+    return ui_proof.capture_walkthrough_proof(
+        cfg,
+        tmp_path,
+        radar.Actor("writer", "codex", True),
+        routes_list=[route],
+        wait_ms=50,
+        viewport="800x600",
+        assertions_spec=[
+            {
+                "id": "visible",
+                "kind": "dom_present",
+                "selector": "main" if route == "/" else "body[data-loaded=yes]",
+            }
+        ],
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("separate_api", [False, True])
+def test_configured_absolute_version_url(
+    tmp_path: Path, origins: tuple[str, str, list[str]], separate_api: bool
+) -> None:
+    app, api, _ = origins
+    version = api if separate_api else app
+    policy = f'[ui]\nbase_url="{app}"\nversion_url="{version}/version"\n'
+    if separate_api:
+        policy += f'allowed_origins=["{api}"]\n'
+    (tmp_path / ".harness.toml").write_text(policy)
+    result = _capture(tmp_path)
+    assert result["ok"], result["receipt"]["assertions"]
+    assert result["receipt"]["deployed_frontend_sha"] == APP_SHA
+    assert result["receipt"]["deployed_backend_sha"] == API_SHA
+
+
+def test_unlisted_version_cannot_grant_itself_trust(
+    tmp_path: Path, origins: tuple[str, str, list[str]]
+) -> None:
+    app, api, requests = origins
+    (tmp_path / ".harness.toml").write_text(f'[ui]\nbase_url="{app}"\n')
+    result = _capture(tmp_path, version_url=f"{api}/version")
+    assert not result["ok"]
+    assert not any(path.endswith("/version") for path in requests)
+    assert result["receipt"]["deployed_backend_sha"] == ""
+    assert "allowed_origins" in result["receipt"]["assertions"][-1]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("route", "trusted"),
+    [("/api", True), ("/bad", False), ("/other", False), ("/other", True)],
+)
+def test_response_header_origin(
+    tmp_path: Path, origins: tuple[str, str, list[str]], route: str, trusted: bool
+) -> None:
+    app, api, _ = origins
+    policy = f'[ui]\nbase_url="{app}"\n'
+    if trusted:
+        policy += f'allowed_origins=["{api}"]\n'
+    (tmp_path / ".harness.toml").write_text(policy)
+    result = _capture(tmp_path, route)
+    receipt = result["receipt"]
+    # A same-origin redirect delivers the additional response to the real listener.
+    assert receipt["assertions"][0]["ok"], receipt["steps"]
+    if trusted and route == "/other":
+        assert not result["ok"]
+        assert "conflicting_observations" in receipt["assertions"][-1]["reason"]
+        return
+    assert result["ok"], receipt["assertions"]
+    assert receipt["deployed_frontend_sha"] == APP_SHA
+    assert receipt["deployment_id"] == "app"
+    assert receipt["deployed_backend_sha"] == (API_SHA if trusted else "")
+    if not trusted:
+        _, errors = receipts.deployment_matches(
+            receipt, {receipt["repo"]: API_SHA}, backend_repo=receipt["repo"]
+        )
+        assert any(
+            "deployment_revision_missing" in error and "allowed_origins" in error
+            for error in errors
+        )
+
+
+@pytest.mark.parametrize("source", ["flag", "flow"])
+def test_override_cannot_certify_a_policy_deployment(
+    tmp_path: Path,
+    origins: tuple[str, str, list[str]],
+    source: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app, api, _ = origins
+    (tmp_path / ".harness.toml").write_text(
+        f'[ui]\nbase_url="{app}"\nallowed_origins=["{api}"]\nrequire_walkthrough=true\n'
+    )
+    cfg = paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+    actor = radar.Actor("writer", "codex", True)
+    wid = work.start_work(
+        cfg, tmp_path, actor, title="Verify deployment", offline=True
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        tmp_path,
+        actor,
+        work_id=wid,
+        criteria=[
+            {
+                "code": "AC-1",
+                "text": "Check the deployed app",
+                "route": "/",
+                "proof_class": "walkthrough",
+            }
+        ],
+    )
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "writer")
+    monkeypatch.setenv("CODEX_THREAD_ID", "writer-native")
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    flow = tmp_path / "flow.json"
+    flow.write_text(
+        json.dumps(
+            {
+                "base_url": api if source == "flow" else app,
+                "routes": ["/"],
+                "assertions": [
+                    {"id": "visible", "kind": "dom_present", "selector": "main"}
+                ],
+            }
+        )
+    )
+    cmd = [
+        "ui",
+        "walkthrough",
+        "--workspace",
+        str(tmp_path),
+        "--work",
+        wid,
+        "--flow",
+        str(flow),
+        "--wait-ms",
+        "50",
+        "--json",
+    ]
+    if source == "flag":
+        cmd.extend(["--url", api])
+    assert harness_cli.main(cmd) == 0
+    result = json.loads(capsys.readouterr().out)
+    receipt = result["receipt"]
+    assert result["ok"] and receipt["base_url"] == api and result["auto_proof_attempts"]
+    decision = work.evaluate_completion_decision(
+        cfg,
+        tmp_path,
+        actor,
+        work_id=wid,
+        expected_repo_commits={receipt["repo"]: APP_SHA},
+        require_proof=True,
+    )
+    assert not decision["ok"] and decision["satisfied_count"] == 0, decision
+    assert any("AC-1: deployment_base_mismatch" in r for r in decision["reasons"])
+    assert any(r.startswith("deployment_base_mismatch") for r in decision["reasons"])

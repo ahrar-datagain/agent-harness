@@ -4322,6 +4322,22 @@ def sha_matches(observed: str, expected: str) -> bool:
     )
 
 
+def _deployment_base(url: str) -> tuple[tuple[str, str, int], str] | None:
+    origin = _normalized_http_origin(url)
+    if origin is None:
+        return None
+    parsed = urlparse(url.strip())
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return origin, parsed.path.rstrip("/")
+
+
 def deployment_matches(
     record: Mapping[str, Any],
     expected_repo_commits: Mapping[str, str],
@@ -4354,7 +4370,7 @@ def deployment_matches(
             ]
         if not revisions:
             return {}, [
-                "deployment_revision_missing: the walkthrough observed no deployed revision."
+                "deployment_revision_missing: no revision observed. For a separate API, list its trusted origin in [ui].allowed_origins."
             ]
         roles = {role: record["repo"] for role, value in observed.items() if value}
     errors: list[str] = []
@@ -4377,7 +4393,7 @@ def deployment_matches(
             obs = observed[role]
             if not obs:
                 errors.append(
-                    f"deployment_revision_missing: no observed {role} revision for {repo}."
+                    f"deployment_revision_missing: no observed {role} revision for {repo}. For a separate API, list its trusted origin in [ui].allowed_origins."
                 )
             elif (
                 len(obs) > len(commit)
@@ -4459,6 +4475,7 @@ def lookup_fresh_walkthrough_receipt(
     work_id: str = "",
     contract_gen: int | None = None,
     expected_repo_commits: Mapping[str, str] | None = None,
+    policy_base_url: str = "",
     frontend_repo: str = "",
     backend_repo: str = "",
     expected_environment: str = "",
@@ -4524,6 +4541,21 @@ def lookup_fresh_walkthrough_receipt(
         reasons.append(
             f"Walkthrough environment mismatch: got {rec['environment']!r}, expected {expected_environment!r}."
         )
+    if (
+        expected_repo_commits is not None
+        or expected_frontend_sha
+        or expected_backend_sha
+        or expected_deployment_id
+    ):
+        base = _deployment_base(policy_base_url)
+        if base is None:
+            reasons.append(
+                "deployment_base_missing: set [ui].base_url to the application address before certifying a deployment."
+            )
+        elif _deployment_base(rec["base_url"]) != base:
+            reasons.append(
+                "deployment_base_mismatch: capture the application at [ui].base_url to certify this deployment."
+            )
     if expected_repo_commits is not None:
         matches, errors = deployment_matches(
             rec,

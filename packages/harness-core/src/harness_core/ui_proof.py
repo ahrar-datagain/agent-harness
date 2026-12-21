@@ -3384,7 +3384,7 @@ function isBlockedRequestUrl(rawUrl, isNavigation, allowedOrigins) {
     return Boolean(isNavigation);
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
-  if (allowedOrigins && allowedOrigins.length > 0 && !allowedOrigins.includes(u.origin)) {
+  if (!allowedOrigins.has(u.origin)) {
     return true;
   }
   const host = (u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
@@ -3525,10 +3525,13 @@ async function extractDomSummary(page, selectors, textChecks) {
     if (cfg.storage_state) ctxOpts.storageState = cfg.storage_state;
 
     const context = await browser.newContext(ctxOpts);
+    // A probe is subject to the same origin policy as responses from the page.
+    const baseOrigin = new URL(cfg.base_url).origin;
+    const allowedOrigins = new Set([baseOrigin, ...(cfg.allowed_origins || [])]);
     await context.route('**/*', (route) => {
       const req = route.request();
       const isNav = typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false;
-      if (isBlockedRequestUrl(req.url(), isNav, cfg.allowed_origins)) {
+      if (isBlockedRequestUrl(req.url(), isNav, allowedOrigins)) {
         return route.abort('blockedbyclient');
       }
       return route.continue();
@@ -3565,7 +3568,7 @@ async function extractDomSummary(page, selectors, textChecks) {
       deploymentMeta[field] = value;
     }
     if (cfg.version_url) {
-      if (isBlockedRequestUrl(cfg.version_url, true, cfg.allowed_origins)) {
+      if (isBlockedRequestUrl(cfg.version_url, true, allowedOrigins)) {
         deploymentMeta.probe_error = 'blocked';
       } else {
         try {
@@ -3601,7 +3604,7 @@ async function extractDomSummary(page, selectors, textChecks) {
       const rUrl = resp.url();
       let u;
       try { u = new URL(rUrl); } catch (_) { return; }
-      if (cfg.allowed_origins && cfg.allowed_origins.length > 0 && !cfg.allowed_origins.includes(u.origin)) return;
+      if (!allowedOrigins.has(u.origin)) return;
       const rStatus = resp.status();
       if (rStatus === 401 || rStatus === 403) stepSawDenied = true;
 
@@ -3662,15 +3665,6 @@ async function extractDomSummary(page, selectors, textChecks) {
       })();
       pendingObsPromises.push(p);
     });
-
-    const baseOrigin = (() => {
-      try {
-        const u = new URL(cfg.base_url || '');
-        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
-      } catch (_) {
-        return '';
-      }
-    })();
 
     let pageQueryBypass = false;
     for (let i = 0; i < cfg.steps.length; i++) {
@@ -3811,7 +3805,7 @@ async function extractDomSummary(page, selectors, textChecks) {
         const finParsed = new URL(finalUrl);
         if (
           (finParsed.protocol === 'http:' || finParsed.protocol === 'https:') &&
-          (!baseOrigin || finParsed.origin === baseOrigin)
+          finParsed.origin === baseOrigin
         ) {
           validBaseOrigin = true;
           curRoute = finParsed.pathname.replace(/\/+$/, '') || '/';
@@ -3954,15 +3948,10 @@ def capture_walkthrough_proof(
         if (version_url.strip() or policy.version_url)
         else ""
     )
-    allowed_origins: list[str] = [_origin_of(eff_base_url)]
-    if eff_version_url:
-        vo = _origin_of(eff_version_url)
-        if vo not in allowed_origins:
-            allowed_origins.append(vo)
-    for ao in policy.allowed_origins:
-        ao_clean = _origin_of(validate_http_url(ao, field="allowed_origin"))
-        if ao_clean not in allowed_origins:
-            allowed_origins.append(ao_clean)
+    allowed_origins = [
+        _origin_of(validate_http_url(origin, field="allowed_origin"))
+        for origin in policy.allowed_origins
+    ]
 
     runtime = probe_browser_runtime(ws, trusted_only=trusted_playwright)
     if not runtime["ready"]:
@@ -4413,7 +4402,12 @@ def capture_walkthrough_proof(
 
     # Deployment identity verification: mismatched or unbound revision on non-local target FAILS loudly!
     deployment_errors: list[str] = []
-    if dep_meta.get("probe_error"):
+    if dep_meta.get("probe_error") == "blocked":
+        deployment_errors.append(
+            "deployment_probe_failed: blocked. Use the app origin for the version URL "
+            "or list the trusted API origin in [ui].allowed_origins."
+        )
+    elif dep_meta.get("probe_error"):
         deployment_errors.append(f"deployment_probe_failed: {dep_meta['probe_error']}")
     if expected_frontend_sha:
         if not receipts.sha_matches(obs_fe_sha, expected_frontend_sha.strip()):
@@ -4621,6 +4615,7 @@ def evaluate_walkthrough_gate(
         expected_repo_commits=(expected_repo_commits or {})
         if eff_req
         else expected_repo_commits,
+        policy_base_url=policy.base_url,
         frontend_repo=policy.frontend_repo,
         backend_repo=policy.backend_repo,
         expected_environment=expected_environment,

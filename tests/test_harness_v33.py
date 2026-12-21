@@ -927,7 +927,6 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     monkeypatch.setattr(colophon_tickets, "whoami", _offline_whoami)
 
     state = _WalkthroughTestState()
-    state.revision = _git(ws, "rev-parse", "HEAD")
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), _make_walkthrough_handler(state)
     )
@@ -936,8 +935,11 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     thread.start()
     base_url = f"http://127.0.0.1:{port}"
     writer = radar.Actor("t-writer-e2e", "antigravity", True)
-
     try:
+        (ws / ".harness.toml").write_text(f'[ui]\nbase_url = "{base_url}"\n')
+        _git(ws, "add", ".harness.toml")
+        _git(ws, "commit", "-qm", "Bind walkthrough to the test app")
+        state.revision = _git(ws, "rev-parse", "HEAD")
         # Userinfo URL SSRF guard!
         with pytest.raises(HarnessError) as exc_ui:
             ui_proof.validate_http_url(f"http://admin:secret@127.0.0.1:{port}/")
@@ -4970,6 +4972,9 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
     cfg = _cfg(tmp_path)
     ws = tmp_path / "repo"
     _make_demo_app_repo(ws)
+    (ws / ".harness.toml").write_text(
+        '[ui]\nbase_url = "https://app.example.test/store"\n'
+    )
     actor = radar.Actor("writer", "codex", True)
     wid = work.start_work(cfg, ws, actor, title="Deploy change", offline=True)["item"][
         "id"
@@ -4983,9 +4988,15 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
     image = tmp_path / "evidence.png"
     image.write_bytes(_make_valid_png(2, 2))
     rec = receipts.save_walkthrough_receipt(
-        cfg, ws, actor, work_id=wid, fingerprint=fp, base_url="", routes=["/"]
+        cfg,
+        ws,
+        actor,
+        work_id=wid,
+        fingerprint=fp,
+        base_url="https://app.example.test/store",
+        routes=["/"],
     )
-    receipts.finalize_walkthrough_receipt(
+    original = receipts.finalize_walkthrough_receipt(
         cfg,
         ws,
         walkthrough_id=rec["walkthrough_id"],
@@ -5025,6 +5036,33 @@ def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) ->
     assert not decide()["certified_eligible"]
     assert not decide(expected_repo_commits={fp.repo: landed})["ok"]
     assert decide(expected_repo_commits={fp.repo: parent})["ok"]
+    policy = ws / ".harness.toml"
+    policy.write_text('[ui]\nbase_url = "https://APP.example.test:443/store/"\n')
+    assert decide(expected_repo_commits={fp.repo: parent})["ok"]
+    policy.write_text('[ui]\nbase_url = "https://app.example.test/other"\n')
+    mismatch = decide(expected_repo_commits={fp.repo: parent})
+    assert not mismatch["ok"] and "deployment_base_mismatch" in mismatch["reasons"][0]
+    policy.write_text("[ui]\n")
+    missing = decide(expected_repo_commits={fp.repo: parent})
+    assert not missing["ok"] and "[ui].base_url" in missing["reasons"][0]
+
+    # Legacy captures can have an empty recorded base, even with an observed revision.
+    policy.write_text('[ui]\nbase_url = "https://app.example.test/store"\n')
+    legacy = receipts.save_walkthrough_receipt(
+        cfg, ws, actor, work_id=wid, fingerprint=fp, base_url="", routes=["/"]
+    )
+    receipts.finalize_walkthrough_receipt(
+        cfg,
+        ws,
+        walkthrough_id=legacy["walkthrough_id"],
+        steps=original["steps"],
+        observations=[],
+        assertions=original["assertions"],
+        ok=True,
+        deployed_frontend_sha=parent,
+    )
+    empty = decide(expected_repo_commits={fp.repo: parent})
+    assert not empty["ok"] and "deployment_base_mismatch" in empty["reasons"][0]
 
 
 def test_deployment_mapping_prefixes_and_missing_roles() -> None:

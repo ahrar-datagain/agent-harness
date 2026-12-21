@@ -4030,6 +4030,7 @@ def evaluate_completion_decision(
                                 work_id=wid,
                                 contract_gen=gen,
                                 expected_repo_commits=commits,
+                                policy_base_url=policy.base_url,
                                 frontend_repo=policy.frontend_repo,
                                 backend_repo=policy.backend_repo,
                                 expected_environment=expected_environment,
