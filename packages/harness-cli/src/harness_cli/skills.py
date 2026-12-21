@@ -960,6 +960,7 @@ _WHY = {
 _RECORD = {
     "none": "no record",
     "current": "record current",
+    "equal_unproven": "record matches but cannot prove it is the same link",
     "identity_changed": "record names another object",
     "pending": "record has an unfinished change",
     "invalid": "record unreadable",

@@ -44,7 +44,12 @@ type Match = Literal[
     "absent",
     "unreadable",
 ]
-type Record = Literal["none", "current", "identity_changed", "pending", "invalid"]
+# "current": the object is the recorded one, proven by a generation only that object has.
+# "equal_unproven": it equals its record, and the record holds nothing that would
+# tell it from an equal object made later. Every link's record is like that today.
+type Record = Literal[
+    "none", "current", "equal_unproven", "identity_changed", "pending", "invalid"
+]
 type HomeState = Literal["ok", "absent", "unreadable"]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
@@ -152,6 +157,15 @@ def _listing(folder: Path) -> dict[str, os.stat_result] | None:
 
 def _key(folder: Path, state: Path, name: str) -> str:
     return Destination(folder / name, state, folder / name, None, "link").key
+
+
+def _standing(held: Receipt, obj: ownership.Identity | None) -> Record:
+    """What a readable record says about the object in its place."""
+    if held.pending is not None:
+        return "pending"
+    if obj is None or held.identity != obj:
+        return "identity_changed"
+    return "current" if held.identity.copy_id is not None else "equal_unproven"
 
 
 def _plain(name: str) -> bool:
@@ -339,13 +353,7 @@ class _Survey:
         receipt, record_reason = self.held(dest)
         record: Record = "invalid" if record_reason else "none"
         if receipt is not None:
-            record = (
-                "pending"
-                if receipt.pending is not None
-                else "current"
-                if obj is not None and receipt.identity == obj
-                else "identity_changed"
-            )
+            record = _standing(receipt, obj)
 
         kind: Kind
         target: Path | None = None

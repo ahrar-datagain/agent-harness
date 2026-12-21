@@ -301,8 +301,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         f"Compared with the installed release {REVISION[:12]} (skills digest {pin[:12]}, 2 skills).",
         "Entries not named: Claude Code 0, Codex 1, Antigravity 0.",
         "Claude Code",
-        f"  example  link into a release   matches; record current, for this release  -> {data}example",
-        f"  second   link into a release   matches; record current, for this release  -> {data}second",
+        f"  example  link into a release   matches; record matches but cannot prove it is the same link, for this release  -> {data}example",
+        f"  second   link into a release   matches; record matches but cannot prove it is the same link, for this release  -> {data}second",
         "Codex",
         "  example  directory             differs: a file has another size [skill_file_size]; no record",
         "  second   link elsewhere        its target is gone; no record  -> <path:redacted>",
@@ -316,7 +316,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "placements": 4,
         "kinds": {"directory": 1, "other_link": 1, "release_link": 2},
         "bundle": {"differs": 1, "match": 2, "target_missing": 1},
-        "receipts": {"current": 2, "none": 2},
+        "receipts": {"equal_unproven": 2, "none": 2},
     }
     assert document["placements"][2] == {
         "home": 1,
@@ -350,7 +350,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         f"Compared with the tree given as --release-root (skills digest {later[:12]}, 2 skills)."
     )
     assert (
-        "  example  link into a release   matches; record current, for another release"
+        "  example  link into a release   matches; record matches but cannot prove it is the same link, for another release"
         in lines[3]
     )
     assert (

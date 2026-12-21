@@ -220,10 +220,10 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
     result = world.list(released, linked, plain, alias, broken, odd, absent)
     found = rows(result)
     assert {key: facts(row) for key, row in found.items()} == {
-        ("released", "example"): ("release_link", "match", None, "current"),
-        ("released", "second"): ("release_link", "match", None, "current"),
-        ("linked", "example"): ("checkout_link", "match", None, "current"),
-        ("linked", "second"): ("checkout_link", "match", None, "current"),
+        ("released", "example"): ("release_link", "match", None, "equal_unproven"),
+        ("released", "second"): ("release_link", "match", None, "equal_unproven"),
+        ("linked", "example"): ("checkout_link", "match", None, "equal_unproven"),
+        ("linked", "second"): ("checkout_link", "match", None, "equal_unproven"),
         ("plain", "example"): ("directory", "match", None, "none"),
         ("plain", "second"): ("missing", "absent", None, "none"),
         ("alias", "example"): ("other_link", "match", None, "none"),
@@ -287,7 +287,7 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
             "not_compared": 3,
             "target_missing": 2,
         },
-        "receipts": {"current": 4, "none": 8},
+        "receipts": {"equal_unproven": 4, "none": 8},
     }
     first = document["placements"][0]  # type: ignore[index]
     assert first == {
@@ -300,7 +300,7 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
         "bundle": "match",
         "reason": None,
         "receipt": {
-            "state": "current",
+            "state": "equal_unproven",
             "reason": None,
             "mode": "link",
             "checkout": False,
@@ -449,6 +449,35 @@ def test_a_checkout_link_is_one_by_its_record_also_when_the_checkout_is_gone(
         assert row.resolves_to is None
 
 
+def test_a_record_that_cannot_tell_a_link_from_an_equal_one_is_not_called_current(
+    world: World,
+) -> None:
+    """A link's record holds its text, owner and inode number. A link made later can have all three."""
+    home = world.home("linked")
+    world.from_checkout(home)
+    link = home.skills_dir.resolve() / "example"
+    row = rows(world.list(home))["linked", "example"]
+    assert row.receipt is not None and row.receipt.identity.copy_id is None
+    assert row.record == "equal_unproven"
+
+    # Removed and made again by hand with the same text. Where the inode number
+    # comes back the object equals its record again, and the report claims no
+    # more for it than it did before.
+    text, original = os.readlink(link), ownership.identify(link)
+    for _ in range(64):
+        link.unlink()
+        link.symlink_to(text)
+        if ownership.identify(link) == original:
+            break
+    equal = ownership.identify(link) == original
+    result = world.list(home)
+    assert rows(result)["linked", "example"].record == (
+        "equal_unproven" if equal else "identity_changed"
+    )
+    counted = cast("dict[str, Any]", result.to_dict(str, str)["summary"])["receipts"]
+    assert "current" not in counted and counted["equal_unproven"] >= 1
+
+
 def test_a_link_into_the_tree_given_as_the_reference_needs_no_record(
     world: World,
 ) -> None:
@@ -501,7 +530,7 @@ def test_a_checkout_that_moved_ahead_differs_from_the_release(world: World) -> N
         "checkout_link",
         "differs",
         "skill_file_size",
-        "current",
+        "equal_unproven",
     )
     assert facts(found["linked", "second"])[1] == "match"
     document = world.list(home).to_dict(str, str)
@@ -626,7 +655,7 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
         "checkout_link",
         "not_shipped",
         None,
-        "current",
+        "equal_unproven",
     )
     assert ("other", "stray") not in found
     dropped = found["other", "dropped"]
@@ -677,13 +706,13 @@ def test_without_a_reference_every_row_says_so_and_records_supply_the_names(
             "checkout_link",
             "no_reference",
             "skill_bundle_unrecorded",
-            "current",
+            "equal_unproven",
         ),
         ("linked", "second"): (
             "checkout_link",
             "no_reference",
             "skill_bundle_unrecorded",
-            "current",
+            "equal_unproven",
         ),
         # No record of its own: named because another home's record names the skill.
         ("plain", "example"): (
@@ -789,7 +818,10 @@ def test_records_that_cannot_be_indexed_are_reported_not_hidden(
     assert result.records_reason == "skill_tree_owner"
     assert result.to_dict(str, str)["records_reason"] == "skill_tree_owner"
     # Without the pass, each placement reads its own record through the usual checks.
-    assert [row.record for row in result.placements] == ["current", "current"]
+    assert [row.record for row in result.placements] == [
+        "equal_unproven",
+        "equal_unproven",
+    ]
 
 
 def test_the_inventory_opens_nothing_for_writing_and_starts_no_process(
@@ -909,7 +941,7 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
     assert result.hashed_files == count
     # Each receipt is read once, in the pass, and never again for its placement.
     assert Counter(row.record for row in result.placements) == {
-        "current": count,
+        "equal_unproven": count,
         "none": count,
     }
     assert receipt_reads == count

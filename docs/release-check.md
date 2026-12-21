@@ -77,6 +77,19 @@ entries in a folder are counted and never named. Add
 `--release-root CLEAN_TREE --pin DIGEST` to compare with a release before
 installing it, and `--json` for a versioned document.
 
+What a link leads to is identified before it is opened. It is a link into a
+release only if it leads into a bundle whose manifest matches the digest in the
+bundle's name. It is a link into a checkout only if an installation record for
+that placement names it, or if it leads into the tree given with
+`--release-root`. Every other link is shown as a link elsewhere with its path
+and is not opened.
+
+For a link the record reads `record matches but cannot prove it is the same
+link` (`equal_unproven` in the document). A link's record holds its text, its
+owner and its inode number, and a link made later by hand can have all three.
+`record current` is said only where the record holds an identity that no other
+object can have, which today is a copied folder on Linux.
+
 ## Refresh installed hooks
 
 After installing verified wheels in their durable environment and switching the
