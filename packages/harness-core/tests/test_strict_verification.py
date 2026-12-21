@@ -191,9 +191,18 @@ def test_selected_but_unobserved(
         (f, "strict.not_observed") for f in selected
     ]
     _work_item(repo, selected)
-    before = _state()
+    cfg = paths.resolve()
+    before = work.db_path(cfg, repo).read_bytes()
     refused = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
-    assert not refused["comment_posted"] and _state() == before
+    assert (
+        not refused["comment_posted"] and work.db_path(cfg, repo).read_bytes() == before
+    )
+    attempt = receipts.get_receipt(
+        cfg, repo, refused["land_check"]["receipt"]["receipt_id"]
+    )
+    assert (
+        attempt and not attempt["ok"] and attempt["steps"][-1]["status"] == "unverified"
+    )
 
 
 @pytest.mark.parametrize(
@@ -296,7 +305,70 @@ def test_strict_does_not_run_an_importer_without_selection(
     assert "test_api.py" in capsys.readouterr().out
 
 
-def test_strict_submit_failed_retry_does_not_write(
+@pytest.mark.parametrize("outcome", ["failed", "timeout"])
+def test_failed_strict_submission_cancels_the_earlier_pass(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outcome: str,
+) -> None:
+    from harness_core import telemetry, verify_plan
+    from harness_core.mapped_runner import StepResult
+
+    test = "test_contract.py"
+    (repo / test).write_text(
+        'import os\n\n\ndef test_contract():\n    assert os.getenv("EXAMPLE_OUTCOME") == "pass"\n'
+    )
+    _work_item(repo, [test])
+    monkeypatch.setenv("EXAMPLE_OUTCOME", "pass")
+    passed = _invoke(capsys, repo, "verify", test, expected=0)
+    cfg = paths.resolve()
+    with receipts.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET created_at=created_at-7200 WHERE receipt_id=?",
+            (passed["receipt_id"],),
+        )
+    original = work.db_path(cfg, repo).read_bytes()
+    monkeypatch.setenv("EXAMPLE_OUTCOME", "fail")
+    if outcome == "timeout":
+
+        def timed_out(plan: verify_plan.Plan) -> StepResult:
+            return StepResult(
+                plan.name, plan.label, "timeout", 1, [], "idle"
+            ).with_execution(plan.tests)
+
+        monkeypatch.setattr(verify_plan.Plan, "execute", timed_out)
+
+    blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
+    assert (
+        not blocked["comment_posted"]
+        and work.db_path(cfg, repo).read_bytes() == original
+    )
+    assert blocked["land_check"]["steps"][-1]["status"] == outcome
+    prior = receipts.get_receipt(cfg, repo, passed["receipt_id"])
+    assert prior and prior["failed_later"]
+    failed_id = prior["failed_later"]
+    assert failed_id == blocked["land_check"]["receipt"]["receipt_id"]
+    failed = receipts.get_receipt(cfg, repo, failed_id)
+    assert failed and not failed["ok"] and failed["tree_sha"] == prior["tree_sha"]
+    with receipts.open_db(cfg, repo) as db:
+        assert db is not None
+        # A timeout must not teach the retry detector that a test was flaky.
+        assert db.execute("SELECT COUNT(*) FROM step_history WHERE ok=0").fetchone()[
+            0
+        ] == int(outcome == "failed")
+    with telemetry.open_db(cfg) as db:
+        assert db is not None
+        assert (
+            db.execute(
+                "SELECT count(*) FROM events WHERE kind='verify_changed' AND ok=0 AND json_extract(meta,'$.receipt_id')=?",
+                (failed_id,),
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_strict_submit_records_both_failed_attempts(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     test = "test_broken.py"
@@ -307,10 +379,17 @@ def test_strict_submit_failed_retry_does_not_write(
         return {(repo.name, "pytest-mapped", receipts.targets_hash_for([test]))}
 
     monkeypatch.setattr(receipts, "known_flaky_steps", known)
-    before = _state()
+    cfg = paths.resolve()
+    before = work.db_path(cfg, repo).read_bytes()
     blocked = _invoke(capsys, repo, "work", "submit", "sample", "--strict", expected=3)
     assert len(blocked["land_check"]["steps"][-1]["execution"]["attempts"]) == 2
-    assert _state() == before
+    assert work.db_path(cfg, repo).read_bytes() == before
+    with receipts.open_db(cfg, repo) as db:
+        assert db is not None
+        assert (
+            db.execute("SELECT COUNT(*) FROM step_history WHERE ok=0").fetchone()[0]
+            == 2
+        )
 
 
 def test_strict_process_count_and_isolation(

@@ -442,7 +442,7 @@ def verify_changed(
     def record_retry[**P](
         write: Callable[P, None], *args: P.args, **kwargs: P.kwargs
     ) -> None:
-        # A refused strict submission must leave both history stores untouched.
+        # Defer retry history until we can distinguish an evidence-only refusal.
         if strict_check and strict_check.submit:
             pending.append(partial(write, *args, **kwargs))
         else:
@@ -605,7 +605,8 @@ def verify_changed(
         strict_check.validate(
             {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
         )
-        if strict_check.submit and not strict_check.satisfied:
+        # A failed run must supersede an earlier pass, even when submit refuses.
+        if strict_check.submit and all_ok and not strict_check.satisfied:
             return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()
