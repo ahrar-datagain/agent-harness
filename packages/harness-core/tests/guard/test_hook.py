@@ -211,15 +211,31 @@ def test_copying_advice_never_selects_someone_elses_path(
     assert "mine.py" not in command and "<your file" in command
 
 
-def test_stdlib_precedes_guard() -> None:
-    assert "sys.path.append(" in launcher.START
+@pytest.mark.parametrize("prepend", [False, True])
+def test_stdlib_precedes_guard(prepend: bool) -> None:
     core = Path(launcher.__file__).resolve().parents[1]
-    modules = {
-        file.stem
-        for file in core.iterdir()
-        if file.suffix == ".py" or (file / "__init__.py").is_file()
-    }
-    assert not modules.intersection(sys.stdlib_module_names)
+    start = launcher.START.removesuffix("run()")
+    if prepend:
+        start = start.replace("sys.path.append(", "sys.path.insert(0, ")
+    # Exercise the registered bootstrap and its historical search order.
+    # No sibling may remain discoverable or have supplied an import during startup.
+    probe = (
+        "import sys; before = sys.path.copy(); "
+        + start
+        + """
+assert sys.path == before, sys.path
+assert run.__module__ == "guard.hook"
+assert "guard" not in sys.stdlib_module_names
+for name, module in sys.modules.copy().items():
+    if (getattr(module, "__file__", None) or "").startswith(sys.argv[1] + "/"):
+        assert name == "guard" or name.startswith("guard."), name
+"""
+    )
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", probe, str(core)],
+        check=True,
+        timeout=10,
+    )
 
 
 def test_registered_text_is_stable() -> None:
