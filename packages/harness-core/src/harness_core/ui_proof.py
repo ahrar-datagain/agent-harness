@@ -1887,6 +1887,13 @@ def _resolve_repo_for_capture(
     return ws, receipts.canonical_repo_key(ws, ws)
 
 
+def _capture_timing(
+    policy: UiPolicy, wait_ms: int | None, timeout_s: int
+) -> tuple[int, int]:
+    wait = policy.wait_ms if wait_ms is None else max(0, min(15000, int(wait_ms)))
+    return wait, max(5000, min(120000, int(timeout_s) * 1000))
+
+
 def capture_visual_proof(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1990,11 +1997,6 @@ def capture_visual_proof(
             )
         return validate_http_url(u, field="route_spec"), cfg_val
 
-    # Probe browser runtime
-    runtime = probe_browser_runtime(ws)
-    if not runtime["ready"]:
-        raise HarnessError("browser_runtime_unavailable", detail=runtime)
-
     # Parse viewports
     eff_vps: list[tuple[int, int]] = (
         [parse_viewport(v) for v in viewports if v.strip()]
@@ -2048,14 +2050,6 @@ def capture_visual_proof(
             repo_trees=fp.repo_trees,
         )
 
-    ts = int(time.time()) if now is None else now
-    vid_seed = f"vis:{fp.repo}:{fp.tree_sha}:{ts}:{secrets.token_hex(4)}"
-    visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
-    out_dir = receipts.visual_proof_dir(config, ws) / visual_id
-    files.ensure_private_dir(out_dir, base=config.state)
-    with fs.SafeDir.open(out_dir, root=config.state) as area:
-        output_info = os.fstat(area.fd)
-
     targets_payload: list[dict[str, Any]] = []
     spec_refs: list[dict[str, str]] = []
     seen_specs: set[str] = set()
@@ -2074,6 +2068,19 @@ def capture_visual_proof(
                 "spec_label": s_label,
             }
         )
+
+    capture_wait, capture_timeout = _capture_timing(policy, wait_ms, timeout_s)
+    runtime = probe_browser_runtime(ws)
+    if not runtime["ready"]:
+        raise HarnessError("browser_runtime_unavailable", detail=runtime)
+
+    ts = int(time.time()) if now is None else now
+    vid_seed = f"vis:{fp.repo}:{fp.tree_sha}:{ts}:{secrets.token_hex(4)}"
+    visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
+    out_dir = receipts.visual_proof_dir(config, ws) / visual_id
+    files.ensure_private_dir(out_dir, base=config.state)
+    with fs.SafeDir.open(out_dir, root=config.state) as area:
+        output_info = os.fstat(area.fd)
 
     # Persist an initial `ok=False` attempt BEFORE starting the browser so ANY timeout, crash,
     # or malformed exit immediately invalidates any prior passing receipt on `(repo, tree_sha)`!
@@ -2103,10 +2110,8 @@ def capture_visual_proof(
         "storage_state": eff_storage,
         "spec_storage_state": eff_spec_storage,
         "wait_selector": wait_selector.strip(),
-        "wait_ms": policy.wait_ms
-        if wait_ms is None
-        else max(0, min(15000, int(wait_ms))),
-        "timeout_ms": max(5000, min(120000, int(timeout_s) * 1000)),
+        "wait_ms": capture_wait,
+        "timeout_ms": capture_timeout,
         "max_console_errors": policy.max_console_errors,
         "auth_path_patterns": list(policy.auth_path_patterns),
         "out_dir": str(out_dir),
@@ -2954,6 +2959,66 @@ def _check_unit_match(
     return (True, "")
 
 
+def _assertion_input_error(raw: Mapping[str, Any], kind: str, has_reload: bool) -> str:
+    """Check assertion definitions independently of the observed page and API values."""
+
+    def present(key: str) -> bool:
+        return bool(str(raw.get(key) or "").strip())
+
+    def references(key: str) -> bool:
+        values = raw.get(key)
+        if not isinstance(values, (list, tuple)):
+            return False
+        refs = cast(Sequence[object], values)
+        return bool(refs) and all(isinstance(ref, str) and ref.strip() for ref in refs)
+
+    if kind not in _ASSERTION_FIELDS:
+        return f"Unsupported assertion kind {kind!r}."
+    if kind in ("equals", "range", "independent_calc") and not present("field"):
+        return f"{kind} requires a field."
+    if kind == "equals" and "expected" not in raw:
+        return "equals requires an expected value."
+    if kind == "partition" and (not present("total") or not references("parts")):
+        return "Partition assertion requires `total` and non-empty `parts`."
+    if kind == "sum":
+        if str(raw.get("op", "==")).strip() not in (
+            "==",
+            "<=",
+            ">=",
+            "<",
+            ">",
+        ) or not references("fields"):
+            return "Sum assertion requires `fields` and valid `op` (==, <=, >=, <, >)."
+        if not present("target_field") and _to_decimal(raw.get("expected")) is None:
+            return "Sum requires a target field or numeric expected value."
+    if kind == "range":
+        low, high = _to_decimal(raw.get("min")), _to_decimal(raw.get("max"))
+        if (
+            (low is None and high is None)
+            or (raw.get("min") is not None and low is None)
+            or (raw.get("max") is not None and high is None)
+        ):
+            return "Range requires numeric min or max bounds."
+        if low is not None and high is not None and low > high:
+            return "Range minimum exceeds maximum."
+    if kind in ("dom_present", "dom_absent") and not (
+        present("text") or present("selector")
+    ):
+        return "DOM assertions require text or a selector."
+    if kind == "persisted_after_reload":
+        if not has_reload:
+            return "No `reload` step executed to verify persistence after reload."
+        if not any(present(key) for key in ("field", "selector", "text")):
+            return "persisted_after_reload requires `field`, `selector`, or `text`."
+    if kind == "independent_calc":
+        digest = str(raw.get("expected_digest") or "").strip()
+        if digest and not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            return "Invalid independent calculation digest."
+        if not digest and _to_decimal(raw.get("expected_value")) is None:
+            return "independent_calc requires `expected_value` or `expected_digest`."
+    return ""
+
+
 def evaluate_typed_assertions(
     assertions: Sequence[Mapping[str, Any]],
     *,
@@ -2978,6 +3043,7 @@ def evaluate_typed_assertions(
         elif phase == "after_reload":
             obs_after_reload[name] = obs_dict
 
+    has_reload = any(str(st.get("action", "")).lower() == "reload" for st in steps)
     results: list[dict[str, Any]] = []
     for idx, raw in enumerate(assertions, start=1):
         aid = str(raw.get("id") or f"AS-{idx}").strip()
@@ -3007,7 +3073,7 @@ def evaluate_typed_assertions(
                 return receipts.dynamic_template_matches(_rf, eff_route)
             return normalize_route(eff_route) == _rf
 
-        if kind not in _ASSERTION_FIELDS:
+        if input_error := _assertion_input_error(raw, kind, has_reload):
             results.append(
                 {
                     "id": aid,
@@ -3016,7 +3082,7 @@ def evaluate_typed_assertions(
                     "unit": unit,
                     "ok": False,
                     "observed": {},
-                    "reason": f"Unsupported assertion kind {kind!r}.",
+                    "reason": input_error,
                 }
             )
             continue
@@ -3044,19 +3110,6 @@ def evaluate_typed_assertions(
             ]
             allow_untracked = bool(raw.get("allow_untracked", False))
             req_nonneg = bool(raw.get("require_nonnegative", True))
-            if not total_ref or not parts_refs:
-                results.append(
-                    {
-                        "id": aid,
-                        "kind": kind,
-                        "label": label,
-                        "unit": unit,
-                        "ok": False,
-                        "observed": {},
-                        "reason": "Partition assertion requires `total` and non-empty `parts`.",
-                    }
-                )
-                continue
             ok_t, raw_t, obs_t = _lookup_obs_field(obs_by_name, total_ref, default_obs)
             dec_t = _to_decimal(raw_t) if ok_t else None
             if dec_t is None:
@@ -3171,19 +3224,6 @@ def evaluate_typed_assertions(
             target_ref = str(raw.get("target_field", "")).strip()
             expected_raw = raw.get("expected")
             req_nonneg = bool(raw.get("require_nonnegative", True))
-            if op not in ("==", "<=", ">=", "<", ">") or not fields_refs:
-                results.append(
-                    {
-                        "id": aid,
-                        "kind": kind,
-                        "label": label,
-                        "unit": unit,
-                        "ok": False,
-                        "observed": {},
-                        "reason": "Sum assertion requires `fields` and valid `op` (==, <=, >=, <, >).",
-                    }
-                )
-                continue
             vals: list[Decimal] = []
             obs_map: dict[str, str] = {}
             operand_obs: list[Mapping[str, Any] | None] = []
@@ -3565,7 +3605,7 @@ def evaluate_typed_assertions(
                         else f"State failed to persist across reload: before={val_b!r}, after={val_a!r}, expected={expected_val!r}.",
                     }
                 )
-            elif needle_sel or needle_text:
+            else:
                 last_reload = reload_steps[-1]
                 dom_after = cast(Mapping[str, Any], last_reload.get("dom") or {})
                 if needle_sel:
@@ -3590,18 +3630,6 @@ def evaluate_typed_assertions(
                         "reason": ""
                         if passed
                         else f"Expected UI state ({needle_sel or needle_text}) did not persist after reload.",
-                    }
-                )
-            else:
-                results.append(
-                    {
-                        "id": aid,
-                        "kind": kind,
-                        "label": label,
-                        "unit": unit,
-                        "ok": False,
-                        "observed": {},
-                        "reason": "persisted_after_reload requires `field`, `selector`, or `text`.",
                     }
                 )
             continue
@@ -3698,19 +3726,8 @@ def evaluate_typed_assertions(
                 )
             else:
                 dec_e = _to_decimal(exp_val_raw)
-                if dec_e is None:
-                    results.append(
-                        {
-                            "id": aid,
-                            "kind": kind,
-                            "label": label,
-                            "unit": unit,
-                            "ok": False,
-                            "observed": {field_ref: str(dec_a)},
-                            "reason": "independent_calc requires `expected_value` or `expected_digest`.",
-                        }
-                    )
-                    continue
+                # Definition checked by _assertion_input_error.
+                assert dec_e is not None
                 passed = dec_a == dec_e
                 results.append(
                     {
@@ -4366,12 +4383,21 @@ def capture_walkthrough_proof(
         for origin in policy.allowed_origins
     ]
 
-    runtime = probe_browser_runtime(ws, trusted_only=trusted_playwright)
-    if not runtime["ready"]:
+    if eff_version_url and _origin_of(eff_version_url) not in {
+        _origin_of(eff_base_url),
+        *allowed_origins,
+    }:
         raise HarnessError(
-            "browser_runtime_unavailable",
-            detail={"reason": runtime["reason"]},
+            "deployment_probe_failed",
+            detail={"reason": "blocked", "setting": "ui.allowed_origins"},
         )
+    for field, revision in (
+        ("frontend", expected_frontend_sha),
+        ("backend", expected_backend_sha),
+    ):
+        if revision and not receipts.valid_revision(revision):
+            raise HarnessError("invalid_deployment_revision", detail={"field": field})
+    author_provider = receipts.walkthrough_author(actor, author_provider)
 
     vp_w, vp_h = parse_viewport(viewport or "1440x900")
     eff_storage = storage_state.strip() or policy.storage_state
@@ -4415,6 +4441,11 @@ def capture_walkthrough_proof(
                     st_out["selector"] = str(raw_st["selector"]).strip()
                 if action in ("fill", "select") and raw_st.get("value") is not None:
                     st_out["value"] = str(raw_st["value"])
+            if action in ("click", "fill", "select") and not st_out.get("selector"):
+                raise HarnessError(
+                    "invalid_walkthrough_step",
+                    detail={"action": action, "field": "selector"},
+                )
             if raw_st.get("expect_denied"):
                 st_out["expect_denied"] = True
             prepared_steps.append(st_out)
@@ -4455,20 +4486,18 @@ def capture_walkthrough_proof(
     if eff_work_id:
         from harness_core import work as work_mod
 
-        canon_wid, active_gen = work_mod.resolve_canonical_work_id(
-            config, ws, eff_work_id
+        contract_spec_for_wt = work_mod.get_contract_spec(
+            config, ws, actor, work_id=eff_work_id
         )
-        eff_work_id = canon_wid
-        if eff_contract_gen <= 0:
-            eff_contract_gen = active_gen
-        try:
-            spec_loaded = work_mod.get_contract_spec(
-                config, ws, actor, work_id=eff_work_id
+        eff_work_id = str(contract_spec_for_wt["item"]["id"])
+        active_gen = int(contract_spec_for_wt["generation"])
+        if eff_contract_gen and eff_contract_gen != active_gen:
+            raise HarnessError(
+                "work_contract_changed", detail={"generation": active_gen}
             )
-            if int(spec_loaded.get("generation", 0) or 0) == eff_contract_gen:
-                contract_spec_for_wt = spec_loaded
-        except HarnessError:
-            contract_spec_for_wt = None
+        eff_contract_gen = active_gen
+    elif eff_contract_gen:
+        raise HarnessError("work_item_not_found")
 
     # Always evaluate contract invariants FIRST from the immutable contract (bound by canonical
     # `contract_invariant_digest`). Flow or policy assertions that reuse a contract invariant's ID
@@ -4526,6 +4555,25 @@ def capture_walkthrough_proof(
             a_dict.pop("contract_invariant_digest", None)
             eff_assertions.append(a_dict)
 
+    has_reload = any(step["action"] == "reload" for step in prepared_steps)
+    for index, assertion in enumerate(eff_assertions, start=1):
+        kind = str(assertion.get("kind", "")).strip().lower()
+        if _assertion_input_error(assertion, kind, has_reload):
+            raise HarnessError(
+                "invalid_walkthrough_assertion", detail={"index": index, "kind": kind}
+            )
+    for index, observation in enumerate(observations_spec, start=1):
+        if (
+            not str(observation.get("name") or "").strip()
+            or not str(
+                observation.get("api_match") or observation.get("url_contains") or ""
+            ).strip()
+            or not isinstance(observation.get("fields", {}), Mapping)
+        ):
+            raise HarnessError(
+                "invalid_walkthrough_observation", detail={"index": index}
+            )
+
     dom_selectors = sorted(
         {
             str(a["selector"]).strip()
@@ -4579,6 +4627,14 @@ def capture_walkthrough_proof(
                 repo_trees=fp.repo_trees,
             )
 
+    capture_wait, capture_timeout = _capture_timing(policy, wait_ms, timeout_s)
+    runtime = probe_browser_runtime(ws, trusted_only=trusted_playwright)
+    if not runtime["ready"]:
+        raise HarnessError(
+            "browser_runtime_unavailable",
+            detail={"reason": runtime["reason"]},
+        )
+
     no_sandbox = os.environ.get("HARNESS_CHROME_NO_SANDBOX", "").strip() == "1"
     certified_eligible = (not no_sandbox) and bool(runtime.get("playwright_trusted"))
 
@@ -4629,10 +4685,8 @@ def capture_walkthrough_proof(
         "observation_specs": [dict(o) for o in observations_spec],
         "dom_selectors": dom_selectors,
         "dom_text_checks": dom_text_checks,
-        "wait_ms": policy.wait_ms
-        if wait_ms is None
-        else max(0, min(15000, int(wait_ms))),
-        "timeout_ms": max(5000, min(120000, int(timeout_s) * 1000)),
+        "wait_ms": capture_wait,
+        "timeout_ms": capture_timeout,
         "max_console_errors": policy.max_console_errors,
         "auth_path_patterns": list(policy.auth_path_patterns),
         "out_dir": str(out_dir),

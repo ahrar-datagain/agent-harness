@@ -4093,6 +4093,13 @@ def _prune_walkthrough_receipts(
         )
 
 
+def walkthrough_author(actor: radar.Actor, provider: str) -> str:
+    author = provider.strip() or actor.provider or "unknown"
+    if not _same_family(author, actor.provider) and author != actor.provider:
+        raise HarnessError("review_author_mismatch")
+    return author
+
+
 def save_walkthrough_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -4123,10 +4130,8 @@ def save_walkthrough_receipt(
             f"{','.join(norm_routes)}:{ts}:{secrets.token_hex(4)}"
         )
         wid = "wt-" + _sha256_bytes(seed.encode("utf-8"))[:16]
-    eff_author = author_provider.strip() or actor.provider or "unknown"
+    eff_author = walkthrough_author(actor, author_provider)
     model, author_ids = _source_actor(actor)
-    if not _same_family(eff_author, actor.provider) and eff_author != actor.provider:
-        raise HarnessError("review_author_mismatch")
     if work_id.strip():
         from harness_core import work
 
@@ -4353,12 +4358,16 @@ def record_walkthrough_review(
     )
 
 
+def valid_revision(value: str) -> bool:
+    return re.fullmatch(r"[a-fA-F0-9]{7,64}", value.strip()) is not None
+
+
 def sha_matches(observed: str, expected: str) -> bool:
     """Compare two valid commit IDs or abbreviations sharing at least seven hex digits."""
     obs, exp = observed.strip().lower(), expected.strip().lower()
     return bool(
-        re.fullmatch(r"[a-f0-9]{7,64}", obs)
-        and re.fullmatch(r"[a-f0-9]{7,64}", exp)
+        valid_revision(obs)
+        and valid_revision(exp)
         and (obs.startswith(exp) or exp.startswith(obs))
     )
 

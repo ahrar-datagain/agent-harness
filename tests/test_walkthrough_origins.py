@@ -11,6 +11,7 @@ import pytest
 
 import harness_cli
 from harness_core import paths, radar, receipts, ui_proof, work
+from harness_core.errors import HarnessError
 
 APP_SHA = "a" * 40
 API_SHA = "b" * 40
@@ -127,11 +128,12 @@ def test_unlisted_version_cannot_grant_itself_trust(
 ) -> None:
     app, api, requests = origins
     (tmp_path / ".harness.toml").write_text(f'[ui]\nbase_url="{app}"\n')
-    result = _capture(tmp_path, version_url=f"{api}/version")
-    assert not result["ok"]
-    assert not any(path.endswith("/version") for path in requests)
-    assert result["receipt"]["deployed_backend_sha"] == ""
-    assert "allowed_origins" in result["receipt"]["assertions"][-1]["reason"]
+    with pytest.raises(HarnessError) as blocked:
+        _capture(tmp_path, version_url=f"{api}/version")
+    assert blocked.value.code == "deployment_probe_failed"
+    assert blocked.value.detail["setting"] == "ui.allowed_origins"
+    assert not requests
+    assert not (tmp_path / "state").exists()
 
 
 @pytest.mark.parametrize(

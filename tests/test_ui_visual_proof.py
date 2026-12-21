@@ -12,6 +12,7 @@ import threading
 import zlib
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -1983,7 +1984,20 @@ viewports = ["1440x900", "390x844"]
         return real_popen(cast(Any, cmd), *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", _fake_popen)
-    with pytest.raises(HarnessError) as exc_fail:
+    # This branch simulates a crashing runner on hosts with or without Chrome.
+    with (
+        patch.object(
+            ui_proof,
+            "probe_browser_runtime",
+            return_value={
+                "ready": True,
+                "node": "node",
+                "playwright_module": "fake",
+                "chrome_executable": "fake",
+            },
+        ),
+        pytest.raises(HarnessError) as exc_fail,
+    ):
         ui_proof.capture_visual_proof(
             cfg,
             ws_canon,
