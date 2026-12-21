@@ -157,6 +157,27 @@ def current_actor(
     return Actor(thread_id=f"shell:{os.getpid()}", provider="shell", steerable=False)
 
 
+def actor_ids(actor: Actor) -> frozenset[str]:
+    """Equivalent current IDs from this process only, never infer peers from a workspace."""
+    native = current_actor({**os.environ, "T3CODE_THREAD_ID": ""})
+    ids = {os.environ.get("T3CODE_THREAD_ID", "").strip()}
+    if native.provider != "shell":
+        ids.add(native.thread_id)
+    if native.provider == "codex":
+        ids.add(os.environ.get("CODEX_SESSION_ID", "").strip())
+    ids.discard("")
+    return frozenset(ids if actor.thread_id in ids else (actor.thread_id,))
+
+
+def actor_ref(thread_id: str) -> str:
+    """A stable local lookup key for a typed host ID in a screened handoff."""
+    if thread_id.startswith(("mcp:", "thread:", "node:")):
+        from harness_core.coordination.store import actor_for_thread
+
+        return "actor-" + actor_for_thread(thread_id)
+    return thread_id
+
+
 def _infer_provider(env: Mapping[str, str]) -> str:
     if env.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "antigravity"
@@ -1129,6 +1150,7 @@ def snapshot(
         threads_summary.append(
             {
                 "thread_id": tid,
+                "actor_ref": actor_ref(tid),
                 "is_self": self_thread is not None and tid == self_thread,
                 "provider": latest.provider,
                 "goal": latest.goal,
