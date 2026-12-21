@@ -63,36 +63,42 @@ or user through the permitted channel.
 ## Hand off at a safe interval
 
 Check `harness work handoff --help` on the installed build first. If it
-lacks the lead options, keep the manual checklist and flag the runtime gap.
+lacks `--lead`, `--check` or `--draft`, use the manual checklist and flag
+the runtime gap.
 
-1. At a completed unit or an interval reminder run
-   `harness work handoff --check --json`. Exit 3 means resolve the listed
-   reasons and recheck. Confirm the remote tracking refs are current.
-   Release your locks and migration reservations when finished with them.
-   Account for every peer with pending edits using repeatable
-   `--in-flight THREAD_ID`. A screened alias also works. Match `actor_ref`
-   in `harness radar --json` to find the current contact. A repository with
+1. At a completed unit or interval reminder, run
+   `harness work handoff --check --json`. Correct any policy error named on
+   stderr. Exit 3 means resolve the listed reasons and recheck. Close units,
+   merge your outstanding checkouts and have each holder release finished
+   locks and migration reservations. No selection overrides those checks.
+   Repeat `--in-flight THREAD_ID` for every peer holding claims, open work
+   or tasks, including clean checkouts. A screened alias also works. Match
+   `actor_ref` in `harness radar --json` and confirm any contact hint with
+   the host. Repeat `--carry ID` for all your open work and unassigned
+   items, using the reported IDs including `task:ID` and `team:ID`.
+   Carrying an item leaves its proof and ownership unchanged.
+2. A pass covers local state only. The reported fetch age cannot establish
+   that remote refs are current. Confirm the remote, CI, host jobs,
+   deployments and children without claims separately. A repository with
    no remote has no parity comparison. An unpublished line is still ahead.
-   Name your own verified or submitted items still
-   waiting for completion with repeatable `--carry WORK_ID`. Carrying an item
-   leaves its proof and ownership unchanged. Check host jobs and claimless
-   children separately. A workspace without repositories still has these checks.
-2. Use the same selections with `harness work handoff --lead` to see the
-   evidence and save a draft. Add `--notes -` and supply one JSON object on
-   stdin with four nonempty strings. Use `decisions` for dated owner quotes,
-   `in_flight` for holders and outstanding work, `unverified` for evidence gaps
-   and `next_action` for the first safe action. Say “none” where appropriate.
-   Rerun to correct the notes so the complete packet passes leak screening.
-   Exit 0 means saved. Only a **prepared** packet with a current safe verdict
-   is ready to transfer. Check the author and revision if two leads are active.
-3. When authorized, start a fresh lead in the same workspace with the
+   A workspace without repositories still has work and resource checks.
+3. Use the same selections with `harness work handoff --lead --notes -`.
+   Supply one JSON object on stdin with four nonempty strings. Use
+   `decisions` for dated owner quotes, `in_flight` for holders and work,
+   `unverified` for evidence gaps and `next_action` for the first safe
+   action. Say “none” where appropriate. Correct any leak screening failure.
+   Unsafe requests exit 3 without saving. To save an unfinished packet,
+   use `--lead --draft`. A draft cannot displace a prepared packet.
+   Only transfer a **prepared** packet after a fresh check. Confirm the
+   author and revision if two leads are active.
+4. When authorized, start a fresh lead in the same workspace with the
    [host procedure](references/hosts/t3-code.md). Give it the exact packet
-   path. `harness brief` also locates the latest of eight packets retained
-   per workspace in private harness state. The receiver checks the packet,
-   assignment, current refs, claims and carried work before accepting.
-   Follow the transfer checks below and the enrolled team's inspect/accept
-   procedure. Use the host guide to settle the old thread only after
-   confirmed transfer and with settlement authority.
+   path. `harness brief` also locates the latest prepared packet, or a draft
+   when none is prepared. Private state retains eight packets per workspace.
+   The receiver checks the packet, assignment, current refs, claims and carried
+   work before accepting. Follow the transfer checks below and the enrolled
+   team's inspect/accept procedure. Use the host guide to settle the old
+   thread only after confirmed transfer and with settlement authority.
 
 The advisory uses positive integers in the workspace's `[handoff]` table.
 Tune the initial values to local practice. They came from 19 h 48 min of
