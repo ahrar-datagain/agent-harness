@@ -97,9 +97,17 @@ age alone never authorizes deletion. Review other names separately.
 ## Open units in a workspace
 
 Run `harness radar units [--workspace DIR] [--json]` for a read-only view of
-retained local sources, their work items and their evidence. This full view
-runs on demand. Each physical checkout needs a separate Git status read, so
-neither hooks nor `harness brief` run it. A plain folder
+retained local sources, their work items and their evidence. The command
+leaves Git objects, refs, indexes, checkout files and harness records
+unchanged. SQLite takes normal read locks and can create or update
+`-shm` and `-wal` files beside the local databases, including Radar, work
+and receipts. Keep these reads aware of the write-ahead log. In a test
+with a concurrent writer, SQLite's `immutable=1` mode missed a committed receipt
+that was still in the log. The board saw it. A merge preview also uses
+temporary space as described below.
+
+This full view runs on demand. Each physical checkout needs a separate
+Git status read, so neither hooks nor `harness brief` run it. A plain folder
 of sibling repositories gets one header per repository. Each header shows
 the local integration branch, its checkout state and commits ahead of and
 behind the cached remote line. **BEHIND** warns that landing can choose a
@@ -150,8 +158,6 @@ the preview and reports a failed merge operation or unavailable scratch. In a sy
 one-file conflict per distinct source, the largest measured allocations at
 1, 100 and 1,000 sources were 8, 800 and 8,000 KiB respectively, measured by
 `du -sk` after the batch. Larger files and more conflicts can use more memory.
-SQLite can manage its normal read locks and WAL sidecars. No board table,
-checkout, branch, claim, receipt or work item is written.
 
 Killing the cleanup helper itself is different from killing the caller.
 A forced kill of the helper can leave its private object directory behind.
