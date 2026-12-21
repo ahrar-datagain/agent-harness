@@ -212,8 +212,14 @@ def test_copying_advice_never_selects_someone_elses_path(
 
 
 @pytest.mark.parametrize("prepend", [False, True])
-def test_stdlib_precedes_guard(prepend: bool) -> None:
+@pytest.mark.parametrize("spelling", ["direct", "trailing", "link"])
+def test_stdlib_precedes_guard(prepend: bool, spelling: str, tmp_path: Path) -> None:
     core = Path(launcher.__file__).resolve().parents[1]
+    if spelling == "link":
+        link = tmp_path / "linked"
+        link.symlink_to(core, target_is_directory=True)
+        core = link
+    root = str(core) + ("/" if spelling == "trailing" else "")
     start = launcher.START.removesuffix("run()")
     if prepend:
         start = start.replace("sys.path.append(", "sys.path.insert(0, ")
@@ -227,12 +233,12 @@ assert sys.path == before, sys.path
 assert run.__module__ == "guard.hook"
 assert "guard" not in sys.stdlib_module_names
 for name, module in sys.modules.copy().items():
-    if (getattr(module, "__file__", None) or "").startswith(sys.argv[1] + "/"):
+    if (getattr(module, "__file__", None) or "").startswith(sys.argv[1].rstrip("/") + "/"):
         assert name == "guard" or name.startswith("guard."), name
 """
     )
     subprocess.run(
-        [sys.executable, "-I", "-S", "-B", "-c", probe, str(core)],
+        [sys.executable, "-I", "-S", "-B", "-c", probe, root],
         check=True,
         timeout=10,
     )

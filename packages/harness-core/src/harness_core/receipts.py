@@ -929,6 +929,9 @@ def save_receipt(
             ts,
         )
         for s in steps
+        # Keep inconclusive attempts on the receipt without training a flaky
+        # test retry from a timeout or an unavailable runner.
+        if s.get("status", "failed") in ("passed", "failed")
     ]
 
     model, author_ids = _source_actor(actor)
@@ -994,7 +997,7 @@ def save_receipt(
 
 def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     """Return True iff the receipt recorded at least one executed passing test step."""
-    if not rec.get("run_tests"):
+    if rec.get("ok") is False or not rec.get("run_tests"):
         return False
     steps = cast(list[Any], rec.get("steps") or [])
     if not steps:
@@ -2130,13 +2133,21 @@ def format_actionable_failures(
     for step in failed_steps:
         if step.get("ok"):
             continue
+        status = step.get("status", "failed")
+        problem = {
+            "timeout": "stopped after the progress deadline",
+            "unverified": "could not be verified",
+            "unavailable_runner": "could not start",
+        }.get(status, "failed")
+        current = step.get("active_file") or step.get("phase")
+        where = f" ({current})" if current else ""
         items.append(
             {
                 "category": "verify",
                 "rule": f"verify.{step.get('name', 'step')}",
                 "path": str(step.get("repo", "")),
                 "line": 1,
-                "message": f"Verification step '{step.get('name', 'step')}' failed in {step.get('repo', '')}.",
+                "message": f"Verification step '{step.get('name', 'step')}' {problem} in {step.get('repo', '')}{where}.",
                 "fix": "Inspect the failing step output below, fix the defect, and re-run `harness verify`.",
                 "command": " ".join(cast(list[str], step.get("command", [])))[:200],
             }

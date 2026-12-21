@@ -587,7 +587,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         if not report["targets"]:
             print(str(report.get("hint", "No target paths to verify.")))
             return 2
-        status = "OK" if report["ok"] else "FAILED"
+        status = "OK" if report["ok"] else str(report["status"]).upper()
         steps = cast(list[dict[str, Any]], report["steps"])
         arch_hits = cast(list[dict[str, Any]], report["sensor_findings"])
         cache_tag = " [receipt cached]" if report.get("cached") else ""
@@ -595,7 +595,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             f", receipt={report['receipt_id']}" if report.get("receipt_id") else ""
         )
         print(
-            f"verify: {status}{cache_tag} ({len(report['targets'])} path(s), "
+            f"verify: {status}{cache_tag} status={report['status']} ({len(report['targets'])} path(s), "
             f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
         )
         for fw in cast(list[str], report.get("flaky_warnings", [])):
@@ -604,13 +604,17 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}")
             print(f"    fix: {sf['fix']}")
         for step in steps:
-            mark = "ok" if step["ok"] else "FAIL"
+            mark = step.get("status", "passed" if step["ok"] else "failed")
             print(
                 f"  [{mark}] {step['repo']} / {step['name']} ({step['duration_ms']}ms)"
             )
             if not step["ok"] and step["output"]:
                 for ln in str(step["output"]).splitlines()[:15]:
                     print(f"    {ln}")
+    if not report["targets"]:
+        return 2
+    if report["status"] == "timeout":
+        return 124
     return 0 if report["ok"] else 3
 
 

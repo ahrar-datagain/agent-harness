@@ -1,0 +1,2 @@
+# Operator default for quiet periods, independent of the number of selected files.
+test_idle_seconds = 450

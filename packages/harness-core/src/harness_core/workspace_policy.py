@@ -227,6 +227,7 @@ def validate(workspace: Path) -> str:
             "leak",
             "parity",
             "handoff",
+            "verify",
         }
         if not isinstance(section, dict) and (
             known
@@ -250,6 +251,10 @@ def validate(workspace: Path) -> str:
             from harness_core import parity
 
             parity.validate_parity(doc["parity"])
+        if "verify" in doc:
+            from harness_core import verify_policy
+
+            verify_policy.validate_verify(doc["verify"])
         if "handoff" in doc:
             from harness_core import handoff_interval
 

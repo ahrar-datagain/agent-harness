@@ -11,24 +11,20 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, radar, receipts, sensors, telemetry
-
-
-@dataclass(frozen=True)
-class StepResult:
-    name: str
-    repo: str
-    ok: bool
-    duration_ms: float
-    command: list[str]
-    output: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+from harness_core import (
+    mapped_runner,
+    paths,
+    radar,
+    receipts,
+    sensors,
+    telemetry,
+    verify_policy,
+)
+from harness_core.mapped_runner import StepResult
 
 
 def group_by_repo(workspace: Path, rel_paths: Sequence[str]) -> dict[Path, list[str]]:
@@ -146,7 +142,7 @@ def _run_step(
         return StepResult(
             name=name,
             repo=repo_label,
-            ok=proc.returncode == 0,
+            status="passed" if proc.returncode == 0 else "failed",
             duration_ms=dt,
             command=cmd,
             output=combined,
@@ -156,7 +152,7 @@ def _run_step(
         return StepResult(
             name=name,
             repo=repo_label,
-            ok=False,
+            status="timeout",
             duration_ms=dt,
             command=cmd,
             output=f"Timed out after {timeout}s.",
@@ -166,7 +162,7 @@ def _run_step(
         return StepResult(
             name=name,
             repo=repo_label,
-            ok=False,
+            status="unavailable_runner",
             duration_ms=dt,
             command=cmd,
             output=f"Could not execute tool: {type(exc).__name__}",
@@ -203,6 +199,7 @@ def verify_changed(
     if not targets:
         return {
             "ok": False,
+            "status": "usage_error",
             "workspace": str(ws),
             "targets": [],
             "sensor_findings": [],
@@ -216,6 +213,7 @@ def verify_changed(
             "hint": "Pass explicit paths or claim files with `harness radar claim` first.",
         }
 
+    policy = verify_policy.load(ws)
     grouped = group_by_repo(ws, targets)
     has_mapped_tests = False
     if run_tests:
@@ -235,7 +233,11 @@ def verify_changed(
             require_tests=(run_tests and has_mapped_tests),
             max_age_s=max_receipt_age_s,
         )
-        if cached is not None:
+        if cached is not None and all(
+            step.get("idle_seconds") == policy.test_idle_seconds
+            for step in cached["steps"]
+            if step.get("name") == "pytest-mapped"
+        ):
             duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             telemetry.record(
                 config,
@@ -255,6 +257,7 @@ def verify_changed(
             )
             return {
                 "ok": True,
+                "status": "passed" if cached["run_tests"] else "untested",
                 "workspace": str(ws),
                 "targets": targets,
                 "sensor_findings": cached["sensor_findings"],
@@ -277,11 +280,19 @@ def verify_changed(
     )
 
     def _run_test_with_flaky_retry(
-        name: str, repo: Path, cmd: list[str], *, timeout: int = 90
+        name: str, repo: Path, cmd: list[str], tests: list[str]
     ) -> StepResult:
-        res = _run_step(name, repo, ws, cmd, timeout=timeout)
+        def run() -> StepResult:
+            if name == "pytest-mapped":
+                label = repo.name if repo == ws else repo.relative_to(ws).as_posix()
+                return mapped_runner.run_pytest(
+                    repo, label, cmd, tests, policy.test_idle_seconds
+                )
+            return _run_step(name, repo, ws, [*cmd, *tests])
+
+        res = run()
         if (
-            not res.ok
+            res.status == "failed"
             and retry_flaky
             and (res.repo, name, fingerprint.targets_hash) in known_flaky
         ):
@@ -296,7 +307,7 @@ def verify_changed(
                 ok=False,
                 duration_ms=res.duration_ms,
             )
-            retry_res = _run_step(name, repo, ws, cmd, timeout=timeout)
+            retry_res = run()
             telemetry.record(
                 config,
                 ws,
@@ -312,12 +323,9 @@ def verify_changed(
                     f"FLAKY TEST RECOVERED ON RETRY: {res.repo}/{name} failed first attempt "
                     f"and passed on 1x quarantine retry — fix or stabilize this test."
                 )
-                return StepResult(
-                    name=retry_res.name,
-                    repo=retry_res.repo,
-                    ok=True,
+                return replace(
+                    retry_res,
                     duration_ms=round(res.duration_ms + retry_res.duration_ms, 1),
-                    command=retry_res.command,
                     output=f"[flaky-retry-recovered] {retry_res.output}".strip(),
                 )
             return retry_res
@@ -364,8 +372,8 @@ def verify_changed(
                         _run_test_with_flaky_retry(
                             "pytest-mapped",
                             repo,
-                            [*pytest_bin, "-q", *mapped_tests],
-                            timeout=90,
+                            pytest_bin,
+                            mapped_tests,
                         )
                     )
 
@@ -374,7 +382,7 @@ def verify_changed(
             if node:
                 steps.append(
                     _run_test_with_flaky_retry(
-                        "node-test", repo, [node, "--test", *mjs_tests], timeout=60
+                        "node-test", repo, [node, "--test"], mjs_tests
                     )
                 )
 
@@ -391,6 +399,15 @@ def verify_changed(
 
     all_ok = not findings and all(s.ok for s in steps)
     tests_executed = any(s.name in ("pytest-mapped", "node-test") for s in steps)
+    outcomes = {s.status for s in steps}
+    status = next(
+        (
+            kind
+            for kind in ("timeout", "failed", "unavailable_runner", "unverified")
+            if kind in outcomes
+        ),
+        "failed" if findings else "passed" if tests_executed else "untested",
+    )
     duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
     finding_dicts = [f.to_dict() for f in findings]
     step_dicts = [s.to_dict() for s in steps]
@@ -424,11 +441,13 @@ def verify_changed(
             "cache_hit": False,
             "receipt_id": saved_receipt["receipt_id"],
             "tree_sha": fingerprint.tree_sha,
+            "status": status,
             "failed_steps": [s.name for s in steps if not s.ok],
         },
     )
     return {
         "ok": all_ok,
+        "status": status,
         "workspace": str(ws),
         "targets": targets,
         "sensor_findings": finding_dicts,

@@ -1,0 +1,199 @@
+"""Observe real test progress separately from noisy or buffered command output."""
+
+import json
+import os
+import selectors
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from harness_core.processes import finish_group
+
+type Status = Literal["passed", "failed", "timeout", "unverified", "unavailable_runner"]
+
+
+@dataclass(frozen=True)
+class StepResult:
+    name: str
+    repo: str
+    status: Status
+    duration_ms: float
+    command: list[str]
+    output: str
+    phase: str = ""
+    active_file: str = ""
+    idle_seconds: float | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "passed"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "ok": self.ok}
+
+
+@dataclass
+class _Progress:
+    phase: str = "startup"
+    file: str = ""
+    last: float = field(default_factory=time.monotonic)
+    warned: bool = False
+    executed: set[str] = field(default_factory=set[str])
+    pending: bytes = b""
+
+    def consume(self, block: bytes) -> None:
+        *frames, self.pending = (self.pending + block).split(b"\n")
+        if len(self.pending) > 65536:
+            raise ValueError("Invalid progress frame")
+        for frame in frames:
+            phase, path = json.loads(frame)
+            if not isinstance(path, str) or phase not in (
+                "collection",
+                "collect",
+                "scan",
+                "setup",
+                "call",
+                "executed",
+                "teardown",
+                "finished",
+            ):
+                raise ValueError("Invalid progress event")
+            if phase == "executed":
+                self.executed.add(path)
+            if phase == "scan" or (phase, path) != (self.phase, self.file):
+                self.phase, self.file = phase, path
+                self.last = time.monotonic()
+                self.warned = False
+
+
+def _monitor(
+    child: subprocess.Popen[bytes],
+    reader: int,
+    repo: str,
+    idle: float,
+    progress: _Progress,
+    output: bytearray,
+) -> bool:
+    """Return whether the job timed out. Keep draining both pipes until exit."""
+    assert child.stdout is not None
+    with selectors.DefaultSelector() as selector:
+        selector.register(reader, selectors.EVENT_READ)
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            quiet = time.monotonic() - progress.last
+            if not progress.warned and quiet >= 0.8 * idle:
+                print(
+                    f"verify: {repo} reached 80% of {idle:g}s idle limit "
+                    f"during {progress.phase} {progress.file}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                progress.warned = True
+            if quiet >= idle:
+                return True
+            # Hold the leader PID until group cleanup, even if a descendant
+            # keeps a pipe open after the test runner has exited.
+            exited = (
+                os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                is not None
+                if hasattr(os, "waitid")
+                else child.poll() is not None
+            )
+            events = selector.select(0 if exited else min(0.05, idle - quiet))
+            if exited and not events:
+                return False
+            for key, _ in events:
+                block = os.read(key.fd, 65536)
+                if not block:
+                    selector.unregister(key.fd)
+                elif key.fd == reader:
+                    progress.consume(block)
+                else:
+                    output.extend(block)
+                    del output[:-3000]
+
+
+def run_pytest(
+    repo: Path,
+    label: str,
+    command: list[str],
+    tests: list[str],
+    idle: float,
+) -> StepResult:
+    """Run one batch in a private process group with an inherited event pipe."""
+    started = time.monotonic()
+    progress = _Progress()
+    output = bytearray()
+    env = os.environ.copy()
+    plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (plugin_dir, env.get("PYTHONPATH")))
+    )
+    cmd = [*command, "-p", "harness_mapped_pytest", "-q", "--", *tests]
+
+    def result(status: Status, message: str = "") -> StepResult:
+        return StepResult(
+            "pytest-mapped",
+            label,
+            status,
+            round((time.monotonic() - started) * 1000, 1),
+            cmd,
+            message or output.decode(errors="replace").strip(),
+            progress.phase,
+            progress.file,
+            idle,
+        )
+
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as events, os.fdopen(writer, "wb") as channel:
+        env["HARNESS_PROGRESS_FD"] = str(writer)
+        try:
+            child = subprocess.Popen(
+                cmd,
+                cwd=repo,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                pass_fds=(writer,),
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return result(
+                "unavailable_runner",
+                f"Could not start test runner: {type(exc).__name__}",
+            )
+        with child:
+            try:
+                channel.close()
+                timed_out = _monitor(
+                    child, events.fileno(), label, idle, progress, output
+                )
+            except ValueError, TypeError:
+                return result("unverified", "Invalid test progress report.")
+            finally:
+                finish_group(child)
+    if timed_out:
+        return result(
+            "timeout",
+            f"No progress for {idle:g}s during {progress.phase} {progress.file}".rstrip(),
+        )
+    if progress.phase != "finished" or progress.pending:
+        return result(
+            "unverified",
+            "Runner did not report completion.\n" + output.decode(errors="replace"),
+        )
+    # Pytest exits 5 when the entire selection is empty after filtering.
+    if child.returncode not in (0, 5):
+        return result("failed")
+    missing = set(tests) - progress.executed
+    if missing or child.returncode == 5:
+        return result(
+            "unverified",
+            f"No test ran for {min(missing) if missing else tests[0]}: "
+            "no cases collected or all cases skipped or deselected.",
+        )
+    return result("passed")
