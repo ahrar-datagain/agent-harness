@@ -68,5 +68,6 @@ Keep the local file private and use plain TOML dates in UTC.
   version is evidence only. Never copy it into a floating selector.
 
 Local facts and priors replace matching IDs within their own section.
-Malformed settings produce `roster_config_invalid`. Correct the local file
-and retry. Direct `resolve` remains independent of this file.
+If the file is malformed or unreadable, `harness roster` warns once and
+shows the plain T3 inventory. Direct `resolve` never reads the file.
+The `advise` command returns `roster_config_invalid` until the file is fixed.

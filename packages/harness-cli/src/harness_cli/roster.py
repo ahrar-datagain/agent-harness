@@ -70,7 +70,7 @@ def _line(row: Report) -> str:
 
 
 def _facts(row: Report) -> None:
-    for fact in row["facts"]:
+    for fact in row.get("facts", []):
         due = " · review due" if fact["review_due"] else ""
         scope = f"{fact['line']} · " if "line" in fact else ""
         print(
@@ -140,12 +140,15 @@ def _render(result: Report) -> None:
         _advice(result)
         return
     if "providers" in result:
+        for warning in result.get("warnings", []):
+            print("Warning:", warning)
         if not result["providers"]:
             print(_problem(result))
         for provider in result["providers"]:
-            print(
-                f"{_header(provider)} · {_usage(provider['usage'])} · {provider['billing_model']} · {provider['capacity']}"
-            )
+            header = [_header(provider), _usage(provider["usage"])]
+            if "capacity" in provider:
+                header.extend([provider["billing_model"], provider["capacity"]])
+            print(" · ".join(header))
             _facts(provider)
             for warning in provider["warnings"]:
                 print("  Warning:", warning)
@@ -210,18 +213,22 @@ def run(argv: Sequence[str]) -> int:
             parser.error("--effort requires resolve")
         if args.command == "advise" and args.kind is None:
             parser.error("advise requires --kind")
+        snapshot = catalog.Catalog(max_age_hours=args.max_age_hours)
         try:
-            advice = roster_advice.Advice(
-                catalog.Catalog(max_age_hours=args.max_age_hours)
-            )
-            result = advice.advise(args.kind) if args.kind else advice.inventory()
+            advice = roster_advice.Advice(snapshot)
         except HarnessError as exc:
-            result = {
-                "ok": False,
-                "code": exc.code,
-                "hint": "Check roster-facts.toml in the harness config directory.",
-                "candidates": [],
-            }
+            if exc.code != "roster_config_invalid":
+                raise
+            hint = "Check roster-facts.toml in the harness config directory."
+            if args.kind:
+                result = {"ok": False, "code": exc.code, "hint": hint, "candidates": []}
+            else:
+                result = snapshot.roster()
+                result["warnings"] = [
+                    f"Showing the plain catalog without advice. {hint}"
+                ]
+        else:
+            result = advice.advise(args.kind) if args.kind else advice.inventory()
     if args.json:
         print(json.dumps(result, indent=2))
     else:

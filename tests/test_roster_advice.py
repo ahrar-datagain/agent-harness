@@ -457,7 +457,43 @@ def test_malformed_advice_tables_are_not_silently_discarded(
     review_catalog: Path, local: Path, capsys: Capture, bad: str
 ) -> None:
     local.write_text(bad)
-    assert run(capsys, rc=1)["code"] == "roster_config_invalid"
+    assert (
+        run(capsys, "advise", "--kind", "writer", rc=1)["code"]
+        == "roster_config_invalid"
+    )
+
+
+def test_broken_advice_file_cannot_hide_inventory(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    local.write_text("[OMITTED_METADATA")
+    bare = catalog.Catalog(now=NOW).roster()
+    with patch.object(files, "read_state", wraps=files.read_state) as read:
+        result = run(capsys)
+    assert read.call_count == len(bare["providers"]) + 1
+    assert result["providers"] == bare["providers"]
+    assert len(result["warnings"]) == 1
+    assert "roster-facts.toml" in result["warnings"][0]
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+        assert harness_cli.main(["roster"]) == 0
+    text = capsys.readouterr().out
+    assert text.count("roster-facts.toml") == 1 and "gpt-test-1" in text
+    assert "OMITTED_METADATA" not in text and "OMITTED_METADATA" not in json.dumps(
+        result
+    )
+    with patch("harness_core.roster_advice.Advice", side_effect=AssertionError):
+        assert (
+            run(capsys, "resolve", "codex/default")["target"]["model"] == "gpt-test-1"
+        )
+    failed = run(capsys, "advise", "--kind", "writer", rc=1)
+    assert (
+        failed["code"] == "roster_config_invalid"
+        and "roster-facts.toml" in failed["hint"]
+    )
+    (review_catalog / "caches/codex.json").unlink()
+    partial_result = run(capsys, rc=1)
+    assert any(p.get("code") == "catalog_missing" for p in partial_result["providers"])
+    assert len(partial_result["warnings"]) == 1
 
 
 def test_scope_and_expiry_do_not_cross_provider_boundaries(
@@ -525,7 +561,11 @@ review_by=2026-12-01
     assert provider["facts"][0]["line"] == "gpt-gone"
     local.unlink()
     local.symlink_to(local.parent / "missing")
-    assert run(capsys, rc=1)["code"] == "roster_config_invalid"
+    assert "roster-facts.toml" in run(capsys)["warnings"][0]
+    assert (
+        run(capsys, "advise", "--kind", "writer", rc=1)["code"]
+        == "roster_config_invalid"
+    )
 
 
 def test_incomplete_coverage_still_shows_why_a_choice_was_excluded(
