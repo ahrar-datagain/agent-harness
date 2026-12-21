@@ -34,6 +34,7 @@ from harness_core import (
     receipts,
     telemetry,
     verify,
+    work_scope,
 )
 from harness_core.errors import HarnessError
 
@@ -278,6 +279,7 @@ CREATE TABLE IF NOT EXISTS work_items(
   branch TEXT NOT NULL DEFAULT '',
   repo TEXT NOT NULL DEFAULT '',
   files_json TEXT NOT NULL DEFAULT '[]',
+  scope_json TEXT NOT NULL DEFAULT '{}',
   last_receipt_id TEXT NOT NULL DEFAULT '',
   last_tree_sha TEXT NOT NULL DEFAULT '',
   last_review_ref TEXT NOT NULL DEFAULT '',
@@ -451,6 +453,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(work_items)").fetchall()
             }
+            if "scope_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN scope_json TEXT NOT NULL DEFAULT '{}'"
+                )
             if "version" not in cols:
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
@@ -576,6 +582,9 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "branch": str(row["branch"]),
         "repo": str(row["repo"]),
         "files": [str(f) for f in _load_list(row["files_json"])],
+        "scope": work_scope.decode(str(row["scope_json"]))
+        if "scope_json" in keys
+        else {},
         "last_receipt_id": str(row["last_receipt_id"]),
         "last_tree_sha": str(row["last_tree_sha"]),
         "last_review_ref": str(row["last_review_ref"]),
@@ -850,13 +859,8 @@ def start_work(
     if not clean_ticket and not clean_title:
         raise HarnessError("work_title_or_ticket_required")
 
-    norm_files = sorted(
-        {
-            p
-            for raw in raw_files
-            if (p := radar.normalize_claim_path(ws, raw)) is not None
-        }
-    )
+    norm_files = work_scope.normalized(ws, raw_files)
+    binding = work_scope.bind(ws, norm_files)
     repo_name, branch_name = _current_git_context(ws)
     checkout = radar.checkout_label(ws)
 
@@ -993,7 +997,7 @@ def start_work(
             conn.execute(
                 """UPDATE work_items
                    SET title=?, status='in_progress', certified=0, thread_id=?, provider=?,
-                       checkout=?, branch=?, repo=?, files_json=?,
+                       checkout=?, branch=?, repo=?, files_json=?, scope_json=?,
                        colophon_workspace_id=CASE WHEN colophon_workspace_id='' THEN ? ELSE colophon_workspace_id END,
                        synced=CASE WHEN ? = 1 AND pending_sync_json = '[]' THEN 1 ELSE synced END,
                        version=version + 1,
@@ -1007,6 +1011,7 @@ def start_work(
                     branch_name,
                     repo_name,
                     json.dumps(merged_files),
+                    work_scope.extend(existing["scope_json"], binding),
                     item_col_ws,
                     1 if synced else 0,
                     ts,
@@ -1017,9 +1022,9 @@ def start_work(
             conn.execute(
                 """INSERT INTO work_items(
                      id, colophon_key, colophon_workspace_id, project_key, title, status, thread_id, provider,
-                     checkout, branch, repo, files_json, synced, pending_sync_json,
+                     checkout, branch, repo, files_json, scope_json, synced, pending_sync_json,
                      created_at, updated_at
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     work_id,
                     colophon_key,
@@ -1033,6 +1038,7 @@ def start_work(
                     branch_name,
                     repo_name,
                     json.dumps(norm_files),
+                    json.dumps(binding),
                     1 if synced else 0,
                     json.dumps(pending_sync),
                     ts,
@@ -1109,6 +1115,7 @@ def status_work(
     """Read-only unified status: Colophon connectivity, local active work items, and remote issues."""
     ws = workspace.resolve()
     local_items: list[dict[str, Any]] = []
+    closed_unverified: list[dict[str, Any]] = []
     saved_proj = ""
     with open_db(config, ws, write=False) as conn:
         if conn is not None:
@@ -1120,6 +1127,26 @@ def status_work(
                 (limit,),
             ).fetchall()
             local_items = [_row_to_item(r) for r in rows]
+            closed_unverified = [
+                dict(row)
+                for row in conn.execute(
+                    """WITH recent AS (
+                         SELECT id, updated_at FROM work_items
+                         WHERE status='closed_unverified'
+                         ORDER BY updated_at DESC, id DESC LIMIT ?
+                       ), last_event AS (
+                         SELECT e.work_id, MAX(e.id) AS event_id
+                         FROM recent r JOIN work_events e ON e.work_id=r.id
+                         WHERE e.kind='closed_unverified' GROUP BY e.work_id
+                       )
+                       SELECT r.id, r.updated_at, COALESCE(json_extract(e.meta_json, '$.unverified_reason'), '') AS reason
+                         FROM recent r
+                         LEFT JOIN last_event x ON x.work_id=r.id
+                         LEFT JOIN work_events e ON e.id=x.event_id
+                         ORDER BY r.updated_at DESC, r.id DESC""",
+                    (limit,),
+                )
+            ]
 
     status = colophon_tickets.whoami(binary=colophon_bin)
     online = status.authenticated and status.tickets_enabled
@@ -1158,8 +1185,24 @@ def status_work(
         "project_source": proj_source,
         "available_projects": projects,
         "local_items": local_items,
+        "closed_unverified": closed_unverified,
         "remote_open_issues": remote_issues,
     }
+
+
+def _extend_scope(
+    conn: sqlite3.Connection,
+    work_id: str,
+    additions: Sequence[str],
+    binding: work_scope.Scope,
+) -> tuple[dict[str, Any], str, str]:
+    """Merge a captured binding with the latest files under the existing write transaction."""
+    row = conn.execute("SELECT * FROM work_items WHERE id=?", (work_id,)).fetchone()
+    if row is None or row["status"] in _TERMINAL_STATUSES:
+        raise HarnessError("work_item_changed")
+    live = _row_to_item(row)
+    files = json.dumps(sorted(set(live["files"]) | set(additions)))
+    return live, files, work_scope.extend(row["scope_json"], binding)
 
 
 def verify_work(
@@ -1201,15 +1244,20 @@ def verify_work(
     )
     auto_proof_attempts: list[dict[str, Any]] = []
     if item is not None and rep.get("receipt_id"):
+        verified = work_scope.normalized(ws, rep.get("targets") or target_paths)
+        binding = work_scope.bind(ws, verified)
         with open_db(config, ws, write=True) as conn:
             assert conn is not None
+            live, files, scope = _extend_scope(conn, item["id"], verified, binding)
             conn.execute(
-                "UPDATE work_items SET last_receipt_id=?, last_tree_sha=?, updated_at=?, certified=0, version=version+1 WHERE id=?",
+                "UPDATE work_items SET last_receipt_id=?, last_tree_sha=?, files_json=?, scope_json=?, updated_at=?, certified=0, version=version+1 WHERE id=?",
                 (
                     str(rep["receipt_id"]),
                     str(rep.get("tree_sha") or ""),
+                    files,
+                    scope,
                     ts,
-                    item["id"],
+                    live["id"],
                 ),
             )
             _note_producer(conn, item["id"], "verifier", source=rep.get("receipt"))
@@ -1404,9 +1452,9 @@ def submit_work(
 
     # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
     # can never narrow away an edited declared file!
-    all_scope_paths = sorted(
-        set(target_paths) | set(cast(list[str], item.get("files") or []))
-    )
+    submitted = work_scope.normalized(ws, target_paths)
+    binding = work_scope.bind(ws, submitted)
+    all_scope_paths = sorted(set(submitted) | set(cast(list[str], item["files"])))
     cand_repo = ""
     cand_tree = ""
     live_repo_trees: dict[str, str] | None = None
@@ -1545,23 +1593,13 @@ def submit_work(
 
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
-        cur_row = conn.execute(
-            "SELECT pending_sync_json FROM work_items WHERE id = ?", (item["id"],)
-        ).fetchone()
-        cur_pending = (
-            _row_to_item(
-                conn.execute(
-                    "SELECT * FROM work_items WHERE id = ?", (item["id"],)
-                ).fetchone()
-            )["pending_sync"]
-            if cur_row is not None
-            else list(cast(list[dict[str, Any]], item["pending_sync"]))
-        )
+        live, files, scope = _extend_scope(conn, item["id"], submitted, binding)
+        cur_pending = live["pending_sync"]
         if new_pending_op is not None:
             cur_pending.append(new_pending_op)
         conn.execute(
             """UPDATE work_items
-               SET status='submitted', certified=0,
+               SET status='submitted', certified=0, files_json=?, scope_json=?,
                    last_receipt_id=CASE WHEN ? != '' THEN ? ELSE last_receipt_id END,
                    last_tree_sha=CASE WHEN ? != '' THEN ? ELSE last_tree_sha END,
                    last_review_ref=CASE WHEN ? != '' THEN ? ELSE last_review_ref END,
@@ -1571,6 +1609,8 @@ def submit_work(
                    updated_at=?
                WHERE id=?""",
             (
+                files,
+                scope,
                 str(rcpt["receipt_id"]) if rcpt else "",
                 str(rcpt["receipt_id"]) if rcpt else "",
                 str(rcpt["tree_sha"]) if rcpt else "",

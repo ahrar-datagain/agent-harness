@@ -908,6 +908,8 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         or wk.get("landed")
         or wk.get("contracts_defined")
         or wk.get("done_blocked")
+        or wk.get("closed_unverified")
+        or wk.get("proof_attempts")
     ):
         sync_s = (
             f", colophon-sync {wk['sync_coverage_pct']}%"

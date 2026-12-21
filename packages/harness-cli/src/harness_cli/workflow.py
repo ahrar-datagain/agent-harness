@@ -2070,6 +2070,10 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 )
         else:
             print("  Active local work: none")
+        for closed in res["closed_unverified"]:
+            print(
+                f"  {closed['id']} [closed_unverified] {closed['updated_at']} — {closed['reason']}"
+            )
         remote = cast(list[dict[str, Any]], res["remote_open_issues"])
         if remote:
             print(f"  Colophon open issues ({len(remote)}):")
