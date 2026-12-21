@@ -129,3 +129,44 @@ def test_repair_does_not_enrol_other_profiles(
     assert b"PreToolUse" not in contents and b"/second/bin/python" in contents
     assert review_hooks.inspect_runtime_hooks(config, repair=True)[1] == []
     assert contents == (first / "hooks.json").read_bytes()
+
+
+def test_binding_preserves_installed_templates(home: Path) -> None:
+    """Compare every bound definition to the original builder run inside the same venv."""
+    from harness_cli import compact as cli_compact
+    from harness_cli import review_hooks
+    from harness_core import compact, scale
+
+    cfg = paths.resolve()
+    for family in ("radar", "scale"):
+        runtime = review_hooks.installed_runtime(home, family)
+        root = cfg.state / family
+        for codex_home, acp in ((True, False), (False, False), (False, True)):
+            for event in review_hooks.events_for(family, acp):
+                spec = review_hooks.entry(family, event, root, codex_home, acp)
+                with (
+                    patch("sys.executable", runtime[0]),
+                    patch.object(
+                        scale,
+                        "__file__",
+                        str(Path(runtime[1]) / "harness_core/scale.py"),
+                    ),
+                ):
+                    installed = review_hooks.entry(family, event, root, codex_home, acp)
+                assert review_hooks.bind(spec, runtime) == installed
+    runtime = review_hooks.installed_runtime(home, "compact")
+    for event in compact.EVENTS:
+        root = cfg.state / "compact"
+        spec = cli_compact.entry(
+            event, root, cli_compact.DEFAULTS, home / ".claude/projects"
+        )
+        with (
+            patch("sys.executable", runtime[0]),
+            patch.object(
+                compact, "__file__", str(Path(runtime[1]) / "harness_core/compact.py")
+            ),
+        ):
+            installed = cli_compact.entry(
+                event, root, cli_compact.DEFAULTS, home / ".claude/projects"
+            )
+        assert review_hooks.bind(spec, runtime) == installed
