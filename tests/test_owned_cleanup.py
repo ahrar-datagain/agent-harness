@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from harness_core import paths, radar
+from harness_core import paths, radar, receipts
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
@@ -21,6 +21,53 @@ def workspace(tmp_path: Path) -> Path:
     git(repo, "config", "user.email", "writer@example.org")
     git(repo, "commit", "--allow-empty", "-qm", "root")
     return repo
+
+
+@pytest.mark.parametrize("kind", ["visual", "walkthrough"])
+def test_pruning_rejects_redirected_root(
+    workspace: Path, tmp_path: Path, kind: str
+) -> None:
+    cfg = paths.resolve()
+    user = radar.Actor("author", "codex", True)
+    fp = receipts.compute_tree_fingerprint(workspace, [])
+    if kind == "visual":
+        record = receipts.save_visual_receipt(
+            cfg,
+            workspace,
+            user,
+            fingerprint=fp,
+            base_url="",
+            routes=["/"],
+            captures=[],
+            ok=False,
+            state="failed",
+            now=1,
+        )
+        name = record["visual_id"]
+        root = receipts.visual_proof_dir(cfg, workspace)
+    else:
+        record = receipts.save_walkthrough_receipt(
+            cfg, workspace, user, fingerprint=fp, base_url="", routes=["/"], now=1
+        )
+        name = record["walkthrough_id"]
+        root = receipts.walkthrough_proof_dir(cfg, workspace)
+        with receipts.open_db(cfg, workspace, write=True) as db:
+            db.execute("UPDATE walkthrough_receipts SET state='failed'")
+    outside = tmp_path / "external"
+    (outside / name).mkdir(parents=True)
+    marker = outside / name / "sentinel"
+    marker.write_text("protected")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.symlink_to(outside)
+    with (
+        pytest.raises(HarnessError),
+        receipts.open_db(cfg, workspace, write=True) as db,
+    ):
+        if kind == "visual":
+            receipts._prune_visual_receipts(db, cfg, workspace, now=40 * 86400)  # pyright: ignore[reportPrivateUsage]
+        else:
+            receipts._prune_walkthrough_receipts(db, cfg, workspace, now=40 * 86400)  # pyright: ignore[reportPrivateUsage]
+    assert marker.read_text() == "protected"
 
 
 def test_file_cleanup_rejects_redirected_parent(tmp_path: Path) -> None:

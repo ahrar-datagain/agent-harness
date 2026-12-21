@@ -17,22 +17,22 @@ import json
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import stat
 import struct
 import subprocess
 import tempfile
 import time
+import warnings
 import zlib
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NoReturn, cast
 from urllib.parse import unquote, urlparse
 
-from harness_core import files, paths, radar, sensors
+from harness_core import files, fs, paths, radar, sensors
 from harness_core.errors import HarnessError
 
 DEFAULT_RECEIPT_MAX_AGE_S: Final = 3600
@@ -2593,8 +2593,8 @@ def _active_protected_receipt_ids(
         return set()
     try:
         conn = sqlite3.connect(f"file:{work_db}?mode=ro", uri=True, timeout=0.5)
-    except sqlite3.Error:
-        return set()
+    except sqlite3.Error as exc:
+        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
     try:
         tables = {
             str(r[0])
@@ -2613,8 +2613,8 @@ def _active_protected_receipt_ids(
             ).fetchall()
             protected.update(str(r[0]) for r in rows if r[0])
         return protected
-    except sqlite3.Error:
-        return set()
+    except sqlite3.Error as exc:
+        raise HarnessError("receipt_protection_unknown", paths=[work_db]) from exc
     finally:
         conn.close()
 
@@ -2645,21 +2645,13 @@ def _prune_visual_receipts(
         | {str(r["visual_id"]) for r in overflow_rows}
     ) - protected
     if stale_ids:
+        _remove_artifacts(
+            config, visual_proof_dir(config, workspace), stale_ids, "vis-"
+        )
         conn.execute(
             "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(stale_ids)),),
         )
-        root = visual_proof_dir(config, workspace).resolve()
-        for vid in stale_ids:
-            if not vid.startswith("vis-") or "/" in vid or "\\" in vid or ".." in vid:
-                continue
-            raw_cand = root / vid
-            # Reject symlinks BEFORE resolving so an expired symlink can never delete an active sibling dir!
-            if raw_cand.is_symlink() or not raw_cand.is_dir():
-                continue
-            cand = raw_cand.resolve()
-            if cand != root and cand.parent == root and cand.is_dir():
-                shutil.rmtree(raw_cand, ignore_errors=True)
 
 
 def _compute_visual_manifest_sha(
@@ -3993,20 +3985,44 @@ def verify_walkthrough_artifacts_on_disk(
     return (len(errors) == 0, errors)
 
 
-def _dir_size_bytes(directory: Path) -> int:
-    total = 0
-    if directory.is_symlink() or not directory.is_dir():
-        return 0
+def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:
+    if not name.startswith(prefix) or "/" in name or "\\" in name or ".." in name:
+        raise HarnessError("receipt_artifact_invalid")
     try:
-        for child in directory.rglob("*"):
-            if child.is_symlink() or not child.is_file():
-                continue
-            try:
-                total += child.stat().st_size
-            except OSError:
-                continue
-    except OSError:
-        return total
+        return area.info(name, directory=True)
+    except HarnessError as exc:
+        # Some old receipts point at a link. Preserve the link and its
+        # destination while allowing the expired metadata to be retired.
+        warnings.warn(
+            f"Protected receipt directory {name!r} ({exc.code})", stacklevel=2
+        )
+        return None
+
+
+def _remove_artifacts(
+    config: paths.HarnessPaths, root: Path, stale_ids: set[str], prefix: str
+) -> None:
+    if not os.path.lexists(root):
+        return
+    with fs.SafeDir.open(root, root=config.state) as area:
+        for name in stale_ids:
+            if info := _artifact_info(area, name, prefix):
+                area.remove_tree(name, info)
+
+
+def _dir_size_bytes(area: fs.SafeDir, name: str) -> int:
+    if not _artifact_info(area, name, "wt-"):
+        return 0
+
+    def fail(error: OSError) -> NoReturn:
+        raise error
+
+    total = 0
+    for _, _, names, fd in os.fwalk(name, dir_fd=area.fd, onerror=fail):
+        for child in names:
+            info = os.stat(child, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
     return total
 
 
@@ -4037,38 +4053,29 @@ def _prune_walkthrough_receipts(
     ) - protected
 
     # Enforce aggregate byte budget across unprotected finished walkthrough artifact directories.
-    root = walkthrough_proof_dir(config, workspace).resolve()
-    if root.is_dir():
+    root = walkthrough_proof_dir(config, workspace)
+    if os.path.lexists(root):
         kept_rows = conn.execute(
             """SELECT walkthrough_id FROM walkthrough_receipts
                WHERE state != 'started'
                ORDER BY created_at DESC, attempt_seq DESC, rowid DESC"""
         ).fetchall()
-        running_bytes = 0
-        for row in kept_rows:
-            wid = str(row["walkthrough_id"])
-            if wid in stale_ids:
-                continue
-            cand = root / wid
-            sz = _dir_size_bytes(cand)
-            running_bytes += sz
-            if running_bytes > MAX_WALKTHROUGH_STORE_BYTES and wid not in protected:
-                stale_ids.add(wid)
+        with fs.SafeDir.open(root, root=config.state) as area:
+            running_bytes = 0
+            for row in kept_rows:
+                wid = str(row["walkthrough_id"])
+                if wid in stale_ids:
+                    continue
+                running_bytes += _dir_size_bytes(area, wid)
+                if running_bytes > MAX_WALKTHROUGH_STORE_BYTES and wid not in protected:
+                    stale_ids.add(wid)
 
     if stale_ids:
+        _remove_artifacts(config, root, stale_ids, "wt-")
         conn.execute(
             "DELETE FROM walkthrough_receipts WHERE walkthrough_id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(stale_ids)),),
         )
-        for wid in stale_ids:
-            if not wid.startswith("wt-") or "/" in wid or "\\" in wid or ".." in wid:
-                continue
-            raw_cand = root / wid
-            if raw_cand.is_symlink() or not raw_cand.is_dir():
-                continue
-            cand = raw_cand.resolve()
-            if cand != root and cand.parent == root and cand.is_dir():
-                shutil.rmtree(raw_cand, ignore_errors=True)
 
 
 def save_walkthrough_receipt(
