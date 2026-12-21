@@ -339,6 +339,7 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             "land",
             "handoff",
             "verify",
+            "memory",
         }
         if not isinstance(section, dict) and (
             known
@@ -388,6 +389,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import handoff_interval
 
             handoff_interval.validate_handoff(doc["handoff"])
+        if "memory" in doc:
+            from harness_core.memory import policy as memory_policy
+
+            memory_policy.validate_memory(doc["memory"])
     except HarnessError as exc:
         raise HarnessError(exc.code, detail={"file": _FILENAME, **exc.detail}) from None
     warning = ""

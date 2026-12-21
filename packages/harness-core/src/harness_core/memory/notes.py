@@ -1,0 +1,197 @@
+"""Read one memory note. A note is ordinary Markdown, usually with a small frontmatter block.
+
+Claude Code writes ``name`` and ``description`` at the top level and the type either there or under ``metadata:``.
+Some notes have no frontmatter. A strict YAML parser rejects real notes (an unquoted colon in a description is
+enough), so the block is read line by line and whatever cannot be read is simply absent.
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Final
+
+TYPES: Final = ("user", "feedback", "project", "reference")
+UNKNOWN: Final = "unknown"
+INDEX_NAME: Final = "MEMORY.md"
+INDEX_BUDGET_BYTES: Final = 20_000
+INDEX_BUDGET_LINES: Final = 150
+"""The standing limit on a hand-kept index. Claude Code itself stops reading at 25 KB or 200 lines."""
+HUB_LINKS: Final = 10
+"""A note with this many links is a list of other notes, not a note that depends on them."""
+MAX_CITES: Final = 64
+"""Cited files kept per note. `Note.cites_total` keeps the real count, so a cut is always visible."""
+HEAD_BYTES: Final = 64 * 1024
+"""What is read of a note whose body is over the size limit: enough for its name, description and heading."""
+
+_CREDENTIAL_WORDS: Final = re.compile(
+    r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
+)
+_FIELD: Final = re.compile(r"^([ \t]*)([A-Za-z_][\w-]*):[ \t]*(.*)$")
+_CLOSE: Final = re.compile(r"^---[ \t]*$", re.M)
+_HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
+_MD_LINK: Final = re.compile(r"\]\(<?([^)>#\s]+\.md)>?(?:#[^)]*)?\)")
+_WIKI: Final = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
+_URL: Final = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_PATH: Final = re.compile(
+    r"(?<![\w/.~-])((?:~/|\.{1,2}/|/)?(?:[\w.@+-]+/)+[\w.@+-]*[\w@+-]\.[A-Za-z][A-Za-z0-9]{0,7})(?![\w/-])"
+)
+_BARE: Final = re.compile(r"`([\w@+-][\w.@+-]*\.[A-Za-z][A-Za-z0-9]{0,7})`")
+_TOKEN: Final = re.compile(r"[^\W_]+")
+
+
+@dataclass(frozen=True)
+class Note:
+    name: str
+    description: str
+    type: str
+    heading: str
+    body: str
+    modified: int | None
+    """The note's own ``modified`` stamp in seconds since the epoch, when it has a readable one."""
+    supersedes: str
+    link_count: int
+    targets: tuple[str, ...]
+    """What it links to: ``[[name]]`` slugs and the file names of Markdown links."""
+    cites: tuple[str, ...]
+    cites_total: int
+
+
+def credential_words(line: str) -> bool:
+    """A line that mentions a credential by name (password, token, secret, key…). Together with the leak
+    engine's token shapes, this is what `find` never prints: the token shapes alone miss a password written in
+    plain words."""
+    return _CREDENTIAL_WORDS.search(line) is not None
+
+
+def credential_named(rel: str) -> bool:
+    """A file whose name, or whose folder inside the store, suggests credentials. Such a file is never
+    opened, moved or shown by name. The name is judged by the words the first archive run used; a path with a
+    folder in it is also put to the leak engine's own rules about where credentials live."""
+    if _CREDENTIAL_WORDS.search(rel.rsplit("/", 1)[-1]):
+        return True
+    if "/" not in rel:
+        return False
+    from harness_core.leak.builtins import path_classes
+
+    return bool({"file.env", "file.credential_location"} & set(path_classes(rel)))
+
+
+def fold(text: str) -> str:
+    """Case and accents folded the way the search index's tokenizer folds them."""
+    plain = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in plain if not unicodedata.combining(c)).lower()
+
+
+def tokens(text: str) -> list[str]:
+    """The distinct words of a question, in order."""
+    return list(dict.fromkeys(_TOKEN.findall(fold(text))))
+
+
+def utc_date(epoch_s: int) -> str:
+    return datetime.fromtimestamp(epoch_s, UTC).strftime("%Y-%m-%d")
+
+
+def _split(text: str) -> tuple[str, str]:
+    """(frontmatter block, body). A block that never closes is not frontmatter."""
+    if not text.startswith("---"):
+        return "", text
+    first, _, rest = text.partition("\n")
+    if first.strip() != "---":
+        return "", text
+    close = _CLOSE.search(rest)
+    if close is None:
+        return "", text
+    return rest[: close.start()], rest[close.end() :].lstrip("\n")
+
+
+def _fields(block: str) -> tuple[dict[str, str], dict[str, str]]:
+    top: dict[str, str] = {}
+    nested: dict[str, str] = {}
+    section = ""
+    for line in block.split("\n"):
+        match = _FIELD.match(line)
+        if match is None:
+            continue
+        indent, key, value = match.groups()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if not indent:
+            section = "" if value else key
+            top.setdefault(key, value)
+        elif section == "metadata":
+            nested.setdefault(key, value)
+    return top, nested
+
+
+def _seconds(value: str) -> int | None:
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int((stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).timestamp())
+
+
+def _cites(body: str) -> list[str]:
+    text = _URL.sub(" ", body)
+    found = [p[2:] if p.startswith("./") else p for p in _PATH.findall(text)]
+    return list(dict.fromkeys([*found, *_BARE.findall(text)]))
+
+
+def source_lines(text: str) -> tuple[int, int]:
+    """The 1-based numbers of the lines `parse` takes a note's name and description from, in that order. 0 means
+    the note has no such line (its name is then the file's name)."""
+    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+    name = description = body = 0
+    if lines[0].strip() == "---":
+        close = next(
+            (n for n in range(1, len(lines)) if _CLOSE.fullmatch(lines[n])), None
+        )
+        if close is not None:
+            body = close + 1
+            seen: set[str] = set()
+            for n in range(1, close):
+                match = _FIELD.match(lines[n])
+                if match is None or match.group(1) or match.group(2) in seen:
+                    continue
+                seen.add(match.group(2))
+                if match.group(3).strip().strip("\"'"):
+                    if match.group(2) == "name":
+                        name = n + 1
+                    elif match.group(2) == "description":
+                        description = n + 1
+    if not description:
+        rest = range(body, len(lines))
+        heading = next((n for n in rest if _HEADING.fullmatch(lines[n])), None)
+        first = next((n for n in rest if lines[n].strip()), None)
+        chosen = heading if heading is not None else first
+        description = chosen + 1 if chosen is not None else 0
+    return name, description
+
+
+def parse(text: str, *, stem: str) -> Note:
+    """Never raises: a note that cannot be read as expected is still a note, with fewer known fields."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    block, body = _split(text)
+    top, nested = _fields(block)
+    kind = (nested.get("type") or top.get("type") or "").lower()
+    heading = _HEADING.search(body)
+    title = heading.group(1) if heading else ""
+    first_line = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")
+    wiki = [w.strip() for w in _WIKI.findall(body)]
+    linked = [target.rsplit("/", 1)[-1] for target in _MD_LINK.findall(body)]
+    cited = _cites(body)
+    return Note(
+        name=top.get("name") or stem,
+        description=top.get("description") or title or first_line[:200],
+        type=kind if kind in TYPES else UNKNOWN,
+        heading=title,
+        body=body,
+        modified=_seconds(nested.get("modified") or top.get("modified") or ""),
+        supersedes=nested.get("supersedes") or top.get("supersedes") or "",
+        link_count=len(wiki) + len(linked),
+        targets=tuple(dict.fromkeys([*wiki, *linked])),
+        cites=tuple(cited[:MAX_CITES]),
+        cites_total=len(cited),
+    )

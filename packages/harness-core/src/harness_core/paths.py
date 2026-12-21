@@ -231,6 +231,11 @@ class HarnessPaths:
         """Local work projections and receipts, isolated from the sealed decision log."""
         return self.state / "teams"
 
+    @property
+    def memory_dir(self) -> Path:
+        """Notes the harness owns (machine-wide notes, archive runs) and its rebuildable caches of project notes."""
+        return self.state / "memory"
+
     def evidence_dir(self, stream: str) -> Path:
         return self.state / "evidence" / safe_name(stream, what="stream")
 
