@@ -27,6 +27,7 @@ from harness_core import (
     watchdog,
     work,
 )
+from harness_core.errors import HarnessError
 
 from . import leak as leak_cli
 from . import private_list
@@ -1722,7 +1723,10 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         if as_json:
             print(json.dumps(res, indent=2))
         else:
-            print(work.format_contract_spec_text(res))
+            saved = work.get_contract_spec(config, ws, actor, work_id=res["work_id"])
+            if saved["generation"] != res["generation"]:
+                raise HarnessError("work_contract_changed")
+            print(work.format_contract_spec_text(saved))
         return 0
 
     if action == "prove":
@@ -1827,7 +1831,6 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
     if action == "handoff":
         from harness_core import handoff
-        from harness_core.errors import HarnessError
 
         from . import skills as authoring
 
