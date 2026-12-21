@@ -50,6 +50,48 @@ options = { thought_level = "xhigh" }
 "packages/harness-core/src/harness_core/consult.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",
 ]
+"packages/harness-cli/src/harness_cli/leak.py" = [
+  "packages/harness-cli/tests/test_leak_cli.py",
+]
+"packages/harness-cli/src/harness_cli/radar.py" = [
+  "tests/test_parity.py", "tests/test_gc_scope.py", "tests/test_cleanup_links.py",
+]
+"packages/harness-cli/src/harness_cli/review_hooks.py" = [
+  "packages/harness-cli/tests/test_runtime_hooks.py",
+]
+"packages/harness-cli/src/harness_cli/workflow.py" = [
+  "tests/test_landing_environments.py", "tests/test_harness_v3.py", "tests/test_harness_v33.py",
+]
+"packages/harness-core/src/harness_core/context_pack.py" = [
+  "tests/test_handoff_intervals.py", "tests/test_harness_v33.py",
+]
+"packages/harness-core/src/harness_core/fs.py" = [
+  "tests/test_owned_cleanup.py", "tests/test_gc_scope.py",
+]
+"packages/harness-core/src/harness_core/gc.py" = [
+  "tests/test_gc_scope.py", "tests/test_cleanup_links.py", "packages/harness-core/tests/test_sensors_verify_gc.py",
+]
+"packages/harness-core/src/harness_core/leak/repository.py" = [
+  "tests/test_land_range.py", "packages/harness-core/tests/leak/test_leak_git.py",
+]
+"packages/harness-core/src/harness_core/leak/review.py" = [
+  "tests/test_workspace_leak_policy.py", "tests/test_land_range.py",
+]
+"packages/harness-core/src/harness_core/locks.py" = [
+  "tests/test_landing_batches.py", "tests/test_radar_actor_ids.py", "tests/test_harness_v2.py",
+]
+"packages/harness-core/src/harness_core/telemetry.py" = [
+  "tests/test_close_parity.py", "tests/test_handoff_intervals.py",
+]
+"packages/harness-core/src/harness_core/ui_proof.py" = [
+  "tests/test_ui_policy.py", "tests/test_ui_visual_proof.py", "tests/test_harness_v33.py", "tests/test_landing_environments.py",
+]
+"packages/harness-core/src/harness_core/watchdog.py" = [
+  "tests/test_handoff_intervals.py", "tests/test_harness_v3.py",
+]
+"packages/harness-core/src/harness_core/work_scope.py" = [
+  "tests/test_close_parity.py",
+]
 
 [verify.commands."."]
 node = ["node", "--test"]

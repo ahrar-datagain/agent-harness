@@ -313,9 +313,21 @@ def test_missing_line_blocks_environment_consumers_and_waiver_is_visible(
     base = '[land.environments.stage]\nbase_url="https://web.example.org"\nrequire_deployed_on=["origin/missing"]\n'
     document = member / ".harness.toml"
     document.write_text(base)
-    for args in (["ui", "status"], ["land", "main"], ["work", "done", "missing"]):
+    for args in (["ui", "status"], ["work", "done", "missing"]):
         assert harness_cli.main([*args, "--workspace", str(member)]) == 1
         assert "unresolved_remote_line" in capsys.readouterr().err
+    old = git(member, "rev-parse", "HEAD")
+    results: list[tuple[int, bool, bool]] = []
+    for mode in ([], ["--json"]):
+        code = harness_cli.main(
+            ["land", "main", "--apply", "--workspace", str(member), *mode]
+        )
+        output = capsys.readouterr()
+        results.append(
+            (code, "BLOCKED" in output.out, "unresolved_remote_line" in output.out)
+        )
+        assert git(member, "rev-parse", "HEAD") == old
+    assert results == [(3, True, True)] * 2
     document.write_text(base + "[land.environments.stage.repos]\nweb=[]\n")
     result = land.land_branch(paths.resolve(), member, radar.current_actor(), "main")
     assert any("stage.repos.web" in note for note in result["warnings"]), result
@@ -346,14 +358,28 @@ def test_land_json_refuses_invalid_policy_without_moving_head(
     git(member, "switch", "-q", "main")
     old = git(member, "rev-parse", "HEAD")
     (member / ".harness.toml").write_text(body)
-    code = harness_cli.main(
-        ["land", "feature", "--apply", "--workspace", str(member), "--json"]
-    )
-    assert code == 3
-    report = json.loads(capsys.readouterr().out)
-    assert report["verdict"] == "BLOCKED" and not report["applied"]
-    assert reason in report["apply_error"]
+    args = ["land", "feature", "--apply", "--workspace", str(member)]
+    plain_code = harness_cli.main(args)
+    plain = capsys.readouterr()
     assert git(member, "rev-parse", "HEAD") == old
+    json_code = harness_cli.main([*args, "--json"])
+    output = capsys.readouterr()
+    assert git(member, "rev-parse", "HEAD") == old
+    if reason == "unresolved_remote_line":
+        assert (plain_code, json_code) == (3, 3)
+        assert "BLOCKED" in plain.out and reason in plain.out
+        report = json.loads(output.out)
+        assert report["verdict"] == "BLOCKED" and not report["applied"]
+        assert reason in report["apply_error"]
+    else:
+        assert (plain_code, json_code) == (1, 1)
+        assert reason in plain.err and ".harness.toml" in plain.err
+        error = json.loads(output.out)
+        assert error["code"] == reason and error["file"] == ".harness.toml"
+        if reason == "workspace_policy_parse":
+            assert error["line"] == 1
+        else:
+            assert error["key"] == "ui.typo"
     for result in (
         land.land_branch(
             paths.resolve(), member, radar.current_actor(), "feature", apply=True

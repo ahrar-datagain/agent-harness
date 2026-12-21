@@ -77,9 +77,11 @@ def test_current_workspace_mapping_covers_shared_suites() -> None:
     ]
     selection = verify.select_tests(root, root, paths, policy)
     assert selection.untested == []
-    assert selection.python == [
+    assert {
         "tests/test_harness_v2.py",
         "tests/test_harness_v3.py",
         "tests/test_harness_v33.py",
         "tests/test_review_independence.py",
-    ]
+        "tests/test_parity.py",
+        "tests/test_landing_environments.py",
+    } <= set(selection.python)
