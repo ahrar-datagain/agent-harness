@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -28,8 +30,10 @@ from harness_core import (
     catalog,
     leak,
     paths,
+    processes,
     radar,
     receipts,
+    t3_runs,
     telemetry,
     ui_proof,
     verify,
@@ -37,6 +41,8 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+
+AUTHOR_LOOKUP_SECONDS: Final = 15
 
 DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
     "alembic/",
@@ -168,6 +174,76 @@ def detect_author_model(
         if val:
             return val
     return ""
+
+
+def _host_author_model(thread: str) -> t3_runs.ModelAt | None:
+    observation = t3_runs.model_at(thread, time.time())
+    if observation is not None:
+        return observation
+    try:
+        with subprocess.Popen(
+            ["t3", "thread", "configure", thread, "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as process:
+            try:
+                body, _ = process.communicate(timeout=AUTHOR_LOOKUP_SECONDS)
+                if process.returncode:
+                    return None
+            finally:
+                processes.finish_group(process)
+        raw: object = json.loads(body)
+    except OSError, subprocess.SubprocessError, ValueError, RecursionError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    config = cast(dict[str, object], raw)
+    instance, model = config.get("instanceId"), config.get("model")
+    if (
+        not isinstance(instance, str)
+        or not isinstance(model, str)
+        or not catalog.valid_selector(instance, model)
+    ):
+        return None
+    return t3_runs.ModelAt(instance, model, "declared")
+
+
+def decision_author_model(
+    provider: str,
+    env: Mapping[str, str] | None = None,
+    *,
+    explicit: str = "",
+    lookup: bool = True,
+) -> tuple[str, str]:
+    """Resolve the current author's model and provenance only for a review decision."""
+    hint = detect_author_model(env, explicit=explicit)
+    unknown = ("unknown", "unknown")
+    if hint:
+        return unknown if hint.lower() == "unknown" else (hint, "declared")
+    current = os.environ if env is None else env
+    thread = current.get("T3CODE_THREAD_ID", "").strip()
+    if not lookup or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_:.%\-]*", thread):
+        return unknown
+    if thread != os.environ.get("T3CODE_THREAD_ID", "").strip():
+        return unknown
+    key = (
+        os.environ.get("T3CODE_HOME") or str(Path.home() / ".t3"),
+        os.environ.get("T3CODE_ENVIRONMENT_ID", ""),
+        thread,
+    )
+    reads = workspace_policy.model_reads()
+    if key not in reads:
+        reads[key] = _host_author_model(thread)
+    observed = reads[key]
+    if observed is None or normalize_provider(observed.instance) != normalize_provider(
+        provider
+    ):
+        return unknown
+    if observed.model.lower() in {"unknown", "default", "auto"}:
+        return unknown
+    return observed.model, observed.source
 
 
 def _excluded_paths(raw: object, source: str) -> tuple[str, ...]:
@@ -375,6 +451,7 @@ def pick_reviewer_target(
     env: Mapping[str, str] | None = None,
     excluded_families: frozenset[str] = frozenset(),
     target_paths: Sequence[str] = (),
+    lookup_author: bool = True,
 ) -> dict[str, Any]:
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist."""
     policy = load_policy(workspace)
@@ -383,7 +460,9 @@ def pick_reviewer_target(
         raise HarnessError(
             "consult_unknown_author", detail={"hint": "set_author_provider"}
         )
-    eff_author_model = detect_author_model(env, explicit=author_model)
+    eff_author_model, model_source = decision_author_model(
+        author, env, explicit=author_model, lookup=lookup_author
+    )
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
     # Match both the caller's coordinate system and the owning container's.
@@ -540,6 +619,7 @@ def pick_reviewer_target(
     return {
         "author_provider": author,
         "author_model": eff_author_model,
+        "author_model_source": model_source,
         "reviewer_provider": chosen.provider,
         "reviewer_model": chosen.model,
         "cross_provider": cross_ok,
@@ -558,7 +638,10 @@ def reviewer_suggestion(
     """A missing suggestion must not block a landing. Policy errors still do."""
     try:
         pick = pick_reviewer_target(
-            workspace, author_provider=actor.provider, target_paths=targets
+            workspace,
+            author_provider=actor.provider,
+            target_paths=targets,
+            lookup_author=False,
         )
         return pick, pick["warning"]
     except ReviewerUnavailable as exc:

@@ -2380,6 +2380,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             f"author={sel['author_provider']} -> reviewer={sel['reviewer_provider']} "
             f"({sel['reviewer_model']}, policy={sel['policy_source']})"
         )
+        print(f"  Author model {sel['author_model']} ({sel['author_model_source']})")
         if resolution := sel.get("resolution"):
             print(
                 f"  {resolution['providerInstanceId']}/{resolution['line']} via {resolution['matched_via']} · catalog age {resolution['age_seconds']}s"

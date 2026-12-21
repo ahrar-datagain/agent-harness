@@ -16,6 +16,7 @@ from urllib.parse import quote
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
+    from harness_core.t3_runs import ModelAt
     from harness_core.ui_proof import LandingEnvironment
 
 _FILENAME = ".harness.toml"
@@ -47,6 +48,9 @@ class _Validated:
 
 @dataclass
 class _Invocation:
+    model_reads: dict[tuple[str, str, str], ModelAt | None] = field(
+        default_factory=dict[tuple[str, str, str], "ModelAt | None"]
+    )
     locations: dict[Path, Location] = field(default_factory=dict[Path, Location])
     present: dict[Path, bool] = field(default_factory=dict[Path, bool])
     documents: dict[Path, dict[str, Any]] = field(
@@ -83,6 +87,12 @@ def reader_scope() -> Generator[None]:
             yield
     else:
         yield
+
+
+def model_reads() -> dict[tuple[str, str, str], ModelAt | None]:
+    """Share current-thread observations only within this command."""
+    invocation = _invocation.get()
+    return invocation.model_reads if invocation is not None else {}
 
 
 def _warn(message: str) -> None:
