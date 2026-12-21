@@ -943,7 +943,6 @@ _WHY = {
     "skill_file_extra": "it holds an extra file",
     "skill_file_size": "a file has another size",
     "skill_tree_entries": "it holds more entries than the release",
-    "skill_tree_bytes": "it holds more bytes than the release",
     "skill_tree_type": "it holds a link or a special file",
     "skill_tree_changed": "it changed while it was read",
     "skill_tree_path": "it holds an ambiguous file name",

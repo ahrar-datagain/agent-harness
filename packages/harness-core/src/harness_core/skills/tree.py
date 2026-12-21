@@ -7,7 +7,6 @@ import unicodedata
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Self
 
 from harness_core.errors import HarnessError
 
@@ -56,35 +55,15 @@ def leftover(name: str, mode: int) -> bool:
     )
 
 
-class Budget:
-    """What a tree may hold before it is certainly larger than a release's inventory."""
-
-    def __init__(self, entries: int, size: int) -> None:
-        self.entries = entries
-        self.size = size
-
-    @classmethod
-    def of(cls, files: Iterable[tuple[str, int]]) -> Self:
-        """Allow each listed file, each folder that holds one, and their total bytes."""
-        folders: set[str] = set()
-        count = size = 0
-        for rel, length in files:
-            count += 1
-            size += length
-            parts = rel.split("/")[:-1]
-            folders.update(
-                "/".join(parts[:depth]) for depth in range(1, len(parts) + 1)
-            )
-        return cls(count + len(folders), size)
-
-    def spend(self, info: os.stat_result) -> None:
-        self.entries -= 1
-        if self.entries < 0:
-            raise HarnessError("skill_tree_entries")
-        if stat.S_ISREG(info.st_mode):
-            self.size -= info.st_size
-            if self.size < 0:
-                raise HarnessError("skill_tree_bytes")
+def allowance(paths: Iterable[str]) -> int:
+    """The entries of a tree that holds exactly these files: each file and each folder above one."""
+    folders: set[str] = set()
+    count = 0
+    for rel in paths:
+        count += 1
+        parts = rel.split("/")[:-1]
+        folders.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    return count + len(folders)
 
 
 def _names(fd: int, lazy: bool) -> Generator[str]:
@@ -113,21 +92,25 @@ def inventory(
     checkout: bool = False,
     nested_git: list[str] | None = None,
     folders: set[str] | None = None,
-    budget: Budget | None = None,
+    limit: int | None = None,
 ) -> dict[str, os.stat_result]:
     """Include dotfiles, refuse links/special files and ambiguous portable names.
 
-    With a budget the walk stops at the first entry or byte beyond it, however
-    large the tree is. Without one it visits every entry.
+    With a limit the walk stops at the first entry beyond it, however large the
+    tree is. Without one it visits every entry.
     """
     result: dict[str, os.stat_result] = {}
+    remaining = limit
 
     def walk(fd: int, prefix: str) -> None:
+        nonlocal remaining
         before = os.fstat(fd)
         names: set[str] = set()
-        for name, info in children(fd, checkout=checkout, lazy=budget is not None):
-            if budget is not None:
-                budget.spend(info)
+        for name, info in children(fd, checkout=checkout, lazy=limit is not None):
+            if remaining is not None:
+                remaining -= 1
+                if remaining < 0:
+                    raise HarnessError("skill_tree_entries")
             if name.casefold() in names or not valid_path(name):
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())

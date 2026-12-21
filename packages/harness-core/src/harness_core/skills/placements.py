@@ -176,6 +176,9 @@ class _Survey:
         self.state = state
         self.store = store
         self.reference = reference
+        # None until the one pass over the receipts has succeeded.
+        self.index: Mapping[str, Receipt] | None = None
+        self.unread: set[str] = set()
         self.spec: Manifest | None = reference.manifest
         self.visits = {False: Visit(), True: Visit(checkout=True)}
         self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
@@ -244,6 +247,22 @@ class _Survey:
             return "unreadable", issue
         return "differs", issue
 
+    def held(self, dest: Destination) -> tuple[Receipt | None, str | None]:
+        """The receipt of a destination from the one pass, or why it cannot be used.
+
+        The file is read again only where the pass left a receipt out, for the
+        reason, and where the pass itself could not run.
+        """
+        if self.index is None or dest.key in self.unread:
+            try:
+                return dest.read({}), None
+            except HarnessError as failure:
+                return None, failure.code
+        found = self.index.get(dest.key)
+        if found is not None and found.skill != dest.path.name:
+            return None, "skill_receipt_invalid"
+        return found, None
+
     def place(
         self, index: int, home: Home, folder: Path, name: str, present: bool
     ) -> Placement:
@@ -255,13 +274,8 @@ class _Survey:
             obj = identify(dest.path) if present else None
         except OSError:
             obj, unreadable = None, True
-        receipt: Receipt | None = None
-        record: Record = "none"
-        record_reason: str | None = None
-        try:
-            receipt = dest.read({})
-        except HarnessError as failure:
-            record, record_reason = "invalid", failure.code
+        receipt, record_reason = self.held(dest)
+        record: Record = "invalid" if record_reason else "none"
         if receipt is not None:
             record = (
                 "pending"
@@ -350,13 +364,15 @@ def inventory(
     """
     state = state_dir.resolve()
     records_reason: str | None = None
-    index: Mapping[str, Receipt] = {}
+    passed: Mapping[str, Receipt] | None = None
+    unread: set[str] = set()
     try:
-        index = ownership.records(state)
+        passed = ownership.records(state, unread=unread)
     except HarnessError as failure:
         records_reason = failure.code
     except OSError:
         records_reason = "skill_io_error"
+    index: Mapping[str, Receipt] = passed or {}
     recorded = {record.skill for record in index.values()}
     shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
 
@@ -372,6 +388,7 @@ def inventory(
         store,
         reference,
     )
+    survey.index, survey.unread = passed, unread
 
     views: list[HomeView] = []
     rows: list[Placement] = []
@@ -395,9 +412,11 @@ def inventory(
         for name, info in entries.items():
             if name in names or not _plain(name):
                 continue
+            key = _key(folder, state, name)
             if (
                 name in recorded
-                or _key(folder, state, name) in index
+                or key in index
+                or key in unread
                 or (
                     stat.S_ISLNK(info.st_mode)
                     and survey.harness_link(folder / name, name)

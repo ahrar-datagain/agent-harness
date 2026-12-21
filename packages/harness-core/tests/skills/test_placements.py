@@ -1,6 +1,7 @@
 """The read-only inventory: every kind of placement, no write, and a fixed amount of work per home."""
 
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -14,7 +15,7 @@ from typing import Any, cast
 
 import pytest
 
-from harness_core import skills
+from harness_core import files, skills
 from harness_core.skills import bundle, ownership, placements, tree
 from harness_core.skills.snapshot import Visit
 
@@ -394,6 +395,39 @@ def test_records_that_are_unfinished_unreadable_or_orphaned(world: World) -> Non
     gone = rows(world.list(home))["linked", "example"]
     assert facts(gone) == ("missing", "absent", None, "identity_changed")
 
+    # A readable record filed under this placement that names another skill.
+    second.receipt.unlink()
+    second.save(replace(held, destination_key=second.key))
+    other = rows(world.list(home))["linked", "second"]
+    assert (other.record, other.record_reason) == ("invalid", "skill_receipt_invalid")
+    assert other.receipt is None
+    # A folder that holds only its lock is certain to hold no record.
+    second.receipt.unlink()
+    assert rows(world.list(home))["linked", "second"].record == "none"
+
+
+def test_a_placement_known_only_by_an_unreadable_record_is_still_named(
+    world: World,
+) -> None:
+    home = world.home("copies")
+    home.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", home.skills_dir / "retired")
+    (home.skills_dir / "private-folder").mkdir()
+    dest = world.dest(home, "retired")
+    dest.private.mkdir(parents=True, mode=0o700)
+    dest.receipt.write_text("{")
+    dest.receipt.chmod(0o600)
+    old = bundle.Reference("installed", "no_bundle", "skill_bundle_unrecorded")
+    result = world.list(home, reference=old)
+    (row,) = result.placements
+    assert (row.skill, row.kind, row.record, row.record_reason) == (
+        "retired",
+        "directory",
+        "invalid",
+        "skill_receipt_invalid",
+    )
+    assert [(view.placements, view.unnamed) for view in result.homes] == [(1, 1)]
+
 
 def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> None:
     home, other = world.home("linked"), world.home("other")
@@ -571,14 +605,16 @@ def test_records_that_cannot_be_indexed_are_reported_not_hidden(
     home = world.home("released")
     world.from_release(home)
 
-    def refused(state: Path) -> dict[str, ownership.Receipt]:
+    def refused(
+        state: Path, *, unread: set[str] | None = None
+    ) -> dict[str, ownership.Receipt]:
         raise HarnessError("skill_tree_owner")
 
     monkeypatch.setattr(ownership, "records", refused)
     result = world.list(home)
     assert result.records_reason == "skill_tree_owner"
     assert result.to_dict(str, str)["records_reason"] == "skill_tree_owner"
-    # Each placement still reads its own record through the usual checks.
+    # Without the pass, each placement reads its own record through the usual checks.
     assert [row.record for row in result.placements] == ["current", "current"]
 
 
@@ -638,10 +674,30 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
     shutil.copytree(release / "skills", folders)
     (folders / "manifest.json").unlink()
     links.mkdir()
+    state.mkdir(mode=0o700)
+    # Every placement in the links home has a receipt. Those in the other have none.
     for name in reference.manifest.skills if reference.manifest else ():
         (links / name).symlink_to(folders / name)
-    state.mkdir(mode=0o700)
+        dest = ownership.Destination(links / name, state, links / name, None, "link")
+        placed = ownership.identify(dest.path)
+        assert placed is not None
+        dest.private.mkdir(mode=0o700)
+        dest.receipt.write_text(
+            json.dumps(
+                ownership.Receipt(dest.key, name, placed, pin, 1, None).document()
+            )
+        )
+        dest.receipt.chmod(0o600)
     homes = [skills.Home("folders", folders), skills.Home("links", links)]
+    receipt_reads = 0
+    real_read_state = files.read_state
+
+    def read_state(path: Any, **kwargs: Any) -> Any:
+        nonlocal receipt_reads
+        receipt_reads += str(path).endswith("receipt.json")
+        return real_read_state(path, **kwargs)
+
+    monkeypatch.setattr(files, "read_state", read_state)
 
     listed: Counter[tuple[int, int]] = Counter()
     real_listdir, real_scandir = os.listdir, os.scandir
@@ -677,6 +733,12 @@ def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
     # although two placements reach it.
     assert sum(listed.values()) == 3 + count
     assert result.hashed_files == count
+    # Each receipt is read once, in the pass, and never again for its placement.
+    assert Counter(row.record for row in result.placements) == {
+        "current": count,
+        "none": count,
+    }
+    assert receipt_reads == count
 
 
 def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(
@@ -690,18 +752,23 @@ def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(
         (big / "references" / f"extra-{number:05d}.md").write_bytes(b"")
     heavy = home.skills_dir / "second"
     shutil.copytree(world.root / "skills/second", heavy)
-    allowed = sum(p.stat().st_size for p in heavy.rglob("*") if p.is_file())
-    (heavy / "references/note.md").write_bytes(b"x" * (allowed + 1))
+    (heavy / "references/note.md").write_bytes(b"x" * 1_000_000)
 
     looked: list[str] = []
-    real_stat = os.stat
+    opened: list[str] = []
+    real_stat, real_open = os.stat, os.open
 
     def stat_(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
         if kwargs.get("dir_fd") is not None and not kwargs.get("follow_symlinks", True):
             looked.append(str(path))
         return real_stat(path, *args, **kwargs)
 
+    def open_(path: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
     monkeypatch.setattr(os, "stat", stat_)
+    monkeypatch.setattr(os, "open", open_)
     result = world.list(home)
     monkeypatch.undo()
     found = rows(result)
@@ -714,10 +781,13 @@ def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(
     assert facts(found["plain", "second"]) == (
         "directory",
         "differs",
-        "skill_tree_bytes",
+        "skill_file_size",
         "none",
     )
-    assert result.hashed_files == 0
+    # A file is read only when its size is the release's: the megabyte is never
+    # opened, and the one file read is the small entry beside it.
+    assert "note.md" not in opened and opened.count("SKILL.md") == 1
+    assert result.hashed_files == 1
     # The release allows three entries per skill: two files and one folder. The
     # home pass looks at its two entries. The walk of the large folder stops at
     # the fourth entry instead of the five thousandth.
@@ -761,6 +831,5 @@ def test_a_bounded_comparison_agrees_with_a_full_one_inside_the_allowance(
 
 
 def test_the_allowance_counts_each_file_and_each_folder_that_holds_one() -> None:
-    budget = tree.Budget.of([("SKILL.md", 10), ("a/b/c.md", 5), ("a/d.md", 1)])
-    assert (budget.entries, budget.size) == (3 + 2, 16)
-    assert tree.Budget.of([]).entries == 0
+    assert tree.allowance(["SKILL.md", "a/b/c.md", "a/d.md"]) == 3 + 2
+    assert tree.allowance([]) == 0

@@ -97,12 +97,8 @@ class Visit:
     ) -> str | None:
         """``bounded`` stops reading a tree once it holds more than ``expected`` allows."""
         try:
-            budget = (
-                tree.Budget.of((row.path, row.bytes) for row in expected)
-                if bounded
-                else None
-            )
-            actual = tree.inventory(path, checkout=self.checkout, budget=budget)
+            limit = tree.allowance(row.path for row in expected) if bounded else None
+            actual = tree.inventory(path, checkout=self.checkout, limit=limit)
             if any(row.path not in actual for row in expected):
                 return "skill_file_missing"
             if len(expected) != len(actual):

@@ -352,9 +352,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "  example  link into a release   matches; record current, for another release"
         in lines[3]
     )
-    # The placement holds the longer, older note: more bytes than the candidate allows.
     assert (
-        "  second   link into a release   differs: it holds more bytes than the release [skill_tree_bytes]"
+        "  second   link into a release   differs: a file has another size [skill_file_size]"
         in lines[4]
     )
     assert lines[-1] == "1 of 4 match what they were compared with."

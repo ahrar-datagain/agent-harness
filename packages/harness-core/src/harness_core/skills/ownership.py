@@ -440,11 +440,12 @@ class Destination:
         return identity.target is not None and self.approved_link(identity.target)
 
 
-def records(state: Path) -> dict[str, Receipt]:
+def records(state: Path, *, unread: set[str] | None = None) -> dict[str, Receipt]:
     """Read every receipt in one pass over the state folder, by destination key.
 
     A receipt that fails the usual checks has no trustworthy name and is left
-    out. Its destination reports the failure when it is read on its own.
+    out. ``unread`` collects the keys of those, so a caller that needs the
+    reason reads only them again. A folder that holds no receipt is in neither.
     """
     result: dict[str, Receipt] = {}
     try:
@@ -455,12 +456,18 @@ def records(state: Path) -> dict[str, Receipt]:
     for key in keys:
         if not DIGEST.fullmatch(key):
             continue
+        certain = False
         try:
             record = _stored(state / key)
         except HarnessError:
-            continue
-        if record and record.destination_key == key:
+            record = None
+        else:
+            # A folder with only its lock holds no receipt, and that is certain.
+            certain = record is None or record.destination_key == key
+        if record and certain:
             result[key] = record
+        elif not certain and unread is not None:
+            unread.add(key)
     return result
 
 
