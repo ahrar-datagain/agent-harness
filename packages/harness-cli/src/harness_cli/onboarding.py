@@ -10,17 +10,19 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from importlib import util
 from importlib.metadata import version
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-from harness_core import colophon_tickets, gc, paths, radar, skills, ui_proof, watchdog
+from harness_core import colophon_tickets, gc, parity, paths, radar, skills, ui_proof
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
@@ -247,6 +249,88 @@ def link_check(
     )
 
 
+def _worktree_check(
+    ws: Path, config: paths.HarnessPaths, project: dict[str, Any]
+) -> Check:
+    code = "workspace.worktree_support"
+    scripts = project.get("scripts", [])
+    if not isinstance(scripts, list):
+        return Check(
+            "workspace",
+            code,
+            "you",
+            "Invalid t3.json scripts.",
+            "Check t3.json scripts.",
+        )
+    for script in cast(list[Any], scripts):
+        if not isinstance(script, dict) or not cast(dict[str, Any], script).get(
+            "runOnWorktreeCreate"
+        ):
+            continue
+        command = cast(dict[str, Any], script).get("command")
+        try:
+            words = shlex.split(command) if isinstance(command, str) else []
+        except ValueError:
+            words = []
+        if not words:
+            return Check(
+                "workspace",
+                code,
+                "you",
+                "Invalid worktree setup command.",
+                "Check t3.json scripts.",
+            )
+        executable = words[0]
+        if "/" in executable:
+            file = ws / executable
+            if not file.is_file() or not os.access(file, os.X_OK):
+                return Check(
+                    "workspace",
+                    code,
+                    "you",
+                    f"Worktree setup script {executable!r} missing or not executable.",
+                    shlex.join(["ls", "-l", "--", executable]),
+                )
+        elif (
+            executable in ("bash", "sh", "python", "python3", "node")
+            and len(words) > 1
+            and not words[1].startswith("-")
+            and not (ws / words[1]).is_file()
+        ):
+            return Check(
+                "workspace",
+                code,
+                "you",
+                "Worktree setup script missing.",
+                shlex.join(["ls", "-l", "--", words[1]]),
+            )
+    with radar.open_db(config, ws) as conn:
+        row = (
+            conn.execute(
+                "SELECT value FROM meta WHERE key='linked_observation'"
+            ).fetchone()
+            if conn
+            else None
+        )
+    if row:
+        observed = json.loads(row["value"])
+        when = datetime.fromtimestamp(observed["time"], UTC).date()
+        return Check(
+            "workspace",
+            code,
+            "ok",
+            f"T3 linked checkout observed by Radar on {when} UTC. Version {observed.get('version') or 'unknown'}.",
+        )
+    return Check(
+        "workspace",
+        code,
+        "unknown",
+        "No T3 linked checkout observed by Radar.",
+        "Start a read-only T3 child with isolation=worktree and record a Radar claim.",
+        True,
+    )
+
+
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     ws = workspace.resolve()
@@ -283,11 +367,13 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
 
     # 2. t3.json / worktree bootstrap config
+    project: dict[str, Any] = {}
     t3_file = ws / "t3.json"
     if t3_file.is_file():
         try:
             parsed = json.loads(t3_file.read_text(encoding="utf-8"))
             if isinstance(parsed, dict):
+                project = cast(dict[str, Any], parsed)
                 checks.append(
                     Check(
                         "workspace",
@@ -353,7 +439,38 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
 
     # 4. Stale/merged linked worktrees
-    stale_wt = watchdog.stale_worktrees(ws)
+    checks.append(_worktree_check(ws, config, project))
+    inventory = parity.leftovers_snapshot(config, ws)
+    for repo in inventory["repos"]:
+        if repo.get("line_source") == "no_remote":
+            checks.append(
+                Check(
+                    "workspace",
+                    "workspace.remote_line",
+                    "ok",
+                    f"{repo['repo']} {repo['line_source']}. No cached line to compare.",
+                )
+            )
+    if inventory["ready"]:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.leftovers",
+                "ok",
+                "No unowned leftovers against cached remote lines.",
+            )
+        )
+    for issue in inventory["issues"]:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.leftovers",
+                "you",
+                parity.describe(issue),
+                issue["next_command"],
+            )
+        )
+    stale_wt = parity.stale(inventory)
     if stale_wt:
         sample = ", ".join(
             f"{w['repo']}:{w['branch'] or Path(str(w['path'])).name} ({w['reason']})"
@@ -365,7 +482,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "workspace.stale_worktrees",
                 "you",
                 f"{len(stale_wt)} stale or already-merged worktree(s) found ({sample}).",
-                "Remove merged worktrees via `git worktree remove` or `git worktree prune`.",
+                "Inspect with harness gc --worktrees --branches.",
                 True,
             )
         )
@@ -761,9 +878,22 @@ def run(command: str, argv: Sequence[str]) -> int:
     changes.extend(repaired)
     if workspace_path is not None:
         if fix_mode:
-            gc_rep = gc.run_gc(cfg, workspace_path, apply=True)
-            for c in cast(list[str], gc_rep.get("cleaned", [])):
-                changes.append(f"Workspace GC: {c}.")
+            gc_rep = gc.cleanup_worktrees_and_branches(
+                workspace_path, config=cfg, apply=True
+            )
+            for name in ("removed_worktrees", "deleted_branches", "removed_folders"):
+                if gc_rep[name]:
+                    changes.append(f"Workspace {name}={len(gc_rep[name])}.")
+            for folder in gc_rep["skipped_folders"]:
+                result.checks.append(
+                    Check(
+                        "workspace",
+                        "workspace.leftovers",
+                        "you",
+                        "Task folder contains other files. Review with checkout-audit.",
+                        shlex.join(["ls", "-la", "--", folder]),
+                    )
+                )
         result.checks.extend(workspace_checks(workspace_path, cfg))
     status = result.status()
     if json_mode:

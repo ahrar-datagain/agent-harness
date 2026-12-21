@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import ast
 import io
+import json
+import os
 import re
 import subprocess
 import tarfile
@@ -26,6 +28,7 @@ from harness_core import (
     gc,
     leak,
     locks,
+    parity,
     paths,
     radar,
     receipts,
@@ -46,6 +49,14 @@ def _run_git(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=True,
+        errors="surrogateescape",
+        env={
+            **os.environ,
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+        },
         timeout=timeout,
         check=False,
     )
@@ -85,7 +96,9 @@ def _resolve_source(repo: Path, source: str) -> tuple[str, str, Path | None]:
             raise HarnessError("invalid_source", detail={"worktree": str(cand)})
         label = br_p.stdout.strip() or sha_p.stdout.strip()[:10]
         return sha_p.stdout.strip(), label, cand.resolve()
-    sha_p = _run_git(repo, ["rev-parse", "--verify", source])
+    sha_p = _run_git(
+        repo, ["rev-parse", "--verify", "--end-of-options", source + "^{commit}"]
+    )
     if sha_p.returncode != 0:
         raise HarnessError(
             "invalid_source",
@@ -327,6 +340,135 @@ def _scan_commit_sensors(
         return [f.to_dict() for f in sensors.scan_paths(root, existing_scannable)], ""
 
 
+def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
+    snap = parity.leftovers_snapshot(config, ws)
+    state = next((r for r in snap["repos"] if r["path"] == str(repo)), None)
+    if state is None:
+        raise HarnessError("parity_scope_unknown")
+    state["config_errors"] = [
+        parity.describe(i)
+        for i in snap["issues"]
+        if i["code"] == "parity_config_invalid"
+    ]
+    return state
+
+
+def _result(state: dict[str, Any], verdict: str, error: str = "") -> dict[str, Any]:
+    return {
+        "ok": not error,
+        "repo": state["repo"],
+        "verdict": verdict,
+        "applied": False,
+        "line": state["line"],
+        "line_source": state.get("line_source", "unknown"),
+        "line_oid": state["line_oid"],
+        "root_ahead": state["ahead"],
+        "root_behind": state["behind"],
+        "push_command": state.get("push_command", "") if state["ahead"] else "",
+        "parity_ready": not error and not state["issues"],
+        "reasons": [error] if error else [],
+        "apply_error": error,
+        "cleanup": None,
+    }
+
+
+def _root_error(repo: Path, state: dict[str, Any]) -> str:
+    if state["config_errors"]:
+        return ", ".join(state["config_errors"])
+    if (
+        not state["head_oid"]
+        or not state["head_oid"].strip("0")
+        or (
+            not state["line_oid"]
+            and state.get("line_source") not in {"no_remote", "line_unpublished"}
+        )
+    ):
+        return "parity_line_missing or unknown HEAD. Inspect with harness radar."
+    if state["branch"] is None:
+        return "Detached root. Select the integration branch first."
+    if any(
+        i["code"]
+        in ("parity_scan_failed", "parity_changed_during_scan", "parity_line_missing")
+        for i in state["issues"]
+    ):
+        return "Cannot verify the root or cached line."
+    if not parity.safe_checkout(repo):
+        return "Dirty or busy root. Inspect with checkout-audit."
+    if state["ahead"] and state["line_oid"]:
+        return "Root ahead or diverged. Inspect with checkout-audit."
+    return ""
+
+
+def _catch_up(repo: Path, state: dict[str, Any]) -> str:
+    if error := _root_error(repo, state):
+        return error
+    if not state["line_oid"]:
+        if parity.read(repo, "rev-parse", "HEAD").decode().strip() != state["head_oid"]:
+            return "Root changed before apply."
+        return ""
+    if state["behind"]:
+        proc = _run_git(
+            repo,
+            ["merge", "--ff-only", "--no-overwrite-ignore", state["line_oid"]],
+            timeout=60,
+        )
+        if proc.returncode:
+            return "Fast-forward refused. Inspect with checkout-audit."
+    heads = parity.read(repo, "rev-parse", "HEAD", state["line"]).decode().splitlines()
+    if heads != [state["line_oid"]] * 2 or not parity.safe_checkout(repo):
+        return "Root or cached line changed during fast-forward."
+    return ""
+
+
+def fast_forward(
+    config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
+) -> dict[str, Any]:
+    repo, _ = _resolve_target_repo(workspace, repo_rel)
+    state = _state(config, workspace, repo)
+    error = _catch_up(repo, state)
+    return _result(
+        _state(config, workspace, repo),
+        "BLOCKED"
+        if error
+        else "NO_REMOTE_LINE"
+        if not state["line_oid"]
+        else "FAST_FORWARDED"
+        if state["behind"]
+        else "UP_TO_DATE",
+        error,
+    )
+
+
+def _last_apply(
+    config: paths.HarnessPaths,
+    ws: Path,
+    repo: Path,
+    source: str,
+    head: str,
+    source_oid: str = "",
+    *,
+    save: bool = False,
+) -> bool:
+    """One bounded replay marker per target, independent of the removed source."""
+    key = "last_apply:" + repo.name
+    value = json.dumps([source, head, source_oid])
+    with radar.open_db(config, ws, write=save) as conn:
+        if conn is None:
+            return False
+        if save:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, value)
+            )
+            return True
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        if not row:
+            return False
+        saved = json.loads(row["value"])
+        return saved[:2] == [source, head] and (
+            not source_oid or saved[2] == source_oid
+        )
+
+
 def land_branch(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -338,7 +480,7 @@ def land_branch(
     rechain_migrations: bool = False,
     run_tests: bool = False,
     apply: bool = False,
-    cleanup: bool = False,
+    cleanup: bool = True,
     check_callers: bool = False,
     require_visual: bool = False,
     require_visual_review: bool = False,
@@ -355,15 +497,71 @@ def land_branch(
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
     ws = workspace.resolve()
     repo, repo_key = _resolve_target_repo(ws, repo_rel)
-    target_ref = locks.resolve_default_base_ref(repo, into_ref)
-    target_sha_p = _run_git(repo, ["rev-parse", "--verify", target_ref])
-    if target_sha_p.returncode != 0:
-        raise HarnessError(
-            "invalid_target",
-            detail={"target_ref": target_ref, "repo": repo.name},
+    state = _state(config, ws, repo)
+    if not state["head_oid"]:
+        return _result(
+            state, "BLOCKED", "Root inventory incomplete. Run harness radar."
         )
+    if state["config_errors"]:
+        return _result(state, "BLOCKED", ", ".join(state["config_errors"]))
+    target_ref = into_ref or state["line"] or locks.resolve_default_base_ref(repo)
+    target_sha_p = _run_git(
+        repo, ["rev-parse", "--verify", "--end-of-options", target_ref + "^{commit}"]
+    )
+    if target_sha_p.returncode != 0:
+        raise HarnessError("invalid_target")
     target_sha = target_sha_p.stdout.strip()
-    source_sha, source_label, source_wt = _resolve_source(repo, source)
+    candidate = Path(source)
+    if (
+        candidate.is_dir()
+        and not (candidate / ".git").exists()
+        and (candidate / repo.name / ".git").is_file()
+    ):
+        candidate = candidate / repo.name
+    try:
+        source_sha, source_label, source_wt = _resolve_source(
+            repo, str(candidate) if candidate.is_dir() else source
+        )
+    except HarnessError:
+        if (
+            apply
+            and _last_apply(config, ws, repo, source, state["head_oid"])
+            and parity.safe_checkout(repo)
+        ):
+            return _result(state, "ALREADY_APPLIED")
+        raise
+    local_source = next(
+        (
+            b
+            for b in state["branches"]
+            if b["branch"] == source_label.removeprefix("refs/heads/")
+            and b["oid"] == source_sha
+        ),
+        None,
+    )
+    cleanup_wt = (
+        Path(local_source["path"]) if local_source and local_source["path"] else None
+    )
+    if source_wt and (not cleanup_wt or source_wt != cleanup_wt.resolve()):
+        return _result(
+            state,
+            "BLOCKED",
+            "Source checkout must be registered in the target repository on its own branch.",
+        )
+    if apply:
+        if _last_apply(
+            config, ws, repo, source, state["head_oid"], source_sha
+        ) and parity.safe_checkout(repo):
+            return _result(state, "ALREADY_APPLIED")
+        # Preserve all proof diagnostics even if the cached line is unavailable.
+        if state["line_oid"] and state["behind"] and into_ref == state["branch"]:
+            target_sha = state["line_oid"]
+        if cleanup_wt and not parity.safe_checkout(cleanup_wt):
+            return _result(state, "BLOCKED", "Source checkout is dirty or busy.")
+    if apply and source_wt and source_wt == repo:
+        return _result(
+            state, "BLOCKED", "Cannot land the integration checkout onto itself."
+        )
 
     mb_p = _run_git(repo, ["merge-base", target_sha, source_sha])
     if mb_p.returncode != 0:
@@ -382,11 +580,27 @@ def land_branch(
         if len(parts) == 2:
             behind, ahead = int(parts[0]), int(parts[1])
 
+    if counts_p.returncode or len(counts_p.stdout.split()) != 2:
+        return _result(state, "BLOCKED", "Cannot measure source divergence.")
     commits_p = _run_git(repo, ["rev-list", "--reverse", f"{merge_base}..{source_sha}"])
     commits = [c.strip() for c in commits_p.stdout.splitlines() if c.strip()]
 
-    files_p = _run_git(repo, ["diff", "--name-only", f"{merge_base}..{source_sha}"])
-    changed_files = [f.strip() for f in files_p.stdout.splitlines() if f.strip()]
+    files_p = _run_git(
+        repo,
+        [
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            f"{merge_base}..{source_sha}",
+            "--",
+        ],
+    )
+    if files_p.returncode or commits_p.returncode or len(commits) != ahead:
+        return _result(
+            state, "BLOCKED", "Cannot enumerate source range. Leak scan incomplete."
+        )
+    changed_files = [f for f in files_p.stdout.split("\x00") if f]
 
     predicted_tree_sha, conflicts, merge_tree_error = (
         _merge_tree_preview(repo, target_sha, source_sha) if ahead > 0 else ("", [], "")
@@ -395,9 +609,24 @@ def land_branch(
 
     # Leak scan on the commit range diff.
     leak_hits: list[dict[str, Any]] = []
-    if ruleset is not None and ahead > 0:
-        diff_p = _run_git(repo, ["diff", f"{merge_base}..{source_sha}"], timeout=30)
-        if diff_p.returncode == 0 and diff_p.stdout:
+    if ahead > 0:
+        ruleset = ruleset or leak.Ruleset.local()
+        diff_p = _run_git(
+            repo,
+            [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                f"{merge_base}..{source_sha}",
+                "--",
+            ],
+            timeout=30,
+        )
+        if diff_p.returncode or (changed_files and not diff_p.stdout):
+            return _result(
+                state, "BLOCKED", "Cannot read the source diff. Leak scan incomplete."
+            )
+        if diff_p.stdout:
             scan_res = leak.scan_text(
                 ruleset,
                 diff_p.stdout,
@@ -645,12 +874,25 @@ def land_branch(
     if completion_decision is not None and not completion_decision.get("ok", True):
         verdict = "BLOCKED"
         reasons.extend(cast(list[str], completion_decision.get("reasons", [])))
+    if apply and (error := _root_error(repo, state)):
+        verdict = "BLOCKED"
+        reasons.append(error)
+    elif apply and target_sha != (state["line_oid"] or state["head_oid"]):
+        verdict = "BLOCKED"
+        reasons.append("Integration target differs from the cached remote line.")
     if migrations["rechain_needed"] and verdict == "READY":
         verdict = "NEEDS_RECHAIN"
         reasons.append(
             f"{len(migrations['rechain_needed'])} migration(s) need down_revision re-chained onto {target_ref} head."
         )
 
+    if (
+        apply
+        and verdict in ("READY", "UP_TO_DATE", "NEEDS_RECHAIN")
+        and (verdict != "NEEDS_RECHAIN" or rechain_migrations)
+    ):
+        if error := _catch_up(repo, state):
+            return _result(state, "BLOCKED", error)
     applied = False
     rechained: list[dict[str, Any]] = []
     apply_error = ""
@@ -732,7 +974,7 @@ def land_branch(
                         head_p = _run_git(repo, ["rev-parse", "HEAD"])
                         if head_p.returncode == 0:
                             full_head = head_p.stdout.strip()
-                            landed_sha = full_head[:12]
+                            landed_sha = full_head
                             landed_tree_sha = receipts.git_tree_sha_for_commit(
                                 repo, full_head
                             )
@@ -746,33 +988,83 @@ def land_branch(
                                     f"Integrated HEAD tree ({landed_tree_sha[:12]}) differs from branch tip "
                                     f"({source_tree_sha[:12]}) after cherry-pick — re-verify on integrated HEAD before QA certification."
                                 )
-                        # Close any reserved migration slots landed by this branch.
-                        for item in migrations["added"]:
-                            locks.close_migration_slot(
-                                config,
-                                ws,
-                                actor,
-                                item["revision"],
-                                repo_rel=repo_key,
-                                status="landed",
-                                force=True,
-                            )
-                        verdict = "LANDED"
+                        verdict = (
+                            "APPLIED_PUSH_REQUIRED"
+                            if state["line_source"] != "no_remote"
+                            else "APPLIED_LOCALLY"
+                        )
                     else:
                         verdict = "BLOCKED"
 
     cleanup_report: dict[str, Any] | None = None
-    if applied and cleanup:
-        cleanup_report = gc.cleanup_worktrees_and_branches(
-            ws,
-            include_worktrees=(source_wt is not None),
-            include_branches=True,
-            apply=True,
-            only_repo=repo,
-            only_worktree=source_wt,
-            only_branch=source_label,
-            landed_branch_oid=source_sha,
-        )
+    if applied:
+        expected_line = state["line_oid"]
+        after = _state(config, ws, repo)
+        if (
+            not landed_sha
+            or after["head_oid"] != landed_sha
+            or not landed_tree_sha
+            or after["line_oid"] != expected_line
+            or after["behind"]
+            or parity.read(
+                repo, "rev-list", "--count", target_sha + ".." + landed_sha
+            ).strip()
+            != str(len(commits) + int(bool(rechained))).encode()
+            or not parity.safe_checkout(repo)
+            or (not rechained and landed_tree_sha != predicted_tree_sha)
+        ):
+            apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
+        elif cleanup and local_source:
+            cleanup_report = gc.cleanup_worktrees_and_branches(
+                ws,
+                config=config,
+                include_worktrees=cleanup_wt is not None,
+                include_branches=True,
+                apply=True,
+                only_repo=repo,
+                only_worktree=cleanup_wt,
+                only_branch=local_source["branch"],
+                landed_branch_oid=source_sha,
+                landed_head_oid=landed_sha,
+            )
+            if (
+                not cleanup_report["deleted_branches"]
+                or any(
+                    cleanup_report[k]
+                    for k in (
+                        "skipped_branches",
+                        "skipped_worktrees",
+                        "skipped_folders",
+                    )
+                )
+                or (cleanup_wt and cleanup_wt.exists())
+            ):
+                apply_error = "Applied locally. Source cleanup incomplete. Inspect harness gc --worktrees --branches."
+        state = _state(config, ws, repo)
+        if (
+            state["head_oid"] != landed_sha
+            or state["line_oid"] != expected_line
+            or not parity.safe_checkout(repo)
+        ):
+            apply_error = "Applied locally. Root changed during cleanup."
+        if not apply_error:
+            _last_apply(config, ws, repo, source, landed_sha, source_sha, save=True)
+            for item in migrations["added"]:
+                locks.close_migration_slot(
+                    config,
+                    ws,
+                    actor,
+                    item["revision"],
+                    repo_rel=repo_key,
+                    status="landed",
+                    force=True,
+                )
+        else:
+            verdict = "BLOCKED"
+    elif apply and verdict == "UP_TO_DATE":
+        state = _state(config, ws, repo)
+    if apply_error:
+        verdict = "BLOCKED"
 
     failed_steps: list[dict[str, Any]] = (
         cast(list[dict[str, Any]], verify_report.get("steps", []))
@@ -790,7 +1082,10 @@ def land_branch(
             else ()
         ),
     )
-    ok = verdict in ("READY", "UP_TO_DATE", "LANDED") and not apply_error
+    ok = (
+        verdict in ("READY", "UP_TO_DATE", "APPLIED_PUSH_REQUIRED", "APPLIED_LOCALLY")
+        and not apply_error
+    )
     telemetry.record(
         config,
         ws,
@@ -812,6 +1107,7 @@ def land_branch(
     )
 
     return {
+        **_result(state, verdict, apply_error),
         "ok": ok,
         "verdict": verdict,
         "reasons": reasons,

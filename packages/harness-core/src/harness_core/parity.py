@@ -1,0 +1,746 @@
+"""Offline workspace inventory shared by close, landing, doctor and advisory readers."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import time
+import tomllib
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, cast
+
+from harness_core import paths, radar
+from harness_core.errors import HarnessError
+from harness_core.leak.repository import git, lines, oid
+
+type Row = dict[str, Any]
+PROTECTED_BRANCHES = frozenset(
+    {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
+)
+REMOTE = "refs/remotes/"
+
+
+def validate_parity(section: Mapping[str, Any]) -> Row:
+    def bad(key: str) -> None:
+        raise HarnessError("parity_config_invalid", detail={"key": key})
+
+    for key in section:
+        if key not in {"line", "enforce", "repos"}:
+            bad("parity." + key)
+    if type(section.get("enforce", True)) is not bool:
+        bad("parity.enforce")
+    if not isinstance(section.get("repos", {}), dict):
+        bad("parity.repos")
+    repo_lines: Row = section.get("repos", {})
+    refs = {"parity.repos." + k: v for k, v in repo_lines.items()}
+    if "line" in section:
+        refs["parity.line"] = section["line"]
+    for key, v in refs.items():
+        if (
+            not isinstance(v, str)
+            or not v
+            or v.strip() != v
+            or "/" not in v.removeprefix(REMOTE)
+            or v.startswith("refs/")
+            and not v.startswith(REMOTE)
+        ):
+            bad(key)
+    return {"enforce": True, "repos": {}, **section}
+
+
+def policy(ws: Path) -> Row:
+    path = ws / ".harness.toml"
+    try:
+        table = tomllib.loads(path.read_text(encoding="utf-8")).get("parity", {})
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise HarnessError(
+                "parity_config_invalid", detail={"key": "parity"}
+            ) from None
+        table = {}
+    except (ValueError, OSError) as exc:
+        raise HarnessError("parity_config_invalid", detail={"key": "parity"}) from exc
+    if not isinstance(table, dict):
+        raise HarnessError("parity_config_invalid", detail={"key": "parity"})
+    return validate_parity(cast(Row, table))
+
+
+def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
+    if any(
+        key in os.environ
+        for key in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_NAMESPACE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        )
+    ):
+        raise HarnessError("parity_ambiguous_environment")
+    return git(
+        repo,
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        *args,
+        data=data,
+        env={
+            **os.environ,
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_CEILING_DIRECTORIES": str(repo.parent),
+        },
+    )
+
+
+def worktrees(repo: Path) -> list[dict[str, str]]:
+    blocks = read(repo, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
+    result: list[dict[str, str]] = []
+    for block in blocks:
+        if not block:
+            continue
+        fields = {
+            os.fsdecode(k): os.fsdecode(v)
+            for entry in block.split(b"\0")
+            for k, _, v in [entry.partition(b" ")]
+        }
+        if "worktree" not in fields:
+            raise HarnessError("parity_scan_failed")
+        result.append(fields)
+    if not result or Path(result[0]["worktree"]).resolve() != repo:
+        raise HarnessError("parity_scan_failed")
+    return result
+
+
+def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
+    """Compare each linear topic against the line *after its own fork*, in bulk."""
+    if not tips:
+        return set()
+    graph: dict[str, list[str]] = {}
+    boundary: set[str] = set()
+    raw = read(
+        repo,
+        "rev-list",
+        "--parents",
+        "--boundary",
+        "--topo-order",
+        "--stdin",
+        data=lines(sorted(tips) + ["^" + base]),
+    )
+    for row in raw.decode("ascii").splitlines():
+        commit, *parents = row.split()
+        if commit.startswith("-"):
+            boundary.add(commit[1:])
+        else:
+            graph[commit] = parents
+    # Propagate the fork through shared prefixes once. Never infer merge equivalence.
+    forks = {c: c for c in boundary}
+    for c, parents in reversed(graph.items()):
+        if len(parents) == 1 and parents[0] in forks:
+            forks[c] = forks[parents[0]]
+    starts = sorted({forks[t] for t in tips if t in forks and forks[t] != base})
+    if not starts:
+        return set()
+    common = (
+        starts[0]
+        if len(starts) == 1
+        else oid(read(repo, "merge-base", "--octopus", *starts).decode().strip())
+    )
+    upstream: dict[str, list[str]] = {}
+    for row in (
+        read(repo, "rev-list", "--parents", "--topo-order", common + ".." + base, "--")
+        .decode()
+        .splitlines()
+    ):
+        c, *parents = row.split()
+        upstream[c] = parents
+    # A bit for every fork that can reach this upstream commit. Such patches
+    # predate that fork and cannot prove that its topic reached the line.
+    bits = {c: 1 << i for i, c in enumerate(starts)}
+    excluded = defaultdict[str, int](int, bits)
+    for c, parents in upstream.items():
+        for parent in parents:
+            excluded[parent] |= excluded[c]
+    changes = sorted(c for c in graph if forks.get(c) in bits)
+    changes.extend(c for c, ps in upstream.items() if len(ps) == 1)
+    diffs = read(
+        repo,
+        "diff-tree",
+        "--stdin",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--full-index",
+        "-p",
+        data=lines(changes),
+    )
+    ids: dict[str, str] = {}
+    available = defaultdict[str, int](int)
+    for row in read(repo, "patch-id", "--stable", data=diffs).decode().splitlines():
+        patch, commit = row.split()
+        if commit in upstream:
+            available[patch] |= ~excluded[commit]
+        else:
+            ids[commit] = patch
+    accepted = boundary.copy()
+    for c, parents in reversed(graph.items()):
+        if (
+            c in ids
+            and forks.get(c) in bits
+            and parents[0] in accepted
+            and available[ids[c]] & bits[forks[c]]
+        ):
+            accepted.add(c)
+    return (accepted - boundary) & tips
+
+
+def _refs(repo: Path) -> bytes:
+    return read(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname)%00%(refname)%00%(upstream)%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+        "refs/stash",
+    )
+
+
+def _line(refs: dict[str, str], upstream: str, setting: str) -> tuple[str | None, str]:
+    if setting:
+        return REMOTE + setting.removeprefix(REMOTE), "config"
+    if upstream.startswith(REMOTE) and upstream in refs:
+        return upstream, "upstream"
+    for name in ("origin/qa", "origin/main", "origin/master"):
+        if REMOTE + name in refs:
+            return REMOTE + name, "fallback"
+    return None, "missing"
+
+
+def dirty_entries(repo: Path, *, ignored: bool = False) -> list[tuple[str, str]]:
+    flags = ["--ignored=matching"] if ignored else []
+    raw = read(
+        repo,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "-uall",
+        "--no-renames",
+        "--ignore-submodules=none",
+        *flags,
+    )
+    return [(os.fsdecode(r[3:]), r[:2].decode("ascii")) for r in raw.split(b"\0") if r]
+
+
+def _scan(
+    repo: Path,
+    ws: Path,
+    settings: Row,
+    claims: Sequence[radar.ClaimRecord],
+    cutoff: int,
+    now: int,
+    advisory: bool,
+) -> Row:
+    name = repo.name
+    prefix = "" if repo == ws else name + "/"
+    result: Row = {
+        "repo": name,
+        "path": str(repo),
+        "line": None,
+        "line_oid": None,
+        "head_oid": None,
+        "branch": None,
+        "ahead": None,
+        "behind": None,
+        "stash_count": None,
+        "oldest_unowned_age_s": None,
+        "age_incomplete": False,
+        "local_branches_absent_remote": None,
+        "remote_freshness": "unverified",
+        "dirty": [],
+        "branches": [],
+        "worktrees": [],
+        "issues": [],
+    }
+
+    def issue(
+        code: str,
+        command: str,
+        items: Sequence[str] = (),
+        *,
+        message: str = "",
+        count: int | None = None,
+    ) -> None:
+        result["issues"].append(
+            {
+                "code": "parity_" + code,
+                "repo": name,
+                "paths": list(items),
+                "next_command": command,
+                "count": len(items) if count is None else count,
+                "message": message,
+            }
+        )
+
+    cmd = "git -C " + shlex.quote(str(repo)) + " "
+    status = cmd + "status --short --untracked-files=all"
+    try:
+        inventory = _refs(repo)
+        refs: dict[str, str] = {}
+        upstreams: dict[str, str] = {}
+        for row in inventory.splitlines():
+            raw, ref, up, sym = os.fsdecode(row).split("\0")
+            if not sym:
+                refs[ref] = oid(raw)
+                upstreams[ref] = up
+        trees = worktrees(repo)
+        root = trees[0]
+        branch = root.get("branch", "")
+        head = root.get("HEAD", "")
+        result.update(
+            branch=branch.removeprefix("refs/heads/") or None, head_oid=head or None
+        )
+        override = settings["repos"].get(name, settings.get("line", ""))
+        line, source = _line(refs, upstreams.get(branch, ""), override)
+        base = refs.get(line or "")
+        result.update(line=line, line_source=source, line_oid=base)
+        if not base or not line:
+            if override:
+                issue(
+                    "config_invalid",
+                    "harness doctor --workspace " + shlex.quote(str(ws)),
+                    message="parity.repos." + name
+                    if name in settings["repos"]
+                    else "parity.line",
+                )
+            else:
+                remotes = read(repo, "remote").splitlines()
+                result["line_source"] = "line_unpublished" if remotes else "no_remote"
+                result["local_branches_absent_remote"] = sum(
+                    1 for k in refs if k.startswith("refs/heads/")
+                )
+                if remotes and not head.strip("0"):
+                    issue("head_unknown", status)
+                elif remotes:
+                    remote = (
+                        "origin"
+                        if b"origin" in remotes
+                        else os.fsdecode(remotes[0])
+                        if len(remotes) == 1
+                        else ""
+                    )
+                    if not remote or not branch:
+                        issue(
+                            "line_missing",
+                            cmd + "remote -v",
+                            message="Select a remote and root branch.",
+                        )
+                    else:
+                        result["push_command"] = shlex.join(
+                            ["git", "-C", str(repo), "push", remote, "HEAD:" + branch]
+                        )
+                        result["ahead"] = int(
+                            read(repo, "rev-list", "--count", head, "--")
+                        )
+                        result["behind"] = 0
+                        issue(
+                            "ahead",
+                            result["push_command"],
+                            count=result["ahead"],
+                            message="Line unpublished. Linked checkouts can inherit unpublished commits.",
+                        )
+        else:
+            remote, _, target = line.removeprefix(REMOTE).partition("/")
+            result["push_command"] = shlex.join(
+                ["git", "-C", str(repo), "push", remote, "HEAD:refs/heads/" + target]
+            )
+            if not head.strip("0"):
+                issue("head_unknown", status)
+            else:
+                ahead, behind = map(
+                    int,
+                    read(
+                        repo,
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        head + "..." + base,
+                        "--",
+                    ).split(),
+                )
+                result.update(ahead=ahead, behind=behind)
+                if ahead:
+                    issue(
+                        "ahead",
+                        cmd + "log --oneline " + base + "..HEAD",
+                        count=ahead,
+                        message="New linked checkouts can inherit unpublished commits.",
+                    )
+                if behind:
+                    issue(
+                        "behind",
+                        shlex.join(["git", "-C", str(repo), "fetch", remote]),
+                        count=behind,
+                        message="cached " + line,
+                    )
+            absent = sorted(
+                k[11:]
+                for k in refs
+                if k.startswith("refs/heads/")
+                and REMOTE + remote + "/" + k[11:] not in refs
+            )
+            result.update(
+                local_branches_absent_remote=len(absent), absent_branch_names=absent
+            )
+        if (
+            not advisory
+            and read(repo, "rev-parse", "--is-shallow-repository").strip() != b"false"
+        ):
+            issue("scan_failed", status, message="shallow history")
+        stashes = (
+            len(read(repo, "reflog", "show", "--format=%H", "refs/stash").splitlines())
+            if "refs/stash" in refs
+            else 0
+        )
+        if not stashes and "refs/stash" in refs:
+            issue(
+                "scan_failed", cmd + "stash list", message="stash history unavailable"
+            )
+        else:
+            result["stash_count"] = stashes
+        if stashes:
+            issue(
+                "stash",
+                cmd + "stash list",
+                count=stashes,
+                message="Review with checkout-audit.",
+            )
+        heads = {k[11:]: v for k, v in refs.items() if k.startswith("refs/heads/")}
+        merged: set[str] = (
+            {
+                os.fsdecode(r)[11:]
+                for r in read(
+                    repo,
+                    "for-each-ref",
+                    "--merged=" + base,
+                    "--format=%(refname)",
+                    "refs/heads",
+                ).splitlines()
+            }
+            if base and not advisory
+            else set()
+        )
+        protected = PROTECTED_BRANCHES | {branch.removeprefix("refs/heads/")}
+        if line:
+            protected = protected | {line.removeprefix(REMOTE).partition("/")[2]}
+        matches: set[str] = (
+            patch_matches(
+                repo,
+                base,
+                {v for k, v in heads.items() if k not in merged and k not in protected},
+            )
+            if base and not advisory
+            else set()
+        )
+
+        def kind(b: str) -> str:
+            if b in merged:
+                return "merged"
+            if heads.get(b) in matches:
+                return "advisory_patch_equivalent"
+            return "unmerged" if base else "unknown"
+
+        owners = defaultdict[tuple[str, str], list[str]](list)
+        live = defaultdict[str, set[str]](set)
+        last: dict[tuple[str, str], str] = {}
+        for c in claims:
+            if not c.path.startswith(prefix):
+                continue
+            key = c.checkout, c.path
+            last.setdefault(key, c.thread_id)
+            if c.updated_at >= cutoff:
+                if not c.checkout:
+                    result["unknown_claims"] = True
+                else:
+                    owners[key].append(c.thread_id)
+                    live[c.checkout].add(c.thread_id)
+        occupied: dict[str, Row] = {}
+        ages: list[int] = []
+        unowned: list[str] = []
+        for idx, t in enumerate(trees):
+            path = Path(t["worktree"])
+            b = t.get("branch", "").removeprefix("refs/heads/")
+            missing = "prunable" in t or not path.is_dir() or path.is_symlink()
+            checkout = str(path if not prefix else path.parent)
+            if idx and advisory:
+                continue
+            entries = dirty_entries(path) if not missing else []
+            for rel, code in entries:
+                key = checkout, prefix + rel
+                claimed = owners.get(key, [])
+                age = None
+                if not claimed:
+                    unowned.append(key[1])
+                    try:
+                        age = now - int((path / rel).lstat().st_mtime)
+                    except FileNotFoundError, NotADirectoryError:
+                        age = None
+                    if age is not None and age >= 0:
+                        ages.append(age)
+                    else:
+                        age = None
+                        result["age_incomplete"] = True
+                result["dirty"].append(
+                    {
+                        "path": key[1],
+                        "checkout": str(path),
+                        "code": code,
+                        "owners": claimed,
+                        "last_owner": last.get(key) or last.get(("", key[1])),
+                        "age_s": age,
+                    }
+                )
+            if not idx:
+                continue
+            holders = sorted(live.get(checkout, set()))
+            mk = "prunable" if missing else kind(b)
+            wt: Row = {
+                "repo": name,
+                "repo_path": str(repo),
+                "name": b,
+                "branch": b,
+                "path": str(path),
+                "oid": t.get("HEAD"),
+                "merge_kind": mk,
+                "reason": mk,
+                "protected": b in protected,
+                "owners": holders,
+                "leftover": not holders
+                or mk in ("merged", "advisory_patch_equivalent"),
+                "clean": not entries and not missing,
+                "locked": "locked" in t,
+                "safe_to_remove": bool(
+                    b
+                    and b not in protected
+                    and not holders
+                    and mk == "merged"
+                    and not entries
+                    and "locked" not in t
+                ),
+            }
+            result["worktrees"].append(wt)
+            if b:
+                occupied[b] = wt
+        result["oldest_unowned_age_s"] = max(ages, default=None)
+        if unowned:
+            oldest = str(max(ages)) + "s" if ages else "unknown"
+            if result["age_incomplete"]:
+                oldest += " (partial)"
+            previous = next(
+                (
+                    d["last_owner"]
+                    for d in result["dirty"]
+                    if not d["owners"] and d["last_owner"]
+                ),
+                "unknown",
+            )
+            issue(
+                "unowned_dirty",
+                status,
+                unowned,
+                message=f"Oldest mtime age {oldest}, last claim {previous}. Review with checkout-audit.",
+            )
+        if advisory:
+            return result
+        for b, tip in heads.items():
+            mk = kind(b)
+            linked = occupied.get(b, {})
+            holders = linked.get("owners", [])
+            result["branches"].append(
+                {
+                    "repo": name,
+                    "repo_path": str(repo),
+                    "name": b,
+                    "branch": b,
+                    "path": linked.get("path"),
+                    "oid": tip,
+                    "base_ref": line,
+                    "checked_out_in_worktree": bool(linked) or b == result["branch"],
+                    "merge_kind": mk,
+                    "protected": b in protected,
+                    "owners": holders,
+                    "leftover": b not in protected
+                    and (not holders or mk in ("merged", "advisory_patch_equivalent")),
+                    "safe_to_remove": b not in protected
+                    and not holders
+                    and not linked
+                    and mk == "merged",
+                }
+            )
+        for group, key in (("worktrees", "path"), ("branches", "branch")):
+            leftovers = [
+                x[key] for x in result[group] if x["leftover"] and not x["owners"]
+            ]
+            if leftovers:
+                issue(
+                    group[:-1] + "_leftover"
+                    if group == "worktrees"
+                    else "branch_leftover",
+                    cmd + ("worktree list" if group == "worktrees" else "branch -vv"),
+                    leftovers,
+                    message="Review with checkout-audit.",
+                )
+        if not advisory and (_refs(repo) != inventory or worktrees(repo) != trees):
+            issue("changed_during_scan", status)
+    except (HarnessError, OSError, ValueError, KeyError) as exc:
+        issue(
+            "scan_failed",
+            status,
+            message=exc.code if isinstance(exc, HarnessError) else type(exc).__name__,
+        )
+    return result
+
+
+def leftovers_snapshot(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    now: int | None = None,
+    claims: Sequence[radar.ClaimRecord] | None = None,
+    lease_minutes: int | None = None,
+    advisory: bool = False,
+) -> Row:
+    ws = radar.canonical_workspace(workspace)
+    ts = int(time.time()) if now is None else now
+    repos = radar.discover_repos(ws)
+    issues: list[Row] = []
+    try:
+        settings: Row = policy(ws)
+        for key in settings["repos"]:
+            if key not in {r.name for r in repos}:
+                raise HarnessError(
+                    "parity_config_invalid", detail={"key": "parity.repos." + key}
+                )
+    except HarnessError as exc:
+        issues.append(
+            {
+                "code": exc.code,
+                "repo": ws.name,
+                "count": 1,
+                "paths": [],
+                "message": str(exc.detail.get("key", "parity")),
+                "next_command": shlex.join(
+                    ["harness", "doctor", "--workspace", str(ws)]
+                ),
+            }
+        )
+        settings = {"enforce": True, "repos": {}}
+    if claims is None or lease_minutes is None:
+        claims, cfg = radar.active_claims(config, ws, now=ts, include_expired=True)
+        lease_minutes = int(cfg["lease_minutes"])
+    cutoff = ts - lease_minutes * 60
+    records = claims
+
+    def scan(repo: Path) -> Row:
+        return _scan(repo, ws, settings, records, cutoff, ts, advisory)
+
+    if len(repos) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
+            result = list(pool.map(scan, repos))
+    else:
+        result = [scan(repo) for repo in repos]
+    for r in result:
+        issues.extend(r["issues"])
+    if not repos:
+        issues.append(
+            {
+                "code": "parity_no_repositories",
+                "repo": ws.name,
+                "count": 0,
+                "paths": [],
+                "message": "No Git repositories found.",
+                "next_command": shlex.join(["git", "-C", str(ws), "status"]),
+            }
+        )
+    incomplete = {
+        "parity_line_missing",
+        "parity_config_invalid",
+        "parity_head_unknown",
+        "parity_scan_failed",
+        "parity_changed_during_scan",
+        "parity_no_repositories",
+    }
+    return {
+        "workspace": str(workspace),
+        "canonical_workspace": str(ws),
+        "enforce": settings["enforce"],
+        "ready": not issues and not advisory,
+        "complete": not advisory and not any(i["code"] in incomplete for i in issues),
+        "issues": issues,
+        "repos": result,
+    }
+
+
+def describe(issue: Row, *, full: bool = False) -> str:
+    paths_list = cast(list[str], issue["paths"])
+    sample = paths_list if full else paths_list[:3]
+    return " ".join(
+        x
+        for x in (
+            issue["repo"],
+            issue["code"],
+            str(issue["count"]),
+            ", ".join(repr(p) for p in sample),
+            issue["message"],
+        )
+        if x
+    )
+
+
+def stale(snapshot: Row) -> list[Row]:
+    return [
+        wt
+        for r in snapshot["repos"]
+        for wt in r["worktrees"]
+        if wt["leftover"]
+        and not wt["owners"]
+        and (wt["clean"] or wt["merge_kind"] == "prunable")
+    ]
+
+
+def task_folder(folder: Path, config: paths.HarnessPaths) -> bool:
+    parent = Path(os.environ.get("T3CODE_HOME") or config.home / ".t3") / "worktrees"
+    return (
+        folder.name.startswith("t3-")
+        and folder.parent.parent == parent
+        and folder.resolve() == folder
+    )
+
+
+def safe_checkout(root: Path, *, include_ignored: bool = False) -> bool:
+    if dirty_entries(root, ignored=include_ignored):
+        return False
+    gitdir = Path(
+        os.fsdecode(read(root, "rev-parse", "--absolute-git-dir").removesuffix(b"\n"))
+    )
+    if any(
+        (gitdir / n).exists()
+        for n in (
+            "index.lock",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+            "sequencer",
+            "BISECT_LOG",
+        )
+    ):
+        return False
+    return not any(
+        x[:1].islower() or x[:1] == b"S"
+        for x in read(root, "ls-files", "-v", "-z").split(b"\0")
+    )

@@ -15,20 +15,19 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess
+import stat
 import time
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, paths, radar, telemetry, watchdog
+from harness_core import files, parity, paths, radar, telemetry
+from harness_core.errors import HarnessError
+from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
 _RULE_MAX_BYTES: Final = 20_480
 _SAFE_LOCK_AGE_S: Final = 86_400  # 24h before --fix removes a dead-PID lockfile
-PROTECTED_BRANCHES: Final[frozenset[str]] = frozenset(
-    {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
-)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -200,113 +199,40 @@ def _prune_all_radar_dbs(config: paths.HarnessPaths, *, now: int, apply: bool) -
     )
 
 
-def _default_base_ref(repo: Path) -> str:
-    for ref in ("origin/qa", "origin/main", "origin/master", "main", "master"):
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return ref
-    return ""
+def _merged(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        b
+        for repo in snapshot["repos"]
+        for b in repo["branches"]
+        if not b["protected"]
+        and b["merge_kind"] in {"merged", "advisory_patch_equivalent"}
+    ]
 
 
 def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
-    """Find local non-protected branches fully merged into base ref and not active in any dirty worktree."""
-    ws = workspace.resolve()
-    merged: list[dict[str, Any]] = []
-    for repo in radar.discover_repos(ws):
-        base_ref = _default_base_ref(repo)
-        if not base_ref:
-            continue
-        cur_p = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--show-current"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        current_branch = cur_p.stdout.strip() if cur_p.returncode == 0 else ""
+    return _merged(parity.leftovers_snapshot(paths.resolve(), workspace))
 
-        # Collect branches checked out in active worktrees so we never delete an in-use branch.
-        wt_branches: set[str] = set()
-        wt_p = subprocess.run(
-            ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if wt_p.returncode == 0:
-            for ln in wt_p.stdout.splitlines():
-                if ln.startswith("branch refs/heads/"):
-                    wt_branches.add(ln[len("branch refs/heads/") :].strip())
 
-        merged_set: set[str] = set()
-        mp = subprocess.run(
-            ["git", "-C", str(repo), "branch", "--merged", base_ref],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if mp.returncode == 0:
-            for ln in mp.stdout.splitlines():
-                b = ln.lstrip("*+ ").strip()
-                if not b or b in PROTECTED_BRANCHES or b == current_branch:
-                    continue
-                merged_set.add(b)
-                merged.append(
-                    {
-                        "repo": repo.name,
-                        "repo_path": str(repo),
-                        "branch": b,
-                        "base_ref": base_ref,
-                        "merge_kind": "merged",
-                        "checked_out_in_worktree": b in wt_branches,
-                    }
-                )
-
-        # Also report linear patch-equivalent branches as ADVISORY only (never auto-deleted by `gc --fix`).
-        all_p = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(repo),
-                "for-each-ref",
-                "--format=%(refname:short)",
-                "refs/heads",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if all_p.returncode == 0:
-            for ln in all_p.stdout.splitlines():
-                b = ln.strip()
-                if (
-                    not b
-                    or b in merged_set
-                    or b in PROTECTED_BRANCHES
-                    or b == current_branch
-                ):
-                    continue
-                if watchdog.is_branch_cherry_picked(repo, b, base_ref):
-                    merged.append(
-                        {
-                            "repo": repo.name,
-                            "repo_path": str(repo),
-                            "branch": b,
-                            "base_ref": base_ref,
-                            "merge_kind": "advisory_patch_equivalent",
-                            "checked_out_in_worktree": b in wt_branches,
-                        }
-                    )
-    return merged
+def _remove_task_folder(folder: Path) -> bool:
+    """Only unlink symlinks in a verified task container. Never recurse."""
+    with os.scandir(folder) as entries:
+        names: list[str] = []
+        for entry in entries:
+            if not entry.is_symlink():
+                return False
+            names.append(entry.name)
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in names:
+            if not stat.S_ISLNK(
+                os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            ):
+                return False
+            os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    folder.rmdir()
+    return True
 
 
 def cleanup_worktrees_and_branches(
@@ -319,216 +245,192 @@ def cleanup_worktrees_and_branches(
     only_worktree: Path | None = None,
     only_branch: str = "",
     landed_branch_oid: str = "",
+    landed_head_oid: str = "",
+    config: paths.HarnessPaths | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Safely audit or prune ONLY clean ancestry-merged linked worktrees and merged non-protected branches.
-
-    General GC requires true git ancestry (`git branch --merged` + `git branch -d`) and NEVER uses `-D`
-    or `git worktree remove --force`. Linear patch-equivalent branches remain advisory unless
-    `landed_branch_oid` proves `harness land --apply` just integrated that exact tip OID, in which case
-    deletion uses atomic CAS `git update-ref -d refs/heads/<branch> <expected_oid>` so a concurrent commit
-    on that branch can never be lost.
-    """
-    ws = workspace.resolve()
-    only_repo_res = only_repo.resolve() if only_repo is not None else None
-    repo_by_name = {r.name: r for r in radar.discover_repos(ws)}
-
-    stale_wts = watchdog.stale_worktrees(ws) if include_worktrees else []
-    if only_repo_res is not None:
-        stale_wts = [
-            w
-            for w in stale_wts
-            if (rp := repo_by_name.get(str(w["repo"]))) is not None
-            and rp.resolve() == only_repo_res
-        ]
-    if only_worktree is not None:
-        want_wt = str(only_worktree.resolve())
-        stale_wts = [
-            w for w in stale_wts if str(Path(str(w["path"])).resolve()) == want_wt
-        ]
-
-    removed_wts: list[dict[str, Any]] = []
-    skipped_wts: list[dict[str, Any]] = []
-
-    def _matches_verified_landed_oid(
-        repo_p: Path, branch: str, expected_oid: str
-    ) -> bool:
-        if not expected_oid or not branch or branch in PROTECTED_BRANCHES:
-            return False
-        rev = subprocess.run(
-            ["git", "-C", str(repo_p), "rev-parse", "--verify", f"refs/heads/{branch}"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        return rev.returncode == 0 and rev.stdout.strip() == expected_oid.strip()
-
-    def _branch_checked_out_anywhere(repo_p: Path, branch: str) -> bool:
-        wt_p = subprocess.run(
-            ["git", "-C", str(repo_p), "worktree", "list", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if wt_p.returncode != 0:
-            # Fail closed if worktree listing fails.
-            return True
-        needle = f"branch refs/heads/{branch}"
-        return any(ln.strip() == needle for ln in wt_p.stdout.splitlines())
-
-    if apply and include_worktrees:
-        for wt in stale_wts:
-            wpath = Path(str(wt["path"]))
-            repo_path = repo_by_name.get(str(wt["repo"]))
-            if repo_path is None:
-                skipped_wts.append({**wt, "skip_reason": "repo_not_found"})
-                continue
-            mkind = str(wt.get("merge_kind", "merged"))
-            wbranch = str(wt.get("branch", ""))
-            if mkind == "advisory_patch_equivalent":
-                # Only remove a patch-equivalent worktree when `land --apply` proved the exact tip OID!
-                if not (
-                    only_branch.strip()
-                    and wbranch == only_branch.strip()
-                    and _matches_verified_landed_oid(
-                        repo_path, wbranch, landed_branch_oid
-                    )
-                ):
-                    skipped_wts.append(
-                        {
-                            **wt,
-                            "skip_reason": "advisory_patch_equivalent_requires_ancestry",
-                        }
-                    )
-                    continue
-            if wt.get("reason") == "prunable" or not wpath.exists():
-                subprocess.run(
-                    ["git", "-C", str(repo_path), "worktree", "prune"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                removed_wts.append(wt)
-                continue
-            # Double-check working tree is clean before removing (never --force).
-            st = subprocess.run(
-                ["git", "-C", str(wpath), "status", "--porcelain"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            if st.returncode != 0 or st.stdout.strip():
-                skipped_wts.append({**wt, "skip_reason": "dirty_worktree"})
-                continue
-            rm = subprocess.run(
-                ["git", "-C", str(repo_path), "worktree", "remove", str(wpath)],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if rm.returncode == 0:
-                removed_wts.append(wt)
-            else:
-                skipped_wts.append(
-                    {
-                        **wt,
-                        "skip_reason": (rm.stderr or rm.stdout).strip()[:160],
-                    }
-                )
-
-    # Scan merged branches AFTER worktree removal so freed merged branches can be deleted cleanly!
-    merged_branches = scan_merged_branches(ws) if include_branches else []
-    if only_repo_res is not None:
-        merged_branches = [
-            b
-            for b in merged_branches
-            if Path(str(b["repo_path"])).resolve() == only_repo_res
-        ]
-    if only_branch.strip():
-        want_b = only_branch.strip()
-        merged_branches = [b for b in merged_branches if b["branch"] == want_b]
-
-    deleted_branches: list[dict[str, Any]] = []
-    skipped_branches: list[dict[str, Any]] = []
-    if apply and include_branches:
-        for item in merged_branches:
-            bname = str(item["branch"])
-            if bname in PROTECTED_BRANCHES or item.get("checked_out_in_worktree"):
-                skipped_branches.append(
-                    {
-                        **item,
-                        "skip_reason": "protected_or_active_worktree",
-                    }
-                )
-                continue
-            merge_kind = str(item.get("merge_kind", "merged"))
-            repo_p = Path(str(item["repo_path"]))
-            base_ref = str(item["base_ref"])
-            if merge_kind == "advisory_patch_equivalent":
-                # Strict safety: general GC NEVER deletes patch-equivalent branches!
-                # Post-land cleanup uses atomic CAS `git update-ref -d <ref> <expected_oid>`
-                # after verifying zero active worktrees and zero merges.
-                expected_oid = landed_branch_oid.strip()
-                if not (
-                    only_branch.strip() == bname
-                    and expected_oid
-                    and not _branch_checked_out_anywhere(repo_p, bname)
-                    and watchdog.is_branch_cherry_picked(repo_p, bname, base_ref)
-                ):
-                    skipped_branches.append(
-                        {
-                            **item,
-                            "skip_reason": "advisory_patch_equivalent_requires_ancestry",
-                        }
-                    )
-                    continue
-                dp = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(repo_p),
-                        "update-ref",
-                        "-d",
-                        f"refs/heads/{bname}",
-                        expected_oid,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-            else:
-                # Lowercase -d strictly guarantees git refuses any unmerged branch!
-                dp = subprocess.run(
-                    ["git", "-C", str(repo_p), "branch", "-d", bname],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-            if dp.returncode == 0:
-                deleted_branches.append(item)
-            else:
-                skipped_branches.append(
-                    {
-                        **item,
-                        "skip_reason": (dp.stderr or dp.stdout).strip()[:160],
-                    }
-                )
-
-    return {
+    """General repairs require line ancestry. Apply can also prove one exact integrated source."""
+    cfg = config or paths.resolve()
+    ws = radar.canonical_workspace(workspace)
+    snap = snapshot or parity.leftovers_snapshot(cfg, ws)
+    report: dict[str, Any] = {
         "applied": apply,
-        "stale_worktrees": stale_wts,
-        "removed_worktrees": removed_wts,
-        "skipped_worktrees": skipped_wts,
-        "merged_branches": merged_branches,
-        "deleted_branches": deleted_branches,
-        "skipped_branches": skipped_branches,
+        "stale_worktrees": [],
+        "removed_worktrees": [],
+        "skipped_worktrees": [],
+        "merged_branches": [],
+        "deleted_branches": [],
+        "skipped_branches": [],
+        "removed_folders": [],
+        "skipped_folders": [],
     }
+    folders: set[Path] = set()
+    target = only_repo.resolve() if only_repo else None
+    task = (
+        only_worktree.parent
+        if only_worktree
+        and target
+        and target != ws
+        and only_worktree.name == target.name
+        and parity.task_folder(only_worktree.parent, cfg)
+        else None
+    )
+    for repo in snap["repos"]:
+        root = Path(repo["path"])
+        sibling = target is not None and root != target
+        if sibling and not task:
+            continue
+        wt_path = task / root.name if task else only_worktree
+        landed = bool(
+            not sibling
+            and landed_head_oid
+            and landed_branch_oid
+            and only_branch
+            and target == root
+        )
+        candidate_trees = [
+            t
+            for t in repo["worktrees"]
+            if (not wt_path or t["path"] == str(wt_path))
+            and (not only_branch or t["branch"] == only_branch)
+        ]
+        if sibling and not candidate_trees:
+            continue
+        candidates = [
+            b
+            for b in repo["branches"]
+            if (not only_branch or b["branch"] == only_branch)
+            and (only_branch or not b["protected"] and b["merge_kind"] != "unmerged")
+        ]
+        if not include_worktrees:
+            candidate_trees = []
+        if not include_branches:
+            candidates = []
+        report["stale_worktrees"].extend(
+            t for t in candidate_trees if t["leftover"] and t["clean"]
+        )
+        report["merged_branches"].extend(
+            b
+            for b in candidates
+            if b["merge_kind"] in {"merged", "advisory_patch_equivalent"} or landed
+        )
+        if not apply:
+            continue
+        # A fresh lease read is required before applying a previously displayed plan.
+        claims, _ = radar.active_claims(cfg, ws)
+        unknown = any(not c.checkout for c in claims)
+        claimed = {c.checkout for c in claims}
+        unsafe = unknown or not snap["complete"] or bool(repo.get("unknown_claims"))
+        for wt in candidate_trees:
+            path = Path(wt["path"])
+            reason = ""
+            if (
+                unsafe
+                or wt["protected"]
+                or wt["locked"]
+                or not wt["branch"]
+                or wt["owners"]
+                or str(path if root == ws else path.parent) in claimed
+            ):
+                reason = "protected_or_active_worktree"
+            elif (
+                not wt["clean"]
+                or Path.cwd().is_relative_to(path)
+                or workspace.resolve().is_relative_to(path)
+            ):
+                reason = "dirty_or_current_worktree"
+            elif landed and wt["oid"] != landed_branch_oid:
+                reason = "source_advanced"
+            elif not landed and not wt["safe_to_remove"]:
+                reason = "requires_line_ancestry"
+            else:
+                try:
+                    current = parity.worktrees(root)
+                    live = next(
+                        (x for x in current if x["worktree"] == str(path)),
+                        dict[str, str](),
+                    )
+                    if (
+                        live.get("HEAD") != wt["oid"]
+                        or live.get("branch") != "refs/heads/" + wt["branch"]
+                        or "locked" in live
+                    ):
+                        reason = "source_advanced"
+                    elif not parity.safe_checkout(path, include_ignored=True):
+                        reason = "dirty_worktree"
+                    elif parity.read(
+                        root, "rev-parse", "HEAD" if landed else repo["line"]
+                    ).decode().strip() != (
+                        landed_head_oid if landed else repo["line_oid"]
+                    ):
+                        reason = "base_advanced"
+                    else:
+                        parity.read(root, "worktree", "remove", "--", str(path))
+                        report["removed_worktrees"].append(wt)
+                        if (
+                            root != ws
+                            and path.name == root.name
+                            and parity.task_folder(path.parent, cfg)
+                        ):
+                            folders.add(path.parent)
+                except (HarnessError, OSError) as exc:
+                    reason = (
+                        exc.code
+                        if isinstance(exc, HarnessError)
+                        else "worktree_remove_failed"
+                    )
+            if reason:
+                report["skipped_worktrees"].append({**wt, "skip_reason": reason})
+        if not candidates:
+            continue
+        occupied = {
+            w.get("branch", "").removeprefix("refs/heads/")
+            for w in parity.worktrees(root)
+        }
+        deletions: list[dict[str, Any]] = []
+        for item in candidates:
+            reason = ""
+            if (
+                unsafe
+                or item["protected"]
+                or item["owners"]
+                or item["branch"] in occupied
+            ):
+                reason = "protected_or_active_worktree"
+            elif landed and item["oid"] != landed_branch_oid:
+                reason = "source_advanced"
+            elif not landed and item["merge_kind"] != "merged":
+                reason = (
+                    "advisory_patch_equivalent_requires_ancestry"
+                    if item["merge_kind"] == "advisory_patch_equivalent"
+                    else "requires_line_ancestry"
+                )
+            if reason:
+                report["skipped_branches"].append({**item, "skip_reason": reason})
+            else:
+                deletions.append(item)
+        if deletions:
+            base_ref = "HEAD" if landed else repo["line"]
+            expected = landed_head_oid if landed else repo["line_oid"]
+            payload = f"verify {base_ref} {expected}\n" + "".join(
+                f"delete refs/heads/{b['branch']} {b['oid']}\n" for b in deletions
+            )
+            try:
+                parity.read(root, "update-ref", "--stdin", data=os.fsencode(payload))
+                report["deleted_branches"].extend(deletions)
+            except HarnessError as exc:
+                report["skipped_branches"].extend(
+                    {**b, "skip_reason": exc.code} for b in deletions
+                )
+    for folder in folders:
+        try:
+            if _remove_task_folder(folder):
+                report["removed_folders"].append(str(folder))
+            else:
+                report["skipped_folders"].append(str(folder))
+        except OSError:
+            report["skipped_folders"].append(str(folder))
+    return report
 
 
 def run_gc(
@@ -588,6 +490,8 @@ def run_gc(
     if include_worktrees or include_branches:
         wt_branch_report = cleanup_worktrees_and_branches(
             ws,
+            config=config,
+            snapshot=snap["leftovers"],
             include_worktrees=include_worktrees,
             include_branches=include_branches,
             apply=apply,
@@ -630,6 +534,9 @@ def run_gc(
         now=int(ts),
     )
 
+    inventory = snap["leftovers"]
+    if apply and wt_branch_report:
+        inventory = parity.leftovers_snapshot(config, ws, now=int(ts))
     wt_issues = (
         len(cast(list[Any], wt_branch_report["stale_worktrees"]))
         + len(cast(list[Any], wt_branch_report["merged_branches"]))
@@ -645,8 +552,17 @@ def run_gc(
         + (1 if int(snap["unclaimed_dirty_count"]) >= 20 else 0)
     )
     return {
-        "ok": issues == 0
-        or (apply and not any(not i.get("removed") for i in shm_items)),
+        "ok": inventory["ready"]
+        and (
+            issues == 0
+            or (
+                apply
+                and not rule_bloat
+                and not any(not i.get("removed") for i in shm_items)
+                and not (wt_branch_report and wt_branch_report["skipped_folders"])
+            )
+        ),
+        "leftovers": inventory,
         "workspace": str(ws),
         "applied": apply,
         "expired_radar_claims": expired_claims,
@@ -665,6 +581,8 @@ def format_gc_text(report: dict[str, Any]) -> str:
     lines.append(
         f"  Dirty checkout: {report['unclaimed_dirty_count']} unclaimed dirty file(s)"
     )
+    for issue in report.get("leftovers", {}).get("issues", []):
+        lines.append(f"  {parity.describe(issue)}. Run {issue['next_command']}")
     if report["expired_radar_claims"]:
         verb = "pruned" if report["applied"] else "expired"
         lines.append(f"  Radar claims: {report['expired_radar_claims']} {verb}")
@@ -710,6 +628,15 @@ def format_gc_text(report: dict[str, Any]) -> str:
                 lines.append(
                     f"    - {b['repo']}: {b['branch']} (merged into {b['base_ref']}){active}"
                 )
+        for name in ("skipped_branches", "skipped_worktrees"):
+            for item in wb.get(name, []):
+                lines.append(
+                    f"  Retained {item['repo']} {item.get('path') or item['branch']} ({item['skip_reason']})"
+                )
+        for folder in wb.get("skipped_folders", []):
+            lines.append(
+                f"  Task folder left behind: {folder!r}. Review with checkout-audit."
+            )
     if report["cleaned"]:
         lines.append("  Cleaned:")
         for c in report["cleaned"]:

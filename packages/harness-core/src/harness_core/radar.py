@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS claims(
   claimed_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   source TEXT NOT NULL DEFAULT 'manual',
+  checkout TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(path, thread_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS claims_by_thread ON claims(thread_id, updated_at);
@@ -121,6 +122,7 @@ class ClaimRecord:
     source: str
     claimed_at: int
     updated_at: int
+    checkout: str = ""
 
 
 @dataclass(frozen=True)
@@ -384,6 +386,15 @@ def open_db(
                 except OSError:
                     pass
             conn.execute("BEGIN IMMEDIATE")
+            if ver < 2:
+                if not any(
+                    r["name"] == "checkout"
+                    for r in conn.execute("PRAGMA table_info(claims)")
+                ):
+                    conn.execute(
+                        "ALTER TABLE claims ADD COLUMN checkout TEXT NOT NULL DEFAULT ''"
+                    )
+                conn.execute("PRAGMA user_version=2")
         yield conn
         if write:
             conn.execute("COMMIT")
@@ -587,6 +598,25 @@ def claim_paths(
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         cfg = effective_settings(conn)
+        if (
+            os.environ.get("T3CODE_THREAD_ID")
+            and checkout_label(ws) != "root"
+            and ws.name.startswith("t3-")
+            and ws.parent.parent
+            == Path(os.environ.get("T3CODE_HOME") or config.home / ".t3") / "worktrees"
+        ):
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES('linked_observation',?)",
+                (
+                    json.dumps(
+                        {
+                            "time": ts,
+                            "checkout": str(ws),
+                            "version": os.environ.get("T3CODE_VERSION", ""),
+                        }
+                    ),
+                ),
+            )
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         payload = json.dumps(normalized)
         conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,))
@@ -605,15 +635,16 @@ def claim_paths(
             (actor.thread_id, actor.provider, clean_goal, ts),
         )
         conn.execute(
-            """INSERT INTO claims(path, thread_id, claimed_at, updated_at, source)
-               SELECT j.value, ?, ?, ?, ? FROM json_each(?) j WHERE true
+            """INSERT INTO claims(path, thread_id, claimed_at, updated_at, source, checkout)
+               SELECT j.value, ?, ?, ?, ?, ? FROM json_each(?) j WHERE true
                ON CONFLICT(path, thread_id) DO UPDATE SET
                  updated_at=excluded.updated_at,
+                 checkout=excluded.checkout,
                  source=CASE WHEN claims.source='manual' THEN 'manual' ELSE excluded.source END""",
-            (actor.thread_id, ts, ts, source, payload),
+            (actor.thread_id, ts, ts, source, str(ws), payload),
         )
         rows = conn.execute(
-            """SELECT c.path, c.thread_id, t.provider, t.goal, c.source, c.claimed_at, c.updated_at
+            """SELECT c.*, t.provider, t.goal
                FROM claims c
                JOIN json_each(?) j ON j.value = c.path
                JOIN threads t ON t.thread_id = c.thread_id
@@ -631,6 +662,7 @@ def claim_paths(
             source=str(r["source"]),
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
+            checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
         )
         for r in rows
     ]
@@ -698,6 +730,7 @@ def active_claims(
     workspace: Path,
     *,
     now: int | None = None,
+    include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
     """Read all unexpired claims for workspace in a single SQL statement."""
     ws = workspace.resolve()
@@ -708,12 +741,12 @@ def active_claims(
             return [], cfg
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         rows = conn.execute(
-            """SELECT c.path, c.thread_id, t.provider, t.goal, c.source, c.claimed_at, c.updated_at
+            """SELECT c.*, t.provider, t.goal
                FROM claims c
                JOIN threads t ON t.thread_id = c.thread_id
                WHERE c.updated_at >= ?
-               ORDER BY c.updated_at DESC, c.path""",
-            (cutoff,),
+               ORDER BY c.updated_at DESC, c.path, c.thread_id""",
+            (0 if include_expired else cutoff,),
         ).fetchall()
     return [
         ClaimRecord(
@@ -724,33 +757,14 @@ def active_claims(
             source=str(r["source"]),
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
+            checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
         )
         for r in rows
     ], cfg
 
 
-def _offline_upstream_behind(rp: Path) -> tuple[str, int]:
-    """Offline check of commits HEAD is behind local origin/qa or origin/main (<5ms, zero network)."""
-    for ref in ("origin/qa", "origin/main", "origin/master"):
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(rp), "rev-list", "--count", f"HEAD..{ref}"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            if proc.returncode == 0:
-                val = proc.stdout.strip()
-                if val.isdigit():
-                    return ref, int(val)
-        except OSError, subprocess.SubprocessError:
-            return "", 0
-    return "", 0
-
-
 def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
-    """Capture branch, worktree flag, offline upstream drift, and dirty paths for one repo."""
+    """Capture branch, worktree flag, and dirty paths for one repo."""
     ws = workspace.resolve()
     rp = repo.resolve()
     is_wt = (rp / ".git").is_file()
@@ -769,6 +783,8 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
                 "-z",
                 "-b",
                 "--ignore-submodules=dirty",
+                "--no-renames",
+                "-uall",
             ],
             capture_output=True,
             timeout=5,
@@ -809,15 +825,12 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
         if rel.endswith("/") and (rp / rel.rstrip("/") / ".git").exists():
             continue
         entries.append(DirtyEntry(path=prefix + rel, repo=name, code=code))
-    upstream_ref, upstream_behind = _offline_upstream_behind(rp)
     return RepoStatus(
         name=name,
         path=rp,
         branch=branch,
         dirty=tuple(entries),
         is_worktree=is_wt,
-        upstream_ref=upstream_ref,
-        upstream_behind=upstream_behind,
     )
 
 
@@ -1035,14 +1048,39 @@ def snapshot(
     self_thread: str | None = None,
     include_scratch: bool = True,
     use_scratch_cache: bool = False,
+    advisory: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
     """Build the complete live radar snapshot for a workspace."""
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
-    claims, cfg = active_claims(config, ws, now=ts)
-    repos = _all_repo_statuses(ws)
+    from harness_core import parity
+
+    records, cfg = active_claims(config, ws, now=ts, include_expired=True)
+    claims = [c for c in records if c.updated_at >= ts - int(cfg["lease_minutes"]) * 60]
+    inventory = parity.leftovers_snapshot(
+        config,
+        ws,
+        now=ts,
+        claims=records,
+        lease_minutes=int(cfg["lease_minutes"]),
+        advisory=advisory,
+    )
+    repos = [
+        RepoStatus(
+            name=r["repo"],
+            path=Path(r["path"]),
+            branch=r["branch"] or "HEAD",
+            dirty=tuple(
+                DirtyEntry(d["path"], r["repo"], d["code"]) for d in r["dirty"]
+            ),
+            is_worktree=checkout_label(ws) != "root",
+            upstream_ref=(r["line"] or "").removeprefix("refs/remotes/"),
+            upstream_behind=r["behind"] or 0,
+        )
+        for r in inventory["repos"]
+    ]
 
     by_path: dict[str, list[ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
@@ -1070,7 +1108,12 @@ def snapshot(
 
     all_dirty = [d for repo in repos for d in repo.dirty]
     claimed_paths = set(by_path)
-    unclaimed_dirty = [d for d in all_dirty if d.path not in claimed_paths]
+    unclaimed_dirty = [
+        DirtyEntry(d["path"], r["repo"], d["code"])
+        for r in inventory["repos"]
+        for d in r["dirty"]
+        if not d["owners"]
+    ]
     unclaimed_groups = Counter(
         "/".join(d.path.split("/")[:2]) if "/" in d.path else d.path
         for d in unclaimed_dirty
@@ -1120,7 +1163,7 @@ def snapshot(
     active_locks = locks_mod.list_locks(config, ws, now=ts)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
-    stale_wts = watchdog_mod.stale_worktrees(ws)
+    stale_wts = parity.stale(inventory)
 
     dirty_alembic_dirs: set[Path] = set()
     dirty_alembic_files: list[str] = []
@@ -1163,6 +1206,7 @@ def snapshot(
             }
             for r in repos
         ],
+        "leftovers": inventory,
         "dirty_total": len(all_dirty),
         "claimed_count": len(claimed_paths),
         "unclaimed_dirty_count": len(unclaimed_dirty),
@@ -1202,7 +1246,19 @@ def format_radar_text(data: dict[str, Any]) -> str:
     header = f"Workspace: {data['workspace']}"
     if checkout != "root":
         header += f" [{checkout} -> {Path(canon).name}]"
+    from harness_core import parity
+
     lines: list[str] = [header]
+    for repo in data.get("leftovers", {}).get("repos", []):
+        if repo.get("line_source") in ("no_remote", "line_unpublished"):
+            lines.append(
+                f"{repo['repo']} {repo['line_source']}. No cached line to compare."
+            )
+        lines.append(
+            f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
+        )
+    for issue in data.get("leftovers", {}).get("issues", []):
+        lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:
         lines.append("Repos: " + " | ".join(_format_repo_chip(r) for r in repos))
@@ -1269,6 +1325,7 @@ def build_brief(
     self_thread: str | None = None,
     quiet_if_clean: bool = False,
     use_scratch_cache: bool = False,
+    advisory: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -1279,6 +1336,7 @@ def build_brief(
         self_thread=self_thread,
         include_scratch=True,
         use_scratch_cache=use_scratch_cache,
+        advisory=advisory,
         shm_root=shm_root,
         now=now,
     )
@@ -1327,6 +1385,15 @@ def build_brief(
     if data.get("checkout", "root") != "root":
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
+    if data["leftovers"]["issues"]:
+        lines.append(
+            "Workspace: "
+            + ", ".join(
+                f"{i['repo']} {i['code'].removeprefix('parity_')}={i['count']}"
+                for i in data["leftovers"]["issues"][:5]
+            )
+            + ". Run harness radar for details."
+        )
     if collisions:
         sample = "; ".join(
             f"{c['path']} [{', '.join(h['thread_id'] for h in c['holders'])}]"
@@ -2219,6 +2286,7 @@ def context(
             self_thread=actor.thread_id,
             quiet_if_clean=True,
             use_scratch_cache=True,
+            advisory=True,
         )
         return brief_text
 

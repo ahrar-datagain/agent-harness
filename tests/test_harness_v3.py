@@ -484,6 +484,7 @@ def test_cli_normalization_doctor_synced_copy_and_workspace_audit(
     _git(child, "add", "app.py")
     _git(child, "commit", "-q", "-m", "init")
     (ws / "AGENTS.md").write_text("# Bloat\n" * 280, encoding="utf-8")
+    _git(child, "update-ref", "refs/remotes/origin/main", "HEAD")
     wt = tmp_path / "wt-merged"
     _git(child, "worktree", "add", "-b", "feat/already-merged", str(wt))
 
@@ -721,6 +722,7 @@ def test_watchdog_stale_worktrees_and_brief_bloat(tmp_path: Path) -> None:
     _git(repo, "add", "a.py")
     _git(repo, "commit", "-q", "-m", "init")
 
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     wt = tmp_path / "wt-done"
     _git(repo, "worktree", "add", "-b", "feat/done", str(wt))
     stale = watchdog.stale_worktrees(repo)
@@ -1162,6 +1164,7 @@ def test_gc_worktrees_branches_and_land_post_cleanup(
     (repo / "base.txt").write_text("v1\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "init")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     # Create protected branches that must NEVER be deleted even when fully merged at main!
     _git(repo, "branch", "qa")
     _git(repo, "branch", "shared-line")
@@ -1522,6 +1525,7 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
     _git(repo, "checkout", "-q", "main")
     _git(repo, "cherry-pick", "feat/with-merge~1")
     assert watchdog.is_branch_cherry_picked(repo, "feat/with-merge", "main") is False
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     gc_res = gc.cleanup_worktrees_and_branches(
         repo, include_worktrees=True, include_branches=True, apply=True
     )
@@ -1534,6 +1538,7 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
     _git(repo, "checkout", "-q", "main")
     _git(repo, "cherry-pick", "feat/linear-cp")
     assert watchdog.is_branch_cherry_picked(repo, "feat/linear-cp", "main") is True
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     gc_cp = gc.cleanup_worktrees_and_branches(
         repo, include_worktrees=False, include_branches=True, apply=True
     )
@@ -1668,6 +1673,7 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
         return False
 
     monkeypatch.setattr(land, "_rewrite_down_revision", _fail_rewrite)
+    _git(ws_m, "update-ref", "refs/remotes/origin/main", "HEAD")
     lm_rep = land.land_branch(
         cfg,
         ws_m,
@@ -1925,6 +1931,7 @@ def test_codex_round2_regressions_atomic_workspace_receipts_and_js_routes(
         (r / "base.txt").write_text("base\n", encoding="utf-8")
         _git(r, "add", ".")
         _git(r, "commit", "-q", "-m", "base")
+        _git(r, "update-ref", "refs/remotes/origin/main", "HEAD")
     # Put same merged branch name `feat/shared-name` in BOTH sibling repos!
     _git(r1, "branch", "feat/shared-name")
     _git(r2, "branch", "feat/shared-name")

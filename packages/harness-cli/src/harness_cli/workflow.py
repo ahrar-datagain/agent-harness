@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -890,6 +891,8 @@ def run_land(argv: Sequence[str]) -> int:
     )
     cli.add_argument(
         "source",
+        nargs="?",
+        default="",
         help="Source branch name, commit SHA, worktree directory path, or 'check' for path-scoped land-check.",
     )
     cli.add_argument(
@@ -926,8 +929,21 @@ def run_land(argv: Sequence[str]) -> int:
         help="Cherry-pick commits onto current checkout after all gates pass (dry-run by default).",
     )
     cli.add_argument(
+        "--ff-only",
+        action="store_true",
+        help="Fast-forward the clean root to the cached line without applying a source.",
+    )
+    disposal = cli.add_mutually_exclusive_group()
+    disposal.add_argument(
+        "--keep",
+        dest="cleanup",
+        action="store_false",
+        help="Keep the source checkout and branch after apply.",
+    )
+    disposal.add_argument(
         "--cleanup",
         action="store_true",
+        default=True,
         help="After --apply succeeds, safely prune the merged source worktree and merged branch (never deletes unmerged/protected branches).",
     )
     cli.add_argument(
@@ -988,6 +1004,31 @@ def run_land(argv: Sequence[str]) -> int:
     opts = cli.parse_args(args_list)
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
+    if opts.ff_only:
+        if (
+            not opts.apply
+            or opts.source
+            or any(
+                x.split("=")[0]
+                not in ("--ff-only", "--apply", "--repo", "--workspace", "--json")
+                for x in args_list
+                if x.startswith("--")
+            )
+        ):
+            cli.error(
+                "--ff-only requires --apply and accepts only --workspace, --repo and --json"
+            )
+        result = land.fast_forward(config, ws, repo_rel=opts.repo)
+        print(
+            json.dumps(result)
+            if opts.json
+            else f"{result['repo']} {result['verdict']} {result['apply_error']}"
+        )
+        return 0 if result["ok"] else 3
+    if not opts.source:
+        cli.error("provide a source or --ff-only --apply")
+    if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
+        cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
     private, _notice = private_list.read(None, required=False)
     ruleset = leak.Ruleset.local(private)
@@ -1016,13 +1057,20 @@ def run_land(argv: Sequence[str]) -> int:
         expected_deployment_id=opts.expected_deployment_id,
         ruleset=ruleset,
     )
-    if report["applied"] and opts.work_id:
+    if (
+        report["applied"]
+        and opts.work_id
+        and report["ok"]
+        and report["line_source"] == "no_remote"
+    ):
         report["work_update"] = work.land_work(
             config,
             ws,
             actor,
             work_id=opts.work_id,
-            landed_sha=str(report.get("landed_sha") or report["source_sha"]),
+            landed_sha=report["landed_sha"],
+            allow_cross_thread=True,
+            ruleset=ruleset,
             require_proof=opts.require_proof,
             require_walkthrough=opts.require_walkthrough,
             require_evaluator=opts.require_evaluator,
@@ -1030,21 +1078,69 @@ def run_land(argv: Sequence[str]) -> int:
             expected_frontend_sha=opts.expected_frontend_sha,
             expected_backend_sha=opts.expected_backend_sha,
             expected_deployment_id=opts.expected_deployment_id,
-            allow_cross_thread=True,
-            ruleset=ruleset,
         )
-        if not report["work_update"].get("ok", True):
-            report["ok"] = False
-            wu_reasons = list(cast(list[str], report["work_update"].get("reasons", [])))
-            if not wu_reasons:
-                wu_dec = cast(
-                    dict[str, Any], report["work_update"].get("decision") or {}
+        report["ok"] = report["work_update"]["ok"]
+        report["reasons"].extend(report["work_update"]["reasons"])
+    elif report["applied"] and opts.work_id:
+        report["ok"] = False
+        retry = [
+            "harness",
+            "work",
+            "land",
+            opts.work_id,
+            "--sha",
+            report["landed_sha"],
+            "--workspace",
+            str(ws),
+            "--allow-cross-thread",
+        ]
+        for flag in (
+            "require_proof",
+            "require_walkthrough",
+            "require_evaluator",
+            "expected_frontend_sha",
+            "expected_backend_sha",
+            "expected_deployment_id",
+            "expected_environment",
+        ):
+            val = getattr(opts, flag)
+            if val:
+                retry.append(
+                    "--env"
+                    if flag == "expected_environment"
+                    else "--" + flag.replace("_", "-")
                 )
-                wu_reasons = list(cast(list[str], wu_dec.get("reasons", [])))
-            report["reasons"].extend(wu_reasons)
+                if isinstance(val, str):
+                    retry.append(val)
+        report["work_update"] = {
+            "ok": False,
+            "work_id": opts.work_id,
+            "next_command": shlex.join(retry),
+            "reasons": ["parity_ahead"],
+        }
+        report["reasons"].append("parity_ahead")
+    if "source" not in report:
+        if opts.json:
+            print(json.dumps(report))
+        else:
+            print(f"{report['repo']} {report['verdict']} {report['apply_error']}")
+            if report["push_command"]:
+                print(report["push_command"])
+        return 0 if report["ok"] else 3
     if opts.json:
         print(json.dumps(report, indent=2))
     else:
+        if report["applied"]:
+            if opts.work_id and report.get("work_update", {}).get("next_command"):
+                print(
+                    f"APPLIED LOCALLY, do not re-apply. Work {opts.work_id} remains open"
+                )
+            if report["push_command"]:
+                print(
+                    f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
+                )
+            if opts.work_id and report.get("work_update", {}).get("next_command"):
+                print("After push run " + str(report["work_update"]["next_command"]))
         rcpt = cast(dict[str, Any] | None, report.get("receipt"))
         rcpt_s = f", receipt={rcpt['receipt_id']}" if rcpt else ""
         print(
@@ -1052,6 +1148,8 @@ def run_land(argv: Sequence[str]) -> int:
             f"{report['into_ref']} ({report['into_sha']}) [+{report['ahead']}/-{report['behind']} commits, "
             f"{len(report['changed_files'])} file(s){rcpt_s}]"
         )
+        if not report.get("line_oid"):
+            print(f"  Remote comparison unavailable ({report['line_source']}).")
         for reason in report["reasons"]:
             print(f"  - {reason}")
         for c in report["conflicts"][:10]:

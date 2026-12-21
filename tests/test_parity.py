@@ -1,0 +1,332 @@
+"""Local Git readiness and landing regressions. All state belongs to pytest."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+import harness_cli
+from harness_cli import onboarding
+from harness_core import colophon_tickets, gc, land, parity, paths, radar
+
+LINE = "refs/remotes/origin/main"
+ACTOR = radar.Actor("writer", "codex", True)
+
+
+def git(repo: Path, *args: str, data: str = "") -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=data,
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=True,
+    ).stdout.strip()
+
+
+def init(repo: Path) -> Path:
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "user@example.org")
+    git(repo, "config", "user.name", "Writer")
+    git(repo, "remote", "add", "origin", str(repo.parent / "offline"))
+    commit(repo, "a", "initial")
+    git(repo, "update-ref", LINE, "HEAD")
+    return repo
+
+
+def commit(repo: Path, path: str, value: str) -> str:
+    (repo / path).write_text(value + "\n")
+    git(repo, "add", "--", path)
+    git(repo, "commit", "-qm", value)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", "writer")
+    return paths.resolve()
+
+
+def test_drift_is_required(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    new = git(repo, "commit-tree", "HEAD^{tree}", "-p", old, "-m", "next")
+    git(repo, "update-ref", LINE, new)
+    (repo / "a").write_text("dirty\n")
+    os.utime(repo / "a", (1700000000, 1700000000))
+    code = harness_cli.main(["radar", "--json", "--workspace", str(repo)])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 3
+    summary = report["leftovers"]["repos"][0]
+    assert summary["behind"] == 1 and summary["oldest_unowned_age_s"] > 100
+    with patch.object(colophon_tickets, "whoami") as who:
+        who.return_value.authenticated = False
+        checks = onboarding.workspace_checks(repo, cfg)
+    assert onboarding.Inspection(checks=checks).status() == 3
+    assert any(
+        c.code == "workspace.leftovers" and not c.note and "behind" in c.message
+        for c in checks
+    )
+
+
+def test_branch_cleanup_default(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "b", "feature")
+    report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert report["verdict"] == "APPLIED_PUSH_REQUIRED" and report["ok"], report
+    assert (
+        land.land_branch(cfg, repo, ACTOR, "topic", apply=True)["verdict"]
+        == "ALREADY_APPLIED"
+    )
+    assert report["root_ahead"] == 1 and "push origin" in report["push_command"]
+    assert not wt.exists() and not git(repo, "branch", "--list", "topic")
+    assert git(repo, "rev-list", "--count", LINE + "..HEAD") == "1"
+
+
+def test_bulk_inventory(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    repo = init(tmp_path / "repo")
+    tip = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "topic")
+    gc.run_gc(cfg, repo)
+    counts: list[tuple[int, int]] = []
+    for n, branches in [(1, 1), (1000, 1), (1000, 250)]:
+        for i in range(n):
+            (repo / f"f{i}").write_text("test")
+        git(
+            repo,
+            "update-ref",
+            "--stdin",
+            data="".join(
+                f"update refs/heads/topic-{i} {tip}\n" for i in range(branches)
+            ),
+        )
+        radar.claim_paths(cfg, repo, ACTOR, ["a"])
+        calls: list[str] = []
+        connect = sqlite3.connect
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(calls.append)
+            return db
+
+        start = time.monotonic()
+        with (
+            patch("subprocess.Popen", wraps=subprocess.Popen) as proc,
+            patch("sqlite3.connect", side_effect=trace),
+        ):
+            report = gc.run_gc(cfg, repo, include_branches=True, include_worktrees=True)
+        counts.append((proc.call_count, len(calls)))
+        print(n, branches, counts[-1], time.monotonic() - start)
+        assert report["unclaimed_dirty_count"] == n
+        assert "leftovers" in report
+        if "leftovers" in report:
+            assert (
+                report["leftovers"]["repos"][0]["local_branches_absent_remote"]
+                == branches
+            )
+    assert len(set(counts)) == 1 and counts[0][0] > 0 and counts[0][1] > 0
+
+
+def snapshot(cfg: paths.HarnessPaths, root: Path) -> dict[str, Any]:
+    return parity.leftovers_snapshot(cfg, root)
+
+
+def test_claim_checkout_and_legacy_sql(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    root = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(root, "worktree", "add", "-qb", "topic", str(wt))
+    for repo in (root, wt):
+        (repo / "a").write_text("dirty\n")
+    # The version-one schema and named-column upsert used by the installed hook.
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute("ALTER TABLE claims DROP COLUMN checkout")
+        db.execute("PRAGMA user_version=1")
+    with radar.open_db(cfg, root) as db:
+        assert "checkout" not in {r[1] for r in db.execute("PRAGMA table_info(claims)")}
+    radar.claim_paths(cfg, wt, ACTOR, ["a"], now=50)
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute(
+            "INSERT INTO threads(thread_id,provider,goal,updated_at) VALUES(?,?,?,?)",
+            ("old", "codex", "", 50),
+        )
+        db.execute(
+            """INSERT INTO claims(path, thread_id, claimed_at, updated_at, source)
+               SELECT j.value, ?, ?, ?, ? FROM json_each(?) j WHERE true
+               ON CONFLICT(path, thread_id) DO UPDATE SET
+                 updated_at=excluded.updated_at,
+                 source=CASE WHEN claims.source='manual' THEN 'manual' ELSE excluded.source END""",
+            ("old", 50, 50, "auto", '["a"]'),
+        )
+    state = parity.leftovers_snapshot(cfg, root, now=51)["repos"][0]
+    assert {d["checkout"]: d["owners"] for d in state["dirty"]} == {
+        str(root): [],
+        str(wt): ["writer"],
+    }
+    after = parity.leftovers_snapshot(cfg, root, now=20000)["repos"][0]
+    assert all(not d["owners"] and d["last_owner"] for d in after["dirty"])
+
+
+def test_lines_stashes_and_status(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    ws = tmp_path / "group"
+    a, b = init(ws / "a"), init(ws / "b")
+    qa = "refs/remotes/origin/qa"
+    git(a, "update-ref", qa, "HEAD")
+    git(a, "branch", "--set-upstream-to", "origin/main")
+    assert snapshot(cfg, ws)["repos"][0]["line"] == LINE
+    conf = ws / ".harness.toml"
+    conf.write_text(
+        '[parity]\nenforce=false\nline="origin/main"\n[parity.repos]\na="origin/qa"\n'
+    )
+    assert [r["line"] for r in snapshot(cfg, ws)["repos"]] == [qa, LINE]
+    for key, text in [
+        ("parity.bad", "bad=true"),
+        ("parity.line", 'line="origin/gone"'),
+        ("parity.enforce", 'enforce="false"'),
+        ("parity.repos.missing", 'repos.missing="origin/main"'),
+    ]:
+        conf.write_text("[parity]\n" + text + "\n")
+        report = snapshot(cfg, ws)
+        assert not report["complete"] and key in str(report["issues"])
+    conf.unlink()
+    git(a, "mv", "a", "new name")
+    (a / "nested").mkdir()
+    (a / "nested" / "one").write_text("a")
+    (a / ".git" / "info" / "exclude").write_text("ignore\n")
+    (a / "ignore").write_text("b")
+    git(b, "update-ref", "--create-reflog", "refs/stash", "HEAD")
+    state = snapshot(cfg, ws)
+    assert {d["path"] for d in state["repos"][0]["dirty"]} == {
+        "a/a",
+        "a/new name",
+        "a/nested/one",
+    }
+    assert state["repos"][1]["stash_count"] == 1
+    assert "stash list" in str(state["issues"])
+    git(b, "switch", "--detach", "-q")
+    assert snapshot(cfg, ws)["repos"][1]["branch"] is None
+    git(b, "remote", "remove", "origin")
+    assert snapshot(cfg, ws)["repos"][1]["line_source"] == "no_remote"
+
+
+def test_task_folder_and_worktree_evidence(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = tmp_path / "group"
+    task = cfg.home / ".t3" / "worktrees" / "project" / "t3-session"
+    task.mkdir(parents=True)
+    (ws / "a").parent.mkdir()
+    target = ws / "keep"
+    target.write_text("survives")
+    (task / "keep").symlink_to(target)
+    for name in ("a", "b"):
+        repo = init(ws / name)
+        git(repo, "worktree", "add", "-qb", "t3/topic", str(task / name))
+    radar.claim_paths(cfg, task, ACTOR, ["a/a"])
+    with patch.object(colophon_tickets, "whoami") as who:
+        who.return_value.authenticated = False
+        assert any(
+            c.code == "workspace.worktree_support" and c.state == "ok"
+            for c in onboarding.workspace_checks(ws, cfg)
+        )
+        (ws / "t3.json").write_text(
+            '{"scripts":[{"name":"init","command":"./absent","runOnWorktreeCreate":true}]}'
+        )
+        assert any(
+            c.code == "workspace.worktree_support" and c.state == "you"
+            for c in onboarding.workspace_checks(ws, cfg)
+        )
+    radar.release_paths(cfg, task, ACTOR.thread_id)
+    commit(task / "a", "feature", "ready")
+    report = land.land_branch(cfg, ws, ACTOR, str(task), apply=True, repo_rel="a")
+    assert report["ok"], report
+    assert not task.exists() and target.read_text() == "survives"
+    assert not any(git(ws / key, "branch", "--list", "t3/topic") for key in ("a", "b"))
+
+
+def test_ff_keep_and_replay(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "b", "feature")
+    new = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next")
+    git(repo, "update-ref", LINE, new)
+    (repo / "dirty").write_text("x")
+    assert not land.fast_forward(cfg, repo)["ok"]
+    (repo / "dirty").unlink()
+    assert (
+        harness_cli.main(["land", "--ff-only", "--workspace", str(repo), "--apply"])
+        == 0
+    )
+    assert git(repo, "rev-parse", "HEAD") == new
+    assert (
+        harness_cli.main(
+            ["land", "topic", "--workspace", str(repo), "--keep", "--apply"]
+        )
+        == 0
+    )
+    assert wt.exists()
+    assert (
+        land.land_branch(cfg, repo, ACTOR, "topic", apply=True, cleanup=False)[
+            "verdict"
+        ]
+        == "ALREADY_APPLIED"
+    )
+    assert not land.fast_forward(cfg, repo)["ok"]
+
+
+def test_advisory_patch_and_dirty_protection(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "topic"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "c", "topic")
+    commit(repo, "d", "other")
+    git(repo, "cherry-pick", "topic")
+    git(repo, "update-ref", LINE, "HEAD")
+    state = snapshot(cfg, repo)
+    assert (
+        state["repos"][0]["worktrees"][0]["merge_kind"] == "advisory_patch_equivalent"
+    )
+    clean = tmp_path / "clean"
+    git(repo, "worktree", "add", "-qb", "other", str(clean))
+    (repo / ".git" / "info" / "exclude").write_text("ignore\n")
+    (clean / "ignore").write_text("do not remove")
+    gc.cleanup_worktrees_and_branches(repo, config=cfg, apply=True)
+    assert wt.exists() and (clean / "ignore").is_file()
+
+
+@pytest.mark.parametrize("with_remote", [False, True])
+def test_local_apply_without_published_line(
+    cfg: paths.HarnessPaths, tmp_path: Path, with_remote: bool
+) -> None:
+    repo = init(tmp_path / "local")
+    git(repo, "remote", "remove", "origin")
+    if with_remote:
+        git(repo, "remote", "add", "origin", str(tmp_path / "offline"))
+    source = "line_unpublished" if with_remote else "no_remote"
+    assert snapshot(cfg, repo)["ready"] is not with_remote
+    assert land.fast_forward(cfg, repo)["verdict"] == "NO_REMOTE_LINE"
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "patch", str(wt))
+    commit(wt, "b", "feature")
+    res = land.land_branch(cfg, repo, ACTOR, "patch", apply=True)
+    assert (
+        res["ok"]
+        and res["verdict"]
+        == ("APPLIED_PUSH_REQUIRED" if with_remote else "APPLIED_LOCALLY")
+        and res["line_source"] == source
+    ), res
+    assert not wt.exists() and bool(res["push_command"]) == with_remote

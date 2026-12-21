@@ -292,7 +292,7 @@ def run_radar(argv: Sequence[str]) -> int:
         print(json.dumps(snap))
     else:
         print(radar.format_radar_text(snap))
-    return 3 if snap["collisions"] else 0
+    return 3 if snap["collisions"] or not snap["leftovers"]["ready"] else 0
 
 
 def run_brief(argv: Sequence[str]) -> int:
@@ -614,7 +614,7 @@ def run_gc(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--branches",
         action="store_true",
-        help="Inspect (and with --fix, safely delete via `git branch -d`) merged non-protected local branches.",
+        help="Inspect (and with --fix, safely delete by expected commit) merged non-protected local branches.",
     )
     cli.add_argument(
         "--fix",

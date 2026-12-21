@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 from typing import Any, Final, cast
@@ -309,153 +308,28 @@ def active_stuck_threads(
 
 
 def is_branch_cherry_picked(repo: Path, branch: str, base_ref: str) -> bool:
-    """Return True iff `branch` has NO merge commits vs `base_ref`, >=1 commit, and 0 `+` commits in `git cherry`."""
-    try:
-        # `git cherry` ignores merge commits, so any branch containing merge commits MUST return False!
-        merges = subprocess.run(
-            ["git", "-C", str(repo), "rev-list", "--merges", f"{base_ref}..{branch}"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
+    """Compatibility query using the same merge-aware comparison as inventory."""
+    from harness_core import parity
+
+    base, tip = (
+        parity.read(
+            repo,
+            "rev-parse",
+            "--end-of-options",
+            base_ref + "^{commit}",
+            branch + "^{commit}",
         )
-        if merges.returncode != 0 or merges.stdout.strip():
-            return False
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "cherry", base_ref, branch],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-    except OSError, subprocess.SubprocessError:
-        return False
-    if proc.returncode != 0:
-        return False
-    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    return bool(lines) and all(ln.startswith("-") for ln in lines)
+        .decode()
+        .splitlines()[-2:]
+    )
+    return tip in parity.patch_matches(repo, base, {tip})
 
 
 def stale_worktrees(workspace: Path) -> list[dict[str, Any]]:
-    """Offline check for prunable or already-merged linked git worktrees across discovered repos."""
-    ws = workspace.resolve()
-    stale: list[dict[str, Any]] = []
-    seen_paths: set[str] = set()
-    for repo in radar.discover_repos(ws):
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-        except OSError, subprocess.SubprocessError:
-            continue
-        if proc.returncode != 0:
-            continue
-        blocks = proc.stdout.strip().split("\n\n")
-        if len(blocks) <= 1:
-            # Main checkout only; zero linked worktrees to inspect.
-            continue
+    """Compatibility projection of the shared offline inventory."""
+    from harness_core import parity
 
-        # Collect merged branch names against default base (origin/qa, origin/main, main) once per repo.
-        merged_branches: set[str] = set()
-        base_ref = ""
-        for ref in ("origin/qa", "origin/main", "origin/master", "main", "master"):
-            check = subprocess.run(
-                ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            if check.returncode == 0:
-                base_ref = ref
-                mp = subprocess.run(
-                    ["git", "-C", str(repo), "branch", "--merged", ref],
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                    check=False,
-                )
-                if mp.returncode == 0:
-                    for ln in mp.stdout.splitlines():
-                        b = ln.lstrip("*+ ").strip()
-                        if b and b not in (
-                            "main",
-                            "master",
-                            "qa",
-                            "develop",
-                            "shared-line",
-                        ):
-                            merged_branches.add(b)
-                break
-
-        for idx, block in enumerate(blocks):
-            if idx == 0:
-                # First worktree entry is the main checkout.
-                continue
-            wt_path = ""
-            branch = ""
-            prunable = False
-            for ln in block.splitlines():
-                if ln.startswith("worktree "):
-                    wt_path = ln[len("worktree ") :].strip()
-                elif ln.startswith("branch refs/heads/"):
-                    branch = ln[len("branch refs/heads/") :].strip()
-                elif ln.startswith("prunable"):
-                    prunable = True
-            if not wt_path or wt_path in seen_paths:
-                continue
-            p = Path(wt_path)
-            if prunable or not p.exists():
-                seen_paths.add(wt_path)
-                stale.append(
-                    {
-                        "repo": repo.name,
-                        "path": wt_path,
-                        "branch": branch,
-                        "reason": "prunable",
-                        "merge_kind": "prunable",
-                    }
-                )
-            elif branch and branch not in (
-                "main",
-                "master",
-                "qa",
-                "develop",
-                "shared-line",
-            ):
-                reason = ""
-                merge_kind = ""
-                if branch in merged_branches:
-                    reason = f"merged into {base_ref}"
-                    merge_kind = "merged"
-                elif base_ref and is_branch_cherry_picked(repo, branch, base_ref):
-                    reason = f"patch-equivalent to {base_ref} (advisory)"
-                    merge_kind = "advisory_patch_equivalent"
-                if reason:
-                    # Only flag merged/landed worktree if it has no uncommitted local edits.
-                    st = subprocess.run(
-                        ["git", "-C", wt_path, "status", "--porcelain"],
-                        capture_output=True,
-                        text=True,
-                        timeout=2,
-                        check=False,
-                    )
-                    if st.returncode == 0 and not st.stdout.strip():
-                        seen_paths.add(wt_path)
-                        stale.append(
-                            {
-                                "repo": repo.name,
-                                "path": wt_path,
-                                "branch": branch,
-                                "reason": reason,
-                                "merge_kind": merge_kind,
-                            }
-                        )
-    return stale
+    return parity.stale(parity.leftovers_snapshot(paths.resolve(), workspace))
 
 
 def workspace_bloat(
@@ -468,7 +342,9 @@ def workspace_bloat(
 ) -> dict[str, Any]:
     """Summarize workspace & session bloat for `harness brief` and `harness stats`."""
     ws = workspace.resolve()
-    stale_wt = stale_worktrees(ws)
+    from harness_core import parity
+
+    stale_wt = parity.stale(parity.leftovers_snapshot(config, ws, now=now))
     stuck = active_stuck_threads(config, ws, now=now)
     if scratch_count is None:
         scratch_count = len(

@@ -215,12 +215,13 @@ def test_land_pipeline_detects_rechain_and_applies_cleanly(tmp_path: Path) -> No
         }
     ]
 
+    _git(repo, "update-ref", "refs/remotes/origin/qa", "HEAD")
     # Apply with --rechain-migrations lands cleanly and fixes down_revision to single head 0102!
     applied = land.land_branch(
         cfg, repo, actor, str(wt), into_ref="qa", rechain_migrations=True, apply=True
     )
     assert applied["ok"] is True
-    assert applied["verdict"] == "LANDED"
+    assert applied["verdict"] == "APPLIED_PUSH_REQUIRED"
     assert applied["applied"] is True
     graph = sensors.parse_alembic_dir(vdir)
     assert graph.heads == ("0102",)
@@ -276,7 +277,7 @@ def test_shell_write_autoclaim_session_end_hygiene_and_radar_cli(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))  # type: ignore[attr-defined]
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # type: ignore[attr-defined]
     monkeypatch.setenv("HOME", str(tmp_path))  # type: ignore[attr-defined]
-    assert cli_main(["radar", "status", "--workspace", str(repo), "--json"]) == 0
+    assert cli_main(["radar", "status", "--workspace", str(repo), "--json"]) == 3
     out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert out["workspace"] == str(repo.resolve())
     assert (
