@@ -11,6 +11,7 @@ import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -405,6 +406,37 @@ def test_independent_user_work_while_earlier_task_awaits_reviewer_and_ticket_cle
         v = View(store, db, WORKER_A)
         assert v.one(taken["id"])["status"] == "working"
         assert v.one("bill-fix")["status"] == "awaiting_reviewer"
+
+
+def test_auto_claim_statement_count_is_independent_of_path_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _setup_env(tmp_path, monkeypatch)
+    connect = sqlite3.connect
+    queries: list[str] = []
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(queries.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+
+    def claim(size: int) -> int:
+        store = _init_project(config, tmp_path / str(size), host_project=None)
+        with store.open() as db:
+            instance = db.execute("SELECT instance FROM project").fetchone()[0]
+        paths = [f"file-{index}.py" for index in range(size)]
+        queries.clear()
+        assert (
+            team_gate.conflict_check(store, WORKER_A, paths, instance=instance) is None
+        )
+        count = len(queries)
+        with store.open() as db:
+            assert db.execute("SELECT COUNT(*) FROM resources").fetchone()[0] == size
+        return count
+
+    assert claim(1) == claim(1000)
 
 
 def test_conflict_mode_matrix_and_cross_folder_acp_identity(

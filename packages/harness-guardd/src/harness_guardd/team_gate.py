@@ -206,7 +206,7 @@ def _auto_claim(
     """Record lightweight path claims on unclaimed edits; returns conflict error on race."""
     if not relpaths:
         return None
-    claim_keys = [f"path:{p}" for p in relpaths]
+    claim_keys = json.dumps([f"path:{p}" for p in relpaths])
     task_id = f"auto-{who[:16]}"
     with s.open(write=True) as db:
         from harness_core.coordination import updates
@@ -244,13 +244,11 @@ def _auto_claim(
                         f"holds {row['name']}.{steer}"
                     )
         # Reclaim expired auto-claimed path locks cleanly so finished threads never block Day-2 peers.
-        for ck in claim_keys:
-            db.execute(
-                """DELETE FROM resources WHERE name=? AND task IN (
-                    SELECT id FROM tasks WHERE auto_claimed > 0 AND (? - auto_claimed) >= ?
-                )""",
-                (ck, ts, AUTO_CLAIM_LEASE_SECONDS),
-            )
+        db.execute(
+            """DELETE FROM resources WHERE name IN (SELECT value FROM json_each(?))
+                AND task IN (SELECT id FROM tasks WHERE auto_claimed > 0 AND (? - auto_claimed) >= ?)""",
+            (claim_keys, ts, AUTO_CLAIM_LEASE_SECONDS),
+        )
         existing = db.execute(
             "SELECT id, cancelled, owner FROM tasks WHERE id=?", (task_id,)
         ).fetchone()
@@ -290,10 +288,10 @@ def _auto_claim(
                 (who, ts, task_id),
             )
         db.execute("DELETE FROM released WHERE task=?", (task_id,))
-        for ck in claim_keys:
-            db.execute(
-                "INSERT OR IGNORE INTO resources(name,task) VALUES(?,?)", (ck, task_id)
-            )
+        db.execute(
+            "INSERT OR IGNORE INTO resources(name,task) SELECT value, ? FROM json_each(?)",
+            (task_id, claim_keys),
+        )
         if thread and v.meta["host_project"] and store.actor_for_thread(thread) == who:
             updates.auto_register(v, thread)
     return None
@@ -949,7 +947,7 @@ def _dispatch_policies(conf: paths.HarnessPaths) -> list[tuple[Path, Doc]]:
             policy = load(path)
             found.append((Path(policy["roots"][0]), policy))
         except Exception:
-            continue
+            print("Harness team policy could not be loaded.", file=sys.stderr)
     return found
 
 
