@@ -5,11 +5,15 @@ Some notes have no frontmatter. A strict YAML parser rejects real notes (an unqu
 enough), so the block is read line by line and whatever cannot be read is simply absent.
 """
 
+import functools
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from harness_core import leak
 
 TYPES: Final = ("user", "feedback", "project", "reference")
 UNKNOWN: Final = "unknown"
@@ -24,9 +28,22 @@ MAX_CITES: Final = 64
 HEAD_BYTES: Final = 64 * 1024
 """What is read of a note whose body is over the size limit: enough for its name, description and heading."""
 
+NOT_SHOWN: Final = (
+    "[line {line} of {file} is not shown: it matches a credential pattern]"
+)
+"""What stands in for a note's description when the line it comes from is a credential line."""
+
 _CREDENTIAL_WORDS: Final = re.compile(
     r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
 )
+_CREDENTIAL_VALUE: Final = re.compile(
+    r"(?:secrets?|tokens?|passw\w*|passphrases?|credentials?|api[_-]?keys?|private[_-]?keys?|\bkeys?)\b"
+    r"[\"'`*_)\]]*\s*(?:[:=]|\b(?:is|was|are)\b)[\"'`*_(\[\s]*\S{4,}",
+    re.I,
+)
+"""A credential named in words with a value beside it: ``password is …``, ``token: …``, ``API_KEY=…``. The word
+alone ("the key point", "token budget") is not a value and is not matched."""
+_BLOCK_END: Final = re.compile(r"-----END [A-Z0-9 ]+-----")
 _FIELD: Final = re.compile(r"^([ \t]*)([A-Za-z_][\w-]*):[ \t]*(.*)$")
 _CLOSE: Final = re.compile(r"^---[ \t]*$", re.M)
 _HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
@@ -57,11 +74,40 @@ class Note:
     cites_total: int
 
 
-def credential_words(line: str) -> bool:
-    """A line that mentions a credential by name (password, token, secret, key…). Together with the leak
-    engine's token shapes, this is what `find` never prints: the token shapes alone miss a password written in
-    plain words."""
-    return _CREDENTIAL_WORDS.search(line) is not None
+@functools.cache
+def _token_shapes() -> leak.Ruleset:
+    from harness_core import leak
+
+    return leak.Ruleset.local(
+        None, classes=frozenset(c for c in leak.ALL_CLASSES if c.startswith("token."))
+    )
+
+
+def credential_lines(text: str) -> frozenset[int]:
+    """The 1-based numbers of the lines of a note that are never indexed and never printed, for any reader.
+
+    A line is one when it holds a token shape the leak engine knows (an API key, a connection string with a user
+    and a password before the host, a private key block through its last line), or a credential named in words
+    with a value beside it. ``text`` has no BOM and no CR. This is the one definition of the rule. Changing it
+    changes what a search cache may hold, so `index.FORMAT` changes with it."""
+    from harness_core import leak
+
+    lines = text.split("\n")
+    marked = {n for n, line in enumerate(lines, 1) if _CREDENTIAL_VALUE.search(line)}
+    for hit in leak.scan_text(_token_shapes(), text, path="note").hits:
+        if not 1 <= hit.line <= len(lines):
+            continue
+        last = hit.line
+        if hit.pattern_id == "token.pem":
+            # The engine marks the first line of a key block; its body is the secret.
+            closing = (
+                n
+                for n in range(hit.line, len(lines) + 1)
+                if _BLOCK_END.search(lines[n - 1])
+            )
+            last = next(closing, len(lines))
+        marked.update(range(hit.line, last + 1))
+    return frozenset(marked)
 
 
 def credential_named(rel: str) -> bool:

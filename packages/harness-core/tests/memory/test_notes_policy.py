@@ -147,6 +147,60 @@ def test_credential_looking_names(name: str, expected: bool) -> None:
     assert notes.credential_named(name) is expected
 
 
+# Every credential-shaped value in these tests is put together at run time, so that no line of this file is
+# itself shaped like a credential.
+VALUE = "Summer" + "2026" + "!x"
+DSN = "postgres://" + "svc_reader:" + "Xk29vQmB7tLp4Zs" + "@db.internal.test:5432/app"
+BLOCK = [
+    "-----BEGIN " + "RSA PRIVATE KEY" + "-----",
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+    "-----END " + "RSA PRIVATE KEY" + "-----",
+]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"the staging password is {VALUE}",
+        f"Password: {VALUE}",
+        f"**Password:** {VALUE}",
+        f'password = "{VALUE}"',
+        f"DB_PASSWORD={VALUE}",
+        f"api_key: {VALUE}",
+        f"the deploy token was `{VALUE}`",
+        f"Connect with {DSN}",
+        "https://" + "admin:" + VALUE + "@host.test/x",
+    ],
+)
+def test_a_line_with_a_credential_value_is_a_credential_line(line: str) -> None:
+    assert notes.credential_lines(f"first\n{line}\nlast") == {2}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "the key point is to batch",
+        "Rotate the token monthly.",
+        "token budget for the map",
+        "never commit a password",
+        "see the secrets folder",
+        "primary key (id, tenant)",
+        "ssh://git@host.test/org/repo.git",
+        "postgres://localhost:5432/app",
+        "",
+    ],
+)
+def test_a_credential_word_with_no_value_beside_it_is_not(line: str) -> None:
+    assert notes.credential_lines(f"first\n{line}\nlast") == frozenset()
+
+
+def test_a_key_block_is_a_credential_through_its_last_line() -> None:
+    text = "\n".join(["intro", *BLOCK, "outro"])
+    assert notes.credential_lines(text) == {2, 3, 4}
+    unclosed = "\n".join(["intro", *BLOCK[:2], "more", "end of file"])
+    assert notes.credential_lines(unclosed) == {2, 3, 4, 5}
+
+
 def test_tokens_fold_case_accents_and_separators() -> None:
     assert notes.tokens("Café harness_core RADAR.py café") == [
         "cafe",

@@ -278,64 +278,51 @@ def test_a_project_claude_never_opened_says_so_and_creates_nothing(
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex", "shell"])
-def test_a_line_shaped_like_a_credential_is_never_printed_to_any_reader(
+def test_a_credential_line_is_never_indexed_or_printed_for_any_reader(
     world: World, capsys: pytest.CaptureFixture[str], provider: str
 ) -> None:
-    secret = "Xk29vQmB" + "7tLp4Zs"
     # Put together here, so that this file itself holds no line shaped like a credential.
+    secret = "Xk29vQmB" + "7tLp4Zs"
     dsn = "postgres://" + "svc_reader:" + secret + "@db.internal.test:5432/app"
+    plain = "Summer" + "2026" + "zq"
     path = world.folder / "db-access.md"
     path.write_text(
         f"---\nname: db-access\ndescription: Connect with {dsn}\nmetadata:\n  type: reference\n---\n\n"
-        f"The dump lives in ops/dumps/app.sql via {dsn}\nRotate it monthly, see ops/rotate.sh.\n"
+        f"The dump lives in ops/dumps/app.sql via {dsn}\nRotate the token monthly, see ops/rotate.sh.\n"
+        f"The staging password is {plain}\n"
     )
     world.touch_folder()
     world.default(policy.EVERYONE)
     world.be(provider)
-    marker = "[line {} of db-access.md is not shown: it matches a credential pattern]"
     code, out, err = run(capsys, "find", "rotate", "monthly")
     assert code == 0 and not err
     lines = out.splitlines()
     assert lines[0].endswith(str(path)) and lines[0].startswith("1. reference  ")
-    assert lines[1] == "   db-access: " + marker.format(3)
+    assert lines[1] == (
+        "   db-access: [line 3 of db-access.md is not shown: it matches a credential pattern]"
+    )
     assert lines[3] == (
-        "   files: 2 cited: 0 exist, 2 missing ("
-        + marker.format(8)
-        + ", ops/rotate.sh)"
+        "   left out: 3 line(s) of this note match a credential pattern and are neither indexed nor shown"
     )
-    code, out, _ = run(capsys, "find", "--path", "ops/dumps/app.sql", "--json")
-    (only,) = json.loads(out)["results"]
-    assert only["description"] == marker.format(3) and only["lines_not_shown"] == [3, 8]
-    assert only["why"] == ["cites " + marker.format(8)]
-    everything = out + run(capsys, "status")[1] + run(capsys, "status", "--json")[1]
-    for shaped in (secret, "svc_reader", "db.internal.test"):
-        assert shaped not in everything + lines[1] + lines[3]
+    # The cited file on a credential line is not known at all; the one on an ordinary line is.
+    assert lines[4] == "   files: 1 cited: 0 exist, 1 missing (ops/rotate.sh)"
+    (only,) = json.loads(run(capsys, "find", "token", "--json")[1])["results"]
+    assert only["name"] == "db-access" and only["lines_left_out"] == 3
+    # A guess cannot be confirmed by searching for it, and a word beside the value finds nothing either.
+    for guess in (secret, plain, "svc_reader", "staging", "dump"):
+        code, out, err = run(capsys, "find", guess)
+        assert code == 0 and out.startswith("No note matched."), guess
+    assert run(capsys, "find", "--path", "ops/dumps/app.sql")[1].startswith(
+        "No note matched."
+    )
+    everything = run(capsys, "status")[1] + run(capsys, "status", "--json")[1]
     assert (
-        secret not in run(capsys, "find", secret)[1]
-    )  # found by it, and still not shown
-
-
-def test_a_password_written_in_plain_words_is_not_printed_either(
-    world: World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    plain = "Summer" + "2026" + "!x"  # a value no token shape catches
-    world.note(
-        "staging-login",
-        f"The staging password is {plain}",
-        "Log in as admin, see deploy/staging.sh for the host.",
-        kind="reference",
+        "lines left out of the search (they match a credential pattern): 3"
+        in everything
     )
-    world.default(policy.EVERYONE)
-    world.be("codex")
-    code, out, err = run(capsys, "find", "staging", "--json")
-    (only,) = json.loads(out)["results"]
-    assert code == 0 and not err
-    assert only["name"] == "staging-login" and only["lines_not_shown"] == [3]
-    assert only["description"] == (
-        "[line 3 of staging-login.md is not shown: it matches a credential pattern]"
-    )
-    assert plain not in out and plain not in run(capsys, "find", "staging")[1]
-    # A line that names no credential is shown as it is.
+    for shaped in (secret, plain, "svc_reader", "db.internal.test"):
+        assert shaped not in everything + "\n".join(lines)
+    # A credential word with no value beside it hides nothing.
     assert "build-cache: Keep the build cache" in run(capsys, "find", "build")[1]
 
 

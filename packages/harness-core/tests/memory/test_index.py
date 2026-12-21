@@ -331,6 +331,82 @@ def test_while_another_process_updates_the_cache_the_last_look_answers(
     assert after.swept and not after.busy and after.live == 2
 
 
+def test_a_line_that_matches_a_credential_pattern_is_never_indexed(
+    folder: Path, tmp_path: Path, opened: Callable[..., tuple[index.Index, ManualClock]]
+) -> None:
+    # Put together here, so that this file itself holds no line shaped like a credential.
+    value = "Xk29vQmB" + "7tLp4Zs"
+    dsn = "postgres://" + "svc_reader:" + value + "@db.internal.test:5432/app"
+    plain = "Summer" + "2026" + "zq"
+    block = [
+        "-----BEGIN " + "RSA PRIVATE KEY" + "-----",
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "-----END " + "RSA PRIVATE KEY" + "-----",
+    ]
+    path = folder / "db-access.md"
+    replace(
+        path,
+        "\n".join(
+            [
+                "---",
+                "name: db-access",
+                f"description: Connect with {dsn}",
+                "metadata:",
+                "  type: reference",
+                "---",
+                "",
+                f"The dump in ops/dumps/app.sql came through {dsn}",
+                "Rotate the token monthly, see ops/rotate.sh.",
+                f"The staging password is {plain}",
+                *block,
+                "After the block: restart the pooler.",
+            ]
+        )
+        + "\n",
+    )
+    idx, _ = opened()
+    assert idx.refresh(refresh_seconds=300).live == 1
+    for hidden in (
+        value,
+        "svc_reader",
+        "internal",
+        "dump",
+        "dumps",
+        plain,
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+        "staging",
+    ):
+        assert not idx.search(words=[hidden]).hits, hidden
+    assert not idx.search(path="ops/dumps/app.sql").hits
+    (hit,) = idx.search(words=["rotate", "pooler"]).hits
+    assert hit.name == "db-access" and hit.hidden == 6  # lines 3, 8, 10 and the block
+    assert (
+        hit.description
+        == "[line 3 of db-access.md is not shown: it matches a credential pattern]"
+    )
+    assert idx.cites_for([hit.id]) == {hit.id: ["ops/rotate.sh"]}
+    assert idx.summary()["lines_left_out"] == 6
+    # Nothing of those lines is in the cache file either.
+    for file in (tmp_path / "state").iterdir():
+        data = file.read_bytes()
+        for hidden in (value, plain, "svc_reader", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"):
+            assert (
+                hidden.encode() not in data and hidden.lower().encode() not in data
+            ), (file.name, hidden)
+    # When the value is taken out of the note, its lines are indexed again.
+    replace(
+        path,
+        path.read_text()
+        .replace(dsn, "the pooler address")
+        .replace(f"password is {plain}", "login moved to the vault"),
+    )
+    os.utime(folder, (T0 - 20, T0 - 20))
+    idx.refresh(refresh_seconds=300)
+    (again,) = idx.search(words=["dump", "staging"]).hits
+    assert again.description == "Connect with the pooler address"
+    assert again.hidden == 3 and again.why == ("body",)  # only the key block stays out
+
+
 def test_a_very_large_note_is_found_by_name_and_says_its_body_is_not_indexed(
     folder: Path, opened: Callable[..., tuple[index.Index, ManualClock]]
 ) -> None:
@@ -432,6 +508,23 @@ def test_an_sqlite_that_cannot_run_the_search_is_named_not_mistaken_for_damage(
         index.Index(folder, state, max_note_bytes=4096).__enter__()
     assert caught.value.code == "memory_search_unsupported"
     assert (state / index.FILENAME).read_bytes() == before
+
+
+def test_caches_of_older_formats_are_removed_and_a_newer_one_is_left_alone(
+    folder: Path, tmp_path: Path
+) -> None:
+    note(folder, "one", "word")
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    older = [state / f"index-v{index.FORMAT - 1}.sqlite3{s}" for s in ("", "-wal")]
+    newer = state / f"index-v{index.FORMAT + 1}.sqlite3"
+    for file in (*older, newer):
+        file.write_bytes(b"every word of every note")
+    with index.Index(folder, state, max_note_bytes=4096) as idx:
+        assert idx.refresh(refresh_seconds=300).live == 1 and not idx.rebuilt
+    assert not any(file.exists() for file in older)
+    assert newer.read_bytes() == b"every word of every note"
+    assert (state / index.FILENAME).name == f"index-v{index.FORMAT}.sqlite3"
 
 
 def test_a_file_from_another_format_is_refused_and_an_unreadable_cache_is_rebuilt(

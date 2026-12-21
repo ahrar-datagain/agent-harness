@@ -3,26 +3,23 @@
 An answer is a few pointers, never the notes themselves: where each note is, when it last changed, its type, why
 it matched and whether the files it cites are still there. Every caller gets project notes unless the workspace
 narrows it (``[memory] project_readers``); a caller outside that list is told so in one line and still gets
-machine-wide notes. For every reader alike, a line shaped like a credential is never printed: a marker naming the
+machine-wide notes. For every reader alike, a line that matches a credential pattern (`notes.credential_lines`)
+is never indexed and never printed; where a description would have come from such a line, a marker naming the
 note and the line number stands in its place.
 """
 
 import argparse
 import dataclasses
-import functools
 import json
 import os
 import sys
 from collections.abc import Sequence
 from itertools import zip_longest
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from harness_core import paths, radar
 from harness_core.memory import index, notes, policy, stores
-
-if TYPE_CHECKING:
-    from harness_core import leak
 
 LIMIT_MAX: Final = 50
 WARN_SHARE: Final = 0.8
@@ -30,12 +27,6 @@ WARN_SHARE: Final = 0.8
 _REFUSED: Final = (
     "memory: project notes are not returned to this caller (provider={provider}; the workspace "
     "policy memory.project_readers allows {readers}). {rest}"
-)
-_NOT_SHOWN: Final = (
-    "[line {line} of {file} is not shown: it matches a credential pattern]"
-)
-_UNCHECKED: Final = (
-    "[not shown: the note could not be read to check it for credentials]"
 )
 _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
@@ -174,94 +165,22 @@ def _screened(items: list[Found], config: paths.HarnessPaths) -> list[Found]:
     return kept
 
 
-@functools.cache
-def _credential_rules() -> leak.Ruleset:
-    from harness_core import leak
-
-    return leak.Ruleset.local(
-        None, classes=frozenset(c for c in leak.ALL_CLASSES if c.startswith("token."))
-    )
-
-
-def _credential_lines(
-    path: Path, cites: Sequence[str]
-) -> tuple[int, int, dict[str, int]] | None:
-    """Which printed parts of a note sit on a line that matches a credential pattern: the leak engine's token
-    shapes, or a credential named in words (`notes.credential_words`). Returns (name line, description line,
-    {cited file: line}), where 0 means "may be shown"; ``None`` when the note cannot be read now, so nothing of it
-    can be vouched for. The same for every reader."""
-    from harness_core import leak
-
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return None
-    text = data.decode("utf-8", errors="replace")
-    lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
-    hits = leak.scan_text(_credential_rules(), data, path="note").hits
-    marked = sorted(
-        {hit.line for hit in hits}
-        | {n for n, line in enumerate(lines, 1) if notes.credential_words(line)}
-    )
-    if not marked:
-        return 0, 0, {}
-    name, description = notes.source_lines(text)
-    cited = {
-        cite: line
-        for cite in cites
-        for line in marked
-        if line <= len(lines) and cite in lines[line - 1]
-    }
-    return (
-        name if name in marked else 0,
-        description if description in marked else 0,
-        cited,
-    )
-
-
 def _result(found: Found, roots: Sequence[Path], home: Path) -> dict[str, Any]:
+    """One pointer. Everything in it comes from the cache, which never holds a credential line."""
     hit = found.hit
-    where = found.store.real / hit.rel
-    name, description, why = hit.name, hit.description, list(hit.why)
-    files = _files(found.cites, hit.cites_total, roots, home)
-    not_shown: list[int] = []
-    checked = _credential_lines(where, found.cites)
-    if checked is None:
-        name, description, why = where.stem, _UNCHECKED, []
-        files["missing"] = []
-    else:
-        name_line, description_line, cited = checked
-
-        def mark(line: int) -> str:
-            not_shown.append(line)
-            return _NOT_SHOWN.format(line=line, file=where.name)
-
-        if description_line:
-            description = mark(description_line)
-        if name_line:
-            name = f"{where.stem} {mark(name_line)}"
-        why = [
-            "cites " + mark(cited[w[6:]]) if w[:6] == "cites " and w[6:] in cited else w
-            for w in why
-        ]
-        files["missing"] = [
-            mark(cited[path]) if path in cited else path for path in files["missing"]
-        ]
     return {
         "scope": found.store.scope,
-        "path": str(where),
+        "path": str(found.store.real / hit.rel),
         "type": hit.type,
-        "name": name,
-        "description": description,
+        "name": hit.name,
+        "description": hit.description,
         "last_changed": notes.utc_date(hit.written),
-        "why": why,
+        "why": list(hit.why),
         "words": list(found.words),
         "body_indexed": hit.body_indexed,
         "bytes": hit.size,
-        "files": files,
-        "lines_not_shown": sorted(set(not_shown)),
+        "files": _files(found.cites, hit.cites_total, roots, home),
+        "lines_left_out": hit.hidden,
     }
 
 
@@ -284,6 +203,11 @@ def _lines(number: int, item: dict[str, Any]) -> list[str]:
         out.append(
             f"   body not indexed: {item['bytes']:,} bytes is over the size limit, "
             "so only its name and description were matched"
+        )
+    if item["lines_left_out"]:
+        out.append(
+            f"   left out: {item['lines_left_out']} line(s) of this note match a credential pattern "
+            "and are neither indexed nor shown"
         )
     files: dict[str, Any] = item["files"]
     if files["cited"]:
@@ -433,6 +357,7 @@ def _describe(
         "oversize": 0,
         "in_flight": 0,
         "unreadable": 0,
+        "lines_left_out": 0,
         "index_file": _index_file(store.real) if store.present else None,
     }
     if store.present and _has_notes(store.real):
@@ -476,6 +401,7 @@ def _store_lines(info: dict[str, Any], rules: policy.MemoryPolicy) -> list[str]:
         f"{info['links_not_followed']}; not Markdown: {info['not_markdown']}; body over the size limit: "
         f"{info['oversize']}; changed while being read: {info['in_flight']}; could not be opened: "
         f"{info['unreadable']}",
+        f"  lines left out of the search (they match a credential pattern): {info['lines_left_out']}",
     ]
     if info["largest"]:
         limit = rules.max_note_bytes

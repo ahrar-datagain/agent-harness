@@ -1,7 +1,9 @@
 """A rebuildable cache over one store's notes: what changed in the folder, and which notes answer a question.
 
 The Markdown files are the record. This file can be deleted at any time and the next question rebuilds it. Its
-format number is in its name, so two builds with different formats never open each other's file.
+format number is in its name, so two builds with different formats never open each other's file. A build removes
+the files of formats older than its own (format 1 held every line of every note; from format 2 a line that matches
+a credential pattern is never in the cache) and never touches a newer one.
 
 Cost. An unchanged folder costs one ``stat`` per directory and no file read: Claude's own tools replace a file by
 rename, which changes its directory's time. A writer that appends in place is caught once ``refresh_seconds`` has
@@ -27,7 +29,7 @@ from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 from harness_core.memory import notes
 
-FORMAT: Final = 1
+FORMAT: Final = 2
 MIN_SQLITE: Final = (3, 43, 0)
 """The first SQLite whose FTS5 can delete from a contentless table, which is how a changed note is replaced."""
 FILENAME: Final = f"index-v{FORMAT}.sqlite3"
@@ -65,6 +67,7 @@ CREATE TABLE IF NOT EXISTS note(
   body_indexed INTEGER NOT NULL,
   links INTEGER NOT NULL,
   cites_total INTEGER NOT NULL,
+  hidden INTEGER NOT NULL,
   UNIQUE(state, run, rel)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS note_recent ON note(state, written DESC);
@@ -87,7 +90,7 @@ COMMIT;
 
 _NOTE: Final = (
     "n.id, n.rel, n.state, n.run, n.type, n.name, n.description, n.written, n.size, n.mtime_ns, "
-    "n.body_indexed, n.cites_total"
+    "n.body_indexed, n.cites_total, n.hidden"
 )
 _FILTER: Final = "n.state IN (SELECT value FROM json_each(:states)) AND (:type = '' OR n.type = :type)"
 _MATCH: Final = f"""
@@ -154,6 +157,8 @@ class Hit:
     mtime_ns: int
     body_indexed: bool
     cites_total: int
+    hidden: int
+    """Lines of the note left out of the cache because they match a credential pattern."""
     why: tuple[str, ...]
 
 
@@ -204,6 +209,10 @@ class Index:
         self._db: sqlite3.Connection
 
     def __enter__(self) -> Self:
+        for older in range(1, FORMAT):
+            for suffix in ("", "-wal", "-shm"):
+                stale = self.path.with_name(f"index-v{older}.sqlite3{suffix}")
+                stale.unlink(missing_ok=True)
         try:
             self._db = self._open()
         except sqlite3.DatabaseError as exc:
@@ -396,7 +405,20 @@ class Index:
             return None
         if whole and len(data) != before.st_size:
             return None
-        note = notes.parse(data.decode("utf-8", errors="replace"), stem=Path(rel).stem)
+        text = data.decode("utf-8", errors="replace")
+        text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+        # A line that is never printed is never indexed: it is blanked before anything is taken from the note.
+        hidden = notes.credential_lines(text)
+        description_line = notes.source_lines(text)[1] if hidden else 0
+        if hidden:
+            kept = enumerate(text.split("\n"), 1)
+            text = "\n".join("" if n in hidden else line for n, line in kept)
+        note = notes.parse(text, stem=Path(rel).stem)
+        description = note.description
+        if description_line in hidden:
+            description = notes.NOT_SHOWN.format(
+                line=description_line, file=Path(rel).name
+            )
         return {
             "rel": rel,
             "size": before.st_size,
@@ -404,12 +426,13 @@ class Index:
             "written": max(before.st_mtime_ns // _NS, note.modified or 0),
             "type": note.type,
             "name": note.name,
-            "description": note.description,
+            "description": description,
             "heading": note.heading,
             "body": note.body if whole else "",
             "body_indexed": int(whole),
             "links": note.link_count,
             "cites_total": note.cites_total,
+            "hidden": len(hidden),
             "cites": list(note.cites),
             "targets": list(note.targets),
         }
@@ -504,7 +527,7 @@ class Index:
         """Write one bounded batch of read notes: a fixed set of statements whatever the batch holds."""
         columns = (
             "rel", "size", "mtime_ns", "written", "type", "name", "description", "heading",
-            "body_indexed", "links", "cites_total",
+            "body_indexed", "links", "cites_total", "hidden",
         )  # fmt: skip
         self._run(
             f"INSERT INTO note({', '.join(columns)}, state, run) "
@@ -654,7 +677,13 @@ class Index:
 
     @staticmethod
     def _hit(row: tuple[Any, ...], why: tuple[str, ...]) -> Hit:
-        return Hit(*row[:10], body_indexed=bool(row[10]), cites_total=row[11], why=why)
+        return Hit(
+            *row[:10],
+            body_indexed=bool(row[10]),
+            cites_total=row[11],
+            hidden=row[12],
+            why=why,
+        )
 
     def cites_for(self, ids: Sequence[int]) -> dict[int, list[str]]:
         out: dict[int, list[str]] = {}
@@ -677,15 +706,17 @@ class Index:
     def summary(self) -> dict[str, Any]:
         """Counts for ``status``. Reads every row once, so it is not part of answering a question."""
         rows = cast(
-            list[tuple[str, int, int, int]],
+            list[tuple[str, int, int, int, int]],
             self._run(
-                "SELECT type, count(*), max(size), sum(size) FROM note WHERE state = 'live' GROUP BY type"
+                "SELECT type, count(*), max(size), sum(size), sum(hidden) FROM note "
+                "WHERE state = 'live' GROUP BY type"
             ),
         )
         return {
-            "types": {kind: count for kind, count, _, _ in rows},
-            "largest": max((largest for _, _, largest, _ in rows), default=0),
-            "bytes": sum(total for _, _, _, total in rows),
+            "types": {kind: count for kind, count, _, _, _ in rows},
+            "largest": max((largest for _, _, largest, _, _ in rows), default=0),
+            "bytes": sum(total for _, _, _, total, _ in rows),
+            "lines_left_out": sum(hidden for _, _, _, _, hidden in rows),
         }
 
     def plans(self) -> dict[str, str]:
