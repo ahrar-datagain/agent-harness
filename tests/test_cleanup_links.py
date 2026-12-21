@@ -324,3 +324,33 @@ def test_land_cli_checks_before_resolution(
     assert (task / "api/sentinel").is_file() and git(
         ws / "api", "rev-parse", "HEAD"
     ) == head
+
+
+@pytest.mark.parametrize("name", ["node_modules", ".venv", "generated"])
+def test_ignored_file_in_tracked_directory_is_protected(
+    roots: tuple[paths.HarnessPaths, Path, Path], name: str
+) -> None:
+    cfg, ws, task = roots
+    repo = ws / "api"
+    wt = task / "api"
+    if name == "generated":
+        (ws / ".harness.toml").write_text('[parity]\nregenerable_dirs=["generated"]\n')
+    (wt / name).mkdir()
+    (wt / name / "README.md").write_text("tracked")
+    (wt / ".gitignore").write_text("*.env\n")
+    git(wt, "add", "--", name + "/README.md", ".gitignore")
+    git(wt, "commit", "-qm", "track a project directory")
+    git(repo, "update-ref", "refs/remotes/origin/main", "t3/topic")
+    local = wt / name / "local.env"
+    local.write_text("synthetic sentinel")
+    assert parity.dirty_entries(wt, ignored=True) == [(f"{name}/local.env", "!!")]
+    generated, protected = parity.cleanup_contents(
+        wt, parity.policy(ws)["regenerable_dirs"]
+    )
+    result = gc.cleanup_worktrees_and_branches(
+        ws, config=cfg, only_repo=repo, apply=True
+    )
+    assert local.is_file() and local.read_text() == "synthetic sentinel"
+    assert not generated and protected == [f"{name}/local.env"]
+    assert not result["removed_worktrees"] and not result["deleted_branches"]
+    assert f"{name}/local.env" in str(result["skipped_worktrees"])

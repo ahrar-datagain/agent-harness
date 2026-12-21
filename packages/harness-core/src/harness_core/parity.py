@@ -1017,14 +1017,13 @@ def cleanup_contents(
     protected: list[str] = []
     allowed = set(regenerable_dirs)
     for path, code in dirty_entries(root, ignored=True):
-        if code == "!!":
-            parts = path.split("/")[:-1]
-            match = next((i for i, name in enumerate(parts) if name in allowed), None)
-            if match is not None:
-                directory = "/".join(parts[: match + 1])
-                target = root / directory
-                if target.is_dir() and target.resolve() == target:
-                    generated.add(directory)
-                    continue
+        # Only a trailing slash proves Git matched the directory itself.
+        # An ignored file may live inside a tracked directory with a build name.
+        if code == "!!" and path.endswith("/") and Path(path).name in allowed:
+            directory = path.removesuffix("/")
+            target = checked_path(root / directory)
+            if target.is_dir():
+                generated.add(directory)
+                continue
         protected.append(path)
     return sorted(generated), protected
