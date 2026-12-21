@@ -53,13 +53,19 @@ def _cfg(tmp_path: Path) -> paths.HarnessPaths:
 
 
 def _run_hook_subprocess(
-    command: str, payload: dict[str, object], env: dict[str, str]
+    command: str,
+    payload: dict[str, object],
+    env: dict[str, str],
+    *,
+    trace_imports: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute the exact `exec ...` line from a registered hook command."""
     exec_line = next(
         ln for ln in command.splitlines() if ln.strip().startswith("exec ")
     )
     argv = shlex.split(exec_line.strip().removeprefix("exec "))
+    if trace_imports:
+        argv[1:1] = ["-X", "importtime"]
     return subprocess.run(
         argv,
         input=json.dumps(payload),
@@ -68,6 +74,38 @@ def _run_hook_subprocess(
         env=env,
         timeout=10,
         check=False,
+    )
+
+
+def _imports(proc: subprocess.CompletedProcess[str]) -> set[str]:
+    return {
+        line.rsplit("|", 1)[-1].strip()
+        for line in proc.stderr.splitlines()
+        if line.startswith("import time:") and "|" in line
+    }
+
+
+def test_quiet_scale_prompt_imports(tmp_path: Path) -> None:
+    event = "UserPromptSubmit"
+    reg = review_hooks.entry(
+        "scale", event, _cfg(tmp_path).state / "scale", is_codex=False
+    )
+    proc = _run_hook_subprocess(
+        reg.entry["hooks"][0]["command"],
+        {
+            "hook_event_name": event,
+            "session_id": "quiet",
+            "prompt": "Continue with the typography",
+        },
+        {"HOME": str(tmp_path / "home"), "XDG_STATE_HOME": str(tmp_path / "state")},
+        trace_imports=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not proc.stdout
+    loaded = _imports(proc)
+    assert "harness_core.scale" in loaded
+    assert not loaded.intersection(
+        {"subprocess", "sqlite3", "harness_core.radar", "harness_core.inbox"}
     )
 
 
