@@ -14,7 +14,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
@@ -41,6 +41,8 @@ class Store:
     linked: bool
     present: bool
     """A real directory owned by this user."""
+    checkout: Path | None = None
+    """The checkout whose notes these are, when the folder was found through one."""
 
     @property
     def id(self) -> str:
@@ -54,7 +56,9 @@ def folder_name(checkout: Path) -> str:
     return name
 
 
-def _store(scope: str, folder: Path, source: str) -> Store:
+def _store(
+    scope: str, folder: Path, source: str, checkout: Path | None = None
+) -> Store:
     linked = folder.is_symlink()
     try:
         real = folder.resolve(strict=True)
@@ -62,7 +66,7 @@ def _store(scope: str, folder: Path, source: str) -> Store:
         present = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
     except OSError:
         real, present = Path(os.path.abspath(folder)), False
-    return Store(scope, folder, real, source, linked, present)
+    return Store(scope, folder, real, source, linked, present, checkout)
 
 
 def _expand(value: str, home: Path) -> Path | None:
@@ -128,14 +132,16 @@ def project_stores(
     for checkout in checkouts:
         moved = _relocated(checkout, claude, config.home, warnings)
         if moved is not None:
-            store = _store("project", moved, "claude_settings")
+            store = _store("project", moved, "claude_settings", checkout)
         else:
             name = (
                 paths.safe_name(fixed, what="project")
                 if fixed
                 else folder_name(checkout)
             )
-            store = _store("project", claude / "projects" / name / "memory", "derived")
+            store = _store(
+                "project", claude / "projects" / name / "memory", "derived", checkout
+            )
         found.setdefault(store.real, store)
     return list(found.values()), list(dict.fromkeys(warnings))
 
@@ -158,6 +164,20 @@ def all_project_stores(
         if store.present:
             found.setdefault(store.real, store)
     return list(found.values())
+
+
+def writing_store(found: Sequence[Store], cwd: Path) -> Store:
+    """Where a new project note goes: the store of the checkout the caller stands in, which is the one a Claude
+    session started there would use; otherwise the workspace's own, the first. ``found`` is what `project_stores`
+    returned, which is never empty."""
+    start = cwd.resolve()
+    inside = next((p for p in (start, *start.parents) if (p / ".git").exists()), None)
+    if inside is not None:
+        home = radar.canonical_workspace(inside)
+        for store in found:
+            if store.checkout == home:
+                return store
+    return found[0]
 
 
 def machine_store(config: paths.HarnessPaths) -> Store:

@@ -87,6 +87,27 @@ def test_a_container_resolves_to_its_own_folder_and_each_child_repository(
     assert len(absent) == 1 and stores.folder_name(frontend) in str(absent[0].folder)
 
 
+def test_a_new_note_goes_to_the_store_of_the_checkout_the_caller_stands_in(
+    home: Path, tmp_path: Path
+) -> None:
+    container = tmp_path / "work" / "product"
+    backend, frontend = repo(container / "backend"), repo(container / "frontend")
+    own, back = claude_folder(home, container), claude_folder(home, backend)
+    (backend / "src" / "deep").mkdir(parents=True)
+    found, _ = stores.project_stores(paths.resolve(), container, DEFAULT)
+    assert [s.checkout for s in found] == [container, backend, frontend]
+
+    def target(cwd: Path) -> Path | None:
+        chosen = stores.writing_store(found, cwd)
+        return chosen.real if chosen.present else None
+
+    assert target(backend / "src" / "deep") == back
+    assert target(container) == own
+    assert (
+        target(frontend) is None
+    )  # Claude has never opened it: there is no folder to write in
+
+
 def test_a_relocated_folder_is_honoured_from_claude_settings(
     home: Path, tmp_path: Path
 ) -> None:

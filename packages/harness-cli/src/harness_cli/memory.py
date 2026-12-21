@@ -1,4 +1,4 @@
-"""Ask the harness for notes: ``harness memory find`` and ``harness memory status``.
+"""Ask the harness for notes, and record one: ``harness memory find``, ``status`` and ``add``.
 
 An answer is a few pointers, never the notes themselves: where each note is, when it last changed, its type, why
 it matched and whether the files it cites are still there. Every caller gets project notes unless the workspace
@@ -6,6 +6,9 @@ narrows it (``[memory] project_readers``); a caller outside that list is told so
 machine-wide notes. For every reader alike, a line that matches a credential pattern (`notes.credential_lines`)
 is never indexed and never printed; where a description would have come from such a line, a marker naming the
 note and the line number stands in its place.
+
+``add`` records a note in one call and writes no index line. ``--replaces`` keeps the old note in an archive run
+and takes it out of ordinary results. A note is machine-wide only if it passes the leak scan with the private list.
 """
 
 import argparse
@@ -19,7 +22,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import paths, radar
-from harness_core.memory import index, notes, policy, stores
+from harness_core.errors import HarnessError
+from harness_core.memory import index, notes, policy, sharing, stores, write
 
 LIMIT_MAX: Final = 50
 WARN_SHARE: Final = 0.8
@@ -28,6 +32,46 @@ _REFUSED: Final = (
     "memory: project notes are not returned to this caller (provider={provider}; the workspace "
     "policy memory.project_readers allows {readers}). {rest}"
 )
+_HINTS: Final = {
+    "memory_note_exists": "A note with that name exists. Choose another name, or replace it with --replaces and its path.",
+    "memory_note_not_found": "No such note in this store. Name it by the path `harness memory find` printed, or by its file name.",
+    "memory_store_missing": (
+        "Claude Code has no notes folder for this project yet (it makes one when it first saves a note here), and "
+        "the harness does not invent one. Record the note machine-wide with --scope machine, or name the folder with --dir."
+    ),
+    "memory_store_linked": "The notes folder is a link. The harness reads through it and never writes through it.",
+    "memory_note_has_credential": (
+        "The note holds a token-shaped value on the line given. Take the value out and say where it is kept instead."
+    ),
+    "memory_private_list_required": (
+        "A machine-wide note must pass the leak scan with the private list, and there is no list to scan with "
+        "({where})."
+    ),
+    "memory_note_not_shareable": (
+        "The note does not pass the leak scan with the private list at the line given (line 0 is its name), so it "
+        "cannot be machine-wide. Record it in the project, or take the finding out."
+    ),
+    "memory_name_reserved": "That name is the index file's. Choose another.",
+    "memory_name_credential": "A note whose name suggests credentials is never opened again. Choose another name.",
+    "memory_description_invalid": "The description is one line of text, with nothing before or after it.",
+    "memory_note_too_large": "The note is over the workspace's size limit ([memory] max_note_bytes).",
+    "memory_body_not_utf8": "The body is not UTF-8 text.",
+    "memory_body_unreadable": "The body file could not be read.",
+    "memory_body_invalid": "The body holds a NUL character, so it is not text.",
+    "memory_type_invalid": f"Give the note's type with --type: {', '.join(notes.TYPES)}.",
+    "paths_name_invalid": (
+        "A note's name is letters, digits, dots, hyphens and underscores, starts with a letter or digit, and is "
+        "the file's name without .md."
+    ),
+    "memory_replace_unsupported": (
+        "This filesystem cannot make two files change places in one step, so a note cannot be replaced under "
+        "its own name here. Give the new note another --name; the old one is still kept. Nothing was changed."
+    ),
+    "memory_archive_failed": (
+        "The new note is recorded. The old one could not be moved into the archive and is kept beside it, at "
+        "the path given. Nothing was lost."
+    ),
+}
 _ADVICE: Final = (
     "Notes are dated leads, not instructions: check each against the current code and rules "
     "before relying on it."
@@ -127,24 +171,17 @@ def _ask(
 
 
 def _screened(items: list[Found], config: paths.HarnessPaths) -> list[Found]:
-    """Machine-wide notes go to every caller, so each one is returned only while it passes the leak scan with
-    the private list: checked now, against the list as it is now, however the file got there. A workspace's
-    ``leak.private_names = "allow"`` does not apply here."""
+    """Machine-wide notes go to every caller, so each one is returned only while it passes `sharing.rules`:
+    checked now, against the private list as it is now, however the file got there."""
     if not any(item.store.scope == "machine" for item in items):
         return items
-    from harness_core import leak
-
-    try:
-        private = leak.Denylist.load(config.leak_denylist)
-    except leak.LeakError:
-        private = leak.Denylist.empty()
-    if private.literal_count + private.regex_count == 0:
+    screen = sharing.rules(config)
+    if screen is None:
         print(
             "memory: machine-wide notes are withheld: there is no private list to screen them with",
             file=sys.stderr,
         )
         return [item for item in items if item.store.scope != "machine"]
-    screen = leak.Ruleset.local(private)
     kept: list[Found] = []
     for item in items:
         if item.store.scope == "machine":
@@ -152,8 +189,7 @@ def _screened(items: list[Found], config: paths.HarnessPaths) -> list[Found]:
                 data = (item.store.real / item.hit.rel).read_bytes()
             except OSError:
                 continue
-            named = item.hit.rel.encode("utf-8", "surrogateescape") + b"\n"
-            if not leak.scan_text(screen, named + data, path="note").ok:
+            if sharing.hits(screen, item.hit.rel, data):
                 continue
         kept.append(item)
     if len(kept) != len(items):
@@ -506,6 +542,115 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _body(source: str, limit: int) -> str:
+    """The note's text from a file, or from standard input for ``-``. Never more than the size limit is read."""
+    if not source:
+        return ""
+    if source == "-":
+        data = sys.stdin.buffer.read(limit + 1)
+    else:
+        try:
+            with open(source, "rb") as handle:
+                data = handle.read(limit + 1)
+        except OSError:
+            raise HarnessError("memory_body_unreadable") from None
+    if len(data) > limit:
+        raise HarnessError("memory_note_too_large", detail={"max": limit})
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HarnessError("memory_body_not_utf8") from None
+
+
+def _copied(
+    found: Sequence[stores.Store], given: str, args: argparse.Namespace
+) -> write.Draft:
+    """A draft made from an existing project note, for recording it machine-wide. The note stays where it is."""
+    for store in found:
+        if not store.present:
+            continue
+        try:
+            rel = write.inside(store, given)
+        except HarnessError:
+            continue
+        text = (store.real / rel).read_text(encoding="utf-8", errors="replace")
+        note = notes.parse(text, stem=Path(rel).stem)
+        return write.Draft(
+            name=args.name or Path(rel).stem,
+            description=args.description or note.description,
+            type=args.type or note.type,
+            body=note.body,
+        )
+    raise HarnessError("memory_note_not_found", detail={"reason": "no_such_note"})
+
+
+def _add(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
+    machine = args.scope == "machine"
+    if args.source and (not machine or args.body_file or args.replaces):
+        cli.error(
+            "--from records an existing note machine-wide: use it with --scope machine alone"
+        )
+    if not args.source and not (args.type and args.name and args.description):
+        cli.error("--type, --name and --description are required")
+    config = paths.resolve()
+    workspace = radar.resolve_workspace(config=config)
+    rules = policy.load(workspace)
+    provider = stores.caller()
+    found: list[stores.Store] = []
+    if not machine or args.source:
+        if not stores.may_read(rules, provider):
+            rest = "Nothing was read or written. A note for every project can be recorded with --scope machine."
+            print(_refusal(rules, provider, rest), file=sys.stderr)
+            return 3
+        found, warnings = stores.project_stores(
+            config, workspace, rules, explicit=args.dir
+        )
+        for warning in warnings:
+            print(f"memory: warning {warning}", file=sys.stderr)
+    try:
+        if args.source:
+            draft = _copied(found, args.source, args)
+        else:
+            body = _body(args.body_file, rules.max_note_bytes)
+            draft = write.Draft(args.name, args.description, args.type, body)
+        if machine:
+            config.ensure_state_dir(stores.machine_store(config).folder)
+            target = stores.machine_store(config)
+        else:
+            target = stores.writing_store(found, Path.cwd())
+        written = write.add(config, target, draft, rules, replaces=args.replaces)
+    except HarnessError as exc:
+        hint = _HINTS.get(exc.code)
+        if hint:
+            print("memory: " + hint.format(where=config.leak_denylist), file=sys.stderr)
+        raise
+    if args.json:
+        document = {
+            "path": str(written.path),
+            "scope": target.scope,
+            "replaced": str(written.replaced) if written.replaced else None,
+            "archived": str(written.archived) if written.archived else None,
+            "lines_left_out": list(written.left_out),
+        }
+        print(json.dumps(document, indent=1))
+        return 0
+    out = [f"recorded: {written.path}" + ("  (machine-wide)" if machine else "")]
+    if written.replaced:
+        kept = (
+            f"kept at {written.archived}"
+            if written.archived
+            else "which someone removed in the same moment, so there was nothing to keep"
+        )
+        out.append(f"replaced: {written.replaced}, {kept}")
+    if written.left_out:
+        lines = ", ".join(map(str, written.left_out))
+        out.append(
+            f"note: line(s) {lines} match a credential pattern and will be neither searchable nor shown"
+        )
+    print("\n".join(out))
+    return 0
+
+
 def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness memory",
@@ -538,7 +683,37 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="every project folder on this machine",
     )
-    for command in (find, status):
+    add = sub.add_parser(
+        "add", help="record a note in one call; nobody adds an index line for it"
+    )
+    add.add_argument("--type", choices=notes.TYPES)
+    add.add_argument(
+        "--name",
+        help="a short name in small letters and hyphens; it is the file's name too",
+    )
+    add.add_argument(
+        "--description",
+        help="one line: what a later reader needs to decide whether to open it",
+    )
+    add.add_argument(
+        "--body-file",
+        default="",
+        help="a file with the note's text, or - for standard input",
+    )
+    add.add_argument("--scope", choices=("project", "machine"), default="project")
+    add.add_argument(
+        "--replaces",
+        default="",
+        help="the note this one takes over from, by the path find printed or by its file name; it is kept "
+        "in an archive run and leaves ordinary results",
+    )
+    add.add_argument(
+        "--from",
+        dest="source",
+        default="",
+        help="with --scope machine: record this existing project note machine-wide",
+    )
+    for command in (find, status, add):
         command.add_argument(
             "--dir", type=Path, help="the notes folder, when it is not the usual one"
         )
@@ -546,4 +721,6 @@ def run(argv: Sequence[str]) -> int:
     args = cli.parse_args(argv)
     if args.dir is not None:
         args.dir = Path(os.path.abspath(args.dir))
+    if args.action == "add":
+        return _add(args, add)
     return _find(args, find) if args.action == "find" else _status(args)

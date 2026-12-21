@@ -6,6 +6,7 @@ enough), so the block is read line by line and whatever cannot be read is simply
 """
 
 import functools
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -83,6 +84,13 @@ def _token_shapes() -> leak.Ruleset:
     )
 
 
+def token_shape_hits(text: str) -> list[leak.Hit]:
+    """Where a note holds a token shape. Such a note is refused when it is written through the harness."""
+    from harness_core import leak
+
+    return list(leak.scan_text(_token_shapes(), text, path="note").hits)
+
+
 def credential_lines(text: str) -> frozenset[int]:
     """The 1-based numbers of the lines of a note that are never indexed and never printed, for any reader.
 
@@ -151,6 +159,19 @@ def _split(text: str) -> tuple[str, str]:
     return rest[: close.start()], rest[close.end() :].lstrip("\n")
 
 
+def _unquoted(value: str) -> str:
+    """A quoted scalar's text. Whatever does not read as one is kept as it stands, without its quotes."""
+    if len(value) < 2 or value[0] != value[-1] or value[0] not in "\"'":
+        return value
+    if value[0] == "'":
+        return value[1:-1].replace("''", "'")
+    try:
+        text = json.loads(value)
+    except ValueError:
+        return value[1:-1]
+    return text if isinstance(text, str) else value[1:-1]
+
+
 def _fields(block: str) -> tuple[dict[str, str], dict[str, str]]:
     top: dict[str, str] = {}
     nested: dict[str, str] = {}
@@ -160,9 +181,7 @@ def _fields(block: str) -> tuple[dict[str, str], dict[str, str]]:
         if match is None:
             continue
         indent, key, value = match.groups()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
+        value = _unquoted(value.strip())
         if not indent:
             section = "" if value else key
             top.setdefault(key, value)

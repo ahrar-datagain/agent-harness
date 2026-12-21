@@ -1,7 +1,9 @@
 """`harness memory find` and `status` end to end, in an isolated home. Every note is synthetic."""
 
+import io
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -366,6 +368,201 @@ def test_machine_wide_notes_reach_every_caller_only_while_they_pass_the_private_
     code, out, _ = run(capsys, "find", "pool", "--scope", "machine", "--json")
     assert [r["scope"] for r in json.loads(out)["results"]] == ["machine"]
     assert json.loads(run(capsys, "status", "--json")[1])["machine"]["notes"] == 2
+
+
+ADD = ("add", "--type", "feedback", "--name", "pool-size", "--description")
+
+
+def test_add_records_a_note_in_one_call_and_the_next_question_finds_it(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.TextIOWrapper(io.BytesIO(b"Twenty is what the pooler allows.\n")),
+    )
+    code, out, err = run(
+        capsys, *ADD, "Keep the pool at 20: more is refused", "--body-file", "-"
+    )
+    path = world.folder / "pool-size.md"
+    assert (code, out, err) == (0, f"recorded: {path}\n", "")
+    text = path.read_text()
+    assert text.startswith(
+        '---\nname: pool-size\ndescription: "Keep the pool at 20: more is refused"\n'
+    )
+    assert text.endswith("---\n\nTwenty is what the pooler allows.\n")
+    # Nobody adds an index line, and the next question finds the note.
+    assert not (world.folder / notes.INDEX_NAME).exists()
+    found = run(capsys, "find", "pooler")[1]
+    assert (
+        str(path) in found
+        and "pool-size: Keep the pool at 20: more is refused" in found
+    )
+    code, out, err = run(capsys, *ADD, "A second writer")
+    assert code == 1 and not out and "memory_note_exists" in err and "--replaces" in err
+    assert path.read_text() == text
+
+
+def test_add_replaces_a_note_and_keeps_the_old_one_out_of_ordinary_results(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = world.folder / "build-cache.md"
+    before = old.read_bytes()
+    code, out, err = run(
+        capsys, "add", "--type", "feedback", "--name", "cache-location", "--description",
+        "The build cache lives in the state folder", "--replaces", str(old), "--json",
+    )  # fmt: skip
+    answer = json.loads(out)
+    new = world.folder / "cache-location.md"
+    assert code == 0 and not err
+    assert (answer["path"], answer["replaced"], answer["scope"]) == (
+        str(new),
+        str(old),
+        "project",
+    )
+    assert Path(answer["archived"]).read_bytes() == before and not old.exists()
+    assert "  supersedes: build-cache\n" in new.read_text()
+    found = run(capsys, "find", "build", "cache")[1]
+    assert str(new) in found and str(old) not in found
+    # By name or by the path `find` printed: both name the note to replace.
+    code, out, _ = run(
+        capsys, "add", "--type", "feedback", "--name", "cache-location", "--description",
+        "Third ruling", "--replaces", "cache-location",
+    )  # fmt: skip
+    assert code == 0 and "replaced: " in out and "kept at " in out
+    assert "Third ruling" in new.read_text()
+    code, _, err = run(capsys, *ADD, "x", "--replaces", "no-such-note")
+    assert code == 1 and "memory_note_not_found" in err
+
+
+def test_add_refuses_loudly_and_writes_nothing(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Put together here, so that this file itself holds no line shaped like a credential.
+    secret = "Xk29vQmB" + "7tLp4Zs"
+    body = tmp_path / "body.md"
+    body.write_text(
+        "Connect with postgres://"
+        + "svc_reader:"
+        + secret
+        + "@db.internal.test:5432/app\n"
+    )
+    before = sorted(p.name for p in world.folder.iterdir())
+    code, out, err = run(
+        capsys, *ADD, "Where the database is", "--body-file", str(body)
+    )
+    assert code == 1 and not out
+    assert (
+        "code=memory_note_has_credential" in err
+        and "line=10" in err
+        and "pattern=token.dsn" in err
+    )
+    assert "Take the value out" in err and secret not in err
+    code, _, err = run(capsys, *ADD, "x", "--body-file", str(tmp_path / "no-such-file"))
+    assert code == 1 and "memory_body_unreadable" in err and "could not be read" in err
+    code, _, err = run(capsys, *ADD, "x", "--name", "Not/a name")
+    assert code == 1 and "paths_name_invalid" in err and "without .md" in err
+    body.write_bytes(b"\xff\xfe not text")
+    assert (
+        run(capsys, *ADD, "x", "--body-file", str(body))[2].count(
+            "memory_body_not_utf8"
+        )
+        == 1
+    )
+    (world.checkout / ".harness.toml").write_text("[memory]\nmax_note_bytes = 300\n")
+    # No more than the limit is read, and a body cut in the middle of a character is still named as too large.
+    body.write_text("é" * 400)
+    err = run(capsys, *ADD, "x", "--body-file", str(body))[2]
+    assert "memory_note_too_large" in err and "memory_body_not_utf8" not in err
+    (world.checkout / ".harness.toml").write_text(
+        '[memory]\nproject_readers = ["claude"]\n'
+    )
+    world.be("codex")
+    code, out, err = run(capsys, *ADD, "x")
+    assert (
+        code == 3 and not out and "provider=codex" in err and "--scope machine" in err
+    )
+    assert sorted(p.name for p in world.folder.iterdir()) == before
+    assert harness_cli.main(["memory", "add", "--name", "x"]) == 2
+    assert harness_cli.main(["memory", "add", "--from", "x"]) == 2
+    capsys.readouterr()
+
+
+def test_add_never_invents_a_folder_claude_does_not_read(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "elsewhere" / "new-project"
+    (other / ".git").mkdir(parents=True)
+    world.patch.chdir(other)
+    code, out, err = run(capsys, *ADD, "x")
+    assert (
+        code == 1
+        and not out
+        and "memory_store_missing" in err
+        and "--scope machine" in err
+    )
+    assert not (world.home / ".claude/projects" / stores.folder_name(other)).exists()
+
+
+def test_add_machine_wide_only_what_passes_the_private_list(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine = world.home / ".local/state/agent-harness/memory/machine/notes"
+    wide = (*ADD, "Keep the pool at 20", "--scope", "machine")
+    code, out, err = run(capsys, *wide)
+    assert (
+        code == 1
+        and "memory_private_list_required" in err
+        and "leak-denylist.txt" in err
+    )
+    private = world.home / ".config/agent-harness/leak-denylist.txt"
+    private.parent.mkdir(parents=True)
+    private.write_text("Zorblatt Industries\n")
+    world.note(
+        "client-pool", "What Zorblatt Industries asked for", "Thirty connections."
+    )
+    code, out, err = run(capsys, "add", "--scope", "machine", "--from", "client-pool")
+    assert code == 1 and "memory_note_not_shareable" in err and "Zorblatt" not in err
+    assert not list(machine.iterdir())
+    code, out, err = run(capsys, *wide)
+    assert (code, out, err) == (
+        0,
+        f"recorded: {machine / 'pool-size.md'}  (machine-wide)\n",
+        "",
+    )
+    code, out, err = run(
+        capsys,
+        "add",
+        "--scope",
+        "machine",
+        "--from",
+        str(world.folder / "release-steps.md"),
+    )
+    assert code == 0 and not err and (machine / "release-steps.md").is_file()
+    # A note that never said what type it is needs one to be recorded.
+    (world.folder / "untyped.md").write_text("Just some lines.\n")
+    untyped = ("add", "--scope", "machine", "--from", "untyped")
+    code, out, err = run(capsys, *untyped)
+    assert code == 1 and "memory_type_invalid" in err and "--type: user, " in err
+    code, out, err = run(capsys, *untyped, "--type", "reference", "--description", "x")
+    assert code == 0 and (machine / "untyped.md").is_file()
+    copied = notes.parse((machine / "release-steps.md").read_text(), stem="x")
+    assert (copied.type, copied.description) == ("project", "How a release is cut")
+    assert "Clear the cache first." in copied.body
+    assert (
+        world.folder / "release-steps.md"
+    ).is_file()  # the project note stays where it was
+    # Any caller in any project gets them.
+    (world.checkout / ".harness.toml").write_text(
+        '[memory]\nproject_readers = ["claude"]\n'
+    )
+    world.be("codex")
+    os.utime(machine, (1_700_000_000, 1_700_000_000))
+    found = run(capsys, "find", "pool", "release")[1]
+    assert (
+        "pool-size.md  (machine-wide)" in found
+        and "release-steps.md  (machine-wide)" in found
+    )
 
 
 def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:
