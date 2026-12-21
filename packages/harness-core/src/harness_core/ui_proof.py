@@ -30,7 +30,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final, NoReturn, cast
@@ -40,6 +40,7 @@ from harness_core import (
     colophon_tickets,
     files,
     fs,
+    parity,
     paths,
     radar,
     receipts,
@@ -220,13 +221,13 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
     return _parse_ui_policy(ui, path)
 
 
-def _parse_ui_policy(ui: dict[str, Any], path: Path) -> UiPolicy:
+def _parse_ui_policy(ui: dict[str, Any], path: Path, *, prefix: str = "ui") -> UiPolicy:
     defaults = UiPolicy()
 
     def bad(key: str, reason: str = "invalid_value") -> NoReturn:
         raise HarnessError(
             "workspace_policy_invalid",
-            detail={"file": path.name, "key": f"ui.{key}", "reason": reason},
+            detail={"file": path.name, "key": f"{prefix}.{key}", "reason": reason},
         )
 
     for key in ui:
@@ -377,6 +378,156 @@ def _parse_ui_policy(ui: dict[str, Any], path: Path) -> UiPolicy:
         max_console_errors=limit("max_console_errors", 50),
         auth_path_patterns=auth or defaults.auth_path_patterns,
         source=str(path),
+    )
+
+
+@dataclass(frozen=True)
+class LandingEnvironment:
+    addresses: UiPolicy
+    required: tuple[str, ...]
+    repos: dict[str, tuple[str, ...]]
+
+    def lines(self, repo: str) -> tuple[str, ...]:
+        return self.repos.get(repo, self.required)
+
+
+def _environment_error(key: str, reason: str) -> NoReturn:
+    raise workspace_policy.invalid(".harness.toml", key, reason)
+
+
+def _deployment_lines(value: object, key: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        _environment_error(key, "expected_array")
+    lines: dict[str, None] = {}
+    for i, raw in enumerate(cast(list[object], value)):
+        field = f"{key}.{i}"
+        if not isinstance(raw, str) or (
+            raw.startswith("refs/") and not raw.startswith(parity.REMOTE)
+        ):
+            _environment_error(field, "expected_remote_line")
+        line = raw.removeprefix(parity.REMOTE)
+        if (
+            "/" not in line
+            or line.endswith(("/HEAD", "."))
+            or ".." in line
+            or "@{" in line
+            or any(c in " ~^:?*[\\" or not c.isprintable() for c in line)
+            or any(
+                not part or part.startswith(".") or part.endswith(".lock")
+                for part in line.split("/")
+            )
+        ):
+            _environment_error(field, "expected_remote_line")
+        if line in lines:
+            _environment_error(field, "duplicate_line")
+        lines[line] = None
+    return tuple(lines)
+
+
+def validate_landing(section: Mapping[str, Any]) -> dict[str, LandingEnvironment]:
+    """Pure shape check. Addresses follow exactly the same rules as flat UI policy."""
+    for key in section:
+        if key != "environments":
+            _environment_error("land." + key, "unknown_key")
+    values = section.get("environments")
+    if not isinstance(values, dict) or not values:
+        _environment_error("land.environments", "expected_nonempty_table")
+    profiles: dict[str, LandingEnvironment] = {}
+    for name, value in cast(dict[str, object], values).items():
+        prefix = "land.environments." + name
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+            _environment_error("land.environments", "invalid_environment")
+        if not isinstance(value, dict):
+            _environment_error(prefix, "expected_table")
+        raw = dict(cast(dict[str, object], value))
+        requirements = _deployment_lines(
+            raw.pop("require_deployed_on", []), prefix + ".require_deployed_on"
+        )
+        overrides = raw.pop("repos", {})
+        if not isinstance(overrides, dict):
+            _environment_error(prefix + ".repos", "expected_table")
+        repos = {
+            repo: _deployment_lines(lines, prefix + ".repos." + repo)
+            for repo, lines in cast(dict[str, object], overrides).items()
+        }
+        for option in raw:
+            if option not in {"base_url", "version_url", "allowed_origins"}:
+                _environment_error(prefix + "." + option, "unknown_key")
+        if "base_url" not in raw:
+            _environment_error(prefix + ".base_url", "missing_base_url")
+        addresses = _parse_ui_policy(raw, Path(".harness.toml"), prefix=prefix)
+        origins = {_origin_of(origin) for origin in addresses.allowed_origins}
+        if len(origins) != len(addresses.allowed_origins):
+            _environment_error(prefix + ".allowed_origins", "duplicate_origin")
+        origins.add(_origin_of(addresses.base_url))
+        if addresses.version_url and _origin_of(addresses.version_url) not in origins:
+            _environment_error(prefix + ".version_url", "origin_not_allowed")
+        profiles[name] = LandingEnvironment(addresses, requirements, repos)
+    return profiles
+
+
+def validate_deployment_lines(
+    root: Path, profiles: Mapping[str, LandingEnvironment]
+) -> None:
+    """Check all declared destinations once, including overrides on sibling members."""
+    if not any(profile.required or profile.repos for profile in profiles.values()):
+        return
+    members = {repo.name: repo for repo in radar.discover_repos(root)}
+    for name, profile in profiles.items():
+        for key in profile.repos:
+            if key not in members:
+                _environment_error(
+                    f"land.environments.{name}.repos.{key}", "unknown_repository"
+                )
+        if profile.required and not members:
+            _environment_error(
+                f"land.environments.{name}.require_deployed_on", "no_repository"
+            )
+    for repo, path in members.items():
+        requested: set[str] = set()
+        refs: dict[str, str] | None = None
+        for name, profile in profiles.items():
+            field = "repos." + repo if repo in profile.repos else "require_deployed_on"
+            for index, line in enumerate(profile.lines(repo)):
+                key = f"land.environments.{name}.{field}.{index}"
+                if line in requested:
+                    _environment_error(key, "ambiguous_environment")
+                requested.add(line)
+                if refs is None:
+                    try:
+                        refs, _ = parity.ref_inventory(path)
+                    except HarnessError, OSError:
+                        _environment_error(key, "ref_inventory_unavailable")
+                if parity.REMOTE + line not in refs:
+                    _environment_error(key, "unresolved_remote_line")
+
+
+def deployment_environment(workspace: Path, repo: str, line: str) -> str:
+    """Select by destination ref name, never by its current commit."""
+    for name, profile in workspace_policy.landing_profiles(workspace).items():
+        if line.removeprefix(parity.REMOTE) in profile.lines(repo):
+            return name
+    return ""
+
+
+def resolve_environment(workspace: Path, environment: str = "") -> tuple[str, UiPolicy]:
+    policy = load_ui_policy(workspace)
+    profiles = workspace_policy.landing_profiles(workspace)
+    if not profiles:
+        return environment, policy
+    if not environment:
+        if len(profiles) != 1:
+            _environment_error("land.environments", "environment_required")
+        environment = next(iter(profiles))
+    if environment not in profiles:
+        _environment_error("land.environments." + environment, "unknown_environment")
+    addresses = profiles[environment].addresses
+    return environment, replace(
+        policy,
+        base_url=addresses.base_url,
+        allowed_origins=addresses.allowed_origins,
+        version_url=addresses.version_url,
+        version_url_joined=addresses.version_url_joined,
     )
 
 

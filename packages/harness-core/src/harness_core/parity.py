@@ -446,6 +446,22 @@ def _refs(repo: Path) -> bytes:
     )
 
 
+def ref_inventory(
+    repo: Path, inventory: bytes | None = None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count."""
+    if inventory is None:
+        inventory = _refs(repo)
+    refs: dict[str, str] = {}
+    upstreams: dict[str, str] = {}
+    for row in inventory.splitlines():
+        raw, ref, up, sym = os.fsdecode(row).split("\0")
+        if not sym:
+            refs[ref] = oid(raw)
+            upstreams[ref] = up
+    return refs, upstreams
+
+
 def _line(refs: dict[str, str], upstream: str, setting: str) -> tuple[str | None, str]:
     if setting:
         return REMOTE + setting.removeprefix(REMOTE), "config"
@@ -530,13 +546,7 @@ def _scan(
     try:
         checked_checkout(repo, main=repo)
         inventory = _refs(repo)
-        refs: dict[str, str] = {}
-        upstreams: dict[str, str] = {}
-        for row in inventory.splitlines():
-            raw, ref, up, sym = os.fsdecode(row).split("\0")
-            if not sym:
-                refs[ref] = oid(raw)
-                upstreams[ref] = up
+        refs, upstreams = ref_inventory(repo, inventory)
         trees = worktrees(repo)
         root = trees[0]
         branch = root.get("branch", "")

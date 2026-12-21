@@ -10,10 +10,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core.ui_proof import LandingEnvironment
 
 _FILENAME = ".harness.toml"
 _ALIASES = {"review": ("review", "consult"), "work": ("colophon", "work", "tickets")}
@@ -38,6 +41,9 @@ class _Invocation:
         default_factory=dict[Path, dict[str, Any]]
     )
     warnings: set[str] = field(default_factory=set[str])
+    landing: dict[Path, dict[str, LandingEnvironment]] = field(
+        default_factory=dict[Path, dict[str, "LandingEnvironment"]]
+    )
 
 
 _invocation: ContextVar[_Invocation | None] = ContextVar(
@@ -236,6 +242,7 @@ def validate(workspace: Path) -> str:
             "ui",
             "leak",
             "parity",
+            "land",
             "handoff",
             "verify",
         }
@@ -257,6 +264,8 @@ def validate(workspace: Path) -> str:
     if "leak" in doc:
         allow_private_names(workspace)
     try:
+        if "land" in doc:
+            landing_profiles(workspace)
         if "parity" in doc:
             from harness_core import parity
 
@@ -276,6 +285,23 @@ def validate(workspace: Path) -> str:
         _warn(warning)
         return warning
     return ""
+
+
+def landing_profiles(workspace: Path) -> dict[str, LandingEnvironment]:
+    """Bind the policy file's member names and local destinations once per command."""
+    from harness_core import ui_proof
+
+    section, source = section_with_source(workspace, "land")
+    if source is None:
+        return {}
+    scope = _invocation.get()
+    if scope is not None and source in scope.landing:
+        return scope.landing[source]
+    profiles = ui_proof.validate_landing(section)
+    ui_proof.validate_deployment_lines(source.parent, profiles)
+    if scope is not None:
+        scope.landing[source] = profiles
+    return profiles
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:
