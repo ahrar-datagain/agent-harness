@@ -55,6 +55,7 @@ class Comparison:
             "older_count": len(self.older),
             "older_findings": self.older,
             "format_findings": self.findings("format"),
+            "lint_findings": self.findings("lint"),
             "leak_hits": self.findings("leak"),
             "comparison_errors": self.errors,
         }
@@ -214,14 +215,15 @@ def _sensor_rows(
         )
 
 
-def _ruff(root: Path, files: list[str], tool: list[str]) -> list[Row]:
+def _ruff(
+    root: Path, files: list[str], tool: list[str], *, lint: bool = False
+) -> list[Row]:
     if not files:
         return []
     cmd = [
         *tool,
-        "format",
+        *(["check"] if lint else ["format", "--check"]),
         "--no-cache",
-        "--check",
         "--output-format=json",
         "--",
         *files,
@@ -246,6 +248,42 @@ def _ruff(root: Path, files: list[str], tool: list[str]) -> list[Row]:
     ):
         raise ValueError("incomplete formatter output")
     return cast(list[Row], rows)
+
+
+def _lint_rows(
+    root: Path,
+    files: list[str],
+    tool: list[str],
+    prefix: str,
+    aliases: dict[str, str] | None = None,
+) -> Iterable[Occurrence]:
+    allowed = set(files)
+    sources: dict[str, list[str]] = {}
+    for row in _ruff(root, files, tool, lint=True):
+        rel = Path(row["filename"]).relative_to(root).as_posix()
+        if rel not in allowed or not row.get("code"):
+            raise ValueError("unexpected lint result")
+        if rel not in sources:
+            sources[rel] = (root / rel).read_text().splitlines()
+        start = int(row["location"]["row"])
+        stop = int(row["end_location"]["row"])
+        source = "\n".join(sources[rel][start - 1 : stop]).strip()
+        key = (
+            (aliases or {}).get(rel, rel),
+            str(row["code"]),
+            str(row["message"]),
+            source,
+        )
+        yield (
+            key,
+            {
+                "category": "lint",
+                "rule": row["code"],
+                "path": prefix + rel,
+                "line": start,
+                "col": row["location"]["column"],
+            },
+        )
 
 
 def _format_rows(
@@ -446,6 +484,10 @@ def compare(
                     result.add(
                         _format_rows(parent, old, tool, prefix, aliases),
                         _format_rows(repo, py, tool, prefix),
+                    )
+                    result.add(
+                        _lint_rows(parent, old, tool, prefix, aliases),
+                        _lint_rows(repo, py, tool, prefix),
                     )
             if _base(repo) != base:
                 raise ValueError("base changed")

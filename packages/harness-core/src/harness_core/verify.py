@@ -456,9 +456,10 @@ def verify_changed(
                             [*ruff, "format", "--check", *py_files],
                         )
                     )
-                steps.append(
-                    _run_step("ruff-check", repo, ws, [*ruff, "check", *py_files])
-                )
+                if whole_tree:
+                    steps.append(
+                        _run_step("ruff-check", repo, ws, [*ruff, "check", *py_files])
+                    )
 
             pyright = _find_tool(repo, "pyright")
             if pyright and (repo / "pyproject.toml").is_file():

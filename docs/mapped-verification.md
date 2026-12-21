@@ -142,3 +142,8 @@ Check the older count even on a passing run. It describes remaining cleanup.
 A quick-check receipt is bound to the comparison. It cannot certify a
 whole-tree release check. Standalone scans and branch-landing ranges retain
 their existing behavior.
+
+Ruff lint uses the same occurrence comparison as formatting and sensors.
+Both revisions are checked. For example, removing the last use of a name
+can make an unchanged import newly unused. Such a finding still blocks.
+Reports give the rule and current location without copying the source text.

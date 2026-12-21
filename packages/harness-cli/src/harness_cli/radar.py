@@ -344,6 +344,8 @@ def _print_comparison(report: dict[str, Any]) -> None:
         print(f"  [unverified] {error}")
     for item in report["format_findings"]:
         print(f"  [ruff-format] {item['path']}:{item['line']}")
+    for item in report["lint_findings"]:
+        print(f"  [{item['rule']}] {item['path']}:{item['line']}:{item['col']}")
     for item in report["older_findings"]:
         print(
             f"  [older] {item['path']}:{item['line']} ({item.get('rule') or item.get('pattern')})"

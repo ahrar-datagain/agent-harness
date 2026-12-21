@@ -240,3 +240,30 @@ def test_current_and_legacy_receipts_are_distinct(repo: Path) -> None:
         radar.land_check(cfg, repo, actor, [target])["receipt"]["receipt_id"]
         == verified["receipt_id"]
     )
+
+
+def test_lint_anchors_come_from_both_runs(repo: Path) -> None:
+    target = _base(repo, "import os\n")
+    target.write_text("# shifted\nimport os\n")
+    for result in _checks(repo, target):
+        assert result["ok"] and result["older_count"] == 1, result
+        assert result["older_findings"][0]["rule"] == "F401"
+    target.write_text("import os\nimport sys\n")
+    for result in _checks(repo, target):
+        assert not result["ok"] and result["older_count"] == 1
+        assert [(d["rule"], d["line"]) for d in result["lint_findings"]] == [
+            ("F401", 2)
+        ]
+    target.write_text("import sys\n")
+    for result in _checks(repo, target):
+        assert not result["ok"] and result["older_count"] == 0
+
+
+def test_removing_the_use_introduces_a_lint_finding_on_an_unchanged_line(
+    repo: Path,
+) -> None:
+    target = _base(repo, "import os\n\nname = os.name\n")
+    target.write_text("import os\n")
+    for result in _checks(repo, target):
+        assert not result["ok"] and result["older_count"] == 0
+        assert result["lint_findings"][0]["rule"] == "F401"
