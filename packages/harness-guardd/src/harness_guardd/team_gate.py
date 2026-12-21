@@ -951,6 +951,12 @@ def _dispatch_policies(conf: paths.HarnessPaths) -> list[tuple[Path, Doc]]:
     return found
 
 
+def _unavailable_notice(exc: Exception) -> str:
+    codes = ("team_graph_cycle", "team_graph_missing")
+    code = exc.code if isinstance(exc, HarnessError) else None
+    return f"{UNAVAILABLE} {code}" if code in codes else UNAVAILABLE
+
+
 def _dispatch_main(provider: str, kind: str) -> None:
     """Single immutable global entrypoint for all enrolled projects (preserves Codex native trust)."""
     acp = provider == "antigravity"
@@ -1051,7 +1057,7 @@ def _dispatch_main(provider: str, kind: str) -> None:
                 if msg:
                     contexts.append(msg)
         inbox.emit("team", data, inbox.context(kind, acp, "\n".join(contexts)))
-    except Exception:
+    except Exception as exc:
         # Never deny unrelated workspaces or notify-mode policies.
         # In conflict mode, fail open with a stderr diagnostic instead of bricking edits.
         if kind == "PreToolUse":
@@ -1065,9 +1071,10 @@ def _dispatch_main(provider: str, kind: str) -> None:
                     )
                 print("{}")
         else:
-            inbox.emit(
-                "team", data, inbox.context(kind, acp, UNAVAILABLE) if matched else {}
+            result = (
+                inbox.context(kind, acp, _unavailable_notice(exc)) if matched else {}
             )
+            inbox.emit("team", data, result)
     finally:
         signal.alarm(0)
 
@@ -1204,14 +1211,14 @@ def main() -> None:
             and policy["mode"] == mode
         )
         result = handle(Store(conf, root), data, policy, provider, kind)
-    except Exception:
+    except Exception as exc:
         result = (
             {}
             if not relevant
             else (
                 inbox.deny(acp, UNAVAILABLE)
                 if kind == "PreToolUse" and mode in ("guard", "conflict")
-                else inbox.context(kind, acp, UNAVAILABLE)
+                else inbox.context(kind, acp, _unavailable_notice(exc))
             )
         )
     finally:

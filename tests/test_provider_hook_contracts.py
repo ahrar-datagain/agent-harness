@@ -295,6 +295,114 @@ def test_warm_post_tool_use_work(warm_edit: ClaudeEdit, linked: bool) -> None:
     ]
 
 
+@pytest.mark.parametrize("damage", ["cycle", "missing"])
+def test_damaged_team_hooks_keep_edits_advisory(
+    warm_edit: ClaudeEdit, damage: str
+) -> None:
+    from contextlib import closing
+
+    from harness_core import files
+    from harness_core.coordination import commands, engine
+    from harness_core.coordination.store import Store, actor_for_thread, digest
+    from harness_guardd import team_gate
+
+    cfg, _, root = warm_edit
+    store = Store(cfg, root)
+    lead = actor_for_thread("synthetic")
+    commands.initialize(store, lead, name="sample")
+    engine.execute(
+        store,
+        lead,
+        dict(
+            op="work",
+            id="private-first",
+            generation=1,
+            request="work",
+            owner=lead,
+            objective="Inspect",
+            done_when="Checked",
+        ),
+    )
+    engine.refresh(store, lead, "private-first")
+
+    # A pass kept in live validation must reach the damaged branch.
+    with closing(sqlite3.connect(store.file)) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        instance = db.execute("SELECT instance FROM project").fetchone()[0]
+        db.execute(
+            """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+            SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
+            (actor_for_thread("judge"),),
+        )
+        if damage == "cycle":
+            db.execute(
+                """INSERT INTO tasks(id,created,seq,owner,objective,done_when,cancelled,input_pins)
+                         VALUES('private-second',3,2,?,'Inspect','Checked',0,'[]')""",
+                (lead,),
+            )
+            db.execute("INSERT INTO requires VALUES ('private-second','private-first')")
+        db.execute("INSERT INTO requires VALUES ('private-first','private-second')")
+        db.commit()
+
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(cfg.home),
+        "XDG_STATE_HOME": str(cfg.state.parent),
+        "XDG_CONFIG_HOME": str(cfg.config.parent),
+        "T3CODE_THREAD_ID": "synthetic",
+    }
+    policy = team_gate.policy_file(cfg, root)
+    cfg.ensure_config_dir(policy.parent)
+    doc: dict[str, Any] = dict(
+        v=1, mode="notify", context="signals", roots=[str(root)], instance=instance
+    )
+    files.update_state(
+        policy, lambda _: {"policy": doc, "sha256": digest(doc, ensure_ascii=True)}
+    )
+
+    # The same warm edit must still use only Radar and telemetry.
+    assert len(_counted_edit(warm_edit)) == 20
+    for event in ("SessionStart", "PostToolUse"):
+        payload: dict[str, object] = {"hook_event_name": event, "cwd": str(root)}
+        if event == "PostToolUse":
+            payload.update(warm_edit.payload(), cwd=str(root))
+        entry = review_hooks.entry("radar", event, cfg.state / "radar", is_codex=False)
+        radar_result = _run_hook_subprocess(
+            str(entry.entry["hooks"][0]["command"]), payload, env, trace_imports=True
+        )
+        assert radar_result.returncode == 0, radar_result.stderr
+        out = json.loads(radar_result.stdout)["hookSpecificOutput"]
+        assert "permissionDecision" not in out
+        if event == "SessionStart":
+            assert (
+                "Team board open count unavailable."
+                in out["additionalContext"].splitlines()
+            )
+        else:
+            assert "arch.n_plus_one_loop" in out["additionalContext"]
+            assert "harness_core.coordination.view" not in _imports(radar_result)
+        command = shlex.join(
+            [
+                sys.executable,
+                "-IB",
+                "-m",
+                "harness_guardd.team_gate",
+                "--dispatch",
+                "claude",
+                event,
+            ]
+        )
+        result = _run_hook_subprocess("exec " + command, payload, env)
+        assert result.returncode == 0, result.stderr
+        notice = json.loads(result.stdout)["hookSpecificOutput"]
+        assert "permissionDecision" not in notice
+        assert (
+            notice["additionalContext"]
+            == f"{team_gate.UNAVAILABLE} team_graph_{damage}"
+        )
+        assert "private-" not in result.stdout
+
+
 @pytest.mark.skipif(
     os.environ.get("CI", "").lower() not in ("true", "1"),
     reason="The 250 ms wall-clock budget requires a controlled CI runner.",
