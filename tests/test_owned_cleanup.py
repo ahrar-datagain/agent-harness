@@ -232,3 +232,45 @@ def test_registered_link_and_physical_descendant_are_equivalent(tmp_path: Path) 
         fs.SafeDir.open(alias / "workspace/redirect", root=alias / "workspace"),
     ):
         pytest.fail("untrusted descendant was followed")
+
+
+def test_fingerprint_in_setgid_temporary_directory(
+    workspace: Path, tmp_path: Path
+) -> None:
+    parent = tmp_path / "private"
+    parent.mkdir()
+    parent.chmod(0o2700)
+    (workspace / "file").write_text("tracked\n")
+    git(workspace, "add", "--", "file")
+    git(workspace, "commit", "-qm", "fixture")
+    expected = git(workspace, "rev-parse", "HEAD^{tree}").decode().strip()
+    with patch("tempfile.tempdir", str(parent)):
+        assert (
+            receipts.compute_tree_fingerprint(workspace, ["file"]).tree_sha == expected
+        )
+    assert not list(parent.iterdir())
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_bad_temp_permissions_are_rejected_after_cleanup(
+    tmp_path: Path, recursive: bool
+) -> None:
+    import tempfile
+
+    from harness_core import fs
+
+    original = tempfile.mkdtemp
+
+    def wrong_mode(*, prefix: str, dir: Path) -> str:
+        created = original(prefix=prefix, dir=dir)
+        Path(created).chmod(0o750)
+        return created
+
+    with (
+        patch("tempfile.mkdtemp", side_effect=wrong_mode),
+        pytest.raises(HarnessError) as err,
+        fs.temporary_area("example-", parent=tmp_path, recursive=recursive),
+    ):
+        pytest.fail("unsafe permissions accepted")
+    assert err.value.code == "file_identity_changed"
+    assert not list(tmp_path.glob("example-*"))

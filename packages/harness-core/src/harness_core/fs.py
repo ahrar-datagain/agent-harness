@@ -202,17 +202,22 @@ def temporary_area(
     base = parent or Path(tempfile.gettempdir())
     with SafeDir.open(base, root=base) as owner:
         path = Path(tempfile.mkdtemp(prefix=prefix, dir=owner.path))
-        created = owner.info(path.name, directory=True)
-        if created is None or stat.S_IMODE(created.st_mode) != 0o700:
-            raise HarnessError("file_identity_changed", paths=[path])
+        created = None
+        admitted = False
         try:
+            created = owner.info(path.name, directory=True)
+            # A setgid parent can pass its group and setgid bit to private children.
+            if created is None or created.st_mode & 0o777 != 0o700:
+                raise HarnessError("file_identity_changed", paths=[path])
             with SafeDir.open(path, root=owner.path, expected=created) as area:
+                admitted = True
                 yield area
         finally:
-            if recursive:
-                owner.remove_tree(path.name, created)
-            else:
-                owner.remove_empty(path.name, created)
+            if created is not None:
+                if recursive and admitted:
+                    owner.remove_tree(path.name, created)
+                else:
+                    owner.remove_empty(path.name, created)
 
 
 @dataclass(frozen=True)
