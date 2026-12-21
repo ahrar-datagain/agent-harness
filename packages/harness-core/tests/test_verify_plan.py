@@ -49,7 +49,9 @@ def test_each_repo_owns_its_mapped_tests(
     ]
     cfg, actor = paths.resolve(), radar.current_actor()
     first = verify.verify_changed(cfg, ws, actor, targets)
-    assert first["ok"] and not first["cached"], first["steps"]
+    assert first["ok"] and not first["cached"], [
+        step["output"] for step in first["steps"] if not step["ok"]
+    ]
     assert {
         s["repo"] for s in first["steps"] if s["name"] in ("pytest-mapped", "node-test")
     } == {"frontend", "backend"}

@@ -59,6 +59,13 @@ cases do not. Unsupported runtimes that never report completion or per-file
 execution leave the selection unverified. The ordinary spec reporter still
 supplies test diagnostics.
 
+CI reads the repository's Node line from `.node-version`. The mapped runner
+supports Node 22 from 22.10.0 onward, Node 24 and Node 26. It reports the
+selected executable and version. Under process isolation it counts a pass
+only from the file's own summary. Without isolation it uses completed cases
+with source locations. Empty modules and skipped-only files do not qualify.
+Pyright may use its bundled Node independently of this selection.
+
 ## Mapping a source file to shared tests
 
 The workspace owner can map a source file to tests whose names differ.

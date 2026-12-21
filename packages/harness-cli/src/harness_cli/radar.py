@@ -662,8 +662,9 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(f"    fix: {sf['fix']}")
         for step in steps:
             mark = step.get("status", "passed" if step["ok"] else "failed")
+            runtime = f" {step['runtime']}" if step.get("runtime") else ""
             print(
-                f"  [{mark}] {step['repo']} / {step['name']} ({step['duration_ms']}ms)"
+                f"  [{mark}] {step['repo']} / {step['name']} ({step['duration_ms']}ms){runtime}"
             )
             if not step["ok"] and step["output"]:
                 for ln in str(step["output"]).splitlines()[:15]:

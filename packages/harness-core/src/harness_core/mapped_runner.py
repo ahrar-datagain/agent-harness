@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -10,7 +11,7 @@ import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +32,7 @@ class StepResult:
     active_file: str = ""
     idle_seconds: float | None = None
     plan_hash: str = ""
+    runtime: str = ""
 
     @property
     def ok(self) -> bool:
@@ -237,7 +239,42 @@ def run_node(
         "--",
         *tests,
     ]
-    return _run("node-test", repo, label, cmd, tests, idle, project_env(repo))
+    env = project_env(repo)
+    # Check the selected executable, which can differ between sibling projects.
+    probe = _run(
+        "node-version", repo, label, [command[0], "--version"], [], idle, env.copy()
+    )
+    if not probe.ok:
+        return replace(
+            probe, name="node-test", runtime=f"Node unavailable at {command[0]}"
+        )
+    version = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", probe.output)
+    found = probe.output if version else "unknown version"
+    runtime = f"Node {found} at {command[0]}"
+    numbers = tuple(map(int, version.groups())) if version else (0, 0, 0)
+    if numbers < (22, 10, 0) or numbers[0] not in (22, 24, 26):
+        return replace(
+            probe,
+            name="node-test",
+            status="unverified",
+            runtime=runtime,
+            output=f"Found {runtime}. Mapped tests need Node 22.10.0+ on 22.x, 24.x or 26.x.",
+        )
+    inline_flags = {"--test-isolation=none", "--experimental-test-isolation=none"}
+    env["HARNESS_NODE_INLINE"] = "1" if inline_flags.intersection(command) else "0"
+    if numbers[0] == 22:
+        cmd = [
+            "--experimental-test-isolation=none"
+            if item == "--test-isolation=none"
+            else item
+            for item in cmd
+        ]
+    result = _run("node-test", repo, label, cmd, tests, idle, env)
+    return replace(
+        result,
+        runtime=runtime,
+        duration_ms=round(result.duration_ms + probe.duration_ms, 1),
+    )
 
 
 def _run(
@@ -307,6 +344,8 @@ def _run(
             "timeout",
             f"No progress for {idle:g}s during {progress.phase} {progress.file}".rstrip(),
         )
+    if name == "node-version":
+        return result("unavailable_runner" if child.returncode else "passed")
     if progress.phase != "finished" or progress.pending:
         return result(
             "unverified",
