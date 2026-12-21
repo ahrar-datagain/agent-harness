@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import gc, paths, radar, sensors, verify
+from harness_core import gc, parity, paths, radar, sensors, verify
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -56,13 +56,19 @@ def run_radar(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
+    cli.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 3 on unowned leftovers or collisions.",
+    )
     sub = cli.add_subparsers(dest="action")
 
-    sub.add_parser(
+    status_p = sub.add_parser(
         "status",
         parents=[sub_common],
         help="Show active threads, claimed files, collisions, drift, and dirty hotspots.",
     )
+    status_p.add_argument("--check", dest="sub_check", action="store_true")
     who_p = sub.add_parser(
         "who",
         parents=[sub_common],
@@ -153,6 +159,9 @@ def run_radar(argv: Sequence[str]) -> int:
     ws_arg = getattr(opts, "sub_workspace", None) or opts.workspace
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
 
+    check = bool(opts.check or getattr(opts, "sub_check", False))
+    if check and action != "status":
+        cli.error("--check applies to radar status only")
     if action == "hooks":
         hook_opts = argparse.Namespace(
             action=opts.hook_action,
@@ -289,10 +298,12 @@ def run_radar(argv: Sequence[str]) -> int:
     # status / who (no paths)
     snap = radar.snapshot(config, ws, self_thread=actor.thread_id)
     if as_json:
+        if not check:
+            snap["leftovers"] = parity.display_snapshot(snap["leftovers"])
         print(json.dumps(snap))
     else:
         print(radar.format_radar_text(snap))
-    return 3 if snap["collisions"] or not snap["leftovers"]["ready"] else 0
+    return 3 if check and (snap["collisions"] or not snap["leftovers"]["ready"]) else 0
 
 
 def run_brief(argv: Sequence[str]) -> int:
@@ -320,6 +331,7 @@ def run_brief(argv: Sequence[str]) -> int:
         quiet_if_clean=opts.quiet_if_clean,
     )
     if opts.json:
+        data["leftovers"] = parity.display_snapshot(data["leftovers"])
         print(json.dumps({"brief": text, "snapshot": data}))
     elif text:
         print(text)
@@ -624,6 +636,11 @@ def run_gc(argv: Sequence[str]) -> int:
         action="store_true",
         help="Safely remove expired claims, dead >24h git locks, open=0 stale scratch dirs, and (with --worktrees/--branches) merged worktrees/branches.",
     )
+    cli.add_argument(
+        "--check",
+        action="store_true",
+        help="Also exit 3 on drift from the cached remote line.",
+    )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -634,8 +651,11 @@ def run_gc(argv: Sequence[str]) -> int:
         apply=opts.fix,
         include_worktrees=opts.worktrees,
         include_branches=opts.branches,
+        check_parity=opts.check,
     )
     if opts.json:
+        if not opts.check:
+            report["leftovers"] = parity.display_snapshot(report["leftovers"])
         print(json.dumps(report))
     else:
         print(gc.format_gc_text(report))

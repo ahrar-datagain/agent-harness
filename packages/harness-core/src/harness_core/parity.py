@@ -4,23 +4,34 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import time
 import tomllib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any, cast
 
 from harness_core import paths, radar
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines, oid
+from harness_core.processes import finish_group
 
 type Row = dict[str, Any]
 PROTECTED_BRANCHES = frozenset(
     {"main", "master", "qa", "shared-line", "develop", "production", "prod"}
 )
 REMOTE = "refs/remotes/"
+DEFAULT_REGENERABLE_DIRS = (
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+)
+DEFAULT_DISPLAY_LIMIT = 20
 
 
 def validate_parity(section: Mapping[str, Any]) -> Row:
@@ -28,7 +39,7 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
         raise HarnessError("parity_config_invalid", detail={"key": key})
 
     for key in section:
-        if key not in {"line", "enforce", "repos"}:
+        if key not in {"line", "enforce", "repos", "regenerable_dirs", "display_limit"}:
             bad("parity." + key)
     if type(section.get("enforce", True)) is not bool:
         bad("parity.enforce")
@@ -48,7 +59,29 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
             and not v.startswith(REMOTE)
         ):
             bad(key)
-    return {"enforce": True, "repos": {}, **section}
+    limit = section.get("display_limit", DEFAULT_DISPLAY_LIMIT)
+    if type(limit) is not int or limit <= 0:
+        bad("parity.display_limit")
+    names = section.get("regenerable_dirs", list(DEFAULT_REGENERABLE_DIRS))
+    if not isinstance(names, list):
+        bad("parity.regenerable_dirs")
+    for value in cast(list[Any], names):
+        if (
+            not isinstance(value, str)
+            or not value
+            or value.strip() != value
+            or value in {".", "..", ".git"}
+            or any(ch in value for ch in "/\\*?[]")
+            or not value.isprintable()
+        ):
+            bad("parity.regenerable_dirs")
+    return {
+        "enforce": True,
+        "repos": {},
+        "display_limit": limit,
+        "regenerable_dirs": names,
+        **section,
+    }
 
 
 def policy(ws: Path) -> Row:
@@ -116,6 +149,68 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
     return result
 
 
+def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
+    """Pipe the patch stream directly between Git processes, retaining only IDs."""
+    env = {
+        **os.environ,
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    deadline = time.monotonic() + 120
+    with TemporaryFile() as revisions:
+        revisions.write(lines(commits))
+        revisions.seek(0)
+        diff = subprocess.Popen(
+            [
+                "git",
+                "diff-tree",
+                "--stdin",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--full-index",
+                "-p",
+            ],
+            cwd=repo,
+            env=env,
+            stdin=revisions,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        assert diff.stdout is not None
+        try:
+            digest = subprocess.Popen(
+                ["git", "patch-id", "--stable"],
+                cwd=repo,
+                env=env,
+                stdin=diff.stdout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                diff.stdout.close()
+                ids, _ = digest.communicate(timeout=max(0, deadline - time.monotonic()))
+                if (
+                    diff.wait(timeout=max(0, deadline - time.monotonic()))
+                    or digest.returncode
+                ):
+                    raise HarnessError("parity_patch_failed")
+                return ids
+            finally:
+                finish_group(digest)
+                if digest.stdout:
+                    digest.stdout.close()
+        except subprocess.TimeoutExpired as exc:
+            raise HarnessError("parity_patch_timeout") from exc
+        finally:
+            diff.stdout.close()
+            finish_group(diff)
+
+
 def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     """Compare each linear topic against the line *after its own fork*, in bulk."""
     if not tips:
@@ -145,11 +240,7 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
     starts = sorted({forks[t] for t in tips if t in forks and forks[t] != base})
     if not starts:
         return set()
-    common = (
-        starts[0]
-        if len(starts) == 1
-        else oid(read(repo, "merge-base", "--octopus", *starts).decode().strip())
-    )
+    common = oid(read(repo, "merge-base", "--octopus", base, *starts).decode().strip())
     upstream: dict[str, list[str]] = {}
     for row in (
         read(repo, "rev-list", "--parents", "--topo-order", common + ".." + base, "--")
@@ -167,20 +258,9 @@ def patch_matches(repo: Path, base: str, tips: set[str]) -> set[str]:
             excluded[parent] |= excluded[c]
     changes = sorted(c for c in graph if forks.get(c) in bits)
     changes.extend(c for c, ps in upstream.items() if len(ps) == 1)
-    diffs = read(
-        repo,
-        "diff-tree",
-        "--stdin",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--full-index",
-        "-p",
-        data=lines(changes),
-    )
     ids: dict[str, str] = {}
     available = defaultdict[str, int](int)
-    for row in read(repo, "patch-id", "--stable", data=diffs).decode().splitlines():
+    for row in _patch_ids(repo, changes).decode().splitlines():
         patch, commit = row.split()
         if commit in upstream:
             available[patch] |= ~excluded[commit]
@@ -220,14 +300,16 @@ def _line(refs: dict[str, str], upstream: str, setting: str) -> tuple[str | None
     return None, "missing"
 
 
-def dirty_entries(repo: Path, *, ignored: bool = False) -> list[tuple[str, str]]:
+def dirty_entries(
+    repo: Path, *, ignored: bool = False, directories: bool = False
+) -> list[tuple[str, str]]:
     flags = ["--ignored=matching"] if ignored else []
     raw = read(
         repo,
         "status",
         "--porcelain=v1",
         "-z",
-        "-uall",
+        "-unormal" if directories else "-uall",
         "--no-renames",
         "--ignore-submodules=none",
         *flags,
@@ -279,6 +361,7 @@ def _scan(
                 "code": "parity_" + code,
                 "repo": name,
                 "paths": list(items),
+                "display_limit": settings["display_limit"],
                 "next_command": command,
                 "count": len(items) if count is None else count,
                 "message": message,
@@ -477,7 +560,7 @@ def _scan(
             checkout = str(path if not prefix else path.parent)
             if idx and advisory:
                 continue
-            entries = dirty_entries(path) if not missing else []
+            entries = dirty_entries(path, directories=advisory) if not missing else []
             for rel, code in entries:
                 key = checkout, prefix + rel
                 claimed = owners.get(key, [])
@@ -637,7 +720,7 @@ def leftovers_snapshot(
                 ),
             }
         )
-        settings = {"enforce": True, "repos": {}}
+        settings = validate_parity({})
     if claims is None or lease_minutes is None:
         claims, cfg = radar.active_claims(config, ws, now=ts, include_expired=True)
         lease_minutes = int(cfg["lease_minutes"])
@@ -677,6 +760,9 @@ def leftovers_snapshot(
         "workspace": str(workspace),
         "canonical_workspace": str(ws),
         "enforce": settings["enforce"],
+        "display_limit": settings["display_limit"],
+        "regenerable_dirs": settings["regenerable_dirs"],
+        "compact_directories": advisory,
         "ready": not issues and not advisory,
         "complete": not advisory and not any(i["code"] in incomplete for i in issues),
         "issues": issues,
@@ -686,7 +772,7 @@ def leftovers_snapshot(
 
 def describe(issue: Row, *, full: bool = False) -> str:
     paths_list = cast(list[str], issue["paths"])
-    sample = paths_list if full else paths_list[:3]
+    sample = paths_list if full else paths_list[: issue.get("display_limit", 3)]
     return " ".join(
         x
         for x in (
@@ -694,6 +780,9 @@ def describe(issue: Row, *, full: bool = False) -> str:
             issue["code"],
             str(issue["count"]),
             ", ".join(repr(p) for p in sample),
+            f"({len(paths_list) - len(sample)} more)"
+            if len(paths_list) > len(sample)
+            else "",
             issue["message"],
         )
         if x
@@ -747,3 +836,51 @@ def checkout_idle(root: Path) -> bool:
         x[:1].islower() or x[:1] == b"S"
         for x in read(root, "ls-files", "-v", "-z").split(b"\0")
     )
+
+
+def display_snapshot(snapshot: Row) -> Row:
+    """Limit presentation only. Callers making decisions retain every exact path."""
+    limit = int(snapshot["display_limit"])
+
+    def issue_row(issue: Row) -> Row:
+        return {
+            **issue,
+            "paths": issue["paths"][:limit],
+            "omitted_paths": max(0, len(issue["paths"]) - limit),
+        }
+
+    def repo_row(repo: Row) -> Row:
+        return {
+            **repo,
+            "dirty_count": len(repo["dirty"]),
+            "dirty": repo["dirty"][:limit],
+            "omitted_dirty": max(0, len(repo["dirty"]) - limit),
+            "issues": [issue_row(i) for i in repo["issues"]],
+        }
+
+    return {
+        **snapshot,
+        "repos": [repo_row(r) for r in snapshot["repos"]],
+        "issues": [issue_row(i) for i in snapshot["issues"]],
+    }
+
+
+def cleanup_contents(
+    root: Path, regenerable_dirs: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """Git removes ignored files too. Only allow actual ignored build directories."""
+    generated: set[str] = set()
+    protected: list[str] = []
+    allowed = set(regenerable_dirs)
+    for path, code in dirty_entries(root, ignored=True):
+        if code == "!!":
+            parts = path.split("/")[:-1]
+            match = next((i for i, name in enumerate(parts) if name in allowed), None)
+            if match is not None:
+                directory = "/".join(parts[: match + 1])
+                target = root / directory
+                if target.is_dir() and target.resolve() == target:
+                    generated.add(directory)
+                    continue
+        protected.append(path)
+    return sorted(generated), protected

@@ -813,7 +813,9 @@ def active_claims(
     ], cfg
 
 
-def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
+def git_repo_status(
+    repo: Path, workspace: Path, *, directories: bool = False
+) -> RepoStatus:
     """Capture branch, worktree flag, and dirty paths for one repo."""
     ws = workspace.resolve()
     rp = repo.resolve()
@@ -834,7 +836,7 @@ def git_repo_status(repo: Path, workspace: Path) -> RepoStatus:
                 "-b",
                 "--ignore-submodules=dirty",
                 "--no-renames",
-                "-uall",
+                "-unormal" if directories else "-uall",
             ],
             capture_output=True,
             timeout=5,
@@ -997,14 +999,16 @@ def _read_team_context(
         conn.close()
 
 
-def _all_repo_statuses(workspace: Path) -> list[RepoStatus]:
+def _all_repo_statuses(
+    workspace: Path, *, directories: bool = False
+) -> list[RepoStatus]:
     """Scan all discovered repos in parallel when a workspace has nested repositories."""
     repos = discover_repos(workspace)
     if len(repos) <= 1:
-        return [git_repo_status(r, workspace) for r in repos]
+        return [git_repo_status(r, workspace, directories=directories) for r in repos]
 
     def _scan(repo: Path) -> RepoStatus:
-        return git_repo_status(repo, workspace)
+        return git_repo_status(repo, workspace, directories=directories)
 
     with ThreadPoolExecutor(max_workers=min(4, len(repos))) as pool:
         return list(pool.map(_scan, repos))
@@ -1264,7 +1268,9 @@ def snapshot(
         "unclaimed_dirty_count": len(unclaimed_dirty),
         "unclaimed_top_areas": [
             {"area": area, "count": count}
-            for area, count in unclaimed_groups.most_common(6)
+            for area, count in unclaimed_groups.most_common(
+                min(6, inventory["display_limit"])
+            )
         ],
         "threads": threads_summary,
         "collisions": collisions,
@@ -2295,7 +2301,7 @@ def _recent_shell_dirty_paths(
     claims, _ = active_claims(config, ws, now=int(ts))
     peer_claimed = {c.path for c in claims if c.thread_id != actor.thread_id}
     recent: list[tuple[float, str]] = []
-    for repo in _all_repo_statuses(ws):
+    for repo in _all_repo_statuses(ws, directories=True):
         for entry in repo.dirty:
             if entry.path in peer_claimed:
                 continue

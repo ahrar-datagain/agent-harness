@@ -20,7 +20,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness radar` — Live git-aware cross-worktree claims, collisions, and advisory hooks
 - `harness work [start|status|spec|prove|waive|context|handoff|verify|submit|land|done|sync|config]` — Unified Colophon work-item lifecycle with versioned acceptance contracts, structural Context Pack, offline sync, and proof-gated completion
 - `harness verify [PATH ...]` (alias: `verify-changed`) — Fast path-scoped sensors + lint + typecheck + mapped tests with Tree-SHA receipts and 1x flaky-test quarantine retry
-- `harness land [check PATH ... | <branch> --apply --cleanup --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
+- `harness land [check PATH ... | --ff-only --apply | <branch> --apply [--keep] --check-callers --require-proof --require-walkthrough]` (alias: `land-check`) — Pre-landing check & Lead landing pipeline with receipt reuse, Alembic re-chaining, and safe post-land cleanup
 - `harness lock [status|list|acquire|release|prune]` — Atomic cross-worktree singleton resource locks
 - `harness migration [status|list|next|release|mark-landed]` — Atomic cross-worktree Alembic revision slot allocator
 - `harness doctor [--workspace PATH] [--fix]` — Environment, skills, T3 bridge, and workspace readiness audit
@@ -62,6 +62,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 
 ## Deep Docs (Load On Demand)
 
+- Readiness, cleanup and local landing: [docs/parity.md](docs/parity.md)
 - Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
 - T3 delivery bridge: [integrations/t3-delivery/README.md](integrations/t3-delivery/README.md)
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)

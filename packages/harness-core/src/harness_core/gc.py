@@ -356,8 +356,15 @@ def cleanup_worktrees_and_branches(
                         or "locked" in live
                     ):
                         reason = "source_advanced"
-                    elif not parity.safe_checkout(path, include_ignored=True):
-                        reason = "dirty_worktree"
+                    elif not parity.checkout_idle(path):
+                        reason = "busy_worktree"
+                    elif (
+                        contents := parity.cleanup_contents(
+                            path, snap["regenerable_dirs"]
+                        )
+                    )[1]:
+                        wt = {**wt, "retained_paths": contents[1]}
+                        reason = "ignored_or_dirty_content"
                     elif parity.read(
                         root, "rev-parse", "HEAD" if landed else repo["line"]
                     ).decode().strip() != (
@@ -366,7 +373,9 @@ def cleanup_worktrees_and_branches(
                         reason = "base_advanced"
                     else:
                         parity.read(root, "worktree", "remove", "--", str(path))
-                        report["removed_worktrees"].append(wt)
+                        report["removed_worktrees"].append(
+                            {**wt, "removed_ignored_dirs": contents[0]}
+                        )
                         if (
                             root != ws
                             and path.name == root.name
@@ -440,6 +449,7 @@ def run_gc(
     apply: bool = False,
     include_worktrees: bool = False,
     include_branches: bool = False,
+    check_parity: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: float | None = None,
 ) -> dict[str, Any]:
@@ -556,14 +566,30 @@ def run_gc(
         + (1 if int(snap["unclaimed_dirty_count"]) >= 20 else 0)
     )
     return {
-        "ok": inventory["ready"]
+        "ok": (not check_parity or inventory["ready"])
+        and not any(
+            i["code"]
+            in (
+                "parity_scan_failed",
+                "parity_config_invalid",
+                "parity_changed_during_scan",
+            )
+            for i in inventory["issues"]
+        )
         and (
             issues == 0
             or (
                 apply
                 and not rule_bloat
                 and not any(not i.get("removed") for i in shm_items)
-                and not (wt_branch_report and wt_branch_report["skipped_folders"])
+                and not (
+                    wt_branch_report
+                    and (
+                        wt_branch_report["skipped_folders"]
+                        or wt_branch_report["skipped_worktrees"]
+                        or wt_branch_report["skipped_branches"]
+                    )
+                )
             )
         ),
         "leftovers": inventory,
@@ -579,6 +605,28 @@ def run_gc(
         "worktrees_and_branches": wt_branch_report,
         "cleaned": cleaned,
     }
+
+
+def cleanup_details(wb: dict[str, Any]) -> list[str]:
+    """Explain exactly what build output was removed and what was preserved."""
+    lines: list[str] = []
+    for removed in wb.get("removed_worktrees", []):
+        if removed.get("removed_ignored_dirs"):
+            lines.append(
+                f"  Removed ignored build directories under {removed['path']!r}: {removed['removed_ignored_dirs']!r}"
+            )
+    for name in ("skipped_branches", "skipped_worktrees"):
+        for item in wb.get(name, []):
+            if item.get("retained_paths"):
+                lines.append(f"  Protected files {item['retained_paths']!r}")
+            lines.append(
+                f"  Retained {item['repo']} {item.get('path') or item['branch']} ({item['skip_reason']})"
+            )
+    for folder in wb.get("skipped_folders", []):
+        lines.append(
+            f"  Task folder left behind: {folder!r}. Review with checkout-audit."
+        )
+    return lines
 
 
 def format_gc_text(report: dict[str, Any]) -> str:
@@ -635,21 +683,14 @@ def format_gc_text(report: dict[str, Any]) -> str:
                 lines.append(
                     f"    - {b['repo']}: {b['branch']} (merged into {b['base_ref']}){active}"
                 )
-        for name in ("skipped_branches", "skipped_worktrees"):
-            for item in wb.get(name, []):
-                lines.append(
-                    f"  Retained {item['repo']} {item.get('path') or item['branch']} ({item['skip_reason']})"
-                )
-        for folder in wb.get("skipped_folders", []):
-            lines.append(
-                f"  Task folder left behind: {folder!r}. Review with checkout-audit."
-            )
+        lines.extend(cleanup_details(wb))
     if report["cleaned"]:
         lines.append("  Cleaned:")
         for c in report["cleaned"]:
             lines.append(f"    * {c}")
     elif not any(
         [
+            report["leftovers"]["issues"],
             report["expired_radar_claims"],
             report.get("expired_watchdog_slots"),
             locks,

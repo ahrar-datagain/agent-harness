@@ -1123,6 +1123,7 @@ def land_branch(
                 landed_branch_oid=source_sha,
                 landed_head_oid=landed_sha,
             )
+            warnings.extend(gc.cleanup_details(cleanup_report))
             if (
                 not cleanup_report["deleted_branches"]
                 or any(

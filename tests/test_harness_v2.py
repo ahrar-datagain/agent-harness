@@ -277,7 +277,7 @@ def test_shell_write_autoclaim_session_end_hygiene_and_radar_cli(
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))  # type: ignore[attr-defined]
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # type: ignore[attr-defined]
     monkeypatch.setenv("HOME", str(tmp_path))  # type: ignore[attr-defined]
-    assert cli_main(["radar", "status", "--workspace", str(repo), "--json"]) == 3
+    assert cli_main(["radar", "status", "--workspace", str(repo), "--json"]) == 0
     out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert out["workspace"] == str(repo.resolve())
     assert (

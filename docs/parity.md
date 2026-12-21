@@ -1,0 +1,72 @@
+# Workspace readiness and local landing
+
+Run `harness radar --workspace .` to see the workspace. Add `--check` when a
+script should stop on drift, missing evidence or conflicting claims. A plain
+`harness gc` retains its existing hygiene checks. Add `--check` to include
+parity in its exit status. `harness doctor --workspace .` always checks readiness.
+Exit 3 means action is required. All comparisons use local Git refs. Refresh
+those refs separately before relying on them for a release.
+
+A current Radar claim indicates a lease for a path in one checkout. It
+does not establish that a process is running. An old claim without checkout
+identity cannot account for two copies of the same file. Age is estimated
+from file modification time and can be unknown for a deletion. Run the
+[checkout audit](../skills/checkout-audit/SKILL.md) before reconciling local
+work. The harness never pushes, discards uncommitted changes or drops stashes.
+
+## Settings
+
+The following example selects a default cached remote line and overrides
+one sibling repository. Omit the line to use the current branch's remote
+upstream, then the first cached origin/qa, origin/main or origin/master.
+
+```toml
+[parity]
+enforce = true
+line = "origin/main"
+display_limit = 20
+regenerable_dirs = [".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"]
+
+[parity.repos]
+api = "origin/qa"
+```
+
+Unknown keys and unresolved explicit refs are errors. An absent remote is
+informational. A remote with an unpublished line requires a push by the lead.
+Disabling enforcement changes the close gate only. It never makes a dirty
+workspace ready or grants permission to clean a checkout.
+
+The display limit bounds examples per list. Totals and closure checks still
+use all paths. Hooks summarize untracked directories. A full status walk
+visits every untracked path, while the number of Git processes is independent
+of the number of paths and branch names. Each linked checkout needs its own
+status read.
+
+The example shows the default list of rebuildable directory names. A list
+in the workspace replaces the defaults. Add a directory only if **all** its
+ignored contents can be regenerated. Use an empty list to preserve all ignored
+content. Arbitrary patterns and paths are rejected.
+
+## Local integration
+
+Use `harness land SOURCE` for preflight, then `harness land SOURCE --apply`.
+Specify `--repo NAME` in a multi-repository workspace. The source may be a
+local branch or its linked checkout. Cleanup is the default. `--cleanup`
+remains accepted. Use `--keep` to land the committed work while its author
+continues in the source checkout.
+
+A clean behind root catches up by fast-forward. Use
+`harness land --ff-only --apply` to catch up without a source. Resolve
+divergence, staged edits and operations in progress before applying. Other
+writers can retain unrelated unstaged edits during integration. The entire
+incoming range must avoid their paths, even paths reverted later in the range.
+
+`APPLIED_PUSH_REQUIRED` means the commits are in local HEAD. The lead reviews
+the reported push command and pushes after authorization. With `--work`,
+the command exits 3 while publication is pending. Do not apply twice. Run
+the reported work command after publication and required verification.
+
+`doctor --workspace . --fix` can remove unused branches and clean linked
+checkouts already contained in the cached line. Patch equivalence alone
+does not permit automatic deletion. Review retained content, claims and
+failed cleanup in the report before retrying.

@@ -65,7 +65,7 @@ def test_drift_is_required(
     git(repo, "update-ref", LINE, new)
     (repo / "a").write_text("dirty\n")
     os.utime(repo / "a", (1700000000, 1700000000))
-    code = harness_cli.main(["radar", "--json", "--workspace", str(repo)])
+    code = harness_cli.main(["radar", "--check", "--json", "--workspace", str(repo)])
     report = json.loads(capsys.readouterr().out)
     assert code == 3
     summary = report["leftovers"]["repos"][0]
@@ -406,3 +406,124 @@ def test_process_count_per_physical_checkout(
         counts.append(proc.call_count)
     print("worktrees 1 vs 4", counts)
     assert counts[1] - counts[0] == 3
+
+
+@pytest.mark.parametrize("kind", ["default", "custom", "private"])
+def test_regenerable_ignored_content(
+    cfg: paths.HarnessPaths, tmp_path: Path, kind: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    if kind == "custom":
+        commit(repo, ".harness.toml", '[parity]\nregenerable_dirs=["generated"]')
+        git(repo, "update-ref", LINE, "HEAD")
+    git(repo, "worktree", "add", "-qb", "patch", str(wt))
+    commit(wt, "b", "feature")
+    directory = {"default": ".venv", "custom": "generated", "private": "personal"}[kind]
+    (repo / ".git/info/exclude").write_text(directory + "/\n")
+    (wt / directory).mkdir()
+    file = wt / directory / "one"
+    file.write_text("test")
+    result = land.land_branch(cfg, repo, ACTOR, str(wt), apply=True)
+    assert result["applied"] and result["ok"] == (kind != "private"), result
+    if kind == "private":
+        assert file.read_text() == "test" and "personal" in str(
+            result["cleanup"]["skipped_worktrees"]
+        )
+    else:
+        assert not wt.exists() and directory in str(
+            result["cleanup"]["removed_worktrees"]
+        )
+
+
+def test_cli_inspection_and_check_are_distinct(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    commit(repo, "local", "not published")
+    for cmd in ("radar", "gc"):
+        common = [cmd, "--workspace", str(repo), "--json"]
+        assert harness_cli.main(common) == 0
+        assert not json.loads(capsys.readouterr().out)["leftovers"]["ready"]
+        assert harness_cli.main([*common, "--check"]) == 3
+        assert not json.loads(capsys.readouterr().out)["leftovers"]["ready"]
+
+
+def test_directory_sampling_and_hook_cost(
+    cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    commit(repo, ".harness.toml", "[parity]\ndisplay_limit=3")
+    git(repo, "update-ref", LINE, "HEAD")
+    (repo / "scratch").mkdir()
+    for count in (1, 1000):
+        for i in range(count):
+            (repo / "scratch" / str(i)).write_text("extra")
+        assert harness_cli.main(["radar", "--json", "--workspace", str(repo)]) == 0
+        inventory = json.loads(capsys.readouterr().out)["leftovers"]
+        r = inventory["repos"][0]
+        assert r["dirty_count"] == count and len(r["dirty"]) == min(count, 3)
+        assert r["omitted_dirty"] == max(0, count - 3)
+        issue = next(
+            i for i in inventory["issues"] if i["code"] == "parity_unowned_dirty"
+        )
+        assert issue["count"] == count and len(issue["paths"]) == min(3, count)
+        assert len(snapshot(cfg, repo)["repos"][0]["dirty"]) == count
+        hook = radar.snapshot(cfg, repo, advisory=True, include_scratch=False)
+        assert (
+            hook["dirty_total"] == 1
+            and hook["leftovers"]["compact_directories"] is True
+        )
+
+
+def test_distinct_patch_comparisons_are_batched(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    start = git(repo, "rev-parse", "HEAD")
+    commit(repo, "file-0", "change")
+    git(repo, "update-ref", LINE, "HEAD")
+    counts: list[int] = []
+    for first, end in [(0, 1), (1, 250)]:
+        records = "".join(
+            f"commit refs/heads/topic-{i}\ncommitter Writer <writer@example.org> 1600000000 +0000\ndata 4\ntest\nfrom {start}\nM 100644 inline file-{i}\ndata 7\nchange\n\n"
+            for i in range(first, end)
+        )
+        git(repo, "fast-import", "--quiet", data=records)
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as proc:
+            inventory = snapshot(cfg, repo)
+        counts.append(proc.call_count)
+        assert inventory["complete"]
+        topics = {
+            b["branch"]: b["merge_kind"]
+            for b in inventory["repos"][0]["branches"]
+            if b["branch"].startswith("topic-")
+        }
+        assert len(topics) == end
+        assert topics["topic-0"] == "advisory_patch_equivalent"
+        assert sum(kind == "unmerged" for kind in topics.values()) == end - 1
+    print("patches at 1 vs 250 distinct tips", counts)
+    assert counts[0] == counts[1]
+
+
+def test_cleanup_directory_policy_is_literal(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    (repo / ".git/info/exclude").write_text(".venv\nother\nnode_modules\n")
+    (repo / ".venv").mkdir()
+    (repo / ".venv/test").write_text("rebuild")
+    (repo / "other").write_text("keep")
+    (repo / "node_modules").symlink_to(tmp_path)
+    generated, held = parity.cleanup_contents(repo, parity.DEFAULT_REGENERABLE_DIRS)
+    assert generated == [".venv"] and set(held) == {"node_modules", "other"}
+    path = repo / ".harness.toml"
+    for entry in (
+        "regenerable_dirs=['..']",
+        "regenerable_dirs=['*']",
+        "regenerable_dirs=['build/temp']",
+        "display_limit=false",
+        "display_limit=-1",
+    ):
+        path.write_text("[parity]\n" + entry)
+        assert not snapshot(cfg, repo)["complete"]
