@@ -231,9 +231,12 @@ def seed_work(ws: Path, n: int) -> None:
         )
 
 
-@pytest.mark.parametrize(("items", "criteria"), [(1, 1), (1, 1000), (1000, 1000)])
+@pytest.mark.parametrize(
+    ("items", "criteria", "analyzed"),
+    [(1, 1, False), (1, 1000, False), (1000, 1000, False), (1, 1, True)],
+)
 def test_latest_live_waiver_uses_criterion_index(
-    workspace: Path, items: int, criteria: int
+    workspace: Path, items: int, criteria: int, analyzed: bool
 ) -> None:
     cfg = paths.resolve()
     seed_work(workspace, items)
@@ -250,6 +253,16 @@ def test_latest_live_waiver_uses_criterion_index(
                          c.code,'peer','reason',CASE WHEN j.value=3 THEN 10 ELSE 42+j.value END,
                          j.value=2,max(1,j.value)
                       FROM work_criteria c CROSS JOIN json_each('[0,1,2,3]') j""")
+        if analyzed:
+            db.execute(
+                """INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
+                         approved_by,reason,expires_at,created_at)
+                   SELECT 'old'||value,'W0',2,'A','peer','why',100,0 FROM json_each(?)
+                   UNION ALL
+                   SELECT 'other'||value,'W0',9,'B','peer','why',100,0 FROM json_each(?)""",
+                (json.dumps(list(range(1000))),) * 2,
+            )
+            db.execute("ANALYZE")
     statements: list[str] = []
     connect = sqlite3.connect
 
@@ -266,13 +279,27 @@ def test_latest_live_waiver_uses_criterion_index(
     assert len(statements) == 6  # Includes connection setup and the read transaction.
     query = next(q for q in statements if "AS contract_status" in q)
     with work.open_db(cfg, workspace) as db:
-        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + query)]
-    print(items, criteria, len(statements), plan)
-    assert not any("TEMP B-TREE" in detail for detail in plan)
+        plan = [(r[1], r[3]) for r in db.execute("EXPLAIN QUERY PLAN " + query)]
+    print(items, criteria, analyzed, len(statements), plan)
+    # A single outer sort of the returned rows is independent of waiver history.
+    assert not any(parent and "TEMP B-TREE" in detail for parent, detail in plan)
     assert any(
         "proof_waivers_lookup" in detail and "criterion_code=?" in detail
-        for detail in plan
+        for _, detail in plan
     )
+
+
+def test_missing_waiver_index_is_unavailable_work(
+    workspace: Path, run: Callable[..., Row]
+) -> None:
+    seed_work(workspace, 1)
+    with work.open_db(paths.resolve(), workspace, write=True) as db:
+        db.execute("DROP INDEX proof_waivers_lookup")
+    packet = run("--lead", expected=3)
+    assert {"code": "state_unavailable", "subject": "work"} in packet["safe_point"][
+        "reasons"
+    ]
+    assert not packet["ok"] and "saved_path" not in packet
 
 
 def test_lifecycle_and_fixed_query_count(tmp_path: Path, workspace: Path) -> None:
