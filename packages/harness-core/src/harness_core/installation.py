@@ -1,6 +1,8 @@
 """The managed installation: the stable launcher, its prefix and the revision its release record names."""
 
+import os
 import re
+import stat
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,28 +20,59 @@ class Installation(NamedTuple):
     reason: str | None
 
 
+def _names_runtime(link: Path, roots: tuple[Path, ...]) -> bool:
+    """True if the launcher link's own text names ``<data folder>/runtime/<prefix>/bin/harness``."""
+    if not link.is_symlink():
+        return False
+    named = Path(os.path.normpath(link.parent / os.readlink(link)))
+    for root in roots:
+        if named.is_relative_to(root):
+            parts = named.relative_to(root).parts
+            if len(parts) == 4 and (parts[0], *parts[2:]) == (
+                "runtime",
+                "bin",
+                "harness",
+            ):
+                return True
+    return False
+
+
 def installed(config: paths.HarnessPaths) -> Installation:
     """Follow the user's launcher to its prefix and read the release record there.
 
-    The prefix keeps its name across upgrades because hook registrations point
-    into it, so only the record names the revision. Opens nothing for writing.
+    The data folder is the anchor, resolved once. Below it nothing is reached
+    through a link: the launcher must really be ``runtime/<prefix>/bin/harness``
+    there, a regular file this user can run, and the record is read through
+    folder handles opened from the anchor. The prefix keeps its name across
+    upgrades because hook registrations point into it, so only the record names
+    the revision. Opens nothing for writing.
     """
     reason = "unmanaged_launcher"
     try:
-        launcher = (config.home / ".local/bin/harness").resolve(strict=True)
+        data = config.data.resolve()
+        link = config.home / ".local/bin/harness"
+        launcher = link.resolve(strict=True)
         prefix = launcher.parent.parent
-        if (
-            launcher.is_file()
-            and launcher.parent.name == "bin"
-            and prefix.parent == (config.data / "runtime").resolve()
-        ):
-            release = files.read_state(prefix / "release.json")
+        if launcher == data / "runtime" / prefix.name / "bin" / "harness":
+            with files.open_dir_below(launcher.parent, base=data) as folder:
+                if folder is None:
+                    return Installation(None, None, "runtime_unreadable")
+                found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
+                runs = stat.S_ISREG(found.st_mode) and os.access(
+                    launcher.name, os.X_OK, dir_fd=folder
+                )
+            if not runs:
+                return Installation(None, None, "launcher_not_executable")
+            release = files.read_state(prefix / "release.json", base=data)
             value = (
                 release.get("installed_revision") if isinstance(release, dict) else None
             )
             if isinstance(value, str) and REVISION.fullmatch(value):
                 return Installation(prefix, value, None)
             return Installation(prefix, None, "installed_revision_unavailable")
+        if _names_runtime(link, (data, config.data.absolute())):
+            # It names the runtime, yet that is not where it leads: a link below the data folder.
+            reason = "runtime_linked"
     except OSError, HarnessError:
         reason = "runtime_unreadable"
     return Installation(None, None, reason)

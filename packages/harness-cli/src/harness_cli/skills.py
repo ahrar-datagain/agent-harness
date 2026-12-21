@@ -284,6 +284,10 @@ _MESSAGES = {
         "Cannot read the record for this revision.",
         "Inspect the record under the harness data folder. It is never rewritten.",
     ),
+    "skill_bundle_record_linked": (
+        "The record for this revision, or the folder that holds it, is a link.",
+        "Put the real folder back in the harness data folder. A link there is never followed.",
+    ),
     "skill_swap_unsupported": (
         "This volume cannot publish a folder in one step.",
         "Keep the harness data folder on a local volume.",

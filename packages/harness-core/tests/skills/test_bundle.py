@@ -44,6 +44,7 @@ def install(revision: str) -> paths.HarnessPaths:
     binary = prefix / "bin/harness"
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.touch()
+    binary.chmod(0o700)
     launcher = config.home / ".local/bin/harness"
     launcher.parent.mkdir(parents=True, exist_ok=True)
     if not launcher.is_symlink():
@@ -219,11 +220,13 @@ def test_an_unreadable_record_is_reported_and_never_rewritten(
     else:
         path.symlink_to(store.record(OTHER))
     before = os.readlink(path) if path.is_symlink() else path.read_bytes()
-    assert code_of(bundle.recorded, store, REVISION) == "skill_bundle_record_invalid"
-    assert (
-        code_of(bundle.emit, release, store, revision=REVISION, pin=pin)
-        == "skill_bundle_record_invalid"
+    code = (
+        "skill_bundle_record_linked"
+        if record == "link"
+        else "skill_bundle_record_invalid"
     )
+    assert code_of(bundle.recorded, store, REVISION) == code
+    assert code_of(bundle.emit, release, store, revision=REVISION, pin=pin) == code
     assert (os.readlink(path) if path.is_symlink() else path.read_bytes()) == before
 
 
@@ -360,6 +363,156 @@ def test_the_installed_reference_follows_the_release_record(release: Path) -> No
     (config.data / "runtime" / ("1" * 40) / "release.json").write_text("{}")
     lost = bundle.installed(config, store)
     assert (lost.state, lost.reason) == ("no_release", "installed_revision_unavailable")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "another_name",
+        "deeper",
+        "cannot_run",
+        "not_a_file",
+        "runtime_linked",
+        "prefix_linked",
+        "bin_linked",
+        "binary_linked",
+    ],
+)
+def test_an_installation_is_only_the_runtimes_own_launcher_that_can_run(
+    release: Path, tmp_path: Path, case: str
+) -> None:
+    """Below the data folder nothing is reached through a link, and the launcher is `bin/harness`."""
+    config = install(REVISION)
+    store = bundle.Store.of(config)
+    data = config.data
+    prefix = data / "runtime" / ("1" * 40)
+    launcher = config.home / ".local/bin/harness"
+    assert installation.installed(config).revision == REVISION
+    launcher.unlink()
+    elsewhere = tmp_path / "elsewhere"
+    expected = "runtime_linked"
+    if case == "another_name":
+        (prefix / "bin/ordinary").touch(mode=0o700)
+        launcher.symlink_to(prefix / "bin/ordinary")
+        expected = "unmanaged_launcher"
+    elif case == "deeper":
+        shutil.copytree(prefix, prefix / "inner")
+        launcher.symlink_to(prefix / "inner/bin/harness")
+        expected = "unmanaged_launcher"
+    elif case == "cannot_run":
+        (prefix / "bin/harness").chmod(0o600)
+        launcher.symlink_to(prefix / "bin/harness")
+        expected = "launcher_not_executable"
+    elif case == "not_a_file":
+        (prefix / "bin/harness").unlink()
+        (prefix / "bin/harness").mkdir()
+        launcher.symlink_to(prefix / "bin/harness")
+        expected = "launcher_not_executable"
+    elif case == "runtime_linked":
+        (data / "runtime").rename(elsewhere)
+        (data / "runtime").symlink_to(elsewhere)
+        launcher.symlink_to(prefix / "bin/harness")
+    elif case == "prefix_linked":
+        shutil.copytree(prefix, elsewhere)
+        (data / "runtime/current").symlink_to(elsewhere)
+        launcher.symlink_to(data / "runtime/current/bin/harness")
+    elif case == "bin_linked":
+        (prefix / "bin").rename(elsewhere)
+        (prefix / "bin").symlink_to(elsewhere)
+        launcher.symlink_to(prefix / "bin/harness")
+    else:
+        (prefix / "bin/harness").rename(prefix / "bin/harness-real")
+        (prefix / "bin/harness").symlink_to(prefix / "bin/harness-real")
+        launcher.symlink_to(prefix / "bin/harness")
+
+    found = installation.installed(config)
+    assert (found.prefix, found.revision, found.reason) == (None, None, expected)
+    reference = bundle.installed(config, store)
+    assert (reference.state, reference.reason, reference.revision) == (
+        "no_release",
+        expected,
+        None,
+    )
+
+
+def test_a_launcher_is_judged_by_where_it_really_is(release: Path) -> None:
+    """The user's launcher may be a chain of links. What counts is the file it ends at."""
+    config = install(REVISION)
+    prefix = config.data.resolve() / "runtime" / ("1" * 40)
+    launcher = config.home / ".local/bin/harness"
+    launcher.unlink()
+    (config.data / "runtime/current").symlink_to(prefix)
+    (config.home / "bin").mkdir()
+    (config.home / "bin/harness").symlink_to(
+        config.data / "runtime/current/bin/harness"
+    )
+    launcher.symlink_to(config.home / "bin/harness")
+    found = installation.installed(config)
+    assert (found.prefix, found.revision, found.reason) == (prefix, REVISION, None)
+
+
+def test_the_data_folder_is_one_root_wherever_it_really_is(
+    release: Path, tmp_path: Path
+) -> None:
+    """The data folder may be reached through a link: it is resolved once and is the anchor.
+
+    Reading and publishing then use the same real folder, and below it no link is followed.
+    """
+    pin = seal(release)
+    real = tmp_path / "disk/agent-harness"
+    real.mkdir(parents=True, mode=0o700)
+    config = paths.resolve()
+    config.data.parent.mkdir(parents=True)
+    config.data.symlink_to(real)
+    store = bundle.Store.of(config)
+    assert store.releases == real / "skill-releases"
+
+    install(REVISION)
+    found = installation.installed(config)
+    assert (found.prefix, found.revision) == (real / "runtime" / ("1" * 40), REVISION)
+    bundle.emit(release, store, revision=REVISION, pin=pin)
+    assert sorted(path.name for path in real.iterdir()) == [
+        "runtime",
+        "skill-releases",
+        "skill-revisions",
+    ]
+    assert bundle.installed(config, store).state == "ok"
+
+
+@pytest.mark.parametrize("where", ["linked", "a_file"])
+def test_a_revisions_folder_that_is_not_the_harness_own_folder_is_never_read(
+    release: Path, store: bundle.Store, tmp_path: Path, where: str
+) -> None:
+    pin = seal(release)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    record = {"schema": bundle.SCHEMA, "revision": REVISION, "release_id": pin}
+    (elsewhere / f"{REVISION}.json").write_text(json.dumps(record))
+    (elsewhere / f"{REVISION}.json").chmod(0o600)
+    store.revisions.parent.mkdir(parents=True)
+    if where == "linked":
+        store.revisions.symlink_to(elsewhere)
+        code = "skill_bundle_record_linked"
+    else:
+        store.revisions.write_text("not a folder")
+        code = "skill_bundle_record_invalid"
+    before = sorted(path.name for path in elsewhere.iterdir())
+
+    assert code_of(bundle.recorded, store, REVISION) == code
+    # Publishing asks the record first, so it stops before it makes anything.
+    assert code_of(bundle.emit, release, store, revision=REVISION, pin=pin) == code
+    assert not os.path.lexists(store.releases)
+    assert sorted(path.name for path in elsewhere.iterdir()) == before
+
+    config = install(REVISION)
+    linked = bundle.Store(store.releases, store.revisions)
+    found = bundle.installed(config, linked)
+    assert (found.state, found.reason, found.revision) == (
+        "bundle_invalid",
+        code,
+        REVISION,
+    )
+    assert found.release_id is None and found.manifest is None
 
 
 @pytest.mark.parametrize(

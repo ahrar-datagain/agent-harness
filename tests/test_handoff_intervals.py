@@ -551,6 +551,7 @@ def test_runtime_launcher_vs_source(workspace: Path) -> None:
     binary = config.data / "runtime" / bootstrap / "bin/harness"
     binary.parent.mkdir(parents=True)
     binary.touch()
+    binary.chmod(0o700)
     launcher = config.home / ".local/bin/harness"
     launcher.parent.mkdir(parents=True)
     launcher.symlink_to(binary)

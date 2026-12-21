@@ -42,6 +42,7 @@ __all__ = [
     "atomic_write",
     "ensure_private_dir",
     "exclusive_lock",
+    "open_dir_below",
     "open_private_append",
     "read_state",
     "shared_lock",
@@ -587,10 +588,79 @@ def _lock(
         os.close(fd)
 
 
-def _read_json(path: str, default: JSON) -> JSON:
-    """A missing file gives a copy of ``default``; anything unreadable is loud."""
+def _step_dir(name: str, shown: str, dir_fd: int | None) -> int | None:
+    """Open one directory of ours without following a link. None if it is not there."""
     try:
-        fd = os.open(path, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK)
+        fd = os.open(
+            name,
+            os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC | _NONBLOCK,
+            dir_fd=dir_fd,
+        )
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            try:
+                found = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                raise _unsafe(shown, "not_dir") from None
+            raise _unsafe(
+                shown, "symlink" if stat.S_ISLNK(found.st_mode) else "not_dir"
+            ) from None
+        raise os_error("state", exc, paths=[shown]) from None
+    try:
+        if os.fstat(fd).st_uid != os.geteuid():
+            raise _unsafe(shown, "owner")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def open_dir_below(
+    path: str | os.PathLike[str], *, base: str | os.PathLike[str]
+) -> Generator[int | None]:
+    """Open the directory ``path`` for reading, reached from ``base`` one name at a time.
+
+    ``base`` is the caller's anchor: resolve it first. From it down to ``path`` no name may be a symlink, each
+    must be a directory and belong to this user, otherwise ``file_unsafe`` says which of the three
+    (``symlink``, ``not_dir``, ``owner``). A link is refused, never followed. Yields ``None`` if ``base`` or a
+    directory below it is not there. Creates nothing and changes no mode."""
+    target = os.path.normpath(os.path.abspath(path))
+    top = os.path.normpath(os.path.abspath(base))
+    if target != top and not target.startswith(top.rstrip(os.sep) + os.sep):
+        raise HarnessError(
+            "file_path_invalid", paths=[target], detail={"reason": "outside_base"}
+        )
+    names = [] if target == top else os.path.relpath(target, top).split(os.sep)
+    fd = _step_dir(top, top, None)
+    try:
+        current = top
+        for name in names:
+            if fd is None:
+                break
+            current = os.path.join(current, name)
+            child = _step_dir(name, current, fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_json(
+    path: str, default: JSON, *, dir_fd: int | None = None, shown: str | None = None
+) -> JSON:
+    """A missing file gives a copy of ``default``; anything unreadable is loud.
+
+    With ``dir_fd``, ``path`` is a name in that directory and ``shown`` is its whole path for a message."""
+    name, path = path, shown or path
+    try:
+        fd = os.open(
+            name, os.O_RDONLY | _CLOEXEC | _NOFOLLOW | _NONBLOCK, dir_fd=dir_fd
+        )
     except FileNotFoundError:
         return copy.deepcopy(default)
     except OSError as exc:
@@ -626,11 +696,28 @@ def _read_json(path: str, default: JSON) -> JSON:
     return value
 
 
-def read_state(path: str | os.PathLike[str], *, default: JSON = None) -> JSON:
+def read_state(
+    path: str | os.PathLike[str],
+    *,
+    default: JSON = None,
+    base: str | os.PathLike[str] | None = None,
+) -> JSON:
     """Read a state file written by `update_state`, without the lock. Safe, because writes only rename complete
     files into place. Missing gives a copy of ``default`` (``{}`` when ``None``); a corrupt file is
-    ``state_file_invalid``, never the default."""
-    return _read_json(os.path.abspath(path), {} if default is None else default)
+    ``state_file_invalid``, never the default.
+
+    Without ``base`` only the file's own name is protected from being a symlink. With ``base`` the file is
+    reached through `open_dir_below`, so nothing from ``base`` down is a link or someone else's."""
+    target = os.path.abspath(path)
+    fallback: JSON = {} if default is None else default
+    if base is None:
+        return _read_json(target, fallback)
+    with open_dir_below(os.path.dirname(target), base=base) as folder:
+        if folder is None:
+            return copy.deepcopy(fallback)
+        return _read_json(
+            os.path.basename(target), fallback, dir_fd=folder, shown=target
+        )
 
 
 def _state_bytes(value: JSON, target: str) -> bytes:

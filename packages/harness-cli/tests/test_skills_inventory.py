@@ -118,6 +118,7 @@ def install(revision: str) -> None:
     binary = prefix / "bin/harness"
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.touch()
+    binary.chmod(0o700)
     launcher = config.home / ".local/bin/harness"
     launcher.parent.mkdir(parents=True, exist_ok=True)
     if not launcher.is_symlink():

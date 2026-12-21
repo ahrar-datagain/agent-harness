@@ -111,13 +111,24 @@ def verified(root: Path, pin: str) -> Manifest:
 
 
 def recorded(store: Store, revision: str) -> str | None:
-    """The digest of the bundle a revision shipped, or None if none was recorded."""
+    """The digest of the bundle a revision shipped, or None if none was recorded.
+
+    The record is read through folder handles from the data folder down, so a
+    revisions folder or a record that is a link is refused and never followed.
+    """
     if not installation.REVISION.fullmatch(revision):
         raise HarnessError("skill_bundle_revision")
     try:
-        doc = files.read_state(store.record(revision), default=False)
-    except HarnessError:
-        raise HarnessError("skill_bundle_record_invalid") from None
+        doc = files.read_state(
+            store.record(revision), default=False, base=store.revisions.parent
+        )
+    except HarnessError as failure:
+        linked = failure.code == "file_unsafe" and failure.detail == {
+            "reason": "symlink"
+        }
+        raise HarnessError(
+            "skill_bundle_record_linked" if linked else "skill_bundle_record_invalid"
+        ) from None
     if doc is False:
         return None
     if not isinstance(doc, dict) or set(doc) != {"schema", "revision", "release_id"}:
