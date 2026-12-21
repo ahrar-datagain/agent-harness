@@ -4,13 +4,14 @@ import json
 import os
 import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from harness_cli import hooks
-from harness_core import inbox, paths
+from harness_core import inbox, paths, telemetry
 from harness_core.guard import codex
 
 type Obj = dict[str, Any]
@@ -29,7 +30,11 @@ if "blocked" in str(data["tool_input"]):
 
 
 @pytest.fixture
-def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_install: Callable[[Path, str], Path],
+) -> Path:
     for key in list(os.environ):
         if key.startswith(
             ("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_", "HARNESS_")
@@ -38,6 +43,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("T3CODE_THREAD_ID", "private-test-session")
     monkeypatch.setenv("PRIVATE", "private text")
+    hook_install(tmp_path, ".local/share/agent-harness/runtime/fixture")
     path = tmp_path / "work ' $name"
     for folder in (
         path / ".git",
@@ -114,6 +120,17 @@ def invoke(provider: str, event: str, cwd: Path, **data: Any) -> Obj:
     return json.loads(output or b"{}")
 
 
+def test_inbox_counts_load_only_the_managed_library(
+    root: Path, hook_install: Callable[[Path, str], Path]
+) -> None:
+    config = paths.resolve()
+    doc = hooks.policy(config, root, [], root / "reader.py", root / "gate.py")
+    assert Path(doc["library"]).is_relative_to(config.data / "runtime/fixture")
+    hook_install(root.parent, "checkout/.venv")
+    with pytest.raises(ValueError):
+        hooks.policy(config, root, [], root / "reader.py", root / "gate.py")
+
+
 def test_preview_install_repair_and_remove(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -146,6 +163,43 @@ def test_preview_install_repair_and_remove(
     assert "private" not in capsys.readouterr().out
 
 
+def test_hook_text_counts_only_delivered_context(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = paths.resolve()
+    data = {"session_id": "first-native", "cwd": str(root)}
+    inbox.emit("scale", data, {})
+    inbox.emit("ux", data, inbox.deny(False, "reason"))
+    assert not telemetry.db_path(config).exists()
+    inbox.emit("scale", data, inbox.context("UserPromptSubmit", False, "abcd"))
+    inbox.emit("scale", data, inbox.context("PostToolUse", False, "efghi"))
+    inbox.emit("compact", data, "keep")
+    reply = inbox.context("PostToolUse", False, "hint")
+    reply["systemMessage"] = "more"
+    inbox.emit("compact", data, reply)
+    inbox.emit(
+        "scale",
+        {"conversationId": "second-native"},
+        inbox.context("PreInvocation", True, "ok"),
+    )
+    summary = telemetry.summarize(config, workspace=root)
+    rows = summary["hook_text"]
+    assert len({row["session"] for row in rows}) == 2
+    assert {
+        (row["hook"], row["additions"], row["characters"], row["estimated_tokens"])
+        for row in rows
+    } == {("scale", 2, 9, 3), ("compact", 2, 12, 3), ("scale", 1, 2, 1)}
+    assert "first-native" not in str(rows)
+    assert "2 characters" in telemetry.format_stats_text(summary)
+    with telemetry.open_db(config, write=True):
+        capsys.readouterr()
+        inbox.emit(
+            "scale", data, inbox.context("PostToolUse", False, "still delivered")
+        )
+        output = capsys.readouterr()
+        assert "still delivered" in output.out and "unavailable" in output.err
+
+
 @pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "PostToolUse"])
 def test_scoped_context(
     root: Path, event: str, monkeypatch: pytest.MonkeyPatch
@@ -155,6 +209,9 @@ def test_scoped_context(
     assert invoke("claude", event, child, prompt="private text") == inbox.context(
         event, False, "Arrived"
     )
+    counts = telemetry.summarize(paths.resolve())["hook_text"]
+    assert len(counts) == 1
+    assert counts[0]["hook"] == "inbox" and counts[0]["characters"] == len("Arrived")
     sibling = root.with_name(root.name + "2")
     sibling.mkdir()
     assert invoke("claude", event, sibling) == {}

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, paths
+from harness_core import files, inbox, paths
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
@@ -2341,7 +2341,7 @@ def _drain_pending_notice(slot: Path) -> list[str]:
     return parts
 
 
-def _tool_failed(data: dict[str, Any]) -> bool:
+def tool_failed(data: dict[str, Any]) -> bool:
     """Detect whether a PostToolUse payload represents a failed tool call."""
     if data.get("error") or data.get("is_error") is True:
         return True
@@ -2545,7 +2545,7 @@ def context(
     from harness_core import watchdog as watchdog_mod
 
     tool_name = str(data.get("tool_name") or "")
-    failed = _tool_failed(data)
+    failed = tool_failed(data)
 
     watchdog_text = watchdog_mod.record_tool_event(
         cfg,
@@ -2695,6 +2695,7 @@ def hook() -> None:
     if event not in (ACP_EVENTS if acp else EVENTS):
         return
     message = ""
+    data: object = None
     try:
         data = json.load(sys.stdin.buffer)
         if isinstance(data, dict):
@@ -2712,24 +2713,5 @@ def hook() -> None:
     ):
         # Never break or block an agent turn if radar state is unreadable.
         message = ""
-    if acp:
-        if message and event != "PostToolUse":
-            print(
-                json.dumps(
-                    {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-                )
-            )
-        else:
-            print("{}")
-        return
-    if message:
-        print(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": event,
-                        "additionalContext": message,
-                    }
-                }
-            )
-        )
+    if message or acp:
+        inbox.emit("radar", data, inbox.context(event, acp, message))

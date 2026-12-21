@@ -53,7 +53,9 @@ def db_path(config: paths.HarnessPaths) -> Path:
 
 
 @contextmanager
-def open_db(config: paths.HarnessPaths, *, write: bool = False) -> Any:
+def open_db(
+    config: paths.HarnessPaths, *, write: bool = False, timeout: float = 2.0
+) -> Any:
     path = db_path(config)
     if not write and not path.is_file():
         yield None
@@ -61,10 +63,9 @@ def open_db(config: paths.HarnessPaths, *, write: bool = False) -> Any:
     if write:
         files.ensure_private_dir(path.parent, base=config.state)
     uri = f"file:{path}?mode={'rwc' if write else 'ro'}"
-    conn = sqlite3.connect(uri, uri=True, timeout=2.0, isolation_level=None)
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA busy_timeout=2000")
         if write:
             conn.execute("PRAGMA synchronous=OFF")
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -153,7 +154,8 @@ def record_many(
         for ev in events
     ]
     try:
-        with open_db(config, write=True) as conn:
+        timeout = 0.05 if rows[0][5] == "hook_text" else 2.0
+        with open_db(config, write=True, timeout=timeout) as conn:
             assert conn is not None
             conn.executemany(
                 """INSERT INTO events(
@@ -275,6 +277,7 @@ def summarize(
         "scope": ws_label,
         "days": window_days,
         "total_events": 0,
+        "hook_text": [],
         "verify_changed": {
             "runs": 0,
             "passed": 0,
@@ -382,6 +385,17 @@ def summarize(
         total_events = int(total_row[0]) if total_row else 0
         if total_events == 0:
             return empty
+
+        hook_text = [
+            dict(row)
+            for row in conn.execute(
+                f"SELECT thread_id AS session, rule AS hook, COUNT(*) AS additions, "
+                f"SUM(count) AS characters, (SUM(count)+3)/4 AS estimated_tokens "
+                f"FROM events WHERE {base_where} AND kind='hook_text' "
+                "GROUP BY thread_id, rule ORDER BY MAX(id) DESC",
+                base_params,
+            )
+        ]
 
         # 1. verify-changed metrics (p50/p95 latency + receipt cache hit rate)
         v_rows = conn.execute(
@@ -679,6 +693,7 @@ def summarize(
         "scope": ws_label,
         "days": window_days,
         "total_events": total_events,
+        "hook_text": hook_text,
         "verify_changed": {
             "runs": v_runs,
             "passed": v_passed,
@@ -788,6 +803,16 @@ def format_stats_text(summary: dict[str, Any]) -> str:
     lines: list[str] = [
         f"Harness Scoreboard ({summary['scope']}, last {summary['days']}d — {summary['total_events']} events):"
     ]
+    hooks = summary.get("hook_text", [])
+    if hooks:
+        latest = hooks[0]["session"]
+        lines.append(f"  Hook text for {latest[:12]} (latest, --json for all sessions)")
+        for item in hooks:
+            if item["session"] == latest:
+                lines.append(
+                    f"    {item['hook']}  {item['additions']} additions, "
+                    f"{item['characters']} characters, ~{item['estimated_tokens']} tokens"
+                )
     v = cast(dict[str, Any], summary["verify_changed"])
     if v["runs"]:
         lat = ""

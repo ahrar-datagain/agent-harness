@@ -111,6 +111,8 @@ def native(folder: Path, provider: str, reader: str, guard: str) -> Object:
 def policy(
     config: paths.HarnessPaths, root: Path, extra: list[Path], reader: Path, guard: Path
 ) -> Object:
+    from .review_hooks import installed_runtime
+
     if root in (config.home, Path("/")) or not root.is_dir():
         raise ValueError
     roots = [root, *sorted(set(p.resolve(strict=True) for p in extra))]
@@ -124,11 +126,15 @@ def policy(
     profiles = destinations(config)
     if not profiles:
         raise ValueError
+    python, library = installed_runtime(config.home, "inbox")
+    if Path(python).parents[2] != (config.data / "runtime").resolve():
+        raise ValueError("unmanaged_launcher")
     return {
         "v": 1,
         "roots": list(map(str, roots)),
         **sources,
         "python": str(Path(sys.executable).resolve(strict=True)),
+        "library": library,
         "runtime": sha(inbox.read_source(Path(inbox.__file__).resolve())),
         "targets": [[p.provider, str(p.path)] for p in profiles],
         "native": {

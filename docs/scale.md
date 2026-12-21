@@ -12,7 +12,7 @@ hooks and grants no infrastructure permissions.
 | Design | UserPromptSubmit | Suggest a workload and a check for a relevant request. |
 | Implementation | PostToolUse | Inspect the edit payload for potential repeated work and capacity changes. |
 | Consistency | The same edit | Identify affected writes, consumers, search and cache scopes to verify. |
-| Recovery | SessionStart | Return outstanding topics for the same session, including after compaction. |
+| Recovery | SessionStart | Keep the delivery record across compaction and resume. |
 | Review | Explicit evidence checker in review mode | Compare measured work and outcomes against the approved policy. |
 | Release | Explicit evidence checker in release mode | Require the revision, independently pinned report and source files. |
 
@@ -21,8 +21,10 @@ context and never approve, deny or run a tool. They do not execute project
 code or read project files. They cannot see every edit. For example, shell
 redirects, externally generated code and changes on another machine need
 separate review. Token matches can miss indirect effects and can also flag
-safe changes. No repeated reminder for an already pending topic is needed.
-A new edit still invalidates the previous acknowledgement ticket.
+safe changes. A prompt needs engineering intent as well as a matching
+topic. A generic review request stays quiet. Each topic can add guidance
+once per native session across prompts and successful edits. A new edit
+still invalidates the previous acknowledgement ticket.
 
 ## Set up the optional reminders
 
@@ -81,28 +83,39 @@ If an older installation reports a missing command, preview with
 `--dry-run` to upgrade the owned entries. Start a fresh session.
 The post-edit response always leaves the tool result alone. PreInvocation
 delivers new topics once, or checks the request at invocation zero.
-SessionStart recovers outstanding reminders. The adapter assumes no
-additional startup event during compaction. Check the shared rule and
+SessionStart leaves queued topics for PreInvocation. Check the shared rule and
 pending topics explicitly after recovery. See the active client's hooks
 view when available. Status verifies the registered definitions only.
 
 ## Reminders and privacy
 
-For a relevant edit, the runtime saves only topic names, a random
-ticket and an optional pending delivery flag under the private harness
-state directory in `scale/pending`.
-It keys them by a digest of the T3 thread ID or a provider session ID.
-No prompt, patch, source text or project name is saved. A conversation
-covering multiple repositories shares reminders. A separate conversation
-or host needs an explicit handoff. If only the host's event payload has
-the ID, the shell command may have no matching session.
+The private `scale/pending` directory holds a list of delivered topics in
+a `.seen` file. A relevant edit also saves pending topics, a random ticket
+and an optional delivery flag in a separate JSON file. The key uses a
+digest of the event's native session ID, falling back to a provider
+environment ID. With neither, the hook stays quiet. Two native sessions
+sharing one T3 thread have separate delivery records. A conversation
+covering multiple repositories shares reminders.
 
 From the same agent environment run `harness scale pending`. It returns 3
 if reminders need review. After reviewing them, use `harness scale
 acknowledge TICKET` with the current ticket. This clears just the reminder
-list. It never certifies evidence. A missing session or changed ticket
-cannot clear a newer finding. For registration commands, exit 3 means
+list. Delivery history survives acknowledgement. The CLI checks the
+provider IDs visible in its environment and legacy marker-specific slots,
+including the T3 thread slot. An ID available only in the event payload
+can be invisible to the CLI. A ticket must match exactly one slot and
+still be current under lock. Acknowledgement never certifies evidence.
+For registration commands, exit 3 means
 unavailable, incomplete or unverified. Read all provider results.
+
+`harness stats` shows the most recent session with hook text in the
+workspace. `harness stats --json` lists each retained session and hook
+under `hook_text`. Use `--all` to include other workspaces. One addition
+is one hook response with text, including any associated system message.
+The report estimates one token per four characters. Local telemetry
+stores a session digest and text length, omitting the message body.
+Output without a native ID is grouped as `unattributed`. A busy or
+unavailable telemetry store can leave a gap in these counts.
 
 To remove only the managed entries run
 

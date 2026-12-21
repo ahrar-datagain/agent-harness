@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files
+from harness_core import files, inbox, radar
+from harness_core.actor import native_markers
 from harness_core.errors import HarnessError
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
@@ -32,10 +33,15 @@ RULES = {
     "events": r"\b(?:kafka\w*|cdc|debezium|outbox\w*|ktable|kstream|changelog|eventing|repartition|tombstone)\b|\.(?:publish|produce)\(",
     "write": r"\b(?:update\s+\w+\s+set|delete\s+from|insert\s+into|create\s+trigger|alter\s+table|upsert)\b|\.(?:commit|flush|bulk_write|update_many|bulk_create)\(",
     "work": r"\b(?:temporal|workflow\.|celery|rabbitmq|prefetch|backpressure|continue_as_new|task_queue|execute_activity|worker_concurrency|job queue|batch processing)\b",
-    "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scale-architect|scalability|throughput|concurrent users|resource budget)\b",
+    "capacity": r"\b(?:replicas|maxsurge|pool_size|max_overflow|autoscaling|capacity planning|scalability|throughput|concurrent users|resource budget)\b",
     "search": r"\b(?:opensearch|elasticsearch|search_after|tsvector|bulk_index)\b",
 }
 DETECT = {k: re.compile(v, re.I) for k, v in RULES.items()}
+INTENT = re.compile(
+    r"\b(?:design|plan|implement|build|add|fix|debug|optimi[sz]e|migrate|tune|refactor|"
+    r"index|invalidate|batch|profile|speed up|scale(?!-architect)|improve|reduce|avoid|trace|handle)\b",
+    re.I,
+)
 GROWTH = re.compile(
     r"\b(?:scal(?:e|ing) (?:up|out|this|our|the|to|for|an?)|(?:times|[0-9]+x) (?:the )?(?:traffic|load|users|data)|"
     r"(?:million|billion) (?:rows|records|events)|full (?:history|table) scan|quadratic|batching|per[- ]row (?:calls?|queries)|"
@@ -99,22 +105,42 @@ def risks(text: str) -> set[str]:
     return result
 
 
-def location(state: Path, session: object = None) -> Path | None:
-    for marker in (
-        "T3CODE_THREAD_ID",
-        "CODEX_THREAD_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "ANTIGRAVITY_CONVERSATION_ID",
-    ):
-        if marker in os.environ:
-            session = os.environ[marker]
-            break
-    else:
-        marker = "session_id"
-    if not isinstance(session, str) or not session.strip():
-        return None
+def _slot(state: Path, marker: str, session: str) -> Path:
     key = hashlib.sha256((marker + "\0" + session).encode()).hexdigest()
     return state / "pending" / (key + ".json")
+
+
+def location(state: Path, session: object = None) -> Path | None:
+    native = inbox.native_session(session)
+    return _slot(state, "session_id", native) if native else None
+
+
+def locations(state: Path) -> set[Path]:
+    """CLI reads only directly observed native IDs and their legacy slots."""
+    markers = native_markers()
+    slots = {_slot(state, "session_id", value) for _, value in markers}
+    slots.update(_slot(state, key, value) for key, value in markers)
+    if host := os.getenv("T3CODE_THREAD_ID", "").strip():
+        slots.add(_slot(state, "T3CODE_THREAD_ID", host))
+    return slots
+
+
+def _claim(slot: Path, topics: set[str]) -> set[str]:
+    """One delivery per topic and session. The legacy ticket stays independently closable."""
+    new = topics.copy()
+
+    def claim(data: files.JSON) -> files.JSON:
+        if not isinstance(data, list) or not all(
+            isinstance(t, str) and t in HINTS for t in data
+        ):
+            raise ValueError
+        seen = set(cast(list[str], data))
+        new.difference_update(seen)
+        return list(sorted(seen | topics))
+
+    if topics:
+        files.update_state(slot.with_suffix(".seen"), claim, default=[], timeout_s=1)
+    return new
 
 
 def unpack(data: files.JSON) -> tuple[set[str], str]:
@@ -146,6 +172,7 @@ def acknowledge(path: Path, ticket: str) -> None:
         pending, latest = unpack(data)
         if not pending or latest != ticket:
             raise ValueError
+        _claim(path, pending)
         return {}
 
     files.update_state(path, remove)
@@ -173,15 +200,23 @@ def _prompt_body(prompt: str) -> str:
 def context(
     event: str, data: dict[str, Any], state: Path, *, defer: bool = False
 ) -> str:
-    if data.get("hook_event_name") != event:
+    slot = location(state, data.get("session_id"))
+    if not slot or data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
         raw_prompt = data.get("prompt")
         if not isinstance(raw_prompt, str):
             return ""
-        prompt = _prompt_body(raw_prompt)
-        if re.search(r"\b(typo|spelling|punctuation|rename only)\b", prompt, re.I):
-            return ""
+        prompt = " ".join(
+            part
+            for part in re.split(r"[.!?]\s+|\n", _prompt_body(raw_prompt))
+            if INTENT.search(part)
+            and not re.search(
+                r"\b(typo|spelling|punctuation|rename only|heading|wording|caption)\b",
+                part,
+                re.I,
+            )
+        )
         found = risks(prompt)
         if GROWTH.search(prompt) and not re.search(
             r"\bscale (?:this |the |our |an? )?(?:image|picture|font|logo|icon|canvas|svg)\b",
@@ -189,25 +224,16 @@ def context(
             re.I,
         ):
             found.add("capacity")
-        if re.search(r"\b(review|deploy|ship|release|ready|handoff)\b", prompt, re.I):
-            slot = location(state, data.get("session_id"))
-            if slot:
-                found.update(unpack(files.read_state(slot))[0])
-            return f"{PLAN} {describe(found)} {REVIEW}" if found else ""
-        return f"{PLAN} {describe(found)}" if found else ""
-    slot = location(state, data.get("session_id"))
-    if event == "SessionStart" and slot:
-        pending, _ = unpack(files.read_state(slot))
-        return (
-            f"Resume scale-architect. {describe(pending)} {REVIEW}" if pending else ""
-        )
-    if event != "PostToolUse":
+        if not found:
+            return ""
+        files.ensure_private_dir(slot.parent, base=state)
+        new = _claim(slot, found - unpack(files.read_state(slot))[0])
+        return f"{PLAN} {describe(new)}" if new else ""
+    if event != "PostToolUse" or radar.tool_failed(data):
         return ""
     found = risks(changed(data))
-    if not found:
-        return ""
     new = found.copy()
-    if slot:
+    if found:
 
         def record(data: files.JSON) -> files.JSON:
             current, _ = unpack(data)
@@ -217,12 +243,18 @@ def context(
                 "topics": topics,
                 "ticket": secrets.token_hex(12),
             }
-            if defer and (new or isinstance(data, dict) and data.get("notify")):
+            queued = isinstance(data, dict) and data.get("notify")
+            if defer and new and not queued:
+                _claim(slot, current)
+            if queued or defer and new:
                 result["notify"] = True
             return result
 
         files.ensure_private_dir(slot.parent, base=state)
         files.update_state(slot, record, timeout_s=1.0)
+    if defer:
+        return ""
+    new = _claim(slot, new)
     if not new:
         return ""
     return f"Scale Architect review hint. {describe(new)} {REVIEW}"
@@ -267,7 +299,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
 
             def take(data: files.JSON) -> files.JSON:
                 if isinstance(data, dict) and data.pop("notify", False) is True:
-                    ready.update(unpack(data)[0])
+                    ready.update(_claim(slot, unpack(data)[0]))
                 return data
 
             files.update_state(slot, take, timeout_s=1.0)
@@ -292,6 +324,7 @@ def hook() -> None:
     acp = sys.argv[4:] == ["acp"]
     if event not in (ACP_EVENTS if acp else EVENTS):
         return
+    data: object = None
     try:
         data = json.load(sys.stdin.buffer)
         handler = acp_context if acp else context
@@ -309,25 +342,7 @@ def hook() -> None:
         RecursionError,
         OverflowError,
     ):
-        message = "Scale Architect could not read this event or session. Review the change manually."
-    if acp:
-        if message and event != "PostToolUse":
-            print(
-                json.dumps(
-                    {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-                )
-            )
-        else:
-            print("{}")
-        return
-    if message:
-        print(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": event,
-                        "additionalContext": message,
-                    }
-                }
-            )
-        )
+        print("Scale Architect could not read this event or session.", file=sys.stderr)
+        message = ""
+    if message or acp:
+        inbox.emit("scale", data, inbox.context(event, acp, message))

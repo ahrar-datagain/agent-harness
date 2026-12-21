@@ -772,6 +772,7 @@ def main() -> None:
     signal.signal(signal.SIGALRM, abort)
     signal.alarm(CHECK_SECONDS)
     notices: list[str] = []
+    event: Document = {}
     try:
         _, file, digest, _, _ = sys.argv
         policy = load(Path(file), digest)
@@ -790,7 +791,9 @@ def main() -> None:
     if kind == "PreToolUse" and reason:
         print(json.dumps(inbox.deny(acp, reason)))
     else:
-        print(json.dumps(inbox.context(kind, acp, reason or " ".join(notices))))
+        inbox.emit(
+            "ticket", event, inbox.context(kind, acp, reason or " ".join(notices))
+        )
 
 
 if __name__ == "__main__":

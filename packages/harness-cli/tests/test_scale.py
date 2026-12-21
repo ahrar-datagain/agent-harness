@@ -1,5 +1,6 @@
 """Exercise registered launchers with artificial event payloads and private homes."""
 
+import hashlib
 import json
 import os
 import signal
@@ -32,6 +33,7 @@ def home(
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("T3CODE_THREAD_ID", SESSION)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "native-session")
     monkeypatch.chdir(tmp_path)
     for name in (".claude", ".codex"):
         (tmp_path / name).mkdir()
@@ -146,7 +148,7 @@ def test_t3_profiles_receive_only_named_acp_groups(
     message = launch(p, "PreInvocation", acp=True, invocationNum=3)
     assert "invalidation" in message and "dependent views" in message
     assert not launch(p, "PreInvocation", acp=True, invocationNum=4)
-    assert "invalidation" in launch(p, "SessionStart", acp=True)
+    assert not launch(p, "SessionStart", acp=True)
     assert "invalidation" in call(capsys, "pending", 3)
     call(capsys, "remove --agent antigravity")
     assert p.read_bytes() == foreign and not configs[1].exists()
@@ -290,9 +292,9 @@ def test_managed_hooks_cycle_and_recovery(
         tool_input=dict(file_path="/fake.py", content="redis.set(k,v)"),
     )
     monkeypatch.setenv("CODEX_THREAD_ID", "provider-switched")
-    assert "evidence" in launch(config, "UserPromptSubmit", prompt="Ready to ship?")
-    assert "iteration" in launch(claude, "SessionStart", source="compact")
-    assert "refill" in launch(config, "SessionStart", source="resume")
+    assert not launch(config, "UserPromptSubmit", prompt="Ready to ship?")
+    assert not launch(claude, "SessionStart", source="compact")
+    assert not launch(config, "SessionStart", source="resume")
     monkeypatch.setenv("T3CODE_THREAD_ID", "second")
     assert not launch(claude, "SessionStart", source="resume")
     monkeypatch.setenv("T3CODE_THREAD_ID", SESSION)
@@ -413,6 +415,11 @@ def test_newer_codex_neighbour_keeps_its_position(
         ("Scale the image to 512px", False),
         ("Fix a typo in the Kafka description.", False),
         ("Change the form label.", False),
+        ("Move the cache section heading up one line", False),
+        ("The SQL and Redis checks are complete. Ready to ship?", False),
+        ("Use scale-architect. Cache checks are complete.", False),
+        ("Fix the toolbar. Redis is already configured.", False),
+        ("Can you design Redis cache invalidation?", True),
     ],
 )
 def test_route_architecture_questions_only(
@@ -424,7 +431,7 @@ def test_route_architecture_questions_only(
         home / "state",
     )
     assert ("scale-architect" in message) is expected
-    assert not (home / "state").exists()
+    assert (home / "state").exists() is expected
 
 
 def test_t3_wrapper_and_handoff_do_not_trigger_scale_hints(home: Path) -> None:
@@ -517,3 +524,131 @@ def test_concurrent_events_and_bad_state(home: Path) -> None:
     with pytest.raises(HarnessError):
         send("cache")
     assert slot.read_text() == "invalid"
+
+
+def test_ten_prompt_replay(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    call(capsys, "add --agent claude")
+    config = home / ".claude/settings.json"
+    edit = dict(file_path="api.py", new_string="redis.mget(keys)")
+    assert "invalidation" in launch(
+        config, "PostToolUse", tool_name="Edit", tool_input=edit, session_id=SESSION
+    )
+    prompts = [
+        launch(
+            config,
+            "UserPromptSubmit",
+            session_id=SESSION,
+            prompt="Review the typography",
+        )
+        for _ in range(10)
+    ]
+    assert sum(map(bool, prompts)) == 0
+    assert not launch(config, "SessionStart", session_id=SESSION, source="compact")
+    assert not launch(
+        config,
+        "UserPromptSubmit",
+        session_id=SESSION,
+        prompt="Move the cache section heading up one line",
+    )
+    assert harness_cli.main(["stats", "--all", "--json"]) == 0
+    counts = json.loads(capsys.readouterr().out)["hook_text"]
+    assert len(counts) == 1
+    assert counts[0]["hook"] == "scale" and counts[0]["additions"] == 1
+
+
+def test_native_session_delivery_and_ticket_lookup(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = home / ".local/state/agent-harness/scale"
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    edit = dict(
+        hook_event_name="PostToolUse",
+        tool_name="Edit",
+        tool_input={"file_path": "tasks.py", "new_string": "redis.mget(keys)"},
+    )
+    assert not scale.context("PostToolUse", edit, root)
+    assert not scale.context(
+        "UserPromptSubmit",
+        dict(hook_event_name="UserPromptSubmit", prompt="Design a Kafka consumer"),
+        root,
+    )
+    assert not scale.context(
+        "PostToolUse",
+        dict(edit, session_id="first", tool_response={"is_error": True}),
+        root,
+    )
+    assert not root.exists()
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    assert scale.context("PostToolUse", dict(edit, session_id="first"), root)
+    monkeypatch.setenv("T3CODE_THREAD_ID", SESSION)
+    monkeypatch.setenv("CODEX_THREAD_ID", "first")
+    assert scale.context("PostToolUse", dict(edit, session_id="second"), root)
+    assert not scale.context("PostToolUse", edit, root)
+    ticket = call(capsys, "pending", 3).split()[-1]
+    call(capsys, "acknowledge " + ticket)
+    call(capsys, "pending")
+    assert not scale.context("PostToolUse", edit, root)
+    monkeypatch.setenv("CODEX_THREAD_ID", "second")
+    assert ticket not in call(capsys, "pending", 3)
+
+
+def test_legacy_marker_aliases_require_a_unique_ticket(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pending = home / ".local/state/agent-harness/scale/pending"
+    pending.mkdir(parents=True)
+    ticket = "b" * 24
+    host = hashlib.sha256(("T3CODE_THREAD_ID\0" + SESSION).encode()).hexdigest()
+    native = hashlib.sha256(b"CLAUDE_CODE_SESSION_ID\0native-session").hexdigest()
+    files_by_id = [pending / f"{key}.json" for key in (host, native)]
+    for path in files_by_id:
+        path.write_text(json.dumps({"topics": ["cache"], "ticket": ticket}))
+    assert call(capsys, "pending", 3).count(ticket) == 2
+    call(capsys, "acknowledge " + ticket, 3)
+    assert all(ticket in path.read_text() for path in files_by_id)
+    other = "c" * 24
+    files_by_id[0].write_text(json.dumps({"topics": ["write"], "ticket": other}))
+    call(capsys, "acknowledge " + ticket)
+    assert other in call(capsys, "pending", 3)
+    call(capsys, "acknowledge " + other)
+    call(capsys, "pending")
+
+
+def test_legacy_and_deferred_delivery(home: Path) -> None:
+    root = home / "state"
+    slot = scale.location(root)
+    assert slot
+    slot.parent.mkdir(parents=True)
+    legacy = {"topics": ["cache"], "ticket": "a" * 24}
+    slot.write_text(json.dumps(legacy))
+    prompt = dict(hook_event_name="UserPromptSubmit", prompt="Design a Redis cache")
+    assert not scale.context("UserPromptSubmit", prompt, root)
+    slot.write_text(json.dumps(dict(legacy, notify=True)))
+    invocation = dict(hookEventName="PreInvocation", invocationNum=1)
+    assert "invalidation" in scale.acp_context("PreInvocation", invocation, root)
+    assert not scale.acp_context("PreInvocation", invocation, root)
+    scale.acp_context(
+        "PostToolUse",
+        dict(
+            hookEventName="PostToolUse",
+            toolCall={
+                "name": "write_file",
+                "args": {"Path": "tasks.py", "Content": "celery"},
+            },
+        ),
+        root,
+    )
+    notice = scale.acp_context("PreInvocation", invocation, root)
+    assert "queue age" in notice and "invalidation" not in notice
+
+
+def test_concurrent_prompt_claim(home: Path) -> None:
+    def prompt(_: int) -> str:
+        return scale.context(
+            "UserPromptSubmit",
+            dict(hook_event_name="UserPromptSubmit", prompt="Design a Redis cache"),
+            home / "state",
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        assert sum(map(bool, threads.map(prompt, range(10)))) == 1

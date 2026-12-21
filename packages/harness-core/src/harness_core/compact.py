@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files
+from harness_core import files, inbox
 from harness_core.errors import HarnessError
 from harness_core.guard import shell
 
@@ -468,6 +468,7 @@ def hook() -> None:
     event = sys.argv[2]
     if event not in EVENTS:
         return
+    data: object = None
     try:
         state, soft, step = Path(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
         if (state / "disabled").exists():
@@ -485,7 +486,5 @@ def hook() -> None:
         OverflowError,
     ):
         reply = KEEP if event == "PreCompact" else None
-    if isinstance(reply, str):
-        print(reply)
-    elif reply:
-        print(json.dumps(reply))
+    if reply:
+        inbox.emit("compact", data, reply)

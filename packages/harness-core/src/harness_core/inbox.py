@@ -1,4 +1,4 @@
-"""Isolated workspace hook adapter. The installed copy uses only the standard library."""
+"""Isolated workspace hook adapter and shared hook response emission."""
 
 import hashlib
 import json
@@ -26,6 +26,46 @@ exec(compile(source,path,'exec'),{'__file__':path,'__name__':'__main__'})
 """
 
 type Object = dict[str, Any]
+
+
+def native_session(session: object) -> str:
+    from harness_core.actor import native_markers
+
+    if isinstance(session, str) and session.strip():
+        return session.strip()
+    return next((value for _, value in native_markers()), "")
+
+
+def emit(hook: str, payload: Any, reply: Object | str) -> None:
+    """Count only text actually emitted, including plain PreCompact instructions."""
+    print(reply if isinstance(reply, str) else json.dumps(reply), flush=True)
+    if not reply:
+        return
+    try:
+        if isinstance(reply, str):
+            size = len(reply)
+        else:
+            size = len(reply.get("hookSpecificOutput", {}).get("additionalContext", ""))
+            size += len(reply.get("systemMessage", ""))
+            for step in reply.get("injectSteps", []):
+                size += len(step.get("systemMessage", {}).get("systemMessage", ""))
+        if not size:
+            return
+        from harness_core import paths, radar, telemetry
+
+        data = cast(Object, payload) if isinstance(payload, dict) else {}
+        sid = native_session(data.get("conversationId") or data.get("session_id"))
+        label = hashlib.sha256(sid.encode()).hexdigest() if sid else "unattributed"
+        config = paths.resolve()
+        workspace = radar.resolve_workspace(
+            Path(data.get("cwd") or os.getcwd()), config=config
+        )
+        actor = radar.Actor(label, "hook", False)
+        telemetry.record(
+            config, workspace, actor, "hook_text", rule=hook, count=size, strict=True
+        )
+    except Exception:
+        print("Harness hook text count unavailable.", file=sys.stderr)
 
 
 def identity(path: Path) -> str:
@@ -291,22 +331,27 @@ def main() -> None:
     base = Path(base_name)
     acp = provider == "antigravity"
     reply: Object = {}
+    payload: object = None
     try:
         raw = read_source(base / "approval.json")
         if hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError
+        policy = json.loads(raw)
         payload = json.load(sys.stdin.buffer)
         if isinstance(payload, dict):
             reply = handle(
-                base, json.loads(raw), provider, event, cast(Object, payload), profile
+                base, policy, provider, event, cast(Object, payload), profile
             )
+        if reply and event != "PreToolUse" and "library" in policy:
+            # Only the approved adapter can load telemetry after reader execution.
+            sys.path.append(policy["library"])
     except OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError:
         # The launcher already scoped this invocation to the reviewed workspace.
         reply = (
             deny(acp, STALE) if event == "PreToolUse" else context(event, acp, STALE)
         )
     if acp or reply:
-        print(json.dumps(reply), flush=True)
+        emit("inbox", payload, reply)
 
 
 if __name__ == "__main__":

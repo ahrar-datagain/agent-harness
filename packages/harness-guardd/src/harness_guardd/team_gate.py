@@ -959,6 +959,7 @@ def _dispatch_main(provider: str, kind: str) -> None:
     matched: list[tuple[Path, Doc]] = []
     matched_guard = False
     matched_conflict = False
+    data: Doc = {}
     try:
         from harness_core import files, paths
 
@@ -967,7 +968,7 @@ def _dispatch_main(provider: str, kind: str) -> None:
         if not policies:
             print("{}")
             return
-        data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
+        data = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
         raw_cwd = data.get("cwd")
         if not isinstance(raw_cwd, str) or not os.path.isabs(raw_cwd):
             print("{}")
@@ -1049,10 +1050,7 @@ def _dispatch_main(provider: str, kind: str) -> None:
                 msg = res.get("hookSpecificOutput", {}).get("additionalContext", "")
                 if msg:
                     contexts.append(msg)
-        if contexts:
-            print(json.dumps(inbox.context(kind, acp, "\n".join(contexts))))
-        else:
-            print("{}")
+        inbox.emit("team", data, inbox.context(kind, acp, "\n".join(contexts)))
     except Exception:
         # Never deny unrelated workspaces or notify-mode policies.
         # In conflict mode, fail open with a stderr diagnostic instead of bricking edits.
@@ -1067,7 +1065,9 @@ def _dispatch_main(provider: str, kind: str) -> None:
                     )
                 print("{}")
         else:
-            print(json.dumps(inbox.context(kind, acp, UNAVAILABLE) if matched else {}))
+            inbox.emit(
+                "team", data, inbox.context(kind, acp, UNAVAILABLE) if matched else {}
+            )
     finally:
         signal.alarm(0)
 
@@ -1088,8 +1088,9 @@ def main() -> None:
     # Missing/corrupt approval for one project must never block unrelated
     # sessions. Preserve protection if this session started in that project.
     relevant = Path.cwd().resolve().is_relative_to(root)
+    data: Doc = {}
     try:
-        data: Doc = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
+        data = json.load(sys.stdin.buffer, object_pairs_hook=store.unique)
         acp_conv = data.get("conversationId") if acp else None
         acp_root = data.get("rootConversationId") if acp else None
         child = team_tools.child(data, acp)
@@ -1185,16 +1186,16 @@ def main() -> None:
             mode = policy["mode"]
             if kind != "PreToolUse":
                 # Never inject a newly approved summary into an old session.
-                print(
-                    json.dumps(
-                        inbox.context(
-                            kind,
-                            acp,
-                            "Harness settings changed. Reload this session to receive the new notices.",
-                        )
-                        if kind == "SessionStart"
-                        else {}
+                inbox.emit(
+                    "team",
+                    data,
+                    inbox.context(
+                        kind,
+                        acp,
+                        "Harness settings changed. Reload this session to receive the new notices.",
                     )
+                    if kind == "SessionStart"
+                    else {},
                 )
                 return
         require(
@@ -1215,7 +1216,7 @@ def main() -> None:
         )
     finally:
         signal.alarm(0)
-    print(json.dumps(result))
+    inbox.emit("team", data, result)
 
 
 if __name__ == "__main__":

@@ -388,4 +388,4 @@ def hook() -> None:
                 output = inbox.deny(acp, FAULT)
         elif event != "PostToolUse" or not acp:
             output = inbox.context(event, acp, FAULT)
-    print(json.dumps(output))
+    inbox.emit("ux", payload, output)

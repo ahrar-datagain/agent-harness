@@ -31,24 +31,34 @@ def run(argv: Sequence[str]) -> int:
     opts = cli.parse_args(argv)
     config = paths.resolve()
     if opts.action in ("pending", "acknowledge"):
-        slot = scale.location(config.state / "scale")
-        if not slot:
+        slots = scale.locations(config.state / "scale")
+        if not slots:
             print("Unknown session. Use the original agent context.")
             return 3
         try:
+            records = {
+                slot: scale.unpack(files.read_state(slot)) for slot in sorted(slots)
+            }
             if opts.action == "acknowledge":
+                (slot,) = [
+                    path
+                    for path, (_, ticket) in records.items()
+                    if ticket and ticket == opts.ticket
+                ]
                 scale.acknowledge(slot, opts.ticket)
                 print(
                     "Closed the reminders only. No evidence or release status changed."
                 )
             else:
-                topics, ticket = scale.unpack(files.read_state(slot))
-                if topics:
+                for topics, ticket in records.values():
+                    if not topics:
+                        continue
                     print(scale.describe(topics))
                     print(
                         "After review, close these reminders with harness scale acknowledge",
                         ticket,
                     )
+                if any(topics for topics, _ in records.values()):
                     return 3
                 print("No pending reminders. This does not establish coverage.")
             return 0
