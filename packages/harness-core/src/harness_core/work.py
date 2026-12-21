@@ -381,6 +381,8 @@ CREATE TABLE IF NOT EXISTS proof_attempts(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS proof_attempts_lookup
   ON proof_attempts(work_id, generation, criterion_code, created_at DESC);
+CREATE INDEX IF NOT EXISTS proof_attempts_latest
+  ON proof_attempts(work_id, generation, criterion_code, created_at);
 CREATE INDEX IF NOT EXISTS proof_attempts_ref
   ON proof_attempts(evidence_ref);
 
@@ -395,6 +397,8 @@ CREATE TABLE IF NOT EXISTS proof_waivers(
   revoked_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS proof_waivers_live
+  ON proof_waivers(work_id, generation, expires_at) WHERE revoked_at = 0;
 CREATE INDEX IF NOT EXISTS proof_waivers_lookup
   ON proof_waivers(work_id, generation, criterion_code, created_at DESC);
 
@@ -545,7 +549,8 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "active_contract_gen": (
             int(row["active_contract_gen"]) if "active_contract_gen" in keys else 0
         ),
-        "certified": bool(row["certified"]) if "certified" in keys else False,
+        "certified_cached": bool(row["certified"]) if "certified" in keys else False,
+        "certification_revalidated": False,
         "thread_id": str(row["thread_id"]),
         "provider": str(row["provider"]),
         "checkout": str(row["checkout"]),
@@ -3466,6 +3471,35 @@ def revoke_waiver(
     }
 
 
+def _current_proof(
+    conn: sqlite3.Connection, wid: str, gen: int, ts: int
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Seek from current criteria, including the last insertion on timestamp ties."""
+    if gen <= 0:
+        return {}, {}
+    attempts = conn.execute(
+        """SELECT p.*, 1 AS rn FROM work_criteria c
+           JOIN proof_attempts p ON p.rowid = (
+               SELECT a.rowid FROM proof_attempts a
+               WHERE a.work_id=c.work_id AND a.generation=c.generation
+                 AND a.criterion_code=c.code
+               ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1
+           )
+           WHERE c.work_id=? AND c.generation=?""",
+        (wid, gen),
+    )
+    waivers = conn.execute(
+        """SELECT * FROM proof_waivers
+           WHERE work_id=? AND generation=? AND revoked_at=0 AND expires_at>?
+           ORDER BY created_at DESC, rowid DESC""",
+        (wid, gen, ts),
+    )
+    return (
+        {str(r["criterion_code"]): dict(r) for r in attempts},
+        {str(r["criterion_code"]): dict(r) for r in waivers},
+    )
+
+
 def get_contract_spec(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -3515,38 +3549,7 @@ def get_contract_spec(
             if gen > 0
             else []
         )
-        # Constant-SQL window query for latest attempt per criterion!
-        latest_attempts = (
-            {
-                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
-                for r in conn.execute(
-                    """SELECT * FROM (
-                         SELECT *, ROW_NUMBER() OVER (
-                           PARTITION BY criterion_code ORDER BY created_at DESC, rowid DESC
-                         ) AS rn
-                         FROM proof_attempts
-                         WHERE work_id = ? AND generation = ?
-                       ) WHERE rn = 1""",
-                    (wid, gen),
-                ).fetchall()
-            }
-            if gen > 0
-            else {}
-        )
-        active_waivers = (
-            {
-                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
-                for r in conn.execute(
-                    """SELECT * FROM proof_waivers
-                       WHERE work_id = ? AND generation = ?
-                         AND revoked_at = 0 AND expires_at > ?
-                       ORDER BY created_at DESC""",
-                    (wid, gen, ts),
-                ).fetchall()
-            }
-            if gen > 0
-            else {}
-        )
+        latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
 
     criteria_out: list[dict[str, Any]] = []
     for r in criteria_rows:
@@ -3691,37 +3694,7 @@ def evaluate_completion_decision(
             if gen > 0
             else {}
         )
-        latest_attempts = (
-            {
-                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
-                for r in conn.execute(
-                    """SELECT * FROM (
-                         SELECT *, ROW_NUMBER() OVER (
-                           PARTITION BY criterion_code ORDER BY created_at DESC, rowid DESC
-                         ) AS rn
-                         FROM proof_attempts
-                         WHERE work_id = ? AND generation = ?
-                       ) WHERE rn = 1""",
-                    (wid, gen),
-                ).fetchall()
-            }
-            if gen > 0
-            else {}
-        )
-        active_waivers = (
-            {
-                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
-                for r in conn.execute(
-                    """SELECT * FROM proof_waivers
-                       WHERE work_id = ? AND generation = ?
-                         AND revoked_at = 0 AND expires_at > ?
-                       ORDER BY created_at DESC""",
-                    (wid, gen, ts),
-                ).fetchall()
-            }
-            if gen > 0
-            else {}
-        )
+        latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -4154,6 +4127,7 @@ def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
     lines = [
         f"Work Contract {item['id']} v{gen} [{item['status']}] — {item['title']}",
     ]
+    lines.append("  Certification: cached only, not revalidated")
     if item.get("remote_status"):
         lines.append(f"  remote_status: {item['remote_status']}")
     criteria = cast(list[dict[str, Any]], spec.get("criteria", []))
