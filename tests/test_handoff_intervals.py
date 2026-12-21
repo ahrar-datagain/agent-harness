@@ -464,18 +464,43 @@ def test_native_session_binding_and_concurrent_interval(
 
 
 def test_runtime_launcher_vs_source(workspace: Path) -> None:
+    from harness_core import files
+
     init(workspace)
     config = paths.resolve()
     rev = git(workspace, "rev-parse", "HEAD")
-    binary = config.data / "runtime" / rev / "bin/harness"
+    bootstrap = "1" * 40
+    binary = config.data / "runtime" / bootstrap / "bin/harness"
     binary.parent.mkdir(parents=True)
     binary.touch()
     launcher = config.home / ".local/bin/harness"
     launcher.parent.mkdir(parents=True)
     launcher.symlink_to(binary)
+    manifest = binary.parents[1] / "release.json"
+    files.atomic_write(
+        manifest,
+        json.dumps(
+            {"bootstrap_revision": bootstrap, "installed_revision": rev}
+        ).encode(),
+    )
+    assert handoff.runtime_revision(config, workspace)["installed"] == rev
     assert handoff.runtime_revision(config, workspace)["match"]
     git(workspace, "commit", "--allow-empty", "-qm", "next")
     assert handoff.runtime_revision(config, workspace)["match"] is False
+    for bad in (
+        b"{",
+        b"[]",
+        b"{}",
+        b'{"installed_revision": 42}',
+        b'{"installed_revision":"short"}',
+    ):
+        files.atomic_write(manifest, bad)
+        unknown = handoff.runtime_revision(config, workspace)
+        assert unknown["installed"] == "unknown" and unknown["match"] is None
+    manifest.unlink()
+    assert handoff.runtime_revision(config, workspace)["installed"] == "unknown"
+    manifest.symlink_to(binary)
+    assert handoff.runtime_revision(config, workspace)["installed"] == "unknown"
     launcher.unlink()
     assert handoff.runtime_revision(config, workspace)["match"] is None
 

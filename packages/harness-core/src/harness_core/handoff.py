@@ -309,16 +309,29 @@ def _evidence(
 
 def runtime_revision(config: paths.HarnessPaths, source: Path | None) -> Row:
     """Compare the managed launcher with harness source, independently of the caller's venv."""
-    launcher = (config.home / ".local/bin/harness").resolve()
-    install = launcher.parent.parent
-    revision = None
-    if (
-        launcher.is_file()
-        and launcher.parent.name == "bin"
-        and install.parent == (config.data / "runtime").resolve()
-        and re.fullmatch("(?:[0-9a-f]{40}|[0-9a-f]{64})", install.name)
-    ):
-        revision = install.name
+    revision: str | None = None
+    reason = "unmanaged_launcher"
+    try:
+        launcher = (config.home / ".local/bin/harness").resolve(strict=True)
+        install = launcher.parent.parent
+        if (
+            launcher.is_file()
+            and launcher.parent.name == "bin"
+            and install.parent == (config.data / "runtime").resolve()
+        ):
+            # Hook registrations pin this directory across in-place upgrades.
+            release = files.read_state(install / "release.json")
+            value = (
+                release.get("installed_revision") if isinstance(release, dict) else None
+            )
+            if isinstance(value, str) and re.fullmatch(
+                "(?:[0-9a-f]{40}|[0-9a-f]{64})", value
+            ):
+                revision = value
+            else:
+                reason = "installed_revision_unavailable"
+    except OSError, HarnessError:
+        reason = "runtime_unreadable"
     head = None
     if source and (source / ".git").exists():
         git = subprocess.run(
@@ -331,7 +344,8 @@ def runtime_revision(config: paths.HarnessPaths, source: Path | None) -> Row:
         if git.returncode == 0:
             head = git.stdout.strip()
     return {
-        "installed": revision,
+        "installed": revision or "unknown",
+        "unknown_reason": None if revision else reason,
         "source_head": head,
         "match": revision == head if revision and head else None,
     }
