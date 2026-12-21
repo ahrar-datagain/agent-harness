@@ -1699,6 +1699,218 @@ def test_a_role_added_later_is_refused_as_approver_and_its_pass_clears_nothing(
         assert refused.value.detail["caller_roles"] == "a_role_added_later"
 
 
+def _decided(
+    cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor, wid: str
+) -> dict[str, Any]:
+    return work.evaluate_completion_decision(
+        cfg,
+        ws,
+        actor,
+        work_id=wid,
+        expected_repo=FP.repo,
+        expected_tree_sha=FP.tree_sha,
+        allow_cross_thread=True,
+    )
+
+
+def _not_counted(decided: dict[str, Any]) -> list[str]:
+    return [r for r in decided["reasons"] if r.startswith("waiver_not_counted:")]
+
+
+def _failing_proof(
+    cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor, wid: str
+) -> None:
+    work.record_proof_attempt(
+        cfg,
+        ws,
+        actor,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        candidate_sha="a" * 40,
+        note="Totals do not match",
+        ok=False,
+        allow_cross_thread=True,
+    )
+
+
+def _not_counted_line(wid: str, waiver_id: str) -> str:
+    """What the decision says of one waiver set aside: why, and both commands forward."""
+    return (
+        f"waiver_not_counted: AC-1: waiver {waiver_id} is not counted: its approver is"
+        " recorded on this item as prover. Revoke it (`harness work waive --revoke"
+        f" {waiver_id}`), or have a thread that has not worked on this item grant a new"
+        f" one (`harness work waive {wid} --ac AC-1 --reason ...`)."
+    )
+
+
+@pytest.mark.parametrize("label", ["", "lead-reviewer"])
+def test_a_waiver_approved_by_a_hand_in_the_item_is_not_counted(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    label: str,
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    _failing_proof(cfg, tmp_path, WRITER, wid)
+    granted = _approve(
+        cfg, tmp_path, radar.Actor("other-lead", "claude", True), wid, "waive"
+    )
+    assert _decided(cfg, tmp_path, lead, wid)["ok"]
+    # The row as an earlier build let it through: the prover waived its own failing
+    # proof, with or without a label typed after its thread ID.
+    stored = WRITER.thread_id + (f":{label}" if label else "")
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "UPDATE proof_waivers SET approved_by=? WHERE waiver_id=?",
+            (stored, granted["waiver_id"]),
+        )
+    decided = _decided(cfg, tmp_path, lead, wid)
+    assert not decided["ok"] and not decided["waivers_used"]
+    # The line says the waiver is not counted, why, and the two ways forward.
+    assert _not_counted(decided) == [_not_counted_line(wid, granted["waiver_id"])]
+    assert decided["waivers_not_counted"] == [
+        {
+            "code": "AC-1",
+            "waiver_id": granted["waiver_id"],
+            "approved_by": stored,
+            "approver_roles": ["prover"],
+            "expires_at": granted["expires_at"],
+        }
+    ]
+    # The criterion is judged on its own proof, which failed.
+    assert [u["code"] for u in decided["unresolved"]] == ["AC-1"]
+    assert decided["satisfied_count"] == 0
+    # The contract view reads the same rule: not waived, and it says why.
+    shown = work.get_contract_spec(cfg, tmp_path, lead, work_id=wid)
+    criterion = shown["criteria"][0]
+    assert criterion["derived_status"] == "failed"
+    assert criterion["active_waiver"] is None
+    assert criterion["waivers_not_counted"] == decided["waivers_not_counted"]
+    assert (
+        f"waiver {granted['waiver_id']} is not counted: its approver is recorded on"
+        " this item as prover."
+    ) in work.format_contract_spec_text(shown)
+
+
+def test_a_waiver_stops_counting_when_its_approver_takes_a_role_on_the_item(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    approver = radar.Actor("other-lead", "claude", True)
+    granted = _approve(cfg, tmp_path, approver, wid, "waive")
+    counted = _decided(cfg, tmp_path, lead, wid)
+    assert counted["ok"] and not counted["waivers_not_counted"]
+    assert [w["waiver_id"] for w in counted["waivers_used"]] == [granted["waiver_id"]]
+    shown = work.get_contract_spec(cfg, tmp_path, lead, work_id=wid)["criteria"][0]
+    assert shown["derived_status"] == "waived" and not shown["waivers_not_counted"]
+    # The approver then works on the item. From here its waiver counts for nothing,
+    # the same way its passes stop clearing a rejection.
+    _failing_proof(cfg, tmp_path, approver, wid)
+    after = _decided(cfg, tmp_path, lead, wid)
+    assert not after["ok"] and not after["waivers_used"]
+    assert _not_counted(after) == [_not_counted_line(wid, granted["waiver_id"])]
+    # One way forward: a thread that has not worked on the item grants a new one.
+    # The earlier waiver is still in the store and plays no part.
+    fresh = _approve(
+        cfg, tmp_path, radar.Actor("reviewer-2", "codex", True), wid, "waive"
+    )
+    again = _decided(cfg, tmp_path, lead, wid)
+    assert again["ok"] and not _not_counted(again) and not again["waivers_not_counted"]
+    assert [w["waiver_id"] for w in again["waivers_used"]] == [fresh["waiver_id"]]
+    # The other: revoke it. Expiry and revoke work as they always did.
+    assert work.revoke_waiver(cfg, tmp_path, fresh["waiver_id"])["revoked"]
+    assert _not_counted(_decided(cfg, tmp_path, lead, wid))
+    assert work.revoke_waiver(cfg, tmp_path, granted["waiver_id"])["revoked"]
+    last = _decided(cfg, tmp_path, lead, wid)
+    assert not last["ok"] and not _not_counted(last) and not last["waivers_not_counted"]
+
+
+def test_a_waiver_is_tied_to_the_one_id_its_approver_granted_it_under(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The known limit, stated in the hand-back: a waiver stores the thread ID its
+    # approver acted under and none of the other IDs it had in that shell.
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    granted = _approve(cfg, tmp_path, aliased_actor, wid, "waive")
+    assert granted["approved_by"] == "host"
+    # Later the approver works on the item from a shell that has only its other ID.
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    alone = radar.current_actor()
+    assert radar.actor_ids(alone) == {"native"}
+    _failing_proof(cfg, tmp_path, alone, wid)
+    assert "host" not in work.item_hands(cfg, tmp_path, wid)
+    assert _decided(cfg, tmp_path, lead, wid)["waivers_used"]
+    # From a shell that still has the ID it granted under, the link is made.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    _failing_proof(cfg, tmp_path, radar.current_actor(), wid)
+    assert _not_counted(_decided(cfg, tmp_path, lead, wid))
+
+
+def test_the_decision_reads_the_same_however_many_waivers_are_not_counted(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    approver = radar.Actor("other-lead", "claude", True)
+    _approve(cfg, tmp_path, approver, wid, "waive")
+    _failing_proof(cfg, tmp_path, approver, wid)
+    connect = sqlite3.connect
+
+    def measure() -> tuple[dict[str, Any], tuple[int, list[str]]]:
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            decided = _decided(cfg, tmp_path, lead, wid)
+        return decided, (len(opened), sorted(statements))
+
+    one = measure()
+    assert len(one[0]["waivers_not_counted"]) == 1
+    numbers = json.dumps(list(range(1_000)))
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            """INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
+                 approved_by,reason,expires_at,revoked_at,created_at)
+               SELECT 'waiv-'||value,?,1,'AC-1','alias-'||value||':a label','Exception',
+                 4000000000,0,1 FROM json_each(?)""",
+            (wid, numbers),
+        )
+        db.execute(
+            """INSERT INTO work_producers(work_id,thread_id,provider,model,role)
+               SELECT ?,'alias-'||value,'codex','','verifier' FROM json_each(?)""",
+            (wid, numbers),
+        )
+    many = measure()
+    # A thousand more waivers by a thousand more hands: the same connections and statements.
+    assert many[1] == one[1]
+    assert len(many[0]["waivers_not_counted"]) == 1_001
+    assert not many[0]["ok"] and not many[0]["waivers_used"]
+    # One line for the criterion, however many there are.
+    line = _not_counted(many[0])
+    assert len(line) == 1 and " and 1000 more are not counted: " in line[0]
+    assert " Revoke each (`harness work waive --revoke <waiver id>`), or " in line[0]
+    assert f"(`harness work waive {wid} --ac AC-1 --reason ...`)." in line[0]
+    assert "recorded on this item as prover, verifier." in line[0]
+
+
 def test_an_evaluator_that_only_judged_the_item_may_approve_for_it(
     cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
 ) -> None:

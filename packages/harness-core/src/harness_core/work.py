@@ -4848,12 +4848,54 @@ def _receipt_shortfall(ws: Path, rc: dict[str, Any], needs_tests: bool) -> str:
     return f"{said} {why}"
 
 
+def _approver_roles(approved_by: str, roles: Mapping[str, set[str]]) -> list[str]:
+    """The roles a waiver's approver has on the item. Empty while it has had no hand in it.
+
+    A waiver stores the thread its approver acted under, with an optional label after a
+    colon. An ID that only looks like such a prefix is read as a match: the waiver is
+    then not counted, which is the safe side.
+    """
+    found = set(roles.get(approved_by, ()))
+    cut = approved_by.find(":")
+    while cut != -1:
+        found |= roles.get(approved_by[:cut], set())
+        cut = approved_by.find(":", cut + 1)
+    return sorted(found)
+
+
+def _waivers_aside_text(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Why a criterion's waivers are not counted, naming the newest."""
+    said = ", ".join(sorted({role for row in rows for role in row["approver_roles"]}))
+    if len(rows) == 1:
+        return (
+            f"waiver {rows[0]['waiver_id']} is not counted: its approver is recorded"
+            f" on this item as {said}."
+        )
+    return (
+        f"waiver {rows[0]['waiver_id']} and {len(rows) - 1} more are not counted: their"
+        f" approvers are recorded on this item as {said}."
+    )
+
+
 def _current_proof(
-    conn: sqlite3.Connection, wid: str, gen: int, ts: int
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Seek from current criteria, including the last insertion on timestamp ties."""
+    conn: sqlite3.Connection,
+    wid: str,
+    gen: int,
+    ts: int,
+    parties: set[tuple[str, str]],
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+]:
+    """Seek from current criteria, including the last insertion on timestamp ties.
+
+    A waiver counts only while its approver has no hand in the item (`_item_parties`),
+    whenever it was granted and whenever the approver took its role. The others come
+    back apart, newest first, for each criterion that no counted waiver covers.
+    """
     if gen <= 0:
-        return {}, {}
+        return {}, {}, {}
     attempts = conn.execute(
         """SELECT p.*, 1 AS rn FROM work_criteria c
            JOIN proof_attempts p ON p.rowid = (
@@ -4871,9 +4913,31 @@ def _current_proof(
            ORDER BY created_at DESC, rowid DESC""",
         (wid, gen, ts),
     )
+    roles: dict[str, set[str]] = {}
+    for thread, role in parties:
+        if thread:
+            roles.setdefault(thread, set()).add(role)
+    counted: dict[str, dict[str, Any]] = {}
+    aside: dict[str, list[dict[str, Any]]] = {}
+    for r in waivers:
+        code = str(r["criterion_code"])
+        held = _approver_roles(str(r["approved_by"]), roles)
+        if held:
+            aside.setdefault(code, []).append(
+                {
+                    "code": code,
+                    "waiver_id": r["waiver_id"],
+                    "approved_by": r["approved_by"],
+                    "approver_roles": held,
+                    "expires_at": r["expires_at"],
+                }
+            )
+        else:
+            counted[code] = dict(r)
     return (
         {str(r["criterion_code"]): dict(r) for r in attempts},
-        {str(r["criterion_code"]): dict(r) for r in waivers},
+        counted,
+        {code: rows for code, rows in aside.items() if code not in counted},
     )
 
 
@@ -4926,7 +4990,9 @@ def get_contract_spec(
             if gen > 0
             else []
         )
-        latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
+        latest_attempts, active_waivers, waivers_aside = _current_proof(
+            conn, wid, gen, ts, _item_parties(conn, wid)
+        )
 
     criteria_out: list[dict[str, Any]] = []
     for r in criteria_rows:
@@ -4949,6 +5015,7 @@ def get_contract_spec(
                 "derived_status": derived,
                 "latest_attempt": att,
                 "active_waiver": waiv,
+                "waivers_not_counted": waivers_aside.get(code, []),
             }
         )
     return {
@@ -5075,8 +5142,11 @@ def evaluate_completion_decision(
             if gen > 0
             else {}
         )
-        latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
-        hands = {thread for thread, _ in _item_parties(conn, wid)}
+        parties = _item_parties(conn, wid)
+        latest_attempts, active_waivers, waivers_aside = _current_proof(
+            conn, wid, gen, ts, parties
+        )
+        hands = {thread for thread, _ in parties}
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -5459,6 +5529,22 @@ def evaluate_completion_decision(
 
         satisfied += 1
 
+    # A waiver whose approver has a hand in the item counts for nothing. Say so where
+    # the criterion is still open, with the two ways forward.
+    waivers_not_counted = [
+        row for c in req_criteria for row in waivers_aside.get(str(c["code"]), [])
+    ]
+    still_open = {str(u["code"]) for u in unresolved}
+    reasons.extend(
+        f"waiver_not_counted: {code}: {_waivers_aside_text(rows)} Revoke"
+        f" {'it' if len(rows) == 1 else 'each'} (`harness work waive --revoke"
+        f" {rows[0]['waiver_id'] if len(rows) == 1 else '<waiver id>'}`), or have a"
+        " thread that has not worked on this item grant a new one (`harness work waive"
+        f" {wid} --ac {code} --reason ...`)."
+        for code, rows in waivers_aside.items()
+        if code in still_open
+    )
+
     evaluator_receipt: dict[str, Any] | None = None
     if eff_wt or eff_eval:
         gate_repo, gate_tree = eff_repo, eff_tree
@@ -5521,6 +5607,7 @@ def evaluate_completion_decision(
         "satisfied_count": satisfied,
         "unresolved": unresolved,
         "waivers_used": waivers_used,
+        "waivers_not_counted": waivers_not_counted,
         "evaluator_receipt": evaluator_receipt,
         "deployment_matches": evaluator_receipt.get("deployment_matches", {})
         if evaluator_receipt
@@ -5625,6 +5712,9 @@ def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
             lines.append(
                 f"    [{st}] {c['code']} ({req_tag}, proof={c['proof_class']}): {c['text']}"
             )
+            aside = cast(list[dict[str, Any]], c.get("waivers_not_counted") or [])
+            if aside:
+                lines.append(f"      {_waivers_aside_text(aside)}")
     else:
         lines.append(
             "  Acceptance Criteria: none pinned yet (`harness work spec --ac ...`)."
