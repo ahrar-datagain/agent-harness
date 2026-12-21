@@ -305,7 +305,14 @@ def git_alembic_sources(
                     raise HarnessError(
                         "missing_migration_source", paths=[Path(path_name)]
                     )
-                sources[path_name] = batch.whole(answer[1]).decode("utf-8")
+                try:
+                    sources[path_name] = batch.whole(answer[1]).decode("utf-8")
+                except UnicodeDecodeError:
+                    raise HarnessError(
+                        "invalid_migration_source",
+                        paths=[Path(path_name)],
+                        detail={"reason": "invalid_utf8"},
+                    ) from None
     return sources
 
 

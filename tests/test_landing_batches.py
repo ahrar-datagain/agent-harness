@@ -109,3 +109,24 @@ def test_close_migration_slots_is_batched(project: Path) -> None:
             cfg, project, actor, ids, repo_rel="api", status="landed", force=True
         )["updated"]
     print(f"SQL counts for 1 and 1000 migrations = {counts}")
+
+
+def test_invalid_migration_encoding_names_source_without_raw_decode_error(
+    project: Path,
+) -> None:
+    from harness_core.errors import HarnessError
+
+    name = "alembic/versions/other.py"
+    source = project / name
+    source.parent.mkdir(parents=True)
+    source.write_bytes(
+        b"# coding: latin-1\n# caf\xe9\nrevision='new'\ndown_revision=None\n"
+    )
+    git(project, "add", "--", name)
+    git(project, "commit", "-qm", "migration")
+    with pytest.raises(HarnessError) as failure:
+        locks.git_alembic_graph_at_ref(project, "alembic/versions", "HEAD")
+    assert failure.value.code == "invalid_migration_source"
+    assert failure.value.detail["reason"] == "invalid_utf8"
+    assert failure.value.raw_paths == (name,)
+    assert failure.value.__suppress_context__
