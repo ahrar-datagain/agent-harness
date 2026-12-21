@@ -23,7 +23,9 @@ _IMPLICIT: Final = ("codex", "claudeAgent")
 _INSTANCE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 _TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
 _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
-_EFFORT_IDS = {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
+EFFORT_IDS: Final = frozenset(
+    {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
+)
 _TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _REFRESH = "In T3, open Settings → Providers and select Refresh provider status."
 _CHOOSE = "Choose a listed selector or check the provider in T3 if none are available."
@@ -104,6 +106,11 @@ def _line(slug: str) -> tuple[str, tuple[int, ...]]:
     return (prefix + "/" if prefix else "") + "-".join(words), tuple(numbers)
 
 
+def model_line(slug: str) -> str:
+    """Group an observed model ID by line without looking up today's catalog."""
+    return _line(slug)[0]
+
+
 @dataclass(frozen=True)
 class _Model:
     slug: str
@@ -134,7 +141,7 @@ def _model(value: JSON) -> _Model:
         descriptor = _object(item)
         key = _token(descriptor.get("id"))
         role = descriptor.get("role")
-        if role != "reasoning" and not (role is None and key in _EFFORT_IDS):
+        if role != "reasoning" and not (role is None and key in EFFORT_IDS):
             continue
         if option is not None or descriptor.get("type") != "select":
             raise ValueError

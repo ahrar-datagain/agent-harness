@@ -79,6 +79,25 @@ def cli(cap: Capture, *args: str, rc: int = 0) -> Row:
     return json.loads(out)
 
 
+def test_history_and_advice_share_the_resolver_contract() -> None:
+    from harness_core import catalog, roster_contract
+
+    assert catalog.model_line("vendor/sky-2.1-fast") == "vendor/sky-fast"
+    assert catalog.model_line("plain") == "plain"
+    assert {
+        "reasoningEffort",
+        "thought_level",
+        "reasoning_effort",
+        "effort",
+    } == catalog.EFFORT_IDS
+    assert (
+        "evaluate" in roster_contract.KINDS and "hard_change" in roster_contract.KINDS
+    )
+    assert "same_thread_continuity" in roster_contract.REASONS
+    assert len(set(roster_contract.KINDS)) == len(roster_contract.KINDS)
+    assert len(set(roster_contract.REASONS)) == len(roster_contract.REASONS)
+
+
 def test_next_invocation_uses_new_version_descriptor_and_ceiling(
     home: Path, capsys: Capture
 ) -> None:
