@@ -42,7 +42,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
-from harness_core.leak.repository import Repository
+from harness_core.leak.repository import Repository, lines
 from harness_core.leak.review import Review
 
 
@@ -349,6 +349,7 @@ def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
     state = next((r for r in snap["repos"] if r["path"] == str(repo)), None)
     if state is None:
         raise HarnessError("parity_scope_unknown")
+    state["nested"] = ws != repo
     state["config_errors"] = [
         parity.describe(i)
         for i in snap["issues"]
@@ -376,6 +377,55 @@ def _result(state: dict[str, Any], verdict: str, error: str = "") -> dict[str, A
     }
 
 
+def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    prefix = state["repo"] + "/"
+    return {
+        entry["path"].removeprefix(prefix) if state["nested"] else entry["path"]: entry
+        for entry in state["dirty"]
+        if entry["checkout"] == state["path"]
+    }
+
+
+def _overlap(repo: Path, state: dict[str, Any], commits: list[str]) -> str:
+    # Net diffs omit paths changed by one cherry-pick and reverted by the next.
+    touched = {
+        os.fsdecode(p)
+        for p in parity.read(
+            repo,
+            "diff-tree",
+            "--stdin",
+            "--root",
+            "--no-commit-id",
+            "--no-renames",
+            "--name-only",
+            "-r",
+            "-z",
+            data=lines(commits),
+        ).split(b"\0")
+        if p
+    }
+    parents = {parent.as_posix() for p in touched for parent in Path(p).parents}
+    dirty = _root_dirty(state)
+    hits: list[str] = []
+    for raw, code in parity.dirty_entries(repo, ignored=True):
+        path = raw.rstrip("/")
+        if code[0] not in (" ", "?", "!"):
+            return "Root index has staged changes. Retry after they are committed."
+        if (
+            path in touched
+            or path in parents
+            or any(parent.as_posix() in touched for parent in Path(path).parents)
+        ):
+            holders = dirty.get(path, {}).get("owners", [])
+            hits.append(f"{path!r} ({', '.join(holders) or 'no live claim'})")
+    return (
+        "Dirty paths overlap the incoming commits. Retry after resolving "
+        + ", ".join(hits)
+        if hits
+        else ""
+    )
+
+
 def _root_error(repo: Path, state: dict[str, Any]) -> str:
     if state["config_errors"]:
         return ", ".join(state["config_errors"])
@@ -396,19 +446,33 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         for i in state["issues"]
     ):
         return "Cannot verify the root or cached line."
-    if not parity.safe_checkout(repo):
-        return "Dirty or busy root. Inspect with checkout-audit."
-    if state["ahead"] and state["line_oid"]:
-        return "Root ahead or diverged. Inspect with checkout-audit."
+    if not parity.checkout_idle(repo):
+        return (
+            "Git operation in progress or hidden index entries. Resolve them and retry."
+        )
+    dirty = _root_dirty(state)
+    if any(entry["code"][0] not in (" ", "?") for entry in dirty.values()):
+        return "Root index has staged changes. Retry after they are committed."
+    if state["behind"] and state["ahead"]:
+        return "Root diverged from its cached line. Resolve the divergence and retry."
+    if state["behind"] and dirty:
+        return "Dirty root cannot fast-forward. Review with checkout-audit and retry."
     return ""
 
 
 def _catch_up(repo: Path, state: dict[str, Any]) -> str:
     if error := _root_error(repo, state):
         return error
+    if parity.read(repo, "rev-parse", "HEAD").decode().strip() != state["head_oid"]:
+        return "Root changed before apply."
     if not state["line_oid"]:
-        if parity.read(repo, "rev-parse", "HEAD").decode().strip() != state["head_oid"]:
-            return "Root changed before apply."
+        return ""
+    if (
+        parity.read(repo, "rev-parse", state["line"]).decode().strip()
+        != state["line_oid"]
+    ):
+        return "Cached line changed before apply. Retry."
+    if not state["behind"]:
         return ""
     if state["behind"]:
         proc = _run_git(
@@ -429,7 +493,13 @@ def fast_forward(
 ) -> dict[str, Any]:
     repo, _ = _resolve_target_repo(workspace, repo_rel)
     state = _state(config, workspace, repo)
-    error = _catch_up(repo, state)
+    error = _root_error(repo, state) or (
+        "Root ahead. Fast-forward is unavailable."
+        if state["line_oid"] and state["ahead"]
+        else "Dirty root cannot fast-forward."
+        if state["line_oid"] and _root_dirty(state)
+        else _catch_up(repo, state)
+    )
     return _result(
         _state(config, workspace, repo),
         "BLOCKED"
@@ -516,6 +586,11 @@ def land_branch(
     if target_sha_p.returncode != 0:
         raise HarnessError("invalid_target")
     target_sha = target_sha_p.stdout.strip()
+    integration_tip = state["line_oid"] if state["behind"] else state["head_oid"]
+    if target_sha in (state["head_oid"], state["line_oid"]):
+        target_sha = integration_tip
+        if target_sha == state["head_oid"] and state["ahead"]:
+            target_ref = "HEAD"
     candidate = Path(source)
     if (
         candidate.is_dir()
@@ -531,7 +606,7 @@ def land_branch(
         if (
             apply
             and _last_apply(config, ws, repo, source, state["head_oid"])
-            and parity.safe_checkout(repo)
+            and not _root_error(repo, state)
         ):
             return _result(state, "ALREADY_APPLIED")
         raise
@@ -556,13 +631,20 @@ def land_branch(
     if apply:
         if _last_apply(
             config, ws, repo, source, state["head_oid"], source_sha
-        ) and parity.safe_checkout(repo):
+        ) and not _root_error(repo, state):
             return _result(state, "ALREADY_APPLIED")
         # Preserve all proof diagnostics even if the cached line is unavailable.
         if state["line_oid"] and state["behind"] and into_ref == state["branch"]:
             target_sha = state["line_oid"]
         if cleanup_wt and not parity.safe_checkout(cleanup_wt):
-            return _result(state, "BLOCKED", "Source checkout is dirty or busy.")
+            if cleanup:
+                return _result(
+                    state,
+                    "BLOCKED",
+                    "Source checkout is dirty or busy. Retry with --keep to apply committed changes.",
+                )
+            # Inspect only committed content. A live worktree is not proof of that tree.
+            source_wt = None
     if apply and source_wt and source_wt == repo:
         return _result(
             state, "BLOCKED", "Cannot land the integration checkout onto itself."
@@ -713,6 +795,14 @@ def land_branch(
     high_risk = consult.match_high_risk_paths(changed_files, review_policy)
     consult_target = consult.pick_reviewer_target(ws)
     warnings: list[str] = []
+    before_dirty = _root_dirty(state)
+    unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
+    if unowned:
+        warnings.append(
+            "Root edits without live claims: "
+            + ", ".join(repr(p) for p in unowned)
+            + ". Review with checkout-audit."
+        )
     same_provider_warning = ""
     if review_receipt is not None and not review_receipt.get("cross_provider", True):
         same_provider_warning = (
@@ -878,9 +968,11 @@ def land_branch(
     if apply and (error := _root_error(repo, state)):
         verdict = "BLOCKED"
         reasons.append(error)
-    elif apply and target_sha != (state["line_oid"] or state["head_oid"]):
+    elif apply and target_sha != integration_tip:
         verdict = "BLOCKED"
-        reasons.append("Integration target differs from the cached remote line.")
+        reasons.append(
+            "Integration target differs from the current root and cached line."
+        )
     if migrations["rechain_needed"] and verdict == "READY":
         verdict = "NEEDS_RECHAIN"
         reasons.append(
@@ -904,12 +996,14 @@ def land_branch(
         if verdict == "NEEDS_RECHAIN" and not rechain_migrations:
             apply_error = "Migration re-chaining required; re-run with --rechain-migrations --apply."
         else:
-            # Ensure target repo working tree has no dirty overlap on changed files.
-            status = radar.git_repo_status(repo, repo)
-            dirty_set = {d.path for d in status.dirty}
-            overlap = sorted(dirty_set.intersection(changed_files))
-            if overlap:
-                apply_error = f"Target repo has uncommitted changes on overlapping file(s): {', '.join(overlap[:5])}."
+            apply_error = _overlap(repo, state, commits)
+            if apply_error:
+                reasons.append(apply_error)
+            elif (
+                not parity.checkout_idle(repo)
+                or parity.read(repo, "rev-parse", "HEAD").decode().strip() != target_sha
+            ):
+                apply_error = "Root changed during preflight. Retry."
             else:
                 cp = _run_git(repo, ["cherry-pick", *commits], timeout=60)
                 if cp.returncode != 0:
@@ -1011,7 +1105,8 @@ def land_branch(
                 repo, "rev-list", "--count", target_sha + ".." + landed_sha
             ).strip()
             != str(len(commits) + int(bool(rechained))).encode()
-            or not parity.safe_checkout(repo)
+            or not parity.checkout_idle(repo)
+            or set(_root_dirty(after)) != set(before_dirty)
             or (not rechained and landed_tree_sha != predicted_tree_sha)
         ):
             apply_error = "Applied locally but the root, line or integrated tree changed. Inspect before retry."
@@ -1045,7 +1140,8 @@ def land_branch(
         if (
             state["head_oid"] != landed_sha
             or state["line_oid"] != expected_line
-            or not parity.safe_checkout(repo)
+            or not parity.checkout_idle(repo)
+            or set(_root_dirty(state)) != set(before_dirty)
         ):
             apply_error = "Applied locally. Root changed during cleanup."
         if not apply_error:

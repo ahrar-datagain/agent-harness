@@ -721,8 +721,11 @@ def task_folder(folder: Path, config: paths.HarnessPaths) -> bool:
 
 
 def safe_checkout(root: Path, *, include_ignored: bool = False) -> bool:
-    if dirty_entries(root, ignored=include_ignored):
-        return False
+    return not dirty_entries(root, ignored=include_ignored) and checkout_idle(root)
+
+
+def checkout_idle(root: Path) -> bool:
+    """Check Git operations and hidden index flags separately from unrelated edits."""
     gitdir = Path(
         os.fsdecode(read(root, "rev-parse", "--absolute-git-dir").removesuffix(b"\n"))
     )

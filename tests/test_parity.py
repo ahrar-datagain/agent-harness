@@ -330,3 +330,79 @@ def test_local_apply_without_published_line(
         and res["line_source"] == source
     ), res
     assert not wt.exists() and bool(res["push_command"]) == with_remote
+
+
+def test_mixed_checkout_apply(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "b", "feature")
+    commit(repo, "local", "unpublished")
+    (repo / "a").write_text("live")
+    (repo / "draft").write_text("unknown")
+    radar.claim_paths(cfg, repo, ACTOR, ["a"])
+    report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert report["ok"] and report["root_ahead"] == 2, report
+    assert report["verdict"] == "APPLIED_PUSH_REQUIRED" and "draft" in str(
+        report["warnings"]
+    )
+    assert (repo / "a").read_text() == "live" and (
+        repo / "draft"
+    ).read_text() == "unknown"
+    assert (repo / "b").read_text() == "feature\n"
+    assert not wt.exists()
+    assert (
+        land.land_branch(cfg, repo, ACTOR, "topic", apply=True)["verdict"]
+        == "ALREADY_APPLIED"
+    )
+
+
+def test_dirty_source_keep_and_staged_root(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "b", "feature")
+    (wt / "b").write_text("next change")
+    (repo / "a").write_text("not yours")
+    git(repo, "add", "--", "a")
+    blocked = land.land_branch(cfg, repo, ACTOR, str(wt), cleanup=False, apply=True)
+    assert not blocked["ok"] and "staged" in str(blocked["reasons"]).lower()
+    git(repo, "commit", "-qm", "root edit")
+    report = land.land_branch(cfg, repo, ACTOR, str(wt), cleanup=False, apply=True)
+    assert report["ok"] and (wt / "b").read_text() == "next change"
+    assert (repo / "b").read_text() == "feature\n"
+
+
+def test_overlap_never_touches_other_work(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    wt = tmp_path / "linked"
+    git(repo, "worktree", "add", "-qb", "topic", str(wt))
+    commit(wt, "a", "will be undone")
+    commit(wt, "a", "initial")
+    commit(wt, "b", "new")
+    (repo / "a").write_text("do not change")
+    radar.claim_paths(cfg, repo, ACTOR, ["a"])
+    report = land.land_branch(cfg, repo, ACTOR, "topic", apply=True)
+    assert not report["ok"] and "writer" in str(report["reasons"]), report
+    assert (repo / "a").read_text() == "do not change" and not (repo / "b").exists()
+
+
+def test_process_count_per_physical_checkout(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    counts: list[int] = []
+    for i in range(4):
+        git(repo, "worktree", "add", "-qb", f"topic-{i}", str(tmp_path / f"linked-{i}"))
+        if i not in (0, 3):
+            continue
+        with patch("subprocess.Popen", wraps=subprocess.Popen) as proc:
+            inventory = snapshot(cfg, repo)
+        assert len(inventory["repos"][0]["worktrees"]) == i + 1
+        counts.append(proc.call_count)
+    print("worktrees 1 vs 4", counts)
+    assert counts[1] - counts[0] == 3
