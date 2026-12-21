@@ -31,6 +31,7 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Final
 
+from harness_core import fs
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError, os_error
 
@@ -267,23 +268,24 @@ def atomic_write(
         _temp_name if _temp_name is not None else f".{name}.{secrets.token_hex(8)}.tmp"
     )
     try:
-        dfd = os.open(parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC)
+        dfd = os.open(parent, os.O_RDONLY | _DIRECTORY | _CLOEXEC | _NOFOLLOW)
     except OSError as exc:
         raise os_error("file", exc, paths=[parent]) from None
     fd = -1
     created = True
-    owns_temp = False
+    folder = fs.SafeDir(Path(parent), dfd)
+    identity: os.stat_result | None = None
     try:
         if _temp_name is not None:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temp, dir_fd=dfd)
+            if old := folder.info(temp):
+                folder.remove_file(temp, old)
         fd = os.open(
             temp,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | _CLOEXEC | _NOFOLLOW,
             mode,
             dir_fd=dfd,
         )
-        owns_temp = True
+        identity = os.fstat(fd)
         os.fchmod(fd, mode)
         write_all(fd, data)
         if durable:
@@ -299,16 +301,21 @@ def atomic_write(
                 )
             except FileExistsError:
                 created = False
-            os.unlink(temp, dir_fd=dfd)
-        owns_temp = False
+            folder.remove_file(temp, identity, published=name if created else None)
+        identity = None
         if durable:
             _sync(dfd)
     except BaseException as exc:
         if fd >= 0:
             os.close(fd)
-        if owns_temp:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=dfd)
+        if identity is not None:
+            try:
+                folder.remove_file(temp, identity)
+            except FileNotFoundError:
+                # The rename completed before a later step failed.
+                identity = None
+            except OSError as cleanup:
+                raise os_error("file", cleanup, paths=[target]) from None
         if isinstance(exc, OSError):
             raise os_error("file", exc, paths=[target]) from None
         if isinstance(exc, NotImplementedError):
@@ -331,27 +338,29 @@ def sweep_stale_temps(
     changed at least ``min_age_s`` ago. A live write takes milliseconds, so an hour old is never a live one."""
     cutoff = clock.now_ns() / 1_000_000_000 - min_age_s
     removed = 0
-    euid = os.geteuid()
+    from harness_core.skills import tree
+
+    folder = Path(directory)
     try:
-        entries = list(os.scandir(directory))
+        with tree.directory(folder) as fd:
+            area = fs.SafeDir(folder, fd)
+            for name in os.listdir(fd):
+                if not _TEMP_RE.fullmatch(name):
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if (
+                        stat.S_ISREG(info.st_mode)
+                        and info.st_uid == os.geteuid()
+                        and info.st_nlink == 1
+                        and info.st_mtime <= cutoff
+                    ):
+                        area.remove_file(name, info)
+                        removed += 1
+                except FileNotFoundError:
+                    continue
     except OSError as exc:
         raise os_error("file", exc, paths=[directory]) from None
-    for entry in entries:
-        if not _TEMP_RE.fullmatch(entry.name):
-            continue
-        try:
-            info = entry.stat(follow_symlinks=False)
-            if (
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == euid
-                and info.st_mtime <= cutoff
-            ):
-                os.unlink(entry.path)
-                removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise os_error("file", exc, paths=[entry.path]) from None
     return removed
 
 

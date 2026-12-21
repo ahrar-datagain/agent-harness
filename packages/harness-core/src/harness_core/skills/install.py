@@ -2,13 +2,12 @@
 
 import os
 import secrets
-import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from harness_core import clock, files
+from harness_core import clock, files, fs
 from harness_core.errors import HarnessError
 
 from . import ownership, swap, tree
@@ -255,10 +254,15 @@ def _discard(
             elif backup is not None and not _same_backup(held, backup):
                 swap.move_at(dst, name, src, stage.name)
                 raise HarnessError("skill_backup_conflict")
-            elif expected.mode == "copy":
-                shutil.rmtree(name, dir_fd=dst)
             else:
-                os.unlink(name, dir_fd=dst)
+                info = os.stat(name, dir_fd=dst, follow_symlinks=False)
+                if (info.st_dev, info.st_ino) != (captured.dev, captured.ino):
+                    raise HarnessError("skill_identity_changed")
+                area = fs.SafeDir(root, dst)
+                if expected.mode == "copy":
+                    area.remove_tree(name, info)
+                else:
+                    area.remove_link(name, info)
         except FileExistsError:
             # A collision on capture or return must preserve both entries.
             raise HarnessError("skill_stage_occupied") from None

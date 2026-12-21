@@ -10,7 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness_core import files, paths, terminal
+from harness_core import files, fs, paths, terminal
 from harness_core.errors import HarnessError
 from harness_core.guard import codex, hook, launcher, settings
 from harness_core.guard.decision import VERBS, repository
@@ -170,9 +170,9 @@ def _visit(
             change.save()
             if is_codex:
                 trust = codex.trust(settings.plan(path, state))
-        fault = state / "fault"
-        if fault.is_dir():
-            fault.rmdir()
+        with fs.SafeDir.open(state, root=config.state) as parent:
+            if fault := parent.info("fault", directory=True):
+                parent.remove_empty("fault", fault)
     if is_codex:
         if trust in ("untrusted", "modified"):
             message = "Codex won't run it until you trust it."

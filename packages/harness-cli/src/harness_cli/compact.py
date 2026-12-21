@@ -162,7 +162,7 @@ def for_home(
                 if sessions is not None:
                     area.remove_tree("sessions", sessions)
                 if thresholds is not None:
-                    area.unlink("config.json", thresholds)
+                    area.remove_file("config.json", thresholds)
             print("Removed. Session checkpoints and saved thresholds deleted.")
         else:
             print("Absent here. Shared checkpoints and thresholds kept.")

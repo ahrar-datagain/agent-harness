@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from harness_core import files, inbox, paths
+from harness_core import files, fs, inbox, paths
 from harness_core.guard import codex, settings
 
 from . import hooks
@@ -24,6 +24,7 @@ def exchange(
     spec: Callable[[Path, hooks.Object, hooks.Destination, str], settings.Registration],
 ) -> tuple[list[Check], list[str]]:
     remove = action == "remove"
+    removal = fs.plan_removal(policy, root=config.config) if remove else None
     root, *extra = map(Path, doc["roots"])
 
     def inspect(t: hooks.Destination, ev: str) -> settings.Change:
@@ -122,6 +123,6 @@ def exchange(
                 else "Check the profile, then review the matching command in the provider.",
             )
         )
-    if remove:
-        policy.unlink(missing_ok=True)
+    if removal:
+        removal.apply()
     return checks, applied

@@ -1010,13 +1010,16 @@ def stale(snapshot: Row) -> list[Row]:
     ]
 
 
-def task_folder(folder: Path, config: paths.HarnessPaths) -> bool:
-    parent = Path(os.environ.get("T3CODE_HOME") or config.home / ".t3") / "worktrees"
-    return (
+def task_folder(folder: Path, config: paths.HarnessPaths) -> Path | None:
+    """Return the registered worktrees root only for its direct project/task children."""
+    parent = paths.t3_home(home=config.home) / "worktrees"
+    if (
         folder.name.startswith("t3-")
         and folder.parent.parent == parent
         and folder.resolve() == folder
-    )
+    ):
+        return parent
+    return None
 
 
 def safe_checkout(root: Path, *, include_ignored: bool = False) -> bool:

@@ -284,7 +284,7 @@ def _shred_unlink(path: Path, *, root: Path) -> None:
         info = parent.info(path.name)
         if info is not None:
             parent.overwrite(path.name, info, b"\x00" * info.st_size)
-            parent.unlink(path.name, info)
+            parent.remove_file(path.name, info)
 
 
 def _backend_put(

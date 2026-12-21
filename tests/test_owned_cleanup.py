@@ -199,7 +199,7 @@ def test_task_directory_moved_before_unlink_keeps_all_links(tmp_path: Path) -> N
 
     with patch.object(os, "listdir", side_effect=change):
         with pytest.raises(HarnessError):
-            gc._remove_task_folder(task)  # pyright: ignore[reportPrivateUsage]
+            gc._remove_task_folder(task, root=parent.parent)  # pyright: ignore[reportPrivateUsage]
     assert (parked / "mirror").is_symlink()
     assert (task / "other").is_symlink()
 

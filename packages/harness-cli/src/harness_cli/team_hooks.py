@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
-from harness_core import files, inbox, paths
+from harness_core import files, fs, inbox, paths
 from harness_core.coordination.store import Doc, Store, require
 from harness_core.guard import codex, settings
 from harness_guardd import team_gate as gate
@@ -316,6 +316,9 @@ def registered(
 ) -> tuple[list[Check], list[str]]:
     root, *extra = map(Path, doc["roots"])
     policy = gate.policy_file(config, root)
+    removal = (
+        fs.plan_removal(policy, root=config.config) if action == "remove" else None
+    )
     base = config.state / gate.FEATURE / policy.stem
     targets = hooks.destinations(config)
     if action == "remove":
@@ -340,7 +343,8 @@ def registered(
         applied.extend(_retire_legacy(config, policy, previous, targets))
     if action == "remove":
         applied.extend(_retire_legacy(config, policy, doc, targets))
-        policy.unlink(missing_ok=True)
+        if removal:
+            removal.apply()
         remaining = (
             list((config.config / gate.FEATURE).glob("*.json"))
             if (config.config / gate.FEATURE).is_dir()

@@ -708,5 +708,6 @@ def save_packet(
                 root / "latest.json", json.dumps({"name": target.name}).encode()
             )
         for old in previous[_KEEP - 1 :]:
+            # harness: allow-private-unlink Expired private handoffs packet selected under the workspace publication lock.
             old.unlink()
         return target

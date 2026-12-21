@@ -309,6 +309,10 @@ class Scanner:
         return self.rs.binary_allowed(path)
 
     def _note_archive(self, run: ArchiveRun) -> None:
+        if run.cleanup_failures:
+            self._stats["archive_cleanup_failures"] = (
+                self._stats.get("archive_cleanup_failures", 0) + run.cleanup_failures
+            )
         self._stats["archive_depth"] = max(
             self._stats.get("archive_depth", 0), run.depth
         )
@@ -414,7 +418,10 @@ class Scanner:
         hits = tuple(
             sorted(self._hits, key=lambda h: (h.path, h.line, h.col, h.pattern_id))
         )
-        return ScanResult(hits, self.rs.notes, tuple(sorted(self._stats.items())))
+        notes = self.rs.notes
+        if failed := self._stats.get("archive_cleanup_failures"):
+            notes = (*notes, f"archive_cleanup_failed count={failed}")
+        return ScanResult(hits, notes, tuple(sorted(self._stats.items())))
 
     def __repr__(self) -> str:
         return f"Scanner(hits={len(self._hits)})"

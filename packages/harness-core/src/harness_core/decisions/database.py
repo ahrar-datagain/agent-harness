@@ -254,6 +254,7 @@ def initialize(root: Path) -> None:
         sync(root, directory=True)
     if not path.exists():
         for name in STAGING:
+            # harness: allow-private-unlink Fixed staging name under private decisions state during writer admission.
             (root / name).unlink(missing_ok=True)
         stage = root / "initial"
         empty_file(stage)

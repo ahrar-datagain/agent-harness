@@ -235,6 +235,7 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
     # so a busy agent does not rewrite a health file on every tool invocation.
     target = base / "seen" / f"{provider}-{identity(folder)}-{event}"
     temp = target.with_suffix(f".{os.getpid()}")
+    created = None
     try:
         try:
             if (
@@ -245,12 +246,27 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
         except FileNotFoundError:
             pass
         with temp.open("x") as f:
+            created = os.fstat(f.fileno())
             f.write(result)
+        if not os.path.samestat(created, temp.lstat()):
+            raise OSError("inbox staging changed")
         os.replace(temp, target)
-    except OSError:
-        pass
-    finally:
-        temp.unlink(missing_ok=True)
+    except OSError as exc:
+        print(
+            f"warning inbox health write failed ({type(exc).__name__})", file=sys.stderr
+        )
+        if created is not None:
+            try:
+                if os.path.samestat(created, temp.lstat()):
+                    # harness: allow-private-unlink Exclusive staging file under the private inbox/seen state, checked by inode.
+                    temp.unlink()
+            except FileNotFoundError:
+                return
+            except OSError as cleanup:
+                print(
+                    f"warning inbox health cleanup failed ({type(cleanup).__name__})",
+                    file=sys.stderr,
+                )
 
 
 def handle(

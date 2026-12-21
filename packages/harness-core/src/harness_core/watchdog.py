@@ -269,6 +269,7 @@ def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
                         or path.lstat().st_mtime >= cutoff
                     ):
                         continue
+                    # harness: allow-private-unlink Expired private radar/watchdog slot rechecked under its stripe lock.
                     path.unlink()
             total += 1
         except FileNotFoundError:
@@ -466,6 +467,7 @@ def clear_thread(config: paths.HarnessPaths, thread_id: str) -> None:
                     k: current[k] for k in ("handoff", "handoff_thread") if k in current
                 }
                 if not keep:
+                    # harness: allow-private-unlink Empty private radar/watchdog slot under the same stripe lock.
                     slot.unlink(missing_ok=True)
                 elif keep != current:
                     write_slot(slot, keep)

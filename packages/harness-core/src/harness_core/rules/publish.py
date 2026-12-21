@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness_core import files, paths
+from harness_core import files, fs, paths
 from harness_core.errors import HarnessError
 from harness_core.skills import swap, tree
 
@@ -77,15 +77,20 @@ def _clean(
         info = os.fstat(stage)
         if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.geteuid():
             raise HarnessError("rules_stage")
+        parent_area = fs.SafeDir(folder.parent, parent)
+        area = fs.SafeDir(folder, stage)
         names = os.listdir(stage)
         # A private draft is never an exchange destination. Only this
         # transaction's exclusively created scratch file can be incomplete.
         if planned and planned.draft and names == [planned.draft]:
             if not _DRAFT.fullmatch(planned.draft):
                 raise HarnessError("rules_stage")
-            _contents(stage, planned.draft)
+            draft, _ = _contents(stage, planned.draft)
+            if not draft:
+                raise HarnessError("rules_stage")
             if not check_only:
-                os.unlink(planned.draft, dir_fd=stage)
+                parent_area.check_folder(folder.name, info)
+                area.remove_file(planned.draft, draft)
                 os.fsync(stage)
         elif names:
             name = names[0]
@@ -119,11 +124,14 @@ def _clean(
                 live = digest(_contents(parent, path.name)[1])
                 if not (live == before or live == after and saved == before):
                     raise HarnessError("rules_stage")
+            if not staged:
+                raise HarnessError("rules_stage")
             if not check_only:
-                os.unlink(name, dir_fd=stage)
+                parent_area.check_folder(folder.name, info)
+                area.remove_file(name, staged)
                 os.fsync(stage)
     if not check_only:
-        os.rmdir(folder.name, dir_fd=parent)
+        parent_area.remove_empty(folder.name, info)
         os.fsync(parent)
 
 

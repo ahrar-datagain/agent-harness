@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, cast
 
-from harness_core import files
+from harness_core import files, fs
 from harness_core.errors import HarnessError
 from harness_core.paths import safe_name
 
@@ -111,12 +111,14 @@ def _probe_generation(scratch: Path) -> bool | None:
         (second / "probe").touch()
         if copy_generation(second) != original:
             return False
-        (second / "probe").unlink()
+        with fs.SafeDir.open(second, root=scratch) as sample:
+            sample.remove_file("probe", (second / "probe").lstat())
         # A fresh inode trivially has a different handle. Require actual reuse.
         # 49/50 immediate recreations reused the inode on the measured volume.
         # Bound setup to eight attempts, then withhold the capability.
         for _ in range(8):
-            second.rmdir()
+            with fs.SafeDir.open(Path(area), root=scratch) as parent:
+                parent.remove_empty(second.name, second.lstat())
             second.mkdir()
             inode = second.lstat().st_ino
             fresh = copy_generation(second)
@@ -404,6 +406,7 @@ class Destination:
     def forget(self) -> None:
         # The destination lock is held. Never remove lock files or backups.
         with tree.directory(self.private, owned=True) as fd:
+            # harness: allow-private-unlink Private skill ownership receipt under its destination lock.
             os.unlink(self.receipt.name, dir_fd=fd)
             os.fsync(fd)
 

@@ -12,13 +12,12 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import leak, radar, workspace_policy
+from harness_core import fs, leak, radar, workspace_policy
 from harness_core.errors import HarnessError
 
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
@@ -467,20 +466,20 @@ def create_issue(
     if idempotency_key.strip():
         args.extend(["--idempotency-key", idempotency_key.strip()])
 
-    tmp_path: str | None = None
-    try:
-        if description.strip():
-            fd, tmp_path = tempfile.mkstemp(prefix="harness-colophon-", suffix=".md")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(description)
-            args.extend(["--description-file", tmp_path])
-        proc = _run_colophon(args, binary=binary, timeout=timeout)
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
+    if description.strip():
+        with fs.temporary_area("harness-colophon-") as area:
+            name = "description.md"
+            area.write_new(name, description.encode())
+            saved = area.info(name)
+            if saved is None:
+                raise HarnessError("file_identity_changed")
+            args.extend(["--description-file", str(area.path / name)])
             try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+                proc = _run_colophon(args, binary=binary, timeout=timeout)
+            finally:
+                area.remove_file(name, saved)
+    else:
+        proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_create_failed", proc, ruleset)
     parsed = _parse_json_or_key(proc.stdout)

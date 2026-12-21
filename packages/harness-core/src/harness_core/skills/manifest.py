@@ -13,6 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple, cast
 
+from harness_core import fs
 from harness_core.errors import HarnessError
 from harness_core.paths import safe_name
 
@@ -126,7 +127,7 @@ def updating(root: Path) -> Generator[None]:
             raise HarnessError("skill_tree_changed") from None
         for name, info in tree.children(parent, checkout=True):
             if _manifest_temp(name, info):
-                os.unlink(name, dir_fd=parent)
+                fs.SafeDir(root / "skills", parent).remove_file(name, info)
         yield
 
 

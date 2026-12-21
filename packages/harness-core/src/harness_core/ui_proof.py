@@ -1366,7 +1366,7 @@ def _run_capture(
                         _reap_pid(
                             file_tree.read(area.path / name, info).decode().strip()
                         )
-                    area.unlink(name, info)
+                    area.remove_file(name, info)
 
 
 _RUNNER_OUTPUT_JS: Final = r"""

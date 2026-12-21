@@ -195,6 +195,7 @@ class TicketFiles:
             yield prior is not None
         finally:
             with _storage():
+                # harness: allow-private-unlink Request-specific private ticket-attempts marker reserved under .change.lock.
                 pending.unlink()
 
     def _index(self, request: str) -> Path:

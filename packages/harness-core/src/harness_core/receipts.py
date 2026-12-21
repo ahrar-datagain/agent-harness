@@ -21,7 +21,6 @@ import sqlite3
 import stat
 import struct
 import subprocess
-import tempfile
 import time
 import warnings
 import zlib
@@ -436,15 +435,13 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
     """Compute a deterministic git tree SHA for HEAD + working-tree target paths without touching .git/index."""
     if not (repo / ".git").exists():
         return None
-    tmp_fd, tmp_name = tempfile.mkstemp(prefix="harness-idx-", suffix=".idx")
-    os.close(tmp_fd)
-    # Remove the empty placeholder so git creates a valid index file.
-    try:
-        os.unlink(tmp_name)
-    except OSError:
-        pass
+    with fs.temporary_area("harness-idx-", recursive=True) as scratch:
+        return _tree_with_index(repo, repo_paths, scratch.path / "index")
+
+
+def _tree_with_index(repo: Path, repo_paths: Sequence[str], index: Path) -> str | None:
     env = os.environ.copy()
-    env["GIT_INDEX_FILE"] = tmp_name
+    env["GIT_INDEX_FILE"] = str(index)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         head = subprocess.run(
@@ -555,12 +552,6 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
         return None
     except OSError, subprocess.SubprocessError:
         return None
-    finally:
-        try:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-        except OSError:
-            pass
 
 
 def git_tree_sha_for_commit(repo: Path, ref: str = "HEAD") -> str | None:

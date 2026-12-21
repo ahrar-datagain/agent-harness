@@ -119,7 +119,7 @@ def _remove_lock(lock: dict[str, Any]) -> bool:
             or _pid_alive(lock["pid"])
         ):
             return False
-        os.unlink(path.name, dir_fd=fd)
+        fs.SafeDir(path.parent, fd).remove_file(path.name, info)
     return True
 
 
@@ -230,10 +230,29 @@ def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
     return _merged(parity.leftovers_snapshot(paths.resolve(), workspace))
 
 
-def _remove_task_folder(folder: Path) -> bool:
+def _remove_registered(root: Path, path: Path, *, missing: bool) -> None:
+    """Pin the approved registration before scoped, non-forcing removal.
+
+    Git accepts a path, so a concurrent rename after the final check cannot be
+    excluded by a held directory handle. Never substitute global pruning.
+    """
+    if missing:
+        parity.checked_path(path, allow_missing=True)
+        if os.path.lexists(path):
+            raise parity.UnsafeCheckout(path)
+        parity.read(root, "worktree", "remove", "--", str(path))
+        return
+    with fs.SafeDir.open(path, root=path.parent) as held:
+        parity.checked_checkout(path, main=root)
+        if not os.path.samestat(os.fstat(held.fd), path.lstat()):
+            raise parity.UnsafeCheckout(path)
+        parity.read(root, "worktree", "remove", "--", str(path))
+
+
+def _remove_task_folder(folder: Path, *, root: Path) -> bool:
     """Only unlink symlinks in a verified task container. Never recurse."""
     # The registered T3 worktrees root contains a project and a task.
-    with fs.SafeDir.open(folder.parent, root=folder.parent.parent) as parent:
+    with fs.SafeDir.open(folder.parent, root=root) as parent:
         return parent.remove_link_folder(folder.name)
 
 
@@ -266,7 +285,7 @@ def cleanup_worktrees_and_branches(
         "skipped_folders": [],
         "pending_siblings": [],
     }
-    folders: set[Path] = set()
+    folders: dict[Path, Path] = {}
     report["issues"] = [
         i for i in snap["issues"] if i["code"] == "parity_unsafe_checkout"
     ]
@@ -438,18 +457,16 @@ def cleanup_worktrees_and_branches(
                                     {**wt, "skip_reason": "unverified_registration"}
                                 )
                                 continue
-                        else:
-                            parity.checked_checkout(path, main=root)
-                        parity.read(root, "worktree", "remove", "--", str(path))
+                        _remove_registered(root, path, missing=missing)
                         report["removed_worktrees"].append(
                             {**wt, "removed_ignored_dirs": contents[0]}
                         )
                         if (
                             root != ws
                             and path.name == root.name
-                            and parity.task_folder(path.parent, cfg)
+                            and (boundary := parity.task_folder(path.parent, cfg))
                         ):
-                            folders.add(path.parent)
+                            folders[path.parent] = boundary
                 except parity.UnsafeCheckout as exc:
                     report["issues"].append(exc.issue())
                     reason = exc.reason
@@ -516,10 +533,10 @@ def cleanup_worktrees_and_branches(
             else:
                 report["deleted_branches"].extend(deletions)
     if task and report["pending_siblings"]:
-        folders.discard(task)
-    for folder in folders:
+        folders.pop(task, None)
+    for folder, boundary in folders.items():
         try:
-            if _remove_task_folder(folder):
+            if _remove_task_folder(folder, root=boundary):
                 report["removed_folders"].append(str(folder))
             else:
                 report["skipped_folders"].append(str(folder))

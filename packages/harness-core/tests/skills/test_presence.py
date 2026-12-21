@@ -1039,18 +1039,23 @@ def test_darwin_copy_refusal(
 def test_fresh_inodes_are_inconclusive(
     release: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from harness_core import fs
     from harness_core.skills import ownership
 
     # Holding the removed directories open prevents Linux reusing their inodes.
-    real_rmdir = Path.rmdir
+    real_remove = fs.SafeDir.remove_empty
     held: list[int] = []
 
-    def hold(path: Path) -> None:
-        held.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
-        real_rmdir(path)
+    def hold(parent: fs.SafeDir, name: str, expected: os.stat_result) -> None:
+        held.append(
+            os.open(
+                name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent.fd
+            )
+        )
+        real_remove(parent, name, expected)
 
     monkeypatch.setattr(ownership, "_PROVEN", dict[int, bool]())
-    monkeypatch.setattr(Path, "rmdir", hold)
+    monkeypatch.setattr(fs.SafeDir, "remove_empty", hold)
     try:
         pin = publish(release)
         home = skills.Home("example", tmp_path / "home", "copy")

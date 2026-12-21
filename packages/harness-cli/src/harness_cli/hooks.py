@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from harness_core import files, inbox, paths
+from harness_core import files, fs, inbox, paths
 from harness_core.actor import provider_hint as provider_hint
 from harness_core.guard import codex, settings
 
@@ -321,6 +321,7 @@ def reconcile(
     base = config.state / "inbox" / path.stem
     home = base / sha(encode(doc))
     remove = action == "remove"
+    removal = fs.plan_removal(path, root=config.config) if remove else None
     write = action in ("add", "sync", "remove")
     profiles = destinations(config)
     if not remove:
@@ -414,8 +415,8 @@ def reconcile(
                 else "Review harness hooks status and the provider settings.",
             )
         )
-    if remove:
-        path.unlink(missing_ok=True)
+    if removal:
+        removal.apply()
     return checks, changes
 
 

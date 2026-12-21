@@ -5,14 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness_core import files
 from harness_core.errors import HarnessError
-from harness_core.skills import tree
 
 
 def _check(ok: bool, path: Path) -> None:
@@ -41,6 +40,8 @@ class SafeDir:
         expected: os.stat_result | None = None,
     ) -> Generator[SafeDir]:
         """Resolve only a registered boundary, then open descendants without following links."""
+        from harness_core.skills import tree
+
         try:
             boundary = root.resolve(strict=True)
             absolute = path.absolute()
@@ -75,6 +76,8 @@ class SafeDir:
 
     def remove_link_folder(self, name: str) -> bool:
         """Remove only the inspected directory and its original mirror links."""
+        from harness_core.skills import tree
+
         expected = self.info(name, directory=True)
         if expected is None:
             return False
@@ -85,39 +88,63 @@ class SafeDir:
             mirrors = dict(tree.children(fd, checkout=False))
             if any(not stat.S_ISLNK(item.st_mode) for item in mirrors.values()):
                 return False
+            folder = SafeDir(path, fd)
             for child, original in mirrors.items():
-                target = os.stat(_name(child), dir_fd=fd, follow_symlinks=False)
-                _check(
-                    stat.S_ISLNK(target.st_mode) and os.path.samestat(original, target),
-                    path / child,
-                )
-                self._same_folder(name, expected)
-                os.unlink(child, dir_fd=fd)
-            self._same_folder(name, expected)
-            os.rmdir(name, dir_fd=self.fd)
+                self.check_folder(name, expected)
+                folder.remove_link(child, original)
+            self.remove_empty(name, expected)
             return True
         finally:
             os.close(fd)
 
-    def _same_folder(self, name: str, expected: os.stat_result) -> None:
+    def check_folder(self, name: str, expected: os.stat_result) -> None:
         current = self.info(name, directory=True)
         _check(
             current is not None and os.path.samestat(current, expected),
             self.path / name,
         )
 
+    def remove_empty(self, name: str, expected: os.stat_result) -> None:
+        self.check_folder(name, expected)
+        os.rmdir(_name(name), dir_fd=self.fd)
+
     def remove_tree(self, name: str, expected: os.stat_result) -> None:
-        self._same_folder(name, expected)
+        self.check_folder(name, expected)
         _check(shutil.rmtree.avoids_symlink_attacks, self.path / name)
         shutil.rmtree(_name(name), dir_fd=self.fd)
 
-    def unlink(self, name: str, expected: os.stat_result) -> None:
-        current = self.info(name)
+    def remove_file(
+        self, name: str, expected: os.stat_result, *, published: str | None = None
+    ) -> None:
+        """Only atomic publication may leave two names for the same temporary file."""
+        current = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
+        path = self.path / name
         _check(
-            current is not None and os.path.samestat(current, expected),
+            stat.S_ISREG(current.st_mode)
+            and current.st_uid == os.geteuid()
+            and os.path.samestat(current, expected),
+            path,
+        )
+        if current.st_nlink != 1:
+            _check(
+                current.st_nlink == 2
+                and published is not None
+                and published != name
+                and os.path.samestat(
+                    current,
+                    os.stat(_name(published), dir_fd=self.fd, follow_symlinks=False),
+                ),
+                path,
+            )
+        os.unlink(name, dir_fd=self.fd)
+
+    def remove_link(self, name: str, expected: os.stat_result) -> None:
+        current = os.stat(_name(name), dir_fd=self.fd, follow_symlinks=False)
+        _check(
+            stat.S_ISLNK(current.st_mode) and os.path.samestat(current, expected),
             self.path / name,
         )
-        os.unlink(_name(name), dir_fd=self.fd)
+        os.unlink(name, dir_fd=self.fd)
 
     def write_new(self, name: str, data: bytes) -> None:
         with os.fdopen(
@@ -133,6 +160,9 @@ class SafeDir:
 
     def overwrite(self, name: str, expected: os.stat_result, data: bytes) -> None:
         """Open without truncation. Verify identity before changing even one byte."""
+        from harness_core import files
+        from harness_core.skills import tree
+
         fd = os.open(
             _name(name), os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd
         )
@@ -162,3 +192,56 @@ def owned_tree(
         info = parent.info(path.name, directory=True)
         if info is not None:
             parent.remove_tree(path.name, expected or info)
+
+
+@contextmanager
+def temporary_area(
+    prefix: str, *, parent: Path | None = None, recursive: bool = False
+) -> Generator[SafeDir]:
+    """Keep the original parent open until a private, per-operation folder is retired."""
+    base = parent or Path(tempfile.gettempdir())
+    with SafeDir.open(base, root=base) as owner:
+        path = Path(tempfile.mkdtemp(prefix=prefix, dir=owner.path))
+        created = owner.info(path.name, directory=True)
+        if created is None or stat.S_IMODE(created.st_mode) != 0o700:
+            raise HarnessError("file_identity_changed", paths=[path])
+        try:
+            with SafeDir.open(path, root=owner.path, expected=created) as area:
+                yield area
+        finally:
+            if recursive:
+                owner.remove_tree(path.name, created)
+            else:
+                owner.remove_empty(path.name, created)
+
+
+@dataclass(frozen=True)
+class FileRemoval:
+    """Retain the checked policy's parent and file identities across hook exchanges."""
+
+    path: Path
+    root: Path
+    parent: os.stat_result
+    file: os.stat_result
+
+    def apply(self) -> None:
+        from harness_core.skills import tree
+
+        with SafeDir.open(
+            self.path.parent, root=self.root, expected=self.parent
+        ) as area:
+            current = area.info(self.path.name)
+            _check(
+                current is not None and tree.key(current) == tree.key(self.file),
+                self.path,
+            )
+            area.remove_file(self.path.name, self.file)
+
+
+def plan_removal(path: Path, *, root: Path) -> FileRemoval | None:
+    if not os.path.lexists(path):
+        return None
+    with SafeDir.open(path.parent, root=root) as parent:
+        if info := parent.info(path.name):
+            return FileRemoval(path, root, os.fstat(parent.fd), info)
+    return None

@@ -610,6 +610,7 @@ class Store:
             staging = folder / "setup"
             if os.path.lexists(staging):
                 _safe(staging)
+                # harness: allow-private-unlink Unpublished setup file in private team state under the bootstrap lock.
                 staging.unlink()
             os.close(
                 os.open(
@@ -631,6 +632,7 @@ class Store:
             finally:
                 db.close()
                 for suffix in ("-wal", "-shm"):
+                    # harness: allow-private-unlink Exact setup WAL or SHM in private team state under the bootstrap lock.
                     staging.with_name(staging.name + suffix).unlink(missing_ok=True)
             os.rename(staging, self.file)
             files.atomic_write(folder / "created", token.encode())
