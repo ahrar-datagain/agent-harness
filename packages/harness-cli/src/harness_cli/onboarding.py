@@ -60,6 +60,8 @@ class Links:
     found: bundle.Reference | None = None
     store: bundle.Store | None = None
     retired: list[str] = field(default_factory=list[str])
+    # Placements in a move that is not closed, and since when the oldest.
+    open: tuple[int, float | None] = (0, None)
 
     def rows(
         self, *, repair: bool
@@ -71,6 +73,7 @@ class Links:
                 self.found, self.store, self.homes, repair=repair
             )
             names, rows, notes = report.names, report.rows, report.notes
+            self.open = report.open
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
                 for home, name in report.retired
@@ -214,7 +217,7 @@ def link_check(
     release: bool = False,
 ) -> Check:
     """``release``: the row is judged against the installed release, not a checkout."""
-    if note is not None and row.state != "ok":
+    if note is not None and (row.state != "ok" or note.always):
         return Check("skills", "skills.link", "you", f"{label}  {note.what}", note.fix)
     retry = RELEASE_RETRY if release else RETRY
     action = authoring.link_action(row.action)
@@ -1011,6 +1014,7 @@ def inspect(
                 root, verified[0], homes, config.skills_dir, verified[1]
             )
         links = result.links
+        first = len(result.checks)
         try:
             for path, label, row, note in links.rows(repair=False):
                 item = link_check(
@@ -1040,6 +1044,18 @@ def inspect(
                         + " This link points into the checkout. Saved edits are immediately live.",
                     )
                 result.checks.append(item)
+            if links.open[0]:
+                # Above the placements it counts, so an open move is not overlooked.
+                result.checks.insert(
+                    first,
+                    Check(
+                        "skills",
+                        "skills.move_open",
+                        "you",
+                        authoring.open_words(*links.open, "skill placement") + ".",
+                        f"Close with {authoring.MOVE} --close or go back with {authoring.MOVE} --undo.",
+                    ),
+                )
             for label in links.retired:
                 result.checks.append(
                     Check(
@@ -1095,11 +1111,20 @@ def onboard(
             elif row.action not in ("none", "kept") and row.state == "ok":
                 action = authoring.link_action(row.action)
                 changes.append(f"{label}  {action}." if action else f"Linked {label}.")
-    except OSError, HarnessError:
+    except (OSError, HarnessError) as failure:
+        busy = isinstance(failure, HarnessError) and failure.code == "state_lock_busy"
         result = inspect(checkout_path=checkout_path)
         result.failed = True
         result.checks.append(
             Check(
+                "skills",
+                "skills.busy",
+                "unknown",
+                "Another skills move or repair is running.",
+                "Wait for it to finish and run harness doctor --fix again.",
+            )
+            if busy
+            else Check(
                 "skills",
                 "skills.failed",
                 "unknown",

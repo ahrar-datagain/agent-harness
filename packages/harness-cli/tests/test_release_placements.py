@@ -412,7 +412,11 @@ def test_a_moved_placement_with_a_leftover_checkout_record_is_in_order(
 
 @pytest.mark.parametrize("writer", WRITERS)
 def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
-    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], writer: list[str]
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    writer: list[str],
 ) -> None:
     agent(home, "claude")
     from_checkout(capsys)
@@ -420,43 +424,50 @@ def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
     agent(home, "codex")
     homes = folders(home)
     old_records, new_records, _ = state_folders()
-    # What the move's first step leaves: an unfinished receipt in the release
-    # folder that names the checkout link as the object it is about to replace.
+    # What the move leaves when it stops before its exchange: an unfinished receipt
+    # in the release folder that names the checkout link as the object to replace.
     target = homes["claude"].resolve() / "second"
-    old = ownership.Destination(target, old_records, target, None, "link").read({})
-    assert old is not None
     new = ownership.Destination(target, new_records, target, None, "link")
-    files.ensure_private_dir(new.private, base=new_records)
-    new.save(
-        replace(
-            old,
-            release_id=pin,
-            generation=old.generation + 1,
-            checkout=False,
-            pending=ownership.Pending(old.identity, "f" * 32, False, None),
+
+    def stopped_early(*args: object, **kwargs: object) -> None:
+        raise OSError(5, "stopped before the exchange")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placing, "publish", stopped_early)
+        assert (
+            run(capsys, "skills", "move", "--accept-links", "--skill", "second")[0] == 1
         )
-    )
-    (
-        homes["claude"] / "example"
-    ).unlink()  # a placement that needs work in the same home
+    held = new.read({})
+    assert held is not None and held.pending is not None
+    # A placement that needs work in the same home.
+    (homes["claude"] / "example").unlink()
     before = surface(homes["claude"], old_records, new.private)
 
     code, rows = doctor(capsys)
     stopped = row(rows, "Claude Code / second")
     assert (code, stopped["state"]) == (3, "you")
     assert stopped["message"] == (
-        "Claude Code / second  left as it is. Its move to the installed release stopped half-way."
+        "Claude Code / second  left as it is. Its move to the installed release "
+        "stopped before the exchange."
     )
-    assert stopped["next"] == f"Finish or undo it with {MOVE}."
+    assert stopped["next"] == f"Go on with {MOVE} or go back with {MOVE} --undo."
     assert (
-        "has a move that stopped half-way"
+        "is in a move that is not closed"
         in row(rows, "Claude Code / example")["message"]
+    )
+    # One row above the placements counts what is not closed.
+    (count,) = [item for item in rows if item["code"] == "skills.move_open"]
+    assert count["message"].startswith(
+        "1 skill placement is in a move that is not closed, the oldest since "
     )
 
     code, out, _ = run(capsys, *writer)
     assert code == 3
     if writer == ["skills", "install"]:
-        assert f"Finish or undo it with {MOVE}. [skill_move_unfinished]" in out
+        assert (
+            f"Go on with {MOVE} or go back with {MOVE} --undo. [skill_move_stopped]"
+            in out
+        )
     # Nothing in that home or about it changed: the exchange was not finished.
     assert surface(homes["claude"], old_records, new.private) == before
     assert (homes["claude"] / "second").resolve() == Path.cwd() / "skills/second"
@@ -881,7 +892,7 @@ def test_checking_a_managed_machine_lists_each_folder_once_at_one_skill_and_at_a
     assert receipt_reads == 3 * count
 
 
-def _real_launcher() -> Path | None:
+def real_launcher() -> Path | None:
     """The user's own installed launcher, if it is a managed one. Never a scratch one."""
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     launcher = home / ".local/bin/harness"
@@ -893,7 +904,7 @@ def _real_launcher() -> Path | None:
     return launcher if managed and os.access(real, os.X_OK) else None
 
 
-def _older(launcher: Path, scratch: Path, *argv: str) -> tuple[int, str]:
+def older(launcher: Path, scratch: Path, *argv: str) -> tuple[int, str]:
     """Run the installed build with nothing of this session in its environment."""
     process = subprocess.Popen(
         [str(launcher), *argv],
@@ -926,10 +937,10 @@ def _older(launcher: Path, scratch: Path, *argv: str) -> tuple[int, str]:
 def test_the_installed_older_build_refuses_release_placements_and_changes_nothing(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    launcher = _real_launcher()
+    launcher = real_launcher()
     if launcher is None:
         pytest.skip("No managed installed build on this machine.")
-    if _older(launcher, tmp_path, "skills", "move", "--help")[0] == 0:
+    if older(launcher, tmp_path, "skills", "move", "--help")[0] == 0:
         pytest.skip("The installed build already takes skills from its release.")
     agent(home, "claude")
     agent(home, "agy")
@@ -948,7 +959,7 @@ def test_the_installed_older_build_refuses_release_placements_and_changes_nothin
         (("onboard",), 2),
         (("doctor", "--fix"), 2),
     ):
-        code, out = _older(launcher, tmp_path, *argv)
+        code, out = older(launcher, tmp_path, *argv)
         assert code == 3, out
         assert out.count("left alone. Something else has that name.") == refused, out
         assert out.count("second  left alone.") == 2, out

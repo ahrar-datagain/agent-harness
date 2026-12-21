@@ -334,8 +334,15 @@ def install(
     timer: clock.Clock,
     verify_source: Callable[[], None],
     discovery: set[Path],
+    *,
+    settle: bool = True,
 ) -> Path | None:
-    """Resume a prepared transaction by identity, including death after the exchange."""
+    """Resume a prepared transaction by identity, including death after the exchange.
+
+    Without ``settle`` it stops once the exchange is made and checked. The
+    displaced object stays parked and the receipt stays pending, so `revert` can
+    still put it back. A later call with that receipt settles it.
+    """
     if previous and previous.pending:
         record = previous
     else:
@@ -372,11 +379,32 @@ def install(
             abort(dest, record)
             raise HarnessError("skill_path_occupied")
     _verify(dest, dest.path, record, manifest, visit)
+    if not settle:
+        return None
     backup = _retain(dest, record, plan, stage)
     _sync(stage.parent)
     _sync(dest.path.parent)
     dest.save(replace(record, pending=None))
     return backup
+
+
+def revert(dest: Destination, record: Receipt) -> None:
+    """Put back the object an exchange displaced, while it is still parked.
+
+    The same exchange in the other direction, then the ordinary abort of the
+    staged object. Nothing is made again: the object that returns is the one
+    that was there, so a receipt that named it names it again.
+    """
+    plan = record.pending
+    if plan is None or plan.old is None or plan.aborting or plan.quarantine is not None:
+        raise HarnessError("skill_pending_conflict")
+    stage = _work(dest, plan) / plan.stage
+    if identify(dest.path) != record.identity or identify(stage) != plan.old:
+        raise HarnessError("skill_identity_changed")
+    swap.exchange_back(stage, dest.path)
+    if identify(dest.path) != plan.old or identify(stage) != record.identity:
+        raise HarnessError("skill_identity_changed")
+    abort(dest, record)
 
 
 def _held(dest: Destination, plan: Pending) -> Identity | None:

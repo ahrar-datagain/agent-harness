@@ -422,6 +422,8 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "Antigravity  (no skills folder)",
         "4 placements: 2 links into a release, 1 directory, 1 link elsewhere.",
         "2 of 4 match what they were compared with.",
+        "Bundles in the store: 1.",
+        f"  {pin[:12]}  in use: the installed release, 2 links, 2 records",
         "This listing looked at 5 entries in the agents' folders and read 2 installation records.",
     ]
     assert str(home) not in human and "private-skill" not in human
@@ -459,6 +461,7 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
             "release_id": None,
             "pins_reference": None,
         },
+        "move": {"phase": "none", "since": None},
     }
 
     # A link's text is in the document letter for letter, its place shown the way a path is.
@@ -489,7 +492,12 @@ def test_inventory_against_the_installed_bundle_and_a_candidate(
         "  second   link into a release   differs: a file has another size [skill_file_size]"
         in lines[4]
     )
-    assert lines[-2] == "1 of 4 match what they were compared with."
+    assert lines[-4] == "1 of 4 match what they were compared with."
+    # Listed against another tree, the installed release's bundle is still marked as that.
+    assert lines[-3:-1] == [
+        "Bundles in the store: 1.",
+        f"  {pin[:12]}  in use: the installed release, 2 links, 2 records",
+    ]
     assert lines[-1].startswith("This listing looked at 5 entries")
 
     # One folder chosen by hand, and a candidate that is not what its digest says.
@@ -570,6 +578,8 @@ def test_a_row_that_needs_a_look_says_why_and_shows_the_links_own_text(
     foreign = (
         "no record and no bundle says what the link leads to, so it was not opened"
     )
+    # The store's bundles are listed after the placements.
+    human = human.partition("Bundles in the store")[0]
     rows = [line for line in human.splitlines() if line.startswith("  ")]
     assert rows == [
         "  example  link elsewhere        cannot be followed: it leads through more links in a row "
@@ -653,6 +663,7 @@ def test_a_step_that_is_no_folder_and_a_recorded_text_of_another_form_are_said_i
     assert harness_cli.main(["skills", "inventory", "--home", f"mine={folder}"]) == 0
     human, err = capsys.readouterr()
     assert not err and str(home) not in human
+    human = human.partition("Bundles in the store")[0]
     assert [line for line in human.splitlines() if line.startswith("  ")] == [
         "  example  link elsewhere        cannot be followed: a step on the way is not a folder, "
         "or a name is too long, so nothing was opened: correct the link or remove it "

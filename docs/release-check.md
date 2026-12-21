@@ -140,6 +140,12 @@ owner and its inode number, and a link made later by hand can have all three.
 `record current` is said only where the record holds an identity that no other
 object can have, which today is a copied folder on Linux.
 
+The same listing names every bundle in the store and what still needs it: the
+installed release, links that lead into it, records that pin it and unfinished
+records. A bundle that an unfinished record names is in use, because both
+finishing and undoing that change read it. Nothing deletes a bundle today. A
+step that ever does must take its list from this listing.
+
 ## Skills on a machine with an installed release
 
 The machine decides where skills come from. When `~/.local/bin/harness` leads
@@ -149,8 +155,12 @@ changes that. On any other machine the checkout is the source, as before.
 
 The machine stays one with an installed release while an upgrade replaces the
 files, while the release record cannot be read and while something on the way
-to the runtime is a link. Nothing is placed then, and the row says why. It is
-not one where no launcher stands or where the launcher leads elsewhere.
+to the runtime is a link. A launcher link left behind after the runtime folder
+was removed counts too. Doctor then shows `[you] The record of the installed
+release cannot be read.` with the reason, nothing is placed and the three
+commands below exit 3. Install the release again, or delete
+`~/.local/bin/harness` to make the machine one without a release. It is also
+one without where the launcher leads elsewhere.
 
 `harness doctor` shows one row per placement and exits 3 while any of them is
 `[fix]` or `[you]`.
@@ -162,7 +172,11 @@ not one where no launcher stands or where the launcher leads elsewhere.
 | `[you] … left as it is. It links into a checkout, so saved edits there reach agents at once.` | The placement was made from a checkout before the release was installed. | `harness skills move` |
 | `[you] … It links into a checkout that is gone, so agents cannot load it.` | The same, and the checkout or the skill no longer exists. | `harness skills move` |
 | `[you] … It is a copy made from a checkout` that matches or differs from the installed release. | A copy placed from a checkout. | `harness skills move` |
-| `[you] … Its move to the installed release stopped half-way.` | A move was interrupted. Nothing else writes to that agent's folder until it is settled. | `harness skills move` finishes or undoes it. |
+| `[you] N skill placements are in a move that is not closed, the oldest since …` | The row above the placements it counts. The time is that of the oldest placement's release record. | Close or undo them, as the rows below say. |
+| `[you] … moved to the installed release and not closed yet.` | The placement comes from the release and what it replaced is still kept. | `harness skills move --close`, or `harness skills move --undo` to go back. |
+| `[you] … Its move to the installed release stopped before the exchange.` | A move was interrupted before it changed the placement. | `harness skills move` goes on, `harness skills move --undo` goes back. |
+| `[you] … Closing its move stopped half-way.` or `… Taking its move back stopped half-way.` | The last part of a close or an undo was interrupted. | Run the same command again. |
+| `[you] … Another placement in this agent's folder is in a move that is not closed.` | Nothing else writes to an agent's folder while a move there is not closed. | Close or undo that move first. |
 | `[you] … A link stands there that no record proves is the harness's own.` The same with a folder. | Somebody put it there by hand, or replaced what the harness had placed. The row says how it compares with the installed release. | If it is yours to replace, move it out of the agent's skills folder and run `harness doctor --fix`. |
 | `[you] … is no longer part of the installed release.` | The release dropped the skill. Its placement still works and still leads to the earlier bundle. | Nothing removes it yet. `harness skills inventory` shows where it leads. |
 | `[you] The installed release … carries no skill bundle.` | The only skills row. No placement is checked against a checkout instead. The row reads differently when the bundle fails its check or the release record cannot be read. | Publish the bundle with the command above, or follow the row. |
@@ -184,6 +198,82 @@ state folder, beside `skills`, which holds the records of placements made from
 a checkout. An older harness build reads only `skills`, so it treats a release
 placement as not its own and leaves it alone. It can still add a checkout link
 where nothing is placed. Doctor then shows that link as a `[you]` row.
+
+### Move placements made from a checkout
+
+`harness skills move` changes one thing about a placement: where it comes
+from. A link into a checkout becomes a link into the installed release's
+bundle. A copy made from a checkout becomes a copy of the bundle. A link stays
+a link and a copy stays a copy. The move acts only on what an installation
+record names as the harness's own.
+
+A copy's record proves the very folder. A link's record holds the link's text,
+its owner and its inode number, and an equal link made later by hand can have
+all three. So the move leaves links until you say that they are the harness's
+own, with `--accept-links`. Without it each such link has its line and the
+command exits 3. The option covers only a link that equals its record. It is
+needed once: what `harness doctor --fix` does at the next release needs no
+option.
+
+Preview first. The preview says of each placement whether agents will read the
+same files afterwards or other text. Then move one placement, look at the agent
+and go on.
+
+```sh
+harness skills move --accept-links --dry-run
+harness skills move --accept-links --home "claude=$HOME/.claude/skills" --skill centaur
+harness skills move --accept-links --home "claude=$HOME/.claude/skills"
+```
+
+Each placement is one exchange. At every moment the name leads to a complete
+skill: the one from the checkout or the one from the release. The link or
+folder that was there is not deleted. It is kept beside the placement's release
+record until you close the move. A copy whose files already equal the release
+is not touched at all. Only a record is written for it.
+
+A moved placement is open until you close it. While a placement in an agent's
+folder is open, doctor shows it as `[you]` with a count and the time of the
+oldest in a row above, and `harness skills install`, `harness onboard` and
+`harness doctor --fix` write nothing in that folder. `harness skills inventory`
+prints the same count.
+
+```sh
+harness skills move --undo
+harness skills move --close
+```
+
+`--undo` exchanges the kept link or folder back. The object that returns is the
+one that was there, so the placement is exactly what it was. It needs no
+checkout to do so. `--close` ends the way back. It drops a kept link, keeps a
+replaced folder as a backup beside the record and removes the placement's
+checkout record. Both take `--home` and `--skill` like the move. All three can
+be run again after any interruption: each continues from where the placement
+stands. A close uses the bundle its record names even after a newer release was
+installed, and both work when the installed release has no usable bundle.
+
+The move leaves these as they are, prints a line for each and exits 3.
+
+| Line | What it is | What to do |
+| --- | --- | --- |
+| `No installation record proves it is the harness's own.` (`skill_move_unproven`) | A folder or link under a skill's name that the harness did not place, or that changed since. | If it is yours to replace, move it out of the agent's skills folder and run `harness doctor --fix`. That places the release's skill. |
+| `It equals its record, but a link's record cannot prove it is the same link.` (`skill_move_link`) | A link into a checkout, as the harness made it, or an equal one made since. | Run the move with `--accept-links`. |
+| `An installation from the release was interrupted here.` (`skill_pending`) | Nothing of a checkout is left to move. | `harness doctor --fix` finishes it. |
+| `Cannot read the installation record` and the file's path | Whose the placement is, or where its move stands, cannot be told. | Delete the named file and run `harness doctor`. It names the next step. |
+| `The installed release does not ship this skill.` (`skill_not_shipped`) | A checkout's skill that no installed release carries. | Nothing. It stays until a release ships it. |
+| `Its move began with an earlier release.` (`skill_generation_conflict`) | A move stopped before its exchange and a newer release was installed since. | `harness skills move --undo`, then `harness skills move`. |
+| `Something else took its place during its move.` (`skill_move_conflict`) | The placement was replaced by hand while its move was not closed. | `harness skills inventory` shows what is there. What the move displaced is still kept beside the release record. |
+| `Its move is closed or being closed, so there is no way back.` (`skill_move_closed`) | An undo was asked for after the close began. | `harness skills move --close` finishes it. |
+
+An agent's folder that cannot be read has a line of its own, and so has a
+folder given with `--home` that is not there. A folder of installation records
+that is reached through a link stops the command before anything is made.
+
+Exit 0 means every chosen placement ended as asked. That is read back from the
+folders after the run. Exit 3 means at least one was left as it is, or a folder
+could not be read. Exit 1 means a step failed, or another move or repair was
+running (`state_lock_busy`). One move runs at a time. A repair waits five
+seconds for a running move and then stops without writing. Commands that only
+read never wait.
 
 ### When the next release is installed
 

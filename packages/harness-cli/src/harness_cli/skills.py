@@ -6,8 +6,10 @@ import os
 import re
 import stat
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -20,6 +22,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import (
     bundle,
     manifest,
+    move,
     ownership,
     placements,
     tree,
@@ -306,9 +309,96 @@ _MESSAGES = {
         "This machine has an installed release, so skills come from it and never from a checkout.",
         "Remove --release-root. To try an unreleased skill, use a scratch home (docs/adding-a-skill.md).",
     ),
+    "skill_records_unreadable": (
+        "The folders of installation records in the harness state folder could not be read whole.",
+        "Look at them with harness skills inventory. Nothing was changed.",
+    ),
+    "file_no_space": (
+        "There is no space left to write an installation record.",
+        "Free some space and run the command again.",
+    ),
+    "skill_move_io": (
+        "The system refused a step before any placement was reached.",
+        "Check the space and the permissions of the harness state folder and run the command again.",
+    ),
+    "state_lock_busy": (
+        "Another skills move or repair is running.",
+        "Wait for it to finish and run the command again.",
+    ),
 }
 # The one command that changes where an existing placement comes from.
 MOVE = "harness skills move"
+# Where a placement stands in a move that is not closed. One wording wherever it is shown.
+_MOVING: dict[str, tuple[str, str]] = {
+    "stopped": (
+        "left as it is. Its move to the installed release stopped before the exchange.",
+        f"Go on with {MOVE} or go back with {MOVE} --undo.",
+    ),
+    "open": (
+        "moved to the installed release and not closed yet.",
+        f"Close it with {MOVE} --close or go back with {MOVE} --undo.",
+    ),
+    "closing": (
+        "left as it is. Closing its move stopped half-way.",
+        f"Run {MOVE} --close again.",
+    ),
+    "undoing": (
+        "left as it is. Taking its move back stopped half-way.",
+        f"Run {MOVE} --undo again.",
+    ),
+    "conflict": (
+        "left as it is. Something else took its place during its move.",
+        "Inspect it with harness skills inventory.",
+    ),
+}
+# Why the move leaves a placement as it is.
+_UNMOVED: dict[str, tuple[str, str]] = {
+    "skill_move_unproven": (
+        "left as it is. No installation record proves it is the harness's own.",
+        "If it is yours to replace, move it out of the agent's skills folder and run harness doctor --fix.",
+    ),
+    "skill_move_link": (
+        "left as it is. It equals its record, but a link's record cannot prove it is the same link.",
+        f"To move it, run {MOVE} with --accept-links.",
+    ),
+    "skill_pending": (
+        "left as it is. An installation from the release was interrupted here.",
+        "Run harness doctor --fix to finish it.",
+    ),
+    "skill_move_unverified": (
+        "changed, but the listing afterwards does not show it as asked.",
+        "Look at it with harness skills inventory.",
+    ),
+    "skill_not_shipped": (
+        "left as it is. The installed release does not ship this skill.",
+        "It stays as it is until a release ships it.",
+    ),
+    "skill_move_closed": (
+        "left as it is. Its move is closed or being closed, so there is no way back.",
+        f"Finish with {MOVE} --close.",
+    ),
+    "skill_generation_conflict": (
+        "left as it is. Its move began with an earlier release.",
+        f"Go back with {MOVE} --undo, then run {MOVE} again.",
+    ),
+    **{f"skill_move_{phase}": words for phase, words in _MOVING.items()},
+}
+_MOVED = {
+    "moved": "moved to the installed release. Not closed yet.",
+    "recorded": "recorded as coming from the installed release: its files already match. Not closed yet.",
+    "undone": "put back as it was.",
+    "closed": "closed. Its way back has ended.",
+    "none": "already moved.",
+    "would_move": "would move to the installed release.",
+    "would_record": "would be recorded as coming from the installed release: its files already match. The folder is not touched.",
+    "would_undo": "would be put back as it was.",
+    "would_close": "would be closed. Its way back would end.",
+}
+_NOTHING = {
+    "move": "No placement to move.",
+    "undo": "No placement to put back.",
+    "close": "No placement to close.",
+}
 
 
 def _hint(rule: str) -> str:
@@ -452,6 +542,47 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     )
     listing.add_argument("--pin", help="approved manifest SHA-256 of that tree")
     listing.add_argument("--json", action="store_true")
+    mover = commands.add_parser(
+        "move",
+        help="Move placements made from a checkout to the installed release. Run by the installer.",
+        allow_abbrev=False,
+        epilog=(
+            "Exit 0 when every chosen placement ends as asked, 3 when one was left as it is, "
+            "1 for a failure."
+        ),
+    )
+    mover.add_argument(
+        "--home",
+        type=_home,
+        action="append",
+        metavar="PROVIDER=DIR",
+        help="only this skills folder (repeatable)",
+    )
+    mover.add_argument(
+        "--skill", action="append", metavar="NAME", help="only this skill (repeatable)"
+    )
+    mover.add_argument(
+        "--accept-links",
+        action="store_true",
+        help="also move links that equal their record. No record can prove a link is the very one the harness made",
+    )
+    way = mover.add_mutually_exclusive_group()
+    way.add_argument(
+        "--undo",
+        action="store_true",
+        help="put back what a move that is not closed displaced",
+    )
+    way.add_argument(
+        "--close",
+        action="store_true",
+        help="end the way back and remove the checkout records",
+    )
+    mover.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show what would happen and change nothing",
+    )
+    mover.add_argument("--json", action="store_true")
     for action in ("check", "repair"):
         check = commands.add_parser(
             action,
@@ -814,6 +945,8 @@ class Refusal:
     what: str
     fix: str
     code: str
+    # Shown even when the placement itself is in order: a move not yet closed.
+    always: bool = False
 
 
 @dataclass(frozen=True)
@@ -822,6 +955,42 @@ class ReleaseRows:
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
     retired: list[tuple[int, str]]
+    # How many placements are in a move that is not closed, and since when the oldest.
+    open: tuple[int, float | None] = (0, None)
+
+
+def open_words(count: int, oldest: float | None, what: str = "placement") -> str:
+    """The one sentence for moves that are not closed, without its full stop."""
+    since = (
+        time.strftime("%Y-%m-%d %H:%M %z", time.localtime(oldest))
+        if oldest is not None
+        else "an unknown time"
+    )
+    return (
+        f"{count} {what}{' is' if count == 1 else 's are'} in a move that is not closed, "
+        f"the oldest since {since}"
+    )
+
+
+def chosen(explicit: list[skills.Home] | None, home: Path) -> list[skills.Home]:
+    """The homes to work on from an installed release.
+
+    A folder named by hand that is an agent's own takes that agent's kind, so
+    an agent that cannot follow a link gets copies there too.
+    """
+    if not explicit:
+        return discover(home)
+    try:
+        kinds = {
+            found.skills_dir.resolve(): found.mode
+            for found in skill_homes(locations(home), absent=True)
+        }
+    except InvalidAgentHome, OSError:
+        kinds = {}
+    return [
+        replace(item, mode=kinds.get(item.skills_dir.resolve(), item.mode))
+        for item in explicit
+    ]
 
 
 def release_blocked(found: bundle.Reference) -> Refusal:
@@ -852,28 +1021,18 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     )
 
 
-# The words for a record that names the very object in its place, proven or not.
-_EQUAL: frozenset[placements.Record] = frozenset(("current", "equal_unproven"))
-
-
 def _left_alone(row: placements.Placement) -> Refusal | None:
     """Name what an existing placement is when it was not made from a release.
 
     Only the move changes where such a placement comes from. The three
     commands report it and name the step that settles it.
     """
-    held = row.release_receipt
-    plan = held.pending if held is not None else None
-    if plan is not None and plan.old is not None and plan.previous_pin is None:
-        # It displaces an object that no release placed: a move, not a repair.
-        return Refusal(
-            "left as it is. Its move to the installed release stopped half-way.",
-            f"Finish or undo it with {MOVE}.",
-            "skill_move_unfinished",
-        )
+    if row.move in placements.UNFINISHED:
+        what, fix = _MOVING[row.move]
+        return Refusal(what, fix, f"skill_move_{row.move}", always=True)
     if (
         row.kind == "missing"
-        or row.release_record in _EQUAL
+        or row.release_record in placements.EQUAL
         or row.release_record in ("pending", "invalid")
     ):
         return None
@@ -882,7 +1041,7 @@ def _left_alone(row: placements.Placement) -> Refusal | None:
             row.record_reason, row.key, release=True, records="skills"
         )
         return Refusal(what, fix, code)
-    if row.record in _EQUAL and row.release_record == "none":
+    if row.record in placements.EQUAL and row.release_record == "none":
         if row.text is not None:
             gone = row.match == "target_missing"
             return Refusal(
@@ -940,17 +1099,32 @@ def release_homes(
 
     A missing placement is created from the bundle, and a release placement
     follows the installed release. A placement made from a checkout is left as
-    it is and explained. A home with a move that stopped half-way gets no write.
+    it is and explained. A home with a move that is not closed gets no write.
 
     What a release placed is told by its record and by nothing else. That a
     link leads into the store proves nothing, so the older rule for an approved
     releases root is not used and the store is not handed on.
+
+    A repair holds the move's lock around its read and its check, so a move can
+    neither start nor stop between the two. A check that may not write takes no
+    lock and never waits.
     """
+    records = paths.resolve().skill_release_records_dir
+    with move.lock(records) if repair else nullcontext():
+        return _release_rows(found, store, homes, records, repair)
+
+
+def _release_rows(
+    found: bundle.Reference,
+    store: bundle.Store,
+    homes: Sequence[skills.Home],
+    records: Path,
+    repair: bool,
+) -> ReleaseRows:
     spec, root, pin = found.manifest, found.root, found.release_id
     if spec is None or root is None or pin is None:
         raise HarnessError("skill_source_invalid")
     config = paths.resolve()
-    records = config.skill_release_records_dir
     seen = placements.inventory(
         homes,
         state_dir=config.skills_dir,
@@ -966,6 +1140,7 @@ def release_homes(
     notes: dict[tuple[int, int], Refusal] = {}
     retired: list[tuple[int, str]] = []
     earlier: dict[int, set[str]] = {}
+    gone: dict[int, set[str]] = {}
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
@@ -973,20 +1148,22 @@ def release_homes(
                 retired.append((row.home, row.skill))
             continue
         if held is not None and held.pending is None and held.release_id != pin:
-            earlier.setdefault(row.home, set()).add(held.release_id)
+            # A record of something that was replaced since says nothing about this
+            # folder. One whose placement is gone counts only where no other does.
+            if row.release_record in placements.EQUAL:
+                earlier.setdefault(row.home, set()).add(held.release_id)
+            elif row.kind == "missing":
+                gone.setdefault(row.home, set()).add(held.release_id)
         note = _left_alone(row)
         if note is not None:
             notes[row.home, position[row.skill]] = note
-    stopped = {
-        home
-        for (home, _), note in notes.items()
-        if note.code == "skill_move_unfinished"
-    }
+    # Counted over every listed placement, a skill the release dropped included.
+    stopped = {row.home for row in seen.placements if row.move in placements.UNFINISHED}
     # A home whose receipts name one earlier release follows to this one. Homes
     # on different earlier releases are checked apart, each with its own.
     groups: dict[tuple[bool, str | None], list[int]] = {}
     for index in range(len(homes)):
-        pins = earlier.get(index, set())
+        pins = earlier.get(index) or gone.get(index, set())
         previous = next(iter(pins)) if len(pins) == 1 else None
         groups.setdefault((index not in stopped and repair, previous), []).append(index)
     merged: list[skills.Row] = []
@@ -1011,8 +1188,8 @@ def release_homes(
             notes.setdefault(
                 (row.home, row.skill),
                 Refusal(
-                    "left as it is. Another placement in this agent's folder has a move that stopped half-way.",
-                    f"Finish or undo it with {MOVE}.",
+                    "left as it is. Another placement in this agent's folder is in a move that is not closed.",
+                    f"Close it or take it back with {MOVE} first.",
                     "skill_move_unfinished",
                 ),
             )
@@ -1025,14 +1202,14 @@ def release_homes(
                     "skill_generation_conflict",
                 ),
             )
-    return ReleaseRows(names, merged, notes, retired)
+    return ReleaseRows(names, merged, notes, retired, seen.open_moves)
 
 
 def row_words(
     row: skills.Row, *, dry: bool, note: Refusal | None, release: bool = False
 ) -> tuple[str, bool]:
     """One line for a placement, and whether it needs the user. Shared by both sources."""
-    if note is not None and row.state != "ok":
+    if note is not None and (row.state != "ok" or note.always):
         return f"{note.what} {note.fix} [{note.code}]", True
     change = link_action(row.action)
     if change:
@@ -1067,7 +1244,7 @@ def _install_release(
         refusal = release_blocked(found)
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
-    homes = args.home or discover(paths.resolve().home)
+    homes = chosen(args.home, paths.resolve().home)
     if not homes:
         print(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
@@ -1092,6 +1269,8 @@ def _install_release(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
             "left as it is. It is no longer part of the installed release, and nothing removes it yet. [skill_retired]"
         )
+    if report.open[0]:
+        print(open_words(*report.open) + ".")
     print(
         f"Skills come from the installed release {(found.revision or '')[:12]}. "
         "Installing a new release updates them."
@@ -1302,6 +1481,14 @@ _RECORD = {
     "identity_changed": "record names another object",
     "pending": "record has an unfinished change",
     "invalid": "record unreadable",
+}
+_PHASE = {
+    "stopped": "move stopped before the exchange",
+    "open": "moved, not closed",
+    "closing": "move being closed",
+    "undoing": "move being taken back",
+    "conflict": "replaced during its move",
+    "leftover": "moved and closed, checkout record left",
 }
 
 
@@ -1607,6 +1794,9 @@ def _listing(args: argparse.Namespace) -> int:
         release_state_dir=config.skill_release_records_dir,
         store=store,
         reference=found,
+        installed=None
+        if found.source == "installed"
+        else bundle.installed_id(config, store),
     )
     # The key that names an outside path is created on first use. Never create it here.
     shown = _Shown(config.roots(), scanner.display)
@@ -1630,6 +1820,8 @@ def _listing(args: argparse.Namespace) -> int:
             )
         elif reason:
             print(f"The {made_from} installation records could not be read. [{reason}]")
+    if result.open_moves[0]:
+        print(open_words(*result.open_moves) + " (the time of its record).")
     print(
         "Entries not named: "
         + ", ".join(
@@ -1666,9 +1858,10 @@ def _listing(args: argparse.Namespace) -> int:
                     literal = written(row.text, row.target)
                     if literal != named:
                         where += f"  (link text: {literal})"
+            moving = f"; {_PHASE[row.move]}" if row.move != "none" else ""
             print(
                 f"  {scanner.display(row.skill):<{width}}  {_KIND[row.kind]:<20}  "
-                f"{_compared(row)}; {_recorded(row, pin)}{where}"
+                f"{_compared(row)}; {_recorded(row, pin)}{moving}{where}"
             )
     total = len(result.placements)
     kinds = Counter(row.kind for row in result.placements)
@@ -1683,11 +1876,192 @@ def _listing(args: argparse.Namespace) -> int:
     if pin:
         same = sum(1 for row in result.placements if row.match == "match")
         print(f"{same} of {total} match what they were compared with.")
+    if result.bundles_reason:
+        print(f"The bundle store could not be read. [{result.bundles_reason}]")
+    elif result.bundles:
+        count = len(result.bundles)
+        print(f"Bundles in the store: {count}.")
+        for use in result.bundles:
+            needs = [
+                *(["the installed release"] if use.installed else []),
+                *_counted(use.links, "link"),
+                *_counted(use.receipts, "record"),
+                *_counted(use.pending, "unfinished record"),
+            ]
+            print(
+                f"  {use.release_id[:12]}  "
+                + ("in use: " + ", ".join(needs) if needs else "not in use")
+                + ("" if use.folder else ". It is not a folder, so it is no bundle")
+            )
+        if not result.bundles_certain:
+            print(
+                "Something could not be read, so a bundle shown as not in use may still be needed."
+            )
     print(
         f"This listing looked at {result.entries_listed} entries in the agents' folders "
         f"and read {result.records_read} installation records."
     )
     return 0
+
+
+def _counted(count: int, what: str) -> list[str]:
+    return [f"{count} {what}{'s' if count != 1 else ''}"] if count else []
+
+
+def _move(args: argparse.Namespace) -> int:
+    """`skills move`: from a checkout to the installed release, back again, or closed."""
+    config = paths.resolve()
+    ruleset, _ = rules(args, quiet=True)
+    scanner = Scanner(ruleset)
+    found, store = bundle.source(config)
+    direction: move.Direction = (
+        "undo" if args.undo else "close" if args.close else "move"
+    )
+    if found.state == "unmanaged":
+        print(
+            "This machine has no installed release, so there is nothing to move to. "
+            f"[{found.reason}]",
+            file=sys.stderr,
+        )
+        return 3
+    if store is None or (direction == "move" and found.manifest is None):
+        refusal = release_blocked(found)
+        print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
+        return 3
+    try:
+        homes = args.home or discover(config.home)
+    except InvalidAgentHome as exc:
+        print(exc.hint, file=sys.stderr)
+        return 1
+    if not homes:
+        print(
+            "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
+        )
+        return 0
+    state, records = config.skills_dir, config.skill_release_records_dir
+    try:
+        if args.skill:
+            # A name that matches nothing is said so before anything is locked or made.
+            known = {
+                row.skill
+                for row in placements.inventory(
+                    homes,
+                    state_dir=state,
+                    release_state_dir=records,
+                    store=store,
+                    reference=found,
+                ).placements
+            }
+            for name in args.skill:
+                if name not in known:
+                    print(
+                        f"No placement of {scanner.display(name)} was found in the chosen folders.",
+                        file=sys.stderr,
+                    )
+                    return 3
+        outcome = move.run(
+            homes,
+            state_dir=state,
+            release_state_dir=records,
+            store=store,
+            reference=found,
+            direction=direction,
+            names=set(args.skill) if args.skill else None,
+            accept_links=args.accept_links,
+            write=not args.dry_run,
+        )
+    except HarnessError as failure:
+        print(message(validation.Problem("", failure.code)), file=sys.stderr)
+        return 1
+    except OSError:
+        print(message(validation.Problem("", "skill_move_io")), file=sys.stderr)
+        return 1
+    count, oldest = outcome.after.open_moves
+    labels = [scanner.display(home.provider) for home in homes]
+    # An agent that has no skills folder yet has nothing to move. A folder named by hand that is not there is a mistake.
+    unread = [
+        (home, reason)
+        for home, reason in outcome.unread
+        if reason is not None or args.home
+    ]
+    if args.json:
+        document = {
+            "schema": "agent-harness/skill-move/1",
+            "direction": direction,
+            "dry_run": args.dry_run,
+            "steps": [
+                {
+                    **step.to_dict(),
+                    "provider": labels[step.home],
+                    "skill": scanner.display(step.skill),
+                }
+                for step in outcome.steps
+            ],
+            "unread": [
+                {"home": home, "provider": labels[home], "reason": reason}
+                for home, reason in unread
+            ],
+            "open": {"count": count, "oldest": placements.stamp(oldest)},
+        }
+        print(json.dumps(document, sort_keys=True))
+    else:
+        for home, reason in unread:
+            print(
+                f"{labels[home]}  "
+                + (
+                    f"could not be read, so nothing in this agent's folder was looked at. [{reason}]"
+                    if reason
+                    else "There is no skills folder at that place, so there is nothing to do. [skill_home_missing]"
+                )
+            )
+        for step in outcome.steps:
+            print(
+                f"{labels[step.home]} / {scanner.display(step.skill)}  {_step_words(step, direction)}"
+            )
+        if not outcome.steps and not unread:
+            print(_NOTHING[direction])
+        if args.dry_run:
+            print("Nothing was changed.")
+        elif count:
+            print(open_words(count, oldest) + ".")
+            print(
+                f"Look at the agent, then close with {MOVE} --close or go back with {MOVE} --undo."
+            )
+    if any(step.action == "failed" for step in outcome.steps):
+        return 1
+    refused = any(step.action == "refused" for step in outcome.steps)
+    return 3 if refused or unread else 0
+
+
+def _step_words(step: move.Step, direction: move.Direction) -> str:
+    """What a move did or would do to one placement, and for one it left, the step that settles it."""
+    if step.action in ("refused", "failed") and step.reason in _UNMOVED:
+        what, fix = _UNMOVED[step.reason]
+        return f"{what} {fix} [{step.reason}]"
+    if step.action in ("refused", "failed"):
+        what, fix, code = link_refusal(
+            step.reason,
+            step.receipt_key,
+            release=True,
+            records="skills" if step.of_checkout else None,
+        )
+        return f"{what} {fix} [{code}]"
+    words = _MOVED[step.action]
+    if direction == "move" and step.action in ("moved", "would_move"):
+        words += " " + _reading(step)
+    return words
+
+
+def _reading(step: move.Step) -> str:
+    """What the move changes for an agent that reads the skill, by the comparison made before it."""
+    why = _WHY.get(step.match_reason or "", "see the inventory")
+    if step.match == "match":
+        return "Agents read the same files."
+    if step.match == "differs":
+        return f"Agents read other text: {why} [{step.match_reason}]."
+    if step.match == "target_missing":
+        return "Agents could not load it before."
+    return f"What it led to was not compared: {why} [{step.match_reason}]."
 
 
 def run(argv: Sequence[str]) -> int:
@@ -1696,6 +2070,8 @@ def run(argv: Sequence[str]) -> int:
         return _emit(args)
     if args.action == "inventory":
         return _listing(args)
+    if args.action == "move":
+        return _move(args)
     if args.action not in ("check", "repair"):
         return _author(args)
     try:

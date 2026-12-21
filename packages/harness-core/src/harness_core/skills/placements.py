@@ -6,7 +6,11 @@ that leads somewhere unrelated is reported and never opened.
 
 Receipts live in two folders: one for placements made from a checkout and one
 for placements made from an installed release. A placement can have a receipt
-in both only while it is being moved from the first kind to the second.
+in both only while it is being moved from the first kind to the second, and
+`phase` reads from the two where that move stands.
+
+The same pass says which bundles in the store are needed. A step that prunes
+bundles takes its list from `Inventory.bundles` and from nowhere else.
 
 Where a link leads is the system's answer and is never worked out here. One
 look through the link says what is there, or why nothing can be reached. A
@@ -19,6 +23,7 @@ it here only proposes where to walk: a wrong proposal ends as not compared.
 import errno
 import os
 import stat
+import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
@@ -68,6 +73,9 @@ type Record = Literal[
     "none", "current", "equal_unproven", "identity_changed", "pending", "invalid"
 ]
 type HomeState = Literal["ok", "absent", "unreadable"]
+type Phase = Literal[
+    "none", "stopped", "open", "closing", "undoing", "conflict", "leftover"
+]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
 # A link's text and the place it names, made fit to show.
@@ -78,6 +86,67 @@ type Verdict = tuple[Match, str | None]
 # for the text (None where no text names it), or a listed home's folder. Then
 # the name to open there.
 type Proposal = tuple[Literal["tree", "home"], Path, Identity | None, str]
+
+
+# A record that names the very object in its place, whether or not it can prove that.
+EQUAL: frozenset[Record] = frozenset(("current", "equal_unproven"))
+# A move in one of these is not closed: its home gets no other write meanwhile.
+UNFINISHED: frozenset[Phase] = frozenset(
+    ("stopped", "open", "closing", "undoing", "conflict")
+)
+
+
+def phase(
+    obj: ownership.Identity | None, old: Receipt | None, new: Receipt | None
+) -> Phase:
+    """Where a placement stands in a move from a checkout to a release.
+
+    Read from the object in the home and its two receipts, and from nothing
+    else: ``old`` is the receipt of the checkout placement, ``new`` the one in
+    the release folder. This is the one definition. The inventory shows it, a
+    repair keeps out of a home where a move is unfinished, and the move decides
+    its next step by it.
+
+    An unfinished receipt belongs to a move if it displaces an object and names
+    no earlier release. An ordinary placement from a release displaces nothing
+    or something an earlier release placed, and then it names that release. No
+    path is read for this, and no link's text.
+
+    stopped   the release receipt is prepared and the home still shows the
+              object that was there
+    open      moved, and the way back is whole: the displaced object is parked,
+              or one object is named by both receipts (a copy that already
+              matched the release)
+    closing   the parked object is being discarded
+    undoing   the way back was taken and the staged object is being discarded
+    conflict  the home shows neither object
+    leftover  closed, with the checkout receipt still to be removed
+    """
+    if new is None:
+        return "none"
+    plan = new.pending
+    if plan is None:
+        if old is None or old.pending is not None:
+            return "none"
+        if old.identity == new.identity:
+            return "open" if obj == new.identity else "conflict"
+        return "leftover" if obj == new.identity else "none"
+    if plan.old is None or plan.previous_pin is not None:
+        return "none"
+    if plan.aborting:
+        return "undoing"
+    if obj == new.identity:
+        return "open" if plan.quarantine is None else "closing"
+    if obj == plan.old and plan.quarantine is None:
+        return "stopped"
+    return "conflict"
+
+
+def stamp(seconds: float | None) -> str | None:
+    """A time for a document: UTC to the second."""
+    if seconds is None:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 def _document(
@@ -116,6 +185,10 @@ class Placement:
     release_receipt: Receipt | None = None
     # The name of this placement's folder in either folder of receipts.
     key: str = ""
+    move: Phase = "none"
+    # When the release receipt of an unfinished move was written. A receipt
+    # carries no time of its own, so this is the time of its file.
+    moved_at: float | None = None
 
     def to_dict(
         self, pin: str | None, show: Show, label: Label, written: Written | None = None
@@ -138,6 +211,40 @@ class Placement:
             "release_receipt": _document(
                 self.release_record, self.release_reason, self.release_receipt, pin
             ),
+            "move": {"phase": self.move, "since": stamp(self.moved_at)},
+        }
+
+
+@dataclass(frozen=True)
+class BundleUse:
+    """One bundle's place in the store and everything known to need it."""
+
+    release_id: str
+    installed: bool
+    # Links in the listed homes that lead into it.
+    links: int
+    # Settled receipts that need it, whichever homes are listed: a release
+    # receipt that pins it, and any receipt whose link leads into it.
+    receipts: int
+    # Unfinished receipts that name it: a placement in flight, or a move not yet
+    # closed, whose way on and way back both need the bundle.
+    pending: int
+    # False where that name in the store is a link or a file: no bundle at all.
+    folder: bool = True
+
+    @property
+    def in_use(self) -> bool:
+        return self.installed or bool(self.links or self.receipts or self.pending)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "release_id": self.release_id,
+            "installed": self.installed,
+            "links": self.links,
+            "receipts": self.receipts,
+            "pending": self.pending,
+            "folder": self.folder,
+            "in_use": self.in_use,
         }
 
 
@@ -149,6 +256,9 @@ class HomeView:
     placements: int = 0
     # None where the folder was not listed, so nothing in it was counted.
     unnamed: int | None = 0
+    # The folder itself, reached without a link and proven to be the one the
+    # system finds at the home's path. None where it was not.
+    folder: Path | None = None
 
     def to_dict(self, label: Label) -> dict[str, object]:
         return {
@@ -174,12 +284,26 @@ class Inventory:
     records_read: int | None = None
     # Why the receipts of placements made from a release could not be read.
     release_records_reason: str | None = None
+    # Every bundle's name in the store. None where only the release's skills were asked about.
+    bundles: tuple[BundleUse, ...] | None = None
+    bundles_reason: str | None = None
+    # False when a receipt, a folder of receipts or a home could not be read:
+    # a bundle listed as not in use may then still be needed.
+    bundles_certain: bool = True
+
+    @property
+    def open_moves(self) -> tuple[int, float | None]:
+        """How many placements are in a move that is not closed, and since when the oldest."""
+        times = [row.moved_at for row in self.placements if row.move in UNFINISHED]
+        known = [at for at in times if at is not None]
+        return len(times), min(known, default=None)
 
     def to_dict(
         self, show: Show, label: Label, written: Written | None = None
     ) -> dict[str, object]:
         pin = self.reference.release_id if self.reference.manifest else None
         rows = self.placements
+        count, oldest = self.open_moves
         return {
             "schema": SCHEMA,
             "reference": self.reference.to_dict(),
@@ -195,6 +319,14 @@ class Inventory:
                 "release_receipts": dict(
                     sorted(Counter(row.release_record for row in rows).items())
                 ),
+            },
+            "open_moves": {"count": count, "oldest": stamp(oldest)},
+            "bundles": None
+            if self.bundles is None
+            else {
+                "reason": self.bundles_reason,
+                "certain": self.bundles_certain,
+                "listed": [use.to_dict() for use in self.bundles],
             },
             "census": None
             if self.entries_listed is None
@@ -319,7 +451,7 @@ class _Unproved(Exception):
         self.verdict = verdict
 
 
-def _records_linked(state_dir: Path) -> bool:
+def records_linked(state_dir: Path) -> bool:
     """True if the records folder is reached through a link.
 
     The writers refuse such a folder (`presence.check`). The walk that follows
@@ -359,7 +491,7 @@ class _Records:
         if self.state is None:
             return
         try:
-            if _records_linked(self.state):
+            if records_linked(self.state):
                 self.reason = "skill_locations_invalid"
             elif whole:
                 self.index = ownership.records(self.state, unread=self.unread)
@@ -397,6 +529,21 @@ class _Records:
         if found is not None and found.skill != path.name:
             return None, "skill_receipt_invalid"
         return found, None
+
+    def written(self, path: Path) -> float | None:
+        """When the receipt of a destination was last written, if it can be told."""
+        if self.state is None:
+            return None
+        dest = Destination(path, self.state, path, None, "link")
+        try:
+            with ownership.receipt_folder(dest.private) as fd:
+                if fd is None:
+                    return None
+                return os.stat(
+                    dest.receipt.name, dir_fd=fd, follow_symlinks=False
+                ).st_mtime
+        except OSError, HarnessError:
+            return None
 
 
 class _Survey:
@@ -509,8 +656,11 @@ class _Survey:
 
     # --- what the system is asked ----------------------------------------------------------------------------------
 
-    def finds(self, fd: int, folder: Path, piece: str) -> Identity | None:
-        """The folder the system finds for a piece of a link's text, from the link's own folder."""
+    def finds(self, fd: int | None, folder: Path, piece: str) -> Identity | None:
+        """The folder the system finds for a piece of a link's text, from the link's own folder.
+
+        ``fd`` is that folder, open. A piece that starts at the root needs none.
+        """
         key = (None if piece.startswith("/") else folder, piece)
         if key not in self.found:
             try:
@@ -794,6 +944,8 @@ class _Survey:
         release_receipt, release_reason = self.release_records.held(path)
         release_record = standing(release_receipt, release_reason, obj)
         known = tuple(held for held in (receipt, release_receipt) if held is not None)
+        move = phase(obj, receipt, release_receipt)
+        moved_at = self.release_records.written(path) if move in UNFINISHED else None
 
         spec = self.spec
         compared = spec is not None and name in spec.skills
@@ -882,7 +1034,91 @@ class _Survey:
             release_reason,
             release_receipt,
             _key(folder, name),
+            move,
+            moved_at,
         )
+
+    # --- what still needs a bundle --------------------------------------------------------------------------------
+
+    def names_bundle(self, target: str, name: str) -> str | None:
+        """The bundle a recorded link leads into, by its text: the store's folder for it, however the text gets there.
+
+        The harness writes a text from the root. One that starts elsewhere
+        belongs to a folder a receipt does not name, and is no text of ours.
+        """
+        names = _names(target)
+        if (
+            not target.startswith("/")
+            or not _own_form(target, name)
+            or len(names) < 3
+            or not DIGEST.fullmatch(names[-3])
+        ):
+            return None
+        store = self.store_at()
+        found = self.finds(None, Path("/"), _without(target, 3))
+        return names[-3] if store is not None and store == found else None
+
+    def needed(self, record: Receipt, pins: bool) -> set[str]:
+        """Every bundle a receipt needs: the one it pins, the one its link leads
+        into and, while it is unfinished, what going back would restore.
+
+        ``pins``: the receipt was made from a release. One made from a checkout
+        carries that checkout's digest, which names no bundle even when equal.
+        """
+        ids = {record.release_id} if pins else set[str]()
+        targets = [record.identity.target]
+        plan = record.pending
+        if plan is not None:
+            if pins and plan.previous_pin is not None:
+                ids.add(plan.previous_pin)
+            for earlier in (plan.old, plan.previous_identity):
+                if earlier is not None:
+                    targets.append(earlier.target)
+        for target in targets:
+            found = self.names_bundle(target, record.skill) if target else None
+            if found is not None:
+                ids.add(found)
+        return ids
+
+    def uses(
+        self, rows: Sequence[Placement], installed: str | None
+    ) -> tuple[tuple[BundleUse, ...], str | None]:
+        """Each bundle in the store with what needs it. One listing of the store."""
+        try:
+            with (
+                tree.directory(self.store.releases, owned=True) as fd,
+                os.scandir(fd) as found,
+            ):
+                folders = {
+                    entry.name: entry.is_dir(follow_symlinks=False)
+                    for entry in found
+                    if DIGEST.fullmatch(entry.name)
+                }
+        except FileNotFoundError:
+            return (), None
+        except HarnessError as failure:
+            return (), failure.code
+        except OSError:
+            return (), "skill_tree_unreadable"
+        links = Counter(row.release_id for row in rows if row.release_id)
+        settled: Counter[str] = Counter()
+        pending: Counter[str] = Counter()
+        for records, pins in ((self.records, False), (self.release_records, True)):
+            for record in (records.index or {}).values():
+                (pending if record.pending else settled).update(
+                    self.needed(record, pins)
+                )
+        return tuple(
+            BundleUse(
+                name,
+                name == installed,
+                links[name],
+                settled[name],
+                pending[name],
+                folders[name],
+            )
+            for name in sorted(folders)
+        ), None
 
 
 def inventory(
@@ -892,6 +1128,7 @@ def inventory(
     store: bundle.Store,
     reference: bundle.Reference,
     release_state_dir: Path | None = None,
+    installed: str | None = None,
     census: bool = True,
 ) -> Inventory:
     """List every placement of every known skill in the given homes, changing nothing.
@@ -910,7 +1147,10 @@ def inventory(
     that a later release dropped: that folder holds one for each placement the
     harness made from a release and nothing else. So the work is that of the
     release's skills and of those placements, whatever else lies in a home.
-    Nothing else is named or counted then.
+    Nothing else is named or counted then, and the store is not listed.
+
+    ``installed`` is the digest of the installed release's bundle when the
+    reference is another tree. It only marks that bundle as in use.
     """
     both = (
         _Records(state_dir, whole=census),
@@ -935,6 +1175,8 @@ def inventory(
     views: list[HomeView] = []
     rows: list[Placement] = []
     listed = 0
+    uses: tuple[BundleUse, ...] | None = None
+    uses_reason: str | None = None
     try:
         for position, (home, folder, issue) in enumerate(located):
             if folder is None:
@@ -975,7 +1217,7 @@ def inventory(
                 if not census:
                     for name in sorted(names):
                         rows.append(survey.place(position, folder, name, True, fd))
-                    views.append(HomeView(home, "ok", None, len(names), None))
+                    views.append(HomeView(home, "ok", None, len(names), None, folder))
                     continue
                 # The one pass over a home: each name and whether it is a link.
                 # Names and listed types only, so an entry the harness does not
@@ -1004,8 +1246,12 @@ def inventory(
                     )
                 named = sum(1 for name in names if name in entries)
                 views.append(
-                    HomeView(home, "ok", None, len(names), len(entries) - named)
+                    HomeView(home, "ok", None, len(names), len(entries) - named, folder)
                 )
+        if census:
+            if installed is None and reference.source == "installed":
+                installed = reference.release_id
+            uses, uses_reason = survey.uses(rows, installed)
     finally:
         survey.close()
     hashed = sum(visit.hashed_files for visit in survey.visits.values())
@@ -1018,4 +1264,9 @@ def inventory(
         listed if census else None,
         both[0].read + both[1].read if census else None,
         both[1].reason,
+        uses,
+        uses_reason,
+        uses_reason is None
+        and all(records.index is not None and not records.unread for records in both)
+        and all(view.state != "unreadable" for view in views),
     )

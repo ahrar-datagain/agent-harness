@@ -49,7 +49,14 @@ def _locations(
             pass  # The manifest loader will report an unavailable installation.
         except OSError, HarnessError:
             raise HarnessError("skill_locations_invalid") from None
-    protected = (releases or root, state)
+    return separate(homes, (releases or root, state))
+
+
+def separate(homes: Sequence[Home], protected: Sequence[Path]) -> dict[Path, str]:
+    """Each home's folder with its kind.
+
+    No home may be, hold or lie inside another home or a protected folder.
+    """
     modes: dict[Path, str] = {}
     for home in homes:
         folder = home.skills_dir.resolve()
@@ -60,7 +67,7 @@ def _locations(
         ):
             raise HarnessError("skill_locations_invalid")
     locations = {*protected, *modes}
-    if len(locations) != len(modes) + 2 or any(
+    if len(locations) != len(modes) + len(protected) or any(
         parent in locations for path in locations for parent in path.parents
     ):
         raise HarnessError("skill_locations_invalid")
