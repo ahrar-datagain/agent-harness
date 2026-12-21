@@ -4619,7 +4619,7 @@ def format_walkthrough_receipt_text(rec: Mapping[str, Any] | None) -> str:
         f"Walkthrough Receipt {rec['walkthrough_id']} [{status}] ({rec['repo']} @ {str(rec['tree_sha'])[:12]}, env={rec.get('environment', 'local')}):",
         f"  base:       {rec.get('base_url', '')}",
         f"  deployment: fe={rec.get('deployed_frontend_sha') or '(none)'} be={rec.get('deployed_backend_sha') or '(none)'} id={rec.get('deployment_id') or '(none)'}",
-        f"  evaluator:  {review} | certified_eligible={'yes' if rec.get('certified_eligible') else 'no'}",
+        f"  evaluator:  {review} | evaluator_identity_source={rec['evaluator_identity_source']} | sandbox_eligible={'yes' if rec.get('certified_eligible') else 'no'}",
         f"  manifest:   {str(rec.get('manifest_sha', ''))[:16]}",
     ]
     for st in cast(list[dict[str, Any]], rec.get("steps", [])):

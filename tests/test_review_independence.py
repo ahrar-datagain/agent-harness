@@ -184,6 +184,7 @@ def test_dispatch_cannot_be_substituted_or_replayed(
             reviewer_model=model,
             reviewer_thread=REVIEWER.thread_id,
             dispatch_id=did,
+            reviewer_run_id="run-race",
             require_independent=True,
             verdict="pass",
         )
@@ -266,6 +267,8 @@ def test_consult_command_round_trip(
     cmd = shlex.split(packet["brief"].splitlines()[-1].strip("`"))
     assert cmd.pop(0) == "harness"
     cmd[cmd.index("RESULT")] = "pass"
+    if kind == "evaluate":
+        cmd[cmd.index("RUN_ID")] = "run-round-trip"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -380,6 +383,7 @@ def test_walkthrough_assignment_is_scoped_even_for_identical_artifacts(
             cfg,
             tmp_path,
             walkthrough_id=receipt_id,
+            reviewer_run_id="run-scope",
             verdict="pass",
             dispatch_id=did,
             caller_thread=REVIEWER.thread_id,
@@ -465,3 +469,60 @@ def test_code_dispatch_cannot_change_paths_or_cross_capture_kinds(
     assert wrong_kind.value.code == "review_dispatch_mismatch"
     pending = receipts.get_review_dispatch(cfg, tmp_path, did)
     assert pending and pending["state"] == "dispatched"
+
+
+@pytest.mark.parametrize("issuer", [WRITER, replace(WRITER, thread_id="lead")])
+def test_evaluator_issuance_and_run(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    issuer: radar.Actor,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "app.py").write_text("x=1")
+    fp = receipts.compute_tree_fingerprint(ws, ["app.py"])
+    rec = _capture(cfg, ws, "evaluate", fp=fp, work_id="", generation=0)
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        issuer,
+        mode="evaluate",
+        author_provider=issuer.provider,
+        raw_paths=["app.py"],
+        walkthrough_receipt_id=rec["walkthrough_id"],
+    )
+    assert packet["ok"] and packet["dispatch_id"]
+    assignment = packet["dispatch"]
+
+    def record(run: str, verdict: str = "pass") -> dict[str, Any]:
+        return receipts.record_walkthrough_review(
+            cfg,
+            ws,
+            walkthrough_id=rec["walkthrough_id"],
+            verdict=verdict,
+            reviewer_provider=assignment["target_provider"],
+            reviewer_model=assignment["target_model"],
+            reviewer_thread=REVIEWER.thread_id,
+            caller_thread=REVIEWER.thread_id,
+            caller_provider=REVIEWER.provider,
+            reviewer_run_id=run,
+            dispatch_id=packet["dispatch_id"],
+        )
+
+    for run in ("", " ", "RUN_ID", WRITER.thread_id, issuer.thread_id):
+        for verdict in ("pass", "fail"):
+            with pytest.raises(HarnessError) as err:
+                record(run, verdict)
+            assert err.value.code in {
+                "reviewer_run_id_required",
+                "reviewer_run_id_invalid",
+            }
+    assert (
+        assignment["author_thread"] == WRITER.thread_id
+        and assignment["issuer_thread"] == issuer.thread_id
+    )
+    result = record("run-123")
+    assert result["evaluator_identity_source"] == "self_declared"
+    with pytest.raises(HarnessError) as replay:
+        record("other")
+    assert replay.value.code == "review_dispatch_already_used"

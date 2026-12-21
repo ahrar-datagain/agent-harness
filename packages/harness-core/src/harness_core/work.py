@@ -1178,7 +1178,7 @@ def _format_receipt_comment(
         lines.append(
             f"- Walkthrough receipt: `{walkthrough_receipt.get('walkthrough_id', '')}` "
             f"(env={walkthrough_receipt.get('environment', 'local')}, "
-            f"assertions={wt_passed}/{len(wt_asserts)}, evaluator={wt_rev})"
+            f"assertions={wt_passed}/{len(wt_asserts)}, evaluator={wt_rev}, evaluator_identity_source={walkthrough_receipt['evaluator_identity_source']})"
         )
     if review_ref.strip():
         lines.append(f"- Review packet/ref: {review_ref.strip()}")
@@ -1331,7 +1331,8 @@ def submit_work(
         config,
         ws,
         tree_sha=cand_tree,
-        work_id=str(item["id"]) if not cand_tree else "",
+        work_id=str(item["id"]),
+        contract_gen=int(item["active_contract_gen"]),
     )
     comment_body = _format_receipt_comment(
         action="submit",
@@ -1684,21 +1685,15 @@ def land_work(
                 "cached": False,
             }
     vis_rcpt: dict[str, Any] | None = None
-    wt_rcpt: dict[str, Any] | None = None
+    wt_rcpt = cast(dict[str, Any] | None, decision.get("evaluator_receipt"))
+    identity_source = wt_rcpt["evaluator_identity_source"] if wt_rcpt else "none"
     if landed_tree_sha and landed_repo_key:
         vis_rcpt = receipts.latest_visual_receipt(
             config, ws, repo=landed_repo_key, tree_sha=landed_tree_sha
         )
-        wt_rcpt = receipts.latest_walkthrough_receipt(
-            config, ws, repo=landed_repo_key, tree_sha=landed_tree_sha
-        )
     elif receipt_summary and receipt_summary.get("tree_sha"):
-        t_sha = str(receipt_summary.get("tree_sha", ""))
-        vis_rcpt = receipts.latest_visual_receipt(config, ws, tree_sha=t_sha)
-        wt_rcpt = receipts.latest_walkthrough_receipt(config, ws, tree_sha=t_sha)
-    if wt_rcpt is None:
-        wt_rcpt = receipts.latest_walkthrough_receipt(
-            config, ws, work_id=str(item["id"])
+        vis_rcpt = receipts.latest_visual_receipt(
+            config, ws, tree_sha=str(receipt_summary["tree_sha"])
         )
     comment_body = _format_receipt_comment(
         action="close-unverified" if final_status == "closed_unverified" else "land",
@@ -1849,6 +1844,7 @@ def land_work(
                         "released": released,
                         "posted": comment_posted,
                         "certified": is_certified,
+                        "evaluator_identity_source": identity_source,
                         "unverified_reason": unverified_reason.strip()
                         if final_status == "closed_unverified"
                         else "",
@@ -1871,12 +1867,14 @@ def land_work(
             "colophon_synced": comment_posted,
             "transitioned": bool(transitioned_to),
             "certified": is_certified,
+            "evaluator_identity_source": identity_source,
         },
         now=ts,
     )
     return {
         "ok": True,
         "certified": is_certified,
+        "evaluator_identity_source": identity_source,
         "unverified_close": final_status == "closed_unverified",
         "status": final_status,
         "work_id": item["id"],
@@ -3576,6 +3574,9 @@ def get_contract_spec(
         )
     return {
         "ok": True,
+        "evaluator_identity_source": receipts.latest_evaluator_source(
+            config, ws, wid, gen
+        ),
         "item": item,
         "generation": gen,
         "contract": {k: contract_row[k] for k in contract_row.keys()}
@@ -4148,6 +4149,9 @@ def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
         f"Work Contract {item['id']} v{gen} [{item['status']}] — {item['title']}",
     ]
     lines.append("  Certification: cached only, not revalidated")
+    lines.append(
+        f"  Latest walkthrough evaluator_identity_source={spec['evaluator_identity_source']}"
+    )
     if item.get("remote_status"):
         lines.append(f"  remote_status: {item['remote_status']}")
     criteria = cast(list[dict[str, Any]], spec.get("criteria", []))

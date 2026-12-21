@@ -1371,9 +1371,14 @@ def build_consult_packet(
                 and bool(capture.get("ok"))
                 and str(capture.get("review_verdict", "")) != "fail"
                 and capture["manifest_sha"]
-                and capture["author_thread"] == actor.thread_id
-                and normalize_provider(capture["author_provider"])
-                == pick["author_provider"]
+                and (
+                    is_evaluate
+                    or (
+                        capture["author_thread"] == actor.thread_id
+                        and normalize_provider(capture["author_provider"])
+                        == pick["author_provider"]
+                    )
+                )
             ):
                 receipt_id = capture["walkthrough_id" if is_evaluate else "visual_id"]
                 dispatch_fields = {
@@ -1424,6 +1429,11 @@ def build_consult_packet(
             ]
             outcomes = "pass or changes_requested"
         if command:
+            if is_evaluate:
+                command.extend(["--reviewer-run-id", "RUN_ID"])
+                _add_line(
+                    "Replace RUN_ID with your actual evaluator run ID. Identity is self-declared."
+                )
             _add_line(
                 f"Record your verdict from your own reviewer thread. Replace RESULT with {outcomes}."
             )
@@ -1487,6 +1497,8 @@ def build_consult_packet(
             **dispatch_fields,
         )
         brief += f"{dispatch_record['dispatch_id']}`"
+    elif is_evaluate:
+        raise HarnessError("review_dispatch_incomplete")
     elif not is_second_opinion:
         brief += (
             "\nAdvisory only. No assignment could be bound to this author and evidence."

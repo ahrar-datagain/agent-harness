@@ -1344,6 +1344,7 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
             reviewer_provider="codex",
             reviewer_model=target_model,
             reviewer_thread="t-eval-codex-1",
+            reviewer_run_id="run-eval-1",
             caller_thread="t-eval-codex-1",
             caller_provider="codex",
             dispatch_id=disp_id,
@@ -3053,7 +3054,9 @@ def test_claude_fable_r2_all_nine_findings_regressions(
         walkthrough_id=wt_real["walkthrough_id"],
         verdict="fail",
         reviewer_provider="codex",
-        reviewer_model="gpt-5.4",
+        reviewer_model=eval_pkt["dispatch"]["target_model"],
+        dispatch_id=eval_pkt["dispatch_id"],
+        reviewer_run_id="run-r2",
         reviewer_thread="t-eval-r2",
         caller_thread="t-eval-r2",
         caller_provider="codex",
@@ -3703,6 +3706,26 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
     assert all(not r["ok"] for r in da_res), da_res
 
     # --- P3-3: Sticky walkthrough rejection blocks a SECOND work item on the exact same tree ---
+    rejection = receipts.latest_walkthrough_receipt(
+        cfg, ws, walkthrough_id=wt_dom["walkthrough_id"]
+    )
+    assert rejection
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        ws,
+        writer,
+        kind="evaluate",
+        repo=fp0.repo,
+        tree_sha=fp0.tree_sha,
+        work_id=wid_r8,
+        contract_gen=1,
+        author_provider=writer.provider,
+        target_provider="codex",
+        target_model="gpt-5.4",
+        receipt_id=wt_dom["walkthrough_id"],
+        manifest_sha=rejection["manifest_sha"],
+        now=9129,
+    )
     receipts.record_walkthrough_review(
         cfg,
         ws,
@@ -3711,6 +3734,8 @@ def test_claude_fable_r3_all_eight_findings_and_p3_regressions(
         reviewer_provider="codex",
         reviewer_model="gpt-5.4",
         reviewer_thread="t-eval-r3",
+        reviewer_run_id="run-r3",
+        dispatch_id=assignment["dispatch_id"],
         caller_thread="t-eval-r3",
         caller_provider="codex",
         summary="Broken tree",

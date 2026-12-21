@@ -283,6 +283,25 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 conn.execute(
                     "ALTER TABLE review_dispatches ADD COLUMN author_model TEXT NOT NULL DEFAULT ''"
                 )
+            for name in (
+                "issuer_thread",
+                "issuer_provider",
+                "issuer_model",
+                "evaluator_identity_source",
+            ):
+                if name not in disp_cols:
+                    # harness: allow-loop-io bounded one-time DDL migration
+                    conn.execute(
+                        f"ALTER TABLE review_dispatches ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                    )
+            wt_cols = {
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(walkthrough_receipts)")
+            }
+            if "evaluator_identity_source" not in wt_cols:
+                conn.execute(
+                    "ALTER TABLE walkthrough_receipts ADD COLUMN evaluator_identity_source TEXT NOT NULL DEFAULT ''"
+                )
             # Additive migrations for pre-V3.3 visual_receipts / review_receipts schemas.
             vis_cols = {
                 str(r["name"])
@@ -1483,6 +1502,28 @@ def _same_family(left: str, right: str) -> bool:
     return family is not None and family == resolve_model_families(right)
 
 
+def _evaluation_error(
+    dispatch: Mapping[str, Any], reviewer_thread: str, run_id: str
+) -> str:
+    """A local assignment binds declarations, without authenticating the OS user."""
+    issuer = str(dispatch.get("issuer_thread", "")).strip()
+    if not issuer or not is_cross_provider_pair(
+        str(dispatch.get("issuer_provider", "")),
+        dispatch["target_provider"],
+        author_model=str(dispatch.get("issuer_model", "")),
+        reviewer_model=dispatch["target_model"],
+    ):
+        return "review_dispatch_mismatch"
+    excluded = {issuer, dispatch["author_thread"]}
+    if reviewer_thread in excluded:
+        return "self_review_rejected"
+    if not run_id.strip():
+        return "reviewer_run_id_required"
+    if run_id.strip() in excluded or run_id.strip() in {"RUN_ID", reviewer_thread}:
+        return "reviewer_run_id_invalid"
+    return ""
+
+
 def _complete_dispatch(
     conn: sqlite3.Connection,
     dispatch_id: str,
@@ -1538,9 +1579,14 @@ def _complete_dispatch(
         or (author_thread and row["author_thread"] != author_thread)
     ):
         raise HarnessError("review_dispatch_mismatch", detail=detail)
+    if subject.kind == "evaluate":
+        error = _evaluation_error(dict(row), reviewer_thread, reviewer_run_id)
+        if error:
+            raise HarnessError(error, detail=detail)
     updated = conn.execute(
         """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
-               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?
+               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?,
+               evaluator_identity_source=CASE WHEN kind='evaluate' THEN 'self_declared' ELSE '' END
            WHERE dispatch_id=? AND state='dispatched'""",
         (
             reviewer_provider,
@@ -1761,6 +1807,40 @@ def create_review_dispatch(
         reviewer_model=target_model,
     ):
         raise HarnessError("self_review_rejected")
+    issuer_model = author_model.strip()
+    author_thread = actor.thread_id
+    capture = None
+    if kind == "evaluate":
+        capture = latest_walkthrough_receipt(
+            config, workspace, walkthrough_id=receipt_id
+        )
+        subject = _ReviewSubject(
+            kind,
+            repo.strip(),
+            tree_sha.strip(),
+            manifest_sha.strip(),
+            receipt_id,
+            work_id.strip(),
+            int(contract_gen),
+        )
+        if (
+            not capture
+            or _ReviewSubject.capture(capture) != subject
+            or capture["state"] != "captured"
+            or not capture["ok"]
+            or capture["review_verdict"] != "pending"
+        ):
+            raise HarnessError("review_dispatch_mismatch")
+        clean_author = capture["author_provider"]
+        author_thread = capture["author_thread"]
+        author_model = str(capture.get("author_model") or "")
+        if not author_thread or not is_cross_provider_pair(
+            clean_author,
+            clean_target,
+            author_model=author_model,
+            reviewer_model=target_model,
+        ):
+            raise HarnessError("self_review_rejected")
     seed = (
         f"disp:{kind}:{repo}:{tree_sha}:{work_id}:{contract_gen}:"
         f"{manifest_sha}:{clean_author}:{clean_target}:{ts}:{secrets.token_hex(4)}"
@@ -1768,6 +1848,13 @@ def create_review_dispatch(
     dispatch_id = "disp-" + _sha256_bytes(seed.encode("utf-8"))[:16]
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
+        if capture:
+            current = conn.execute(
+                "SELECT * FROM walkthrough_receipts WHERE walkthrough_id=?",
+                (receipt_id,),
+            ).fetchone()
+            if current is None or _row_to_walkthrough_receipt(current) != capture:
+                raise HarnessError("review_receipt_changed")
         # Bound cleanup even if a workspace has accumulated a long dispatch history.
         conn.execute(
             """DELETE FROM review_dispatches WHERE rowid IN (
@@ -1779,8 +1866,8 @@ def create_review_dispatch(
             """INSERT INTO review_dispatches(
                  dispatch_id, kind, receipt_id, work_id, contract_gen, repo, tree_sha,
                  manifest_sha, author_provider, author_model, author_thread,
-                 target_provider, target_model, state, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
+                 issuer_thread, issuer_provider, issuer_model, target_provider, target_model, state, created_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
             (
                 dispatch_id,
                 kind,
@@ -1792,7 +1879,10 @@ def create_review_dispatch(
                 manifest_sha.strip(),
                 clean_author,
                 author_model.strip(),
+                author_thread,
                 actor.thread_id,
+                actor.provider,
+                issuer_model,
                 clean_target,
                 target_model.strip(),
                 ts,
@@ -1809,7 +1899,10 @@ def create_review_dispatch(
         "manifest_sha": manifest_sha.strip(),
         "author_provider": clean_author,
         "author_model": author_model.strip(),
-        "author_thread": actor.thread_id,
+        "author_thread": author_thread,
+        "issuer_thread": actor.thread_id,
+        "issuer_provider": actor.provider,
+        "issuer_model": issuer_model,
         "target_provider": clean_target,
         "target_model": target_model.strip(),
         "state": "dispatched",
@@ -2651,6 +2744,12 @@ def _review_matches_capture(
     if not dispatch or not rec["cross_provider"] or rec["review_verdict"] != "pass":
         return False
     subject = _ReviewSubject.capture(rec)
+    if subject.kind == "evaluate" and (
+        rec.get("evaluator_identity_source") != "self_declared"
+        or dispatch.get("evaluator_identity_source") != "self_declared"
+        or _evaluation_error(dispatch, rec["reviewer_thread"], rec["reviewer_run_id"])
+    ):
+        return False
     return (
         subject.matches(dispatch)
         and dispatch["state"] == "completed"
@@ -2722,6 +2821,11 @@ def _record_capture_review(
     )
     if rec is None:
         raise HarnessError(f"{kind}_receipt_not_found", detail=detail)
+    if walkthrough and verdict == "fail":
+        if require_independent and not dispatch_id:
+            raise HarnessError("review_dispatch_required", detail=detail)
+        if not require_independent and dispatch_id:
+            raise HarnessError("review_dispatch_conflict", detail=detail)
     if verdict == "pass":
         if rec["state"] == "captured" and rec["review_verdict"] == "fail":
             raise HarnessError(
@@ -2783,6 +2887,13 @@ def _record_capture_review(
         current = conn.execute(select, (receipt_id,)).fetchone()
         if current is None or decode(current) != rec:
             raise HarnessError("review_receipt_changed", detail=detail)
+        if walkthrough:
+            if rec["review_verdict"] != "pending":
+                raise HarnessError("review_dispatch_already_used", detail=detail)
+            conn.execute(
+                "UPDATE walkthrough_receipts SET evaluator_identity_source='self_declared' WHERE walkthrough_id=?",
+                (receipt_id,),
+            )
         conn.execute(
             f"""UPDATE {kind}_receipts
                 SET review_verdict=?, reviewer_provider=?, reviewer_model=?,
@@ -3468,6 +3579,43 @@ def lookup_fresh_visual_receipt(
 # ---------------------------------------------------------------------------
 
 
+def _identity_source(row: sqlite3.Row) -> str:
+    if row["review_verdict"] == "pending":
+        return "none"
+    if (
+        "evaluator_identity_source" in row.keys()
+        and row["evaluator_identity_source"] == "self_declared"
+    ):
+        return "self_declared"
+    return "legacy_unknown"
+
+
+def latest_evaluator_source(
+    config: paths.HarnessPaths, workspace: Path, work_id: str, generation: int
+) -> str:
+    """Read only attribution for the current spec, never a certification decision."""
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return "none"
+        columns = {
+            r["name"] for r in conn.execute("PRAGMA table_info(walkthrough_receipts)")
+        }
+        if not columns:
+            return "none"
+        source = (
+            "evaluator_identity_source"
+            if "evaluator_identity_source" in columns
+            else "''"
+        )
+        row = conn.execute(
+            f"""SELECT review_verdict, {source} AS evaluator_identity_source
+            FROM walkthrough_receipts WHERE work_id=? AND contract_gen=?
+            ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
+            (work_id, generation),
+        ).fetchone()
+        return _identity_source(row) if row else "none"
+
+
 def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "walkthrough_id": str(row["walkthrough_id"]),
@@ -3496,6 +3644,7 @@ def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "manifest_sha": str(row["manifest_sha"]),
         "state": str(row["state"]),
         "ok": bool(row["ok"]),
+        "evaluator_identity_source": _identity_source(row),
         "review_verdict": str(row["review_verdict"]),
         "author_provider": str(row["author_provider"]),
         "author_thread": str(row["author_thread"]),
@@ -4161,8 +4310,12 @@ def lookup_fresh_walkthrough_receipt(
         ):
             reasons.append(
                 f"Earlier walkthrough {sticky_wt_fail['walkthrough_id']} on this candidate was rejected by evaluator "
-                f"({sticky_wt_fail['reviewer_provider'] or 'unknown'}); requires an authenticated independent evaluator pass."
+                f"({sticky_wt_fail['reviewer_provider'] or 'unknown'}); requires an independent evaluator pass bound to a dispatch."
             )
+    if rec["review_verdict"] == "pass" and not rec["dispatch_id"]:
+        reasons.append(
+            "Advisory walkthrough verdict cannot establish evaluator approval."
+        )
     if require_evaluator:
         if rec["review_verdict"] != "pass":
             reasons.append(
@@ -4175,7 +4328,7 @@ def lookup_fresh_walkthrough_receipt(
             else get_review_dispatch(config, workspace, rec["dispatch_id"]),
         ):
             reasons.append(
-                f"Walkthrough receipt {rec['walkthrough_id']} lacks verified disjoint-provider independent evaluator identity."
+                f"Walkthrough receipt {rec['walkthrough_id']} lacks a matching independent evaluator assignment and run."
             )
     arts_ok, art_errs = verify_walkthrough_artifacts_on_disk(rec)
     if not arts_ok:

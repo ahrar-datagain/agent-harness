@@ -1990,7 +1990,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     else (" [CERTIFIED]" if res.get("certified") else "")
                 )
                 print(
-                    f"work {action} ({res['work_id']}): OK{cert_s}{tr} "
+                    f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
                     f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
                 )
         return 0 if res.get("ok", True) else 3
@@ -2631,12 +2631,16 @@ def run_ui(argv: Sequence[str]) -> int:
     rwt_p.add_argument("--model", default="")
     rwt_p.add_argument("--author-provider", default="")
     rwt_p.add_argument("--reviewer-thread", default="")
-    rwt_p.add_argument("--reviewer-run-id", default="")
+    rwt_p.add_argument(
+        "--reviewer-run-id",
+        default="",
+        help="Required for evaluation. Supply your actual run ID (self-declared).",
+    )
     rwt_p.add_argument("--dispatch-id", default="")
     rwt_p.add_argument(
         "--allow-same-actor",
         action="store_true",
-        help="Disable independent-actor enforcement (not eligible for certified pass).",
+        help="Record an advisory note only. Cannot satisfy independent evaluation.",
     )
     rwt_p.add_argument("--summary", default="")
 
