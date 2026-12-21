@@ -340,6 +340,37 @@ def _worktree_check(
     )
 
 
+def ui_policy_check(workspace: Path) -> Check:
+    """Report effective requirements without exposing URLs, storage or assertion values."""
+    try:
+        policy = ui_proof.load_ui_policy(workspace)
+    except HarnessError as exc:
+        return Check(
+            "workspace",
+            "workspace.ui_policy",
+            "you",
+            str(exc),
+            "Correct the UI policy and run doctor again.",
+        )
+    version = (
+        "joined"
+        if policy.version_url_joined
+        else "absolute"
+        if policy.version_url
+        else "unset"
+    )
+    proof = policy.require_visual_proof or policy.require_visual_review
+    walk = policy.require_walkthrough or policy.require_evaluator
+    return Check(
+        "workspace",
+        "workspace.ui_policy",
+        "ok",
+        f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
+        f"review={str(policy.require_visual_review).lower()} walkthrough={str(walk).lower()} "
+        f"evaluator={str(policy.require_evaluator).lower()} version={version} assertions={len(policy.assertions)}",
+    )
+
+
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
     try:
@@ -528,6 +559,8 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "No stale or merged linked worktrees detected.",
             )
         )
+
+    checks.append(ui_policy_check(ws))
 
     # 5. Verification tooling / check setup
     found_tools: list[str] = []

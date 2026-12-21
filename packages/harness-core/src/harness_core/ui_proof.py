@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Final, NoReturn, cast
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from harness_core import (
     colophon_tickets,
@@ -126,6 +126,7 @@ class UiPolicy:
     source: str = "default"
     frontend_repo: str = ""
     backend_repo: str = ""
+    version_url_joined: bool = False
 
     def route_specs_map(self) -> dict[str, str]:
         return dict(self.route_specs)
@@ -211,108 +212,170 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
 
 
 def load_ui_policy(workspace: Path) -> UiPolicy:
-    """Load optional `[ui]` policy from workspace `.harness.toml` (zero hardcoded private URLs)."""
-    ui, cand = workspace_policy.section_with_source(workspace, "ui")
-    if cand is not None:
+    ui, path = workspace_policy.section_with_source(workspace, "ui")
+    if path is None:
+        return UiPolicy()
+    return _parse_ui_policy(ui, path)
 
-        def repo_key(key: str) -> str:
-            if key not in ui:
-                return ""
-            value = ui[key]
-            if not isinstance(value, str) or not value.strip():
-                raise HarnessError(
-                    "workspace_policy_invalid",
-                    detail={
-                        "file": cand.name,
-                        "key": f"ui.{key}",
-                        "reason": "expected_nonempty_string",
-                    },
-                )
-            return value.strip()
 
-        vps: list[tuple[int, int]] = []
-        raw_vps = ui.get("viewports")
-        if isinstance(raw_vps, list):
-            for item in cast(list[Any], raw_vps):
-                if isinstance(item, str):
-                    try:
-                        vps.append(parse_viewport(item))
-                    except HarnessError:
-                        continue
-        route_specs_list: list[tuple[str, str]] = []
-        raw_rs = ui.get("route_specs")
-        if isinstance(raw_rs, dict):
-            for k, v in cast(dict[str, Any], raw_rs).items():
-                if isinstance(v, str) and v.strip():
-                    route_specs_list.append((normalize_route(k), v.strip()))
-        ignore_list: list[str] = []
-        raw_ign = ui.get("ignore_routes")
-        if isinstance(raw_ign, list):
-            for item in cast(list[Any], raw_ign):
-                if isinstance(item, str) and item.strip():
-                    ignore_list.append(normalize_route(item))
-        auth_pats: list[str] = []
-        raw_auth = ui.get("auth_path_patterns")
-        if isinstance(raw_auth, list):
-            for item in cast(list[Any], raw_auth):
-                if isinstance(item, str) and item.strip():
-                    auth_pats.append(item.strip())
-        wait_ms_raw = ui.get("wait_ms", 800)
-        wait_ms = (
-            max(0, min(15000, int(wait_ms_raw)))
-            if isinstance(wait_ms_raw, (int, float))
-            else 800
+def _parse_ui_policy(ui: dict[str, Any], path: Path) -> UiPolicy:
+    defaults = UiPolicy()
+
+    def bad(key: str, reason: str = "invalid_value") -> NoReturn:
+        raise HarnessError(
+            "workspace_policy_invalid",
+            detail={"file": path.name, "key": f"ui.{key}", "reason": reason},
         )
-        max_ce_raw = ui.get("max_console_errors", 0)
-        max_ce = (
-            max(0, min(50, int(max_ce_raw)))
-            if isinstance(max_ce_raw, (int, float))
-            else 0
-        )
-        allowed_origins: list[str] = []
-        raw_ao = ui.get("allowed_origins")
-        if isinstance(raw_ao, list):
-            for item in cast(list[Any], raw_ao):
-                if isinstance(item, str) and item.strip():
-                    allowed_origins.append(item.strip())
-        assertions_list: list[dict[str, Any]] = []
-        raw_as = ui.get("assertions")
-        if isinstance(raw_as, list):
-            for item in cast(list[Any], raw_as):
-                if isinstance(item, dict):
-                    assertions_list.append(dict(cast(dict[str, Any], item)))
-        return UiPolicy(
-            require_visual_proof=bool(ui.get("require_visual_proof", False)),
-            require_visual_review=bool(ui.get("require_visual_review", False)),
-            require_walkthrough=bool(ui.get("require_walkthrough", False)),
-            require_evaluator=bool(ui.get("require_evaluator", False)),
-            base_url=str(ui.get("base_url") or "").strip(),
-            storage_state=str(ui.get("storage_state") or "").strip(),
-            spec_storage_state=str(ui.get("spec_storage_state") or "").strip(),
-            viewports=tuple(vps) if vps else ((1440, 900),),
-            has_explicit_viewports=bool(vps),
-            route_specs=tuple(route_specs_list),
-            ignore_routes=tuple(ignore_list),
-            allowed_origins=tuple(allowed_origins),
-            version_url=str(ui.get("version_url") or "").strip(),
-            frontend_repo=repo_key("frontend_repo"),
-            backend_repo=repo_key("backend_repo"),
-            frontend_sha_field=str(
-                ui.get("frontend_sha_field") or "frontend_sha"
-            ).strip(),
-            backend_sha_field=str(ui.get("backend_sha_field") or "backend_sha").strip(),
-            deployment_id_field=str(
-                ui.get("deployment_id_field") or "deployment_id"
-            ).strip(),
-            assertions=tuple(assertions_list),
-            wait_ms=wait_ms,
-            max_console_errors=max_ce,
-            auth_path_patterns=tuple(auth_pats)
-            if auth_pats
-            else _DEFAULT_AUTH_PATTERNS,
-            source=str(cand),
-        )
-    return UiPolicy()
+
+    for key in ui:
+        if key not in UiPolicy.__dataclass_fields__ or key in (
+            "source",
+            "has_explicit_viewports",
+            "version_url_joined",
+        ):
+            bad(key, "unknown_key")
+
+    def text(key: str) -> str:
+        value = ui.get(key)
+        if key not in ui:
+            return getattr(defaults, key)
+        if not isinstance(value, str) or not value.strip() or "\0" in value:
+            bad(key, "expected_nonempty_string")
+        return value.strip()
+
+    def flag(key: str) -> bool:
+        value = ui.get(key, False)
+        if type(value) is not bool:
+            bad(key, "expected_bool")
+        return value
+
+    def limit(key: str, maximum: int) -> int:
+        value = ui.get(key, getattr(defaults, key))
+        if type(value) is not int or not 0 <= value <= maximum:
+            bad(key, "integer_out_of_range")
+        return value
+
+    def strings(key: str) -> tuple[str, ...]:
+        raw = ui.get(key, [])
+        if not isinstance(raw, list):
+            bad(key, "expected_array")
+        values: list[str] = []
+        for i, item in enumerate(cast(list[object], raw)):
+            if not isinstance(item, str) or not item.strip():
+                bad(f"{key}.{i}", "expected_nonempty_string")
+            values.append(item.strip())
+        return tuple(values)
+
+    def http(value: str, key: str) -> str:
+        if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+            bad(key, "invalid_http_url")
+        try:
+            return validate_http_url(value, field=key)
+        except HarnessError:
+            bad(key, "invalid_http_url")
+
+    base = text("base_url")
+    if base:
+        base = http(base, "base_url")
+        if "?" in base or "#" in base:
+            bad("base_url", "expected_base_url")
+    version = text("version_url")
+    joined = False
+    if version:
+        if (
+            version.startswith("//")
+            or "\\" in version
+            or any(ch.isspace() for ch in version)
+        ):
+            bad("version_url", "invalid_http_url")
+        if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", version):
+            if not base:
+                bad("version_url", "relative_url_requires_base_url")
+            version = urljoin(base.rstrip("/") + "/", version)
+            joined = True
+            if _origin_of(version) != _origin_of(base):
+                bad("version_url", "origin_changed")
+        version = http(version, "version_url")
+
+    origins = strings("allowed_origins")
+    for idx, origin in enumerate(origins):
+        key = f"allowed_origins.{idx}"
+        parsed = urlparse(http(origin, key))
+        if (
+            parsed.path not in ("", "/")
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+        ):
+            bad(key, "expected_origin")
+
+    viewports: list[tuple[int, int]] = []
+    for idx, raw in enumerate(strings("viewports")):
+        try:
+            viewports.append(parse_viewport(raw))
+        except HarnessError:
+            bad(f"viewports.{idx}", "invalid_viewport")
+    auth = strings("auth_path_patterns")
+    if "viewports" in ui and not viewports:
+        bad("viewports", "empty_array")
+    if "auth_path_patterns" in ui and (
+        not auth or any(not item.startswith("/") for item in auth)
+    ):
+        bad("auth_path_patterns", "expected_paths")
+
+    def route(value: str, key: str) -> str:
+        if not value.strip() or "?" in value or "#" in value:
+            bad(key, "expected_bare_route")
+        return normalize_route(value)
+
+    specs = ui.get("route_specs", {})
+    if not isinstance(specs, dict):
+        bad("route_specs", "expected_table")
+    routes: dict[str, str] = {}
+    for raw_route, target in cast(dict[str, object], specs).items():
+        name = route(raw_route, "route_specs")
+        if name in routes or not isinstance(target, str) or not target.strip():
+            bad("route_specs")
+        target = target.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", target):
+            http(target, "route_specs")
+        routes[name] = target
+
+    def storage(key: str) -> str:
+        value = text(key)
+        if not value or value.startswith("~") or Path(value).is_absolute():
+            return value
+        owner = path.parent if path.name == ".harness.toml" else path.parent.parent
+        return str(owner / value)
+
+    return UiPolicy(
+        require_visual_proof=flag("require_visual_proof"),
+        require_visual_review=flag("require_visual_review"),
+        require_walkthrough=flag("require_walkthrough"),
+        require_evaluator=flag("require_evaluator"),
+        base_url=base,
+        storage_state=storage("storage_state"),
+        spec_storage_state=storage("spec_storage_state"),
+        viewports=tuple(viewports) or defaults.viewports,
+        has_explicit_viewports=bool(viewports),
+        route_specs=tuple(routes.items()),
+        ignore_routes=tuple(
+            route(r, "ignore_routes") for r in strings("ignore_routes")
+        ),
+        allowed_origins=origins,
+        version_url=version,
+        version_url_joined=joined,
+        frontend_repo=text("frontend_repo"),
+        backend_repo=text("backend_repo"),
+        frontend_sha_field=text("frontend_sha_field"),
+        backend_sha_field=text("backend_sha_field"),
+        deployment_id_field=text("deployment_id_field"),
+        assertions=_policy_assertions(ui.get("assertions", []), path),
+        wait_ms=limit("wait_ms", 15000),
+        max_console_errors=limit("max_console_errors", 50),
+        auth_path_patterns=auth or defaults.auth_path_patterns,
+        source=str(path),
+    )
 
 
 def _strip_jsonc_comments(text: str) -> str:
@@ -2437,19 +2500,140 @@ _MAX_OBSERVATION_STRING_LEN: Final = 120
 _VALID_WALKTHROUGH_ACTIONS: Final[frozenset[str]] = frozenset(
     {"goto", "click", "fill", "select", "reload", "wait", "dom_check"}
 )
-_VALID_ASSERTION_KINDS: Final[frozenset[str]] = frozenset(
-    {
-        "equals",
-        "range",
-        "sum",
-        "partition",
-        "dom_present",
-        "dom_absent",
-        "persisted_after_reload",
-        "permission_denied",
-        "independent_calc",
-    }
-)
+# Required and optional keys per assertion. The evaluator uses the same kind set.
+_ASSERTION_FIELDS: Final[dict[str, tuple[set[str], set[str]]]] = {
+    "equals": ({"field", "expected"}, {"unit", "observation"}),
+    "range": ({"field"}, {"unit", "observation", "min", "max"}),
+    "sum": (
+        {"fields"},
+        {
+            "unit",
+            "observation",
+            "op",
+            "target_field",
+            "expected",
+            "require_nonnegative",
+        },
+    ),
+    "partition": (
+        {"total", "parts"},
+        {"unit", "observation", "allow_untracked", "require_nonnegative"},
+    ),
+    "dom_present": (set(), {"selector", "text"}),
+    "dom_absent": (set(), {"selector", "text"}),
+    "persisted_after_reload": (
+        set(),
+        {"field", "observation", "expected", "text", "selector"},
+    ),
+    "permission_denied": (set(), {"field", "observation"}),
+    "independent_calc": (
+        {"field"},
+        {"unit", "observation", "expected_value", "expected_digest"},
+    ),
+}
+
+
+def _policy_assertions(raw: object, path: Path) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, list):
+        raise HarnessError(
+            "workspace_policy_invalid",
+            detail={
+                "file": path.name,
+                "key": "ui.assertions",
+                "reason": "expected_array",
+            },
+        )
+    items: list[dict[str, Any]] = []
+    ids: set[str] = set()
+    for i, entry in enumerate(cast(list[object], raw)):
+
+        def bad(key: str, reason: str = "invalid_value") -> NoReturn:
+            raise HarnessError(
+                "workspace_policy_invalid",
+                detail={
+                    "file": path.name,
+                    "key": f"ui.assertions.{i}.{key}",
+                    "reason": reason,
+                },
+            )
+
+        if not isinstance(entry, dict):
+            bad("kind", "expected_table")
+        spec = dict(cast(dict[str, Any], entry))
+        kind = spec.get("kind")
+        if not isinstance(kind, str) or kind.strip().lower() not in _ASSERTION_FIELDS:
+            bad("kind", "unsupported_kind")
+        kind = spec["kind"] = kind.strip().lower()
+        required, optional = _ASSERTION_FIELDS[kind]
+        for key in sorted(required - spec.keys()):
+            bad(key, "missing_field")
+        for key, value in spec.items():
+            if (
+                key not in required
+                and key not in optional
+                and key not in {"kind", "id", "label", "route"}
+            ):
+                bad(key, "unknown_key")
+            if key in ("parts", "fields"):
+                if (
+                    not isinstance(value, list)
+                    or not value
+                    or not all(
+                        isinstance(item, str) and item.strip()
+                        for item in cast(list[object], value)
+                    )
+                ):
+                    bad(key, "expected_nonempty_list")
+            elif key in ("allow_untracked", "require_nonnegative"):
+                if type(value) is not bool:
+                    bad(key, "expected_bool")
+            elif key in ("min", "max", "expected_value") or (
+                key == "expected" and kind == "sum"
+            ):
+                if _to_decimal(value) is None:
+                    bad(key, "expected_number")
+            elif key == "expected":
+                if not isinstance(value, (bool, int, float, str)) or (
+                    type(value) is float and _to_decimal(value) is None
+                ):
+                    bad(key, "expected_scalar")
+            elif not isinstance(value, str) or not value.strip():
+                bad(key, "expected_nonempty_string")
+        identifier = str(spec.get("id", f"AS-{i + 1}")).strip().upper()
+        if identifier in ids:
+            bad("id", "duplicate_id")
+        ids.add(identifier)
+
+        def one_of(*keys: str) -> None:
+            if sum(k in spec for k in keys) != 1:
+                bad(keys[0], "expected_exactly_one_of_" + "_".join(keys))
+
+        if kind == "range":
+            low, high = _to_decimal(spec.get("min")), _to_decimal(spec.get("max"))
+            if low is None and high is None:
+                bad("min", "expected_min_or_max")
+            if low is not None and high is not None and low > high:
+                bad("max", "inverted_range")
+        elif kind == "sum":
+            one_of("expected", "target_field")
+            if spec.get("op", "==") not in ("==", "<=", ">=", "<", ">"):
+                bad("op")
+        elif kind in ("dom_present", "dom_absent"):
+            one_of("text", "selector")
+        elif kind == "persisted_after_reload":
+            one_of("field", "text", "selector")
+            if "field" not in spec and ("expected" in spec or "observation" in spec):
+                bad("field", "missing_field")
+        elif kind == "permission_denied" and "observation" in spec and "field" in spec:
+            bad("field", "conflicting_observation")
+        elif kind == "independent_calc":
+            one_of("expected_value", "expected_digest")
+            if "expected_digest" in spec and not re.fullmatch(
+                r"[a-fA-F0-9]{64}", spec["expected_digest"]
+            ):
+                bad("expected_digest", "expected_sha256")
+        items.append(spec)
+    return tuple(items)
 
 
 def _to_decimal(val: Any) -> Decimal | None:
@@ -2589,7 +2773,7 @@ def evaluate_typed_assertions(
                 return receipts.dynamic_template_matches(_rf, eff_route)
             return normalize_route(eff_route) == _rf
 
-        if kind not in _VALID_ASSERTION_KINDS:
+        if kind not in _ASSERTION_FIELDS:
             results.append(
                 {
                     "id": aid,
