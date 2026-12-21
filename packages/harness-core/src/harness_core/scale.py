@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ from harness_core.errors import HarnessError
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
 ACP_EVENTS = ("PreInvocation", "PostToolUse", "SessionStart")
+LOCK_S = 1.0
 PLAN = "Use scale-architect. Trace one real operation through readers and workers. Identify existing mechanisms, cost per completion and the first capacity limit."
 REVIEW = "Check correctness, isolated scopes and work at 1 and 1,000 items, skew and fixed output with more history. Use the evidence check before claiming readiness."
 HINTS = {
@@ -125,22 +127,41 @@ def locations(state: Path) -> set[Path]:
     return slots
 
 
-def _claim(slot: Path, topics: set[str]) -> set[str]:
-    """One delivery per topic and session. The legacy ticket stays independently closable."""
+def _seen(data: files.JSON) -> set[str]:
+    if not isinstance(data, list) or not all(
+        isinstance(t, str) and t in HINTS for t in data
+    ):
+        raise ValueError
+    return set(cast(list[str], data))
+
+
+def _claim(slot: Path, topics: set[str], *, timeout_s: float = 0) -> set[str]:
+    """The pending lock serializes new writers. Never add a second advisory wait for old writers."""
     new = topics.copy()
 
     def claim(data: files.JSON) -> files.JSON:
-        if not isinstance(data, list) or not all(
-            isinstance(t, str) and t in HINTS for t in data
-        ):
-            raise ValueError
-        seen = set(cast(list[str], data))
+        seen = _seen(data)
         new.difference_update(seen)
         return list(sorted(seen | topics))
 
     if topics:
-        files.update_state(slot.with_suffix(".seen"), claim, default=[], timeout_s=1)
+        files.update_state(
+            slot.with_suffix(".seen"), claim, default=[], timeout_s=timeout_s
+        )
     return new
+
+
+def _update_advisory(
+    slot: Path, change: Callable[[files.JSON], files.JSON], payload: dict[str, Any]
+) -> bool:
+    try:
+        files.update_state(slot, change, timeout_s=LOCK_S)
+        return True
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            raise
+        inbox.record_hook("scale", payload, skipped_busy=True)
+        return False
 
 
 def unpack(data: files.JSON) -> tuple[set[str], str]:
@@ -172,7 +193,7 @@ def acknowledge(path: Path, ticket: str) -> None:
         pending, latest = unpack(data)
         if not pending or latest != ticket:
             raise ValueError
-        _claim(path, pending)
+        _claim(path, pending, timeout_s=LOCK_S)
         return {}
 
     files.update_state(path, remove)
@@ -224,39 +245,46 @@ def context(
             re.I,
         ):
             found.add("capacity")
-        if not found:
-            return ""
-        files.ensure_private_dir(slot.parent, base=state)
-        new = _claim(slot, found - unpack(files.read_state(slot))[0])
-        return f"{PLAN} {describe(new)}" if new else ""
-    if event != "PostToolUse" or radar.tool_failed(data):
+    elif event == "PostToolUse" and not radar.tool_failed(data):
+        found = risks(changed(data))
+    else:
         return ""
-    found = risks(changed(data))
-    new = found.copy()
-    if found:
+    if not found:
+        return ""
+    new: set[str] = set()
 
-        def record(data: files.JSON) -> files.JSON:
-            current, _ = unpack(data)
-            new.difference_update(current)
-            topics: list[files.JSON] = list(sorted(current | found))
-            result: dict[str, files.JSON] = {
-                "topics": topics,
-                "ticket": secrets.token_hex(12),
-            }
-            queued = isinstance(data, dict) and data.get("notify")
-            if defer and new and not queued:
+    def record(data: files.JSON) -> files.JSON:
+        current, _ = unpack(data)
+        fresh = found - current
+        if event == "UserPromptSubmit":
+            new.update(_claim(slot, fresh))
+            return data
+
+        queued = isinstance(data, dict) and data.get("notify")
+        if defer:
+            if fresh and not queued:
                 _claim(slot, current)
-            if queued or defer and new:
-                result["notify"] = True
-            return result
+        elif queued:
+            new.update(_claim(slot, fresh))
+        elif fresh:
+            # Pending topics suppress repeats until acknowledge transfers them to .seen.
+            # Prompts take this same slot lock, so the history read cannot race a claim.
+            new.update(
+                fresh - _seen(files.read_state(slot.with_suffix(".seen"), default=[]))
+            )
+        result: dict[str, files.JSON] = {
+            "topics": list(sorted(current | found)),
+            "ticket": secrets.token_hex(12),
+        }
+        if queued or defer and fresh:
+            result["notify"] = True
+        return result
 
-        files.ensure_private_dir(slot.parent, base=state)
-        files.update_state(slot, record, timeout_s=1.0)
-    if defer:
+    files.ensure_private_dir(slot.parent, base=state)
+    if not _update_advisory(slot, record, data) or not new:
         return ""
-    new = _claim(slot, new)
-    if not new:
-        return ""
+    if event == "UserPromptSubmit":
+        return f"{PLAN} {describe(new)}"
     return f"Scale Architect review hint. {describe(new)} {REVIEW}"
 
 
@@ -275,6 +303,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
             dict(
                 hook_event_name=event,
                 session_id=sid,
+                cwd=payload.get("cwd"),
                 tool_name="Edit",
                 tool_input={
                     "file_path": fields.get("Path"),
@@ -302,7 +331,8 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
                     ready.update(_claim(slot, unpack(data)[0]))
                 return data
 
-            files.update_state(slot, take, timeout_s=1.0)
+            if not _update_advisory(slot, take, payload):
+                return ""
             if ready:
                 return f"Scale Architect review hint. {describe(ready)} {REVIEW}"
     if payload.get("invocationNum") == 0:
@@ -311,6 +341,7 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
             dict(
                 hook_event_name="UserPromptSubmit",
                 session_id=sid,
+                cwd=payload.get("cwd"),
                 prompt=payload.get("lastUserInput"),
             ),
             state,

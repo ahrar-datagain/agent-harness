@@ -479,7 +479,54 @@ def test_t3_wrapper_and_handoff_do_not_trigger_scale_hints(home: Path) -> None:
     assert "scale-architect" in msg and "actual plan" in msg and "invalidation" in msg
 
 
-def test_concurrent_events_and_bad_state(home: Path) -> None:
+@pytest.mark.parametrize("event", ["PostToolUse", "UserPromptSubmit", "PreInvocation"])
+def test_busy_advisory_skips_once(
+    home: Path, capsys: pytest.CaptureFixture[str], event: str
+) -> None:
+    root = home / ".local/state/agent-harness/scale"
+    slot = scale.location(root, SESSION)
+    assert slot is not None
+    slot.parent.mkdir(parents=True)
+    if event == "PreInvocation":
+        slot.write_text(
+            json.dumps({"topics": ["cache"], "ticket": "a" * 24, "notify": True})
+        )
+        handler = scale.acp_context
+        data = dict(hookEventName=event, conversationId=SESSION, invocationNum=1)
+    else:
+        handler = scale.context
+        data = dict(
+            hook_event_name=event,
+            session_id=SESSION,
+            prompt="Design a Redis cache",
+            tool_name="Edit",
+            tool_input=dict(file_path="app.py", new_string="redis.mget(keys)"),
+        )
+
+    def send() -> str:
+        return handler(event, data, root)
+
+    target = slot if event == "PostToolUse" else slot.with_suffix(".seen")
+    lock = target.with_name(f".{target.name}.lock")
+    with ThreadPoolExecutor(max_workers=1) as pool, files.exclusive_lock(lock):
+        assert pool.submit(send).result() == ""
+
+    assert harness_cli.main(["stats", "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["hook_text"]
+    assert row["session"] == hashlib.sha256(SESSION.encode()).hexdigest()
+    assert row["hook"] == "scale" and row["skipped_busy"] == 1
+    assert row["additions"] == row["characters"] == row["estimated_tokens"] == 0
+    assert harness_cli.main(["stats"]) == 0
+    assert "skipped: busy" in capsys.readouterr().out
+    assert "invalidation" in send()
+    assert not send()
+
+
+def test_concurrent_events_and_bad_state(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Test the merge independently of the hook's lock deadline.
+    monkeypatch.setattr(scale, "LOCK_S", None)
     root = home / "state"
     slot = scale.location(root)
     assert slot is not None
@@ -496,7 +543,7 @@ def test_concurrent_events_and_bad_state(home: Path) -> None:
         )
 
     with ThreadPoolExecutor(max_workers=4) as threads:
-        list(
+        replies = list(
             threads.map(
                 send,
                 [
@@ -510,6 +557,7 @@ def test_concurrent_events_and_bad_state(home: Path) -> None:
                 ],
             )
         )
+    assert len(replies) == 7 and all(replies)
     topics, _ = scale.unpack(files.read_state(slot))
     assert topics == {
         "events",
@@ -521,8 +569,9 @@ def test_concurrent_events_and_bad_state(home: Path) -> None:
         "capacity",
     }
     slot.write_text("invalid")
-    with pytest.raises(HarnessError):
+    with pytest.raises(HarnessError) as error:
         send("cache")
+    assert error.value.code == "state_file_invalid"
     assert slot.read_text() == "invalid"
 
 
@@ -642,8 +691,23 @@ def test_legacy_and_deferred_delivery(home: Path) -> None:
     assert "queue age" in notice and "invalidation" not in notice
 
 
-def test_concurrent_prompt_claim(home: Path) -> None:
-    def prompt(_: int) -> str:
+@pytest.mark.parametrize("with_edit", [False, True])
+def test_concurrent_prompt_claim(
+    home: Path, monkeypatch: pytest.MonkeyPatch, with_edit: bool
+) -> None:
+    monkeypatch.setattr(scale, "LOCK_S", None)
+
+    def send(index: int) -> str:
+        if with_edit and index % 2:
+            return scale.context(
+                "PostToolUse",
+                dict(
+                    hook_event_name="PostToolUse",
+                    tool_name="Edit",
+                    tool_input=dict(file_path="app.py", new_string="redis.mget(keys)"),
+                ),
+                home / "state",
+            )
         return scale.context(
             "UserPromptSubmit",
             dict(hook_event_name="UserPromptSubmit", prompt="Design a Redis cache"),
@@ -651,4 +715,4 @@ def test_concurrent_prompt_claim(home: Path) -> None:
         )
 
     with ThreadPoolExecutor(max_workers=4) as threads:
-        assert sum(map(bool, threads.map(prompt, range(10)))) == 1
+        assert sum(map(bool, threads.map(send, range(10)))) == 1

@@ -39,7 +39,13 @@ def native_session(session: object) -> str:
 def emit(hook: str, payload: Any, reply: Object | str) -> None:
     """Count only text actually emitted, including plain PreCompact instructions."""
     print(reply if isinstance(reply, str) else json.dumps(reply), flush=True)
-    if not reply:
+    record_hook(hook, payload, reply)
+
+
+def record_hook(
+    hook: str, payload: Any, reply: Object | str = "", *, skipped_busy: bool = False
+) -> None:
+    if not reply and not skipped_busy:
         return
     try:
         if isinstance(reply, str):
@@ -49,7 +55,7 @@ def emit(hook: str, payload: Any, reply: Object | str) -> None:
             size += len(reply.get("systemMessage", ""))
             for step in reply.get("injectSteps", []):
                 size += len(step.get("systemMessage", {}).get("systemMessage", ""))
-        if not size:
+        if not size and not skipped_busy:
             return
         from harness_core import paths, radar, telemetry
 
@@ -61,8 +67,9 @@ def emit(hook: str, payload: Any, reply: Object | str) -> None:
             Path(data.get("cwd") or os.getcwd()), config=config
         )
         actor = radar.Actor(label, "hook", False)
+        kind = "hook_busy" if skipped_busy else "hook_text"
         telemetry.record(
-            config, workspace, actor, "hook_text", rule=hook, count=size, strict=True
+            config, workspace, actor, kind, rule=hook, count=size, strict=True
         )
     except Exception:
         print("Harness hook text count unavailable.", file=sys.stderr)

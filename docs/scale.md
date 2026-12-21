@@ -89,9 +89,10 @@ view when available. Status verifies the registered definitions only.
 
 ## Reminders and privacy
 
-The private `scale/pending` directory holds a list of delivered topics in
-a `.seen` file. A relevant edit also saves pending topics, a random ticket
-and an optional delivery flag in a separate JSON file. The key uses a
+The private `scale/pending` directory holds pending topics, a random ticket
+and an optional delivery flag in a JSON file. Pending topics suppress
+repeat reminders until acknowledgement transfers them to the `.seen` file
+alongside earlier prompt and deferred deliveries. The key uses a
 digest of the event's native session ID, falling back to a provider
 environment ID. With neither, the hook stays quiet. Two native sessions
 sharing one T3 thread have separate delivery records. A conversation
@@ -108,10 +109,12 @@ still be current under lock. Acknowledgement never certifies evidence.
 For registration commands, exit 3 means
 unavailable, incomplete or unverified. Read all provider results.
 
-`harness stats` shows the most recent session with hook text in the
+`harness stats` shows the most recent session with hook activity in the
 workspace. `harness stats --json` lists each retained session and hook
 under `hook_text`. Use `--all` to include other workspaces. One addition
 is one hook response with text, including any associated system message.
+When Scale cannot acquire its state lock, it stays quiet and records one
+`skipped_busy` event. A skip contributes zero additions and zero characters.
 The report estimates one token per four characters. Local telemetry
 stores a session digest and text length, omitting the message body.
 Output without a native ID is grouped as `unattributed`. A busy or

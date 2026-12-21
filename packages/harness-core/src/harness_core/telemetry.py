@@ -154,7 +154,7 @@ def record_many(
         for ev in events
     ]
     try:
-        timeout = 0.05 if rows[0][5] == "hook_text" else 2.0
+        timeout = 0.05 if rows[0][5] in ("hook_text", "hook_busy") else 2.0
         with open_db(config, write=True, timeout=timeout) as conn:
             assert conn is not None
             conn.executemany(
@@ -389,9 +389,10 @@ def summarize(
         hook_text = [
             dict(row)
             for row in conn.execute(
-                f"SELECT thread_id AS session, rule AS hook, COUNT(*) AS additions, "
-                f"SUM(count) AS characters, (SUM(count)+3)/4 AS estimated_tokens "
-                f"FROM events WHERE {base_where} AND kind='hook_text' "
+                "SELECT thread_id AS session, rule AS hook, SUM(kind='hook_text') AS additions, "
+                "SUM(kind='hook_busy') AS skipped_busy, SUM(count) AS characters, "
+                "(SUM(count)+3)/4 AS estimated_tokens "
+                f"FROM events WHERE {base_where} AND kind IN ('hook_text','hook_busy') "
                 "GROUP BY thread_id, rule ORDER BY MAX(id) DESC",
                 base_params,
             )
@@ -809,9 +810,11 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         lines.append(f"  Hook text for {latest[:12]} (latest, --json for all sessions)")
         for item in hooks:
             if item["session"] == latest:
+                busy = item.get("skipped_busy", 0)
                 lines.append(
                     f"    {item['hook']}  {item['additions']} additions, "
                     f"{item['characters']} characters, ~{item['estimated_tokens']} tokens"
+                    + (f", {busy} skipped: busy" if busy else "")
                 )
     v = cast(dict[str, Any], summary["verify_changed"])
     if v["runs"]:
