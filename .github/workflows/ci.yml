@@ -88,4 +88,50 @@ jobs:
           timeout -k 5 120 node integrations/playwright/team.mjs
 
       - name: Tests
-        run: uv run --no-sync pytest
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/harness-pytest.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          # Reuse the locked npm dependency outside the checkout under test.
+          export HARNESS_PLAYWRIGHT_MODULE="$work/playwright-core"
+          cp -R integrations/playwright/node_modules/playwright-core "$HARNESS_PLAYWRIGHT_MODULE"
+
+          # Keep the two browser-heavy files in separate processes. Default
+          # discovery still picks up new files without maintaining a test list.
+          suite=tests/test_harness_v33.py
+          timeout -k 10 40m uv run --no-sync pytest -o cache_dir="$work/one" \
+            --junitxml="$work/one.xml" "$suite" >"$work/one.log" 2>&1 &
+          one=$!
+          timeout -k 10 40m uv run --no-sync pytest -o cache_dir="$work/rest" \
+            --junitxml="$work/rest.xml" --ignore="$suite" >"$work/rest.log" 2>&1 &
+          rest=$!
+          trap 'jobs -pr | xargs -r kill -TERM || true; wait; exit 130' INT TERM
+          status=0
+          wait "$one" || status=$?
+          wait "$rest" || status=$?
+          echo "=== $suite ==="
+          cat "$work/one.log"
+          echo "=== Remaining tests ==="
+          cat "$work/rest.log"
+          if (( status )); then exit "$status"; fi
+
+          .venv/bin/python -IB - "$work/one.xml" "$work/rest.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          required = {
+              "test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e",
+              "test_claude_fable_r6_live_chrome_bare_route_and_query_strip",
+              "test_real_browser_capture_side_by_side_auth_redirect_console_err_and_tamper_gate",
+              "test_real_browser_redirects_spec_403_and_distinct_route_slugs",
+          }
+          for report in sys.argv[1:]:
+              for case in ET.parse(report).iter("testcase"):
+                  skipped = case.find("skipped")
+                  if skipped is None:
+                      required.discard(case.get("name"))
+                  elif "playwright" in skipped.get("message", "").lower():
+                      sys.exit(f"Browser unavailable for {case.get('name')}")
+          if required:
+              sys.exit(f"Required browser tests missing or skipped: {sorted(required)}")
+          PY
