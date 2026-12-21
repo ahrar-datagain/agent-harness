@@ -170,3 +170,17 @@ def test_binding_preserves_installed_templates(home: Path) -> None:
                 event, root, cli_compact.DEFAULTS, home / ".claude/projects"
             )
         assert review_hooks.bind(spec, runtime) == installed
+
+
+def test_remove_refuses_replaced_checkpoint_directory(home: Path) -> None:
+    assert harness_cli.main(["compact", "add"]) == 0
+    state = paths.resolve().state / "compact"
+    settings = home / ".claude/settings.json"
+    before = settings.read_bytes()
+    target = home / "foreign"
+    target.mkdir()
+    (target / "keep").write_text("protected")
+    (state / "sessions").symlink_to(target)
+    assert harness_cli.main(["compact", "remove"]) == 3
+    assert settings.read_bytes() == before
+    assert (target / "keep").read_text() == "protected"

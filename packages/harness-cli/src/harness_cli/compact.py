@@ -4,13 +4,12 @@ import argparse
 import json
 import os
 import shlex
-import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import compact, files, paths
+from harness_core import compact, files, fs, paths
 from harness_core.guard import settings
 
 from . import review_hooks
@@ -132,6 +131,18 @@ def for_home(
                 spec = review_hooks.bind(entry(ev, root, conf, projects), runtime)
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
+    # Validate shared state before editing the first event, then check the
+    # same parent and children again before removing them.
+    cleanup = None
+    if remove and any(
+        c.before != c.after or c.removal_applied for c in changes.values()
+    ):
+        with fs.SafeDir.open(root, root=config.state) as area:
+            cleanup = (
+                os.fstat(area.fd),
+                area.info("sessions", directory=True),
+                area.info("config.json"),
+            )
     if action in ("add", "remove"):
         for ev in order:
             change = plan(ev)
@@ -145,11 +156,13 @@ def for_home(
                 change.save()
     if remove:
         # Shared state goes only with an installation this call actually removed.
-        if any(c.before != c.after or c.removal_applied for c in changes.values()):
-            sessions = root / "sessions"
-            if sessions.is_dir() and not sessions.is_symlink():
-                shutil.rmtree(sessions)
-            (root / "config.json").unlink(missing_ok=True)
+        if cleanup is not None:
+            parent, sessions, thresholds = cleanup
+            with fs.SafeDir.open(root, root=config.state, expected=parent) as area:
+                if sessions is not None:
+                    area.remove_tree("sessions", sessions)
+                if thresholds is not None:
+                    area.unlink("config.json", thresholds)
             print("Removed. Session checkpoints and saved thresholds deleted.")
         else:
             print("Absent here. Shared checkpoints and thresholds kept.")

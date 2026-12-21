@@ -39,6 +39,7 @@ from urllib.parse import urljoin, urlparse
 from harness_core import (
     colophon_tickets,
     files,
+    fs,
     paths,
     radar,
     receipts,
@@ -47,6 +48,7 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.skills import tree as file_tree
 
 _UI_EXTENSIONS: Final[tuple[str, ...]] = (
     ".tsx",
@@ -1073,14 +1075,157 @@ def probe_browser_runtime(
 
 
 def _sha256_file(path: Path) -> tuple[str, int, int, int]:
-    data = path.read_bytes()
+    data = file_tree.read(path)
     valid, w, h = receipts.is_valid_png_bytes(data)
     if not valid:
         raise HarnessError("invalid_png_artifact", detail={"path": str(path)})
     return (hashlib.sha256(data).hexdigest(), len(data), w, h)
 
 
-_PLAYWRIGHT_RUNNER_JS: Final = r"""
+def _proc_starttime(pid: int) -> str:
+    stat_p = Path(f"/proc/{pid}/stat")
+    if not stat_p.is_file():
+        return ""
+    try:
+        raw_stat = stat_p.read_text(encoding="utf-8", errors="replace")
+        rp = raw_stat.rfind(")")
+        if rp > 0:
+            fields = raw_stat[rp + 2 :].strip().split()
+            if len(fields) >= 20:
+                return fields[19]
+    except OSError:
+        return ""
+    return ""
+
+
+def _is_owned_browser_pid(pid: int, expected_start: str = "") -> bool:
+    """Verify `pid` is still our exact Chromium/Playwright browser process incarnation before signaling."""
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    if proc_cmd.is_file():
+        try:
+            raw_cmd = proc_cmd.read_bytes().decode("utf-8", errors="replace").lower()
+            if not any(
+                tok in raw_cmd for tok in ("chrom", "playwright", "headless_shell")
+            ):
+                return False
+        except OSError:
+            return False
+        if expected_start:
+            live_start = _proc_starttime(pid)
+            if not live_start or live_start != expected_start:
+                return False
+    return True
+
+
+def _reap_pid(raw_pid: str) -> None:
+    try:
+        pid_s, _, expected_start = raw_pid.partition(":")
+        pid = int(pid_s)
+    except OSError, ValueError:
+        return
+    if pid <= 1 or not _is_owned_browser_pid(pid, expected_start):
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not _is_owned_browser_pid(pid, expected_start):
+            break
+        try:
+            os.killpg(os.getpgid(pid), sig)
+        except ProcessLookupError, PermissionError, OSError:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError, PermissionError, OSError:
+                break
+        if sig == signal.SIGTERM:
+            time.sleep(0.15)
+
+
+def _output_image(
+    config: paths.HarnessPaths, out_dir: Path, expected: os.stat_result, path: Path
+) -> tuple[str, int, int, int]:
+    with fs.SafeDir.open(out_dir, root=config.state, expected=expected) as area:
+        if path.parent != out_dir or area.info(path.name) is None:
+            raise HarnessError("invalid_png_artifact", paths=[path])
+        return _sha256_file(area.path / path.name)
+
+
+def _run_capture(
+    config: paths.HarnessPaths,
+    node: str,
+    script: str,
+    runner_cfg: Mapping[str, Any],
+    out_dir: Path,
+    expected: os.stat_result,
+    timeout: int,
+) -> tuple[int, str, str]:
+    with tempfile.TemporaryDirectory(prefix="harness-ui-") as tmp_dir:
+        tmp_path = Path(tmp_dir).resolve(strict=True)
+        with fs.SafeDir.open(tmp_path) as tmp:
+            tmp.write_new("runner.cjs", script.encode())
+            tmp.write_new("config.json", json.dumps(runner_cfg).encode())
+        with fs.SafeDir.open(out_dir, root=config.state, expected=expected) as area:
+            proc = subprocess.Popen(
+                [node, str(tmp_path / "runner.cjs"), str(tmp_path / "config.json")],
+                cwd=area.path,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+                return proc.returncode, stdout, stderr
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait(timeout=3)
+                except ProcessLookupError:
+                    proc.wait(timeout=3)
+                raise
+            finally:
+                name = ".browser.pid"
+                info = area.info(name)
+                if info is not None:
+                    if proc.returncode != 0:
+                        _reap_pid(
+                            file_tree.read(area.path / name, info).decode().strip()
+                        )
+                    area.unlink(name, info)
+
+
+_RUNNER_OUTPUT_JS: Final = r"""
+// The process holds the verified output directory as its working directory.
+// A rename cannot redirect a relative create to a different directory.
+let output;
+function outputName(file) {
+  const identity = fs.statSync('.', {bigint: true});
+  const registered = fs.lstatSync(output.out_dir, {bigint: true});
+  if (!registered.isDirectory() || String(identity.dev) !== output.dev ||
+      String(identity.ino) !== output.ino || identity.dev !== registered.dev ||
+      identity.ino !== registered.ino || path.dirname(file) !== output.out_dir) {
+    throw new Error('Artifact directory changed');
+  }
+  return path.basename(file);
+}
+function writeOutput(file, bytes) {
+  fs.writeFileSync(outputName(file), bytes, {mode: 0o600, flag: 'wx'});
+}
+function readOutput(file) {
+  const fd = fs.openSync(outputName(file), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    return fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+"""
+
+
+_PLAYWRIGHT_RUNNER_JS: Final = (
+    _RUNNER_OUTPUT_JS
+    + r"""
 const fs = require('fs');
 const path = require('path');
 
@@ -1143,8 +1288,8 @@ async function renderComparisonPng(browser, outPath, specPngPath, actualPngPath,
   try {
     ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
     const page = await ctx.newPage();
-    const specB64 = fs.readFileSync(specPngPath).toString('base64');
-    const actualB64 = fs.readFileSync(actualPngPath).toString('base64');
+    const specB64 = readOutput(specPngPath).toString('base64');
+    const actualB64 = readOutput(actualPngPath).toString('base64');
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
       body{margin:0;padding:20px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}
       .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;padding:10px 14px;background:#1e293b;border-radius:8px;font-size:13px;}
@@ -1164,7 +1309,7 @@ async function renderComparisonPng(browser, outPath, specPngPath, actualPngPath,
       </div>
     </body></html>`;
     await page.setContent(html, { waitUntil: 'load' });
-    await page.screenshot({ path: outPath, fullPage: true, type: 'png' });
+    writeOutput(outPath, await page.screenshot({ fullPage: true, type: 'png' }));
   } finally {
     if (ctx) await ctx.close().catch(() => {});
   }
@@ -1262,6 +1407,8 @@ async function installNetworkGuard(context) {
 (async () => {
   const cfgPath = process.argv[2];
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  output = cfg;
+  outputName(cfg.pid_file);
   const { chromium } = loadPlaywright(cfg.playwright_module);
   const launchArgs = ['--disable-dev-shm-usage'];
   if (cfg.no_sandbox) launchArgs.push('--no-sandbox');
@@ -1297,7 +1444,7 @@ async function installNetworkGuard(context) {
             if (fields.length >= 20) startTok = fields[19];
           }
         } catch (_) {}
-        fs.writeFileSync(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid), { mode: 0o600 });
+        writeOutput(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid));
       }
       browser = await chromium.connect(browserServer.wsEndpoint());
     } else {
@@ -1380,9 +1527,9 @@ async function installNetworkGuard(context) {
           const fullPath = path.join(cfg.out_dir, `${safeSlug}_${vpLabel}_full.png`);
           const shots = [];
           if (!navError) {
-            await page.screenshot({ path: foldPath, fullPage: false, type: 'png' });
+            writeOutput(foldPath, await page.screenshot({ fullPage: false, type: 'png' }));
             shots.push({ kind: 'fold', viewport: vpLabel, path: foldPath });
-            await page.screenshot({ path: fullPath, fullPage: true, type: 'png' });
+            writeOutput(fullPath, await page.screenshot({ fullPage: true, type: 'png' }));
             shots.push({ kind: 'full', viewport: vpLabel, path: fullPath });
           }
 
@@ -1473,17 +1620,16 @@ async function installNetworkGuard(context) {
                 } else if (sCode >= 200 && sCode < 400) {
                   specCaptureStarted = true;
                   const sPath = path.join(cfg.out_dir, `${safeSlug}_${vpLabel}_spec.png`);
-                  await sPage.screenshot({ path: sPath, fullPage: false, type: 'png' });
+                  const specBytes = await sPage.screenshot({ fullPage: false, type: 'png' });
                   const sUrlAfterShot = sPage.url();
                   if (typeof sPage.off === 'function') sPage.off('framenavigated', onSpecFrameNav);
                   const lateSpecAuth = checkSpecAuth(sUrlAfterShot);
                   if (lateSpecAuth) {
-                    try { fs.unlinkSync(sPath); } catch (_) {}
                     specCache[cacheKey] = { ok: false, status: 'auth_required', code: sCode, path: '' };
                   } else if (specNavigatedDuringCapture || sUrlAfterShot !== sUrlBeforeShot) {
-                    try { fs.unlinkSync(sPath); } catch (_) {}
                     specCache[cacheKey] = { ok: false, status: 'navigated_during_capture', code: sCode, path: '' };
                   } else {
+                    writeOutput(sPath, specBytes);
                     specCache[cacheKey] = { ok: true, status: 'captured', code: sCode, path: sPath };
                   }
                 } else {
@@ -1557,6 +1703,7 @@ async function installNetworkGuard(context) {
   }
 })();
 """
+)
 
 
 def _route_to_slug(route: str, index: int = 0) -> str:
@@ -1755,6 +1902,8 @@ def capture_visual_proof(
     visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
     out_dir = receipts.visual_proof_dir(config, ws) / visual_id
     files.ensure_private_dir(out_dir, base=config.state)
+    with fs.SafeDir.open(out_dir, root=config.state) as area:
+        output_info = os.fstat(area.fd)
 
     targets_payload: list[dict[str, Any]] = []
     spec_refs: list[dict[str, str]] = []
@@ -1810,108 +1959,44 @@ def capture_visual_proof(
         "max_console_errors": policy.max_console_errors,
         "auth_path_patterns": list(policy.auth_path_patterns),
         "out_dir": str(out_dir),
+        "dev": str(output_info.st_dev),
+        "ino": str(output_info.st_ino),
         "tree_sha_short": fp.tree_sha[:12],
         "targets": targets_payload,
     }
 
-    def _terminate_pid_file(path_str: str) -> None:
-        pf = Path(path_str)
-        if not pf.is_file():
-            return
-        try:
-            bpid = int(pf.read_text(encoding="utf-8").strip())
-        except OSError, ValueError:
-            bpid = 0
-        if bpid > 1 and bpid != os.getpid():
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(bpid, sig)
-                except OSError:
-                    try:
-                        os.kill(bpid, sig)
-                    except OSError:
-                        pass
-                if sig == signal.SIGTERM:
-                    time.sleep(0.25)
-
-    script_file = ""
-    cfg_file = ""
     t0 = time.monotonic()
     runner_timeout = max(
         30, int(timeout_s) * max(2, len(targets_payload) * len(eff_vps) + 1)
     )
-    proc_stdout = ""
-    proc_stderr = ""
-    proc_rc = 1
     try:
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".cjs", prefix="harness-ui-", delete=False, encoding="utf-8"
-        ) as sf:
-            sf.write(_PLAYWRIGHT_RUNNER_JS)
-            script_file = sf.name
-        os.chmod(script_file, 0o600)
-        with tempfile.NamedTemporaryFile(
-            "w",
-            suffix=".json",
-            prefix="harness-ui-cfg-",
-            delete=False,
-            encoding="utf-8",
-        ) as cf:
-            json.dump(runner_cfg, cf)
-            cfg_file = cf.name
-        os.chmod(cfg_file, 0o600)
-
-        proc = subprocess.Popen(
-            [runtime["node"], script_file, cfg_file],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
+        proc_rc, proc_stdout, proc_stderr = _run_capture(
+            config,
+            runtime["node"],
+            _PLAYWRIGHT_RUNNER_JS,
+            runner_cfg,
+            out_dir,
+            output_info,
+            runner_timeout,
         )
-        try:
-            proc_stdout, proc_stderr = proc.communicate(timeout=runner_timeout)
-            proc_rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                proc.wait(timeout=2)
-            _terminate_pid_file(pid_file)
-            shutil.rmtree(out_dir, ignore_errors=True)
-            telemetry.record(
-                config,
-                ws,
-                actor,
-                "ui_visual_capture",
-                ok=False,
-                duration_ms=round((time.monotonic() - t0) * 1000.0, 1),
-                count=0,
-                meta={"visual_id": visual_id, "error": "timeout"},
-                now=ts,
-            )
-            raise HarnessError("ui_capture_timeout") from None
-    finally:
-        # Always reap any surviving detached Chromium browser on nonzero exit or exception BEFORE removing pid_file!
-        if proc_rc != 0:
-            _terminate_pid_file(pid_file)
-        for tmp_p in (script_file, cfg_file, pid_file):
-            if tmp_p and os.path.exists(tmp_p):
-                try:
-                    os.unlink(tmp_p)
-                except OSError:
-                    pass
+    except subprocess.TimeoutExpired:
+        fs.owned_tree(out_dir, root=config.state, expected=output_info)
+        telemetry.record(
+            config,
+            ws,
+            actor,
+            "ui_visual_capture",
+            ok=False,
+            duration_ms=round((time.monotonic() - t0) * 1000.0, 1),
+            count=0,
+            meta={"visual_id": visual_id, "error": "timeout"},
+            now=ts,
+        )
+        raise HarnessError("ui_capture_timeout") from None
 
     duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
     if proc_rc != 0:
-        shutil.rmtree(out_dir, ignore_errors=True)
+        fs.owned_tree(out_dir, root=config.state, expected=output_info)
         telemetry.record(
             config,
             ws,
@@ -1930,7 +2015,7 @@ def capture_visual_proof(
     try:
         parsed = json.loads(proc_stdout)
     except ValueError:
-        shutil.rmtree(out_dir, ignore_errors=True)
+        fs.owned_tree(out_dir, root=config.state, expected=output_info)
         telemetry.record(
             config,
             ws,
@@ -1956,11 +2041,7 @@ def capture_visual_proof(
         for s in cast(list[dict[str, Any]], item.get("screenshots") or []):
             p = Path(str(s["path"]))
             if p.is_file():
-                try:
-                    os.chmod(p, 0o600)
-                except OSError:
-                    pass
-                digest, size_b, w, h = _sha256_file(p)
+                digest, size_b, w, h = _output_image(config, out_dir, output_info, p)
                 shots_verified.append(
                     {
                         "kind": str(s.get("kind", "fold")),
@@ -2101,6 +2182,8 @@ def attach_visual_proof(
     visual_id = "vis-" + hashlib.sha256(vid_seed.encode("utf-8")).hexdigest()[:16]
     out_dir = receipts.visual_proof_dir(config, ws) / visual_id
     files.ensure_private_dir(out_dir, base=config.state)
+    with fs.SafeDir.open(out_dir, root=config.state) as area:
+        output_info = os.fstat(area.fd)
 
     slug = _route_to_slug(norm_r)
     shots: list[dict[str, Any]] = []
@@ -2112,16 +2195,16 @@ def attach_visual_proof(
         if src is None:
             continue
         if src.is_symlink() or not src.is_file():
-            shutil.rmtree(out_dir, ignore_errors=True)
+            fs.owned_tree(out_dir, root=config.state, expected=output_info)
             raise HarnessError("invalid_png_artifact", detail={"path": str(src)})
         dest = out_dir / f"{slug}_{vp_label}_{kind}.png"
-        shutil.copyfile(src, dest)
-        os.chmod(dest, 0o600)
-        digest, size_b, w, h = _sha256_file(dest)
+        with fs.SafeDir.open(out_dir, root=config.state, expected=output_info) as area:
+            area.write_new(dest.name, file_tree.read(src))
+            digest, size_b, w, h = _sha256_file(area.path / dest.name)
         if kind in ("fold", "spec") and not receipts.fold_dims_match_viewport(
             w, h, vp_label
         ):
-            shutil.rmtree(out_dir, ignore_errors=True)
+            fs.owned_tree(out_dir, root=config.state, expected=output_info)
             raise HarnessError(
                 "invalid_png_dimensions",
                 detail={"kind": kind, "viewport": vp_label, "actual": f"{w}x{h}"},
@@ -3504,7 +3587,9 @@ def evaluate_typed_assertions(
     return results
 
 
-_WALKTHROUGH_RUNNER_JS: Final = r"""
+_WALKTHROUGH_RUNNER_JS: Final = (
+    _RUNNER_OUTPUT_JS
+    + r"""
 const fs = require('fs');
 const path = require('path');
 
@@ -3646,6 +3731,8 @@ async function extractDomSummary(page, selectors, textChecks) {
 (async () => {
   const cfgPath = process.argv[2];
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  output = cfg;
+  outputName(cfg.pid_file);
   const { chromium } = loadPlaywright(cfg.playwright_module);
   const launchArgs = ['--disable-dev-shm-usage'];
   if (cfg.no_sandbox) launchArgs.push('--no-sandbox');
@@ -3686,7 +3773,7 @@ async function extractDomSummary(page, selectors, textChecks) {
             if (fields.length >= 20) startTok = fields[19];
           }
         } catch (_) {}
-        fs.writeFileSync(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid), { mode: 0o600 });
+        writeOutput(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid));
       }
       browser = await chromium.connect(browserServer.wsEndpoint());
     } else {
@@ -3936,7 +4023,7 @@ async function extractDomSummary(page, selectors, textChecks) {
       const foldPath = path.join(cfg.out_dir, `step_${String(i + 1).padStart(2, '0')}_${vpLabel}_fold.png`);
       const shots = [];
       if (!stepError) {
-        await page.screenshot({ path: foldPath, fullPage: false, type: 'png' });
+        writeOutput(foldPath, await page.screenshot({ fullPage: false, type: 'png' }));
         shots.push({ kind: 'fold', viewport: vpLabel, path: foldPath });
       }
       const finalUrl = page.url();
@@ -4065,6 +4152,7 @@ async function extractDomSummary(page, selectors, textChecks) {
   process.exit(1);
 });
 """
+)
 
 
 def _origin_of(url: str) -> str:
@@ -4348,6 +4436,8 @@ def capture_walkthrough_proof(
     walkthrough_id = "wt-" + hashlib.sha256(wid_seed.encode("utf-8")).hexdigest()[:16]
     out_dir = receipts.walkthrough_proof_dir(config, ws) / walkthrough_id
     files.ensure_private_dir(out_dir, base=config.state)
+    with fs.SafeDir.open(out_dir, root=config.state) as area:
+        output_info = os.fstat(area.fd)
 
     unique_routes = sorted({str(s["route"]) for s in prepared_steps if s.get("route")})
 
@@ -4395,68 +4485,10 @@ def capture_walkthrough_proof(
         "max_console_errors": policy.max_console_errors,
         "auth_path_patterns": list(policy.auth_path_patterns),
         "out_dir": str(out_dir),
+        "dev": str(output_info.st_dev),
+        "ino": str(output_info.st_ino),
         "steps": prepared_steps,
     }
-
-    def _proc_starttime(pid: int) -> str:
-        stat_p = Path(f"/proc/{pid}/stat")
-        if not stat_p.is_file():
-            return ""
-        try:
-            raw_stat = stat_p.read_text(encoding="utf-8", errors="replace")
-            rp = raw_stat.rfind(")")
-            if rp > 0:
-                fields = raw_stat[rp + 2 :].strip().split()
-                if len(fields) >= 20:
-                    return fields[19]
-        except OSError:
-            return ""
-        return ""
-
-    def _is_owned_browser_pid(pid: int, expected_start: str = "") -> bool:
-        """Verify `pid` is still our exact Chromium/Playwright browser process incarnation before signaling."""
-        proc_cmd = Path(f"/proc/{pid}/cmdline")
-        if proc_cmd.is_file():
-            try:
-                raw_cmd = (
-                    proc_cmd.read_bytes().decode("utf-8", errors="replace").lower()
-                )
-                if not any(
-                    tok in raw_cmd for tok in ("chrom", "playwright", "headless_shell")
-                ):
-                    return False
-            except OSError:
-                return False
-            if expected_start:
-                live_start = _proc_starttime(pid)
-                if not live_start or live_start != expected_start:
-                    return False
-        return True
-
-    def _reap_pid(path_str: str) -> None:
-        pf = Path(path_str)
-        if not pf.is_file() or pf.is_symlink():
-            return
-        try:
-            raw_pid = pf.read_text(encoding="utf-8").strip()
-            pid_s, _, expected_start = raw_pid.partition(":")
-            pid = int(pid_s)
-        except OSError, ValueError:
-            return
-        if pid <= 1 or not _is_owned_browser_pid(pid, expected_start):
-            return
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if not _is_owned_browser_pid(pid, expected_start):
-                break
-            try:
-                os.killpg(os.getpgid(pid), sig)
-            except ProcessLookupError, PermissionError, OSError:
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError, PermissionError, OSError:
-                    break
-            if sig == signal.SIGTERM:
-                time.sleep(0.15)
 
     def _fail_and_cleanup(code: str, detail: dict[str, Any]) -> NoReturn:
         try:
@@ -4472,49 +4504,27 @@ def capture_walkthrough_proof(
             )
         except HarnessError:
             pass
-        shutil.rmtree(out_dir, ignore_errors=True)
+        fs.owned_tree(out_dir, root=config.state, expected=output_info)
         raise HarnessError(code, detail=detail)
 
     total_timeout = max(25, len(prepared_steps) * int(timeout_s) + 20)
-    with tempfile.TemporaryDirectory(prefix="harness-wt-runner-") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        script_file = tmp_path / "walkthrough_runner.js"
-        cfg_file = tmp_path / "config.json"
-        script_file.write_text(_WALKTHROUGH_RUNNER_JS, encoding="utf-8")
-        cfg_file.write_text(json.dumps(runner_cfg), encoding="utf-8")
-        proc = subprocess.Popen(
-            [runtime["node"], str(script_file), str(cfg_file)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
+    try:
+        returncode, stdout, stderr = _run_capture(
+            config,
+            runtime["node"],
+            _WALKTHROUGH_RUNNER_JS,
+            runner_cfg,
+            out_dir,
+            output_info,
+            total_timeout,
         )
-        try:
-            stdout, stderr = proc.communicate(timeout=total_timeout)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.wait(timeout=3)
-            except OSError, subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                proc.wait()
-            _reap_pid(pid_file)
-            _fail_and_cleanup("walkthrough_timeout", {"timeout_s": total_timeout})
-        finally:
-            if proc.returncode != 0:
-                _reap_pid(pid_file)
-            try:
-                Path(pid_file).unlink(missing_ok=True)
-            except OSError:
-                pass
+    except subprocess.TimeoutExpired:
+        _fail_and_cleanup("walkthrough_timeout", {"timeout_s": total_timeout})
 
-    if proc.returncode != 0:
+    if returncode != 0:
         _fail_and_cleanup(
             "walkthrough_runner_failed",
-            {"returncode": proc.returncode, "stderr": (stderr or "").strip()[:400]},
+            {"returncode": returncode, "stderr": (stderr or "").strip()[:400]},
         )
 
     try:
@@ -4542,11 +4552,7 @@ def capture_walkthrough_proof(
                 shot_bad = True
                 continue
             try:
-                os.chmod(sp, 0o600)
-            except OSError:
-                pass
-            try:
-                digest, size_b, w, h = _sha256_file(sp)
+                digest, size_b, w, h = _output_image(config, out_dir, output_info, sp)
             except HarnessError:
                 shot_bad = True
                 continue

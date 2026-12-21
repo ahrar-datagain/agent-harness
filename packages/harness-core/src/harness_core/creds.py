@@ -24,7 +24,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import clock, files, paths
+from harness_core import clock, files, fs, paths
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
@@ -277,23 +277,14 @@ def _sealed_get(conf: paths.HarnessPaths, name: str) -> bytes:
     return res.stdout
 
 
-def _shred_unlink(path: Path) -> None:
+def _shred_unlink(path: Path, *, root: Path = Path("/")) -> None:
     if not os.path.lexists(path):
         return
-    try:
-        info = path.lstat()
-        if (
-            stat.S_ISREG(info.st_mode)
-            and info.st_uid == os.geteuid()
-            and info.st_nlink == 1
-        ):
-            with path.open("r+b") as handle:
-                handle.write(b"\x00" * info.st_size)
-                handle.flush()
-                os.fsync(handle.fileno())
-    except OSError:
-        pass
-    path.unlink(missing_ok=True)
+    with fs.SafeDir.open(path.parent, root=root) as parent:
+        info = parent.info(path.name)
+        if info is not None:
+            parent.overwrite(path.name, info, b"\x00" * info.st_size)
+            parent.unlink(path.name, info)
 
 
 def _backend_put(
@@ -348,7 +339,7 @@ def _backend_get(conf: paths.HarnessPaths, backend: str, name: str) -> bytes:
 
 def _backend_delete(conf: paths.HarnessPaths, backend: str, name: str) -> None:
     if backend == "openssl-sealed":
-        _shred_unlink(_blob_path(conf, name))
+        _shred_unlink(_blob_path(conf, name), root=conf.state)
     elif backend == "macos-keychain" and shutil.which("security"):
         _run_cmd(["security", "delete-generic-password", "-s", SERVICE, "-a", name])
     elif backend == "secret-service" and shutil.which("secret-tool"):
@@ -575,4 +566,4 @@ def exec_with_credential(
             return int(proc.returncode or 0)
     finally:
         if tmp_file is not None:
-            _shred_unlink(tmp_file)
+            _shred_unlink(tmp_file, root=conf.state)

@@ -26,6 +26,7 @@ from typing import Any, cast
 
 from harness_core import (
     consult,
+    fs,
     gc,
     leak,
     locks,
@@ -44,6 +45,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, lines
 from harness_core.leak.review import Review
+from harness_core.skills import tree as file_tree
 
 
 def _run_git(
@@ -153,7 +155,19 @@ def _merge_tree_preview(
 
 def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
     """Safely rewrite a top-level string `down_revision` literal verified by AST."""
-    text = path.read_text(encoding="utf-8")
+    with fs.SafeDir.open(path.parent) as parent:
+        info = parent.info(path.name)
+        if info is None:
+            return False
+        text = file_tree.read(path, info).decode("utf-8")
+        new_text = _rechain_text(path, text, old_rev, new_rev)
+        if new_text is None:
+            return False
+        parent.overwrite(path.name, info, new_text.encode("utf-8"))
+        return True
+
+
+def _rechain_text(path: Path, text: str, old_rev: str, new_rev: str) -> str | None:
     tree = ast.parse(text, filename=path.name)
     target_line: int | None = None
     for node in tree.body:
@@ -165,7 +179,7 @@ def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
             and isinstance(node.value, ast.Constant)
             and node.value.value == old_rev
         ):
-            target_line = node.lineno
+            target_line = node.value.lineno
             break
         if (
             isinstance(node, ast.AnnAssign)
@@ -174,10 +188,10 @@ def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
             and isinstance(node.value, ast.Constant)
             and node.value.value == old_rev
         ):
-            target_line = node.lineno
+            target_line = node.value.lineno
             break
     if target_line is None:
-        return False
+        return None
     lines = text.splitlines(keepends=True)
     idx = target_line - 1
     updated_line, count = re.subn(
@@ -187,15 +201,14 @@ def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
         count=1,
     )
     if count != 1:
-        return False
+        return None
     lines[idx] = updated_line
     new_text = "".join(lines)
     # Re-parse with AST to guarantee valid syntax and exact expected revision header.
     rev, downs = sensors.parse_alembic_source(new_text, filename=path.name)
     if not rev or downs != (new_rev,):
-        return False
-    path.write_text(new_text, encoding="utf-8")
-    return True
+        return None
+    return new_text
 
 
 def _inspect_range_migrations(
