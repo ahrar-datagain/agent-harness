@@ -338,6 +338,21 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
+def _quick_files(workspace: Path, values: list[str], as_json: bool) -> list[str]:
+    """Reject the entire invocation before a partial check can issue a receipt."""
+    if any((workspace / value).is_dir() for value in values):
+        hint = (
+            "Pass individual changed file paths. A folder may include unrelated edits."
+        )
+        print(
+            json.dumps({"ok": False, "status": "usage_error", "hint": hint})
+            if as_json
+            else hint
+        )
+        raise SystemExit(2)
+    return values
+
+
 @private_list.with_report
 def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
@@ -388,7 +403,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         config,
         ws,
         actor,
-        opts.paths,
+        _quick_files(ws, opts.paths, opts.json),
         ruleset=ruleset,
         include_sensors=not opts.skip_sensors,
         review_packet=opts.review_packet,
@@ -572,7 +587,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         config,
         ws,
         actor,
-        opts.paths,
+        _quick_files(ws, opts.paths, opts.json),
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
         use_cache=not opts.no_cache,

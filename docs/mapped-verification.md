@@ -107,3 +107,8 @@ Checks in other repositories still run. A partial selection never certifies
 the combined result. Reuse requires matching commands, interpreter identity,
 selected test paths and contents, project settings and timeout policy.
 Historical receipts remain readable but cannot substitute for these checks.
+
+Pass individual files to `verify-changed` and `land-check`. Both commands
+reject folder arguments, including a folder mixed with named files, with
+exit 2. This keeps unrelated edits out of path-scoped receipts. No partial
+receipt or staging suggestion is produced for that invocation.
