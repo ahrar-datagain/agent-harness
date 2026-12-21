@@ -22,7 +22,7 @@ import subprocess
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
 from harness_core import leak, paths, radar, receipts, telemetry, ui_proof, verify, work
@@ -71,6 +71,7 @@ class ModelSpec:
     model: str
     options: dict[str, Any]
     driverKind: str = ""
+    exclude_paths: tuple[str, ...] = ()
 
     def delegate_target(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -170,7 +171,33 @@ def detect_author_model(
     return ""
 
 
-def _parse_model_spec(raw: Mapping[str, Any]) -> ModelSpec | None:
+def _excluded_paths(raw: object, source: str) -> tuple[str, ...]:
+    error = HarnessError(
+        "workspace_policy_invalid",
+        detail={
+            "file": source,
+            "key": "review.allowed_models.exclude_paths",
+            "reason": "expected_relative_paths",
+        },
+    )
+    if not isinstance(raw, list):
+        raise error
+    result: list[str] = []
+    for path in cast(list[object], raw):
+        if not isinstance(path, str) or not path.strip() or path != path.strip():
+            raise error
+        prefix = path.removesuffix("/")
+        if (
+            any(part in ("", ".", "..") for part in prefix.split("/"))
+            or any(c in path for c in "\\:*?[]")
+            or not path.isprintable()
+        ):
+            raise error
+        result.append(prefix.casefold())
+    return tuple(result)
+
+
+def _parse_model_spec(raw: Mapping[str, Any], source: str) -> ModelSpec | None:
     raw_prov = str(
         raw.get("provider")
         or raw.get("providerInstanceId")
@@ -191,6 +218,7 @@ def _parse_model_spec(raw: Mapping[str, Any]) -> ModelSpec | None:
         model=model,
         options=opts,
         driverKind=driver,
+        exclude_paths=_excluded_paths(raw.get("exclude_paths", []), source),
     )
 
 
@@ -237,7 +265,7 @@ def load_policy(workspace: Path) -> ReviewPolicy:
     if isinstance(raw_models, list):
         for entry in cast(list[Any], raw_models):
             if isinstance(entry, dict):
-                spec = _parse_model_spec(cast(dict[str, Any], entry))
+                spec = _parse_model_spec(cast(dict[str, Any], entry), source)
                 if spec is not None:
                     models.append(spec)
     allowed = tuple(models) if models else DEFAULT_ALLOWED_MODELS
@@ -291,6 +319,8 @@ def pick_reviewer_target(
     author_model: str = "",
     prefer_provider: str = "",
     env: Mapping[str, str] | None = None,
+    excluded_families: frozenset[str] = frozenset(),
+    target_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist."""
     policy = load_policy(workspace)
@@ -298,9 +328,31 @@ def pick_reviewer_target(
     eff_author_model = detect_author_model(env, explicit=author_model)
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
+    # Index components once for the whole packet. A directory rule covers
+    # descendants but never a sibling with a similar name.
+    covered: set[str] = set()
+    if any(m.exclude_paths for m in policy.allowed_models):
+        for raw in target_paths:
+            path = PurePosixPath(raw.replace("\\", "/").casefold())
+            if path.is_absolute() or ".." in path.parts or not path.parts:
+                raise HarnessError("consult_invalid_target_path")
+            covered.add(str(path))
+            covered.update(str(parent) for parent in path.parents)
+
+    def eligible(model: ModelSpec) -> bool:
+        if not covered.isdisjoint(model.exclude_paths):
+            return False
+        if excluded_families:
+            families = receipts.resolve_model_families(
+                model.provider, model=model.model
+            )
+            return bool(families and families.isdisjoint(excluded_families))
+        return True
+
+    candidates = [m for m in policy.allowed_models if eligible(m)]
     verified_opposite = [
         m
-        for m in policy.allowed_models
+        for m in candidates
         if receipts.is_cross_provider_pair(
             author,
             m.provider,
@@ -308,19 +360,18 @@ def pick_reviewer_target(
             reviewer_model=m.model,
         )
     ]
-    opposite = verified_opposite or [
-        m for m in policy.allowed_models if m.provider != author
-    ]
+    constrained = excluded_families or len(candidates) != len(policy.allowed_models)
+    if not candidates or (
+        constrained and policy.cross_provider_review and not verified_opposite
+    ):
+        raise HarnessError("consult_no_eligible_target")
+    opposite = verified_opposite or [m for m in candidates if m.provider != author]
     chosen: ModelSpec | None = None
     same_provider_fallback = False
 
     if prefer and prefer != "unknown":
         # Honor explicit preference only if it is allowed and (when cross_provider_review is on) differs from author.
-        pool = (
-            opposite
-            if (policy.cross_provider_review and opposite)
-            else list(policy.allowed_models)
-        )
+        pool = opposite if (policy.cross_provider_review and opposite) else candidates
         for m in pool:
             if m.provider == prefer:
                 chosen = m
@@ -339,7 +390,7 @@ def pick_reviewer_target(
             chosen = opposite[0]
 
     if chosen is None:
-        chosen = policy.allowed_models[0]
+        chosen = candidates[0]
         same_provider_fallback = chosen.provider == author
 
     cross_ok = receipts.is_cross_provider_pair(
@@ -681,13 +732,6 @@ def build_consult_packet(
     """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload."""
     ws = workspace.resolve()
     policy = load_policy(ws)
-    pick = pick_reviewer_target(
-        ws,
-        author_provider=author_provider,
-        author_model=author_model,
-        prefer_provider=prefer_provider,
-        env=env,
-    )
 
     if raw_paths:
         targets = sorted(
@@ -701,6 +745,14 @@ def build_consult_packet(
         claims, _ = radar.active_claims(config, ws)
         targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
 
+    pick = pick_reviewer_target(
+        ws,
+        author_provider=author_provider,
+        author_model=author_model,
+        prefer_provider=prefer_provider,
+        env=env,
+        target_paths=targets,
+    )
     high_risk = match_high_risk_paths(targets, policy)
     review_ctx = gather_review_context(config, ws, actor, targets, ruleset=ruleset)
 
