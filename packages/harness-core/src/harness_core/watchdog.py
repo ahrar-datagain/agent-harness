@@ -428,19 +428,36 @@ def _streak(
     return nudge
 
 
+def clear_actor(config: paths.HarnessPaths, actor: radar.Actor) -> None:
+    """Fold observations before clearing streaks. A native close cannot clear its host."""
+    ids = radar.actor_ids(actor)
+    if actor.steerable and any(
+        thread_slot(config, tid).exists() for tid in ids - {actor.thread_id}
+    ):
+        try:
+            with locked_slot(config, actor, int(time.time())) as (target, data):
+                if "handoff" in data:
+                    write_slot(target, {"handoff": data["handoff"]})
+        except (OSError, HarnessError) as exc:
+            _warning(exc)
+    for tid in ids:
+        clear_thread(config, tid)
+
+
 def clear_thread(config: paths.HarnessPaths, thread_id: str) -> None:
-    """Clean up per-thread watchdog state on SessionEnd."""
+    """Keep counters and one-hop redirects across reconnects until normal slot GC."""
     slot = thread_slot(config, thread_id)
     try:
-        actor = radar.current_actor()
-        keep = actor.steerable and actor.thread_id == thread_id
-        if slot.exists() and not (keep and set(read_slot(slot)) == {"handoff"}):
+        if slot.exists():
             with files.exclusive_lock(stripe(slot), timeout_s=0.25):
                 current = read_slot(slot)
-                if keep and "handoff" in current:
-                    write_slot(slot, {"handoff": current["handoff"]})
-                else:
+                keep = {
+                    k: current[k] for k in ("handoff", "handoff_thread") if k in current
+                }
+                if not keep:
                     slot.unlink(missing_ok=True)
+                elif keep != current:
+                    write_slot(slot, keep)
     except (OSError, HarnessError) as exc:
         _warning(exc)
     idx = _streaks_index(config)
@@ -455,8 +472,8 @@ def clear_thread(config: paths.HarnessPaths, thread_id: str) -> None:
                 return cast(files.JSON, d)
 
             files.update_state(idx, _drop, timeout_s=0.5)
-        except OSError, HarnessError:
-            pass
+        except (OSError, HarnessError) as exc:
+            _warning(exc)
 
 
 def active_stuck_threads(

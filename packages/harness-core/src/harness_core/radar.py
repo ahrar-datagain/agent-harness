@@ -510,34 +510,59 @@ def _thread_index_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
     return config.state / "radar" / "threads" / (key + ".json")
 
 
+def _index_entries(slot: Path, *, repair: bool = False) -> list[str]:
+    from harness_core.errors import render
+
+    try:
+        saved = files.read_state(slot)
+    except HarnessError as exc:
+        if not repair or exc.code != "state_file_invalid":
+            raise
+        print("warning radar index rebuilding " + render(exc), file=sys.stderr)
+        return []
+    raw = saved.get("workspaces", []) if isinstance(saved, dict) else None
+    valid = (
+        [
+            w
+            for w in raw
+            if isinstance(w, str) and "\x00" not in w and Path(w).is_absolute()
+        ]
+        if isinstance(raw, list)
+        else []
+    )
+    if valid != raw:
+        print("warning radar_thread_index_invalid", file=sys.stderr)
+    return valid
+
+
 def _record_thread_workspace(
     config: paths.HarnessPaths, thread_id: str, workspace: Path
 ) -> None:
     """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1)."""
-    ws_str = str(workspace.resolve())
+    from harness_core.errors import render
+
     slot = _thread_index_slot(config, thread_id)
     try:
-        saved = files.read_state(slot)
-        if isinstance(saved, dict):
-            existing = saved.get("workspaces")
-            if isinstance(existing, list) and ws_str in existing:
+        # A linked checkout can be removed before its last SessionEnd arrives.
+        ws_str = str(canonical_workspace(workspace))
+        try:
+            if ws_str in _index_entries(slot):
                 return
+        except HarnessError as exc:
+            if exc.code != "state_file_invalid":
+                raise
         files.ensure_private_dir(slot.parent, base=config.state)
-
-        def add_ws(data: files.JSON) -> files.JSON:
-            current: list[str] = []
-            if isinstance(data, dict):
-                raw_list = data.get("workspaces")
-                if isinstance(raw_list, list):
-                    current = [w for w in raw_list if isinstance(w, str)]
+        # Same lock as files.update_state. Re-read before repairing truncated JSON,
+        # and never replace unsafe files (including symlinks).
+        with files.exclusive_lock(slot.parent / f".{slot.name}.lock", timeout_s=1.0):
+            current = _index_entries(slot, repair=True)
             if ws_str not in current:
                 current.append(ws_str)
-            # Cap tracked workspaces per thread to avoid unbounded growth.
-            return {"workspaces": cast(list[files.JSON], current[-16:])}
-
-        files.update_state(slot, add_ws, timeout_s=1.0)
-    except OSError, HarnessError:
-        pass
+                files.atomic_write(
+                    slot, json.dumps({"workspaces": current[-16:]}).encode()
+                )
+    except (OSError, HarnessError) as exc:
+        print("warning radar index " + render(exc), file=sys.stderr)
 
 
 def release_thread_everywhere(
@@ -556,24 +581,25 @@ def release_thread_everywhere(
     for tid in ids:
         slot = _thread_index_slot(config, tid)
         try:
-            saved = files.read_state(slot)
-            raw_list = saved.get("workspaces", []) if isinstance(saved, dict) else None
-            if not isinstance(raw_list, list) or not all(
-                isinstance(w, str) and Path(w).is_absolute() for w in raw_list
-            ):
-                raise HarnessError("radar_thread_index_invalid")
-            workspaces.update(Path(w) for w in cast(list[str], raw_list))
+            workspaces.update(Path(w) for w in _index_entries(slot))
             indexes.append(slot)
         except (OSError, HarnessError) as exc:
             print("warning radar index " + render(exc), file=sys.stderr)
     if extra_workspace is not None:
-        workspaces.add(extra_workspace.resolve())
+        workspaces.add(extra_workspace)
     total = 0
     failed = False
-    for ws in {canonical_workspace(w) for w in workspaces}:
+    seen: set[Path] = set()
+    for candidate in workspaces:
         try:
+            ws = canonical_workspace(candidate)
+            if ws in seen:
+                continue
+            seen.add(ws)
+            if not ws.exists() and not _db_path(config, ws).is_file():
+                raise HarnessError("radar_workspace_missing")
             total += _release_claims(config, ws, ids)
-        except (OSError, sqlite3.Error, HarnessError) as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, HarnessError) as exc:
             failed = True
             print("warning radar release " + render(exc), file=sys.stderr)
     # Keep workspace pointers available for retry on partial failure.
@@ -1118,8 +1144,8 @@ def snapshot(
         for r in inventory["repos"]
     ]
 
-    owner = self_thread or current_actor().thread_id
-    own_ids = owner_ids(owner)
+    owner = self_thread or ""
+    own_ids = owner_ids(owner) if owner else frozenset[str]()
     by_path: dict[str, dict[str, ClaimRecord]] = {}
     by_thread: dict[str, list[ClaimRecord]] = {}
     for c in claims:
@@ -1310,8 +1336,10 @@ def format_radar_text(data: dict[str, Any]) -> str:
     else:
         lines.append("Repos: none detected")
     threads = cast(list[dict[str, Any]], data["threads"])
+    own_rows = sum(bool(t["is_self"]) for t in threads)
+    active = len(threads) - max(own_rows - 1, 0)
     lines.append(
-        f"Claims: {data['claimed_count']} files across {len(threads)} active thread(s); "
+        f"Claims: {data['claimed_count']} files across {active} active thread(s); "
         f"{data['unclaimed_dirty_count']} unclaimed dirty file(s)"
     )
     collisions = cast(list[dict[str, Any]], data["collisions"])
@@ -2351,8 +2379,7 @@ def context(
         from harness_core import watchdog as watchdog_mod
 
         release_thread_everywhere(cfg, actor, extra_workspace=ws, state=state)
-        for tid in actor_ids(actor):
-            watchdog_mod.clear_thread(cfg, tid)
+        watchdog_mod.clear_actor(cfg, actor)
         _session_end_hygiene(cfg, ws)
         return ""
 

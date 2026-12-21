@@ -94,3 +94,137 @@ def test_hook_payload_can_drain_and_release_native_state(
         config=isolated,
     )
     assert not radar.active_claims(isolated, ws)[0]
+
+
+def test_removed_checkout_releases_canonical_claims(
+    isolated: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    from harness_core.radar import _thread_index_slot  # pyright: ignore[reportPrivateUsage]
+
+    # Simulate the backlink layout without creating another Git checkout.
+    main = tmp_path / "main"
+    gitdir = main / ".git" / "worktrees" / "linked"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: " + str(gitdir) + "\n")
+    who = radar.Actor("native", "agent", False)
+    radar.claim_paths(isolated, linked, who, ["draft.md"])
+    assert radar.active_claims(isolated, main)[0]
+    (linked / ".git").unlink()
+    linked.rmdir()
+    assert radar.release_thread_everywhere(isolated, who.thread_id) == 1
+    assert not radar.active_claims(isolated, main)[0]
+    assert not _thread_index_slot(isolated, who.thread_id).exists()
+
+
+def test_index_recovery_is_local_and_retryable(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from harness_core.radar import _thread_index_slot  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    monkeypatch.setenv("CODEX_THREAD_ID", "native")
+    host = radar.current_actor()
+    root = isolated.ensure_state_dir(isolated.state / "radar" / "threads")
+    good = tmp_path / "good"
+    good.mkdir()
+    bad = _thread_index_slot(isolated, "native")
+    files.update_state(bad, lambda _: {"workspaces": ["/bad\x00path"]})
+    radar.claim_paths(isolated, good, host, ["draft.md"])
+    assert radar.release_thread_everywhere(isolated, host.thread_id) == 1
+    assert "warning" in capsys.readouterr().err
+    assert not radar.active_claims(isolated, good)[0]
+    files.atomic_write(bad, b'{"workspaces": [')
+    radar.claim_paths(
+        isolated, good, radar.Actor("native", "codex", False), ["draft.md"]
+    )
+    assert "warning" in capsys.readouterr().err
+    assert files.read_state(bad) == {"workspaces": [str(good.resolve())]}
+    assert radar.release_thread_everywhere(isolated, "host") == 1
+    external = tmp_path / "elsewhere"
+    external.write_text("untouched")
+    bad.symlink_to(external)
+    radar.claim_paths(
+        isolated, good, radar.Actor("native", "codex", False), ["draft.md"]
+    )
+    radar.release_thread_everywhere(isolated, "host", extra_workspace=good)
+    assert (
+        bad.parent == root and bad.is_symlink() and external.read_text() == "untouched"
+    )
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_session_end_keeps_native_observations_and_redirects(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bound: bool,
+) -> None:
+    from harness_core import handoff_interval, watchdog
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    native = radar.current_actor(session_id="native")
+
+    def edit() -> None:
+        watchdog.record_tool_event(
+            isolated, repo, native, tool_name="Edit", target="note", failed=False
+        )
+
+    edit()
+    edit()
+    with monkeypatch.context() as both:
+        both.setenv("T3CODE_THREAD_ID", "host")
+        if bound:
+            watchdog.record_observation(
+                isolated, repo, radar.current_actor(session_id="native"), kind="start"
+            )
+        radar.context(
+            "SessionEnd",
+            {"hook_event_name": "SessionEnd", "session_id": "native", "cwd": str(repo)},
+            isolated.state / "radar",
+            config=isolated,
+        )
+        counters = handoff_interval.status(isolated, "host")
+        assert counters["available"] and counters["observed_edits"] == 2
+    assert files.read_state(watchdog.thread_slot(isolated, "native")) == {
+        "handoff_thread": "host"
+    }
+    edit()
+    assert handoff_interval.status(isolated, "host")["observed_edits"] == 3
+    radar.context(
+        "SessionEnd",
+        {"hook_event_name": "SessionEnd", "session_id": "native", "cwd": str(repo)},
+        isolated.state / "radar",
+        config=isolated,
+    )
+    assert files.read_state(watchdog.thread_slot(isolated, "native")) == {
+        "handoff_thread": "host"
+    }
+
+
+def test_neutral_snapshot_never_infers_self(
+    isolated: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "project"
+    repo.mkdir()
+    monkeypatch.setenv("CODEX_THREAD_ID", "native")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    for tid in ("native", "host"):
+        radar.claim_paths(
+            isolated, repo, radar.Actor(tid, "codex", tid == "host"), ["path.md"]
+        )
+    neutral = radar.snapshot(isolated, repo, include_scratch=False)
+    assert len(neutral["collisions"]) == 1 and not any(
+        t["is_self"] for t in neutral["threads"]
+    )
+    own = radar.snapshot(isolated, repo, include_scratch=False, self_thread="host")
+    assert (
+        len(own["threads"]) == 2 and own["claimed_count"] == 1 and not own["collisions"]
+    )
+    assert "across 1 active thread" in radar.format_radar_text(own)
