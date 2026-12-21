@@ -1,0 +1,238 @@
+"""A release's skills as an immutable bundle, and the record of which revision shipped it.
+
+A bundle folder is named by the digest of its manifest, so its name is the
+claim every reader verifies, and a release that changes no skill reuses the
+bundle it already has. Bundles live beside the runtime, never inside it: a
+prefix can be restored from a backup while placements still point here.
+"""
+
+import json
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Self
+
+from harness_core import files, installation, paths
+from harness_core.errors import HarnessError
+
+from . import install, manifest, presence, swap
+from .manifest import Manifest
+from .snapshot import Visit
+
+SCHEMA = "agent-harness/skill-revision/1"
+# One emit copies and checks one small tree, normally in well under a second.
+# On a machine starved by other work a holder was measured past five seconds,
+# so a second emit waits two minutes before it gives up loudly.
+LOCK_WAIT_S = 120.0
+
+type State = Literal["ok", "no_release", "no_bundle", "bundle_invalid"]
+type Source = Literal["installed", "candidate"]
+
+
+@dataclass(frozen=True)
+class Store:
+    """The releases root that `presence.check` approves links into, and the revision records."""
+
+    releases: Path
+    revisions: Path
+
+    @classmethod
+    def of(cls, config: paths.HarnessPaths) -> Self:
+        # Links name these folders literally and the file walk follows no link.
+        data = config.data.resolve()
+        return cls(
+            data / config.skill_releases_dir.name,
+            data / config.skill_revisions_dir.name,
+        )
+
+    def root(self, release_id: str) -> Path:
+        return self.releases / release_id
+
+    def record(self, revision: str) -> Path:
+        return self.revisions / f"{revision}.json"
+
+
+@dataclass(frozen=True)
+class Emitted:
+    revision: str
+    release_id: str
+    published: bool
+    recorded: bool
+    skills: int
+    files: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "revision": self.revision,
+            "release_id": self.release_id,
+            "published": self.published,
+            "recorded": self.recorded,
+            "skills": self.skills,
+            "files": self.files,
+        }
+
+
+@dataclass(frozen=True)
+class Reference:
+    """The release that placements are compared with, or why there is none."""
+
+    source: Source
+    state: State
+    reason: str | None = None
+    revision: str | None = None
+    release_id: str | None = None
+    root: Path | None = None
+    manifest: Manifest | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "state": self.state,
+            "reason": self.reason,
+            "revision": self.revision,
+            "release_id": self.release_id,
+            "skills": len(self.manifest.skills) if self.manifest else None,
+        }
+
+
+def verified(root: Path, pin: str) -> Manifest:
+    """Load a clean release tree by its approved digest and prove every file in it.
+
+    The manifest must hash to the digest, each skill must hold exactly the
+    listed files, and nothing else may sit beside them. An editor or cache
+    leftover is a difference here: only a clean tree is a release.
+    """
+    spec = manifest.load(root, pin)
+    for issue in presence.sources(root, spec, Visit()).values():
+        if issue:
+            raise HarnessError(issue)
+    return spec
+
+
+def recorded(store: Store, revision: str) -> str | None:
+    """The digest of the bundle a revision shipped, or None if none was recorded."""
+    if not installation.REVISION.fullmatch(revision):
+        raise HarnessError("skill_bundle_revision")
+    try:
+        doc = files.read_state(store.record(revision), default=False)
+    except HarnessError:
+        raise HarnessError("skill_bundle_record_invalid") from None
+    if doc is False:
+        return None
+    if not isinstance(doc, dict) or set(doc) != {"schema", "revision", "release_id"}:
+        raise HarnessError("skill_bundle_record_invalid")
+    release_id = doc["release_id"]
+    if (
+        doc["schema"] != SCHEMA
+        or doc["revision"] != revision
+        or not isinstance(release_id, str)
+        or not manifest.DIGEST.fullmatch(release_id)
+    ):
+        raise HarnessError("skill_bundle_record_invalid")
+    return release_id
+
+
+def _record(store: Store, revision: str, release_id: str) -> bool:
+    files.ensure_private_dir(store.revisions)
+    doc = {"schema": SCHEMA, "revision": revision, "release_id": release_id}
+    data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode()
+    if files.atomic_write(store.record(revision), data, replace=False):
+        return True
+    # Another emit won the exclusive create. It must have recorded this bundle.
+    if recorded(store, revision) != release_id:
+        raise HarnessError("skill_bundle_revision_conflict")
+    return False
+
+
+def _clear(stage: Path) -> None:
+    """Remove a stage this process owns under the emit lock. Refuses anything but a folder."""
+    if os.path.lexists(stage):
+        shutil.rmtree(stage)
+
+
+def _existing(final: Path, pin: str) -> Manifest:
+    try:
+        return verified(final, pin)
+    except HarnessError as failure:
+        # Never repaired in place: placements may be reading this folder.
+        raise HarnessError(
+            "skill_bundle_damaged", detail={"reason": failure.code}
+        ) from None
+
+
+def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
+    """Publish the skills of a clean release tree and record that ``revision`` shipped them.
+
+    The caller supplies the approved digest. The tree is verified against it
+    before anything is written, and the staged copy again before one exclusive
+    rename publishes it. Nothing published is ever replaced: an existing bundle
+    must verify against the same digest, and an existing record must already
+    name it. Repeating the call after any interruption finishes the work.
+    """
+    if not installation.REVISION.fullmatch(revision):
+        raise HarnessError("skill_bundle_revision")
+    root = source.resolve()
+    spec = verified(root, pin)
+    if recorded(store, revision) not in (None, spec.release_id):
+        raise HarnessError("skill_bundle_revision_conflict")
+    releases = files.ensure_private_dir(store.releases)
+    final = store.root(spec.release_id)
+    with files.exclusive_lock(releases / ".emit.lock", timeout_s=LOCK_WAIT_S):
+        published = not os.path.lexists(final)
+        if published:
+            # A name no version can have. Under the lock, an old one is a dead writer's.
+            stage = releases / f".{spec.release_id}.stage"
+            _clear(stage)
+            try:
+                stage.mkdir(mode=0o700)
+                (stage / "skills").mkdir(mode=0o700)
+                install.copy_tree(root / "skills", stage / "skills")
+                verified(stage, pin)
+                try:
+                    swap.publish(stage, final, "copy", None)
+                except FileExistsError:
+                    # Something outside this lock took the name. Keep it, report it.
+                    raise HarnessError("skill_bundle_conflict") from None
+            except BaseException:
+                _clear(stage)
+                raise
+        _existing(final, pin)
+        new_record = _record(store, revision, spec.release_id)
+    return Emitted(
+        revision,
+        spec.release_id,
+        published,
+        new_record,
+        len(spec.skills),
+        sum(len(rows) for rows in spec.skills.values()),
+    )
+
+
+def installed(config: paths.HarnessPaths, store: Store) -> Reference:
+    """Resolve the installed release's bundle and verify it. Opens nothing for writing."""
+    found = installation.installed(config)
+    revision = found.revision
+    if revision is None:
+        return Reference("installed", "no_release", found.reason)
+    try:
+        release_id = recorded(store, revision)
+    except HarnessError as failure:
+        return Reference("installed", "bundle_invalid", failure.code, revision)
+    if release_id is None:
+        return Reference("installed", "no_bundle", "skill_bundle_unrecorded", revision)
+    root = store.root(release_id)
+    try:
+        spec = verified(root, release_id)
+    except HarnessError as failure:
+        return Reference(
+            "installed", "bundle_invalid", failure.code, revision, release_id
+        )
+    return Reference("installed", "ok", None, revision, release_id, root, spec)
+
+
+def candidate(source: Path, pin: str) -> Reference:
+    """A tree to compare with before it is installed, verified exactly as `emit` verifies its source."""
+    root = source.resolve()
+    spec = verified(root, pin)
+    return Reference("candidate", "ok", None, None, spec.release_id, root, spec)

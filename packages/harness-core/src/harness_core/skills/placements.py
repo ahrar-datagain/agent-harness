@@ -1,0 +1,412 @@
+"""What every provider home holds for each skill the harness knows. Reads only.
+
+Nothing here creates a folder, takes a lock, probes a volume or makes a key.
+One pass lists each home and one pass lists the receipts. A link that leads
+somewhere unrelated is reported and never opened.
+"""
+
+import os
+import stat
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from harness_core.errors import HarnessError
+from harness_core.paths import safe_name
+
+from . import bundle, ownership, tree
+from .manifest import Manifest
+from .ownership import Destination, Receipt, identify
+from .report import Home
+from .snapshot import Visit
+
+SCHEMA = "agent-harness/skill-inventory/1"
+
+type Kind = Literal[
+    "checkout_link",
+    "release_link",
+    "other_link",
+    "copy",
+    "directory",
+    "other",
+    "missing",
+]
+type Match = Literal[
+    "match",
+    "differs",
+    "no_reference",
+    "not_shipped",
+    "not_compared",
+    "target_missing",
+    "absent",
+    "unreadable",
+]
+type Record = Literal["none", "current", "identity_changed", "pending", "invalid"]
+type HomeState = Literal["ok", "absent", "unreadable"]
+type Show = Callable[[Path], str]
+type Label = Callable[[str], str]
+
+
+@dataclass(frozen=True)
+class Placement:
+    home: int
+    skill: str
+    kind: Kind
+    target: Path | None
+    resolves_to: Path | None
+    release_id: str | None
+    match: Match
+    reason: str | None
+    record: Record
+    record_reason: str | None
+    receipt: Receipt | None
+
+    def to_dict(self, pin: str | None, show: Show, label: Label) -> dict[str, object]:
+        held = self.receipt
+        return {
+            "home": self.home,
+            "skill": label(self.skill),
+            "kind": self.kind,
+            "target": show(self.target) if self.target else None,
+            "resolves_to": show(self.resolves_to) if self.resolves_to else None,
+            "release_id": self.release_id,
+            "bundle": self.match,
+            "reason": self.reason,
+            "receipt": {
+                "state": self.record,
+                "reason": self.record_reason,
+                "mode": held.identity.mode if held else None,
+                "checkout": held.checkout if held else None,
+                "release_id": held.release_id if held else None,
+                "pins_reference": held.release_id == pin if held and pin else None,
+            },
+        }
+
+
+@dataclass(frozen=True)
+class HomeView:
+    home: Home
+    state: HomeState
+    reason: str | None = None
+    placements: int = 0
+    unnamed: int = 0
+
+    def to_dict(self, label: Label) -> dict[str, object]:
+        return {
+            "provider": label(self.home.provider),
+            "mode": self.home.mode,
+            "state": self.state,
+            "reason": self.reason,
+            "placements": self.placements,
+            "unnamed": self.unnamed,
+        }
+
+
+@dataclass(frozen=True)
+class Inventory:
+    reference: bundle.Reference
+    homes: tuple[HomeView, ...]
+    placements: tuple[Placement, ...]
+    records_reason: str | None
+    hashed_files: int
+
+    def to_dict(self, show: Show, label: Label) -> dict[str, object]:
+        pin = self.reference.release_id if self.reference.manifest else None
+        rows = self.placements
+        return {
+            "schema": SCHEMA,
+            "reference": self.reference.to_dict(),
+            "records_reason": self.records_reason,
+            "homes": [view.to_dict(label) for view in self.homes],
+            "placements": [row.to_dict(pin, show, label) for row in rows],
+            "summary": {
+                "placements": len(rows),
+                "kinds": dict(sorted(Counter(row.kind for row in rows).items())),
+                "bundle": dict(sorted(Counter(row.match for row in rows).items())),
+                "receipts": dict(sorted(Counter(row.record for row in rows).items())),
+            },
+            "hashed_files": self.hashed_files,
+        }
+
+
+def _listing(folder: Path) -> dict[str, os.stat_result] | None:
+    """The one pass over a home, or None if the folder is not there.
+
+    Every later lookup for that home uses this result.
+    """
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(tree.directory(folder))
+        except FileNotFoundError:
+            return None
+        try:
+            return dict(tree.children(fd, checkout=False))
+        except FileNotFoundError:
+            # An entry went between the listing and the look at it: the home is
+            # being changed right now. That is not an absent home.
+            raise HarnessError("skill_tree_changed") from None
+
+
+def _key(folder: Path, state: Path, name: str) -> str:
+    return Destination(folder / name, state, folder / name, None, "link").key
+
+
+def _plain(name: str) -> bool:
+    try:
+        safe_name(name, what="skill")
+    except HarnessError:
+        return False
+    return True
+
+
+class _Survey:
+    """One inventory run: the comparison cache and the two file walks it may need."""
+
+    def __init__(
+        self,
+        folders: set[Path],
+        state: Path,
+        store: bundle.Store,
+        reference: bundle.Reference,
+    ) -> None:
+        self.folders = folders
+        self.state = state
+        self.store = store
+        self.reference = reference
+        self.spec: Manifest | None = reference.manifest
+        self.visits = {False: Visit(), True: Visit(checkout=True)}
+        self.compared: dict[tuple[Path, str, bool], tuple[Match, str | None]] = {}
+        self.checkouts: dict[Path, bool] = {}
+
+    def bundle_of(self, path: Path, name: str) -> str | None:
+        """The bundle a path lies in, if it is exactly that bundle's folder for this skill."""
+        version = path.parent.parent
+        if (
+            path.name == name
+            and path.parent.name == "skills"
+            and version.parent == self.store.releases
+            and _plain(version.name)
+        ):
+            return version.name
+        return None
+
+    def in_checkout(self, path: Path) -> bool:
+        """True for ``<root>/skills/<name>`` where the root is a working copy of the harness."""
+        if path.parent.name != "skills":
+            return False
+        root = path.parent.parent
+        if root not in self.checkouts:
+            self.checkouts[root] = (
+                os.path.lexists(root / ".git")
+                and (root / "packages/harness-core").is_dir()
+                and (root / "skills/manifest.json").is_file()
+            )
+        return self.checkouts[root]
+
+    def harness_link(self, path: Path, name: str) -> bool:
+        where = Path(os.path.realpath(path))
+        return self.bundle_of(where, name) is not None or self.in_checkout(where)
+
+    def compare(
+        self, real: Path, name: str, checkout: bool
+    ) -> tuple[Match, str | None]:
+        spec = self.spec
+        assert spec is not None
+        key = real, name, checkout
+        if key not in self.compared:
+            self.compared[key] = self._compare(real, spec, name, checkout)
+        return self.compared[key]
+
+    def _compare(
+        self, real: Path, spec: Manifest, name: str, checkout: bool
+    ) -> tuple[Match, str | None]:
+        try:
+            with tree.directory(real, owned=True):
+                pass
+        except FileNotFoundError:
+            return "target_missing", None
+        except NotADirectoryError:
+            return "not_compared", "skill_tree_type"
+        except HarnessError as failure:
+            return "not_compared", failure.code
+        except OSError:
+            return "unreadable", "skill_tree_unreadable"
+        # Bounded: a folder larger than the release stops the walk where that is certain.
+        issue = self.visits[checkout].compare(
+            real, spec.release_id, spec.skills[name], bounded=True
+        )
+        if issue is None:
+            return "match", None
+        if issue == "skill_tree_unreadable":
+            return "unreadable", issue
+        return "differs", issue
+
+    def place(
+        self, index: int, home: Home, folder: Path, name: str, present: bool
+    ) -> Placement:
+        dest = Destination(
+            folder / name, self.state, folder / name, self.store.releases, home.mode
+        )
+        unreadable = False
+        try:
+            obj = identify(dest.path) if present else None
+        except OSError:
+            obj, unreadable = None, True
+        receipt: Receipt | None = None
+        record: Record = "none"
+        record_reason: str | None = None
+        try:
+            receipt = dest.read({})
+        except HarnessError as failure:
+            record, record_reason = "invalid", failure.code
+        if receipt is not None:
+            record = (
+                "pending"
+                if receipt.pending is not None
+                else "current"
+                if obj is not None and receipt.identity == obj
+                else "identity_changed"
+            )
+
+        kind: Kind
+        target: Path | None = None
+        real: Path | None = None
+        release_id: str | None = None
+        if unreadable:
+            kind = "other"
+        elif obj is None:
+            kind = "missing"
+        elif obj.target is not None:
+            target = Path(os.path.normpath(folder / obj.target))
+            resolved = Path(os.path.realpath(dest.path))
+            real = resolved if os.path.lexists(resolved) else None
+            where = real or target
+            release_id = self.bundle_of(where, name)
+            kind = (
+                "release_link"
+                if release_id
+                else "checkout_link"
+                if self.in_checkout(where)
+                else "other_link"
+            )
+        elif obj.mode == "copy":
+            real = dest.path
+            kind = (
+                "copy" if receipt and receipt.identity.mode == "copy" else "directory"
+            )
+        else:
+            kind = "other"
+
+        match: Match
+        reason: str | None = None
+        spec = self.spec
+        if unreadable:
+            match, reason = "unreadable", "skill_tree_unreadable"
+        elif spec is None:
+            match, reason = "no_reference", self.reference.reason
+        elif name not in spec.skills:
+            match = "not_shipped"
+        elif kind == "missing":
+            match = "absent"
+        elif kind == "other":
+            match, reason = "not_compared", "skill_tree_type"
+        elif real is None:
+            match = "target_missing"
+        elif kind == "other_link" and real.parent not in self.folders:
+            # Not ours to open. Only another listed home's own entry is read.
+            match, reason = "not_compared", "skill_target_foreign"
+        else:
+            match, reason = self.compare(real, name, kind == "checkout_link")
+        return Placement(
+            index,
+            name,
+            kind,
+            target,
+            real if target is not None else None,
+            release_id,
+            match,
+            reason,
+            record,
+            record_reason,
+            receipt,
+        )
+
+
+def inventory(
+    homes: Sequence[Home],
+    *,
+    state_dir: Path,
+    store: bundle.Store,
+    reference: bundle.Reference,
+) -> Inventory:
+    """List every placement of every known skill in the given homes, changing nothing.
+
+    A skill is known if the reference release ships it, if a receipt names it,
+    or if a home entry links into a harness checkout or a bundle. Everything
+    else in a home is counted and never named.
+    """
+    state = state_dir.resolve()
+    records_reason: str | None = None
+    index: Mapping[str, Receipt] = {}
+    try:
+        index = ownership.records(state)
+    except HarnessError as failure:
+        records_reason = failure.code
+    except OSError:
+        records_reason = "skill_io_error"
+    recorded = {record.skill for record in index.values()}
+    shipped = set(reference.manifest.skills) if reference.manifest else set[str]()
+
+    located: list[tuple[Home, Path | None, str | None]] = []
+    for home in homes:
+        try:
+            located.append((home, home.skills_dir.resolve(), None))
+        except OSError, RuntimeError:
+            located.append((home, None, "skill_tree_path"))
+    survey = _Survey(
+        {folder for _, folder, _ in located if folder is not None},
+        state,
+        store,
+        reference,
+    )
+
+    views: list[HomeView] = []
+    rows: list[Placement] = []
+    for position, (home, folder, issue) in enumerate(located):
+        if folder is None:
+            views.append(HomeView(home, "unreadable", issue))
+            continue
+        try:
+            entries = _listing(folder)
+        except HarnessError as failure:
+            views.append(HomeView(home, "unreadable", failure.code))
+            continue
+        except OSError:
+            views.append(HomeView(home, "unreadable", "skill_tree_unreadable"))
+            continue
+        if entries is None:
+            views.append(HomeView(home, "absent"))
+            continue
+        names = set(shipped)
+        names.update(name for name in recorded if _key(folder, state, name) in index)
+        for name, info in entries.items():
+            if name in names or not _plain(name):
+                continue
+            if (
+                name in recorded
+                or _key(folder, state, name) in index
+                or (
+                    stat.S_ISLNK(info.st_mode)
+                    and survey.harness_link(folder / name, name)
+                )
+            ):
+                names.add(name)
+        for name in sorted(names):
+            rows.append(survey.place(position, home, folder, name, name in entries))
+        named = sum(1 for name in names if name in entries)
+        views.append(HomeView(home, "ok", None, len(names), len(entries) - named))
+    hashed = sum(visit.hashed_files for visit in survey.visits.values())
+    return Inventory(reference, tuple(views), tuple(rows), records_reason, hashed)

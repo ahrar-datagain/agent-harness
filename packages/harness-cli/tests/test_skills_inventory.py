@@ -1,0 +1,381 @@
+"""`harness skills bundle` and `harness skills inventory`, isolated from the user's home and agents."""
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import sys
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import files, paths, skills
+from harness_core.skills import bundle, tree
+
+REVISION = "a" * 40
+_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_CHANGES = {
+    "os.mkdir",
+    "os.rmdir",
+    "os.remove",
+    "os.rename",
+    "os.symlink",
+    "os.link",
+    "os.chmod",
+    "os.truncate",
+    "os.utime",
+    "tempfile.mkstemp",
+    "tempfile.mkdtemp",
+    "subprocess.Popen",
+    "os.system",
+    "os.exec",
+    "os.fork",
+    "os.posix_spawn",
+}
+_active: list[tuple[str, list[str]]] = []
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if not _active:
+        return
+    base, seen = _active[-1]
+    if event == "open" and isinstance(args[2], int) and args[2] & _WRITES:
+        # The captured output of the test itself is not under the home.
+        if str(args[0]).startswith(base):
+            seen.append("open-for-writing")
+    elif event in _CHANGES:
+        seen.append(event)
+    elif event == "ctypes.dlsym" and "rename" in str(args[1]):
+        seen.append("rename")
+
+
+sys.addaudithook(_audit)
+
+
+@contextmanager
+def watched(base: Path) -> Generator[list[str]]:
+    seen: list[str] = []
+    _active.append((str(base), seen))
+    try:
+        yield seen
+    finally:
+        _active.pop()
+
+
+def surface(base: Path) -> dict[str, tuple[object, ...]]:
+    found: dict[str, tuple[object, ...]] = {}
+    for path in sorted(base.rglob("*")):
+        info = path.lstat()
+        link = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+        found[str(path)] = (*tree.key(info), info.st_mode, link)
+    return found
+
+
+def seal(root: Path) -> str:
+    data = skills.build_manifest(root, harness_version="1.0.0")
+    (root / "skills/manifest.json").write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    base = tmp_path / "home"
+    base.mkdir()
+    for key in os.environ.copy():
+        if key.startswith("XDG_") or key in (
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "T3CODE_HOME",
+            "HARNESS_CHECKOUT",
+        ):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(base))
+    monkeypatch.chdir(tmp_path)
+    return base
+
+
+@pytest.fixture
+def export(tmp_path: Path) -> Path:
+    root = tmp_path / "export"
+    for name in ("example", "second"):
+        skill = root / "skills" / name
+        (skill / "references").mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Read the note\n---\n[Note](references/note.md)\n"
+        )
+        (skill / "references/note.md").write_text("Write an example.\n")
+    return root
+
+
+def install(revision: str) -> None:
+    config = paths.resolve()
+    prefix = config.data / "runtime" / ("1" * 40)
+    binary = prefix / "bin/harness"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.touch()
+    launcher = config.home / ".local/bin/harness"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    if not launcher.is_symlink():
+        launcher.symlink_to(binary)
+    files.atomic_write(
+        prefix / "release.json", json.dumps({"installed_revision": revision}).encode()
+    )
+
+
+def test_bundle_publishes_reports_and_refuses(
+    home: Path, export: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = seal(export)
+    args = ["skills", "bundle", "--release-root", str(export), "--revision", REVISION]
+    assert harness_cli.main([*args, "--pin", pin]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        f"Published the bundle {pin[:12]} (2 skills, 4 files).",
+        f"Recorded that revision {REVISION[:12]} ships it.",
+    ]
+    assert not err
+    root = home / ".local/share/agent-harness/skill-releases" / pin
+    assert (root / "skills/second/references/note.md").read_text() == (
+        "Write an example.\n"
+    )
+    record = home / ".local/share/agent-harness/skill-revisions" / f"{REVISION}.json"
+    assert json.loads(record.read_bytes())["release_id"] == pin
+
+    assert harness_cli.main([*args, "--pin", pin, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "revision": REVISION,
+        "release_id": pin,
+        "published": False,
+        "recorded": False,
+        "skills": 2,
+        "files": 4,
+    }
+    assert harness_cli.main([*args, "--pin", pin]) == 0
+    out, _ = capsys.readouterr()
+    assert "was already published and passes its check" in out
+    assert "was already recorded" in out
+
+    # A tree with an editor leftover is not the release, whatever digest is claimed.
+    (export / "skills/example/.DS_Store").write_bytes(b"x")
+    assert harness_cli.main([*args, "--pin", pin]) == 3
+    out, err = capsys.readouterr()
+    assert not out and "[skill_file_extra]" in err
+    assert harness_cli.main([*args, "--pin", "0" * 64]) == 3
+    out, err = capsys.readouterr()
+    assert "[skill_manifest_pin]" in err and "harness release check --json" in err
+    assert str(home) not in err and str(export) not in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bundle"],
+        ["bundle", "--release-root", "x", "--pin", "0" * 64],
+        ["bundle", "--release-root", "x", "--revision", REVISION, "--pin", "0", "--no"],
+        ["inventory", "--pin", "0" * 64],
+        ["inventory", "--release-root", "x"],
+        ["inventory", "--home", "nodirectory"],
+        ["inventory", "extra"],
+    ],
+)
+def test_usage_errors_change_nothing_and_echo_nothing(
+    home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness_cli.main(["skills", *argv]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "skill_usage" in err
+    assert "nodirectory" not in err and "extra" not in err
+    assert not list(home.iterdir())
+
+
+def test_inventory_before_any_bundle_exists(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No launcher at all: a contributor's machine.
+    assert harness_cli.main(["skills", "inventory"]) == 0
+    out, err = capsys.readouterr()
+    lines = out.splitlines()
+    assert lines[0] == (
+        "No installed release was found, so there is nothing to compare with. [runtime_unreadable]"
+    )
+    assert lines[1].startswith("Names known only from a release cannot be listed yet.")
+    assert lines[2] == "Entries not named: Claude Code 0, Codex 0, Antigravity 0."
+    assert lines[3:] == [
+        "Claude Code  (no skills folder)",
+        "Codex  (no skills folder)",
+        "Antigravity  (no skills folder)",
+        "0 placements.",
+    ]
+    assert not err
+
+    # An older release: installed, and nothing recorded for its revision.
+    install(REVISION)
+    claude = home / ".claude/skills"
+    (claude / "someone-elses-skill").mkdir(parents=True)
+    assert harness_cli.main(["skills", "inventory"]) == 0
+    out, _ = capsys.readouterr()
+    lines = out.splitlines()
+    assert lines[0] == (
+        f"The installed release {REVISION[:12]} carries no skill bundle, so there is nothing to compare with."
+    )
+    assert lines[2] == "Entries not named: Claude Code 1, Codex 0, Antigravity 0."
+    assert "someone-elses-skill" not in out
+    assert harness_cli.main(["skills", "inventory", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["schema"] == "agent-harness/skill-inventory/1"
+    assert document["reference"] == {
+        "source": "installed",
+        "state": "no_bundle",
+        "reason": "skill_bundle_unrecorded",
+        "revision": REVISION,
+        "release_id": None,
+        "skills": None,
+    }
+    assert document["placements"] == []
+    assert [(h["provider"], h["state"], h["unnamed"]) for h in document["homes"]] == [
+        ("Claude Code", "ok", 1),
+        ("Codex", "absent", 0),
+        ("Antigravity", "absent", 0),
+    ]
+
+
+def test_inventory_against_the_installed_bundle_and_a_candidate(
+    home: Path, export: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pin = seal(export)
+    install(REVISION)
+    assert (
+        harness_cli.main(
+            [
+                "skills",
+                "bundle",
+                "--release-root",
+                str(export),
+                "--revision",
+                REVISION,
+                "--pin",
+                pin,
+            ]
+        )
+        == 0
+    )
+    config = paths.resolve()
+    store = bundle.Store.of(config)
+    claude = skills.Home("Claude Code", home / ".claude/skills")
+    placed = skills.repair(
+        store.root(pin),
+        [claude],
+        pin=pin,
+        state_dir=config.skills_dir,
+        releases_root=store.releases,
+    )
+    assert placed.ok
+    codex = home / ".agents/skills"
+    (home / ".codex").mkdir()
+    codex.mkdir(parents=True)
+    shutil.copytree(export / "skills/example", codex / "example")
+    (codex / "example/references/note.md").write_text("Edited by hand.\n")
+    (codex / "second").symlink_to(tmp_path / "outside-every-root")
+    (codex / "private-skill").mkdir()
+    capsys.readouterr()
+
+    before = surface(home)
+    with watched(home) as attempts:
+        assert harness_cli.main(["skills", "inventory"]) == 0
+        human, err = capsys.readouterr()
+        assert harness_cli.main(["skills", "inventory", "--json"]) == 0
+        document = json.loads(capsys.readouterr().out)
+    assert attempts == [] and not err
+    assert surface(home) == before
+    # The key that would name an outside path is created on first use. It was not.
+    assert not (config.state / "salt").exists()
+
+    data = "$DATA/skill-releases/" + pin + "/skills/"
+    assert human.splitlines() == [
+        f"Compared with the installed release {REVISION[:12]} (skills digest {pin[:12]}, 2 skills).",
+        "Entries not named: Claude Code 0, Codex 1, Antigravity 0.",
+        "Claude Code",
+        f"  example  link into a release   matches; record current, for this release  -> {data}example",
+        f"  second   link into a release   matches; record current, for this release  -> {data}second",
+        "Codex",
+        "  example  directory             differs: a file has another size [skill_file_size]; no record",
+        "  second   link elsewhere        its target is gone; no record  -> <path:redacted>",
+        "Antigravity  (no skills folder)",
+        "4 placements: 2 links into a release, 1 directory, 1 link elsewhere.",
+        "2 of 4 match what they were compared with.",
+    ]
+    assert str(home) not in human and "private-skill" not in human
+    assert str(tmp_path) not in json.dumps(document)
+    assert document["summary"] == {
+        "placements": 4,
+        "kinds": {"directory": 1, "other_link": 1, "release_link": 2},
+        "bundle": {"differs": 1, "match": 2, "target_missing": 1},
+        "receipts": {"current": 2, "none": 2},
+    }
+    assert document["placements"][2] == {
+        "home": 1,
+        "skill": "example",
+        "kind": "directory",
+        "target": None,
+        "resolves_to": None,
+        "release_id": None,
+        "bundle": "differs",
+        "reason": "skill_file_size",
+        "receipt": {
+            "state": "none",
+            "reason": None,
+            "mode": None,
+            "checkout": None,
+            "release_id": None,
+            "pins_reference": None,
+        },
+    }
+
+    # The next release, before it is installed: which placements would it change?
+    (export / "skills/second/references/note.md").write_text("Next release.\n")
+    later = seal(export)
+    listing = ["skills", "inventory", "--release-root", str(export), "--pin", later]
+    with watched(home) as attempts:
+        assert harness_cli.main(listing) == 0
+    out, _ = capsys.readouterr()
+    assert attempts == [] and surface(home) == before
+    lines = out.splitlines()
+    assert lines[0] == (
+        f"Compared with the tree given as --release-root (skills digest {later[:12]}, 2 skills)."
+    )
+    assert (
+        "  example  link into a release   matches; record current, for another release"
+        in lines[3]
+    )
+    # The placement holds the longer, older note: more bytes than the candidate allows.
+    assert (
+        "  second   link into a release   differs: it holds more bytes than the release [skill_tree_bytes]"
+        in lines[4]
+    )
+    assert lines[-1] == "1 of 4 match what they were compared with."
+
+    # One folder chosen by hand, and a candidate that is not what its digest says.
+    only = ["skills", "inventory", "--home", f"mine={codex}", "--json"]
+    assert harness_cli.main(only) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert [h["provider"] for h in document["homes"]] == ["mine"]
+    assert len(document["placements"]) == 2
+    (export / "skills/second/.DS_Store").write_bytes(b"x")
+    assert harness_cli.main(listing) == 1
+    out, err = capsys.readouterr()
+    assert not out and "[skill_file_extra]" in err
+    assert "so nothing was listed" in err and str(export) not in err
+
+
+def test_a_relative_agent_folder_is_explained(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "relative/folder")
+    assert harness_cli.main(["skills", "inventory"]) == 1
+    out, err = capsys.readouterr()
+    assert not out and err.strip() == "Set CLAUDE_CONFIG_DIR to a full path."

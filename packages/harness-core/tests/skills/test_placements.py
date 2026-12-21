@@ -1,0 +1,766 @@
+"""The read-only inventory: every kind of placement, no write, and a fixed amount of work per home."""
+
+import hashlib
+import os
+import shutil
+import stat
+import sys
+from collections import Counter
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from harness_core import skills
+from harness_core.skills import bundle, ownership, placements, tree
+from harness_core.skills.snapshot import Visit
+
+needs_copy = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="Managed copies require Linux directory identity handles, unavailable on macOS.",
+)
+
+REVISION = "a" * 40
+_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_FORBIDDEN = {
+    "os.mkdir",
+    "os.rmdir",
+    "os.remove",
+    "os.rename",
+    "os.symlink",
+    "os.link",
+    "os.chmod",
+    "os.chown",
+    "os.truncate",
+    "os.utime",
+    "os.mkfifo",
+    "os.mknod",
+    "shutil.rmtree",
+    "shutil.copyfile",
+    "shutil.move",
+    "tempfile.mkstemp",
+    "tempfile.mkdtemp",
+}
+_SPAWNS = {
+    "subprocess.Popen",
+    "os.system",
+    "os.exec",
+    "os.fork",
+    "os.forkpty",
+    "os.posix_spawn",
+    "os.spawn",
+}
+_active: list[list[str]] = []
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if not _active:
+        return
+    seen = _active[-1]
+    if event == "open" and isinstance(args[2], int) and args[2] & _WRITES:
+        seen.append("open-for-writing")
+    elif event in _FORBIDDEN or event in _SPAWNS:
+        seen.append(event)
+    elif event == "ctypes.dlsym" and "rename" in str(args[1]):
+        seen.append("rename")
+
+
+sys.addaudithook(_audit)
+
+
+@contextmanager
+def watched() -> Generator[list[str]]:
+    """Collect every write, rename and child process the interpreter attempts inside the block."""
+    seen: list[str] = []
+    _active.append(seen)
+    try:
+        yield seen
+    finally:
+        _active.pop()
+
+
+def seal(root: Path) -> str:
+    data = skills.build_manifest(root, harness_version="1.0.0")
+    (root / "skills/manifest.json").write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def as_checkout(root: Path) -> Path:
+    (root / ".git").mkdir()
+    (root / "packages/harness-core").mkdir(parents=True)
+    return root
+
+
+def surface(base: Path) -> dict[str, tuple[object, ...]]:
+    """Everything a write would disturb. Access times are left out: reading may move them."""
+    found: dict[str, tuple[object, ...]] = {}
+    for path in sorted(base.rglob("*")):
+        info = path.lstat()
+        link = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+        found[str(path)] = (*tree.key(info), info.st_mode, link)
+    return found
+
+
+class World:
+    """One bundle, one checkout with the same skills, and homes filled the way real ones are."""
+
+    def __init__(self, release: Path, tmp_path: Path) -> None:
+        self.base = tmp_path
+        shutil.copytree(release / "skills/example", release / "skills/second")
+        self.pin = seal(release)
+        self.store = bundle.Store(
+            tmp_path / "data/skill-releases", tmp_path / "data/skill-revisions"
+        )
+        bundle.emit(release, self.store, revision=REVISION, pin=self.pin)
+        self.root = self.store.root(self.pin)
+        self.reference = bundle.candidate(self.root, self.pin)
+        self.state = tmp_path / "state"
+        self.checkout = tmp_path / "checkout"
+        shutil.copytree(release / "skills", self.checkout / "skills")
+        as_checkout(self.checkout)
+        self.checkout_pin = self.pin
+
+    def home(self, name: str, mode: str = "link") -> skills.Home:
+        return skills.Home(name, self.base / "homes" / name, mode)  # type: ignore[arg-type]
+
+    def from_release(self, home: skills.Home) -> None:
+        placed = skills.repair(
+            self.root,
+            [home],
+            pin=self.pin,
+            state_dir=self.state,
+            releases_root=self.store.releases,
+        )
+        assert placed.ok, placed.to_dict()
+
+    def from_checkout(self, home: skills.Home) -> None:
+        self.checkout_pin = seal(self.checkout)
+        placed = skills.check(
+            self.checkout,
+            [home],
+            pin=self.checkout_pin,
+            state_dir=self.state,
+            checkout=True,
+            repair=True,
+        )
+        assert placed.ok, placed.to_dict()
+
+    def dest(self, home: skills.Home, name: str) -> ownership.Destination:
+        path = home.skills_dir.resolve() / name
+        return ownership.Destination(path, self.state, path, None, home.mode)
+
+    def list(
+        self, *homes: skills.Home, reference: bundle.Reference | None = None
+    ) -> placements.Inventory:
+        return placements.inventory(
+            homes,
+            state_dir=self.state,
+            store=self.store,
+            reference=reference or self.reference,
+        )
+
+
+@pytest.fixture
+def world(release: Path, tmp_path: Path) -> World:
+    return World(release, tmp_path)
+
+
+def rows(
+    result: placements.Inventory,
+) -> dict[tuple[str, str], placements.Placement]:
+    return {
+        (result.homes[row.home].home.provider, row.skill): row
+        for row in result.placements
+    }
+
+
+def facts(row: placements.Placement) -> tuple[str, str, str | None, str]:
+    return row.kind, row.match, row.reason, row.record
+
+
+def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
+    released, linked, plain = (
+        world.home("released"),
+        world.home("linked"),
+        world.home("plain"),
+    )
+    alias, broken, odd = world.home("alias"), world.home("broken"), world.home("odd")
+    absent = world.home("absent")
+    world.from_release(released)
+    # A cache folder in a working copy is not skill content and does not make it differ.
+    (world.checkout / "skills/example/__pycache__").mkdir()
+    world.from_checkout(linked)
+
+    plain.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+
+    unrelated = world.base / "unrelated/second"
+    unrelated.mkdir(parents=True)
+    (unrelated / "SKILL.md").write_bytes(
+        (world.root / "skills/second/SKILL.md").read_bytes()
+    )
+    alias.skills_dir.mkdir(parents=True)
+    (alias.skills_dir / "example").symlink_to(plain.skills_dir / "example")
+    (alias.skills_dir / "second").symlink_to(unrelated)
+
+    broken.skills_dir.mkdir(parents=True)
+    (broken.skills_dir / "example").symlink_to(world.base / "gone/skills/example")
+    lost = world.store.releases / ("0" * 64) / "skills/second"
+    (broken.skills_dir / "second").symlink_to(lost)
+
+    odd.skills_dir.mkdir(parents=True)
+    (odd.skills_dir / "example").write_text("a file, not a folder")
+    (odd.skills_dir / "second").symlink_to(plain.skills_dir / "example" / "SKILL.md")
+
+    result = world.list(released, linked, plain, alias, broken, odd, absent)
+    found = rows(result)
+    assert {key: facts(row) for key, row in found.items()} == {
+        ("released", "example"): ("release_link", "match", None, "current"),
+        ("released", "second"): ("release_link", "match", None, "current"),
+        ("linked", "example"): ("checkout_link", "match", None, "current"),
+        ("linked", "second"): ("checkout_link", "match", None, "current"),
+        ("plain", "example"): ("directory", "match", None, "none"),
+        ("plain", "second"): ("missing", "absent", None, "none"),
+        ("alias", "example"): ("other_link", "match", None, "none"),
+        ("alias", "second"): (
+            "other_link",
+            "not_compared",
+            "skill_target_foreign",
+            "none",
+        ),
+        ("broken", "example"): ("other_link", "target_missing", None, "none"),
+        ("broken", "second"): ("release_link", "target_missing", None, "none"),
+        ("odd", "example"): ("other", "not_compared", "skill_tree_type", "none"),
+        ("odd", "second"): (
+            "other_link",
+            "not_compared",
+            "skill_target_foreign",
+            "none",
+        ),
+    }
+    assert [
+        (view.home.provider, view.state, view.placements, view.unnamed)
+        for view in result.homes
+    ] == [
+        ("released", "ok", 2, 0),
+        ("linked", "ok", 2, 0),
+        ("plain", "ok", 2, 0),
+        ("alias", "ok", 2, 0),
+        ("broken", "ok", 2, 0),
+        ("odd", "ok", 2, 0),
+        ("absent", "absent", 0, 0),
+    ]
+    link = found["released", "example"]
+    assert link.release_id == world.pin
+    assert link.target == link.resolves_to == world.root / "skills/example"
+    assert link.receipt is not None and link.receipt.release_id == world.pin
+    assert found["linked", "example"].resolves_to == world.checkout / "skills/example"
+    assert found["plain", "example"].target is None
+    assert found["plain", "example"].resolves_to is None
+    assert found["alias", "example"].resolves_to == plain.skills_dir / "example"
+    dangling = found["broken", "second"]
+    assert (dangling.target, dangling.resolves_to) == (lost, None)
+    assert dangling.release_id == "0" * 64
+    # Five trees of two files are read once each, though six placements reach them.
+    assert result.hashed_files == 5 * 2
+
+    document = result.to_dict(lambda path: path.name, str.upper)
+    assert document["schema"] == "agent-harness/skill-inventory/1"
+    assert document["summary"] == {
+        "placements": 12,
+        "kinds": {
+            "checkout_link": 2,
+            "directory": 1,
+            "missing": 1,
+            "other": 1,
+            "other_link": 4,
+            "release_link": 3,
+        },
+        "bundle": {
+            "absent": 1,
+            "match": 6,
+            "not_compared": 3,
+            "target_missing": 2,
+        },
+        "receipts": {"current": 4, "none": 8},
+    }
+    first = document["placements"][0]  # type: ignore[index]
+    assert first == {
+        "home": 0,
+        "skill": "EXAMPLE",
+        "kind": "release_link",
+        "target": "example",
+        "resolves_to": "example",
+        "release_id": world.pin,
+        "bundle": "match",
+        "reason": None,
+        "receipt": {
+            "state": "current",
+            "reason": None,
+            "mode": "link",
+            "checkout": False,
+            "release_id": world.pin,
+            "pins_reference": True,
+        },
+    }
+
+
+def test_a_link_to_a_file_inside_a_listed_home_is_not_read_as_a_skill(
+    world: World,
+) -> None:
+    first, second = world.home("first"), world.home("second")
+    first.skills_dir.mkdir(parents=True)
+    second.skills_dir.mkdir(parents=True)
+    (first.skills_dir / "example").write_text("a file")
+    (second.skills_dir / "example").symlink_to(first.skills_dir / "example")
+    found = rows(world.list(first, second))
+    assert facts(found["second", "example"]) == (
+        "other_link",
+        "not_compared",
+        "skill_tree_type",
+        "none",
+    )
+
+
+def test_a_checkout_that_moved_ahead_differs_from_the_release(world: World) -> None:
+    home = world.home("linked")
+    (world.checkout / "skills/example/references/note.md").write_text("Edited today.\n")
+    world.from_checkout(home)
+    assert world.checkout_pin != world.pin
+    found = rows(world.list(home))
+    assert facts(found["linked", "example"]) == (
+        "checkout_link",
+        "differs",
+        "skill_file_size",
+        "current",
+    )
+    assert facts(found["linked", "second"])[1] == "match"
+    document = world.list(home).to_dict(str, str)
+    receipt = document["placements"][0]["receipt"]  # type: ignore[index]
+    assert receipt["checkout"] is True and receipt["pins_reference"] is False
+
+
+@needs_copy
+def test_copies_report_drift_and_a_changed_identity_separately(world: World) -> None:
+    home = world.home("copies", "copy")
+    world.from_release(home)
+    found = rows(world.list(home))
+    assert facts(found["copies", "example"]) == ("copy", "match", None, "current")
+
+    (home.skills_dir / "example/references/note.md").write_text("Write an exampel.\n")
+    # Replaced by something that kept no record: same bytes, another object.
+    moved = world.base / "aside"
+    (home.skills_dir / "second").rename(moved)
+    shutil.copytree(moved, home.skills_dir / "second")
+    found = rows(world.list(home))
+    assert facts(found["copies", "example"]) == (
+        "copy",
+        "differs",
+        "skill_file_changed",
+        "current",
+    )
+    assert facts(found["copies", "second"]) == (
+        "copy",
+        "match",
+        None,
+        "identity_changed",
+    )
+
+
+def test_records_that_are_unfinished_unreadable_or_orphaned(world: World) -> None:
+    home = world.home("linked")
+    world.from_checkout(home)
+    example, second = world.dest(home, "example"), world.dest(home, "second")
+    held = example.read({})
+    assert held is not None
+    example.save(replace(held, pending=ownership.Pending(None, "stage", False, None)))
+    second.receipt.write_text("{")
+    found = rows(world.list(home))
+    assert found["linked", "example"].record == "pending"
+    assert (
+        found["linked", "second"].record,
+        found["linked", "second"].record_reason,
+    ) == (
+        "invalid",
+        "skill_receipt_invalid",
+    )
+
+    # The placement is gone and its record stayed behind.
+    example.save(held)
+    (home.skills_dir / "example").unlink()
+    gone = rows(world.list(home))["linked", "example"]
+    assert facts(gone) == ("missing", "absent", None, "identity_changed")
+
+
+def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> None:
+    home, other = world.home("linked"), world.home("other")
+    shutil.copytree(
+        world.checkout / "skills/example", world.checkout / "skills/retired"
+    )
+    world.from_checkout(home)
+    for private in ("someone-elses-skill", "another-private-one"):
+        (home.skills_dir / private).mkdir()
+    (home.skills_dir / "private-link").symlink_to(world.base)
+    # A link into a harness working copy is listed even though nothing records it.
+    (world.checkout / "skills/unrecorded").mkdir()
+    other.skills_dir.mkdir(parents=True)
+    (other.skills_dir / "stray").symlink_to(world.checkout / "skills/unrecorded")
+    (other.skills_dir / "retired").mkdir()
+    (other.skills_dir / "not a name").symlink_to(world.checkout / "skills/unrecorded")
+
+    result = world.list(home, other)
+    found = rows(result)
+    assert facts(found["linked", "retired"]) == (
+        "checkout_link",
+        "not_shipped",
+        None,
+        "current",
+    )
+    assert facts(found["other", "stray"]) == (
+        "checkout_link",
+        "not_shipped",
+        None,
+        "none",
+    )
+    # Known from another home's record, so the bare folder here is listed too.
+    assert facts(found["other", "retired"]) == (
+        "directory",
+        "not_shipped",
+        None,
+        "none",
+    )
+    assert [(view.placements, view.unnamed) for view in result.homes] == [
+        (3, 3),
+        (4, 1),
+    ]
+    text = str(result.to_dict(str, str))
+    for private in (
+        "someone-elses-skill",
+        "another-private-one",
+        "private-link",
+        "not a name",
+    ):
+        assert private not in text
+
+
+def test_without_a_reference_every_row_says_so_and_records_supply_the_names(
+    world: World,
+) -> None:
+    linked, plain, empty = (
+        world.home("linked"),
+        world.home("plain"),
+        world.home("empty"),
+    )
+    world.from_checkout(linked)
+    plain.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    (plain.skills_dir / "unknown-to-anyone").mkdir()
+    empty.skills_dir.mkdir(parents=True)
+    old = bundle.Reference(
+        "installed", "no_bundle", "skill_bundle_unrecorded", REVISION
+    )
+    result = world.list(linked, plain, empty, reference=old)
+    found = rows(result)
+    assert {key: facts(row) for key, row in found.items()} == {
+        ("linked", "example"): (
+            "checkout_link",
+            "no_reference",
+            "skill_bundle_unrecorded",
+            "current",
+        ),
+        ("linked", "second"): (
+            "checkout_link",
+            "no_reference",
+            "skill_bundle_unrecorded",
+            "current",
+        ),
+        # No record of its own: named because another home's record names the skill.
+        ("plain", "example"): (
+            "directory",
+            "no_reference",
+            "skill_bundle_unrecorded",
+            "none",
+        ),
+    }
+    assert [(view.placements, view.unnamed) for view in result.homes] == [
+        (2, 0),
+        (1, 1),
+        (0, 0),
+    ]
+    assert result.hashed_files == 0
+    document = result.to_dict(str, str)
+    assert document["reference"] == {
+        "source": "installed",
+        "state": "no_bundle",
+        "reason": "skill_bundle_unrecorded",
+        "revision": REVISION,
+        "release_id": None,
+        "skills": None,
+    }
+    receipt = document["placements"][0]["receipt"]  # type: ignore[index]
+    assert (
+        receipt["pins_reference"] is None
+        and receipt["release_id"] == world.checkout_pin
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="Root reads any folder.")
+def test_a_home_that_cannot_be_read_is_reported_and_the_rest_are_listed(
+    world: World,
+) -> None:
+    locked, fine = world.home("locked"), world.home("fine")
+    world.from_release(fine)
+    locked.skills_dir.mkdir(parents=True)
+    locked.skills_dir.chmod(0)
+    try:
+        result = world.list(locked, fine)
+    finally:
+        locked.skills_dir.chmod(0o700)
+    assert [(view.state, view.reason, view.placements) for view in result.homes] == [
+        ("unreadable", "skill_tree_unreadable", 0),
+        ("ok", None, 2),
+    ]
+
+
+def test_a_home_changing_under_the_listing_and_an_entry_that_cannot_be_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = world.home("released")
+    world.from_release(home)
+    real_identify = ownership.identify
+
+    def identify(path: Path) -> ownership.Identity | None:
+        if path.name == "second":
+            raise PermissionError(13, "denied")
+        return real_identify(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(placements, "identify", identify)
+        found = rows(world.list(home))
+    assert facts(found["released", "example"])[:2] == ("release_link", "match")
+    assert facts(found["released", "second"]) == (
+        "other",
+        "unreadable",
+        "skill_tree_unreadable",
+        "identity_changed",
+    )
+
+    def vanishing(fd: int, *, checkout: bool) -> Generator[tuple[str, os.stat_result]]:
+        raise FileNotFoundError(2, "gone")
+        yield "", os.stat(".")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tree, "children", vanishing)
+        result = world.list(home, world.home("absent"))
+    # An entry that went during the pass is a home in motion, not an absent one.
+    assert [(view.state, view.reason) for view in result.homes] == [
+        ("unreadable", "skill_tree_changed"),
+        ("absent", None),
+    ]
+    assert result.placements == ()
+
+
+def test_records_that_cannot_be_indexed_are_reported_not_hidden(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core.errors import HarnessError
+
+    home = world.home("released")
+    world.from_release(home)
+
+    def refused(state: Path) -> dict[str, ownership.Receipt]:
+        raise HarnessError("skill_tree_owner")
+
+    monkeypatch.setattr(ownership, "records", refused)
+    result = world.list(home)
+    assert result.records_reason == "skill_tree_owner"
+    assert result.to_dict(str, str)["records_reason"] == "skill_tree_owner"
+    # Each placement still reads its own record through the usual checks.
+    assert [row.record for row in result.placements] == ["current", "current"]
+
+
+def test_the_inventory_opens_nothing_for_writing_and_starts_no_process(
+    world: World,
+) -> None:
+    released, linked, plain, broken = (
+        world.home("released"),
+        world.home("linked"),
+        world.home("plain"),
+        world.home("broken"),
+    )
+    world.from_release(released)
+    world.from_checkout(linked)
+    plain.skills_dir.mkdir(parents=True)
+    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    (plain.skills_dir / "second").symlink_to(world.base / "gone")
+    broken.skills_dir.mkdir(parents=True)
+    (broken.skills_dir / "example").write_text("a file")
+    world.dest(linked, "second").receipt.write_text("{")
+
+    before = surface(world.base)
+    with watched() as attempts:
+        result = world.list(released, linked, plain, broken, world.home("absent"))
+        candidate = bundle.candidate(world.root, world.pin)
+        world.list(released, reference=candidate)
+        result.to_dict(str, str)
+    assert attempts == []
+    assert surface(world.base) == before
+    assert len(result.placements) == 8
+
+    # The watch itself sees a write, a rename and a child process when one happens.
+    with watched() as attempts:
+        (world.base / "proof").write_text("x")
+        (world.base / "proof").rename(world.base / "moved")
+        child = os.posix_spawn(sys.executable, [sys.executable, "-c", "pass"], {})
+        os.waitpid(child, 0)
+    assert {"open-for-writing", "os.rename", "os.posix_spawn"} <= set(attempts)
+
+
+@pytest.mark.parametrize("count", [1, 1000])
+def test_one_pass_per_home_and_no_process_at_one_placement_and_at_a_thousand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    release = tmp_path / "release"
+    for number in range(count):
+        skill = release / "skills" / f"skill-{number:04d}"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(f"---\nname: skill-{number:04d}\n---\n")
+    pin = seal(release)
+    reference = bundle.candidate(release, pin)
+    store = bundle.Store(
+        tmp_path / "data/skill-releases", tmp_path / "data/skill-revisions"
+    )
+    state = tmp_path / "state"
+    folders, links = tmp_path / "homes/folders", tmp_path / "homes/links"
+    shutil.copytree(release / "skills", folders)
+    (folders / "manifest.json").unlink()
+    links.mkdir()
+    for name in reference.manifest.skills if reference.manifest else ():
+        (links / name).symlink_to(folders / name)
+    state.mkdir(mode=0o700)
+    homes = [skills.Home("folders", folders), skills.Home("links", links)]
+
+    listed: Counter[tuple[int, int]] = Counter()
+    real_listdir, real_scandir = os.listdir, os.scandir
+
+    def identity(target: Any) -> tuple[int, int]:
+        info = os.fstat(target) if isinstance(target, int) else os.stat(target)
+        return info.st_dev, info.st_ino
+
+    def listdir(target: Any = ".") -> list[Any]:
+        listed[identity(target)] += 1
+        return cast("list[Any]", real_listdir(target))
+
+    def scandir(target: Any = ".") -> Any:
+        listed[identity(target)] += 1
+        return real_scandir(target)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(os, "scandir", scandir)
+    with watched() as attempts:
+        result = placements.inventory(
+            homes, state_dir=state, store=store, reference=reference
+        )
+    monkeypatch.undo()
+
+    assert attempts == []
+    assert len(result.placements) == 2 * count
+    assert Counter(row.match for row in result.placements) == {"match": 2 * count}
+    # One pass over each home and one over the records, whatever the number of skills.
+    assert listed[identity(folders)] == 1
+    assert listed[identity(links)] == 1
+    assert listed[identity(state)] == 1
+    # Beyond those three, one listing per skill folder: each tree is read once,
+    # although two placements reach it.
+    assert sum(listed.values()) == 3 + count
+    assert result.hashed_files == count
+
+
+def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = world.home("plain")
+    home.skills_dir.mkdir(parents=True)
+    big = home.skills_dir / "example"
+    shutil.copytree(world.root / "skills/example", big)
+    for number in range(5_000):
+        (big / "references" / f"extra-{number:05d}.md").write_bytes(b"")
+    heavy = home.skills_dir / "second"
+    shutil.copytree(world.root / "skills/second", heavy)
+    allowed = sum(p.stat().st_size for p in heavy.rglob("*") if p.is_file())
+    (heavy / "references/note.md").write_bytes(b"x" * (allowed + 1))
+
+    looked: list[str] = []
+    real_stat = os.stat
+
+    def stat_(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if kwargs.get("dir_fd") is not None and not kwargs.get("follow_symlinks", True):
+            looked.append(str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_)
+    result = world.list(home)
+    monkeypatch.undo()
+    found = rows(result)
+    assert facts(found["plain", "example"]) == (
+        "directory",
+        "differs",
+        "skill_tree_entries",
+        "none",
+    )
+    assert facts(found["plain", "second"]) == (
+        "directory",
+        "differs",
+        "skill_tree_bytes",
+        "none",
+    )
+    assert result.hashed_files == 0
+    # The release allows three entries per skill: two files and one folder. The
+    # home pass looks at its two entries. The walk of the large folder stops at
+    # the fourth entry instead of the five thousandth.
+    walked = [name for name in looked if name not in ("example", "second")]
+    assert len(walked) <= 2 * (3 + 1)
+    assert sum(1 for name in walked if name.startswith("extra-")) <= 3
+
+
+@pytest.mark.parametrize(
+    "damage", ["none", "missing", "changed", "smaller", "swapped", "link", "leftover"]
+)
+def test_a_bounded_comparison_agrees_with_a_full_one_inside_the_allowance(
+    world: World, damage: str
+) -> None:
+    folder = world.base / "copy"
+    shutil.copytree(world.root / "skills/example", folder)
+    note = folder / "references/note.md"
+    if damage == "missing":
+        note.unlink()
+    elif damage == "changed":
+        note.write_text("Write an exampel.\n")
+    elif damage == "smaller":
+        note.write_text("Short.\n")
+    elif damage == "swapped":
+        note.rename(note.with_name("other.md"))
+    elif damage == "link":
+        note.unlink()
+        note.symlink_to("../SKILL.md")
+    elif damage == "leftover":
+        note.unlink()
+        (folder / "references/.DS_Store").write_bytes(b"")
+    assert world.reference.manifest is not None
+    expected = world.reference.manifest.skills["example"]
+    for checkout in (False, True):
+        full = Visit(checkout=checkout).compare(folder, world.pin, expected)
+        bounded = Visit(checkout=checkout).compare(
+            folder, world.pin, expected, bounded=True
+        )
+        assert bounded == full
+        assert (full is None) == (damage == "none")
+
+
+def test_the_allowance_counts_each_file_and_each_folder_that_holds_one() -> None:
+    budget = tree.Budget.of([("SKILL.md", 10), ("a/b/c.md", 5), ("a/d.md", 1)])
+    assert (budget.entries, budget.size) == (3 + 2, 16)
+    assert tree.Budget.of([]).entries == 0
