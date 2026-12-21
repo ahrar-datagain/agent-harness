@@ -198,6 +198,7 @@ def close_projection(
                 issue["repo"] in keys
                 and code
                 not in {
+                    "parity_patch_unavailable",
                     "parity_unowned_dirty",
                     "parity_branch_leftover",
                     "parity_worktree_leftover",

@@ -1433,7 +1433,16 @@ def format_radar_text(data: dict[str, Any]) -> str:
     from harness_core import parity
 
     lines: list[str] = [header]
-    for repo in data.get("leftovers", {}).get("repos", []):
+    inventory = data.get("leftovers", {})
+    if inventory.get("topic_comparison") == "not_requested" and any(
+        not branch["protected"]
+        for repo in inventory["repos"]
+        for branch in repo["branches"]
+    ):
+        lines.append(
+            f"Branch history not compared. Run {parity.topic_retry(data['workspace'])}"
+        )
+    for repo in inventory.get("repos", []):
         if repo.get("line_source") in ("no_remote", "line_unpublished"):
             lines.append(
                 f"{repo['repo']} {repo['line_source']}. No cached line to compare."
@@ -1441,7 +1450,7 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append(
             f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
         )
-    for issue in data.get("leftovers", {}).get("issues", []):
+    for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
     repos = cast(list[dict[str, Any]], data["repos"])
     if repos:

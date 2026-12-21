@@ -2,12 +2,13 @@
 
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -557,12 +558,19 @@ def test_orientation_retains_evidence_without_authorizing_cleanup(
     cfg: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = init(tmp_path / "repo")
+    args = ["radar", "--workspace", str(repo)]
+    assert harness_cli.main(args) == 0
+    assert "harness radar --check" not in capsys.readouterr().out
     wt = tmp_path / "linked"
     git(repo, "worktree", "add", "-qb", "topic", str(wt))
     git(repo, "branch", "unused")
     head = git(repo, "rev-parse", "HEAD")
     (wt / "a").write_text("held\n")
     radar.claim_paths(cfg, wt, ACTOR, ["a"])
+    assert harness_cli.main(args) == 0
+    assert capsys.readouterr().out.count("harness radar --check") == 1
+    assert harness_cli.main([*args, "--check"]) == 3
+    assert "history not compared" not in capsys.readouterr().out
     for command in ("brief", "radar"):
         assert harness_cli.main([command, "--workspace", str(repo), "--json"]) == 0
         data = json.loads(capsys.readouterr().out)
@@ -622,6 +630,105 @@ def test_orientation_cannot_approve_handoff(
     assert not handoff.safe_point(state)["safe"]
     state["parity"] = snapshot(cfg, clean)
     assert handoff.safe_point(state)["safe"]
+
+
+@pytest.mark.parametrize("cause", ["parity_patch_failed", "parity_patch_timeout"])
+def test_patch_failure_preserves_facts_and_limits_cleanup(
+    cfg: paths.HarnessPaths, tmp_path: Path, cause: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import work_scope
+
+    repo = init(tmp_path / "repo")
+    topic = tmp_path / "topic"
+    git(repo, "worktree", "add", "-qb", "topic", str(topic))
+    tip = commit(topic, "change", "topic")
+    git(repo, "branch", "alias", tip)
+    git(repo, "branch", "integrated")
+    head = commit(repo, "line", "upstream")
+    git(repo, "update-ref", LINE, head)
+    (repo / "unrelated").write_text("held")
+    radar.claim_paths(cfg, repo, ACTOR, ["unrelated"])
+    popen = subprocess.Popen
+
+    def launch(argv: list[str], *args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if argv[:2] != ["git", "patch-id"]:
+            return popen(argv, *args, **kwargs)
+        if cause == "parity_patch_failed":
+            return popen([*argv, "--invalid-mode"], *args, **kwargs)
+        child = popen(argv, *args, **kwargs)
+        monkeypatch.setattr(
+            child, "communicate", Mock(side_effect=subprocess.TimeoutExpired(argv, 120))
+        )
+        return child
+
+    with patch("subprocess.Popen", side_effect=launch):
+        snap = snapshot(cfg, repo)
+        state = snap["repos"][0]
+        assert snap["complete"] and not snap["ready"], snap["issues"]
+        assert [(d["path"], d["owners"]) for d in state["dirty"]] == [
+            ("unrelated", ["writer"])
+        ]
+        assert state["worktrees"][0]["merge_kind"] == "unknown"
+        assert not state["worktrees"][0]["safe_to_remove"]
+        branches = {b["name"]: b["merge_kind"] for b in state["branches"]}
+        assert branches["integrated"] == "merged"
+        assert branches["topic"] == branches["alias"] == "unknown"
+        diagnostics = [
+            i for i in snap["issues"] if i["code"] == "parity_patch_unavailable"
+        ]
+        assert len(diagnostics) == 1
+        warning = diagnostics[0]
+        assert warning["paths"] == ["alias", "topic"] and warning["count"] == 2
+        assert warning["message"] == cause
+        assert warning["next_command"] == shlex.join(
+            ["harness", "radar", "--check", "--workspace", str(repo)]
+        )
+        close = work_scope.close_projection(cfg, repo, {"files": ["a"]})
+        assert close["ok"] and warning in close["warnings"]
+        for name in ("alias", "topic"):
+            report = gc.cleanup_worktrees_and_branches(
+                repo,
+                config=cfg,
+                snapshot=snap,
+                apply=True,
+                only_repo=repo,
+                only_branch=name,
+                landed_branch_oid=tip,
+                landed_head_oid=head,
+            )
+            assert not report["removed_worktrees"] and not report["deleted_branches"]
+            assert report["skipped_branches"][0]["skip_reason"] == "patch_unavailable"
+        cleanup = gc.cleanup_worktrees_and_branches(repo, config=cfg, apply=True)
+        assert [b["name"] for b in cleanup["deleted_branches"]] == ["integrated"]
+        assert not cleanup["removed_worktrees"]
+    assert topic.is_dir() and git(repo, "rev-parse", "alias", "topic").splitlines() == [
+        tip,
+        tip,
+    ]
+    assert (repo / "unrelated").read_text() == "held"
+
+
+def test_patch_warning_does_not_hide_changed_refs(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    repo = init(tmp_path / "repo")
+    git(
+        repo,
+        "branch",
+        "topic",
+        git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "topic"),
+    )
+
+    def change(*args: Any) -> None:
+        git(repo, "branch", "new")
+        raise OSError("comparison interrupted")
+
+    with patch.object(parity, "patch_matches", side_effect=change):
+        result = snapshot(cfg, repo)
+    assert not result["complete"]
+    assert {"parity_changed_during_scan", "parity_patch_unavailable"} <= {
+        i["code"] for i in result["issues"]
+    }
 
 
 def test_distinct_patch_comparisons_are_batched(

@@ -392,6 +392,13 @@ def cleanup_worktrees_and_branches(
             or not parity.full_inventory(snap)
             or bool(repo.get("unknown_claims"))
         )
+        # A prunable checkout still belongs to its branch. Missing remote
+        # lines, unlike failed comparisons, can have exact local landing proof.
+        unjudged = {
+            b["branch"]
+            for b in repo["branches"]
+            if not unsafe and repo["line_oid"] and b["merge_kind"] == "unknown"
+        }
         registrations: dict[Path, Path] | None = None
         for wt in candidate_trees:
             path = Path(wt["path"])
@@ -412,6 +419,8 @@ def cleanup_worktrees_and_branches(
                 or workspace.resolve().is_relative_to(path)
             ):
                 reason = "dirty_or_current_worktree"
+            elif wt["branch"] in unjudged:
+                reason = "patch_unavailable"
             elif landed and wt["oid"] != landed_branch_oid:
                 reason = "source_advanced"
             elif not landed and not wt["safe_to_remove"]:
@@ -491,7 +500,9 @@ def cleanup_worktrees_and_branches(
         deletions: list[dict[str, Any]] = []
         for item in candidates:
             reason = ""
-            if (
+            if item["branch"] in unjudged:
+                reason = "patch_unavailable"
+            elif (
                 unsafe
                 or item["protected"]
                 or item["owners"]

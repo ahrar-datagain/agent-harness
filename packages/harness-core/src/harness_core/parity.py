@@ -502,6 +502,10 @@ def dirty_entries(
     return [(os.fsdecode(r[3:]), r[:2].decode("ascii")) for r in raw.split(b"\0") if r]
 
 
+def topic_retry(workspace: Path | str) -> str:
+    return shlex.join(["harness", "radar", "--check", "--workspace", str(workspace)])
+
+
 def _scan(
     repo: Path,
     ws: Path,
@@ -700,19 +704,32 @@ def _scan(
         protected = PROTECTED_BRANCHES | {branch.removeprefix("refs/heads/")}
         if line:
             protected = protected | {line.removeprefix(REMOTE).partition("/")[2]}
-        matches: set[str] = (
-            patch_matches(
-                repo,
-                base,
-                {v for k, v in heads.items() if k not in merged and k not in protected},
-            )
-            if base and compare_topics
-            else set()
-        )
+        matches: set[str] = set()
+        unknown: set[str] = set()
+        if base and compare_topics:
+            topics = heads.keys() - merged - protected
+            if topics:
+                try:
+                    matches = patch_matches(repo, base, {heads[b] for b in topics})
+                except (HarnessError, OSError, ValueError, KeyError) as exc:
+                    # An advisory comparison failure cannot erase physical evidence.
+                    if isinstance(exc, UnsafeCheckout):
+                        raise
+                    unknown = topics
+                    issue(
+                        "patch_unavailable",
+                        topic_retry(ws),
+                        sorted(unknown),
+                        message=exc.code
+                        if isinstance(exc, HarnessError)
+                        else type(exc).__name__,
+                    )
 
         def kind(b: str) -> str:
             if b in merged:
                 return "merged"
+            if b in unknown:
+                return "unknown"
             if heads.get(b) in matches:
                 return "advisory_patch_equivalent"
             return "unmerged" if base and compare_topics else "unknown"

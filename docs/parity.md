@@ -15,6 +15,11 @@ means the requested inventory succeeded. Run `harness radar --check`
 for the full comparison (`topic_comparison="requested"`). Cleanup and
 handoff decisions require a full inventory.
 
+If Git cannot compare patches, the full scan reports
+`parity_patch_unavailable` with the affected names and a retry command.
+Those topics stay in place. The scan still reports dirty paths and owners,
+and cleanup can still use proven ancestry for independent branches.
+
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. An old claim without checkout
 identity cannot account for two copies of the same file. Age is estimated
