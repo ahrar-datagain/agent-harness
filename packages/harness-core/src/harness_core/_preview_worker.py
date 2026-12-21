@@ -13,11 +13,18 @@ import time
 
 
 def main() -> int:
-    parent, workspace_id, budget, *git_args = sys.argv[1:]
+    parent, workspace_id, budget, scratch, *git_args = sys.argv[1:]
     deadline = time.monotonic() + float(budget)
     prefix = f"harness-{workspace_id}-preview-{parent}-{time.time_ns()}-"
     try:
-        with tempfile.TemporaryDirectory(dir="/dev/shm", prefix=prefix) as folder:
+        private = tempfile.TemporaryDirectory(dir=scratch, prefix=prefix)
+    except FileNotFoundError:
+        return 3
+    except OSError:
+        return 2
+    try:
+        with private as folder:
+            original = os.lstat(folder)
             env = dict(os.environ, GIT_OBJECT_DIRECTORY=folder)
             with subprocess.Popen(
                 ["git", *git_args], env=env, start_new_session=True
@@ -30,6 +37,8 @@ def main() -> int:
                             child.wait(timeout=0.2)
                         except subprocess.TimeoutExpired:
                             continue
+                    if not os.path.samestat(original, os.lstat(folder)):
+                        return 2
                     return 0 if child.returncode == 0 else 1
                 finally:
                     try:

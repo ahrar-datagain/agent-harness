@@ -97,7 +97,9 @@ age alone never authorizes deletion. Review other names separately.
 ## Open units in a workspace
 
 Run `harness radar units [--workspace DIR] [--json]` for a read-only view of
-retained local sources, their work items and their evidence. A plain folder
+retained local sources, their work items and their evidence. This full view
+runs on demand. Each physical checkout needs a separate Git status read, so
+neither hooks nor `harness brief` run it. A plain folder
 of sibling repositories gets one header per repository. Each header shows
 the local integration branch, its checkout state and commits ahead of and
 behind the cached remote line. **BEHIND** warns that landing can choose a
@@ -117,11 +119,17 @@ paths and the age in seconds of the newest claim. Claims expire under Radar's
 usual lease. An owner, claimant and verifier can be different threads.
 
 Verification results identify the actual steps and distinguish evidence for
-the exact tip tree from an older tree. A result for selected targets does
+the exact tip tree from an older tree. A later failed attempt for the same
+scope supersedes a pass. A work item can still point to a check on a
+different tree. That result applies only to the linked tree.
+A result for selected targets does
 not certify the whole branch. A combined receipt cannot prove an individual
 repository's tree. Reviews and captures show recorded outcomes. The run
-column reflects the last local roster sync. The board never refreshes that
-ledger. A host without T3 gets a single availability reason and no thread
+column reflects the last local roster sync. A workspace-local verification
+or dispatch link must establish one host project for the thread before the
+board shows its latest run in that project. Without that evidence the
+board reports `run_scope_unproven` and keeps the opaque owner reference.
+The board never refreshes the ledger. A host without T3 gets a single availability reason and no thread
 column. No host database or provider cache is queried.
 
 JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
@@ -135,7 +143,10 @@ The preview runs one Git merge per distinct tip in a batch. Generated objects
 live only in a private `/dev/shm/harness-<workspace-id>-preview-<pid>-<time>-…`
 directory. A short-lived helper removes it on success, failure, timeout or
 caller death. If the swept parent is unavailable, inside the workspace or full,
-the preview is unavailable. There is no alternate location. In a synthetic
+the preview is unavailable. A missing root reports `scratch_missing`.
+There is no alternate location. The helper does not lock the directory.
+If a sweep removes it before the end of the merge, the board withholds
+the preview and reports a failed merge operation or unavailable scratch. In a synthetic
 one-file conflict per distinct source, the largest measured allocations at
 1, 100 and 1,000 sources were 8, 800 and 8,000 KiB respectively, measured by
 `du -sk` after the batch. Larger files and more conflicts can use more memory.

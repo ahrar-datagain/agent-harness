@@ -565,6 +565,9 @@ def read_unit_runs(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('run_facts','fact_cursor')"
             )
         }
+        # A thread ID alone cannot identify the host project. Only a
+        # receipt/dispatch from this workspace can establish its scope.
+        scopes: dict[str, set[str]] = {}
         bound: dict[tuple[str, str], dict[str, Any]] = {}
         fields = "r.thread_id,r.instance,r.line,r.status,r.requested_at,r.started_at,r.completed_at,r.verify_clean"
         if "run_facts" in tables:
@@ -577,28 +580,39 @@ def read_unit_runs(
                 (signal, selection_facts.link_key(key)): key for signal, key in links
             }
             for row in db.execute(
-                f"""SELECT f.signal,f.link,f.verdict,{fields}
+                f"""SELECT f.signal,f.link,f.verdict,r.workspace_hash,{fields}
                 FROM json_each(?) j CROSS JOIN run_facts f JOIN runs r USING(run_id)
                 WHERE f.signal=j.value->>0 AND f.link=j.value->>1""",
                 (json.dumps(list(keys)),),
             ):
                 signal, link = row[:2]
-                bound[signal, keys[signal, link]] = dict(row)
+                fact = dict(row)
+                scope = fact.pop("workspace_hash")
+                if scope:
+                    scopes.setdefault(fact["thread_id"], set()).add(scope)
+                bound[signal, keys[signal, link]] = fact
             landing = """EXISTS(SELECT 1 FROM run_facts f WHERE f.run_id=r.run_id AND f.signal='land')"""
         else:
             if links:
                 issues.append("run_facts_missing")
             landing = "NULL"
-        ids = threads | {r["thread_id"] for r in bound.values()}
+        # A missing or ambiguous anchor leaves the latest run unknown.
+        # Directly linked attempts remain observations of their own event.
+        subjects = [
+            (thread, next(iter(scopes[thread])))
+            for thread in threads
+            if thread in scopes and len(scopes[thread]) == 1
+        ]
         latest = {
             row["thread_id"]: dict(row)
             for row in db.execute(
                 f"""
             SELECT {fields},{landing} AS applied_land
             FROM json_each(?) j JOIN runs r ON r.rowid=(
-              SELECT rowid FROM runs WHERE thread_id=j.value ORDER BY ordinal DESC LIMIT 1
+              SELECT rowid FROM runs WHERE thread_id=j.value->>0 AND workspace_hash=j.value->>1
+              ORDER BY ordinal DESC LIMIT 1
             )""",
-                (json.dumps(sorted(ids)),),
+                (json.dumps(sorted(subjects)),),
             )
         }
         return state["synced"], latest, bound, issues

@@ -161,8 +161,9 @@ def _history(
     return commits, based
 
 
-def _inventory(board: _Board, ws: Path, repo: Path, policy: Row) -> Inventory:
-    name = receipts.canonical_repo_key(repo, ws)
+def _inventory(
+    board: _Board, ws: Path, repo: Path, name: str, policy: Row
+) -> Inventory:
     parity.checked_checkout(repo, main=repo)
     pinned = _pin(repo)
     refs, upstream, trees = pinned
@@ -499,11 +500,19 @@ def _closed_work(board: _Board, db: sqlite3.Connection) -> None:
     if not candidates:
         return
     by_id = {u.row["id"]: u for u in board.units}
+    # Probe work_items_thread once per participant. One verifier can own
+    # many branches, so seeking its whole history once *per tip* is quadratic.
     rows = db.execute(
-        """SELECT DISTINCT w.id,w.status,j.value->>4 unit FROM json_each(?) j CROSS JOIN work_items w
-           WHERE w.thread_id=j.value->>3 AND w.repo=j.value->>0 AND w.branch=j.value->>1
-           AND w.last_tree_sha=j.value->>2 AND w.status IN ('done','landed','closed_unverified')
-           ORDER BY unit,w.id""",
+        """WITH requested(repo,branch,tree,who,unit) AS MATERIALIZED (
+             SELECT value->>0,value->>1,value->>2,value->>3,value->>4 FROM json_each(?)
+           ), closed AS MATERIALIZED (
+             SELECT w.id,w.status,w.thread_id,w.repo,w.branch,w.last_tree_sha
+             FROM (SELECT DISTINCT who FROM requested) people CROSS JOIN work_items w
+             WHERE w.thread_id=people.who AND w.status IN ('done','landed','closed_unverified')
+           )
+           SELECT DISTINCT w.id,w.status,r.unit FROM requested r
+           JOIN closed w ON (w.thread_id,w.repo,w.branch,w.last_tree_sha)=(r.who,r.repo,r.branch,r.tree)
+           ORDER BY r.unit,w.id""",
         (json.dumps(candidates),),
     )
     for row in rows:
@@ -659,7 +668,7 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                     'ok',json_extract(s.value,'$.ok'),'plan_hash',json_extract(s.value,'$.plan_hash') IS NOT NULL AND json_extract(s.value,'$.plan_hash')<>''))
                     FROM json_each(steps_json) s WHERE s.type='object') ELSE '[]' END steps"""
                 group += ",targets_hash,policy_hash"
-                extra = " OR receipt_id IN (SELECT value FROM json_each(?2))"
+                extra = "UNION ALL SELECT rowid,0 FROM receipts WHERE receipt_id IN (SELECT value FROM json_each(?2))"
             elif kind == "review":
                 fields = "verdict"
             else:
@@ -670,12 +679,17 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                     if "attempt_seq" in cols:
                         ordering = "created_at DESC,attempt_seq DESC,rowid DESC"
             params = (scoped, json.dumps(pointers)) if extra else (scoped,)
+            # Rank only the keyed attempts before decoding any steps. Keep an
+            # explicit work pointer even when another tip has a newer attempt.
             sql = f"""WITH ranked AS (
-                 SELECT repo,tree_sha,created_at,{dispatch},{fields},
-                       row_number() OVER (PARTITION BY {group} ORDER BY {ordering}) AS rank
+                 SELECT rowid rid,row_number() OVER (PARTITION BY {group} ORDER BY {ordering}) AS rank
                  FROM {table}
-                 WHERE (repo,tree_sha) IN (SELECT value->>0,value->>1 FROM json_each(?1)){extra})
-                 SELECT * FROM ranked WHERE rank=1 ORDER BY created_at DESC"""
+                 WHERE (repo,tree_sha) IN (SELECT value->>0,value->>1 FROM json_each(?1))),
+               candidates(rid,latest) AS (SELECT rid,1 FROM ranked WHERE rank=1 {extra}),
+               wanted AS (SELECT rid,max(latest) latest FROM candidates GROUP BY rid)
+               SELECT latest,repo,tree_sha,created_at,{dispatch},{fields}
+               FROM wanted CROSS JOIN {table} r WHERE r.rowid=wanted.rid
+               ORDER BY created_at DESC,r.rowid DESC"""
             try:
                 # harness: allow-loop-io exactly one statement per receipt class
                 result = db.execute(sql, params)
@@ -684,6 +698,8 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                     if kind == "verify":
                         r.update(_verified(record, board.now))
                         linked[r["receipt_id"]] = r
+                    if not r["latest"]:
+                        continue
                     r["kind"] = kind
                     indices[r["repo"], r["tree_sha"]].append(r)
             except _READ_ERRORS:
@@ -748,7 +764,11 @@ def _receipts(board: _Board, config: paths.HarnessPaths, ws: Path) -> None:
                         at=_utc(r["created_at"]),
                     )
                 )
-                board.issue("receipt_tree", "component_unknown", row)
+                board.issue(
+                    "receipt_tree",
+                    "component_unknown" if "," in r["repo"] else "linked_tree_differs",
+                    row,
+                )
                 supplied.add("verify")
         if "verify" not in supplied and row["kind"] != "claim":
             board.issue("verify", "no_matching_receipt", row)
@@ -810,7 +830,7 @@ def _threads(board: _Board) -> None:
         thread = next(iter(threads))
         if thread not in latest:
             row["thread"] = dict(role=role, ref=_opaque(thread))
-            board.issue("run", "run_not_in_ledger", row)
+            board.issue("run", "run_scope_unproven", row)
             continue
         run = latest[thread]
         row["thread"] = dict(
@@ -844,15 +864,20 @@ def observe(
     if not repos:
         board.issue("workspace", "no_repositories")
         return board.result()
-    pins: dict[Path, Inventory] = {}
+    pins: dict[Path, tuple[str, Inventory]] = {}
     for repo in repos:
         try:
-            pins[repo] = _inventory(board, ws, repo, settings)
+            name = receipts.canonical_repo_key(repo, ws)
+        except _READ_ERRORS:
+            board.issue("inventory", "repo_key_unavailable")
+            continue
+        try:
+            pins[repo] = name, _inventory(board, ws, repo, name, settings)
         except _READ_ERRORS as exc:
             board.issue(
                 "inventory",
                 exc.code if isinstance(exc, HarnessError) else "inventory_failed",
-                {"id": "repo/" + repo.name},
+                {"id": "repo/" + name},
             )
     with ExitStack() as stack:
         try:
@@ -878,21 +903,30 @@ def observe(
             except _READ_ERRORS:
                 board.issue("work", "terminal_work_unavailable")
     _threads(board)
-    for repo, pin in pins.items():
+    for repo, (name, pin) in pins.items():
         try:
             if _pin(repo) == pin:
                 continue
         except _READ_ERRORS:
-            board.issue("inventory", "recheck_failed", {"id": "repo/" + repo.name})
+            board.issue("inventory", "recheck_failed", {"id": "repo/" + name})
         else:
-            board.issue("inventory", "changed_during_scan", {"id": "repo/" + repo.name})
+            board.issue("inventory", "changed_during_scan", {"id": "repo/" + name})
         for u in board.units:
-            if u.row["repo"] == repo.name and "merge" in u.row:
+            if u.row["repo"] == name and "merge" in u.row:
+                for key in (
+                    "applied",
+                    "thread",
+                    "verify_run",
+                    "review_run",
+                    "dispatch_run",
+                ):
+                    u.row.pop(key, None)
                 u.row.update(
                     merge=None,
                     conflicts=[],
                     ahead=None,
                     based_on_main=None,
+                    patch_equivalent=None,
                     receipts=[],
                 )
     for header in board.repos:
@@ -947,7 +981,9 @@ def render(board: Row) -> str:
                         None,
                         [
                             r["kind"],
-                            r["match"],
+                            "linked to a different tree"
+                            if r["match"] == "different"
+                            else r["match"],
                             result,
                             _text(r["verdict"]) if r.get("verdict") else "",
                             steps,
@@ -981,6 +1017,10 @@ def render(board: Row) -> str:
     for issue in board["unknowns"]:
         if issue["reason"] == "t3_run_source_missing":
             out.append("Thread details unavailable (no trusted local T3 source).")
+        elif issue["reason"] == "scratch_missing":
+            out.append(
+                f"  ? {_text(issue['scope'])} merge unavailable because the preview scratch directory is missing."
+            )
         else:
             out.append(
                 f"  ? {_text(issue['scope'])} {issue['field']} {issue['reason']}"

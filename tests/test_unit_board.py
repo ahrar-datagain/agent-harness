@@ -125,6 +125,8 @@ def stores(root: Path) -> None:
           ('recent','writer-private',2,'local','next','running',88,90,NULL,NULL),
           ('outside','never-visible',3,'hidden','unrelated','running',91,95,NULL,NULL);
         """)
+        db.execute("ALTER TABLE runs ADD COLUMN workspace_hash TEXT")
+        db.execute("UPDATE runs SET workspace_hash='first-scope'")
         db.execute(
             "INSERT INTO state VALUES(?,?,0,100)", (t3_runs.source_id(salt), salt)
         )
@@ -207,6 +209,7 @@ def test_shared_work_and_claims(tmp_path: Path) -> None:
     for repo in (first, second):
         git(repo, "branch", "same")
     stores(root)
+    attempt(root, "two", git(second, "rev-parse", "HEAD^{tree}"))
     cfg = paths.resolve()
     scope = {
         repo.name: [dict(branch="same", checkout=str(repo), commit="")]
@@ -320,7 +323,6 @@ exec "$REAL_GIT" "$@"
     return marker
 
 
-@pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
 @pytest.mark.parametrize(
     ("body", "error"),
     [
@@ -337,6 +339,9 @@ def test_preview_teardown(
 
     repo = init(tmp_path / "repo")
     tip = git(repo, "rev-parse", "HEAD")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(merge_preview, "SCRATCH_ROOT", scratch)
     marker = shim(repo, monkeypatch, body)
     (preview,) = merge_preview.previews(
         repo,
@@ -347,7 +352,11 @@ def test_preview_teardown(
     )
     assert preview.error == error
     assert bool(preview.tree) == (not error)
-    assert not Path(marker.read_text().strip()).exists()
+    # A timeout can kill the shim before it finishes writing the marker.
+    # Check the parent's contents even when the child never reported its path.
+    assert not list(scratch.iterdir())
+    if error != "merge_timeout":
+        assert Path(marker.read_text().strip()).parent == scratch
 
 
 @pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
@@ -360,7 +369,9 @@ def test_killed_caller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = init(tmp_path / "repo")
     git(repo, "branch", "branch")
     marker = shim(repo, monkeypatch, "exec sleep 30")
-    deadline = time.monotonic() + 15
+    # Allow for CLI startup and the Git inventory on a busy machine.
+    # The cleanup deadline starts separately after killing the caller.
+    deadline = time.monotonic() + 45
     with subprocess.Popen(
         [
             sys.executable,
@@ -377,11 +388,12 @@ def test_killed_caller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ) as child:
         try:
             while (
-                not marker.exists()
+                (not marker.exists() or not marker.stat().st_size)
                 and child.poll() is None
                 and time.monotonic() < deadline
             ):
                 time.sleep(0.025)
+            assert child.poll() is None and marker.exists() and marker.stat().st_size
             scratch = Path(marker.read_text().strip())
             assert scratch.parent == Path("/dev/shm") and scratch.is_dir()
         finally:
@@ -631,3 +643,278 @@ def test_preview_effective_configuration(
     for workspace in (repo, None):
         (result,) = merge_preview.previews(repo, tip, [tip], workspace=workspace)
         assert result.error == "external_merge_driver" and not result.tree
+
+
+def test_latest_run_scoped_to_workspace_receipt(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from harness_core import selection, selection_facts, unit_board
+
+    first = init(tmp_path / "left" / "repo")
+    second = init(tmp_path / "right" / "repo")
+    for repo in (first, second):
+        git(repo, "branch", "unit")
+    stores(first)
+    attempt(first, "repo", git(first, "rev-parse", "HEAD^{tree}"))
+    attempt(
+        second, "repo", git(second, "rev-parse", "HEAD^{tree}"), identifier="foreign"
+    )
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("""INSERT INTO runs VALUES ('alien','writer-private',3,'foreign','other-scope','failed',
+                     102,104,108,0,'second-scope')""")
+        db.execute(
+            "INSERT INTO run_facts VALUES ('verify',?,'alien',NULL)",
+            (selection_facts.link_key("foreign"),),
+        )
+        db.commit()
+    cfg = paths.resolve()
+    local = unit_board.observe(cfg, first, now=109)
+    other = unit_board.observe(cfg, second, now=109)
+    assert local["units"][0]["verify_run"]["line"] == "first"
+    assert local["units"][0]["thread"]["line"] == "next", local["units"][0]["thread"]
+    assert other["units"][0]["thread"]["line"] == "other-scope"
+    assert "other-scope" not in json.dumps(local) + unit_board.render(local)
+    assert "first-scope" not in json.dumps(local)
+    assert "next" not in json.dumps(other)
+
+
+def test_later_failure_and_rewound_work_link(tmp_path: Path) -> None:
+    from harness_core import unit_board, work
+
+    repo = init(tmp_path / "repo")
+    git(repo, "switch", "-qc", "feature")
+    commit(repo, "feature")
+    tip = git(repo, "rev-parse", "HEAD^{tree}")
+    git(repo, "switch", "-q", "main")
+    cfg = paths.resolve()
+    stores(repo)
+    attempt(repo, "repo", tip)
+    with work.open_db(cfg, repo, write=True) as db:
+        db.execute(
+            """INSERT INTO work_items(id,title,status,repo,branch,thread_id,created_at,updated_at,last_receipt_id,last_tree_sha)
+            VALUES('W','never-render','submitted','repo','feature','writer-private',80,81,'v1',?)""",
+            (tip,),
+        )
+
+    def read() -> dict[str, Any]:
+        return unit_board.observe(cfg, repo, now=100)
+
+    assert read()["units"][0]["receipts"][0]["ok"]
+    attempt(repo, "repo", tip, identifier="v2", passed=False)
+    result = read()["units"][0]["receipts"]
+    assert len(result) == 1 and result[0]["match"] == "exact" and not result[0]["ok"]
+    # A second branch keeps the old tree in the keyed lookup. Its newer
+    # failed attempt must not remove the first unit's explicit work pointer.
+    git(repo, "branch", "retained", "feature")
+    git(repo, "update-ref", "refs/heads/feature", "main")
+    after = read()
+    assert after["units"][0]["receipts"][0]["match"] == "different"
+    assert not after["units"][1]["receipts"][0]["ok"]
+    assert not any(i["reason"] == "component_unknown" for i in after["unknowns"])
+    assert any(i["reason"] == "linked_tree_differs" for i in after["unknowns"])
+
+
+@pytest.mark.parametrize("event", ["moved", "unreadable", "failed_initial"])
+def test_changed_pin_keeps_captured_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    from harness_core import parity, radar, unit_board
+
+    root = tmp_path / "space"
+    first = init(root / "left" / "lib")
+    second = init(root / "right" / "lib")
+    for repo in (first, second):
+        git(repo, "switch", "-qc", "feature")
+        commit(repo, "feature")
+        git(repo, "switch", "-q", "main")
+        attempt(
+            root,
+            repo.relative_to(root).as_posix(),
+            git(repo, "rev-parse", "feature^{tree}"),
+            identifier=repo.parent.name,
+        )
+
+    # Discovery currently stops at direct children. Exercise deeper canonical
+    # keys here without changing the product's discovery policy.
+    def members(_root: Path) -> list[Path]:
+        return [first, second]
+
+    monkeypatch.setattr(radar, "discover_repos", members)
+    read = parity.ref_inventory
+    pins = 0
+
+    def move(
+        repo: Path, inventory: bytes | None = None
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        nonlocal pins
+        if repo == first:
+            pins += 1
+            if (event == "failed_initial" and pins == 1) or (
+                event == "unreadable" and pins == 2
+            ):
+                raise OSError
+            if pins == 2:
+                git(repo, "update-ref", "refs/heads/feature", "main")
+        return read(repo, inventory)
+
+    monkeypatch.setattr(parity, "ref_inventory", move)
+    report = unit_board.observe(paths.resolve(), root)
+    assert [i["scope"] for i in report["unknowns"] if i["field"] == "inventory"] == [
+        "repo/left/lib"
+    ]
+    unchanged = next(r for r in report["units"] if r["repo"] == "right/lib")
+    assert unchanged["ahead"] == 1 and unchanged["receipts"][0]["match"] == "exact"
+    if event != "failed_initial":
+        changed = next(r for r in report["units"] if r["repo"] == "left/lib")
+        assert (
+            changed["merge"] is None
+            and changed["ahead"] is None
+            and changed["receipts"] == []
+        )
+
+
+def test_unlinked_claim_never_uses_global_thread_id(tmp_path: Path) -> None:
+    from harness_core import radar, unit_board
+
+    root = init(tmp_path / "repo")
+    stores(root)
+    cfg = paths.resolve()
+    with radar.open_db(cfg, root, write=True) as db:
+        db.execute(
+            """INSERT INTO claims(path,thread_id,claimed_at,updated_at,checkout)
+        VALUES('a','writer-private',90,99,?)""",
+            (str(root),),
+        )
+    report = unit_board.observe(cfg, root, now=100)
+    row = report["units"][0]
+    assert row["kind"] == "claim" and row["thread"]["role"] == "claimant"
+    assert set(row["thread"]) == {"ref", "role"}
+    assert any(i["reason"] == "run_scope_unproven" for i in report["unknowns"])
+
+
+@pytest.mark.parametrize("count", [1, 1000])
+def test_one_lookup_per_distinct_participant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    import sqlite3
+
+    from harness_core import unit_board, work
+
+    root = init(tmp_path / "repo")
+    cfg = paths.resolve()
+    git(
+        root,
+        "update-ref",
+        "--stdin",
+        data="".join(f"update refs/heads/topic{i} HEAD\n" for i in range(count)),
+    )
+    tree = git(root, "rev-parse", "HEAD^{tree}")
+    attempt(root, "repo", tree)
+    with work.open_db(cfg, root, write=True) as db:
+        db.execute(
+            """WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
+            INSERT INTO work_items(id,thread_id,repo,branch,last_tree_sha,status,title,created_at,updated_at)
+            SELECT 'w'||i,'writer-private','repo','topic'||i,'unused','in_progress','fixture',1,1 FROM n""",
+            (count,),
+        )
+        db.execute(
+            """INSERT INTO work_items(id,thread_id,repo,branch,last_tree_sha,status,title,created_at,updated_at)
+            VALUES('closed','writer-private','repo','topic0',?,'landed','fixture',1,1)""",
+            (tree,),
+        )
+    steps: list[int] = []
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        if str(work.db_path(cfg, root)) in str(args[0]):
+            db.set_trace_callback(statements.append)
+            db.set_progress_handler(lambda: steps.append(1), 100)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    board = unit_board.observe(cfg, root)
+    assert board["work_count"] == count + 1 and len(board["units"]) == count
+    assert {w["id"] for w in board["units"][0]["work"]} == {"w0", "closed"}
+    # One active read and one terminal read at either size. The former
+    # per-tip scan took over 110,000 callbacks for the shared verifier.
+    assert sum("work_items" in q and "SELECT" in q for q in statements) == 2
+    assert 0 < len(steps) < 10000
+
+
+def test_scratch_missing_between_preflight_and_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import merge_preview, unit_board
+
+    root = init(tmp_path / "repo")
+    git(root, "branch", "unit")
+    scratch = tmp_path / "swept"
+    scratch.mkdir()
+    monkeypatch.setattr(merge_preview, "SCRATCH_ROOT", scratch)
+    popen = subprocess.Popen
+
+    def race(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        if any(str(arg).endswith("_preview_worker.py") for arg in args[0]):
+            scratch.rmdir()
+        return popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", race)
+    result = unit_board.observe(paths.resolve(), root)
+    assert result["units"][0]["merge"] is None
+    assert any(i["reason"] == "scratch_missing" for i in result["unknowns"])
+    assert "scratch directory is missing" in unit_board.render(result)
+
+
+def test_unproven_or_competing_workspace_hashes(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from harness_core import selection, selection_facts
+
+    root = init(tmp_path / "repo")
+    stores(root)
+    with closing(sqlite3.connect(selection.db_path())) as db:
+        db.execute("""INSERT INTO runs VALUES ('alien','writer-private',3,'foreign','other-scope','failed',
+                     102,104,108,0,'second-scope')""")
+        db.execute(
+            "INSERT INTO run_facts VALUES ('verify',?,'alien',NULL)",
+            (selection_facts.link_key("foreign"),),
+        )
+        db.commit()
+        threads = {"writer-private"}
+        _, latest, observed, _ = selection.read_unit_runs(
+            threads, {("verify", "v1"), ("verify", "foreign")}
+        )
+        assert latest == {} and len(observed) == 2
+        db.execute("UPDATE runs SET workspace_hash=NULL WHERE run_id='earlier'")
+        db.commit()
+        _, latest, observed, _ = selection.read_unit_runs(threads, {("verify", "v1")})
+        assert latest == {} and observed["verify", "v1"]["line"] == "first"
+
+
+def test_preview_directory_disappears_during_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import merge_preview, unit_board
+
+    root = init(tmp_path / "repo")
+    git(root, "branch", "unit")
+    scratch = tmp_path / "isolated"
+    scratch.mkdir()
+    monkeypatch.setattr(merge_preview, "SCRATCH_ROOT", scratch)
+    # Even successful Git output must not survive the loss of the private
+    # directory before the worker can finish its observation.
+    shim(
+        root,
+        monkeypatch,
+        """  "$REAL_GIT" "$@" || exit $?
+  rmdir "$GIT_OBJECT_DIRECTORY" || exit 1
+  exit 0""",
+    )
+    result = unit_board.observe(paths.resolve(), root)
+    assert result["units"][0]["merge"] is None
+    assert any(i["reason"] == "scratch_unavailable" for i in result["unknowns"])
+    assert not list(scratch.iterdir())

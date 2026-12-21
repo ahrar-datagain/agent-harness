@@ -13,6 +13,8 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import OID, git, oid
 from harness_core.processes import finish_group
 
+SCRATCH_ROOT = Path("/dev/shm")
+
 
 class GitControls:
     """One invocation's effective config, shared by checkout status and preview."""
@@ -135,7 +137,9 @@ def previews(
     command = ["git", *argv]
     if workspace is not None:
         try:
-            scratch = parity.checked_path(Path("/dev/shm"))
+            scratch = parity.checked_path(SCRATCH_ROOT, allow_missing=True)
+            if not scratch.exists():
+                return unavailable("scratch_missing")
             if (
                 not scratch.is_dir()
                 or scratch.is_relative_to(workspace)
@@ -153,6 +157,7 @@ def previews(
                 str(os.getpid()),
                 radar.workspace_id(workspace),
                 str(timeout),
+                str(scratch),
                 *argv,
             ]
         except OSError, HarnessError:
@@ -176,6 +181,8 @@ def previews(
                 finish_group(child)
             if child.returncode == 124:
                 return unavailable("merge_timeout")
+            if child.returncode == 3 and workspace is not None:
+                return unavailable("scratch_missing")
             if child.returncode == 2 and workspace is not None:
                 return unavailable("scratch_unavailable")
             if child.returncode:
