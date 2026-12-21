@@ -1174,8 +1174,8 @@ def test_the_landing_path_says_why_a_code_review_does_not_count(
 _CRITERION = {"code": "AC-1", "text": "Verify the result", "proof_class": "test"}
 _REFUSAL = {"waive": "self_waiver_rejected", "weaken": "contract_weakening_rejected"}
 _WHO_MAY_APPROVE = {
-    "approver": "someone_who_never_owned_this_item_or_wrote_its_contract",
-    "qualifies": "a_fresh_independent_reviewer_always_does",
+    "approver": "a_thread_that_has_not_worked_on_this_item_in_any_role",
+    "qualifies": "a_reviewer_or_evaluator_that_only_judged_it_or_another_lead",
 }
 
 
@@ -1238,11 +1238,8 @@ def test_a_party_is_every_id_recorded_for_it_on_the_item(
         _approve(cfg, tmp_path, alone, wid, action)
     assert refused.value.code == _REFUSAL[action]
     # The refusal names the role, says it may be an earlier one, and who may approve.
-    assert refused.value.detail["caller_was"] == (
-        "item_owner_now_or_earlier"
-        if role == "owner"
-        else "contract_author_now_or_earlier"
-    )
+    assert refused.value.detail["caller_was"] == "recorded_on_this_item"
+    assert refused.value.detail["caller_roles"] == role
     assert _WHO_MAY_APPROVE.items() <= refused.value.detail.items()
     # At the command a person reads the sentence and a script reads the tokens.
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1256,14 +1253,14 @@ def test_a_party_is_every_id_recorded_for_it_on_the_item(
     assert harness_cli.main(command) == 1
     said = capsys.readouterr().out
     assert f"code={_REFUSAL[action]}" in said
-    assert f"caller_was={refused.value.detail['caller_was']}" in said
+    assert f"caller_roles={role}" in said
     assert said.strip().endswith(work.approver_remedy(refused.value))
-    assert "under one of its IDs" in said
-    assert "A fresh independent reviewer always qualifies." in said
+    assert f"now or earlier, under one of its IDs, as: {role}." in said
+    assert "a thread that has not worked on this item in any role" in said
     assert harness_cli.main([*command, "--json"]) == 1
     told = json.loads(capsys.readouterr().out)
     assert told["code"] == _REFUSAL[action] and not told["ok"]
-    assert told["caller_was"] == refused.value.detail["caller_was"]
+    assert told["caller_roles"] == role
     assert _WHO_MAY_APPROVE.items() <= told.items()
     assert told["hint"] == work.approver_remedy(refused.value)
     stored = radar.Actor("host", "codex", True) if role == "owner" else WRITER
@@ -1271,7 +1268,7 @@ def test_a_party_is_every_id_recorded_for_it_on_the_item(
     assert (
         spec["generation"] == 1 and spec["criteria"][0]["derived_status"] == "pending"
     )
-    # A thread recorded in neither role approves, as before.
+    # A thread that has not worked on the item approves, as before.
     assert _approve(cfg, tmp_path, radar.Actor("lead", "claude", True), wid, action)
 
 
@@ -1304,12 +1301,12 @@ def test_whoever_once_wrote_the_contract_is_refused_later_and_told_who_may_appro
                 allow_cross_thread=True,
             )
         assert refused.value.code == _REFUSAL[action]
-        told = {"caller_was": "contract_author_now_or_earlier", **_WHO_MAY_APPROVE}
+        told = {"caller_roles": "contract", **_WHO_MAY_APPROVE}
         assert told.items() <= refused.value.detail.items()
-        assert "wrote a generation of the item's contract, now or earlier" in (
+        assert "now or earlier, under one of its IDs, as: contract." in (
             work.approver_remedy(refused.value)
         )
-    # A fresh independent reviewer always qualifies.
+    # A thread that has not worked on the item always qualifies.
     fresh = radar.Actor("fresh-reviewer", "antigravity", True)
     assert work.grant_waiver(
         cfg, tmp_path, fresh, work_id=wid, criterion_code="AC-2", reason="Exception"
@@ -1352,8 +1349,8 @@ def test_an_item_from_an_older_store_keeps_its_parties_and_its_approver(
     with pytest.raises(HarnessError) as refused:
         _approve(cfg, tmp_path, again, wid, action)
     assert refused.value.code == _REFUSAL[action]
-    assert refused.value.detail["caller_was"] == "item_owner_now_or_earlier"
-    # The approver the item was waiting for is recorded in neither role: as before.
+    assert refused.value.detail["caller_roles"] == "owner"
+    # The approver the item was waiting for is recorded in no role: as before.
     assert _approve(cfg, tmp_path, radar.Actor("lead", "claude", True), wid, action)
 
 
@@ -1394,11 +1391,166 @@ def test_the_approver_check_reads_once_however_many_ids_are_recorded(
     with work.open_db(cfg, tmp_path, write=True) as db:
         db.executemany(
             "INSERT INTO work_producers(work_id,thread_id,provider,model,role) VALUES(?,?,?,?,?)",
-            [(wid, f"alias-{i}", "codex", "", "owner") for i in range(1_000)],
+            [(wid, f"alias-{i}", "codex", "", "prover") for i in range(1_000)],
         )
     assert measure(700) == one
-    # Any of the thousand is the owner, under whichever ID it comes back.
+    # Any of the thousand has a hand in the item, under whichever ID it comes back.
     with pytest.raises(HarnessError, match="self_waiver_rejected"):
         _approve(cfg, tmp_path, radar.Actor("alias-999", "codex", True), wid, "waive")
     with pytest.raises(HarnessError, match="self_waiver_rejected"):
         _approve(cfg, tmp_path, radar.Actor("", "codex", False), wid, "waive")
+
+
+def _lead_item(cfg: paths.HarnessPaths, ws: Path, lead: radar.Actor) -> str:
+    """An item the lead opened: the lead is its owner and the author of its contract."""
+    wid = work.start_work(cfg, ws, lead, title="Example", offline=True)["item"]["id"]
+    work.define_contract(cfg, ws, lead, work_id=wid, criteria=[_CRITERION])
+    return wid
+
+
+@pytest.mark.parametrize("action", ["waive", "weaken"])
+def test_whoever_proved_an_item_someone_else_opened_cannot_approve_for_it(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    action: str,
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    # The writer did the work and recorded a proof that failed. It is the item's prover.
+    work.record_proof_attempt(
+        cfg,
+        tmp_path,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        candidate_sha="a" * 40,
+        note="Totals do not match",
+        ok=False,
+        allow_cross_thread=True,
+    )
+    # It can neither waive its own failing proof nor replace the contract with a weaker one.
+    with pytest.raises(HarnessError) as refused:
+        _approve(cfg, tmp_path, WRITER, wid, action)
+    assert refused.value.code == _REFUSAL[action]
+    told = {
+        "caller_was": "recorded_on_this_item",
+        "caller_roles": "prover",
+        **_WHO_MAY_APPROVE,
+    }
+    assert told.items() <= refused.value.detail.items()
+    said = work.approver_remedy(refused.value)
+    assert "under one of its IDs, as: prover." in said
+    assert "a thread that has not worked on this item in any role" in said
+    # Neither can the lead that opened it. A third thread must.
+    with pytest.raises(HarnessError) as lead_refused:
+        _approve(cfg, tmp_path, lead, wid, action)
+    assert lead_refused.value.detail["caller_roles"] == "contract.owner"
+    spec = work.get_contract_spec(cfg, tmp_path, lead, work_id=wid)
+    assert spec["generation"] == 1 and spec["criteria"][0]["required"]
+    assert _approve(
+        cfg, tmp_path, radar.Actor("other-lead", "claude", True), wid, action
+    )
+
+
+@pytest.mark.parametrize(
+    "role", ["verifier", "capture", "submitter", "a_role_added_later"]
+)
+def test_any_recorded_role_is_a_hand_in_the_item(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None, role: str
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    helper = radar.Actor("helper", "codex", True)
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "INSERT INTO work_producers(work_id,thread_id,provider,model,role) VALUES(?,?,?,?,?)",
+            (wid, helper.thread_id, helper.provider, "", role),
+        )
+    for action in ("waive", "weaken"):
+        with pytest.raises(HarnessError) as refused:
+            _approve(cfg, tmp_path, helper, wid, action)
+        assert refused.value.code == _REFUSAL[action]
+        assert refused.value.detail["caller_roles"] == role
+    # The same set is the one whose passes clear nothing for the item.
+    assert helper.thread_id in work.item_hands(cfg, tmp_path, wid)
+
+
+def test_a_role_added_later_is_refused_as_approver_and_its_pass_clears_nothing(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
+) -> None:
+    # The approver check and the rule for the pass that clears a rejection read one set.
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    helper = radar.Actor("helper", "codex", True)
+    # A code review asks for changes on the item's tree. The helper, assigned to review
+    # that tree for someone else, passes it later.
+    receipts.save_review_receipt(
+        cfg,
+        tmp_path,
+        REVIEWER,
+        fingerprint=FP,
+        author_provider=WRITER.provider,
+        reviewer_provider=REVIEWER.provider,
+        reviewer_model="model-a",
+        reviewer_thread=REVIEWER.thread_id,
+        verdict="changes_requested",
+    )
+    assignment = _assign(cfg, tmp_path, "review", {})
+    _verdict(cfg, tmp_path, "review", {}, assignment["dispatch_id"], reviewer=helper)
+
+    def standing() -> list[str]:
+        decided = work.evaluate_completion_decision(
+            cfg,
+            tmp_path,
+            lead,
+            work_id=wid,
+            expected_repo=FP.repo,
+            expected_tree_sha=FP.tree_sha,
+        )
+        return [r for r in decided["reasons"] if r.startswith("evaluation_rejected:")]
+
+    # The helper has no hand in the item: its pass clears the rejection for it.
+    assert not standing()
+    # A later build records a kind of taking part that this one has no name for.
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "INSERT INTO work_producers(work_id,thread_id,provider,model,role) VALUES(?,?,?,?,?)",
+            (wid, helper.thread_id, helper.provider, "", "a_role_added_later"),
+        )
+    # Without a code change the same pass clears nothing for the item ...
+    assert len(standing()) == 1
+    # ... and the helper cannot approve a waiver or a weaker contract for it.
+    for action in ("waive", "weaken"):
+        with pytest.raises(HarnessError) as refused:
+            _approve(cfg, tmp_path, helper, wid, action)
+        assert refused.value.code == _REFUSAL[action]
+        assert refused.value.detail["caller_roles"] == "a_role_added_later"
+
+
+def test_an_evaluator_that_only_judged_the_item_may_approve_for_it(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
+) -> None:
+    lead = radar.Actor("lead", "claude", True)
+    wid = _lead_item(cfg, tmp_path, lead)
+    # The writer records the walkthrough for the item, and so has a hand in it.
+    rec = _capture(cfg, tmp_path, "evaluate", work_id=wid, generation=1)
+    assert WRITER.thread_id in work.item_hands(cfg, tmp_path, wid)
+    # The evaluator judges it. Judging writes no producer row.
+    assignment = _assign(cfg, tmp_path, "evaluate", rec)
+    passed = _verdict(cfg, tmp_path, "evaluate", rec, assignment["dispatch_id"])
+    assert passed["review_verdict"] == "pass"
+    assert REVIEWER.thread_id not in work.item_hands(cfg, tmp_path, wid)
+    # So it qualifies as the approver of a waiver, and approving leaves it an evaluator:
+    # it still has no hand in the item, and its pass still holds.
+    assert _approve(cfg, tmp_path, REVIEWER, wid, "waive")
+    assert REVIEWER.thread_id not in work.item_hands(cfg, tmp_path, wid)
+    assert receipts.is_authenticated_capture_pass(cfg, tmp_path, passed)
+    # Writing the weaker contract is different: it becomes an author of the contract,
+    # and from then on it is a hand in the item like any other.
+    assert _approve(cfg, tmp_path, REVIEWER, wid, "weaken")["generation"] == 2
+    assert REVIEWER.thread_id in work.item_hands(cfg, tmp_path, wid)
+    with pytest.raises(HarnessError) as refused:
+        _approve(cfg, tmp_path, REVIEWER, wid, "waive")
+    assert refused.value.detail["caller_roles"] == "contract"

@@ -2718,24 +2718,31 @@ def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
 
 # What an approver's refusal says. Error text carries tokens only: a script reads the
 # token, and `approver_remedy` gives a person the sentence.
-_APPROVER_WAS: Final = {
-    "item_owner_now_or_earlier": "This caller is, or earlier was, the item's owner under one of its IDs.",
-    "contract_author_now_or_earlier": "This caller wrote a generation of the item's contract, now or earlier, under one of its IDs.",
-    "item_owner_and_contract_author_now_or_earlier": "This caller owned the item and wrote a generation of its contract, now or earlier, under one of its IDs.",
-    "a_caller_without_a_thread_id": "This caller has no thread ID.",
-}
+_NO_THREAD: Final = "a_caller_without_a_thread_id"
 _APPROVER_REMEDY: Final = {
-    "approver": "someone_who_never_owned_this_item_or_wrote_its_contract",
-    "qualifies": "a_fresh_independent_reviewer_always_does",
+    "approver": "a_thread_that_has_not_worked_on_this_item_in_any_role",
+    "qualifies": "a_reviewer_or_evaluator_that_only_judged_it_or_another_lead",
 }
 
 
 def approver_remedy(error: HarnessError) -> str:
-    """The sentence for a refused approver: what the caller was found to be, and who may approve."""
-    was = _APPROVER_WAS.get(str(error.detail.get("caller_was")), "")
+    """The sentence for a refused approver: what the caller is recorded as, and who may approve."""
+    roles = str(error.detail.get("caller_roles") or "")
+    if roles:
+        was = (
+            "This caller is recorded on this item, now or earlier, under one of its IDs,"
+            f" as: {roles.replace('.', ', ')}."
+        )
+    else:
+        was = (
+            "This caller has no thread ID."
+            if error.detail.get("caller_was") == _NO_THREAD
+            else ""
+        )
     return (
-        f"{was} A waiver or a weaker contract needs an approver that never owned this "
-        "item and never wrote its contract. A fresh independent reviewer always qualifies."
+        f"{was} A waiver or a weaker contract needs a thread that has not worked on this"
+        " item in any role: the group's reviewer, an evaluator that only judged it, or"
+        " another lead."
     ).strip()
 
 
@@ -2743,8 +2750,9 @@ def _item_parties(conn: sqlite3.Connection, wid: str) -> set[tuple[str, str]]:
     """Every ID ever recorded for anyone with a hand in the item, with the role it had.
 
     A party is every ID recorded for it on this item. An item from before producer rows
-    has only its stored owner and contract authors, and they count too. One read, inside
-    the caller's transaction, however many IDs there are.
+    has only its stored owner and contract authors, and they count too: a role that was
+    never recorded cannot be known. One read, inside the caller's transaction, however
+    many IDs there are.
     """
     produced = (
         "SELECT thread_id, role FROM work_producers WHERE work_id=?1 UNION "
@@ -2778,24 +2786,22 @@ def _approver_conflict(
 ) -> dict[str, str]:
     """Why this caller cannot approve a waiver or a weaker contract for the item. Empty when it can.
 
-    The approver has had no hand in the item: it never owned it and never wrote a
-    generation of its contract, under any ID (`_item_parties`).
+    The approver has had no hand in the item under any ID, in any role
+    (`_item_parties`): the same set whose passes clear nothing for the item.
     """
     ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
     if not ids:
-        return {"caller_was": "a_caller_without_a_thread_id", **_APPROVER_REMEDY}
-    roles = {
-        role
-        for thread, role in _item_parties(conn, wid)
-        if thread in ids and role in ("owner", "contract")
-    }
+        return {"caller_was": _NO_THREAD, **_APPROVER_REMEDY}
+    roles = sorted({role for thread, role in _item_parties(conn, wid) if thread in ids})
     if not roles:
         return {}
-    was = {
-        frozenset({"owner"}): "item_owner_now_or_earlier",
-        frozenset({"contract"}): "contract_author_now_or_earlier",
-    }.get(frozenset(roles), "item_owner_and_contract_author_now_or_earlier")
-    return {"caller_was": was, **_APPROVER_REMEDY}
+    said = ".".join(roles)
+    return {
+        "caller_was": "recorded_on_this_item",
+        # Error text carries tokens only. Roles are short names written by this module.
+        "caller_roles": said if len(said) <= 64 else "several_roles",
+        **_APPROVER_REMEDY,
+    }
 
 
 def define_contract(
@@ -2990,8 +2996,8 @@ def define_contract(
 
         # Anti-weakening guard (runtime-actor enforced!):
         # Whenever the previous generation has ANY required criteria or invariants, ONLY a distinct
-        # runtime actor (never an owner of the item or an author of any generation of its contract,
-        # under any ID, and never a free-text `--approved-by` string from the author's own thread!)
+        # runtime actor (never anyone with a hand in the item under any ID, in any role, and
+        # never a free-text `--approved-by` string from the author's own thread!)
         # may remove, make optional, rewrite text, downgrade `proof_class`, or remove/alter invariants.
         conflict = _approver_conflict(conn, actor, wid)
         is_distinct_approver_actor = not conflict
@@ -3761,8 +3767,8 @@ def grant_waiver(
 ) -> dict[str, Any]:
     """Record an expiring, revocable waiver executed by a DISTINCT runtime approver thread.
 
-    Free-text `--approved-by` NEVER authorizes a waiver from the item owner's or contract author's
-    own thread; waivers are also excluded from `certified=True` completion status.
+    Free-text `--approved-by` NEVER authorizes a waiver from a thread that has worked on the
+    item in any role; waivers are also excluded from `certified=True` completion status.
     """
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
