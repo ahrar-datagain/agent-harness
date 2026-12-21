@@ -2639,11 +2639,60 @@ def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
     raise HarnessError("invalid_reference_kind", detail={"kind": kind})
 
 
-def _independent_approver(actor: radar.Actor, owner: str, author: str) -> bool:
-    """An owner or contract author cannot become the approver by switching ID."""
-    return bool(actor.thread_id.strip()) and radar.actor_ids(actor).isdisjoint(
-        (owner, author)
-    )
+# What an approver's refusal says. Error text carries tokens only: a script reads the
+# token, and `approver_remedy` gives a person the sentence.
+_APPROVER_WAS: Final = {
+    "item_owner_now_or_earlier": "This caller is, or earlier was, the item's owner under one of its IDs.",
+    "contract_author_now_or_earlier": "This caller wrote a generation of the item's contract, now or earlier, under one of its IDs.",
+    "item_owner_and_contract_author_now_or_earlier": "This caller owned the item and wrote a generation of its contract, now or earlier, under one of its IDs.",
+    "a_caller_without_a_thread_id": "This caller has no thread ID.",
+}
+_APPROVER_REMEDY: Final = {
+    "approver": "someone_who_never_owned_this_item_or_wrote_its_contract",
+    "qualifies": "a_fresh_independent_reviewer_always_does",
+}
+
+
+def approver_remedy(error: HarnessError) -> str:
+    """The sentence for a refused approver: what the caller was found to be, and who may approve."""
+    was = _APPROVER_WAS.get(str(error.detail.get("caller_was")), "")
+    return (
+        f"{was} A waiver or a weaker contract needs an approver that never owned this "
+        "item and never wrote its contract. A fresh independent reviewer always qualifies."
+    ).strip()
+
+
+def _approver_conflict(
+    conn: sqlite3.Connection, actor: radar.Actor, wid: str
+) -> dict[str, str]:
+    """Why this caller cannot approve a waiver or a weaker contract for the item. Empty when it can.
+
+    A party is every ID ever recorded for it on this item. The approver has had no hand
+    in the item: it never owned it and never wrote a generation of its contract, under
+    any ID. An item from before producer rows has only its stored owner and author
+    threads, and they count too. One read, inside the caller's transaction.
+    """
+    ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
+    if not ids:
+        return {"caller_was": "a_caller_without_a_thread_id", **_APPROVER_REMEDY}
+    roles = {
+        str(role)
+        for thread, role in conn.execute(
+            """SELECT thread_id, role FROM work_producers
+                WHERE work_id=?1 AND role IN ('owner','contract')
+               UNION SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
+               UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
+            (wid,),
+        )
+        if thread in ids
+    }
+    if not roles:
+        return {}
+    was = {
+        frozenset({"owner"}): "item_owner_now_or_earlier",
+        frozenset({"contract"}): "contract_author_now_or_earlier",
+    }.get(frozenset(roles), "item_owner_and_contract_author_now_or_earlier")
+    return {"caller_was": was, **_APPROVER_REMEDY}
 
 
 def define_contract(
@@ -2838,18 +2887,11 @@ def define_contract(
 
         # Anti-weakening guard (runtime-actor enforced!):
         # Whenever the previous generation has ANY required criteria or invariants, ONLY a distinct
-        # runtime actor (neither the item owner nor the prior contract author — never a free-text
-        # `--approved-by` string from the author's own thread!) may remove, make optional, rewrite
-        # text, downgrade `proof_class`, or remove/alter invariants.
-        prev_author_thread = (
-            str(prev_contract["author_thread"]).strip()
-            if prev_contract is not None
-            else ""
-        )
-        item_owner_thread = str(item.get("thread_id") or "").strip()
-        is_distinct_approver_actor = _independent_approver(
-            actor, item_owner_thread, prev_author_thread
-        )
+        # runtime actor (never an owner of the item or an author of any generation of its contract,
+        # under any ID, and never a free-text `--approved-by` string from the author's own thread!)
+        # may remove, make optional, rewrite text, downgrade `proof_class`, or remove/alter invariants.
+        conflict = _approver_conflict(conn, actor, wid)
+        is_distinct_approver_actor = not conflict
         if not is_distinct_approver_actor:
             for old_c in prev_criteria:
                 if not old_c["required"]:
@@ -2859,6 +2901,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "code": old_c["code"],
                             "hint": "Cannot remove or mark optional an existing required criterion from the authoring thread; a distinct approver thread must revise the contract.",
                         },
@@ -2869,6 +2912,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "code": old_c["code"],
                             "old_proof_class": old_c["proof_class"],
                             "new_proof_class": new_c["proof_class"],
@@ -2879,6 +2923,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "code": old_c["code"],
                             "hint": "Cannot rewrite existing required criterion text from the authoring thread; add a new criterion or have a distinct approver thread revise it.",
                         },
@@ -2890,6 +2935,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "code": old_c["code"],
                             "invariant_id": old_c["invariant_id"],
                             "hint": "Cannot drop or alter required criterion invariant_id from the authoring thread.",
@@ -2899,6 +2945,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "code": old_c["code"],
                             "route": old_c["route"],
                             "hint": "Cannot drop or alter required criterion route from the authoring thread.",
@@ -2922,6 +2969,7 @@ def define_contract(
                     raise HarnessError(
                         "contract_weakening_rejected",
                         detail={
+                            **conflict,
                             "invariant_id": old_inv["id"],
                             "hint": "Cannot remove or alter an existing invariant from the authoring thread.",
                         },
@@ -3636,25 +3684,9 @@ def grant_waiver(
         gen = int(item.get("active_contract_gen", 0))
         if gen <= 0:
             raise HarnessError("work_contract_missing", detail={"work_id": wid})
-        contract_row = conn.execute(
-            "SELECT author_thread FROM work_contracts WHERE work_id = ? AND generation = ?",
-            (wid, gen),
-        ).fetchone()
-        contract_author = (
-            str(contract_row["author_thread"]).strip()
-            if contract_row is not None
-            else ""
-        )
-        item_owner = str(item.get("thread_id") or "").strip()
-        if require_independent and not _independent_approver(
-            actor, item_owner, contract_author
-        ):
-            raise HarnessError(
-                "self_waiver_rejected",
-                detail={
-                    "hint": "Waivers must be executed from a distinct approver thread (neither item owner nor contract author)."
-                },
-            )
+        conflict = _approver_conflict(conn, actor, wid) if require_independent else {}
+        if conflict:
+            raise HarnessError("self_waiver_rejected", detail=conflict)
         recorded_approver = (
             f"{actor.thread_id}:{clean_label}"
             # harness: allow-raw-thread-equality Avoid repeating the name in the display label after approval.

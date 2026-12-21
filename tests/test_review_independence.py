@@ -1169,3 +1169,236 @@ def test_the_landing_path_says_why_a_code_review_does_not_count(
     ]
     assert "recorded before independence checks" in line
     assert "request a new review" in line and "same provider" not in line
+
+
+_CRITERION = {"code": "AC-1", "text": "Verify the result", "proof_class": "test"}
+_REFUSAL = {"waive": "self_waiver_rejected", "weaken": "contract_weakening_rejected"}
+_WHO_MAY_APPROVE = {
+    "approver": "someone_who_never_owned_this_item_or_wrote_its_contract",
+    "qualifies": "a_fresh_independent_reviewer_always_does",
+}
+
+
+def _approval_item(
+    cfg: paths.HarnessPaths, ws: Path, role: str, party: radar.Actor
+) -> str:
+    owner = party if role == "owner" else WRITER
+    author = party if role == "contract" else WRITER
+    wid = work.start_work(cfg, ws, owner, title="Example", offline=True)["item"]["id"]
+    work.define_contract(
+        cfg, ws, author, work_id=wid, criteria=[_CRITERION], allow_cross_thread=True
+    )
+    return wid
+
+
+def _approve(
+    cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor, wid: str, action: str
+) -> dict[str, Any]:
+    if action == "waive":
+        return work.grant_waiver(
+            cfg,
+            ws,
+            actor,
+            work_id=wid,
+            criterion_code="AC-1",
+            reason="Exception",
+            approved_by=actor.thread_id,
+        )
+    return work.define_contract(
+        cfg,
+        ws,
+        actor,
+        work_id=wid,
+        criteria=[{**_CRITERION, "required": False}],
+        replace=True,
+        allow_cross_thread=True,
+    )
+
+
+@pytest.mark.parametrize("role", ["owner", "contract"])
+@pytest.mark.parametrize("action", ["waive", "weaken"])
+def test_a_party_is_every_id_recorded_for_it_on_the_item(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    role: str,
+    action: str,
+) -> None:
+    # Opened from a shell that had the host's ID and the provider's own: the host's is stored.
+    assert aliased_actor.thread_id == "host"
+    wid = _approval_item(cfg, tmp_path, role, aliased_actor)
+    # The same author, later, in a shell that has only the provider's own ID.
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    alone = radar.current_actor()
+    assert radar.actor_ids(alone) == {"native"}
+    with pytest.raises(HarnessError) as refused:
+        _approve(cfg, tmp_path, alone, wid, action)
+    assert refused.value.code == _REFUSAL[action]
+    # The refusal names the role, says it may be an earlier one, and who may approve.
+    assert refused.value.detail["caller_was"] == (
+        "item_owner_now_or_earlier"
+        if role == "owner"
+        else "contract_author_now_or_earlier"
+    )
+    assert _WHO_MAY_APPROVE.items() <= refused.value.detail.items()
+    # At the command a person reads the sentence and a script reads the tokens.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    command = ["work", "waive", wid, "--ac", "AC-1", "--reason", "Exception"]
+    if action == "weaken":
+        command = ["work", "spec", wid, "--ac", "AC-1|test|Verify the result"]
+        command += ["--optional", "--replace", "--allow-cross-thread"]
+    command += ["--workspace", str(tmp_path)]
+    assert harness_cli.main(command) == 1
+    said = capsys.readouterr().out
+    assert f"code={_REFUSAL[action]}" in said
+    assert f"caller_was={refused.value.detail['caller_was']}" in said
+    assert said.strip().endswith(work.approver_remedy(refused.value))
+    assert "under one of its IDs" in said
+    assert "A fresh independent reviewer always qualifies." in said
+    assert harness_cli.main([*command, "--json"]) == 1
+    told = json.loads(capsys.readouterr().out)
+    assert told["code"] == _REFUSAL[action] and not told["ok"]
+    assert told["caller_was"] == refused.value.detail["caller_was"]
+    assert _WHO_MAY_APPROVE.items() <= told.items()
+    assert told["hint"] == work.approver_remedy(refused.value)
+    stored = radar.Actor("host", "codex", True) if role == "owner" else WRITER
+    spec = work.get_contract_spec(cfg, tmp_path, stored, work_id=wid)
+    assert (
+        spec["generation"] == 1 and spec["criteria"][0]["derived_status"] == "pending"
+    )
+    # A thread recorded in neither role approves, as before.
+    assert _approve(cfg, tmp_path, radar.Actor("lead", "claude", True), wid, action)
+
+
+def test_whoever_once_wrote_the_contract_is_refused_later_and_told_who_may_approve(
+    cfg: paths.HarnessPaths, tmp_path: Path, isolated_agent_environment: None
+) -> None:
+    owner = radar.Actor("owner", "codex", True)
+    lead = radar.Actor("lead", "claude", True)
+    wid = _approval_item(cfg, tmp_path, "owner", owner)
+    # The lead approves a weaker contract. It is now an author of generation 2.
+    assert _approve(cfg, tmp_path, lead, wid, "weaken")["generation"] == 2
+    # The owner writes generation 3 and weakens nothing.
+    later = {"code": "AC-2", "text": "Check the totals", "proof_class": "test"}
+    work.define_contract(cfg, tmp_path, owner, work_id=wid, criteria=[later])
+    for action in ("waive", "weaken"):
+        with pytest.raises(HarnessError) as refused:
+            work.grant_waiver(
+                cfg,
+                tmp_path,
+                lead,
+                work_id=wid,
+                criterion_code="AC-2",
+                reason="Exception",
+            ) if action == "waive" else work.define_contract(
+                cfg,
+                tmp_path,
+                lead,
+                work_id=wid,
+                criteria=[{**later, "required": False}],
+                allow_cross_thread=True,
+            )
+        assert refused.value.code == _REFUSAL[action]
+        told = {"caller_was": "contract_author_now_or_earlier", **_WHO_MAY_APPROVE}
+        assert told.items() <= refused.value.detail.items()
+        assert "wrote a generation of the item's contract, now or earlier" in (
+            work.approver_remedy(refused.value)
+        )
+    # A fresh independent reviewer always qualifies.
+    fresh = radar.Actor("fresh-reviewer", "antigravity", True)
+    assert work.grant_waiver(
+        cfg, tmp_path, fresh, work_id=wid, criterion_code="AC-2", reason="Exception"
+    )
+
+
+@pytest.mark.parametrize("rows", ["kept", "none"])
+@pytest.mark.parametrize("action", ["waive", "weaken"])
+def test_an_item_from_an_older_store_keeps_its_parties_and_its_approver(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    aliased_actor: radar.Actor,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: str,
+    action: str,
+) -> None:
+    wid = _approval_item(cfg, tmp_path, "owner", aliased_actor)
+    # The producer table as an earlier build made it, with its rows or with none:
+    # an item from before producer rows has only the stored owner and author threads.
+    db = sqlite3.connect(work.db_path(cfg, tmp_path))
+    try:
+        db.executescript(
+            """CREATE TABLE old(work_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                 provider TEXT NOT NULL, model TEXT NOT NULL, role TEXT NOT NULL,
+                 PRIMARY KEY(work_id,thread_id,provider,model,role)) STRICT;
+               INSERT INTO old SELECT work_id,thread_id,provider,model,role FROM work_producers;
+               DROP TABLE work_producers;
+               ALTER TABLE old RENAME TO work_producers;"""
+        )
+        if rows == "none":
+            db.execute("DELETE FROM work_producers")
+            db.commit()
+    finally:
+        db.close()
+    # With its rows the owner's second ID is known. Without them only the stored thread is.
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    monkeypatch.delenv("CODEX_THREAD_ID" if rows == "none" else "T3CODE_THREAD_ID")
+    again = radar.current_actor()
+    assert radar.actor_ids(again) == {"host" if rows == "none" else "native"}
+    with pytest.raises(HarnessError) as refused:
+        _approve(cfg, tmp_path, again, wid, action)
+    assert refused.value.code == _REFUSAL[action]
+    assert refused.value.detail["caller_was"] == "item_owner_now_or_earlier"
+    # The approver the item was waiting for is recorded in neither role: as before.
+    assert _approve(cfg, tmp_path, radar.Actor("lead", "claude", True), wid, action)
+
+
+def test_the_approver_check_reads_once_however_many_ids_are_recorded(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    isolated_agent_environment: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wid = _approval_item(cfg, tmp_path, "owner", radar.Actor("owner", "codex", True))
+    lead = radar.Actor("lead", "claude", True)
+    connect = sqlite3.connect
+
+    def measure(ttl: int) -> tuple[int, list[str]]:
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            work.grant_waiver(
+                cfg,
+                tmp_path,
+                lead,
+                work_id=wid,
+                criterion_code="AC-1",
+                reason="Exception",
+                ttl_seconds=ttl,
+            )
+        return len(opened), sorted(statements)
+
+    one = measure(600)
+    with work.open_db(cfg, tmp_path, write=True) as db:
+        db.executemany(
+            "INSERT INTO work_producers(work_id,thread_id,provider,model,role) VALUES(?,?,?,?,?)",
+            [(wid, f"alias-{i}", "codex", "", "owner") for i in range(1_000)],
+        )
+    assert measure(700) == one
+    # Any of the thousand is the owner, under whichever ID it comes back.
+    with pytest.raises(HarnessError, match="self_waiver_rejected"):
+        _approve(cfg, tmp_path, radar.Actor("alias-999", "codex", True), wid, "waive")
+    with pytest.raises(HarnessError, match="self_waiver_rejected"):
+        _approve(cfg, tmp_path, radar.Actor("", "codex", False), wid, "waive")

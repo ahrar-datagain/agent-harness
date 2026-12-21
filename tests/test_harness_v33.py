@@ -1939,26 +1939,31 @@ def test_v33_cli_work_spec_prove_waive_context_handoff_and_ui_status(
     capsys.readouterr()
 
     # Waive AC-2 from a distinct runtime approver thread (self-waive is rejected).
-    with pytest.raises(HarnessError) as exc_cli_sw:
-        wf_cli.run_work(
-            [
-                "--workspace",
-                str(ws),
-                "waive",
-                wid,
-                "--ac",
-                "AC-2",
-                "--approved-by",
-                "lead-reviewer",
-                "--reason",
-                "Attempted self-waiver",
-                "--ttl",
-                "1h",
-            ]
-        )
-    assert exc_cli_sw.value.code == "self_waiver_rejected"
+    self_waiver = [
+        "--workspace",
+        str(ws),
+        "waive",
+        wid,
+        "--ac",
+        "AC-2",
+        "--approved-by",
+        "lead-reviewer",
+        "--reason",
+        "Attempted self-waiver",
+        "--ttl",
+        "1h",
+    ]
+    assert wf_cli.run_work(self_waiver) == 1
+    refused = capsys.readouterr().out
+    assert "code=self_waiver_rejected" in refused
+    assert "A fresh independent reviewer always qualifies." in refused
 
+    # The owner under a new host ID is still the owner: its own ID is recorded on the item.
     monkeypatch.setenv("T3CODE_THREAD_ID", "t-cli-approver")
+    assert wf_cli.run_work([*self_waiver, "--allow-cross-thread"]) == 1
+    assert "caller_was=item_owner" in capsys.readouterr().out
+    # The approver is another party: none of its IDs is recorded as owner or contract author.
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-cli-approver")
     rc_waive = wf_cli.run_work(
         [
             "--workspace",

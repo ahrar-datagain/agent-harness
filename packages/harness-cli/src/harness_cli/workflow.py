@@ -1206,6 +1206,19 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     return 0 if report["ok"] else 3
 
 
+def _approver_refused(exc: HarnessError, as_json: bool) -> int:
+    """A person reads the sentence. A script reads the tokens."""
+    if "caller_was" not in exc.detail:
+        raise exc
+    hint = work.approver_remedy(exc)
+    if as_json:
+        tokens = {k: exc.detail.get(k) for k in ("caller_was", "approver", "qualifies")}
+        print(json.dumps({"ok": False, "code": exc.code, **tokens, "hint": hint}))
+    else:
+        print(f"{exc}. {hint}")
+    return 1
+
+
 @private_list.with_report
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
@@ -1729,19 +1742,22 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             else:
                 references_list.append({"kind": "doc", "uri": str(rf).strip()})
 
-        res = work.define_contract(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            criteria=criteria_list,
-            invariants=invariants_list,
-            references=references_list,
-            approved_by=opts.approved_by,
-            source_ref=opts.source_ref,
-            replace=opts.replace,
-            allow_cross_thread=opts.allow_cross_thread,
-        )
+        try:
+            res = work.define_contract(
+                config,
+                ws,
+                actor,
+                work_id=opts.work_id,
+                criteria=criteria_list,
+                invariants=invariants_list,
+                references=references_list,
+                approved_by=opts.approved_by,
+                source_ref=opts.source_ref,
+                replace=opts.replace,
+                allow_cross_thread=opts.allow_cross_thread,
+            )
+        except HarnessError as exc:
+            return _approver_refused(exc, as_json)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
@@ -1810,17 +1826,20 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             )
             return 2
         ttl_s = locks.parse_ttl_seconds(opts.ttl)
-        res = work.grant_waiver(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            criterion_code=opts.ac,
-            approved_by=opts.approved_by,
-            reason=opts.reason,
-            ttl_seconds=ttl_s,
-            allow_cross_thread=opts.allow_cross_thread,
-        )
+        try:
+            res = work.grant_waiver(
+                config,
+                ws,
+                actor,
+                work_id=opts.work_id,
+                criterion_code=opts.ac,
+                approved_by=opts.approved_by,
+                reason=opts.reason,
+                ttl_seconds=ttl_s,
+                allow_cross_thread=opts.allow_cross_thread,
+            )
+        except HarnessError as exc:
+            return _approver_refused(exc, as_json)
         if as_json:
             print(json.dumps(res, indent=2))
         else:
