@@ -2739,29 +2739,55 @@ def approver_remedy(error: HarnessError) -> str:
     ).strip()
 
 
+def _item_parties(conn: sqlite3.Connection, wid: str) -> set[tuple[str, str]]:
+    """Every ID ever recorded for anyone with a hand in the item, with the role it had.
+
+    A party is every ID recorded for it on this item. An item from before producer rows
+    has only its stored owner and contract authors, and they count too. One read, inside
+    the caller's transaction, however many IDs there are.
+    """
+    produced = (
+        "SELECT thread_id, role FROM work_producers WHERE work_id=?1 UNION "
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_producers'"
+        ).fetchone()
+        else ""
+    )
+    return {
+        (str(thread), str(role))
+        for thread, role in conn.execute(
+            f"""{produced}SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
+                UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
+            (wid,),
+        )
+    }
+
+
+def item_hands(
+    config: paths.HarnessPaths, workspace: Path, work_id: str
+) -> frozenset[str]:
+    """Every ID recorded for anyone with a hand in the item: owner, contract author, submitter."""
+    with open_db(config, workspace.resolve()) as conn:
+        if conn is None:
+            return frozenset()
+        return frozenset(thread for thread, _ in _item_parties(conn, work_id.strip()))
+
+
 def _approver_conflict(
     conn: sqlite3.Connection, actor: radar.Actor, wid: str
 ) -> dict[str, str]:
     """Why this caller cannot approve a waiver or a weaker contract for the item. Empty when it can.
 
-    A party is every ID ever recorded for it on this item. The approver has had no hand
-    in the item: it never owned it and never wrote a generation of its contract, under
-    any ID. An item from before producer rows has only its stored owner and author
-    threads, and they count too. One read, inside the caller's transaction.
+    The approver has had no hand in the item: it never owned it and never wrote a
+    generation of its contract, under any ID (`_item_parties`).
     """
     ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
     if not ids:
         return {"caller_was": "a_caller_without_a_thread_id", **_APPROVER_REMEDY}
     roles = {
-        str(role)
-        for thread, role in conn.execute(
-            """SELECT thread_id, role FROM work_producers
-                WHERE work_id=?1 AND role IN ('owner','contract')
-               UNION SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
-               UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
-            (wid,),
-        )
-        if thread in ids
+        role
+        for thread, role in _item_parties(conn, wid)
+        if thread in ids and role in ("owner", "contract")
     }
     if not roles:
         return {}
@@ -4070,6 +4096,7 @@ def evaluate_completion_decision(
             else {}
         )
         latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
+        hands = {thread for thread, _ in _item_parties(conn, wid)}
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -4147,6 +4174,10 @@ def evaluate_completion_decision(
         ):
             refs[kind].append(str(attempt["evidence_ref"]))
     verified = receipts.get_receipts(config, ws, refs["receipt"])
+    # A rejection is evidence about a tree: read for every affected repository and
+    # every kind of verdict, whatever this item's criteria or flags.
+    judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
+    verdicts = receipts.tree_verdicts(config, ws, judged, excluding=hands)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
@@ -4274,6 +4305,7 @@ def evaluate_completion_decision(
                                 _snapshot=walkthroughs[ev_ref],
                                 _history=history,
                                 _runs=runs,
+                                _verdicts=verdicts,
                                 now=ts,
                             )
                         )
@@ -4360,6 +4392,7 @@ def evaluate_completion_decision(
                             require_cross_provider=eff_eval,
                             _snapshot=visuals[ev_ref],
                             _producers=vis_producers,
+                            _verdicts=verdicts,
                             now=ts,
                         )
                         if fresh_v is None:
@@ -4458,12 +4491,16 @@ def evaluate_completion_decision(
             if current and current["repo"] in eff_repo_trees:
                 gate_repo = current["repo"]
                 gate_tree = eff_repo_trees[gate_repo]
+        gate = (
+            gate_repo or str(item.get("repo", "")),
+            gate_tree or str(item.get("last_tree_sha", "")),
+        )
         wt_gate = ui_proof.evaluate_walkthrough_gate(
             config,
             ws,
-            repo_key=gate_repo or str(item.get("repo", "")),
+            repo_key=gate[0],
             expected_repo_commits=commits,
-            tree_sha=gate_tree or str(item.get("last_tree_sha", "")),
+            tree_sha=gate[1],
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=eff_wt,
@@ -4473,6 +4510,8 @@ def evaluate_completion_decision(
             expected_backend_sha=expected_backend_sha,
             expected_deployment_id=expected_deployment_id,
             now=ts,
+            # The gate reads for itself only a tree this decision did not ask about.
+            _verdicts=verdicts if judged.get(gate[0]) == gate[1] else None,
         )
         evaluator_receipt = cast(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
@@ -4480,6 +4519,12 @@ def evaluate_completion_decision(
         if not wt_gate["ok"]:
             reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
 
+    reasons.extend(
+        f"evaluation_rejected: {v.reason()} To close the item as it is:"
+        " `harness work done --unverified-close --reason ...`."
+        for v in verdicts.values()
+        if v.stands
+    )
     ok = len(reasons) == 0
     certified_eligible = bool(
         ok
