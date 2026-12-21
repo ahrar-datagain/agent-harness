@@ -1,6 +1,4 @@
-"""Cost: matching is linear in the text. A 10 MB input scans within a stated time, an
-adversarial input scales linearly, and CI's sealed matching stays under 10 s per MB of changed text with 30
-distinct entry lengths. The measured times are printed."""
+"""Check detection and indexed work everywhere. CI also checks elapsed scan time."""
 
 import os
 import random
@@ -14,6 +12,7 @@ import pytest
 from harness_core.leak import (
     PRODUCT,
     Denylist,
+    Hit,
     Ruleset,
     Salt,
     SealedDenylist,
@@ -34,8 +33,9 @@ def word(n: int) -> str:
 
 
 def mixed_text(size: int) -> str:
-    parts: list[str] = []
-    n = 0
+    # Include a known detection even when the random text has no matches.
+    parts = [digit_tail() + "\n"]
+    n = len(parts[0])
     while n < size:
         k = R.random()
         if k < 0.01:
@@ -56,23 +56,24 @@ def thirty_lengths() -> Denylist:
     return Denylist.parse("\n".join(word(5 + i) for i in range(30)) + "\n")
 
 
-def timed(rs: Ruleset, text: str) -> float:
+def timed(rs: Ruleset, text: str) -> tuple[float, tuple[Hit, ...]]:
     start = time.perf_counter()
-    scan_text(rs, text)
-    return time.perf_counter() - start
+    result = scan_text(rs, text)
+    return time.perf_counter() - start, result.hits
 
 
 def test_ten_megabytes_within_budget(capsys: pytest.CaptureFixture[str]) -> None:
     text = mixed_text(10_000_000)
     rs = Ruleset.local(thirty_lengths())
-    took = timed(rs, text)
+    took, hits = timed(rs, text)
+    assert Hit("text", 1, 1, "token.prefixed") in hits
     with capsys.disabled():
         print(f"\n[perf] local scan, 10 MB, 30 entries + built-ins: {took:.2f} s")
     if os.environ.get("CI", "").lower() in ("true", "1"):
         assert took < TEN_MB_BUDGET_S
 
 
-def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -> None:
+def adversarial_text() -> str:
     unit = (
         "a" * 5000
         + " "
@@ -89,17 +90,41 @@ def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -
         + "/" * 500
         + "\n"
     )
-    small = unit * (1_000_000 // len(unit))
+    return unit * (1_000_000 // len(unit))
+
+
+@pytest.mark.parametrize("factor", [1, 4])
+def test_adversarial_python_indexed_walks(factor: int) -> None:
+    # Count Python character indexing in spans. The regex engine runs in C
+    # and is covered separately by the full scan time ratio in CI.
+    text = Counted(adversarial_text() * factor)
+    Counted.steps = 0
+    spans = Ruleset.local().spans(text)
+    assert 0 < Counted.steps <= 2 * len(text)
+    assert sum(kind == "token.prefixed" for _, _, kind in spans) == text.count("\n")
+
+
+def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -> None:
+    small = adversarial_text()
     large = small * 4
     rs = Ruleset.local(thirty_lengths())
-    timed(rs, small[:10000])  # warm
-    t1 = min(timed(rs, small) for _ in range(2))
-    t4 = min(timed(rs, large) for _ in range(2))
+
+    def sample(text: str) -> float:
+        elapsed, hits = timed(rs, text)
+        assert sum(hit.pattern_id == "token.prefixed" for hit in hits) == text.count(
+            "\n"
+        )
+        return elapsed
+
+    sample(small[:10000])  # warm
+    t1 = min(sample(small) for _ in range(2))
+    t4 = min(sample(large) for _ in range(2))
     with capsys.disabled():
         print(
             f"\n[perf] adversarial 1 MB {t1:.2f} s, 4 MB {t4:.2f} s, ratio {t4 / t1:.2f}"
         )
-    assert t4 / t1 < 6.0
+    if os.environ.get("CI", "").lower() in ("true", "1"):
+        assert t4 / t1 < 6.0
 
 
 def test_ci_sealed_cost_per_changed_megabyte(
@@ -108,7 +133,8 @@ def test_ci_sealed_cost_per_changed_megabyte(
     salt = Salt(secrets.token_bytes(32))
     rs = Ruleset.ci(SealedDenylist.parse(thirty_lengths().seal(salt)), salt)
     text = mixed_text(1_000_000)
-    took = timed(rs, text)
+    took, hits = timed(rs, text)
+    assert Hit("text", 1, 1, "token.prefixed") in hits
     with capsys.disabled():
         print(f"\n[perf] CI sealed scan, 1 MB changed text, |L| = 30: {took:.2f} s")
     if os.environ.get("CI", "").lower() in ("true", "1"):
@@ -134,7 +160,10 @@ def digit_tail() -> str:
 def test_prefixed_digit_run_is_bounded() -> None:
     # Exercise both the hex path and the mixed-case identifier check.
     for suffix in ("", "Z"):
-        assert timed(Ruleset.local(), digit_tail() + suffix + "\n") < 0.5
+        took, hits = timed(Ruleset.local(), digit_tail() + suffix + "\n")
+        assert hits == (Hit("text", 1, 1, "token.prefixed"),)
+        if os.environ.get("CI", "").lower() in ("true", "1"):
+            assert took < 0.5
 
 
 @pytest.mark.parametrize("prefix", ["", "é"])
