@@ -738,3 +738,33 @@ def test_shared_tiers_ignore_native_modes(
         result["requested_effort"] == requested and result["applied_effort"] == applied
     )
     assert bool(result["warnings"]) == (applied.lower() != requested.lower())
+
+
+def test_unknown_provider_lists_only_enabled_instances(
+    home: Path, capsys: Capture
+) -> None:
+    configure(
+        home,
+        north={"driver": "lab"},
+        west={"driver": "lab", "enabled": True},
+        east={"driver": "lab", "config": {"enabled": False}},
+    )
+    result = cli(capsys, "resolve", "typo/sky", rc=1)
+    assert result["code"] == "provider_unknown" and result["candidates"] == [
+        "north",
+        "west",
+    ]
+    assert harness_cli.main(["roster", "resolve", "typo/sky"]) == 1
+    text = capsys.readouterr().out
+    assert "north" in text and "west" in text and "east" not in text
+
+
+def test_strict_age_failure_names_the_flag_and_refresh(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(home, model("sky-1"), checkedAt=stamp(6))
+    result = cli(capsys, "resolve", "north/sky", "--max-age-hours", "3", rc=1)
+    assert (
+        "--max-age-hours" in result["hint"]
+        and "Refresh provider status" in result["hint"]
+    )

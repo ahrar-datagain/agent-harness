@@ -295,7 +295,11 @@ class _Provider:
             self.problem = _error("catalog_empty", _REFRESH)
         elif self.limit is not None:
             if elapsed > self.limit * 3600:
-                self.problem = _error("catalog_stale", _REFRESH, self.selectors)
+                self.problem = _error(
+                    "catalog_stale",
+                    f"{_REFRESH} To accept older data, increase or omit --max-age-hours.",
+                    self.selectors,
+                )
         elif elapsed > DEFAULT_MAX_AGE_HOURS * 3600:
             self.warnings.append(
                 f"{self.instance} catalog is stale ({self.age // 3600}h "
@@ -537,21 +541,28 @@ class Catalog:
         except OSError, HarnessError, ValueError, OverflowError, RecursionError:
             self.problem = _error("settings_invalid", _SETTINGS)
 
+    @cached_property
+    def enabled_instances(self) -> tuple[str, ...]:
+        return tuple(sorted(key for key, driver in self.instances.items() if driver))
+
     def _get(self, instance: str) -> _Provider:
         if instance not in self.providers:
             driver = self.instances.get(instance)
             if driver:
                 provider = _provider(self.home, instance, driver, self.limit, self.now)
             else:
-                code = (
-                    "provider_disabled"
-                    if instance in self.instances
-                    else "provider_unknown"
-                )
+                problem = self.problem
+                if not problem:
+                    if instance in self.instances:
+                        problem = _error("provider_disabled", _SETTINGS)
+                    else:
+                        problem = _error(
+                            "provider_unknown", _SETTINGS, self.enabled_instances
+                        )
                 provider = _Provider(
                     instance,
                     self.limit,
-                    problem=self.problem or _error(code, _SETTINGS),
+                    problem=problem,
                 )
             self.providers[instance] = provider
         return self.providers[instance]
@@ -577,11 +588,7 @@ class Catalog:
         )
 
     def roster(self) -> Report:
-        providers = [
-            self._get(key).inventory()
-            for key, driver in sorted(self.instances.items())
-            if driver
-        ]
+        providers = [self._get(key).inventory() for key in self.enabled_instances]
         if not providers:
             return {"providers": providers} | (
                 self.problem or _error("no_enabled_providers", _SETTINGS)
