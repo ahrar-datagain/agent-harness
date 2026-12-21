@@ -487,3 +487,49 @@ def test_doctor_fix_never_installs_blocking_pretooluse_ticket_guards(
     harness_cli.main(["doctor", "--fix", "--json"])
     saved = json.loads(claude_settings.read_text(encoding="utf-8"))
     assert "PreToolUse" not in (saved.get("hooks") or {})
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "antigravity"])
+def test_invalid_policy_in_session_context(tmp_path: Path, provider: str) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    (ws / ".harness.toml").write_text(
+        '[review]\ncross_provider_review = "sensitive-value"'
+    )
+    acp = provider == "antigravity"
+    registration = review_hooks.entry(
+        "radar",
+        "SessionStart",
+        tmp_path / "state" / "radar",
+        is_codex=provider == "codex",
+        acp=acp,
+    )
+    handler = registration.entry if acp else registration.entry["hooks"][0]
+    payload: dict[str, object] = {"cwd": str(ws)}
+    if acp:
+        payload.update(hookEventName="SessionStart", conversationId="fixture")
+    else:
+        payload.update(hook_event_name="SessionStart", session_id="fixture")
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "PATH": os.environ["PATH"],
+    }
+    proc = _run_hook_subprocess(str(handler["command"]), payload, env)
+    assert proc.returncode == 0
+    assert "sensitive-value" not in proc.stdout + proc.stderr
+    assert "workspace_policy_invalid" in proc.stdout, (
+        provider,
+        proc.stdout,
+        proc.stderr,
+    )
+    reply = json.loads(proc.stdout)
+    if acp:
+        text = reply["injectSteps"][0]["systemMessage"]["systemMessage"]
+    else:
+        assert reply["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+        text = reply["hookSpecificOutput"]["additionalContext"]
+    assert "file=.harness.toml" in text
+    assert "key=review.cross_provider_review" in text and "reason=expected_bool" in text
+    assert 1 <= len(text.splitlines()) <= 2
+    assert all(word in text for word in ("landing", "consult", "UI", "work done"))

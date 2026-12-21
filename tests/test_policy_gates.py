@@ -107,10 +107,17 @@ def test_radar_only_warns_at_session_start(
     workspace: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (workspace / ".harness.toml").write_text("[review]\nwrong=true")
+    from harness_core import watchdog
+
     cfg = paths.resolve()
     for event in ("SessionStart", "PostToolUse"):
-        with patch.object(radar, "build_brief", return_value=("", {})):
-            radar.context(
+        with (
+            patch.object(radar, "build_brief", return_value=("", {})),
+            patch.object(
+                watchdog, "record_observation", return_value=""
+            ) as observation,
+        ):
+            message = radar.context(
                 event,
                 {
                     "hook_event_name": event,
@@ -122,9 +129,11 @@ def test_radar_only_warns_at_session_start(
             )
         out = capsys.readouterr()
         if event == "SessionStart":
-            assert len(out.err.splitlines()) == 1 and "key=review.wrong" in out.err
+            assert "key=review.wrong" in message
+            observation.assert_called_once()
+            assert observation.call_args.kwargs["kind"] == "start"
         else:
-            assert not out.err
+            assert not out.err and not message
 
 
 @pytest.mark.parametrize(

@@ -2423,14 +2423,17 @@ def context(
         from harness_core import watchdog as watchdog_mod
         from harness_core import workspace_policy
 
+        if not data.get("agent_id"):
+            watchdog_mod.record_observation(cfg, ws, actor, kind="start")
         with workspace_policy.command_scope():
             try:
                 workspace_policy.validate(ws)
             except HarnessError as exc:
-                print(f"warning {exc}", file=sys.stderr)
-                return ""
-            if not data.get("agent_id"):
-                watchdog_mod.record_observation(cfg, ws, actor, kind="start")
+                return (
+                    f"Warning — invalid workspace policy. {exc}\n"
+                    "Correct the policy before continuing. Until then, landing, consult, "
+                    "UI, work submit and work done will refuse to run."
+                )
             brief_text, _ = build_brief(
                 cfg,
                 ws,
