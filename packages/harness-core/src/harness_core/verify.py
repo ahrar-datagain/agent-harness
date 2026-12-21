@@ -493,7 +493,8 @@ def verify_changed(
             return retry_res
         return res
 
-    for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
+    # Keep execution and the per-step input notes in plan_tests' Path order.
+    for repo, repo_paths in sorted(grouped.items()):
         py_files = [p for p in repo_paths if p.endswith(".py")]
         ts_js_files = [
             p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))

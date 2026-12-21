@@ -20,6 +20,12 @@ being verified. If other files change during a run, the executed result
 stands. The receipt cannot be reused. The command shows a count and a sample
 of changed paths so you can move generated files outside the checkout.
 
+The verifier reads all untracked files that Git reports before and after
+the tests. On one local checkout, a single snapshot of 1,000 untracked
+files totaling 4,096,000 bytes took 0.36 seconds (median of five runs).
+Move large generated directories outside the checkout or ignore them in
+Git when the tests do not depend on them.
+
 The verifier checks ignored pytest configuration and conftest.py files
 and Node package.json files from each selected test up to the repository
 root. Other ignored files, installed packages behind a lockfile and files

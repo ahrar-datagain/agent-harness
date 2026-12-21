@@ -347,3 +347,58 @@ def test_output_paths_are_local_and_bounded(repo: Path) -> None:
             == 0
         )
     assert not _verify(repo)["cached"]
+
+
+def test_linked_parent_preserves_local_cache(repo: Path) -> None:
+    alias = repo.parent / "linked"
+    alias.symlink_to(repo.parent, target_is_directory=True)
+    (repo / "note.md").write_text("outside selection\n")
+    first = _verify(alias / repo.name)
+    again = _verify(alias / repo.name)
+    assert first["ok"] and not first["cached"]
+    assert again["cached"] and again["receipt_id"] == first["receipt_id"]
+
+
+def test_branch_proof_names_the_dirty_landing_checkout(repo: Path) -> None:
+    from harness_core import land
+
+    git(repo, "switch", "-qc", "source")
+    (repo / "service.py").write_text("value = 1  # source\n")
+    git(repo, "commit", "-qm", "change", "--", "service.py")
+    source = _verify(repo, whole=True)
+    assert source["ok"]
+    git(repo, "switch", "-q", "main")
+
+    def preview() -> dict[str, Any]:
+        return land.land_branch(
+            paths.resolve(),
+            repo,
+            radar.current_actor(),
+            "source",
+            into_ref="main",
+            run_tests=True,
+        )
+
+    assert preview()["receipt"]["receipt_id"] == source["receipt_id"]
+    doc = repo / "note.md"
+    doc.write_text("outside selection\n")
+    blocked = preview()
+    assert blocked["verdict"] == "BLOCKED" and not blocked["receipt"]
+    reason = " ".join(blocked["reasons"])
+    assert "landing checkout" in reason and str(repo) in reason
+    assert "again on the source checkout" not in reason
+    doc.write_text("before\n")
+    assert preview()["receipt"]["receipt_id"] == source["receipt_id"]
+
+
+def test_plain_and_git_steps_get_their_own_input_notes(repo: Path) -> None:
+    workspace = repo.parent
+    (workspace / "pytest.ini").touch()
+    (workspace / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (workspace / "test_plain.py").write_text("def test_local():\n    pass\n")
+    result = _verify(workspace, "fixture/service.py", "test_plain.py")
+    assert result["ok"]
+    by_repo = {s["repo"]: s for s in result["steps"] if s["name"] == "pytest-mapped"}
+    assert set(by_repo) == {workspace.name, repo.name}
+    assert "Without Git" in by_repo[workspace.name]["input_note"]
+    assert "input_note" not in by_repo[repo.name]

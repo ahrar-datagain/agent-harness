@@ -1069,11 +1069,16 @@ def land_branch(
                 require_tests=True,
             )
         if cached_receipt is None:
+            remedy = (
+                f"The landing checkout {str(repo)!r} has uncommitted changes. "
+                "Review those changes and retry from a clean landing checkout."
+                if _root_dirty(state)
+                else "Run verification again on the source checkout without changes outside those paths."
+            )
             missing_tests_error = (
                 "--run-tests requires a worktree path or a fresh passing Tree-SHA receipt "
                 f"with executed tests covering {len(changed_files)} changed file(s) for "
-                f"{source_label} ({source_sha[:12]}). Run verification again on the "
-                "source checkout without changes outside those paths."
+                f"{source_label} ({source_sha[:12]}). {remedy}"
             )
 
     if work_id.strip() and cached_receipt:
