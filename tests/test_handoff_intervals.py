@@ -1145,3 +1145,26 @@ def test_walkthrough_identity_source_in_handoff(
             assert "evaluator_identity_source" not in {
                 r["name"] for r in db.execute("PRAGMA table_info(walkthrough_receipts)")
             }
+
+
+def test_handoff_api_screens_against_the_workspace_list(workspace: Path) -> None:
+    init(workspace)
+    config = paths.resolve()
+    marker = "reserved-example-name"
+    deny = config.leak_denylist
+    deny.parent.mkdir(parents=True, exist_ok=True)
+    deny.write_text(marker + "\n")
+    notes = dict.fromkeys(handoff.NOTES, "nothing pending")
+    notes["decisions"] = marker
+    actor = radar.current_actor()
+    report = context_pack.build_work_handoff(
+        config, workspace, actor, mode="lead", notes=notes
+    )
+    assert not report["ok"] and not report["markdown"] and report["context"] is None
+    assert {hit["pattern"] for hit in report["leak_hits"]} == {"denylist:L1"}
+    assert marker not in json.dumps(report)
+    notes["decisions"] = "clean decision"
+    allowed = context_pack.build_work_handoff(
+        config, workspace, actor, mode="lead", notes=notes
+    )
+    assert allowed["ok"] and allowed["markdown"]

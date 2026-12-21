@@ -40,6 +40,7 @@ from harness_core import (
     work,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.review import WorkspaceScan
 
 _PARSER_VERSION: Final = "v1"
 _MAX_CACHE_ROWS: Final = 20_000
@@ -570,6 +571,8 @@ def build_work_handoff(
 ) -> dict[str, Any]:
     """Build a leak-screened structured clean-reset handoff packet for seeding a fresh thread."""
     ws = workspace.resolve()
+    if ruleset is None:
+        ruleset = WorkspaceScan(config).ruleset(ws)
     if mode != "work":
         from harness_core import handoff
 
@@ -722,9 +725,8 @@ def _handoff_hits(
     markdown: str,
     scan_text: str,
     refs: Sequence[dict[str, Any]],
-    ruleset: leak.Ruleset | None,
+    rs: leak.Ruleset,
 ) -> list[dict[str, Any]]:
-    rs = ruleset if ruleset is not None else leak.Ruleset.local()
     scan_res = leak.scan_text(rs, scan_text, path="work_handoff.md")
     hits = [
         {"pattern": h.pattern_id, "line": h.line, "col": h.col} for h in scan_res.hits
