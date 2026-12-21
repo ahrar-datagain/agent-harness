@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from harness_core import (
     telemetry,
     verify_policy,
 )
+from harness_core.errors import HarnessError
 from harness_core.mapped_runner import StepResult
 
 
@@ -103,14 +104,66 @@ def discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[st
         for cand in candidates:
             full = cand if cand.is_absolute() else (repo / cand)
             if full.is_file():
-                rel_t = full.resolve().relative_to(repo.resolve()).as_posix()
+                rel_t = full.relative_to(repo).as_posix()
                 if rel_t not in seen:
                     seen.add(rel_t)
                     tests.append(rel_t)
     return tests
 
 
-_discover_mapped_python_tests = discover_mapped_python_tests
+@dataclass(frozen=True)
+class Selection:
+    python: list[str]
+    node: list[str]
+    untested: list[str]
+
+
+def select_tests(
+    ws: Path, repo: Path, sources: Sequence[str], policy: verify_policy.VerifyPolicy
+) -> Selection:
+    """Merge explicit, adjacent and policy-declared tests in the owning checkout."""
+    prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+    selected: set[str] = set()
+    untested: list[str] = []
+    for source in sources:
+        name = Path(source)
+        tests: list[str] = []
+        if name.suffix == ".py":
+            tests = discover_mapped_python_tests(repo, [source])
+        elif name.suffix in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
+            if ".test." in name.name or ".spec." in name.name:
+                tests.append(source)
+            else:
+                for kind in ("test", "spec"):
+                    candidate = name.with_suffix(f".{kind}{name.suffix}")
+                    if (repo / candidate).is_file():
+                        tests.append(candidate.as_posix())
+        for test in policy.mappings.get(prefix + source, ()):
+            if not test.startswith(prefix):
+                raise HarnessError(
+                    "workspace_policy_invalid",
+                    detail={"key": "verify.mappings", "reason": "different_repository"},
+                )
+            tests.append(test.removeprefix(prefix))
+        if not tests:
+            untested.append(prefix + source)
+        selected.update(tests)
+    for test in selected:
+        path = repo / test
+        if (
+            not path.is_file()
+            or path.resolve() != path
+            or not path.is_relative_to(repo)
+        ):
+            raise HarnessError(
+                "workspace_policy_invalid",
+                detail={"key": "verify.mappings", "reason": "invalid_target"},
+            )
+    return Selection(
+        sorted(t for t in selected if t.endswith(".py")),
+        sorted(t for t in selected if not t.endswith(".py")),
+        untested,
+    )
 
 
 def _run_step(
@@ -215,28 +268,43 @@ def verify_changed(
 
     policy = verify_policy.load(ws)
     grouped = group_by_repo(ws, targets)
-    has_mapped_tests = False
-    if run_tests:
-        for repo, repo_paths in grouped.items():
-            py_f = [p for p in repo_paths if p.endswith(".py")]
-            mjs_t = [p for p in repo_paths if p.endswith(".test.mjs")]
-            if mjs_t or (py_f and discover_mapped_python_tests(repo, py_f)):
-                has_mapped_tests = True
-                break
-
+    selections = (
+        {repo: select_tests(ws, repo, files, policy) for repo, files in grouped.items()}
+        if run_tests
+        else {}
+    )
+    untested = (
+        sorted(p for sel in selections.values() for p in sel.untested)
+        if run_tests
+        else targets
+    )
+    expected = {
+        (repo.name if repo == ws else repo.relative_to(ws).as_posix(), name): files
+        for repo, sel in selections.items()
+        for name, files in (("pytest-mapped", sel.python), ("node-test", sel.node))
+        if files
+    }
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
     if use_cache and not fix_format:
         cached = receipts.lookup_fresh_receipt(
             config,
             ws,
             fingerprint=fingerprint,
-            require_tests=(run_tests and has_mapped_tests),
+            require_tests=bool(expected),
             max_age_s=max_receipt_age_s,
         )
-        if cached is not None and all(
-            step.get("idle_seconds") == policy.test_idle_seconds
-            for step in cached["steps"]
-            if step.get("name") in ("pytest-mapped", "node-test")
+        if cached is not None and (
+            not run_tests
+            or expected
+            == {
+                (step["repo"], step["name"]): step["command"][
+                    step["command"].index("--") + 1 :
+                ]
+                for step in cached["steps"]
+                if step.get("name") in ("pytest-mapped", "node-test")
+                and step.get("idle_seconds") == policy.test_idle_seconds
+                and "--" in step.get("command", [])
+            }
         ):
             duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             telemetry.record(
@@ -257,7 +325,8 @@ def verify_changed(
             )
             return {
                 "ok": True,
-                "status": "passed" if cached["run_tests"] else "untested",
+                "status": "passed" if expected else "untested",
+                "untested": untested,
                 "workspace": str(ws),
                 "targets": targets,
                 "sensor_findings": cached["sensor_findings"],
@@ -334,7 +403,7 @@ def verify_changed(
 
     for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
         py_files = [p for p in repo_paths if p.endswith(".py")]
-        mjs_tests = [p for p in repo_paths if p.endswith(".test.mjs")]
+        selection = selections.get(repo)
         ts_js_files = [
             p for p in repo_paths if p.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs"))
         ]
@@ -365,25 +434,21 @@ def verify_changed(
                     _run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90)
                 )
 
-            if run_tests:
-                mapped_tests = _discover_mapped_python_tests(repo, py_files)
-                pytest_bin = _find_tool(repo, "pytest")
-                if mapped_tests and pytest_bin:
-                    steps.append(
-                        _run_test_with_flaky_retry(
-                            "pytest-mapped",
-                            repo,
-                            pytest_bin,
-                            mapped_tests,
-                        )
+        if selection and selection.python:
+            pytest_bin = _find_tool(repo, "pytest")
+            if pytest_bin:
+                steps.append(
+                    _run_test_with_flaky_retry(
+                        "pytest-mapped", repo, pytest_bin, selection.python
                     )
+                )
 
-        if mjs_tests and run_tests:
+        if selection and selection.node:
             node = shutil.which("node")
             if node:
                 steps.append(
                     _run_test_with_flaky_retry(
-                        "node-test", repo, [node, "--test"], mjs_tests
+                        "node-test", repo, [node, "--test"], selection.node
                     )
                 )
 
@@ -449,6 +514,7 @@ def verify_changed(
     return {
         "ok": all_ok,
         "status": status,
+        "untested": untested,
         "workspace": str(ws),
         "targets": targets,
         "sensor_findings": finding_dicts,

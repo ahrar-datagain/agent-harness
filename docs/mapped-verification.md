@@ -57,3 +57,21 @@ sibling alive. Only an executed test supplies evidence. Skipped and todo
 cases do not. Unsupported runtimes that never report completion or per-file
 execution leave the selection unverified. The ordinary spec reporter still
 supplies test diagnostics.
+
+## Mapping a source file to shared tests
+
+The workspace owner can map a source file to tests whose names differ.
+Use exact workspace-relative paths for both sides, including the repository
+folder in a container workspace. A mapping cannot cross into a sibling repo.
+
+```toml
+[verify.mappings]
+"backend/src/queue.py" = ["backend/tests/test_delivery.py"]
+"frontend/ui.mjs" = ["frontend/ui.spec.mjs"]
+```
+
+These tests join explicitly selected files and matching neighbors. Each file
+runs once per attempt, even if several sources share it. A missing mapped
+file is a configuration error. Unmapped sources appear under `untested`,
+including when other files in the selection have tests. The review context
+uses this same selection.

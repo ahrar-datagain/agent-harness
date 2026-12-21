@@ -1,0 +1,85 @@
+from pathlib import Path
+
+import pytest
+
+from harness_core import paths, radar, verify, verify_policy
+from harness_core.errors import HarnessError
+
+
+def test_mapped_suite_and_direct_test_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / ".harness.toml").write_text(
+        '[verify.mappings]\n"service.py" = ["test_shared.py", "test_contract.py"]\n'
+        '"worker.py" = ["test_contract.py"]\n'
+    )
+    for name in ("service.py", "worker.py"):
+        (root / name).write_text("value = 1\n")
+    for name in ("test_shared.py", "test_contract.py"):
+        (root / name).write_text("def test_case():\n    pass\n")
+    import sys
+
+    (root / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (root / "pytest.ini").write_text("[pytest]\n")
+    report = verify.verify_changed(
+        paths.resolve(),
+        root,
+        radar.current_actor(),
+        ["worker.py", "service.py", "test_shared.py"],
+    )
+    assert report["status"] == "passed", report
+    command = report["steps"][-1]["command"]
+    assert command.count("test_contract.py") == command.count("test_shared.py") == 1
+    assert "2 passed" in report["steps"][-1]["output"]
+
+
+@pytest.mark.parametrize(
+    "target", ["", ".", "..", "/a.py", "../other.py", "a/../b.py", "dir/", "test_*"]
+)
+def test_mapping_rejects_nonliteral_paths(target: str) -> None:
+    with pytest.raises(HarnessError, match="workspace_policy_invalid"):
+        verify_policy.validate_verify({"mappings": {"example.py": [target]}})
+
+
+def test_mapped_sources_stay_in_their_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "source"
+    repo.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (repo / "changes.py").write_text("")
+    (other / "test_external.py").write_text("")
+    external = repo / "test_link.py"
+    external.symlink_to(other / "test_external.py")
+    for path in (
+        "other/test_external.py",
+        "source/test_link.py",
+        "source/test_missing.py",
+    ):
+        policy = verify_policy.validate_verify(
+            {"mappings": {"source/changes.py": [path]}}
+        )
+        with pytest.raises(HarnessError, match="workspace_policy_invalid"):
+            verify.select_tests(tmp_path, repo, ["changes.py"], policy)
+
+
+def test_current_workspace_mapping_covers_shared_suites() -> None:
+    import tomllib
+
+    root = Path(__file__).resolve().parents[3]
+    declaration = tomllib.loads((root / ".harness.toml").read_text())["verify"]
+    policy = verify_policy.validate_verify(declaration)
+    paths = [
+        f"packages/harness-core/src/harness_core/{module}.py"
+        for module in ("work", "receipts", "land", "consult")
+    ]
+    selection = verify.select_tests(root, root, paths, policy)
+    assert selection.untested == []
+    assert selection.python == [
+        "tests/test_harness_v2.py",
+        "tests/test_harness_v3.py",
+        "tests/test_harness_v33.py",
+        "tests/test_review_independence.py",
+    ]

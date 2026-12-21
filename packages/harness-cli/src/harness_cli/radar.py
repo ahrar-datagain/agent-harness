@@ -598,6 +598,8 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             f"verify: {status}{cache_tag} status={report['status']} ({len(report['targets'])} path(s), "
             f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
         )
+        for path in report.get("untested", []):
+            print(f"  [untested] {path}")
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")
         for sf in arch_hits[:10]:

@@ -636,35 +636,13 @@ def _discover_callers_and_tests(
     callers: list[str] = []
     seen_callers: set[str] = set()
     mapped_tests: list[str] = []
-    seen_tests: set[str] = set()
+    from harness_core import verify_policy
 
+    policy = verify_policy.load(ws)
     for repo, repo_paths in sorted(grouped.items(), key=lambda kv: str(kv[0])):
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
-        py_files = [p for p in repo_paths if p.endswith(".py")]
-        if py_files:
-            for mt in verify.discover_mapped_python_tests(repo, py_files):
-                full_rel = prefix + mt
-                if full_rel not in seen_tests:
-                    seen_tests.add(full_rel)
-                    mapped_tests.append(full_rel)
-
-        # Also detect adjacent TS/JS test files (`foo.ts` -> `foo.test.ts` / `foo.spec.ts`)
-        for rp in repo_paths:
-            p = Path(rp)
-            if p.suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs"):
-                if ".test." in p.name or ".spec." in p.name:
-                    full_rel = prefix + rp
-                    if full_rel not in seen_tests:
-                        seen_tests.add(full_rel)
-                        mapped_tests.append(full_rel)
-                    continue
-                for ext in (f".test{p.suffix}", f".spec{p.suffix}"):
-                    cand = repo / p.parent / f"{p.stem}{ext}"
-                    if cand.is_file():
-                        full_rel = cand.resolve().relative_to(ws).as_posix()
-                        if full_rel not in seen_tests:
-                            seen_tests.add(full_rel)
-                            mapped_tests.append(full_rel)
+        selected = verify.select_tests(ws, repo, repo_paths, policy)
+        mapped_tests.extend(prefix + t for t in (*selected.python, *selected.node))
 
         # Batched O(1) `git grep -l -F` for changed module stems to expose downstream callers.
         stems = sorted(
