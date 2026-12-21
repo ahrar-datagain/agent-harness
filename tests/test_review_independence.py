@@ -953,10 +953,10 @@ def test_a_verdict_recorded_before_the_checks_existed_does_not_count(
     )
 
 
+# The catalog comes second: isolation clears the variable that points at it.
+@pytest.mark.usefixtures("isolated_agent_environment", "review_catalog")
 def test_a_dispatcher_is_excluded_by_its_ids_and_not_by_its_family(
-    cfg: paths.HarnessPaths,
-    tmp_path: Path,
-    isolated_agent_environment: None,
+    cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:
     ws = tmp_path / "source"
     ws.mkdir()
