@@ -1015,7 +1015,8 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         refusal = land.unsafe_result(exc)
         print(json.dumps(refusal) if opts.json else refusal["apply_error"])
         return 3
-    workspace_policy.validate(ws, purpose="land")
+    if not opts.json:
+        workspace_policy.validate(ws, purpose="land")
     if opts.ff_only:
         if (
             not opts.apply

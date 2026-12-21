@@ -530,7 +530,6 @@ def _scan_commit_sensors(
 
 
 def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
-    workspace_policy.validate(ws, purpose="land")
     snap = parity.leftovers_snapshot(config, ws)
     for issue in snap["issues"]:
         if issue["code"] == "parity_unsafe_checkout":
@@ -543,6 +542,15 @@ def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
     state["config_errors"] = [
         parity.describe(i) for i in snap["issues"] if parity.is_config_error(i["code"])
     ]
+    if not state["config_errors"]:
+        # The snapshot reports malformed policy. Landing additionally enforces
+        # destination warnings, using the same cached policy and refusal path.
+        try:
+            workspace_policy.validate(ws, purpose="land")
+        except HarnessError as exc:
+            if not parity.is_config_error(exc.code):
+                raise
+            state["config_errors"].append(str(exc))
     return state
 
 

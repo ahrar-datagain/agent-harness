@@ -295,12 +295,12 @@ def test_missing_scope_is_a_warning_except_for_landing(tmp_path: Path) -> None:
     )
     assert "missing_repository_scope" in workspace_policy.validate(tmp_path)
     assert ui_proof.resolve_environment(tmp_path)[0] == "stage"
-    with pytest.raises(HarnessError) as failed:
-        land.land_branch(
-            paths.resolve(), tmp_path, radar.current_actor(), "main", repo_rel="web"
-        )
-    assert failed.value.detail["key"] == "land.environments.stage.require_deployed_on"
-    assert failed.value.detail["reason"] == "missing_repository_scope"
+    result = land.land_branch(
+        paths.resolve(), tmp_path, radar.current_actor(), "main", repo_rel="web"
+    )
+    assert result["verdict"] == "BLOCKED" and not result["applied"]
+    assert "land.environments.stage.require_deployed_on" in result["apply_error"]
+    assert "missing_repository_scope" in result["apply_error"]
 
 
 def test_missing_line_blocks_environment_consumers_and_waiver_is_visible(
@@ -319,3 +319,47 @@ def test_missing_line_blocks_environment_consumers_and_waiver_is_visible(
     document.write_text(base + "[land.environments.stage.repos]\nweb=[]\n")
     result = land.land_branch(paths.resolve(), member, radar.current_actor(), "main")
     assert any("stage.repos.web" in note for note in result["warnings"]), result
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("[broken", "workspace_policy_parse"),
+        ("[ui]\ntypo=false", "workspace_policy_invalid"),
+        (
+            '[land.environments.test]\nbase_url="https://test.example.org"\nrequire_deployed_on=["origin/missing"]',
+            "unresolved_remote_line",
+        ),
+    ],
+)
+def test_land_json_refuses_invalid_policy_without_moving_head(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str, reason: str
+) -> None:
+    import json
+
+    import harness_cli
+    from harness_core import land, paths, radar
+
+    member = repo(tmp_path / "web")
+    git(member, "switch", "-qc", "feature")
+    git(member, "commit", "-qm", "candidate", "--allow-empty")
+    git(member, "switch", "-q", "main")
+    old = git(member, "rev-parse", "HEAD")
+    (member / ".harness.toml").write_text(body)
+    code = harness_cli.main(
+        ["land", "feature", "--apply", "--workspace", str(member), "--json"]
+    )
+    assert code == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["verdict"] == "BLOCKED" and not report["applied"]
+    assert reason in report["apply_error"]
+    assert git(member, "rev-parse", "HEAD") == old
+    for result in (
+        land.land_branch(
+            paths.resolve(), member, radar.current_actor(), "feature", apply=True
+        ),
+        land.fast_forward(paths.resolve(), member),
+    ):
+        assert result["verdict"] == "BLOCKED" and not result["applied"]
+        assert reason in result["apply_error"]
+        assert git(member, "rev-parse", "HEAD") == old
