@@ -66,11 +66,13 @@ events. A missing position means execution is unknown. Pytest reports
 non-skipped calls, including failures. Node supplies positive evidence
 only for passing cases. A failed Node file can therefore have no evidence.
 
-`stream_complete` says whether the reporter finished cleanly. Events
-received before an interruption remain visible. Neither completeness
-flag determines the verdict. The step's original status still describes
-the result. Older or cached steps without this object have unknown
-file-level execution evidence.
+`stream_complete` says whether the reporter finished cleanly. Pytest and
+inline Node report individual calls or cases as they happen. In isolated
+Node runs the last file summary wins, even if it arrives after the worker
+finishes. Those summaries remain provisional until the stream ends. If
+the stream is cut before then, even a file with a passing summary has
+unknown execution. Neither completeness flag determines the verdict.
+Older or cached steps without this object have unknown file-level evidence.
 
 ## Node test files
 
