@@ -38,8 +38,12 @@ owner has none.
   those workspace-relative files or subtrees from that model. Use literal
   prefixes only. One matching path excludes the model for the entire packet,
   including alternate choices. When the author cannot be detected, pass
-  `--author-provider` to `harness consult`. A landing can proceed without
-  a suggested reviewer unless another gate explicitly requires review.
+  `--author-provider` to `harness consult`. On a host that serves two
+  vendors' models, the author's family comes from its model: pass
+  `--author-model`, or run from a thread whose model the host records.
+  Without either, the review is advisory and an evaluation of that author's
+  capture is refused with `work_provenance_incomplete`. A landing can proceed
+  without a suggested reviewer unless another gate explicitly requires review.
 - `[leak]` defaults to blocking private names. See
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
