@@ -8,7 +8,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
@@ -23,6 +23,7 @@ _IMPLICIT: Final = ("codex", "claudeAgent")
 _INSTANCE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 _TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
 _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
+_SNAPSHOT = re.compile(r"-([0-9]{8}|(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2})$")
 EFFORT_IDS: Final = frozenset(
     {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
 )
@@ -79,9 +80,31 @@ def _timestamp(value: JSON) -> datetime:
     return when.astimezone(UTC)
 
 
-def _line(slug: str) -> tuple[str, tuple[int, ...]]:
+def _snapshot(leaf: str) -> tuple[str, str]:
+    suffix = _SNAPSHOT.search(leaf)
+    if not suffix or not suffix.start():
+        return leaf, ""
+    base = leaf[: suffix.start()]
+    digits = suffix[1].replace("-", "")
+    if len(digits) == 4:
+        # A yearless MM-DD after a variant and an earlier version is a snapshot.
+        # Bare major-minor pairs such as 10-12 are still ordinary versions.
+        parts = base.split("-")
+        if _VERSION.fullmatch(parts[-1]) or not any(
+            _VERSION.fullmatch(p) for p in parts
+        ):
+            return leaf, ""
+    try:
+        date.fromisoformat(digits if len(digits) == 8 else "2000" + digits)
+    except ValueError:
+        return leaf, ""
+    return base, digits
+
+
+def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
     """Only compare one contiguous numeric run. Preserve namespaces and variants."""
     prefix, _, leaf = slug.lower().rpartition("/")
+    leaf, stamp = _snapshot(leaf)
     parts = leaf.split("-")
     words: list[str] = []
     numbers: list[int] = []
@@ -94,16 +117,16 @@ def _line(slug: str) -> tuple[str, tuple[int, ...]]:
             continue
         if numbers and (previous_word or match[1]):
             # Independent numbers can encode different axes. Keep the opaque slug.
-            return slug.lower(), ()
+            return slug.lower(), (), ""
         if match[1] == "k":
             words.append("k")
         numbers.extend(int(n) for n in match[2].split("."))
         previous_word = False
-    if not words or not numbers:
-        return slug.lower(), ()
+    if not words:
+        return slug.lower(), (), ""
     while len(numbers) > 1 and not numbers[-1]:
         numbers.pop()
-    return (prefix + "/" if prefix else "") + "-".join(words), tuple(numbers)
+    return (prefix + "/" if prefix else "") + "-".join(words), tuple(numbers), stamp
 
 
 def model_line(slug: str) -> str:
@@ -116,6 +139,7 @@ class _Model:
     slug: str
     line: str
     version: tuple[int, ...]
+    stamp: str
     legacy: bool
     default: bool
     aliases: tuple[str, ...]
@@ -132,8 +156,7 @@ def _model(value: JSON) -> _Model:
     for alias in _array(obj.get("aliases", [])):
         if not isinstance(alias, str) or not _identifier(alias):
             raise ValueError
-        if not _line(alias)[1]:
-            aliases.append(alias.lower())
+        aliases.append(alias.lower())
     capabilities = _object(obj.get("capabilities", {}))
     option = None
     efforts: tuple[str, ...] = ()
@@ -237,6 +260,9 @@ class _Provider:
     usage: Report | None = None
     lines: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
+    version_aliases: dict[str, list[_Model]] = field(
+        default_factory=dict[str, list[_Model]]
+    )
     defaults: list[_Model] = field(default_factory=list[_Model])
     by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
 
@@ -251,12 +277,13 @@ class _Provider:
             raise ValueError
         for model in models:
             self.lines.setdefault(model.line, []).append(model)
-            if model.legacy:
-                continue
-            if model.default:
+            if model.default and not model.legacy:
                 self.defaults.append(model)
             for alias in model.aliases:
-                self.aliases.setdefault(alias, []).append(model)
+                if model_line(alias) != alias:
+                    self.version_aliases.setdefault(alias, []).append(model)
+                elif not model.legacy:
+                    self.aliases.setdefault(alias, []).append(model)
         if elapsed < 0:
             self.problem = _error(
                 "catalog_future",
@@ -295,10 +322,22 @@ class _Provider:
         current = [m for m in self.lines.get(line, []) if not m.legacy]
         aliases = self.aliases.get(line, [])
         if aliases:
-            return list(dict.fromkeys(aliases + current)), "alias"
-        if len(current) > 1 and all(m.version for m in current):
+            if current and any(m.line != line for m in aliases):
+                return list(dict.fromkeys(aliases + current)), "alias"
+            return aliases, "alias"
+        if len(current) > 1 and (
+            all(m.version for m in current) or not any(m.version for m in current)
+        ):
             best = max(m.version for m in current)
-            return [m for m in current if m.version == best], "version"
+            peers = [m for m in current if m.version == best]
+            rolling = [m for m in peers if not m.stamp]
+            if rolling:
+                return rolling, "version"
+            # Compare full dates only within a release. MM-DD alone cannot order years.
+            if all(len(m.stamp) == 8 for m in peers):
+                latest = max(m.stamp for m in peers)
+                peers = [m for m in peers if m.stamp == latest]
+            return peers, "snapshot"
         return current, "line"
 
     @cached_property
@@ -315,7 +354,10 @@ class _Provider:
         if self.problem:
             return self.problem
         exact = self.by_slug.get(line)
-        if exact and exact.version:
+        version_aliases = self.version_aliases.get(line, [])
+        if exact is None and len(version_aliases) == 1:
+            exact = version_aliases[0]
+        if exact and (exact.version or exact.stamp or version_aliases):
             members, _ = self._matches(exact.line)
             current = (
                 members[0].slug
@@ -323,7 +365,7 @@ class _Provider:
                 else None
             )
             kind = "a legacy version" if exact.legacy else "a version"
-            hint = f"{exact.slug} is {kind} of {exact.line}. "
+            hint = f"{line} is {kind} of {exact.line}. "
             hint += (
                 f"Use {self.instance}/{exact.line} for the current model {current}."
                 if current
@@ -335,6 +377,8 @@ class _Provider:
                 "current_model": current,
             }
         matches, method = self._matches(line)
+        if len(version_aliases) > 1:
+            matches = version_aliases
         group = self.lines.get(line, [])
         if not matches:
             if line == "default":

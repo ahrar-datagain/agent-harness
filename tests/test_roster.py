@@ -566,3 +566,78 @@ def test_help_discovers_roster_and_override(capsys: Capture) -> None:
     help_text = capsys.readouterr().out
     assert "--max-age-hours" in help_text
     assert "Codex" in help_text and "demand" in help_text and "24" in help_text
+
+
+@pytest.mark.parametrize(
+    ("line", "older", "winner"),
+    [
+        ("claude-opus", "claude-opus-4-20250514", "claude-opus-4-6"),
+        ("gpt", "gpt-5-20250807", "gpt-5.4"),
+        ("claude-sonnet", "claude-sonnet-5-5-20260101", "claude-sonnet-5-5"),
+        ("sky-pro", "sky-2-pro-2025-12-30", "sky-2-pro"),
+        ("sky-pro", "sky-2-pro-2025-10-30", "sky-2-pro-20251101"),
+        ("sky", "sky-1", "sky-2-2025-10-30"),
+        ("sky", "sky-20250320", "sky"),
+    ],
+)
+def test_snapshot_dates_never_promote_release_numbers(
+    home: Path, line: str, older: str, winner: str
+) -> None:
+    from harness_core.catalog import Catalog
+
+    for a, b in [(older, winner), (winner, older)]:
+        snapshot(home, model(a), model(b))
+        result = Catalog(home=home).resolve("north", line)
+        assert result["ok"] and result["target"]["model"] == winner
+
+
+def test_unique_current_line_alias_precedes_inference(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(
+        home,
+        model("sky-1", aliases=["sky"], isLegacy=True),
+        model("sky-2", aliases=["sky"]),
+        model("sky-3", isDefault=True),
+    )
+    result = cli(capsys, "resolve", "north/sky")
+    assert result["target"]["model"] == "sky-2" and result["matched_via"] == "alias"
+    assert cli(capsys, "resolve", "north/default")["target"]["model"] == "sky-3"
+    snapshot(home, model("sky-2", aliases=["sky"]), model("sky-3", aliases=["sky"]))
+    assert cli(capsys, "resolve", "north/sky", rc=1)["code"] == "line_ambiguous"
+
+
+@pytest.mark.parametrize(
+    ("slug", "line"),
+    [
+        ("claude-3-5-sonnet-20241022", "claude-sonnet"),
+        ("gpt-6-mini-2026-03-01", "gpt-mini"),
+        ("gemini-2.5-pro-exp-03-25", "gemini-pro-exp"),
+        ("lab/sky-2-1-fast-2026-01-15", "lab/sky-fast"),
+        ("sky-2026-03-25", "sky"),
+    ],
+)
+def test_dated_id_is_never_an_accepted_line(
+    home: Path, capsys: Capture, slug: str, line: str
+) -> None:
+    snapshot(home, model(slug))
+    result = cli(capsys, "resolve", "north/" + slug, rc=1)
+    assert result["code"] == "version_id_not_line"
+    assert result["model_line"] == line and result["candidates"] == [line]
+    assert cli(capsys, "resolve", "north/" + line)["target"]["model"] == slug
+
+
+def test_version_aliases_explain_line_but_never_become_pins(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(
+        home,
+        model("sky-2.1", aliases=["sky-2", "blue"]),
+        model("sky-1", aliases=["old-1-20250301"], isLegacy=True),
+    )
+    for alias in ("sky-2", "old-1-20250301"):
+        result = cli(capsys, "resolve", "north/" + alias, rc=1)
+        assert result["code"] == "version_id_not_line" and result["target"] is None
+        assert result["model_line"] == "sky" and result["current_model"] == "sky-2.1"
+        assert result["candidates"] == ["sky"] and alias in result["hint"]
+    assert cli(capsys, "resolve", "north/blue")["target"]["model"] == "sky-2.1"
