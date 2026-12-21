@@ -591,8 +591,13 @@ def test_outer_verify_and_hook_echo(
     init(workspace)
     config = paths.resolve()
     (workspace / ".harness.toml").write_text("[handoff]\nobserved_events=2\n")
-    assert main(["verify", "--json"]) == 3
-    assert not json.loads(capsys.readouterr().out)["ok"]
+    (workspace / "job.py").write_text("try:\n    run()\nexcept Exception:\n    pass\n")
+    assert main(["verify", "job.py", "--json"]) == 3
+    failed = json.loads(capsys.readouterr().out)
+    assert (
+        not failed["ok"]
+        and failed["sensor_findings"][0]["rule"] == "arch.silent_except"
+    )
     assert main(["verify-changed", ".harness.toml", "--json"]) == 0
     result = capsys.readouterr()
     assert (
