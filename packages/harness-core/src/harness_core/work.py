@@ -1971,6 +1971,7 @@ def land_work(
                         "released": released,
                         "posted": comment_posted,
                         "certified": is_certified,
+                        "deployment_matches": decision.get("deployment_matches", {}),
                         "evaluator_identity_source": identity_source,
                         "unverified_reason": unverified_reason.strip()
                         if final_status == "closed_unverified"
@@ -3768,6 +3769,7 @@ def evaluate_completion_decision(
     expected_repo: str = "",
     expected_tree_sha: str = "",
     allowed_repo_trees: Mapping[str, str] | None = None,
+    expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -3889,6 +3891,14 @@ def evaluate_completion_decision(
         else:
             eff_repo, eff_tree, eff_repo_trees = live_r, live_t, live_rt
 
+    commits = expected_repo_commits
+    if eff_wt:
+        commits = commits or {}
+        affected = set(eff_repo_trees or {eff_repo: eff_tree})
+        if not commits or set(commits) != affected:
+            reasons.append(
+                "deployment_expected_revision_missing: supply the landed commit for each affected repository."
+            )
     if require_proof and not req_criteria:
         reasons.append(
             f"empty_acceptance_inventory: work item {wid} has 0 required acceptance criteria."
@@ -4019,6 +4029,9 @@ def evaluate_completion_decision(
                                 tree_sha=str(wt["tree_sha"]),
                                 work_id=wid,
                                 contract_gen=gen,
+                                expected_repo_commits=commits,
+                                frontend_repo=policy.frontend_repo,
+                                backend_repo=policy.backend_repo,
                                 expected_environment=expected_environment,
                                 expected_frontend_sha=expected_frontend_sha,
                                 expected_backend_sha=expected_backend_sha,
@@ -4178,11 +4191,22 @@ def evaluate_completion_decision(
 
     evaluator_receipt: dict[str, Any] | None = None
     if eff_wt or eff_eval:
+        gate_repo, gate_tree = eff_repo, eff_tree
+        # A combined workspace tree has no capture of its own. Pin the gate to
+        # the walkthrough's real member tree and check every service on its manifest.
+        if eff_repo_trees and eff_repo not in eff_repo_trees:
+            current = receipts.latest_walkthrough_receipt(
+                config, ws, work_id=wid, contract_gen=gen
+            )
+            if current and current["repo"] in eff_repo_trees:
+                gate_repo = current["repo"]
+                gate_tree = eff_repo_trees[gate_repo]
         wt_gate = ui_proof.evaluate_walkthrough_gate(
             config,
             ws,
-            repo_key=eff_repo or str(item.get("repo", "")),
-            tree_sha=eff_tree or str(item.get("last_tree_sha", "")),
+            repo_key=gate_repo or str(item.get("repo", "")),
+            expected_repo_commits=commits,
+            tree_sha=gate_tree or str(item.get("last_tree_sha", "")),
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=eff_wt,
@@ -4216,6 +4240,9 @@ def evaluate_completion_decision(
         "unresolved": unresolved,
         "waivers_used": waivers_used,
         "evaluator_receipt": evaluator_receipt,
+        "deployment_matches": evaluator_receipt.get("deployment_matches", {})
+        if evaluator_receipt
+        else {},
         "reasons": reasons,
     }
 

@@ -149,6 +149,7 @@ def _make_demo_app_repo(ws: Path) -> None:
 class _WalkthroughTestState:
     def __init__(self) -> None:
         self.saved_note: str = "initial"
+        self.revision = ""
 
 
 def _make_walkthrough_handler(
@@ -206,8 +207,8 @@ def _make_walkthrough_handler(
                 self._send_json(
                     200,
                     {
-                        "frontend_sha": "abcdef1234567890",
-                        "backend_sha": "fedcba9876543210",
+                        "frontend_sha": state.revision,
+                        "backend_sha": state.revision,
                         "deployment_id": "qa-run-42",
                     },
                 )
@@ -926,6 +927,7 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     monkeypatch.setattr(colophon_tickets, "whoami", _offline_whoami)
 
     state = _WalkthroughTestState()
+    state.revision = _git(ws, "rev-parse", "HEAD")
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 0), _make_walkthrough_handler(state)
     )
@@ -975,6 +977,27 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
                 }
             ],
             now=5001,
+        )
+
+        probe_failure = ui_proof.capture_walkthrough_proof(
+            cfg,
+            ws,
+            writer,
+            base_url=base_url,
+            version_url=f"{base_url}/missing-version",
+            environment="qa",
+            work_id=wid,
+            steps_spec=[{"action": "goto", "route": "/dashboard-good"}],
+            assertions_spec=[
+                {"id": "visible", "kind": "dom_present", "selector": "body"}
+            ],
+            wait_ms=100,
+            now=5002,
+        )
+        assert not probe_failure["ok"]
+        assert any(
+            "deployment_probe_failed" in a.get("reason", "")
+            for a in probe_failure["receipt"]["assertions"]
         )
 
         # RED 1: Wrong deployment revision fails loudly!
@@ -1183,8 +1206,8 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
             writer,
             base_url=base_url,
             version_url=f"{base_url}/api/version",
-            expected_frontend_sha="abcdef123456",
-            expected_backend_sha="fedcba987654",
+            expected_frontend_sha=state.revision[:12],
+            expected_backend_sha=state.revision[:12],
             expected_deployment_id="qa-run-42",
             effective_role="standard-user",
             environment="qa",
@@ -1257,8 +1280,8 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
         assert green["ok"] is True, green
         wt_rec = green["receipt"]
         assert wt_rec["certified_eligible"] is True
-        assert wt_rec["deployed_frontend_sha"] == "abcdef1234567890"
-        assert wt_rec["deployed_backend_sha"] == "fedcba9876543210"
+        assert wt_rec["deployed_frontend_sha"] == state.revision
+        assert wt_rec["deployed_backend_sha"] == state.revision
         assert wt_rec["deployment_id"] == "qa-run-42"
         assert wt_rec["contract_gen"] == 1
 
@@ -1404,24 +1427,29 @@ def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
         )
         assert blocked_dep["ok"] is False
 
-        # Exact deployment SHA + independent evaluator approval -> CERTIFIED DONE!
-        done_res = work.done_work(
+        # A caller must bind the deployment to the actual landed commit.
+        done_res = work.evaluate_completion_decision(
             cfg,
             ws,
             writer,
             work_id=wid,
+            expected_repo_commits={wt_rec["repo"]: state.revision},
             require_proof=True,
             require_walkthrough=True,
             require_evaluator=True,
             expected_environment="qa",
-            expected_frontend_sha="abcdef123456",
-            expected_backend_sha="fedcba987654",
+            expected_frontend_sha=state.revision[:12],
+            expected_backend_sha=state.revision[:12],
             expected_deployment_id="qa-run-42",
             now=5060,
         )
         assert done_res["ok"] is True
-        assert done_res["certified"] is True
-        assert done_res["status"] == "done"
+        assert done_res["certified_eligible"] is True
+        assert (
+            done_res["evaluator_receipt"]["evaluator_identity_source"]
+            == "self_declared"
+        )
+        assert done_res["deployment_matches"]["frontend"]["match"] == "full"
 
         # Telemetry aggregates walkthroughs & contracts cleanly!
         stats = telemetry.summarize(cfg, workspace=ws, days=7, now=5065)
@@ -4936,3 +4964,95 @@ def test_claude_fable_r6_live_chrome_bare_route_and_query_strip(
         server.server_close()
         foreign_srv.shutdown()
         foreign_srv.server_close()
+
+
+def test_deployment_cannot_certify_without_landed_expectation(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    ws = tmp_path / "repo"
+    _make_demo_app_repo(ws)
+    actor = radar.Actor("writer", "codex", True)
+    wid = work.start_work(cfg, ws, actor, title="Deploy change", offline=True)["item"][
+        "id"
+    ]
+    parent = _git(ws, "rev-parse", "HEAD")
+    (ws / "app.txt").write_text("candidate")
+    _git(ws, "add", "app.txt")
+    _git(ws, "commit", "-qm", "Candidate")
+    landed = _git(ws, "rev-parse", "HEAD")
+    fp = receipts.compute_tree_fingerprint(ws, ["app.txt"])
+    image = tmp_path / "evidence.png"
+    image.write_bytes(_make_valid_png(2, 2))
+    rec = receipts.save_walkthrough_receipt(
+        cfg, ws, actor, work_id=wid, fingerprint=fp, base_url="", routes=["/"]
+    )
+    receipts.finalize_walkthrough_receipt(
+        cfg,
+        ws,
+        walkthrough_id=rec["walkthrough_id"],
+        steps=[
+            {
+                "ok": True,
+                "route": "/",
+                "screenshots": [
+                    {
+                        "kind": "fold",
+                        "viewport": "2x2",
+                        "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                        "path": str(image),
+                    }
+                ],
+            }
+        ],
+        observations=[],
+        assertions=[{"id": "total", "ok": True}],
+        ok=True,
+        deployed_frontend_sha=parent,
+    )
+
+    def decide(**kwargs: Any) -> dict[str, Any]:
+        return work.evaluate_completion_decision(
+            cfg,
+            ws,
+            actor,
+            work_id=wid,
+            expected_tree_sha=fp.tree_sha,
+            expected_repo=fp.repo,
+            require_walkthrough=True,
+            **kwargs,
+        )
+
+    assert not decide(expected_frontend_sha=landed)["ok"]
+    assert not decide()["certified_eligible"]
+    assert not decide(expected_repo_commits={fp.repo: landed})["ok"]
+    assert decide(expected_repo_commits={fp.repo: parent})["ok"]
+
+
+def test_deployment_mapping_prefixes_and_missing_roles() -> None:
+    expected = {"web": "a" * 40, "api": "b" * 40}
+    observed = {
+        "repo": "web",
+        "deployed_frontend_sha": "a" * 7,
+        "deployed_backend_sha": "b" * 40,
+    }
+    roles = {"frontend_repo": "web", "backend_repo": "api"}
+    matches, errors = receipts.deployment_matches(observed, expected, **roles)
+    assert not errors
+    assert (
+        matches["frontend"]["match"] == "prefix" and matches["frontend"]["length"] == 7
+    )
+    assert matches["backend"]["match"] == "full" and matches["backend"]["length"] == 40
+    assert receipts.deployment_matches(observed, expected)[1]
+    assert receipts.deployment_matches(
+        observed, expected, frontend_repo="api", backend_repo="web"
+    )[1]
+    for bad in ("", "b" * 6, "invalid", "a" * 40, "b" * 41):
+        assert receipts.deployment_matches(
+            {**observed, "deployed_backend_sha": bad}, expected, **roles
+        )[1]
+    assert receipts.deployment_matches(observed, {"web": "a" * 7}, **roles)[1]
+    assert receipts.deployment_matches(
+        observed, expected, expected_frontend_sha="aaaaaaab", **roles
+    )[1]
+    assert not receipts.sha_matches("abc", "abc")
+    assert not receipts.sha_matches("not-hex", "not-hex")
+    assert receipts.sha_matches("a" * 7, "a" * 40)

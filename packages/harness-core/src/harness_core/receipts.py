@@ -4313,14 +4313,94 @@ def record_walkthrough_review(
 
 
 def sha_matches(observed: str, expected: str) -> bool:
-    """Strict revision prefix match requiring exact equality or >=7-char hex prefix."""
-    obs = observed.strip().lower()
-    exp = expected.strip().lower()
-    if not obs or not exp:
-        return False
-    if obs == exp:
-        return True
-    return len(exp) >= 7 and obs.startswith(exp)
+    """Compare two valid commit IDs or abbreviations sharing at least seven hex digits."""
+    obs, exp = observed.strip().lower(), expected.strip().lower()
+    return bool(
+        re.fullmatch(r"[a-f0-9]{7,64}", obs)
+        and re.fullmatch(r"[a-f0-9]{7,64}", exp)
+        and (obs.startswith(exp) or exp.startswith(obs))
+    )
+
+
+def deployment_matches(
+    record: Mapping[str, Any],
+    expected_repo_commits: Mapping[str, str],
+    *,
+    frontend_repo: str = "",
+    backend_repo: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Bind each affected repository to an actual observation on this one manifest."""
+    matches: dict[str, dict[str, Any]] = {}
+    if not expected_repo_commits or record["repo"] not in expected_repo_commits:
+        return {}, [
+            "deployment_expected_revision_missing: supply the landed commit for every affected repository."
+        ]
+    observed = {
+        role: str(record.get(f"deployed_{role}_sha") or "").strip().lower()
+        for role in ("frontend", "backend")
+    }
+    explicit = {"frontend": expected_frontend_sha, "backend": expected_backend_sha}
+    roles = {"frontend": frontend_repo, "backend": backend_repo}
+    if not any(roles.values()):
+        revisions = {v for v in observed.values() if v}
+        if len(expected_repo_commits) != 1 or (
+            len(revisions) > 1
+            and not sha_matches(observed["frontend"], observed["backend"])
+        ):
+            return {}, [
+                "deployment_repo_mapping_required: set frontend_repo and backend_repo for the affected services."
+            ]
+        if not revisions:
+            return {}, [
+                "deployment_revision_missing: the walkthrough observed no deployed revision."
+            ]
+        roles = {role: record["repo"] for role, value in observed.items() if value}
+    errors: list[str] = []
+    for repo, commit in expected_repo_commits.items():
+        if not repo.strip() or not re.fullmatch(
+            r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", commit
+        ):
+            errors.append(
+                f"deployment_revision_invalid: {repo} requires a full landed commit."
+            )
+            continue
+        if repo not in roles.values():
+            errors.append(
+                f"deployment_repo_mapping_required: no service mapped to {repo}."
+            )
+            continue
+        for role, mapped in roles.items():
+            if mapped != repo:
+                continue
+            obs = observed[role]
+            if not obs:
+                errors.append(
+                    f"deployment_revision_missing: no observed {role} revision for {repo}."
+                )
+            elif (
+                len(obs) > len(commit)
+                or not sha_matches(obs, commit)
+                or (
+                    explicit[role]
+                    and (
+                        len(explicit[role].strip()) > len(commit)
+                        or not sha_matches(explicit[role], commit)
+                    )
+                )
+            ):
+                errors.append(
+                    f"deployment_revision_mismatch: deployed {role} revision mismatch for {repo} against landed commit {commit}."
+                )
+            else:
+                matches[role] = {
+                    "repo": repo,
+                    "landed_commit": commit,
+                    "match": "full" if len(obs) == len(commit) else "prefix",
+                    "length": len(obs),
+                }
+    return matches, errors
 
 
 def latest_walkthrough_receipt(
@@ -4378,6 +4458,9 @@ def lookup_fresh_walkthrough_receipt(
     tree_sha: str,
     work_id: str = "",
     contract_gen: int | None = None,
+    expected_repo_commits: Mapping[str, str] | None = None,
+    frontend_repo: str = "",
+    backend_repo: str = "",
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -4441,6 +4524,18 @@ def lookup_fresh_walkthrough_receipt(
         reasons.append(
             f"Walkthrough environment mismatch: got {rec['environment']!r}, expected {expected_environment!r}."
         )
+    if expected_repo_commits is not None:
+        matches, errors = deployment_matches(
+            rec,
+            expected_repo_commits,
+            frontend_repo=frontend_repo,
+            backend_repo=backend_repo,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+        )
+        reasons.extend(errors)
+        rec = rec.copy()
+        rec["deployment_matches"] = matches
     if expected_frontend_sha and not sha_matches(
         rec["deployed_frontend_sha"], expected_frontend_sha
     ):

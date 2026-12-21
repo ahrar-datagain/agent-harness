@@ -3539,23 +3539,57 @@ async function extractDomSummary(page, selectors, textChecks) {
       page.on('popup', (p) => { if (p && typeof p.close === 'function') p.close().catch(() => {}); });
     }
 
-    // Optional live deployment metadata probe (strictly allowlisted origin, zero redirects!).
-    if (cfg.version_url && !isBlockedRequestUrl(cfg.version_url, true, cfg.allowed_origins)) {
-      try {
-        const vResp = await context.request.get(cfg.version_url, { timeout: Math.min(8000, cfg.timeout_ms), maxRedirects: 0 });
-        if (vResp.ok()) {
-          const txt = await vResp.text();
-          if (txt.length <= 65536) {
-            const j = JSON.parse(txt);
-            const fe = extractDotted(j, cfg.frontend_sha_field || 'frontend_sha');
-            const be = extractDotted(j, cfg.backend_sha_field || 'backend_sha');
-            const dep = extractDotted(j, cfg.deployment_id_field || 'deployment_id');
-            if (typeof fe === 'string') deploymentMeta.deployed_frontend_sha = fe;
-            if (typeof be === 'string') deploymentMeta.deployed_backend_sha = be;
-            if (typeof dep === 'string') deploymentMeta.deployment_id = dep;
-          }
+    function observeDeployment(field, raw) {
+      if (raw === undefined || raw === null) return;
+      if (typeof raw !== 'string' || !raw.trim()) {
+        deploymentMeta.probe_error = 'invalid_field';
+        return;
+      }
+      const value = raw.trim();
+      const prior = deploymentMeta[field];
+      if (field !== 'deployment_id') {
+        if (!/^[a-f0-9]{7,64}$/i.test(value)) {
+          deploymentMeta.probe_error = 'invalid_revision';
+          return;
         }
-      } catch (_) {}
+        if (prior && (prior.toLowerCase().startsWith(value.toLowerCase()) ||
+                      value.toLowerCase().startsWith(prior.toLowerCase()))) {
+          if (value.length > prior.length) deploymentMeta[field] = value;
+          return;
+        }
+      }
+      if (prior && prior !== value) {
+        deploymentMeta.probe_error = 'conflicting_observations';
+        return;
+      }
+      deploymentMeta[field] = value;
+    }
+    if (cfg.version_url) {
+      if (isBlockedRequestUrl(cfg.version_url, true, cfg.allowed_origins)) {
+        deploymentMeta.probe_error = 'blocked';
+      } else {
+        try {
+          const response = await context.request.get(cfg.version_url, { timeout: Math.min(8000, cfg.timeout_ms), maxRedirects: 0 });
+          if (!response.ok()) {
+            deploymentMeta.probe_error = 'http_status';
+          } else {
+            const txt = await response.text();
+            if (txt.length > 65536) {
+              deploymentMeta.probe_error = 'oversized';
+            } else {
+              const j = JSON.parse(txt);
+              observeDeployment('deployed_frontend_sha', extractDotted(j, cfg.frontend_sha_field));
+              observeDeployment('deployed_backend_sha', extractDotted(j, cfg.backend_sha_field));
+              observeDeployment('deployment_id', extractDotted(j, cfg.deployment_id_field));
+              if (!deploymentMeta.deployed_frontend_sha && !deploymentMeta.deployed_backend_sha) {
+                deploymentMeta.probe_error = 'revision_missing';
+              }
+            }
+          }
+        } catch (error) {
+          deploymentMeta.probe_error = error instanceof SyntaxError ? 'invalid_json' : 'request_failed';
+        }
+      }
     }
 
     let currentPhase = 'before_reload';
@@ -3571,19 +3605,15 @@ async function extractDomSummary(page, selectors, textChecks) {
       const rStatus = resp.status();
       if (rStatus === 401 || rStatus === 403) stepSawDenied = true;
 
-      // Capture deployment revision headers if not already populated.
       try {
-        const hdrs = resp.headers();
-        if (!deploymentMeta.deployed_frontend_sha && (hdrs['x-frontend-revision'] || hdrs['x-app-revision'])) {
-          deploymentMeta.deployed_frontend_sha = String(hdrs['x-frontend-revision'] || hdrs['x-app-revision']).slice(0, 80);
-        }
-        if (!deploymentMeta.deployed_backend_sha && hdrs['x-backend-revision']) {
-          deploymentMeta.deployed_backend_sha = String(hdrs['x-backend-revision']).slice(0, 80);
-        }
-        if (!deploymentMeta.deployment_id && hdrs['x-deployment-id']) {
-          deploymentMeta.deployment_id = String(hdrs['x-deployment-id']).slice(0, 80);
-        }
-      } catch (_) {}
+        const headers = resp.headers();
+        observeDeployment('deployed_frontend_sha', headers['x-frontend-revision']);
+        observeDeployment('deployed_frontend_sha', headers['x-app-revision']);
+        observeDeployment('deployed_backend_sha', headers['x-backend-revision']);
+        observeDeployment('deployment_id', headers['x-deployment-id']);
+      } catch (_) {
+        deploymentMeta.probe_error = 'header_read_failed';
+      }
 
       const matches = (cfg.observation_specs || []).filter((spec) => {
         const needle = spec.api_match || spec.url_contains || '';
@@ -4169,9 +4199,6 @@ def capture_walkthrough_proof(
         work_id=eff_work_id,
         contract_gen=eff_contract_gen,
         environment=environment,
-        deployed_frontend_sha=expected_frontend_sha,
-        deployed_backend_sha=expected_backend_sha,
-        deployment_id=expected_deployment_id,
         effective_role=effective_role,
         certified_eligible=certified_eligible,
         author_provider=author_provider or actor.provider,
@@ -4386,12 +4413,14 @@ def capture_walkthrough_proof(
 
     # Deployment identity verification: mismatched or unbound revision on non-local target FAILS loudly!
     deployment_errors: list[str] = []
-    if expected_frontend_sha.strip():
+    if dep_meta.get("probe_error"):
+        deployment_errors.append(f"deployment_probe_failed: {dep_meta['probe_error']}")
+    if expected_frontend_sha:
         if not receipts.sha_matches(obs_fe_sha, expected_frontend_sha.strip()):
             deployment_errors.append(
                 f"Deployed frontend revision mismatch: expected {expected_frontend_sha.strip()}, observed {obs_fe_sha or '(unbound)'}."
             )
-    if expected_backend_sha.strip():
+    if expected_backend_sha:
         if not receipts.sha_matches(obs_be_sha, expected_backend_sha.strip()):
             deployment_errors.append(
                 f"Deployed backend revision mismatch: expected {expected_backend_sha.strip()}, observed {obs_be_sha or '(unbound)'}."
@@ -4521,6 +4550,7 @@ def evaluate_walkthrough_gate(
     contract_gen: int | None = None,
     require_walkthrough: bool = False,
     require_evaluator: bool = False,
+    expected_repo_commits: Mapping[str, str] | None = None,
     expected_environment: str = "",
     expected_frontend_sha: str = "",
     expected_backend_sha: str = "",
@@ -4588,6 +4618,11 @@ def evaluate_walkthrough_gate(
         tree_sha=tree_sha,
         work_id=work_id,
         contract_gen=contract_gen,
+        expected_repo_commits=(expected_repo_commits or {})
+        if eff_req
+        else expected_repo_commits,
+        frontend_repo=policy.frontend_repo,
+        backend_repo=policy.backend_repo,
         expected_environment=expected_environment,
         expected_frontend_sha=expected_frontend_sha,
         expected_backend_sha=expected_backend_sha,
