@@ -63,6 +63,11 @@ def run_radar(argv: Sequence[str]) -> int:
     )
     sub = cli.add_subparsers(dest="action")
 
+    sub.add_parser(
+        "units",
+        parents=[sub_common],
+        help="Read open sources and local evidence across the workspace.",
+    )
     status_p = sub.add_parser(
         "status",
         parents=[sub_common],
@@ -162,6 +167,14 @@ def run_radar(argv: Sequence[str]) -> int:
     check = bool(opts.check or getattr(opts, "sub_check", False))
     if check and action != "status":
         cli.error("--check applies to radar status only")
+    if action == "units":
+        from harness_core import unit_board
+
+        report = unit_board.observe(
+            config, ws_arg or radar.resolve_workspace(config=config)
+        )
+        print(json.dumps(report) if as_json else unit_board.render(report))
+        return 0 if report["repos"] else 1
     if action == "hooks":
         hook_opts = argparse.Namespace(
             action=opts.hook_action,

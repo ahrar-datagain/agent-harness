@@ -536,3 +536,69 @@ def outcome(
             "UPDATE runs SET verdict=?,cause=? WHERE run_id=?", (verdict, cause, run)
         )
         return run
+
+
+def read_unit_runs(
+    threads: set[str], links: set[tuple[str, str]]
+) -> tuple[
+    float, dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]], list[str]
+]:
+    """One ledger snapshot for already scoped owners and receipt/dispatch keys.
+
+    No workspace discovery from run history. The caller must never expose
+    the raw thread keys, which are used only to join local observations.
+    """
+    if not db_path().exists():
+        # Check file identity only. No host database or cache is opened.
+        t3_runs.source_id(b"")
+        raise HarnessError("selection_missing")
+    with _store() as db:
+        state = _ready(db)
+        if state["host"] != t3_runs.source_id(state["salt"]):
+            raise HarnessError("t3_run_source_changed")
+        issues: list[str] = []
+        if dict(state).get("rows_not_accepted"):
+            issues.append("run_rows_rejected")
+        tables = {
+            r[0]
+            for r in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('run_facts','fact_cursor')"
+            )
+        }
+        bound: dict[tuple[str, str], dict[str, Any]] = {}
+        fields = "r.thread_id,r.instance,r.line,r.status,r.requested_at,r.started_at,r.completed_at,r.verify_clean"
+        if "run_facts" in tables:
+            if (
+                "fact_cursor" in tables
+                and db.execute("SELECT 1 FROM fact_cursor WHERE shard<>''").fetchone()
+            ):
+                issues.append("receipt_pass_pending")
+            keys = {
+                (signal, selection_facts.link_key(key)): key for signal, key in links
+            }
+            for row in db.execute(
+                f"""SELECT f.signal,f.link,f.verdict,{fields}
+                FROM json_each(?) j CROSS JOIN run_facts f JOIN runs r USING(run_id)
+                WHERE f.signal=j.value->>0 AND f.link=j.value->>1""",
+                (json.dumps(list(keys)),),
+            ):
+                signal, link = row[:2]
+                bound[signal, keys[signal, link]] = dict(row)
+            landing = """EXISTS(SELECT 1 FROM run_facts f WHERE f.run_id=r.run_id AND f.signal='land')"""
+        else:
+            if links:
+                issues.append("run_facts_missing")
+            landing = "NULL"
+        ids = threads | {r["thread_id"] for r in bound.values()}
+        latest = {
+            row["thread_id"]: dict(row)
+            for row in db.execute(
+                f"""
+            SELECT {fields},{landing} AS applied_land
+            FROM json_each(?) j JOIN runs r ON r.rowid=(
+              SELECT rowid FROM runs WHERE thread_id=j.value ORDER BY ordinal DESC LIMIT 1
+            )""",
+                (json.dumps(sorted(ids)),),
+            )
+        }
+        return state["synced"], latest, bound, issues

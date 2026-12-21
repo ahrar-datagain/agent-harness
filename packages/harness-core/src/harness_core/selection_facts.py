@@ -15,7 +15,7 @@ from harness_core import paths, telemetry
 type Fact = tuple[str, str, str, str, int, int, int | None, str | None, int]
 
 
-def _key(value: str) -> str:
+def link_key(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -35,12 +35,14 @@ def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     facts: list[Fact] = []
     for seq, ts, thread, kind, ok, receipt, applied in rows[:size]:
         if kind == "verify_changed" and isinstance(receipt, str) and receipt:
-            facts.append(("verify", _key(receipt), thread, "", ts, seq, ok, None, 0))
+            facts.append(
+                ("verify", link_key(receipt), thread, "", ts, seq, ok, None, 0)
+            )
         elif ok and (kind == "work_landed" or (kind == "land_branch" and applied == 1)):
             facts.append(
                 (
                     "land" if kind == "land_branch" else "work_land",
-                    _key(str(seq)),
+                    link_key(str(seq)),
                     thread,
                     "",
                     ts,
@@ -83,7 +85,7 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
         default=0,
     )
     facts: list[Fact] = [
-        ("verify", _key(receipt), thread, "", stamp, seq, ok, None, 1)
+        ("verify", link_key(receipt), thread, "", stamp, seq, ok, None, 1)
         for seq, receipt, thread, stamp, ok in attempts
         if not boundary or seq < boundary
     ]
@@ -102,7 +104,7 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
             break
         if author:
             facts.append(
-                ("dispatch", _key(link), author, "", created, seq, None, None, 1)
+                ("dispatch", link_key(link), author, "", created, seq, None, None, 1)
             )
         if (
             state == "completed"
@@ -110,7 +112,17 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
             and verdict in ("pass", "fail", "changes_requested")
         ):
             facts.append(
-                ("review", _key(link), reviewer, run, completed, seq, None, verdict, 1)
+                (
+                    "review",
+                    link_key(link),
+                    reviewer,
+                    run,
+                    completed,
+                    seq,
+                    None,
+                    verdict,
+                    1,
+                )
             )
     return facts, max(0, boundary - 1), bool(boundary)
 

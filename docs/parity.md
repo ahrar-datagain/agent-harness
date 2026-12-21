@@ -93,3 +93,51 @@ user-owned directory at least 12 hours old under the shared scratch root.
 The name must start with the literal `scratch_prefix` printed by
 `harness gc --json`, which includes the canonical workspace ID. Size or
 age alone never authorizes deletion. Review other names separately.
+
+## Open units in a workspace
+
+Run `harness radar units [--workspace DIR] [--json]` for a read-only view of
+retained local sources, their work items and their evidence. A plain folder
+of sibling repositories gets one header per repository. Each header shows
+the local integration branch, its checkout state and commits ahead of and
+behind the cached remote line. **BEHIND** warns that landing can choose a
+different target after catching up. The board does not fetch.
+
+Each topic has one row with its tip, number of commits outside local main,
+checkout state, ancestry and merge result. Detached worktrees keep separate
+rows. A contained source stays visible until removed. Cherry-pick matches
+are advisory. A clean merge says nothing about uncommitted changes or gate
+eligibility. Review all named conflict paths. A missing folder, incomplete
+history or failed preview is reported as unknown.
+
+The same work ID can appear under multiple sources and counts once. Work
+without a matching source gets its own row. An active claim on an integration
+checkout without a matching work item also has a row, with the number of
+paths and the age in seconds of the newest claim. Claims expire under Radar's
+usual lease. An owner, claimant and verifier can be different threads.
+
+Verification results identify the actual steps and distinguish evidence for
+the exact tip tree from an older tree. A result for selected targets does
+not certify the whole branch. A combined receipt cannot prove an individual
+repository's tree. Reviews and captures show recorded outcomes. The run
+column reflects the last local roster sync. The board never refreshes that
+ledger. A host without T3 gets a single availability reason and no thread
+column. No host database or provider cache is queried.
+
+JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
+`unknowns` and `unknown_count`. Follow a unit's tip through its repository's
+`graph` to enumerate its unmerged commits. Each unknown names its scope,
+field and reason. Missing evidence is a successful observation (exit 0).
+No usable inventory exits 1 and invalid usage exits 2. Version 1 excludes
+pull request and CI state, hand-in cards, owner holds and active rulings.
+
+The preview runs one Git merge per distinct tip in a batch. Generated objects
+live only in a private `/dev/shm/harness-<workspace-id>-preview-<pid>-<time>-…`
+directory. A short-lived helper removes it on success, failure, timeout or
+caller death. If the swept parent is unavailable, inside the workspace or full,
+the preview is unavailable. There is no alternate location. In a synthetic
+one-file conflict per distinct source, the largest measured allocations at
+1, 100 and 1,000 sources were 8, 800 and 8,000 KiB respectively, measured by
+`du -sk` after the batch. Larger files and more conflicts can use more memory.
+SQLite can manage its normal read locks and WAL sidecars. No board table,
+checkout, branch, claim, receipt or work item is written.
