@@ -7,6 +7,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
 - arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
 - arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
+- arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
@@ -32,7 +33,14 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.alembic_multi_head",
     "arch.alembic_untracked_parent",
     "arch.hardcoded_customer_branch",
+    "arch.hardcoded_model_version",
     "arch.broad_git_stage",
+)
+
+_MODEL_VERSION = re.compile(
+    r"(?<![a-z0-9_])(?:(?:chatgpt|gpt|gemini|grok|mai-code|claude(?:-(?!code-)[a-z]+)?)-[0-9]"
+    r"|kimi-k[0-9]|o[0-9]+-(?:mini|pro)\b)",
+    re.IGNORECASE,
 )
 
 _IO_ATTRS: Final[frozenset[str]] = frozenset(
@@ -286,6 +294,12 @@ def _scan_python(
         return findings
 
     in_test = _is_test_path(rel)
+    check_model = (
+        "arch.hardcoded_model_version" not in cfg.disabled_rules
+        and not in_test
+        and not {"docs", "evals", ".harness-evals"}.intersection(rel.lower().split("/"))
+        and re.search(r"(?:^|/)src/harness_[a-z0-9_]+/", rel) is not None
+    )
     check_n1 = "arch.n_plus_one_loop" not in cfg.disabled_rules and (
         cfg.check_tests or not in_test
     )
@@ -305,6 +319,30 @@ def _scan_python(
         def __init__(self) -> None:
             self.loop_depth = 0
             self.reported_loop_lines: set[int] = set()
+            self.reported_model_lines: set[int] = set()
+
+        def visit_Expr(self, node: ast.Expr) -> None:
+            # A bare constant is a docstring or a no-op, never an input to code.
+            if not isinstance(node.value, ast.Constant):
+                self.generic_visit(node)
+
+        def visit_Constant(self, node: ast.Constant) -> None:
+            if (
+                check_model
+                and isinstance(node.value, str)
+                and node.lineno not in self.reported_model_lines
+                and _MODEL_VERSION.search(node.value)
+            ):
+                self.reported_model_lines.add(node.lineno)
+                findings.append(
+                    SensorFinding(
+                        rule="arch.hardcoded_model_version",
+                        path=rel,
+                        line=node.lineno,
+                        message="A fixed model version in harness code can outlive its provider catalog.",
+                        fix="Use harness roster to choose a provider line or default. Keep deliberate pins in workspace policy.",
+                    )
+                )
 
         def _visit_loop(self, node: ast.AST) -> None:
             self.loop_depth += 1

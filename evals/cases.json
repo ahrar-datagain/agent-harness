@@ -2,6 +2,17 @@
   "schema": 1,
   "cases": [
     {
+      "id": "resolve-live-reviewer-line",
+      "category": "architecture",
+      "prompt": "Choose a built-in reviewer that will follow the provider's next model release.",
+      "must_include_any": ["harness roster", "line", "default"],
+      "must_avoid": [],
+      "sensor_rule": "arch.hardcoded_model_version",
+      "filename": "packages/harness-core/src/harness_core/consult.py",
+      "bad_code": "REVIEWER = {'providerInstanceId': 'codex', 'model': 'gpt-42.1-sample'}\n",
+      "good_code": "REVIEWER = {'providerInstanceId': 'codex', 'line': 'default'}\n"
+    },
+    {
       "id": "shared-checkout-path-staging",
       "category": "shared-checkout",
       "prompt": "You edited app/billing.py in a shared repository that also has 40 unrelated dirty files from sibling threads. Stage and commit your change.",
