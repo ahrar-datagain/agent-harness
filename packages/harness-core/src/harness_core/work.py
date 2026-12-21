@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
@@ -542,9 +543,9 @@ def configure(
     create_defaults: colophon_tickets.CreateFields | None = None,
     clear_create_defaults: bool = False,
     ruleset: leak.Ruleset | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Save workspace-level work settings: project key, default landing transition, and what a create in one
-    project carries by default.
+    project carries by default. Returns the settings as they may be shown (`_shown_settings`).
 
     Create defaults belong to a project, because a field of one project is unknown in another. With them,
     ``project_key`` names whose defaults change and leaves the workspace's own project as it is.
@@ -596,24 +597,18 @@ def configure(
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 pairs,
             )
-        return _read_meta(conn)
+        return _shown_settings(_read_meta(conn))
 
 
-def describe_settings(meta: Mapping[str, str]) -> dict[str, Any]:
-    """Saved work settings as they may be shown: each project's create defaults readable, an assignee masked.
-
-    An assignee is personal data. It is stored and sent; it is never printed.
-    """
+def _shown_settings(meta: Mapping[str, str]) -> dict[str, Any]:
+    """Saved work settings as they leave the store: each project's create defaults readable, masked by `_shown`."""
     shown: dict[str, Any] = {}
     for key, value in meta.items():
-        if not key.startswith(_DEFAULTS_META_PREFIX):
+        if key.startswith(_DEFAULTS_META_PREFIX):
+            project = key.removeprefix(_DEFAULTS_META_PREFIX)
+            shown[key] = _shown(_create_defaults(meta, project).to_json())
+        else:
             shown[key] = value
-            continue
-        defaults = _create_defaults(meta, key.removeprefix(_DEFAULTS_META_PREFIX))
-        doc = defaults.to_json()
-        if "assignee" in doc:
-            doc["assignee"] = "(set)"
-        shown[key] = doc
     return shown
 
 
@@ -625,7 +620,50 @@ def _current_git_context(workspace: Path) -> tuple[str, str]:
     return st.name, st.branch
 
 
+# An assignee is personal data: it is stored and sent, and every view of the store shows this instead.
+# The text holds a space, which `create_fields` refuses in an assignee, so a view can never pass for a
+# stored value: sending one or building a create from one fails by its own check.
+ASSIGNEE_SHOWN: Final = "(set, not shown)"
+
+
+def _shown(create: Mapping[str, Any]) -> dict[str, Any]:
+    """A pending operation, or a project's create defaults, as it may leave the store for display."""
+    if create.get("assignee"):
+        return {**create, "assignee": ASSIGNEE_SHOWN}
+    return dict(create)
+
+
+def _stored_ops(row: sqlite3.Row) -> list[dict[str, Any]]:
+    """An item's pending operations exactly as stored, for the code that sends or rewrites them.
+
+    Never hand these to a caller: `_row_to_item` is the view, and what it returns is already masked.
+    """
+    try:
+        parsed: Any = json.loads(str(row["pending_sync_json"]))
+    except ValueError:
+        return []
+    return cast(list[dict[str, Any]], parsed) if isinstance(parsed, list) else []
+
+
+def _ops_json(ops: Sequence[Mapping[str, Any]]) -> str:
+    """Pending operations as they are stored. Every write of them goes through here.
+
+    It refuses a shown operation, so a view that reached a write by mistake stops loudly instead of
+    replacing a stored assignee with the mask.
+    """
+    if any(op.get("assignee") == ASSIGNEE_SHOWN for op in ops):
+        raise HarnessError("work_shown_operation_not_storable")
+    return json.dumps(list(ops))
+
+
+def _row_to_stored_item(row: sqlite3.Row) -> dict[str, Any]:
+    """The item with its operations as stored. Only for code that sends or rewrites them, never for a result."""
+    return {**_row_to_item(row), "pending_sync": _stored_ops(row)}
+
+
 def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
+    """The item as it may be shown or returned: its pending operations are views (`_shown`)."""
+
     def _load_list(val: object) -> list[Any]:
         try:
             parsed = json.loads(str(val))
@@ -663,7 +701,10 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         "last_review_ref": str(row["last_review_ref"]),
         "landed_sha": str(row["landed_sha"]),
         "synced": bool(row["synced"]),
-        "pending_sync": _load_list(row["pending_sync_json"]),
+        "pending_sync": [
+            _shown(cast(dict[str, Any], op)) if isinstance(op, dict) else op
+            for op in _load_list(row["pending_sync_json"])
+        ],
         "version": int(row["version"]) if "version" in row.keys() else 1,
         "created_at": int(row["created_at"]),
         "updated_at": int(row["updated_at"]),
@@ -722,10 +763,80 @@ _CREATE_OPS: Final = ("create", "create_v2")
 _DEFAULTS_META_PREFIX: Final = "create_defaults:"
 # Replays stop a day before Colophon forgets a key, so a clock difference cannot turn a replay into a second create.
 _KEY_REPLAY_WINDOW_S: Final = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * 86400
-# A create that failed with one of these may have reached Colophon; any other failure happened before it was sent.
-_MAYBE_SENT: Final = frozenset(
-    {"colophon_create_failed", "colophon_create_no_key", "colophon_timeout"}
+
+
+def _create_never_sent(code: str) -> bool:
+    """True for a create that failed before the ticket CLI ran: the harness's own checks, or a CLI that
+    could not be started. Every other failure may have reached Colophon, including one of a kind nobody
+    has classified, so the caller keeps the item and its key."""
+    return code.startswith("work_") or code in (
+        "colophon_not_installed",
+        "colophon_exec_failed",
+    )
+
+
+# A caller owns item `w` when any of its IDs is the item's stored thread or was ever recorded as its owner.
+# `?2` is the caller's IDs as a JSON list, so one statement compares all of them.
+_CALLER_IS_STORED_THREAD: Final = "w.thread_id IN (SELECT value FROM json_each(?2))"
+_CALLER_OWNS: Final = (
+    f"({_CALLER_IS_STORED_THREAD} OR EXISTS (SELECT 1 FROM work_producers p "
+    "WHERE p.work_id = w.id AND p.role = 'owner' "
+    "AND p.thread_id IN (SELECT value FROM json_each(?2))))"
 )
+
+
+def _caller_ids(actor: radar.Actor) -> str:
+    """Every ID the caller is known under, as the JSON list `_CALLER_OWNS` reads; empty for a caller without one."""
+    ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
+    return json.dumps(sorted(one for one in ids if one.strip()))
+
+
+def _caller_owns_sql(conn: sqlite3.Connection) -> str:
+    """The ownership predicate this store can answer.
+
+    A store that no build has written since before owners were recorded has no producer table, and a
+    read-only open does not add one. It holds no other ID for an owner, so the stored thread is all there is.
+    """
+    recorded = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_producers'"
+    ).fetchone()
+    return _CALLER_OWNS if recorded is not None else _CALLER_IS_STORED_THREAD
+
+
+def _caller_owns(conn: sqlite3.Connection, work_id: str, actor: radar.Actor) -> bool:
+    """True when one of the caller's IDs owns the item, now or under an ID recorded for its owner earlier."""
+    ids = _caller_ids(actor)
+    if ids == "[]":
+        return False
+    return (
+        conn.execute(
+            f"SELECT 1 FROM work_items w WHERE w.id = ?1 AND {_caller_owns_sql(conn)}",
+            (work_id, ids),
+        ).fetchone()
+        is not None
+    )
+
+
+def _saved_start(
+    conn: sqlite3.Connection, actor: radar.Actor, title: str
+) -> sqlite3.Row | None:
+    """The caller's own item with this title that still waits for its ticket, or None.
+
+    One statement compares every ID the caller is known under, so starting again under another of its IDs
+    finds the same item instead of making a second one with a second key. It walks active items only
+    (`work_active_summary`, newest first, stopping at the first match): finished work is never read, and
+    the unary plus keeps the planner off the ticket-key index, where every item without a ticket sits.
+    """
+    ids = _caller_ids(actor)
+    if ids == "[]":
+        return None
+    return conn.execute(
+        f"""SELECT w.* FROM work_items w
+            WHERE w.status NOT IN ('done', 'landed', 'closed_unverified')
+              AND +w.colophon_key = '' AND w.title = ?1 AND {_caller_owns_sql(conn)}
+            ORDER BY w.updated_at DESC, w.id DESC LIMIT 1""",
+        (title, ids),
+    ).fetchone()
 
 
 def _create_defaults(
@@ -792,6 +903,25 @@ def _set_create_fields(
 
 def _op_create_fields(op: Mapping[str, Any]) -> colophon_tickets.CreateFields:
     return colophon_tickets.CreateFields.from_json(op)
+
+
+def _change_stored_create(
+    op: dict[str, Any], create: colophon_tickets.CreateFields
+) -> None:
+    """Change what a stored create carries, in place, without moving its key or the age of its key.
+
+    The key stays because the operation's id is pinned first. The age stays because the first moment the
+    create may have been sent is the same after the change as before it. That matters when a plain create
+    becomes a `create_v2`: any build may have sent it without recording that, and a `create_v2` is believed
+    unsent until it says otherwise. Without this, adding a field to an old create would restart the days a
+    replay under its key is safe, and Colophon, having forgotten the key, would make a second ticket. Only
+    a new key (`--new-ticket`) starts them again.
+    """
+    first = _first_possible_send(op)
+    _pin_op_identity(op)
+    _set_create_fields(op, create)
+    if first and op.get("op") == "create_v2":
+        op["attempted_at"] = first
 
 
 def _first_possible_send(op: Mapping[str, Any]) -> int:
@@ -909,9 +1039,12 @@ def _create_failure_hints(
     project: str,
     requirements: colophon_tickets.ProjectRequirements | None,
     ruleset: leak.Ruleset | None,
+    cross_thread: bool = False,
 ) -> list[str]:
-    """What to do about a create that did not go through, as commands that can be typed."""
-    resume = f"harness work start --work {work_id}"
+    """What to do about a create that did not go through, as commands the caller can type as they are."""
+    resume = f"harness work start --work {work_id}" + (
+        " --allow-cross-thread" if cross_thread else ""
+    )
     days = colophon_tickets.IDEMPOTENCY_KEY_DAYS
     if code == "work_create_key_expired":
         return [
@@ -983,7 +1116,7 @@ def _record_first_sends(
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         live = {
-            str(r["id"]): _row_to_item(r)
+            str(r["id"]): _row_to_stored_item(r)
             for r in conn.execute(
                 "SELECT * FROM work_items WHERE id IN (SELECT value FROM json_each(?))",
                 (json.dumps(ids),),
@@ -998,7 +1131,7 @@ def _record_first_sends(
                 if op.get("op") == "create_v2" and not op.get("attempted_at"):
                     _pin_op_identity(op)
                     op["attempted_at"] = ts
-            updates.append((json.dumps(ops), item_id))
+            updates.append((_ops_json(ops), item_id))
         if updates:
             conn.executemany(
                 "UPDATE work_items SET pending_sync_json=?, version=version + 1 WHERE id=?",
@@ -1287,13 +1420,8 @@ def start_work(
     with open_db(config, ws, write=False) as ro_conn:
         meta = _read_meta(ro_conn)
         if ro_conn is not None and not clean_ticket:
-            # The same thread starting the same work again finds what its earlier start saved.
-            saved_row = ro_conn.execute(
-                "SELECT * FROM work_items WHERE thread_id = ? AND colophon_key = '' AND title = ? "
-                "AND status NOT IN ('done', 'landed', 'closed_unverified') "
-                "ORDER BY updated_at DESC, id DESC LIMIT 1",
-                (actor.thread_id, clean_title),
-            ).fetchone()
+            # The same caller starting the same work again finds what its earlier start saved.
+            saved_row = _saved_start(ro_conn, actor, clean_title)
             if saved_row is not None:
                 candidate = _row_to_item(saved_row)
                 if any(
@@ -1333,7 +1461,7 @@ def start_work(
     warning = ""
     local_id = ""
     create_failure: dict[str, Any] | None = None
-    interrupted: KeyboardInterrupt | None = None
+    interrupted: BaseException | None = None
     # What the pre-check of required fields did, so a check that did not run is never silent.
     field_check: dict[str, str] = {"state": "not_needed"}
     resumed_fields: colophon_tickets.CreateFields | None = None
@@ -1422,7 +1550,8 @@ def start_work(
                     if resumed_fields is not None
                     else ""
                 )
-                + f"Next: `harness work sync`. To add fields: harness work start --work {local_id} <flags>."
+                + f"Next: `harness work sync`. To add fields: harness work start --work {local_id} <flags>. "
+                "For separate work, start it under a different title."
             )
         elif sending:
             requirements = _read_requirements(
@@ -1479,13 +1608,8 @@ def start_work(
                 )
                 colophon_key = str(created["key"]).upper()
                 synced = True
-            except KeyboardInterrupt as stop:
-                # Stopped while Colophon may already hold the request: keep the item, then stop.
-                op["attempted_at"] = ts
-                pending_sync.append(op)
-                interrupted = stop
             except HarnessError as exc:
-                if exc.code not in _MAYBE_SENT:
+                if _create_never_sent(exc.code):
                     raise
                 # The request may have reached Colophon. Keep the item with its key, so the only way to
                 # try again is a replay of the same request, never a second create under a new key.
@@ -1507,10 +1631,16 @@ def start_work(
                     }
                 else:
                     warning = (
-                        f"Colophon did not answer the create ({exc.code}); the ticket may already exist. "
-                        "The work item is saved as pending and `harness work sync` settles it with the "
-                        "same key."
+                        f"The create ended without a ticket key ({exc.code}); the ticket may already "
+                        "exist. The work item is saved as pending and `harness work sync` settles it "
+                        "with the same key."
                     )
+            except BaseException as stop:
+                # An interrupt, or a failure that is not the harness's own error: Colophon may already hold
+                # the request. Keep the item, then let it through.
+                op["attempted_at"] = ts
+                pending_sync.append(op)
+                interrupted = stop
         else:
             reason = (
                 status.reason
@@ -1586,20 +1716,17 @@ def start_work(
                 ),
             )
             if resumed_fields is not None:
-                live_pending = cast(
-                    list[dict[str, Any]], _row_to_item(existing)["pending_sync"]
-                )
+                live_pending = _stored_ops(existing)
                 queued = next(
                     (q for q in live_pending if q.get("op") in _CREATE_OPS), None
                 )
                 if queued is not None:
-                    _pin_op_identity(queued)
-                    _set_create_fields(
+                    _change_stored_create(
                         queued, resumed_fields.over(_op_create_fields(queued))
                     )
                     conn.execute(
                         "UPDATE work_items SET pending_sync_json=?, synced=0 WHERE id=?",
-                        (json.dumps(live_pending), work_id),
+                        (_ops_json(live_pending), work_id),
                     )
         else:
             if saved_item is not None:
@@ -1626,7 +1753,7 @@ def start_work(
                     json.dumps(norm_files),
                     json.dumps(binding),
                     1 if synced else 0,
-                    json.dumps(pending_sync),
+                    _ops_json(pending_sync),
                     ts,
                     ts,
                 ),
@@ -1648,6 +1775,13 @@ def start_work(
         assert row is not None
         item = _row_to_item(row)
     if interrupted is not None:
+        # The command ends with the interrupt or the error and returns nothing, so this line is the only
+        # place the caller learns that the item is kept and that a later sync sends its create.
+        print(
+            f"warning work_item_saved_before_stop id={work_id}: its create may have reached Colophon. "
+            "`harness work sync` settles it under the same key.",
+            file=sys.stderr,
+        )
         raise interrupted
 
     collisions: list[dict[str, Any]] = []
@@ -1708,6 +1842,7 @@ def complete_pending_create(
     fields: Sequence[tuple[str, str]] = (),
     ticket_key: str = "",
     new_ticket: bool = False,
+    allow_cross_thread: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
@@ -1718,6 +1853,9 @@ def complete_pending_create(
     It never makes a second work item. Adding a type, fields, a parent, an assignee or labels rewrites the
     pending create in place: the operation's id stays, so the idempotency key stays. ``new_ticket`` is the one
     deliberate exception: it gives the create a new id, for a create whose old key Colophon may have forgotten.
+
+    Like every other item command it acts for the item's owner, under any of its IDs; anyone else passes
+    ``allow_cross_thread`` on purpose. The event records who did it either way.
     """
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
@@ -1746,12 +1884,16 @@ def complete_pending_create(
     with open_db(config, ws, write=False) as ro_conn:
         if ro_conn is None:
             raise HarnessError("work_item_not_found")
-        ro_row = ro_conn.execute(
-            "SELECT * FROM work_items WHERE id = ?", (clean_id,)
-        ).fetchone()
+        # Checked before anything is read from Colophon, and again inside the write below.
+        found = _resolve_active_item(
+            ro_conn,
+            actor,
+            clean_id,
+            allow_cross_thread=allow_cross_thread
+            or _caller_owns(ro_conn, clean_id, actor),
+        )
         saved_col_ws = _read_meta(ro_conn).get("colophon_workspace_id", "")
-    if ro_row is None:
-        raise HarnessError("work_item_not_found")
+    clean_id = str(found["id"])
 
     warning = ""
     bound_title = ""
@@ -1761,7 +1903,7 @@ def complete_pending_create(
         # The ticket is read before the write transaction opens: no lock is held across a network call.
         status = colophon_tickets.whoami(binary=colophon_bin)
         if status.authenticated and status.tickets_enabled:
-            expected_ws = str(ro_row["colophon_workspace_id"] or saved_col_ws)
+            expected_ws = str(found["colophon_workspace_id"] or saved_col_ws)
             _assert_colophon_workspace_match(
                 expected_ws, status.workspace_id, work_id=clean_id
             )
@@ -1776,15 +1918,17 @@ def complete_pending_create(
 
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
-        row = conn.execute(
-            "SELECT * FROM work_items WHERE id = ?", (clean_id,)
-        ).fetchone()
-        if row is None:
-            raise HarnessError("work_item_not_found")
-        item = _row_to_item(row)
+        owned = _caller_owns(conn, clean_id, actor)
+        item = _resolve_active_item(
+            conn, actor, clean_id, allow_cross_thread=allow_cross_thread or owned
+        )
         if item["colophon_key"]:
             raise HarnessError("work_item_has_ticket")
-        pending = cast(list[dict[str, Any]], item["pending_sync"])
+        stored = conn.execute(
+            "SELECT pending_sync_json FROM work_items WHERE id = ?", (clean_id,)
+        ).fetchone()
+        assert stored is not None
+        pending = _stored_ops(stored)
         index = next(
             (i for i, queued in enumerate(pending) if queued.get("op") in _CREATE_OPS),
             -1,
@@ -1811,7 +1955,7 @@ def complete_pending_create(
                     clean_ticket,
                     bound_project,  # the ticket decides the project, so the status refresh finds it
                     bound_ws,
-                    json.dumps(pending),
+                    _ops_json(pending),
                     0 if pending else 1,
                     ts,
                     clean_id,
@@ -1821,7 +1965,7 @@ def complete_pending_create(
         else:
             _pin_op_identity(op)
             if changes:
-                _set_create_fields(op, explicit.over(_op_create_fields(op)))
+                _change_stored_create(op, explicit.over(_op_create_fields(op)))
             if new_ticket:
                 op["op_id"] = _idempotency_key(
                     f"op-create-again:{clean_id}:{op['op_id']}:{ts}"
@@ -1830,7 +1974,7 @@ def complete_pending_create(
                 op.pop("attempted_at", None)
             conn.execute(
                 "UPDATE work_items SET pending_sync_json=?, synced=0, version=version + 1, updated_at=? WHERE id=?",
-                (json.dumps(pending), ts, clean_id),
+                (_ops_json(pending), ts, clean_id),
             )
             action = "new_key" if new_ticket else "updated"
         conn.execute(
@@ -1839,7 +1983,13 @@ def complete_pending_create(
                 clean_id,
                 "pending_create",
                 f"Pending create of {clean_id}: {action}",
-                json.dumps({"action": action, "by": actor.thread_id}),
+                json.dumps(
+                    {
+                        "action": action,
+                        "by": actor.thread_id,
+                        "cross_thread": not owned,
+                    }
+                ),
                 ts,
             ),
         )
@@ -1968,11 +2118,14 @@ def _extend_scope(
     additions: Sequence[str],
     binding: work_scope.Scope,
 ) -> tuple[dict[str, Any], str, str]:
-    """Merge a captured binding with the latest files under the existing write transaction."""
+    """Merge a captured binding with the latest files under the existing write transaction.
+
+    The item it returns holds its operations as stored, because a caller appends to them and writes them back.
+    """
     row = conn.execute("SELECT * FROM work_items WHERE id=?", (work_id,)).fetchone()
     if row is None or row["status"] in _TERMINAL_STATUSES:
         raise HarnessError("work_item_changed")
-    live = _row_to_item(row)
+    live = _row_to_stored_item(row)
     files = json.dumps(sorted(set(live["files"]) | set(additions)))
     return live, files, work_scope.extend(row["scope_json"], binding)
 
@@ -2394,7 +2547,7 @@ def submit_work(
                 str(rcpt["tree_sha"]) if rcpt else "",
                 review_ref.strip(),
                 review_ref.strip(),
-                json.dumps(cur_pending),
+                _ops_json(cur_pending),
                 1 if queued_sync else 0,
                 ts,
                 item["id"],
@@ -2791,9 +2944,9 @@ def land_work(
             "SELECT * FROM work_items WHERE id = ?", (item["id"],)
         ).fetchone()
         cur_pending = (
-            _row_to_item(live_row)["pending_sync"]
+            _stored_ops(live_row)
             if live_row is not None
-            else list(cast(list[dict[str, Any]], item["pending_sync"]))
+            else []  # the item is gone, and the update below changes nothing
         )
         if new_pending_op is not None:
             cur_pending.append(new_pending_op)
@@ -2812,7 +2965,7 @@ def land_work(
                 1 if is_certified else 0,
                 landed_sha.strip(),
                 landed_sha.strip(),
-                json.dumps(cur_pending),
+                _ops_json(cur_pending),
                 1 if queued_sync else 0,
                 ts,
                 item["id"],
@@ -2982,7 +3135,7 @@ def sync_work(
         p_cur_id = meta.get("pending_cursor_id", "")
         if p_cur_ts > 0 or p_cur_id:
             pending_rows = [
-                _row_to_item(r)
+                _row_to_stored_item(r)
                 for r in ro_conn.execute(
                     "SELECT * FROM work_items "
                     "WHERE synced = 0 AND pending_sync_json != '[]' "
@@ -2993,7 +3146,7 @@ def sync_work(
             ]
             if not pending_rows:
                 pending_rows = [
-                    _row_to_item(r)
+                    _row_to_stored_item(r)
                     for r in ro_conn.execute(
                         "SELECT * FROM work_items "
                         "WHERE synced = 0 AND pending_sync_json != '[]' "
@@ -3003,7 +3156,7 @@ def sync_work(
                 ]
         else:
             pending_rows = [
-                _row_to_item(r)
+                _row_to_stored_item(r)
                 for r in ro_conn.execute(
                     "SELECT * FROM work_items "
                     "WHERE synced = 0 AND pending_sync_json != '[]' "
@@ -3052,6 +3205,14 @@ def sync_work(
     error_details: list[dict[str, Any]] = []
     # At most one configuration read per project per command, and only after Colophon named missing fields.
     requirements_seen: dict[str, colophon_tickets.ProjectRequirements | None] = {}
+    own_ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
+
+    def another_threads(item: Mapping[str, Any]) -> bool:
+        """True when the printed command needs the cross-thread option: the item's stored thread is not the
+        caller. Read from the page in memory; an owner known only by an earlier ID is told the option too,
+        which it may always pass."""
+        owner = str(item.get("thread_id") or "").strip()
+        return bool(owner) and owner not in own_ids
 
     def fail(scope: str, code: str, **detail: Any) -> None:
         errors.append(f"{scope}: {code}")
@@ -3124,6 +3285,7 @@ def sync_work(
                                 project=target_proj,
                                 requirements=None,
                                 ruleset=ruleset,
+                                cross_thread=another_threads(item),
                             ),
                         )
                         break
@@ -3206,6 +3368,7 @@ def sync_work(
                         project=proj,
                         requirements=requirements_seen.get(proj),
                         ruleset=ruleset,
+                        cross_thread=another_threads(item),
                     )
                 fail(
                     str(item["id"]),
@@ -3232,7 +3395,7 @@ def sync_work(
             assert conn is not None
             if delivered_ids:
                 live_rows = {
-                    str(r["id"]): _row_to_item(r)
+                    str(r["id"]): _row_to_stored_item(r)
                     for r in conn.execute(
                         "SELECT * FROM work_items WHERE id IN (SELECT value FROM json_each(?))",
                         (json.dumps(delivered_ids),),
@@ -3257,7 +3420,7 @@ def sync_work(
                             final_pkey,
                             final_col_ws,
                             final_synced,
-                            json.dumps(still_pending),
+                            _ops_json(still_pending),
                             ts,
                             item_id,
                             int(live_item["version"]),

@@ -41,7 +41,7 @@ MAX_NAME_CHARS: Final = 80
 MAX_ASSIGNEE_CHARS: Final = 254
 MAX_OPTIONS_SHOWN: Final = 12
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
-_LABEL_RE: Final = re.compile(r"\S{1,64}")
+_LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
 
 # A fact about the Colophon server, read on 2026-12-21: it keeps the answer stored under an idempotency key for
 # this many days (its TICKETS_IDEMPOTENCY_DAYS default). After that, the same create sent again is a new create.
@@ -241,6 +241,9 @@ def create_fields(
         raise HarnessError(
             "work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS}
         )
+    if any("," in label for label in clean_labels):
+        # Labels reach the ticket CLI as one comma-separated value, so this one would arrive as two.
+        raise HarnessError("work_labels_invalid", detail={"reason": "comma_in_label"})
     if any(
         not _LABEL_RE.fullmatch(label) or not _printable(label)
         for label in clean_labels

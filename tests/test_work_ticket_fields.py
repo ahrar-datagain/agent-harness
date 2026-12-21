@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -85,6 +86,7 @@ def _fake_colophon(tmp_path: Path) -> tuple[Path, Path]:
                 "signed_out": "",
                 "refuse": {},
                 "lose_answer": False,
+                "swap_description": False,
                 "calls": [],
                 "creates": [],
                 "keys": {},
@@ -123,6 +125,13 @@ def flag(flag_name, default=""):
     return args[args.index(flag_name) + 1] if flag_name in args else default
 
 save()
+description_path = flag("--description-file")
+description_text = Path(description_path).read_text(encoding="utf-8") if description_path else ""
+if description_path and db["swap_description"]:
+    # Leaves another file where the description was. The harness removes only the file it wrote, so
+    # its tidy-up is refused after this program has answered.
+    Path(description_path).rename(Path(description_path).with_name("moved.md"))
+    Path(description_path).write_text("not the harness's file", encoding="utf-8")
 if db["signed_out"]:
     refuse(db["signed_out"])
 if name in db["refuse"]:
@@ -157,15 +166,14 @@ elif name == "issue create":
         if a == "--field":
             key, _, value = args[i + 1].partition("=")
             fields[key] = value
-    desc_file = flag("--description-file")
     request = {{
         "project": proj, "summary": flag("--summary"), "type": flag("--type"),
         "priority": flag("--priority"), "parent": flag("--parent"), "assignee": flag("--assignee"),
         "labels": flag("--labels"), "fields": fields, "created_in": flag("--created-in"),
-        "description": Path(desc_file).read_text(encoding="utf-8") if desc_file else "",
+        "description": description_text,
     }}
     key = flag("--idempotency-key")
-    db["creates"].append({{"key": key, "request": request, "args": [a for a in args if a != desc_file]}})
+    db["creates"].append({{"key": key, "request": request, "args": [a for a in args if a != description_path]}})
     stored = db["keys"].get(key)
     if stored is not None:
         if stored["request"] != request:
@@ -226,7 +234,11 @@ Env = tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path]
 
 
 @pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
+def env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_agent_environment: None,
+) -> Env:
     fake_bin, state_file = _fake_colophon(tmp_path)
     for name, folder in (
         ("HOME", "home"),
@@ -330,6 +342,8 @@ def test_what_a_create_carries_is_checked_at_and_over_each_bound() -> None:
             "too_many",
         ),
         (lambda: make(labels=["x" * 65]), "work_labels_invalid", "bad_label"),
+        # The ticket CLI takes labels as one comma-separated value, so "a,b" would arrive as two labels.
+        (lambda: make(labels=["a,b"]), "work_labels_invalid", "comma_in_label"),
     ]
     for call, code, reason in refused:
         with pytest.raises(HarnessError) as caught:
@@ -742,7 +756,7 @@ def test_a_leaking_field_value_is_refused_by_name_before_it_is_stored_or_sent(
 
 
 def test_an_interrupt_while_the_create_is_out_keeps_the_item(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cfg, ws, actor, fake_bin, state_file = env
     real_run = colophon_tickets._run_colophon  # pyright: ignore[reportPrivateUsage]
@@ -767,6 +781,11 @@ def test_an_interrupt_while_the_create_is_out_keeps_the_item(
     assert list(_state(state_file)["issues"]) == ["OTHER-1"]
     (saved,) = work.status_work(cfg, ws, actor, include_remote=False)["local_items"]
     assert saved["synced"] is False and saved["pending_sync"][0]["attempted_at"] == 1000
+    # The command returns nothing, so it says on its way out that the item is kept and what settles it.
+    assert capsys.readouterr().err == (
+        f"warning work_item_saved_before_stop id={saved['id']}: its create may have reached Colophon. "
+        "`harness work sync` settles it under the same key.\n"
+    )
 
     # Starting it again finds the saved item and sends nothing; sync then finds the ticket that was made.
     monkeypatch.setattr(colophon_tickets, "_run_colophon", real_run)
@@ -779,6 +798,164 @@ def test_an_interrupt_while_the_create_is_out_keeps_the_item(
     state = _state(state_file)
     assert list(state["issues"]) == ["OTHER-1"]
     assert state["creates"][0]["key"] == state["creates"][1]["key"]
+
+
+def test_any_failure_after_the_send_keeps_the_item(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, actor, fake_bin, state_file = env
+    real_run = colophon_tickets._run_colophon  # pyright: ignore[reportPrivateUsage]
+
+    def after_the_send(failure: BaseException) -> Callable[..., Any]:
+        def run(args: Any, **kwargs: Any) -> Any:
+            done = real_run(args, **kwargs)
+            if list(args[:2]) == ["issue", "create"]:
+                raise failure
+            return done
+
+        return run
+
+    # A failure of a kind nobody classified, for example the description file that cannot be removed
+    # after the ticket CLI returned: the ticket exists, so the item is kept with its key.
+    monkeypatch.setattr(
+        colophon_tickets,
+        "_run_colophon",
+        after_the_send(HarnessError("tmp_remove_failed")),
+    )
+    unknown = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Unclassified",
+        project_key="OTHER",
+        description="A longer text.",
+        colophon_bin=str(fake_bin),
+        now=1000,
+    )
+    assert unknown["item"]["synced"] is False
+    assert "tmp_remove_failed" in unknown["warning"]
+    assert "the ticket may already exist" in unknown["warning"]
+
+    # The same for an error that is not the harness's own.
+    monkeypatch.setattr(
+        colophon_tickets, "_run_colophon", after_the_send(OSError("disk"))
+    )
+    with pytest.raises(OSError):
+        work.start_work(
+            cfg,
+            ws,
+            actor,
+            title="Not ours",
+            project_key="OTHER",
+            colophon_bin=str(fake_bin),
+            now=1100,
+        )
+    items = work.status_work(cfg, ws, actor, include_remote=False)["local_items"]
+    assert sorted(item["title"] for item in items) == ["Not ours", "Unclassified"]
+    assert all(_pending_ops(cfg, ws, item["id"])[0]["attempted_at"] for item in items)
+    # Only the start that ended with the error had no result to carry a warning, so only it prints one.
+    (not_ours,) = [item["id"] for item in items if item["title"] == "Not ours"]
+    said = capsys.readouterr().err
+    assert said.count("warning work_item_saved_before_stop") == 1
+    assert f"warning work_item_saved_before_stop id={not_ours}: " in said
+    assert len(_state(state_file)["issues"]) == 2
+
+    monkeypatch.setattr(colophon_tickets, "_run_colophon", real_run)
+    res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1200)
+    assert res["ok"] is True and res["synced_items"] == 2
+    state = _state(state_file)
+    # Each replay carried its item's key and got the ticket the first attempt made.
+    assert len(state["issues"]) == 2 and len(state["creates"]) == 4
+    assert len({create["key"] for create in state["creates"]}) == 2
+
+    # A ticket CLI that could not be started sent nothing, so nothing is saved for it.
+    def never_started(args: Any, **kwargs: Any) -> Any:
+        if list(args[:2]) == ["issue", "create"]:
+            raise HarnessError("colophon_exec_failed")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(colophon_tickets, "_run_colophon", never_started)
+    with pytest.raises(HarnessError) as caught:
+        work.start_work(
+            cfg,
+            ws,
+            actor,
+            title="Never started",
+            project_key="OTHER",
+            colophon_bin=str(fake_bin),
+        )
+    assert caught.value.code == "colophon_exec_failed"
+    items = work.status_work(cfg, ws, actor, include_remote=False)["local_items"]
+    assert sorted(item["title"] for item in items) == ["Not ours", "Unclassified"]
+
+
+def test_a_description_file_that_cannot_be_removed_keeps_the_ticket(
+    env: Env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """End to end through the real code: the ticket CLI answers, then removing the description file is refused."""
+    cfg, ws, actor, fake_bin, state_file = env
+    area = tmp_path / "area"
+    area.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(area))
+    _set(state_file, swap_description=True)
+    refused_tidy_up = "warning colophon_description_cleanup_failed\n"
+
+    # Online: the key comes back and the item is saved as sent, with nothing left to replay.
+    started = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Online",
+        project_key="OTHER",
+        description="A longer text.",
+        colophon_bin=str(fake_bin),
+        now=1000,
+    )
+    assert capsys.readouterr().err == refused_tidy_up
+    assert started["ok"] is True and started["create_failure"] is None
+    assert started["item"]["colophon_key"] == "OTHER-1"
+    assert started["item"]["synced"] is True and started["item"]["pending_sync"] == []
+    sent = _state(state_file)["issues"]["OTHER-1"]["request"]["description"]
+    assert sent == "A longer text."
+
+    # A refusal keeps Colophon's own reason through the same refused tidy-up, and the item keeps its key.
+    _set(state_file, refuse={"issue create": "a Task needs parent"})
+    refused = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Refused",
+        project_key="OTHER",
+        description="Another text.",
+        colophon_bin=str(fake_bin),
+        now=1100,
+    )
+    assert capsys.readouterr().err == refused_tidy_up
+    assert refused["create_failure"]["reason"] == "a Task needs parent"
+    refused_id = str(refused["item"]["id"])
+    (op,) = _pending_ops(cfg, ws, refused_id)
+    assert op["attempted_at"] == 1100
+
+    # The replay: sync binds the key the ticket CLI returned, although the tidy-up was refused again.
+    _set(state_file, refuse={})
+    res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1200)
+    assert capsys.readouterr().err == refused_tidy_up
+    assert res["ok"] is True and res["synced_items"] == 1
+    assert _item(cfg, ws, refused_id)["colophon_key"] == "OTHER-2"
+    assert _pending_ops(cfg, ws, refused_id) == []
+
+    # Nothing is sent again: two tickets, one accepted create each.
+    again = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1300)
+    assert again["ok"] is True and capsys.readouterr().err == ""
+    state = _state(state_file)
+    assert sorted(state["issues"]) == ["OTHER-1", "OTHER-2"]
+    assert len(state["creates"]) == 2
+    # What the harness did not write is still there, in the three private folders it could not retire.
+    kept = sorted(path.name for path in area.glob("harness-colophon-*/*"))
+    assert kept == ["description.md"] * 3 + ["moved.md"] * 3
 
 
 def test_starting_the_same_work_again_finds_the_saved_item(
@@ -810,6 +987,7 @@ def test_starting_the_same_work_again_finds_the_saved_item(
         f"already started as {work_id}" in again
         and "no second work item was made" in again
     )
+    assert "For separate work, start it under a different title." in again
     assert len(_state(state_file)["creates"]) == creates
     assert (
         len(work.status_work(cfg, ws, actor, include_remote=False)["local_items"]) == 1
@@ -836,6 +1014,315 @@ def test_starting_the_same_work_again_finds_the_saved_item(
         cfg, ws, actor, title="Fix the login form", project_key="OTHER", offline=True
     )
     assert other["resumed"] is False and other["item"]["id"] != work_id
+
+
+HOST_ID = {"T3CODE_THREAD_ID": "host-thread-1"}
+NATIVE_ID = {"CLAUDE_CODE_SESSION_ID": "native-session-1"}
+
+
+def test_a_second_start_under_the_callers_other_id_finds_the_saved_item(
+    env: Env,
+) -> None:
+    cfg, ws, _fixture_actor, fake_bin, state_file = env
+    both = radar.current_actor({**HOST_ID, **NATIVE_ID})
+    native_alone = radar.current_actor(NATIVE_ID)
+    host_alone = radar.current_actor(HOST_ID)
+    assert (both.thread_id, native_alone.thread_id) == (
+        "host-thread-1",
+        "native-session-1",
+    )
+
+    def start(actor: radar.Actor, title: str, now: int) -> dict[str, Any]:
+        return work.start_work(
+            cfg, ws, actor, title=title, project_key="OTHER", offline=True, now=now
+        )
+
+    # Known under two IDs at the first start, under the second alone at the next: still one item.
+    first = start(both, "Fix the login form", 1000)
+    again = start(native_alone, "Fix the login form", 1100)
+    assert again["resumed"] is True and again["item"]["id"] == first["item"]["id"]
+    # And back under the first ID alone, after the item's stored thread moved to the second.
+    back = start(host_alone, "Fix the login form", 1200)
+    assert back["resumed"] is True and back["item"]["id"] == first["item"]["id"]
+
+    # The other way round: started under one ID, started again when both are known.
+    solo = start(
+        radar.current_actor({"CLAUDE_CODE_SESSION_ID": "native-session-2"}),
+        "Tidy up",
+        1300,
+    )
+    paired = start(
+        radar.current_actor(
+            {
+                "T3CODE_THREAD_ID": "host-thread-2",
+                "CLAUDE_CODE_SESSION_ID": "native-session-2",
+            }
+        ),
+        "Tidy up",
+        1400,
+    )
+    assert paired["resumed"] is True and paired["item"]["id"] == solo["item"]["id"]
+
+    # Someone else with the same title is other work.
+    stranger = start(
+        radar.current_actor({"T3CODE_THREAD_ID": "someone-else"}),
+        "Fix the login form",
+        1500,
+    )
+    assert stranger["resumed"] is False
+    assert stranger["item"]["id"] != first["item"]["id"]
+
+    listed = work.status_work(cfg, ws, both, include_remote=False)["local_items"]
+    assert len(listed) == 3
+    res = work.sync_work(cfg, ws, both, colophon_bin=str(fake_bin), now=1600)
+    assert res["ok"] is True and res["synced_items"] == 3
+    assert len(_state(state_file)["issues"]) == 3
+
+
+def test_the_lookups_owner_is_the_owner_among_the_items_parties(env: Env) -> None:
+    """One idea with two readers. `_item_parties` lists every ID recorded for one item with its role; the
+    saved-item lookup and `--work` search by the owner among them. A change to how an owner is recorded
+    that reaches only one of the two fails here."""
+    cfg, ws, _fixture_actor, _fake_bin, _state_file = env
+
+    def start(actor: radar.Actor, now: int) -> str:
+        res = work.start_work(
+            cfg, ws, actor, title="Parties", project_key="OTHER", offline=True, now=now
+        )
+        return str(res["item"]["id"])
+
+    # Owned under two IDs; the stored thread then moves to the second, and the first stays recorded.
+    work_id = start(radar.current_actor({**HOST_ID, **NATIVE_ID}), 1000)
+    assert start(radar.current_actor(NATIVE_ID), 1100) == work_id
+    with work.open_db(cfg, ws, write=True) as conn:
+        assert conn is not None
+        # Two parties with a hand in the item that never owned it.
+        conn.execute(
+            "INSERT INTO work_producers(work_id, thread_id, provider, model, role) "
+            "VALUES (?, 'verifier-thread', 'example', 'example-model', 'verifier')",
+            (work_id,),
+        )
+        conn.execute(
+            "INSERT INTO work_contracts(work_id, generation, author_thread, created_at) "
+            "VALUES (?, 1, 'author-thread', 1200)",
+            (work_id,),
+        )
+        parties = work._item_parties(conn, work_id)  # pyright: ignore[reportPrivateUsage]
+        owners = {thread for thread, role in parties if role == "owner"}
+        hands = {thread for thread, _ in parties}
+        assert owners == {"host-thread-1", "native-session-1"}
+        assert hands - owners == {"verifier-thread", "author-thread"}
+        for thread in sorted(hands | {"someone-else"}):
+            caller = radar.current_actor({"T3CODE_THREAD_ID": thread})
+            owns = work._caller_owns(conn, work_id, caller)  # pyright: ignore[reportPrivateUsage]
+            found = work._saved_start(conn, caller, "Parties")  # pyright: ignore[reportPrivateUsage]
+            assert owns is (thread in owners), thread
+            assert (found is not None and found["id"] == work_id) is owns, thread
+
+
+def test_a_store_only_the_older_build_wrote_is_still_read(env: Env) -> None:
+    cfg, ws, actor, fake_bin, state_file = env
+    started = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Fix the login form",
+        project_key="OTHER",
+        offline=True,
+        now=1000,
+    )
+    work_id = str(started["item"]["id"])
+
+    def as_the_older_build_left_it() -> None:
+        # That build keeps no table of recorded owners, and a read-only open does not add one.
+        raw = sqlite3.connect(work.db_path(cfg, ws))
+        raw.execute("DROP TABLE work_producers")
+        raw.commit()
+        raw.close()
+
+    as_the_older_build_left_it()
+    again = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Fix the login form",
+        project_key="OTHER",
+        offline=True,
+        now=1100,
+    )
+    assert again["resumed"] is True and again["item"]["id"] == work_id
+
+    as_the_older_build_left_it()
+    done = work.complete_pending_create(
+        cfg, ws, actor, work_id=work_id, labels=["web"], now=1200
+    )
+    assert done["action"] == "updated"
+    as_the_older_build_left_it()
+    with pytest.raises(HarnessError) as caught:
+        work.complete_pending_create(
+            cfg,
+            ws,
+            radar.current_actor({"T3CODE_THREAD_ID": "lead-thread-9"}),
+            work_id=work_id,
+            labels=["late"],
+        )
+    assert caught.value.code == "work_item_thread_mismatch"
+
+    res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=1300)
+    assert res["ok"] is True and res["synced_items"] == 1
+    assert list(_state(state_file)["issues"]) == ["OTHER-1"]
+
+
+def test_the_saved_item_lookup_stays_on_the_active_items_index(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    work.start_work(
+        cfg, ws, actor, title="Seed", project_key="OTHER", offline=True, now=1000
+    )
+    with work.open_db(cfg, ws, write=True) as conn:
+        conn.executemany(
+            "INSERT INTO work_items(id, title, status, thread_id, created_at, updated_at) "
+            "VALUES(?, ?, 'done', ?, ?, ?)",
+            [(f"OLD-{i}", f"Old {i}", f"t{i % 40}", i, i) for i in range(5000)],
+        )
+        conn.execute("ANALYZE")
+    statements: list[str] = []
+    real_connect = sqlite3.connect
+
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = real_connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", traced)
+        work.start_work(
+            cfg, ws, actor, title="Seed", project_key="OTHER", offline=True, now=1100
+        )
+    lookups = [text for text in statements if "work_producers p" in text]
+    # One statement however many IDs the caller has, and it walks active items only: history is not read.
+    assert len(lookups) == 1
+    with work.open_db(cfg, ws, write=False) as conn:
+        plan = [str(r[3]) for r in conn.execute("EXPLAIN QUERY PLAN " + lookups[0])]
+    assert plan[0] == "SCAN w USING INDEX work_active_summary", plan
+    assert not any("TEMP B-TREE" in step for step in plan), plan
+
+
+def test_only_the_owner_changes_a_pending_create_unless_asked_across_threads(
+    env: Env,
+) -> None:
+    cfg, ws, _fixture_actor, fake_bin, state_file = env
+    owner = radar.current_actor({**HOST_ID, **NATIVE_ID})
+    lead = radar.current_actor({"T3CODE_THREAD_ID": "lead-thread-9"})
+    started = work.start_work(
+        cfg,
+        ws,
+        owner,
+        title="Fix the login form",
+        project_key="DEMO",
+        offline=True,
+        now=1000,
+    )
+    work_id = str(started["item"]["id"])
+    (untouched,) = _pending_ops(cfg, ws, work_id)
+
+    # Changing it, binding it and giving it a new key are all the owner's, whoever knows the item's ID.
+    refusals: list[Callable[[], object]] = [
+        lambda: work.complete_pending_create(
+            cfg, ws, lead, work_id=work_id, fields=[("severity", "high")]
+        ),
+        lambda: work.complete_pending_create(
+            cfg, ws, lead, work_id=work_id, ticket_key="DEMO-41"
+        ),
+        lambda: work.complete_pending_create(
+            cfg, ws, lead, work_id=work_id, new_ticket=True
+        ),
+    ]
+    for call in refusals:
+        with pytest.raises(HarnessError) as caught:
+            call()
+        assert caught.value.code == "work_item_thread_mismatch"
+    assert _pending_ops(cfg, ws, work_id) == [untouched]
+    assert _item(cfg, ws, work_id)["colophon_key"] == ""
+
+    # The owner is the owner under either of its IDs.
+    by_owner = work.complete_pending_create(
+        cfg,
+        ws,
+        radar.current_actor(NATIVE_ID),
+        work_id=work_id,
+        labels=["web"],
+        now=1100,
+    )
+    assert by_owner["action"] == "updated"
+
+    # A lead completes a writer's item on purpose, and the event says who did it.
+    by_lead = work.complete_pending_create(
+        cfg,
+        ws,
+        lead,
+        work_id=work_id,
+        issue_type="Widget",
+        parent="DEMO-7",
+        fields=[("severity", "high")],
+        allow_cross_thread=True,
+        now=1200,
+    )
+    assert by_lead["action"] == "updated"
+    with work.open_db(cfg, ws, write=False) as conn:
+        events = [
+            json.loads(row["meta_json"])
+            for row in conn.execute(
+                "SELECT meta_json FROM work_events WHERE work_id=? AND kind='pending_create' ORDER BY id",
+                (work_id,),
+            )
+        ]
+    assert events == [
+        {"action": "updated", "by": "native-session-1", "cross_thread": False},
+        {"action": "updated", "by": "lead-thread-9", "cross_thread": True},
+    ]
+    (op,) = _pending_ops(cfg, ws, work_id)
+    assert op["op_id"] == untouched["op_id"] and op["labels"] == ["web"]
+    res = work.sync_work(cfg, ws, lead, colophon_bin=str(fake_bin), now=1300)
+    assert res["ok"] is True and res["synced_items"] == 1
+    state = _state(state_file)
+    assert list(state["issues"]) == ["DEMO-1"]
+    assert state["creates"][0]["key"] == _sync_key(work_id, untouched)
+
+
+def test_the_command_says_how_to_complete_another_threads_item(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, ws, _actor, _fake_bin, state_file = env
+    base = ["work", "--workspace", str(ws), "--project", "DEMO"]
+    monkeypatch.setenv("T3CODE_THREAD_ID", "writer-thread-1")
+    assert harness_cli.main([*base, "start", "Fix the login form", "--offline"]) == 0
+    work_id = capsys.readouterr().out.split()[2]
+
+    # Another thread syncs: the refusal's command is the one that thread has to type.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "lead-thread-9")
+    assert harness_cli.main([*base, "sync"]) == 3
+    refused = capsys.readouterr().out
+    assert (
+        f"harness work start --work {work_id} --allow-cross-thread <flags>" in refused
+    )
+
+    flags = ["--field", "severity=high", "--parent", "DEMO-7"]
+    assert harness_cli.main([*base, "start", "--work", work_id, *flags]) == 1
+    blocked = capsys.readouterr()
+    assert "error code=work_item_thread_mismatch" in blocked.out
+    assert "belongs to another thread" in blocked.out
+    assert "--allow-cross-thread" in blocked.out
+    assert "fields" not in _pending_ops(cfg, ws, work_id)[0]
+
+    argv = [*base, "start", "--work", work_id, "--allow-cross-thread", *flags]
+    assert harness_cli.main(argv) == 0
+    assert "pending create updated; its key is unchanged" in capsys.readouterr().out
+    assert harness_cli.main([*base, "sync"]) == 0
+    capsys.readouterr()
+    assert list(_state(state_file)["issues"]) == ["DEMO-1"]
+
+    # The option is for an item that exists; a new start has no other thread to cross to.
+    assert harness_cli.main([*base, "start", "New work", "--allow-cross-thread"]) == 2
 
 
 def test_a_check_that_did_not_run_says_so(
@@ -1369,6 +1856,191 @@ def test_the_send_is_recorded_before_it_happens(
     assert len(_state(state_file)["creates"]) == 1
 
 
+@pytest.mark.parametrize("way", ["with_the_work_option", "with_a_second_start"])
+def test_adding_to_a_plain_create_does_not_restart_the_days_its_key_is_safe(
+    env: Env, way: str
+) -> None:
+    """A plain create that gains a label changes its format. It must keep its key and the age of its key:
+    Colophon made a ticket under that key, has forgotten the key since, and would make a second one."""
+    cfg, ws, actor, fake_bin, state_file = env
+    window = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * DAY
+    started = work.start_work(
+        cfg, ws, actor, title="Tidy up", project_key="OTHER", offline=True, now=1000
+    )
+    work_id = str(started["item"]["id"])
+    (plain,) = _pending_ops(cfg, ws, work_id)
+    assert plain["op"] == "create" and "attempted_at" not in plain
+
+    # Sent once, as any build may have sent it: the ticket was made and the answer was lost.
+    _set(state_file, lose_answer=True)
+    work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=2000)
+    assert list(_state(state_file)["issues"]) == ["OTHER-1"]
+    # More than the window later, Colophon has forgotten the key.
+    _set(state_file, lose_answer=False, keys={})
+    late = 1000 + window + 1
+
+    if way == "with_the_work_option":
+        work.complete_pending_create(
+            cfg,
+            ws,
+            actor,
+            work_id=work_id,
+            labels=["web"],
+            colophon_bin=str(fake_bin),
+            now=late,
+        )
+    else:
+        again = work.start_work(
+            cfg,
+            ws,
+            actor,
+            title="Tidy up",
+            project_key="OTHER",
+            labels=["web"],
+            offline=True,
+            now=late,
+        )
+        assert again["resumed"] is True and again["item"]["id"] == work_id
+    (changed,) = _pending_ops(cfg, ws, work_id)
+    assert changed["op"] == "create_v2" and changed["labels"] == ["web"]
+
+    # Not sent: one ticket, and one create ever sent.
+    res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=late + 1)
+    state = _state(state_file)
+    assert list(state["issues"]) == ["OTHER-1"] and len(state["creates"]) == 1
+    assert res["errors"] == [f"{work_id}: work_create_key_expired"]
+    # The create kept its key, and the age of its key is the plain create's own age.
+    (op,) = _pending_ops(cfg, ws, work_id)
+    assert op["op_id"] == plain["op_id"] and op["attempted_at"] == 1000
+
+    # The ticket that exists is bound, as the refusal says.
+    work.complete_pending_create(
+        cfg,
+        ws,
+        actor,
+        work_id=work_id,
+        ticket_key="OTHER-1",
+        colophon_bin=str(fake_bin),
+        now=late + 2,
+    )
+    assert _item(cfg, ws, work_id)["colophon_key"] == "OTHER-1"
+    assert _pending_ops(cfg, ws, work_id) == []
+
+
+def test_a_changed_create_may_have_been_sent_exactly_when_it_could_before() -> None:
+    """Every kind of stored create through the one function that changes it."""
+    change = work._change_stored_create  # pyright: ignore[reportPrivateUsage]
+    first_send = work._first_possible_send  # pyright: ignore[reportPrivateUsage]
+    make = colophon_tickets.create_fields
+    plain: dict[str, Any] = {
+        "op_id": "id-1",
+        "op": "create",
+        "project_key": "DEMO",
+        "colophon_workspace_id": "",
+        "summary": "Fix the login form",
+        "issue_type": "",
+        "priority": "",
+        "description": "",
+        "ts": 1000,
+    }
+    with_fields = {**plain, "op": "create_v2", "labels": ["web"]}
+    cases: list[tuple[str, dict[str, Any], colophon_tickets.CreateFields, str, int]] = [
+        (
+            "a type alone keeps the plain format",
+            plain,
+            make(issue_type="Chore"),
+            "create",
+            1000,
+        ),
+        (
+            "a plain create takes its age along",
+            plain,
+            make(labels=["web"]),
+            "create_v2",
+            1000,
+        ),
+        (
+            "its age, not a later recorded send",
+            {**plain, "attempted_at": 4000},
+            make(labels=["web"]),
+            "create_v2",
+            1000,
+        ),
+        (
+            "never sent stays never sent",
+            with_fields,
+            make(parent="DEMO-7"),
+            "create_v2",
+            0,
+        ),
+        (
+            "a recorded send stays",
+            {**with_fields, "attempted_at": 5000},
+            make(parent="DEMO-7"),
+            "create_v2",
+            5000,
+        ),
+    ]
+    for name, stored, added, kind, sent in cases:
+        op = dict(stored)
+        assert first_send(op) == sent, name
+        change(op, added.over(colophon_tickets.CreateFields.from_json(op)))
+        assert (op["op"], first_send(op), op["op_id"]) == (kind, sent, "id-1"), name
+    # The plain format is exactly what it was: nothing an older build would have to ignore.
+    only_type = dict(plain)
+    change(only_type, make(issue_type="Chore"))
+    assert set(only_type) == OLD_CREATE_KEYS
+
+
+@pytest.mark.parametrize("in_one_command", [False, True])
+def test_an_old_create_past_its_window_is_sent_once_under_a_confirmed_new_key(
+    env: Env, in_one_command: bool
+) -> None:
+    """The installed build's pending create, completed too late: adding what the type requires does not
+    send it, and confirming a new key sends it once with everything it carries."""
+    cfg, ws, actor, fake_bin, state_file = env
+    window = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * DAY
+    work_id, plain = _old_build_pending(cfg, ws, actor, ts=1000)
+    late = 1000 + window + 1
+
+    work.complete_pending_create(
+        cfg,
+        ws,
+        actor,
+        work_id=work_id,
+        parent="DEMO-7",
+        fields=[("severity", "normal")],
+        new_ticket=in_one_command,
+        colophon_bin=str(fake_bin),
+        now=late,
+    )
+    if not in_one_command:
+        res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=late + 1)
+        assert res["errors"] == [f"{work_id}: work_create_key_expired"]
+        assert _state(state_file)["creates"] == []
+        assert res["error_details"][0]["hints"][2] == (
+            f"If it does not, confirm a new create: harness work start --work {work_id} --new-ticket"
+        )
+        work.complete_pending_create(
+            cfg,
+            ws,
+            actor,
+            work_id=work_id,
+            new_ticket=True,
+            colophon_bin=str(fake_bin),
+            now=late + 2,
+        )
+
+    res = work.sync_work(cfg, ws, actor, colophon_bin=str(fake_bin), now=late + 3)
+    assert res["ok"] is True and res["synced_items"] == 1
+    state = _state(state_file)
+    assert list(state["issues"]) == ["DEMO-1"] and len(state["creates"]) == 1
+    assert state["creates"][0]["key"] != _sync_key(work_id, plain)
+    request = state["issues"]["DEMO-1"]["request"]
+    assert request["fields"] == {"severity": "normal"}
+    assert request["parent"] == "DEMO-7"
+
+
 def test_one_guarded_item_does_not_stop_the_rest_of_the_page(env: Env) -> None:
     cfg, ws, actor, fake_bin, state_file = env
     window = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * DAY
@@ -1448,7 +2120,7 @@ def test_defaults_belong_to_a_project_and_never_reach_another(
     assert shown["create_defaults:DEMO"] == {
         "issue_type": "Widget",
         "parent": "DEMO-7",
-        "assignee": "(set)",
+        "assignee": work.ASSIGNEE_SHOWN,
         "labels": ["triage"],
         "fields": {"severity": "normal"},
     }
@@ -1513,7 +2185,7 @@ def test_an_assignee_is_stored_and_sent_and_never_printed(
     started = capsys.readouterr()
     doc = json.loads(started.out)
     work_id = doc["item"]["id"]
-    assert doc["item"]["pending_sync"][0]["assignee"] == "(set)"
+    assert doc["item"]["pending_sync"][0]["assignee"] == work.ASSIGNEE_SHOWN
     (stored,) = _pending_ops(cfg, ws, work_id)
     assert stored["assignee"] == person
 
@@ -1545,6 +2217,107 @@ def test_an_assignee_is_stored_and_sent_and_never_printed(
     _set(state_file, refuse={})
     assert work.sync_work(cfg, ws, actor)["synced_items"] == 1
     assert _state(state_file)["issues"]["OTHER-1"]["request"]["assignee"] == person
+
+
+def test_no_work_command_prints_an_assignee(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every `work` subcommand, as text and as JSON, on items whose pending create carries an assignee.
+
+    The subcommands come from the command's own help, so a new one fails here until it is given a walk.
+    """
+    cfg, ws, _actor, _fake_bin, state_file = env
+    person = "someone@example.com"
+    (ws / "app.py").write_text("def double(x: int) -> int:\n    return x * 2\n")
+    subprocess.run(["git", "-C", str(ws), "add", "app.py"], check=True)
+    subprocess.run(["git", "-C", str(ws), "commit", "-q", "-m", "app"], check=True)
+    base = ["work", "--workspace", str(ws), "--project", "OTHER"]
+
+    def run(*args: str) -> str:
+        harness_cli.main([*base, *args])
+        shown = capsys.readouterr()
+        return shown.out + shown.err
+
+    def started(title: str) -> str:
+        text = run(
+            "start", title, "--offline", "--assignee", person, "--files", "app.py"
+        )
+        return text.split()[2]
+
+    first, second = started("Assigned work"), started("More assigned work")
+    assert _pending_ops(cfg, ws, first)[0]["assignee"] == person
+    run("config", "--default-assignee", person)
+
+    walks: dict[str, list[list[str]]] = {
+        "status": [["status", "--local-only"]],
+        "list": [["list", "--local-only"]],
+        "start": [
+            ["start", "Assigned work", "--offline"],
+            ["start", "--work", first, "--labels", "web"],
+        ],
+        "config": [["config"]],
+        "verify": [["verify", first, "--no-tests"]],
+        "spec": [["spec", first, "--ac", "test: the form submits"], ["spec", first]],
+        "prove": [["prove", first, "--manual", "--ac", "AC-1"]],
+        "waive": [["waive", first, "--ac", "AC-1", "--reason", "walker"]],
+        "context": [["context", "--work", first]],
+        "handoff": [["handoff", first]],
+        "submit": [["submit", first, "--no-comment"]],
+        "land": [["land", first, "--unverified-close", "--reason", "walker"]],
+        "done": [["done", second, "--unverified-close", "--reason", "walker"]],
+        "sync": [["sync"]],
+    }
+    listed = re.search(r"\{([a-z,]+)\}", run("--help"))
+    assert listed is not None
+    assert set(listed.group(1).split(",")) == set(walks), (
+        "a work subcommand has no walk here: add one"
+    )
+
+    printed: list[str] = []
+    for argvs in walks.values():
+        for argv in argvs:
+            # JSON first: it is the fuller output, and some of these commands change the item.
+            for form in (["--json"], []):
+                if person in run(*argv, *form).lower():
+                    printed.append(" ".join([*argv[:1], *form]))
+    for other in (["brief"], ["radar"], ["radar", "--json"]):
+        harness_cli.main([*other, "--workspace", str(ws)])
+        shown = capsys.readouterr()
+        if person in (shown.out + shown.err).lower():
+            printed.append(" ".join(other))
+    assert printed == []
+
+    # It was stored and sent all along: the sync above created both tickets with it.
+    requests = [issue["request"] for issue in _state(state_file)["issues"].values()]
+    assert [request["assignee"] for request in requests] == [person, person]
+
+
+def test_a_shown_operation_cannot_be_stored_or_sent(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, _state_file = env
+    started = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Assigned work",
+        project_key="OTHER",
+        assignee="someone@example.com",
+        offline=True,
+    )
+    (shown,) = started["item"]["pending_sync"]
+    assert shown["assignee"] == work.ASSIGNEE_SHOWN
+    # What a result holds is a view. Writing it back is refused, and so is building a create from it,
+    # so a view that reaches the wrong place stops instead of replacing the stored assignee.
+    with pytest.raises(HarnessError) as caught:
+        work._ops_json([shown])  # pyright: ignore[reportPrivateUsage]
+    assert caught.value.code == "work_shown_operation_not_storable"
+    with pytest.raises(HarnessError) as caught:
+        colophon_tickets.CreateFields.from_json(shown)
+    assert caught.value.code == "work_assignee_invalid"
+    with pytest.raises(HarnessError) as caught:
+        colophon_tickets.create_fields(assignee=work.ASSIGNEE_SHOWN)
+    assert caught.value.code == "work_assignee_invalid"
+    (stored,) = _pending_ops(cfg, ws, str(started["item"]["id"]))
+    assert stored["assignee"] == "someone@example.com"
 
 
 def test_defaults_need_a_project(env: Env, tmp_path: Path) -> None:

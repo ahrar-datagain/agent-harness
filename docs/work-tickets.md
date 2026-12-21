@@ -12,7 +12,7 @@ is completed.
 | `--priority NAME` | the priority | 1 to 80 printable characters |
 | `--parent KEY-1` | the parent issue | an issue key |
 | `--assignee me\|EMAIL` | the assignee | 1 to 254 characters, no spaces |
-| `--labels a,b` | labels | at most 50, each 1 to 64 characters, no spaces |
+| `--labels a,b` | labels | at most 50, each 1 to 64 characters, no spaces and no comma |
 | `--field id=value` (repeatable) | a custom field | id `[A-Za-z][A-Za-z0-9_.-]{0,63}`; value 1 to 8,192 bytes; at most 50 fields; no id twice |
 
 Colophon's command line reads a field value that looks like a number, `true`, `false`, `null`, a list or an
@@ -20,7 +20,9 @@ object as JSON, and anything else as text.
 
 A value that breaks a check is refused by name and nothing is stored or sent. Every value passes the leak
 screen, at start and again when it is sent. An assignee is personal data: it is stored and sent, and never
-printed. Results show it as `(set)`, and it is taken out of Colophon's answer when a refusal repeats it.
+printed. Every result that holds a work item or the saved settings shows it as `(set, not shown)`, because
+the mask is applied where data leaves the store, and it is taken out of Colophon's answer when a refusal
+repeats it.
 
 The bounds are constants in `colophon_tickets.py`. They are input checks: one argument to the ticket CLI
 must stay well below Linux's 131,072-byte limit for a single argument, and the pending create is stored
@@ -35,7 +37,7 @@ remaining time when it creates an issue. A type that requires one of these canno
 ```
 harness work config --project DEMO --default-type Widget --default-parent DEMO-7 \
     --default-field severity=normal --default-labels triage
-harness work config                      # shows the saved settings; an assignee shows as (set)
+harness work config                      # shows the saved settings; an assignee shows as (set, not shown)
 harness work config --project DEMO --clear-defaults
 ```
 
@@ -92,8 +94,14 @@ harness work sync
 It adds to the pending create and never makes a second work item. The create keeps its idempotency key:
 the key comes from the work item's id and the operation's id, and neither changes.
 
-Running `harness work start "<the same title>"` again from the same thread does the same thing: it finds
-the saved item, sends nothing, adds any flags to the pending create, and says so.
+Running `harness work start "<the same title>"` again does the same thing: it finds the saved item, sends
+nothing, adds any flags to the pending create, and says so. The caller is recognised under every ID it is
+known by (a host thread and its native session are one caller), so starting again under the other ID still
+finds the item. For separate work, start it under a different title.
+
+The completion command acts for the item's owner. Anyone else, such as a lead completing a writer's item,
+adds `--allow-cross-thread`; the item's event records who did it. When `harness work sync` is run by someone
+other than the owner, the command it prints already carries that option.
 
 ### One key for one work item
 
@@ -103,7 +111,10 @@ answer in time, the work item is saved as pending with a warning that the ticket
 it made the first time.
 
 Once a create has been sent, the work item is saved whatever the answer, because only its key makes a
-retry safe. That includes a command interrupted while the create is out.
+retry safe. That includes a command interrupted while the create is out, or one that ends with an error
+of another kind. Such a command has no result to print, so before it stops it writes one line to standard
+error, `warning work_item_saved_before_stop id=<work item>`, which says that the create may have reached
+Colophon and that `harness work sync` settles it under the same key.
 
 ### What the key guarantees, and for how long
 
@@ -128,7 +139,9 @@ guessing:
 
 For a create that carries fields, the harness records the moment just before it first sends it, so a
 process that stops mid-send cannot leave a sent create looking unsent. A plain create can also be sent by
-an older harness build that records nothing, so its own age is used.
+an older harness build that records nothing, so its own age is used. Adding a field, a parent, an
+assignee or labels to a plain create that is still pending does not start those days again: the create
+keeps its key and its own age. Only `--new-ticket` does, because it gives the create a new key.
 
 ## Two builds side by side
 

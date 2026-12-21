@@ -1248,28 +1248,6 @@ def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
         raise
 
 
-def _without_assignees(res: dict[str, Any]) -> dict[str, Any]:
-    """The same result with a pending create's assignee shown as "(set)": it is stored and sent, never printed."""
-
-    def shown(item: dict[str, Any]) -> dict[str, Any]:
-        ops = cast(list[dict[str, Any]], item.get("pending_sync") or [])
-        return {
-            **item,
-            "pending_sync": [
-                {**op, "assignee": "(set)"} if op.get("assignee") else op for op in ops
-            ],
-        }
-
-    out = dict(res)
-    if isinstance(out.get("item"), dict):
-        out["item"] = shown(cast(dict[str, Any], out["item"]))
-    if isinstance(out.get("local_items"), list):
-        out["local_items"] = [
-            shown(item) for item in cast(list[dict[str, Any]], out["local_items"])
-        ]
-    return out
-
-
 def _print_ticket_warnings(res: dict[str, Any]) -> None:
     """One line per ticket read that failed without stopping the command, with Colophon's reason."""
     for warn in cast(list[dict[str, str]], res.get("ticket_warnings") or []):
@@ -1354,6 +1332,11 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         "--new-ticket",
         action="store_true",
         help="With --work: confirm a new create under a new key, for a create Colophon may have forgotten.",
+    )
+    start_p.add_argument(
+        "--allow-cross-thread",
+        action="store_true",
+        help="With --work: change a work item that another thread owns, on purpose.",
     )
     start_p.add_argument(
         "--files", action="append", help="Target paths to claim in Radar."
@@ -1705,18 +1688,16 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             labels=_split_csv(opts.default_labels),
             fields=colophon_tickets.parse_field_pairs(opts.default_field or ()),
         )
-        saved = work.describe_settings(
-            work.configure(
-                config,
-                ws,
-                project_key=project_key if project_key else None,
-                land_transition=opts.land_transition,
-                create_defaults=(
-                    defaults if defaults != colophon_tickets.CreateFields() else None
-                ),
-                clear_create_defaults=opts.clear_defaults,
-                ruleset=ruleset,
-            )
+        saved = work.configure(
+            config,
+            ws,
+            project_key=project_key if project_key else None,
+            land_transition=opts.land_transition,
+            create_defaults=(
+                defaults if defaults != colophon_tickets.CreateFields() else None
+            ),
+            clear_create_defaults=opts.clear_defaults,
+            ruleset=ruleset,
         )
         if as_json:
             print(json.dumps({"workspace": str(ws), "settings": saved}, indent=2))
@@ -1728,29 +1709,48 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         if opts.title or opts.files or opts.description or opts.offline:
             cli.error(
                 "--work changes a pending create: it takes --type, --priority, --parent, --assignee, "
-                "--labels, --field, --ticket or --new-ticket, and nothing else."
+                "--labels, --field, --ticket, --new-ticket or --allow-cross-thread, and nothing else."
             )
-        res = _ticket_call(
-            action,
-            as_json,
-            lambda: work.complete_pending_create(
-                config,
-                ws,
-                actor,
-                work_id=opts.resume_work,
-                issue_type=opts.issue_type,
-                priority=opts.priority,
-                parent=opts.parent,
-                assignee=opts.assignee,
-                labels=_split_csv(opts.labels),
-                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
-                ticket_key=opts.ticket,
-                new_ticket=opts.new_ticket,
-                ruleset=ruleset,
-            ),
-        )
+        try:
+            res = _ticket_call(
+                action,
+                as_json,
+                lambda: work.complete_pending_create(
+                    config,
+                    ws,
+                    actor,
+                    work_id=opts.resume_work,
+                    issue_type=opts.issue_type,
+                    priority=opts.priority,
+                    parent=opts.parent,
+                    assignee=opts.assignee,
+                    labels=_split_csv(opts.labels),
+                    fields=colophon_tickets.parse_field_pairs(opts.field or ()),
+                    ticket_key=opts.ticket,
+                    new_ticket=opts.new_ticket,
+                    allow_cross_thread=opts.allow_cross_thread,
+                    ruleset=ruleset,
+                ),
+            )
+        except HarnessError as exc:
+            if exc.code != "work_item_thread_mismatch":
+                raise
+            hint = (
+                "This work item belongs to another thread. To change it on purpose, "
+                "run the same command with --allow-cross-thread."
+            )
+            if as_json:
+                print(
+                    json.dumps(
+                        {"ok": False, "action": action, "code": exc.code, "hint": hint},
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"{exc}. {hint}")
+            return 1
         if as_json:
-            print(json.dumps(_without_assignees(res), indent=2))
+            print(json.dumps(res, indent=2))
         else:
             it = res["item"]
             did = {
@@ -1766,8 +1766,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         return 0
 
     if action == "start":
-        if opts.new_ticket:
-            cli.error("--new-ticket goes with --work WORK_ID.")
+        if opts.new_ticket or opts.allow_cross_thread:
+            cli.error("--new-ticket and --allow-cross-thread go with --work WORK_ID.")
         res = _ticket_call(
             action,
             as_json,
@@ -1792,7 +1792,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         )
         failure = cast(dict[str, Any] | None, res.get("create_failure"))
         if as_json:
-            print(json.dumps(_without_assignees(res), indent=2))
+            print(json.dumps(res, indent=2))
         else:
             it = res["item"]
             sync_tag = "synced" if it["synced"] else "local/pending-sync"
@@ -2291,7 +2291,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         ruleset=ruleset,
     )
     if as_json:
-        print(json.dumps(_without_assignees(res), indent=2))
+        print(json.dumps(res, indent=2))
     else:
         col = res["colophon"]
         conn_s = (
