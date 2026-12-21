@@ -42,7 +42,10 @@ options = { thought_level = "xhigh" }
   "tests/test_workspace_leak_policy.py", "tests/test_land_range.py",
 ]
 "packages/harness-core/src/harness_core/work.py" = [
-  "tests/test_harness_v3.py", "tests/test_harness_v33.py",
+  "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_work_ticket_reasons.py",
+]
+"packages/harness-core/src/harness_core/colophon_tickets.py" = [
+  "tests/test_work_ticket_reasons.py",
 ]
 "packages/harness-core/src/harness_core/receipts.py" = [
   "tests/test_harness_v3.py", "tests/test_harness_v33.py", "tests/test_review_independence.py",

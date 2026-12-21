@@ -646,6 +646,21 @@ def _idempotency_key(seed: str) -> str:
     return "harness-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
 
+def _ticket_failure(
+    call: str, exc: HarnessError, ruleset: leak.Ruleset | None = None, **scope: str
+) -> dict[str, str]:
+    """A failed ticket call as data: what was called, the code, and Colophon's own reason when it gave one.
+
+    The reason is screened again here with the workspace's rules, which a read does not have when it fails.
+    """
+    reason = (
+        colophon_tickets.ticket_reason(exc.reason, ruleset)
+        if isinstance(exc, colophon_tickets.TicketCallError)
+        else ""
+    )
+    return {"call": call, **scope, "code": exc.code, "reason": reason}
+
+
 def _conversation_ref(actor: radar.Actor) -> dict[str, str] | None:
     if actor.steerable:
         return {"kind": "t3", "thread_id": actor.thread_id}
@@ -922,11 +937,13 @@ def start_work(
     )
     online = status.authenticated and status.tickets_enabled
     item_col_ws = status.workspace_id.strip() if online else saved_col_ws
-    projects = (
-        colophon_tickets.list_projects(binary=colophon_bin)
-        if online and not clean_ticket
-        else []
-    )
+    ticket_warnings: list[dict[str, str]] = []
+    projects: list[dict[str, str]] = []
+    if online and not clean_ticket:
+        try:
+            projects = colophon_tickets.list_projects(binary=colophon_bin)
+        except colophon_tickets.TicketCallError as exc:
+            ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
     resolved_proj, proj_source = colophon_tickets.discover_project(
         ws, explicit=project_key, saved=saved_proj, projects=projects
     )
@@ -941,7 +958,13 @@ def start_work(
         if not resolved_proj and "-" in clean_ticket:
             resolved_proj = clean_ticket.split("-", 1)[0]
         if online:
-            viewed = colophon_tickets.view_issue(clean_ticket, binary=colophon_bin)
+            try:
+                viewed = colophon_tickets.view_issue(clean_ticket, binary=colophon_bin)
+            except colophon_tickets.TicketCallError as exc:
+                viewed = None
+                ticket_warnings.append(
+                    _ticket_failure("issue_view", exc, ruleset, ticket=clean_ticket)
+                )
             if viewed is not None:
                 clean_title = clean_title or str(viewed.get("summary", clean_ticket))
                 remote_status = str(viewed.get("status", "in_progress"))
@@ -983,6 +1006,8 @@ def start_work(
             reason = (
                 status.reason
                 if not online
+                else "the Colophon project list could not be read"
+                if ticket_warnings
                 else "no Colophon project key configured (.harness.toml or --project)"
             )
             warning = f"Created local work item (pending Colophon sync: {reason})."
@@ -1145,6 +1170,7 @@ def start_work(
         "project_source": proj_source,
         "colophon_connected": online,
         "warning": warning,
+        "ticket_warnings": ticket_warnings,
         "radar_collisions": collisions,
     }
 
@@ -1157,6 +1183,7 @@ def status_work(
     project_key: str = "",
     include_remote: bool = True,
     limit: int = 25,
+    ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
 ) -> dict[str, Any]:
     """Read-only unified status: Colophon connectivity, local active work items, and remote issues."""
@@ -1197,16 +1224,28 @@ def status_work(
 
     status = colophon_tickets.whoami(binary=colophon_bin)
     online = status.authenticated and status.tickets_enabled
-    projects = colophon_tickets.list_projects(binary=colophon_bin) if online else []
+    ticket_warnings: list[dict[str, str]] = []
+    projects: list[dict[str, str]] = []
+    if online:
+        try:
+            projects = colophon_tickets.list_projects(binary=colophon_bin)
+        except colophon_tickets.TicketCallError as exc:
+            ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
     resolved_proj, proj_source = colophon_tickets.discover_project(
         ws, explicit=project_key, saved=saved_proj, projects=projects
     )
 
     remote_issues: list[dict[str, Any]] = []
     if include_remote and online and resolved_proj:
-        raw_issues = colophon_tickets.list_issues(
-            resolved_proj, limit=limit, binary=colophon_bin
-        )
+        raw_issues: list[dict[str, Any]] = []
+        try:
+            raw_issues = colophon_tickets.list_issues(
+                resolved_proj, limit=limit, binary=colophon_bin
+            )
+        except colophon_tickets.TicketCallError as exc:
+            ticket_warnings.append(
+                _ticket_failure("issue_list", exc, ruleset, project=resolved_proj)
+            )
         for iss in raw_issues:
             cat = str(iss.get("status_category", "")).lower()
             if cat == "done":
@@ -1234,6 +1273,7 @@ def status_work(
         "local_items": local_items,
         "closed_unverified": closed_unverified,
         "remote_open_issues": remote_issues,
+        "ticket_warnings": ticket_warnings,
     }
 
 
@@ -1955,6 +1995,7 @@ def land_work(
     queued_sync = False
     new_pending_op: dict[str, Any] | None = None
     expected_col_ws = str(item.get("colophon_workspace_id") or "")
+    ticket_warnings: list[dict[str, str]] = []
 
     if item["colophon_key"]:
         status = colophon_tickets.whoami(binary=colophon_bin)
@@ -1967,9 +2008,21 @@ def land_work(
             )
             moved = False
             if target_transition:
-                live = colophon_tickets.view_issue(
-                    item["colophon_key"], binary=colophon_bin
-                )
+                try:
+                    live = colophon_tickets.view_issue(
+                        item["colophon_key"], binary=colophon_bin
+                    )
+                except colophon_tickets.TicketCallError as exc:
+                    live = None
+                    ticket_warnings.append(
+                        _ticket_failure(
+                            "issue_view",
+                            exc,
+                            ruleset,
+                            ticket=str(item["colophon_key"]),
+                            transition_not_applied=target_transition,
+                        )
+                    )
                 matched_id, ver = _match_transition(live, target_transition)
                 if matched_id:
                     colophon_tickets.move_issue(
@@ -2130,6 +2183,7 @@ def land_work(
         "transitioned_to": transitioned_to,
         "queued_sync": queued_sync,
         "released": released,
+        "ticket_warnings": ticket_warnings,
     }
 
 
@@ -2217,7 +2271,12 @@ def sync_work(
             "refreshed": 0,
         }
     live_col_ws = status.workspace_id.strip()
-    projects = colophon_tickets.list_projects(binary=colophon_bin)
+    ticket_warnings: list[dict[str, str]] = []
+    projects: list[dict[str, str]] = []
+    try:
+        projects = colophon_tickets.list_projects(binary=colophon_bin)
+    except colophon_tickets.TicketCallError as exc:
+        ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
     with open_db(config, ws, write=False) as ro_conn:
         if ro_conn is None:
             return {
@@ -2225,6 +2284,7 @@ def sync_work(
                 "connected": True,
                 "synced_items": 0,
                 "refreshed": 0,
+                "ticket_warnings": ticket_warnings,
             }
         meta = _read_meta(ro_conn)
         # Fair keyed-seek page over partial index `work_items_pending_queue` using SQLite row-value seek `(updated_at, id) > (?, ?)`:
@@ -2297,6 +2357,13 @@ def sync_work(
     synced_items = 0
     refreshed = 0
     errors: list[str] = []
+    # One entry per `errors` line, in the same order, with Colophon's reason where a ticket call failed.
+    error_details: list[dict[str, str]] = []
+
+    def fail(scope: str, code: str, **detail: str) -> None:
+        errors.append(f"{scope}: {code}")
+        error_details.append({"scope": scope, "code": code, "reason": "", **detail})
+
     # Collect per-item delivery acknowledgements across the page, then commit in ONE O(1) SQL batch!
     delivered: list[tuple[str, str, str, str, set[str]]] = []
 
@@ -2309,7 +2376,7 @@ def sync_work(
         pkey = item["project_key"] or default_proj
         item_col_ws = str(item.get("colophon_workspace_id") or bound_ws_meta).strip()
         if item_col_ws and (not live_col_ws or item_col_ws != live_col_ws):
-            errors.append(f"{item['id']}: colophon_workspace_mismatch")
+            fail(str(item["id"]), "colophon_workspace_mismatch")
             continue
         pending = list(cast(list[dict[str, Any]], item["pending_sync"]))
         acked_ids: set[str] = set()
@@ -2322,7 +2389,7 @@ def sync_work(
             op_id = _op_identity(op)
             op_col_ws = str(op.get("colophon_workspace_id") or item_col_ws).strip()
             if op_col_ws and (not live_col_ws or op_col_ws != live_col_ws):
-                errors.append(f"{item['id']}: colophon_workspace_mismatch")
+                fail(str(item["id"]), "colophon_workspace_mismatch", op=kind)
                 break
             ops_budget -= 1
             try:
@@ -2333,7 +2400,7 @@ def sync_work(
                         continue
                     target_proj = str(op.get("project_key") or pkey).upper()
                     if not target_proj:
-                        errors.append(f"{item['id']}: missing_project_key")
+                        fail(str(item["id"]), "missing_project_key", op=kind)
                         break
                     created = colophon_tickets.create_issue(
                         target_proj,
@@ -2369,11 +2436,12 @@ def sync_work(
                     tr = str(op.get("transition", "")).strip()
                     idem = _idempotency_key(f"sync-land:{ckey}:{op_id}")
                     if tr:
+                        # A refused read raises with its own reason, so it is never reported as a missing transition.
                         live = colophon_tickets.view_issue(ckey, binary=colophon_bin)
                         matched, ver = _match_transition(live, tr)
                         if not matched:
                             # Never silently acknowledge a requested transition that failed lookup!
-                            errors.append(f"{item['id']}: transition_not_found:{tr}")
+                            fail(str(item["id"]), f"transition_not_found:{tr}", op=kind)
                             break
                         colophon_tickets.move_issue(
                             ckey,
@@ -2398,7 +2466,8 @@ def sync_work(
                     # Dependent operation cannot run until remote key exists; stop FIFO replay for this item.
                     break
             except HarnessError as exc:
-                errors.append(f"{item['id']}: {exc.code}")
+                failure = _ticket_failure(kind, exc, ruleset)
+                fail(str(item["id"]), exc.code, op=kind, reason=failure["reason"])
                 break
 
         if changed:
@@ -2487,8 +2556,14 @@ def sync_work(
                 remote_issues = colophon_tickets.list_issues(
                     pkey, limit=100, binary=colophon_bin
                 )
+            except colophon_tickets.TicketCallError as exc:
+                # A refused refresh was silent before; it stays out of `errors` so `ok` and the exit code hold.
+                ticket_warnings.append(
+                    _ticket_failure("issue_list", exc, ruleset, project=pkey)
+                )
+                continue
             except HarnessError as exc:
-                errors.append(f"project:{pkey}: {exc.code}")
+                fail(f"project:{pkey}", exc.code)
                 continue
             by_key = {
                 str(iss.get("key", "")).upper(): str(iss.get("status", ""))
@@ -2542,6 +2617,8 @@ def sync_work(
         "synced_items": synced_items,
         "refreshed": refreshed,
         "errors": errors,
+        "error_details": error_details,
+        "ticket_warnings": ticket_warnings,
     }
 
 

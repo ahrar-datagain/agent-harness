@@ -6,11 +6,12 @@ import argparse
 import json
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    colophon_tickets,
     consult,
     context_pack,
     evals_api,
@@ -1219,6 +1220,46 @@ def _approver_refused(exc: HarnessError, as_json: bool) -> int:
     return 1
 
 
+def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
+    """Run a work action; when Colophon refuses a call in it, print Colophon's reason before the error leaves.
+
+    The error still propagates, so the value-free line on stderr and the exit status stay as they were.
+    """
+    try:
+        return call()
+    except colophon_tickets.TicketCallError as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "action": action,
+                        "code": exc.code,
+                        "reason": exc.reason,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"work {action}: FAILED ({exc.code})")
+            print(f"  reason: {exc.reason or '(Colophon gave none)'}")
+        raise
+
+
+def _print_ticket_warnings(res: dict[str, Any]) -> None:
+    """One line per ticket read that failed without stopping the command, with Colophon's reason."""
+    for warn in cast(list[dict[str, str]], res.get("ticket_warnings") or []):
+        scope = " ".join(
+            f"{name}={value}"
+            for name, value in warn.items()
+            if name not in ("call", "code", "reason")
+        )
+        print(
+            f"  ~ {warn['call']}{' ' + scope if scope else ''}: {warn['code']}"
+            f" — {warn['reason'] or '(Colophon gave no reason)'}"
+        )
+
+
 @private_list.with_report
 def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
@@ -1575,7 +1616,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         )
     ruleset = (
         scan.ruleset(ws)
-        if action in ("start", "submit", "land", "done", "sync", "handoff")
+        if action
+        in ("start", "submit", "land", "done", "sync", "handoff", "status", "list")
         else None
     )
 
@@ -1593,19 +1635,23 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         return 0
 
     if action == "start":
-        res = work.start_work(
-            config,
-            ws,
-            actor,
-            title=opts.title,
-            ticket_key=opts.ticket,
-            project_key=project_key,
-            raw_files=_split_csv(opts.files),
-            issue_type=opts.issue_type,
-            priority=opts.priority,
-            description=opts.description,
-            offline=opts.offline,
-            ruleset=ruleset,
+        res = _ticket_call(
+            action,
+            as_json,
+            lambda: work.start_work(
+                config,
+                ws,
+                actor,
+                title=opts.title,
+                ticket_key=opts.ticket,
+                project_key=project_key,
+                raw_files=_split_csv(opts.files),
+                issue_type=opts.issue_type,
+                priority=opts.priority,
+                description=opts.description,
+                offline=opts.offline,
+                ruleset=ruleset,
+            ),
         )
         if as_json:
             print(json.dumps(res, indent=2))
@@ -1617,6 +1663,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             )
             if res.get("warning"):
                 print(f"  note: {res['warning']}")
+            _print_ticket_warnings(res)
             for col in res.get("radar_collisions", []):
                 print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
         return 3 if res.get("radar_collisions") else 0
@@ -1934,23 +1981,27 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         return 0 if ho["ok"] else 3
 
     if action == "submit":
-        res = work.submit_work(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            raw_paths=_split_csv(opts.files),
-            review_ref=opts.review_ref,
-            reviewer_provider=opts.reviewer_provider,
-            reviewer_model=opts.reviewer_model,
-            note=opts.note,
-            strict=opts.strict,
-            require_proof=opts.require_proof,
-            require_walkthrough=opts.require_walkthrough,
-            require_evaluator=opts.require_evaluator,
-            allow_cross_thread=opts.allow_cross_thread,
-            publish_comment=not opts.no_comment,
-            ruleset=ruleset,
+        res = _ticket_call(
+            action,
+            as_json,
+            lambda: work.submit_work(
+                config,
+                ws,
+                actor,
+                work_id=opts.work_id,
+                raw_paths=_split_csv(opts.files),
+                review_ref=opts.review_ref,
+                reviewer_provider=opts.reviewer_provider,
+                reviewer_model=opts.reviewer_model,
+                note=opts.note,
+                strict=opts.strict,
+                require_proof=opts.require_proof,
+                require_walkthrough=opts.require_walkthrough,
+                require_evaluator=opts.require_evaluator,
+                allow_cross_thread=opts.allow_cross_thread,
+                publish_comment=not opts.no_comment,
+                ruleset=ruleset,
+            ),
         )
         watchdog.command_result(config, ws, actor, "work " + action, res)
         if as_json:
@@ -2012,7 +2063,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         }
         if action == "land":
             kwargs["landed_sha"] = opts.landed_sha
-        res = fn(config, ws, actor, **kwargs)
+        res = _ticket_call(action, as_json, lambda: fn(config, ws, actor, **kwargs))
         watchdog.command_result(config, ws, actor, "work " + action, res)
         if as_json:
             print(json.dumps(res, indent=2))
@@ -2041,6 +2092,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     f"work {action} ({res['work_id']}): OK{cert_s}{tr} evaluator_identity_source={res['evaluator_identity_source']} "
                     f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
                 )
+                _print_ticket_warnings(res)
         return 0 if res.get("ok", True) else 3
 
     if action == "sync":
@@ -2057,8 +2109,13 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     f"work sync: {'OK' if res['ok'] else 'PARTIAL'} "
                     f"(synced={res['synced_items']}, refreshed={res['refreshed']})"
                 )
-                for err in res.get("errors", []):
+                details = cast(list[dict[str, str]], res.get("error_details") or [])
+                for idx, err in enumerate(res.get("errors", [])):
                     print(f"  ! {err}")
+                    reason = details[idx]["reason"] if idx < len(details) else ""
+                    if reason:
+                        print(f"    reason: {reason}")
+                _print_ticket_warnings(res)
         return 0 if res["ok"] else 3
 
     # status / list
@@ -2069,6 +2126,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         project_key=project_key,
         include_remote=not getattr(opts, "local_only", False),
         limit=getattr(opts, "limit", 25),
+        ruleset=ruleset,
     )
     if as_json:
         print(json.dumps(res, indent=2))
@@ -2108,8 +2166,14 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             for iss in remote[:10]:
                 prio = f" [{iss['priority']}]" if iss["priority"] else ""
                 print(f"    - {iss['key']} [{iss['status']}]{prio} — {iss['summary']}")
+        elif any(
+            warn["call"] == "issue_list"
+            for warn in cast(list[dict[str, str]], res.get("ticket_warnings") or [])
+        ):
+            print("  Colophon open issues: not read")
         elif res["project_key"] and col["authenticated"]:
             print("  Colophon open issues: none")
+        _print_ticket_warnings(res)
     return 0
 
 

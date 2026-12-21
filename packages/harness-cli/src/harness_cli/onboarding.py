@@ -646,7 +646,12 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     # 6. Colophon work-item connectivity & project discovery (read-only)
     cstatus = colophon_tickets.whoami()
     if cstatus.authenticated and cstatus.tickets_enabled:
-        projs = colophon_tickets.list_projects()
+        list_refused = ""
+        try:
+            projs = colophon_tickets.list_projects()
+        except colophon_tickets.TicketCallError as exc:
+            projs = []
+            list_refused = exc.reason or exc.code
         pkey, psrc = colophon_tickets.discover_project(ws, projects=projs)
         if pkey:
             checks.append(
@@ -663,7 +668,9 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     "workspace",
                     "workspace.colophon",
                     "you",
-                    "Colophon signed in, but no project key mapped for this workspace.",
+                    f"Colophon signed in, but its project list could not be read ({list_refused})."
+                    if list_refused
+                    else "Colophon signed in, but no project key mapped for this workspace.",
                     'Add `[work] project = "KEY"` to .harness.toml or run `harness work config --project KEY`.',
                     True,
                 )

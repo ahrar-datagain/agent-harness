@@ -30,6 +30,58 @@ _SITE_ROW_RE: Final = re.compile(
     r"(?P<visibility>public|unlisted|password|restricted|private)\s+"
     r"(?P<url>https?://\S+)\s*$"
 )
+REASON_MAX_CHARS: Final = 500
+_REASON_SCAN_CHARS: Final = 4000
+_ANSI_RE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+class TicketCallError(HarnessError):
+    """A ticket call that Colophon answered with a refusal.
+
+    ``reason`` is Colophon's own answer after `ticket_reason` cleaned it. It stays out of ``detail``, where
+    the value-free renderer redacts free text, so a command prints it on purpose and nothing prints it by accident.
+    """
+
+    reason: str = ""
+
+    def __init__(self, code: str, reason: str = "") -> None:
+        super().__init__(code)
+        self.reason = reason
+
+
+def ticket_reason(text: str, ruleset: leak.Ruleset | None = None) -> str:
+    """Colophon's answer as one printable line: no control characters, bounded, withheld on a leak-screen hit.
+
+    The answer can echo ticket text, so it passes the same screen as outbound text before anything shows or
+    keeps it. The screen reads more than the part that is kept, so a cut cannot print half of a secret.
+    """
+    flat = "".join(ch if ch.isprintable() else " " for ch in _ANSI_RE.sub("", text))
+    cleaned = " ".join(flat.split())[:_REASON_SCAN_CHARS]
+    if cleaned[:6].lower() == "error:":
+        cleaned = cleaned[6:].strip()
+    if not cleaned:
+        return ""
+    try:
+        rs = leak.Ruleset.local() if ruleset is None else ruleset
+        hits = leak.scan_text(rs, cleaned, path="ticket_reason").hits
+    except HarnessError, OSError:
+        return "(withheld: the leak screen could not check Colophon's answer)"
+    if hits:
+        rules = ", ".join(sorted({h.pattern_id for h in hits})[:5])
+        return f"(withheld: Colophon's answer matched leak rule {rules})"
+    if len(cleaned) > REASON_MAX_CHARS:
+        return cleaned[: REASON_MAX_CHARS - 1].rstrip() + "…"
+    return cleaned
+
+
+def _refused(
+    code: str,
+    proc: subprocess.CompletedProcess[str],
+    ruleset: leak.Ruleset | None = None,
+) -> TicketCallError:
+    """The refusal as an error. Without a ruleset the built-in rules screen the reason; a caller that holds the
+    workspace's rules screens it again with them before showing it (`ticket_reason` is safe to repeat)."""
+    return TicketCallError(code, ticket_reason(proc.stderr or proc.stdout, ruleset))
 
 
 @dataclass(frozen=True)
@@ -109,7 +161,7 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
             authenticated=False,
             tickets_enabled=False,
             binary=exe,
-            reason=(err[0][:140] if err else "not signed in"),
+            reason=(ticket_reason(err[0])[:140] if err else "") or "not signed in",
         )
     try:
         raw = json.loads(proc.stdout)
@@ -155,10 +207,13 @@ def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
 def list_projects(
     *, binary: str | None = None, timeout: int = 10
 ) -> list[dict[str, str]]:
-    """List accessible Colophon projects (handles both JSON and tabular CLI output)."""
+    """List accessible Colophon projects (handles both JSON and tabular CLI output).
+
+    A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
+    """
     proc = _run_colophon(["project", "list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        return []
+        raise _refused("colophon_project_list_failed", proc)
     text = proc.stdout.strip()
     if not text:
         return []
@@ -306,7 +361,10 @@ def list_issues(
     binary: str | None = None,
     timeout: int = 15,
 ) -> list[dict[str, Any]]:
-    """Read-only listing of Colophon issues for a project."""
+    """Read-only listing of Colophon issues for a project.
+
+    A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
+    """
     args = ["issue", "list"]
     if tql.strip():
         args.append(tql.strip())
@@ -315,7 +373,7 @@ def list_issues(
     args.extend(["--limit", str(max(1, min(200, limit))), "--json"])
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        return []
+        raise _refused("colophon_issue_list_failed", proc)
     try:
         raw = json.loads(proc.stdout)
     except ValueError:
@@ -343,12 +401,15 @@ def view_issue(
     binary: str | None = None,
     timeout: int = 12,
 ) -> dict[str, Any] | None:
-    """Read-only view of a single Colophon issue."""
+    """Read-only view of a single Colophon issue.
+
+    A refused read raises `TicketCallError` with Colophon's reason; ``None`` only means the answer was not an issue.
+    """
     proc = _run_colophon(
         ["issue", "view", issue_key, "--json"], binary=binary, timeout=timeout
     )
     if proc.returncode != 0:
-        return None
+        raise _refused("colophon_issue_view_failed", proc)
     try:
         raw = json.loads(proc.stdout)
     except ValueError:
@@ -421,15 +482,11 @@ def create_issue(
             except OSError:
                 pass
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_create_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
-        )
+        raise _refused("colophon_create_failed", proc, ruleset)
     parsed = _parse_json_or_key(proc.stdout)
     if not parsed.get("key"):
-        raise HarnessError(
-            "colophon_create_no_key",
-            detail={"stdout": proc.stdout.strip()[:200]},
+        raise TicketCallError(
+            "colophon_create_no_key", ticket_reason(proc.stdout, ruleset)
         )
     return parsed
 
@@ -458,10 +515,7 @@ def comment_issue(
         args, binary=binary, stdin_text=clean_body + "\n", timeout=timeout
     )
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_comment_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
-        )
+        raise _refused("colophon_comment_failed", proc, ruleset)
     return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
 
 
@@ -494,10 +548,7 @@ def edit_issue(
         args.extend(["--idempotency-key", idempotency_key.strip()])
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_edit_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
-        )
+        raise _refused("colophon_edit_failed", proc, ruleset)
     return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
 
 
@@ -527,10 +578,7 @@ def move_issue(
         args.extend(["--idempotency-key", idempotency_key.strip()])
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_move_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:300]},
-        )
+        raise _refused("colophon_move_failed", proc, ruleset)
     return {
         "ok": True,
         "key": issue_key,
@@ -547,10 +595,7 @@ def list_sites(
     """List published sites/prototypes in the signed-in Colophon workspace (read-only)."""
     proc = _run_colophon(["list"], binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_list_sites_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
-        )
+        raise _refused("colophon_list_sites_failed", proc)
     sites: list[dict[str, str]] = []
     for raw_line in proc.stdout.splitlines():
         line = raw_line.strip()
@@ -586,10 +631,7 @@ def search_sites(
         timeout=timeout,
     )
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_search_sites_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
-        )
+        raise _refused("colophon_search_sites_failed", proc)
     results: list[dict[str, str]] = []
     current: dict[str, str] | None = None
     for raw_line in proc.stdout.splitlines():
@@ -619,10 +661,7 @@ def context_view(
     """Read structured Colophon issue context and any referenced design/prototype URLs."""
     proc = _run_colophon(["context", "view", issue_key], binary=binary, timeout=timeout)
     if proc.returncode != 0:
-        raise HarnessError(
-            "colophon_context_view_failed",
-            detail={"stderr": (proc.stderr or proc.stdout).strip()[:240]},
-        )
+        raise _refused("colophon_context_view_failed", proc)
     try:
         raw = json.loads(proc.stdout)
     except ValueError:
