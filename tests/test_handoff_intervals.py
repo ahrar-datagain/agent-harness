@@ -1062,9 +1062,17 @@ def test_unsafe_notes_no_publish_or_cadence_reset(
     )
 
 
-def test_policy_and_remote_disclosure(workspace: Path, run: Callable[..., Row]) -> None:
+def test_policy_and_remote_disclosure(
+    workspace: Path, run: Callable[..., Row], capsys: pytest.CaptureFixture[str]
+) -> None:
     (workspace / ".harness.toml").write_text("[handoff]\nunknown=2\n")
-    assert not run("--check", expected=3)["safe"]
+    assert main(["work", "handoff", "--check", "--json"]) == 1
+    result_error = capsys.readouterr()
+    assert not result_error.out
+    assert (
+        "workspace_policy_invalid file=.harness.toml key=handoff.unknown"
+        in result_error.err
+    )
     (workspace / ".harness.toml").unlink()
     init(workspace)
     fetched = workspace / ".git/FETCH_HEAD"
