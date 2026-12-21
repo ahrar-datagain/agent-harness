@@ -3563,6 +3563,7 @@ def grant_waiver(
             )
         recorded_approver = (
             f"{actor.thread_id}:{clean_label}"
+            # harness: allow-raw-thread-equality Avoid repeating the name in the display label after approval.
             if (clean_label and clean_label != actor.thread_id)
             else actor.thread_id
         )

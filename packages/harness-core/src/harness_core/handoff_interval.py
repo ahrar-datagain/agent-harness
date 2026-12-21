@@ -140,6 +140,7 @@ def locked_slot(
                 for other in others:
                     alias = read_slot(other)
                     if (
+                        # harness: allow-raw-thread-equality The redirect stores the exact writer's slot key.
                         alias.get("handoff_thread") != actor.thread_id
                         or "handoff" in alias
                     ):
@@ -162,6 +163,7 @@ def status(
 ) -> Row:
     ts = int(time.time()) if now is None else now
     actor = radar.current_actor()
+    # harness: allow-raw-thread-equality Read the slot keyed by the requested writer ID.
     if thread_id != actor.thread_id:
         actor = radar.Actor(thread_id, "agent", False)
     target, others = _slots(config, actor)

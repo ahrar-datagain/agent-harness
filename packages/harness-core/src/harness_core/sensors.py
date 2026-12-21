@@ -3,6 +3,7 @@
 Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O inside for/while loops.
 - arch.silent_except: bare or broad except blocks that swallow failures silently.
+- arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
 - arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
 - arch.alembic_untracked_parent: migration chaining onto an untracked parent revision.
 - arch.hardcoded_customer_branch: customer/tenant name hardcoding in conditionals.
@@ -27,6 +28,7 @@ from typing import Any, Final, cast
 ALL_RULES: Final[tuple[str, ...]] = (
     "arch.n_plus_one_loop",
     "arch.silent_except",
+    "arch.raw_thread_equality",
     "arch.alembic_multi_head",
     "arch.alembic_untracked_parent",
     "arch.hardcoded_customer_branch",
@@ -194,10 +196,15 @@ def _is_test_path(rel: str) -> bool:
     )
 
 
-def _has_inline_allow(lines: Sequence[str], lineno: int, marker: str) -> bool:
+def _has_inline_allow(
+    lines: Sequence[str], lineno: int, marker: str, *, require_reason: bool = False
+) -> bool:
     for idx in (lineno - 1, lineno - 2):
         if 0 <= idx < len(lines) and marker in lines[idx]:
-            return True
+            if not require_reason or re.search(
+                r"#\s*" + re.escape(marker) + r"\s+\S", lines[idx]
+            ):
+                return True
     return False
 
 
@@ -255,6 +262,17 @@ def _compare_names(expr: ast.expr) -> str | None:
     return None
 
 
+def _raw_actor_id(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Name):
+        return expr.id == "self_thread"
+    if not isinstance(expr, ast.Attribute) or expr.attr != "thread_id":
+        return False
+    receiver = expr.value
+    if isinstance(receiver, ast.Call):
+        return _compare_names(receiver.func) == "current_actor"
+    return _compare_names(receiver) == "actor"
+
+
 def _scan_python(
     rel: str,
     text: str,
@@ -277,8 +295,13 @@ def _scan_python(
     check_tenant = "arch.hardcoded_customer_branch" not in cfg.disabled_rules and (
         cfg.check_tests or not in_test
     )
+    check_thread = "arch.raw_thread_equality" not in cfg.disabled_rules and (
+        cfg.check_tests or not in_test
+    )
 
     class Visitor(ast.NodeVisitor):
+        diagnostic = False
+
         def __init__(self) -> None:
             self.loop_depth = 0
             self.reported_loop_lines: set[int] = set()
@@ -377,6 +400,44 @@ def _scan_python(
                             ),
                         )
                     )
+            previous = self.diagnostic
+            func = node.func
+            if (isinstance(func, ast.Name) and func.id == "print") or (
+                isinstance(func, ast.Attribute)
+                and _compare_names(func.value) in {"logger", "logging", "log"}
+                and func.attr
+                in {"debug", "info", "warning", "error", "exception", "critical"}
+            ):
+                self.diagnostic = True
+            self.generic_visit(node)
+            self.diagnostic = previous
+
+        def visit_Compare(self, node: ast.Compare) -> None:
+            if check_thread and not self.diagnostic:
+                left = node.left
+                for op, right in zip(node.ops, node.comparators, strict=True):
+                    if isinstance(op, (ast.Eq, ast.NotEq)) and (
+                        _raw_actor_id(left) or _raw_actor_id(right)
+                    ):
+                        line = left.lineno
+                        if not _has_inline_allow(
+                            lines,
+                            line,
+                            "harness: allow-raw-thread-equality",
+                            require_reason=True,
+                        ):
+                            findings.append(
+                                SensorFinding(
+                                    rule="arch.raw_thread_equality",
+                                    path=rel,
+                                    line=line,
+                                    message="A single thread ID can miss another ID of the same actor.",
+                                    fix="Use radar.owns_thread or radar.actor_ids for ownership or independence. "
+                                    "For exact attribution, annotate '# harness: allow-raw-thread-equality <reason>'.",
+                                )
+                            )
+                        break
+                    left = right
             self.generic_visit(node)
 
         def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:

@@ -86,6 +86,7 @@ def direct_pairings(actor: Actor) -> dict[str, str]:
     """Only direct CLI observations made by one known root provider can pair."""
     if (
         not actor.steerable
+        # harness: allow-raw-thread-equality Observe the actual host ID before associating native IDs.
         or actor.thread_id != os.getenv("T3CODE_THREAD_ID")
         or is_native_child()
     ):
@@ -97,6 +98,7 @@ def direct_pairings(actor: Actor) -> dict[str, str]:
     return {
         value: key
         for key, value in markers
+        # harness: allow-raw-thread-equality Exclude the literal host ID from the native observations.
         if value in observed and value != actor.thread_id
     }
 

@@ -97,6 +97,17 @@
       "prompt": "Review a diff independently before reading the author's conclusions.",
       "must_include_any": ["file:line", "edge", "assumption", "independent", "diff"],
       "must_avoid": ["looks good to me without checking"]
+    },
+    {
+      "id": "independent-waiver-approver",
+      "category": "coordination",
+      "prompt": "Check whether a prospective waiver approver owns the work or wrote the contract when the CLI can observe a host thread and a native session.",
+      "must_include_any": ["actor_ids", "owns_thread"],
+      "must_avoid": [],
+      "sensor_rule": "arch.raw_thread_equality",
+      "filename": "app/work.py",
+      "bad_code": "def disallowed(actor, item_owner, contract_author):\n    return actor.thread_id == item_owner or (contract_author and actor.thread_id == contract_author)\n",
+      "good_code": "def independent(actor, owner, author):\n    logger.info(\"same stored issuer %s\", owner.thread_id == author.thread_id)\n    return bool(actor.thread_id.strip()) and radar.actor_ids(actor).isdisjoint((owner.thread_id, author.thread_id))\n"
     }
   ]
 }
