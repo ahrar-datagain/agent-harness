@@ -1235,6 +1235,7 @@ def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
                         "action": action,
                         "code": exc.code,
                         "reason": exc.reason,
+                        "hints": list(exc.hints),
                     },
                     indent=2,
                 )
@@ -1242,7 +1243,31 @@ def _ticket_call[T](action: str, as_json: bool, call: Callable[[], T]) -> T:
         else:
             print(f"work {action}: FAILED ({exc.code})")
             print(f"  reason: {exc.reason or '(Colophon gave none)'}")
+            for hint in exc.hints:
+                print(f"    {hint}")
         raise
+
+
+def _without_assignees(res: dict[str, Any]) -> dict[str, Any]:
+    """The same result with a pending create's assignee shown as "(set)": it is stored and sent, never printed."""
+
+    def shown(item: dict[str, Any]) -> dict[str, Any]:
+        ops = cast(list[dict[str, Any]], item.get("pending_sync") or [])
+        return {
+            **item,
+            "pending_sync": [
+                {**op, "assignee": "(set)"} if op.get("assignee") else op for op in ops
+            ],
+        }
+
+    out = dict(res)
+    if isinstance(out.get("item"), dict):
+        out["item"] = shown(cast(dict[str, Any], out["item"]))
+    if isinstance(out.get("local_items"), list):
+        out["local_items"] = [
+            shown(item) for item in cast(list[dict[str, Any]], out["local_items"])
+        ]
+    return out
 
 
 def _print_ticket_warnings(res: dict[str, Any]) -> None:
@@ -1306,6 +1331,30 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     start_p.add_argument("--type", dest="issue_type", default="")
     start_p.add_argument("--priority", default="")
     start_p.add_argument("--description", default="")
+    start_p.add_argument(
+        "--parent", default="", help="Parent issue key, for a type that requires one."
+    )
+    start_p.add_argument("--assignee", default="", help="Assignee: me or an email.")
+    start_p.add_argument("--labels", action="append", help="Labels, comma-separated.")
+    start_p.add_argument(
+        "--field",
+        action="append",
+        metavar="ID=VALUE",
+        help="A custom field the issue type requires (repeatable).",
+    )
+    start_p.add_argument(
+        "--work",
+        dest="resume_work",
+        default="",
+        metavar="WORK_ID",
+        help="Change the pending create of this work item instead of starting a new one; "
+        "with --ticket, bind it to a ticket that already exists.",
+    )
+    start_p.add_argument(
+        "--new-ticket",
+        action="store_true",
+        help="With --work: confirm a new create under a new key, for a create Colophon may have forgotten.",
+    )
     start_p.add_argument(
         "--files", action="append", help="Target paths to claim in Radar."
     )
@@ -1604,6 +1653,21 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         help="View or save workspace work settings (project key, default landing transition).",
     )
     cfg_p.add_argument("--land-transition", default=None)
+    cfg_p.add_argument("--default-type", default="")
+    cfg_p.add_argument("--default-parent", default="")
+    cfg_p.add_argument("--default-assignee", default="")
+    cfg_p.add_argument("--default-labels", action="append")
+    cfg_p.add_argument(
+        "--default-field",
+        action="append",
+        metavar="ID=VALUE",
+        help="A custom field every create in the project carries unless a flag says otherwise (repeatable).",
+    )
+    cfg_p.add_argument(
+        "--clear-defaults",
+        action="store_true",
+        help="Remove the project's saved create defaults before applying any given here.",
+    )
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -1619,16 +1683,40 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     ruleset = (
         scan.ruleset(ws)
         if action
-        in ("start", "submit", "land", "done", "sync", "handoff", "status", "list")
+        in (
+            "start",
+            "submit",
+            "land",
+            "done",
+            "sync",
+            "handoff",
+            "status",
+            "list",
+            "config",
+        )
         else None
     )
 
     if action == "config":
-        saved = work.configure(
-            config,
-            ws,
-            project_key=project_key if project_key else None,
-            land_transition=opts.land_transition,
+        defaults = colophon_tickets.create_fields(
+            issue_type=opts.default_type,
+            parent=opts.default_parent,
+            assignee=opts.default_assignee,
+            labels=_split_csv(opts.default_labels),
+            fields=colophon_tickets.parse_field_pairs(opts.default_field or ()),
+        )
+        saved = work.describe_settings(
+            work.configure(
+                config,
+                ws,
+                project_key=project_key if project_key else None,
+                land_transition=opts.land_transition,
+                create_defaults=(
+                    defaults if defaults != colophon_tickets.CreateFields() else None
+                ),
+                clear_create_defaults=opts.clear_defaults,
+                ruleset=ruleset,
+            )
         )
         if as_json:
             print(json.dumps({"workspace": str(ws), "settings": saved}, indent=2))
@@ -1636,7 +1724,50 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(f"work config ({ws.name}): {saved or '(defaults)'}")
         return 0
 
+    if action == "start" and opts.resume_work:
+        if opts.title or opts.files or opts.description or opts.offline:
+            cli.error(
+                "--work changes a pending create: it takes --type, --priority, --parent, --assignee, "
+                "--labels, --field, --ticket or --new-ticket, and nothing else."
+            )
+        res = _ticket_call(
+            action,
+            as_json,
+            lambda: work.complete_pending_create(
+                config,
+                ws,
+                actor,
+                work_id=opts.resume_work,
+                issue_type=opts.issue_type,
+                priority=opts.priority,
+                parent=opts.parent,
+                assignee=opts.assignee,
+                labels=_split_csv(opts.labels),
+                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
+                ticket_key=opts.ticket,
+                new_ticket=opts.new_ticket,
+                ruleset=ruleset,
+            ),
+        )
+        if as_json:
+            print(json.dumps(_without_assignees(res), indent=2))
+        else:
+            it = res["item"]
+            did = {
+                "bound": f"bound to {res['ticket']}",
+                "new_key": "will be sent as a new create under a new key",
+                "updated": "pending create updated; its key is unchanged",
+            }[res["action"]]
+            print(f"work start ({it['id']}): {did}")
+            if res.get("warning"):
+                print(f"  note: {res['warning']}")
+            if res.get("next"):
+                print(f"  next: {res['next']}")
+        return 0
+
     if action == "start":
+        if opts.new_ticket:
+            cli.error("--new-ticket goes with --work WORK_ID.")
         res = _ticket_call(
             action,
             as_json,
@@ -1651,12 +1782,17 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                 issue_type=opts.issue_type,
                 priority=opts.priority,
                 description=opts.description,
+                parent=opts.parent,
+                assignee=opts.assignee,
+                labels=_split_csv(opts.labels),
+                fields=colophon_tickets.parse_field_pairs(opts.field or ()),
                 offline=opts.offline,
                 ruleset=ruleset,
             ),
         )
+        failure = cast(dict[str, Any] | None, res.get("create_failure"))
         if as_json:
-            print(json.dumps(res, indent=2))
+            print(json.dumps(_without_assignees(res), indent=2))
         else:
             it = res["item"]
             sync_tag = "synced" if it["synced"] else "local/pending-sync"
@@ -1665,9 +1801,23 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             )
             if res.get("warning"):
                 print(f"  note: {res['warning']}")
+            checked = cast(dict[str, str], res.get("field_check") or {})
+            if checked.get("state") == "skipped":
+                print(
+                    f"  note: required fields were not checked before the create ({checked['reason']})."
+                )
+            if failure is not None:
+                print(f"  ! Colophon refused the create ({failure['code']})")
+                print(f"    reason: {failure['reason'] or '(Colophon gave none)'}")
+                for hint in cast(list[str], failure["hints"]):
+                    print(f"    {hint}")
             _print_ticket_warnings(res)
             for col in res.get("radar_collisions", []):
                 print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
+        if failure is not None:
+            # The same value-free line and exit status a refused create always had; the item is saved above.
+            print(f"error code={failure['code']}", file=sys.stderr)
+            return 1
         return 3 if res.get("radar_collisions") else 0
 
     if action == "verify":
@@ -2119,12 +2269,14 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     f"work sync: {'OK' if res['ok'] else 'PARTIAL'} "
                     f"(synced={res['synced_items']}, refreshed={res['refreshed']})"
                 )
-                details = cast(list[dict[str, str]], res.get("error_details") or [])
+                details = cast(list[dict[str, Any]], res.get("error_details") or [])
                 for idx, err in enumerate(res.get("errors", [])):
                     print(f"  ! {err}")
-                    reason = details[idx]["reason"] if idx < len(details) else ""
-                    if reason:
-                        print(f"    reason: {reason}")
+                    detail = details[idx] if idx < len(details) else {}
+                    if detail.get("reason"):
+                        print(f"    reason: {detail['reason']}")
+                    for hint in cast(list[str], detail.get("hints") or []):
+                        print(f"    {hint}")
                 _print_ticket_warnings(res)
         return 0 if res["ok"] else 3
 
@@ -2139,7 +2291,7 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         ruleset=ruleset,
     )
     if as_json:
-        print(json.dumps(res, indent=2))
+        print(json.dumps(_without_assignees(res), indent=2))
     else:
         col = res["colophon"]
         conn_s = (

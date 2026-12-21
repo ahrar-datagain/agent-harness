@@ -539,18 +539,57 @@ def configure(
     *,
     project_key: str | None = None,
     land_transition: str | None = None,
+    create_defaults: colophon_tickets.CreateFields | None = None,
+    clear_create_defaults: bool = False,
+    ruleset: leak.Ruleset | None = None,
 ) -> dict[str, str]:
-    """Save workspace-level work settings (project key, default landing transition)."""
-    pairs: list[tuple[str, str]] = []
+    """Save workspace-level work settings: project key, default landing transition, and what a create in one
+    project carries by default.
+
+    Create defaults belong to a project, because a field of one project is unknown in another. With them,
+    ``project_key`` names whose defaults change and leaves the workspace's own project as it is.
+    """
+    changing_defaults = create_defaults is not None or clear_create_defaults
+    clean = ""
     if project_key is not None:
         clean = project_key.strip().upper()
         if clean and not colophon_tickets.PROJECT_KEY_RE.fullmatch(clean):
             raise HarnessError("invalid_project_key", detail={"project": project_key})
+    if create_defaults is not None:
+        _screen_create_fields(create_defaults, ruleset)
+    pairs: list[tuple[str, str]] = []
+    if project_key is not None and not changing_defaults:
         pairs.append(("project_key", clean))
     if land_transition is not None:
         pairs.append(("land_transition", land_transition.strip()))
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
+        if changing_defaults:
+            meta = _read_meta(conn)
+            target = (
+                clean
+                or colophon_tickets.discover_project(
+                    workspace.resolve(), saved=meta.get("project_key", "")
+                )[0]
+            )
+            if not target:
+                raise HarnessError("work_defaults_need_project")
+            merged = (create_defaults or colophon_tickets.CreateFields()).over(
+                colophon_tickets.CreateFields()
+                if clear_create_defaults
+                else _create_defaults(meta, target)
+            )
+            if merged == colophon_tickets.CreateFields():
+                conn.execute(
+                    "DELETE FROM meta WHERE key = ?", (_DEFAULTS_META_PREFIX + target,)
+                )
+            else:
+                pairs.append(
+                    (
+                        _DEFAULTS_META_PREFIX + target,
+                        json.dumps(merged.to_json(), sort_keys=True),
+                    )
+                )
         if pairs:
             conn.executemany(
                 "INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -558,6 +597,24 @@ def configure(
                 pairs,
             )
         return _read_meta(conn)
+
+
+def describe_settings(meta: Mapping[str, str]) -> dict[str, Any]:
+    """Saved work settings as they may be shown: each project's create defaults readable, an assignee masked.
+
+    An assignee is personal data. It is stored and sent; it is never printed.
+    """
+    shown: dict[str, Any] = {}
+    for key, value in meta.items():
+        if not key.startswith(_DEFAULTS_META_PREFIX):
+            shown[key] = value
+            continue
+        defaults = _create_defaults(meta, key.removeprefix(_DEFAULTS_META_PREFIX))
+        doc = defaults.to_json()
+        if "assignee" in doc:
+            doc["assignee"] = "(set)"
+        shown[key] = doc
+    return shown
 
 
 def _current_git_context(workspace: Path) -> tuple[str, str]:
@@ -659,6 +716,299 @@ def _ticket_failure(
         else ""
     )
     return {"call": call, **scope, "code": exc.code, "reason": reason}
+
+
+_CREATE_OPS: Final = ("create", "create_v2")
+_DEFAULTS_META_PREFIX: Final = "create_defaults:"
+# Replays stop a day before Colophon forgets a key, so a clock difference cannot turn a replay into a second create.
+_KEY_REPLAY_WINDOW_S: Final = (colophon_tickets.IDEMPOTENCY_KEY_DAYS - 1) * 86400
+# A create that failed with one of these may have reached Colophon; any other failure happened before it was sent.
+_MAYBE_SENT: Final = frozenset(
+    {"colophon_create_failed", "colophon_create_no_key", "colophon_timeout"}
+)
+
+
+def _create_defaults(
+    meta: Mapping[str, str], project: str
+) -> colophon_tickets.CreateFields:
+    """The saved create defaults of one project. Another project's defaults are never read for it."""
+    key = project.strip().upper()
+    raw = meta.get(_DEFAULTS_META_PREFIX + key, "") if key else ""
+    if not raw:
+        return colophon_tickets.CreateFields()
+    try:
+        doc: Any = json.loads(raw)
+    except ValueError:
+        raise HarnessError("work_defaults_invalid") from None
+    if not isinstance(doc, dict):
+        raise HarnessError("work_defaults_invalid")
+    return colophon_tickets.CreateFields.from_json(cast(dict[str, Any], doc))
+
+
+def _screen_create_fields(
+    create: colophon_tickets.CreateFields, ruleset: leak.Ruleset | None
+) -> None:
+    """Everything a create carries passes the leak screen before it is stored or sent."""
+    colophon_tickets.ensure_no_leaks(
+        [
+            ("type", create.issue_type),
+            ("priority", create.priority),
+            ("assignee", create.assignee),
+            *[("labels", label) for label in create.labels],
+            *[("field_id", name) for name, _ in create.fields],
+            *[(f"field:{name}", value) for name, value in create.fields],
+        ],
+        ruleset=ruleset,
+    )
+
+
+def _pin_op_identity(op: dict[str, Any]) -> None:
+    """Fix an operation's identity before its content changes, so its idempotency key cannot move with it."""
+    op["op_id"] = _op_identity(op)
+
+
+def _set_create_fields(
+    op: dict[str, Any], create: colophon_tickets.CreateFields
+) -> None:
+    """Write what a create carries into its operation.
+
+    A create with only a type and a priority keeps the format every build reads, so any of them can send it.
+    One with more becomes `create_v2`: a build that does not know the extra members stops at it instead of
+    creating the ticket without them. A `create_v2` never goes back.
+    """
+    op["issue_type"] = create.issue_type
+    op["priority"] = create.priority
+    for name in ("parent", "assignee", "labels", "fields"):
+        op.pop(name, None)
+    extra = {
+        name: value
+        for name, value in create.to_json().items()
+        if name not in ("issue_type", "priority")
+    }
+    op.update(extra)
+    if extra or op.get("created_in"):
+        op["op"] = "create_v2"
+
+
+def _op_create_fields(op: Mapping[str, Any]) -> colophon_tickets.CreateFields:
+    return colophon_tickets.CreateFields.from_json(op)
+
+
+def _first_possible_send(op: Mapping[str, Any]) -> int:
+    """When this create may first have reached Colophon, or 0 when it cannot have.
+
+    A `create_v2` is only sent by a build that records the moment before it sends. A plain `create` can also
+    be sent by an older build that records nothing, so its own age is the only safe answer.
+    """
+    raw = op.get("attempted_at") if op.get("op") == "create_v2" else op.get("ts")
+    return raw if isinstance(raw, int) and raw > 0 else 0
+
+
+def _send_create(
+    op: Mapping[str, Any],
+    item_id: str,
+    item_title: str,
+    meta: Mapping[str, str],
+    default_project: str,
+    *,
+    ruleset: leak.Ruleset | None,
+    colophon_bin: str | None,
+) -> dict[str, Any]:
+    """Send one create to Colophon.
+
+    The online attempt of `work start` and every replay by `work sync` come through here. The key is derived
+    from the work item's id and the operation's id, which never change, so Colophon sees one request however
+    often it is sent. The project's saved defaults fill what the operation leaves empty.
+    """
+    project = str(op.get("project_key") or default_project).upper()
+    create = _op_create_fields(op).over(_create_defaults(meta, project))
+    extra: dict[str, Any] = {}
+    if create.parent:
+        extra["parent"] = create.parent
+    if create.assignee:
+        extra["assignee"] = create.assignee
+    if create.labels:
+        extra["labels"] = create.labels
+    if create.fields:
+        extra["fields"] = dict(create.fields)
+    created_in = op.get("created_in")
+    if isinstance(created_in, Mapping) and created_in:
+        extra["conversation"] = dict(cast(Mapping[str, Any], created_in))
+    return colophon_tickets.create_issue(
+        project,
+        str(op.get("summary") or item_title),
+        issue_type=create.issue_type,
+        priority=create.priority,
+        description=str(op.get("description", "")),
+        idempotency_key=_idempotency_key(
+            f"sync-create:{item_id}:{_op_identity(dict(op))}"
+        ),
+        ruleset=ruleset,
+        binary=colophon_bin,
+        **extra,
+    )
+
+
+def _supply_hint(
+    name: str,
+    project: str,
+    requirements: colophon_tickets.ProjectRequirements | None,
+    ruleset: leak.Ruleset | None,
+) -> str:
+    """How to give a create one name its issue type requires: the flag, and the setting that makes it a default.
+
+    The name and any option ids are the project's data, so they pass the same screen as a reason first.
+    """
+    if (
+        not colophon_tickets.FIELD_ID_RE.fullmatch(name)
+        or colophon_tickets.ticket_reason(name, ruleset) != name
+    ):
+        return (
+            "a required field whose name is withheld: read it with "
+            f"`colophon project export {project or '<KEY>'}`"
+        )
+    config = (
+        f"harness work config --project {project}" if project else "harness work config"
+    )
+    if name in colophon_tickets.UNSENDABLE_ON_CREATE:
+        return (
+            f"{name}: `colophon issue create` has no option for it, so this type cannot be "
+            "created from the command line"
+        )
+    if name == "parent":
+        return f"parent: --parent <KEY> (default: {config} --default-parent <KEY>)"
+    if name == "assignee":
+        return f"assignee: --assignee me|<email> (default: {config} --default-assignee me|<email>)"
+    if name == "labels":
+        return f"labels: --labels a,b (default: {config} --default-labels a,b)"
+    if name == "priority":
+        return "priority: --priority <name>"
+    if name == "description":
+        return "description: --description <text>"
+    hint = f"{name}: --field {name}=<value> (default: {config} --default-field {name}=<value>)"
+    rule = requirements.field(name) if requirements is not None else None
+    if rule is not None and rule.options:
+        # Option ids are the project's data: show a bounded number, and only after the same screen as a reason.
+        shown = [
+            option
+            for option in rule.options[: colophon_tickets.MAX_OPTIONS_SHOWN]
+            if colophon_tickets.FIELD_ID_RE.fullmatch(option)
+        ]
+        more = len(rule.options) - len(shown)
+        listed = ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+        if shown and colophon_tickets.ticket_reason(listed, ruleset) == listed:
+            hint += f"; one of: {listed}"
+    return hint
+
+
+def _create_failure_hints(
+    code: str,
+    reason: str,
+    *,
+    work_id: str,
+    project: str,
+    requirements: colophon_tickets.ProjectRequirements | None,
+    ruleset: leak.Ruleset | None,
+) -> list[str]:
+    """What to do about a create that did not go through, as commands that can be typed."""
+    resume = f"harness work start --work {work_id}"
+    days = colophon_tickets.IDEMPOTENCY_KEY_DAYS
+    if code == "work_create_key_expired":
+        return [
+            f"Not sent: this create is more than {days - 1} days old and may have reached Colophon "
+            f"before. Colophon forgets a create's key after {days} days, so sending it again could "
+            "make a second ticket.",
+            f"If the ticket exists, bind it: {resume} --ticket <KEY>",
+            f"If it does not, confirm a new create: {resume} --new-ticket",
+        ]
+    if colophon_tickets.key_was_reused(reason):
+        return [
+            "An earlier attempt probably created this ticket: Colophon already answered this key "
+            "for a different request.",
+            f"Find the ticket and bind it: {resume} --ticket <KEY>",
+        ]
+    names = colophon_tickets.required_names(reason)
+    if names:
+        return [
+            f"Add what is missing, then run `harness work sync`: {resume} <flags>",
+            *[_supply_hint(name, project, requirements, ruleset) for name in names],
+        ]
+    return []
+
+
+def _read_requirements(
+    project: str,
+    binary: str,
+    ruleset: leak.Ruleset | None,
+    ticket_warnings: list[dict[str, str]],
+) -> colophon_tickets.ProjectRequirements | None:
+    """One read of what a project's issue types require, with the binary that answered sign-in.
+
+    A read that fails is a warning, never a stop: Colophon decides what a create needs.
+    """
+    if not binary:
+        return None
+    try:
+        return colophon_tickets.project_requirements(
+            project, binary=binary, ruleset=ruleset
+        )
+    except HarnessError as exc:
+        ticket_warnings.append(
+            _ticket_failure("project_export", exc, ruleset, project=project)
+        )
+        return None
+
+
+def _unsent_v2(ops: Sequence[Mapping[str, Any]]) -> bool:
+    return any(op.get("op") == "create_v2" and not op.get("attempted_at") for op in ops)
+
+
+def _record_first_sends(
+    config: paths.HarnessPaths, ws: Path, rows: list[dict[str, Any]], ts: int
+) -> None:
+    """Before a page is sent, record on each `create_v2` never taken up before that it may reach Colophon now.
+
+    The record comes before the send, so a process that stops between the two cannot leave a sent create
+    looking unsent once Colophon has forgotten its key. One write for the page, and only when such a create
+    is on it; a plain `create` is measured by its own age and costs nothing here. The rows are refreshed from
+    what was stored, so the page sends what the store holds.
+    """
+    ids = [
+        str(row["id"])
+        for row in rows
+        if _unsent_v2(cast(list[dict[str, Any]], row["pending_sync"]))
+    ]
+    if not ids:
+        return
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        live = {
+            str(r["id"]): _row_to_item(r)
+            for r in conn.execute(
+                "SELECT * FROM work_items WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            ).fetchall()
+        }
+        updates: list[tuple[str, str]] = []
+        for item_id, item in live.items():
+            ops = cast(list[dict[str, Any]], item["pending_sync"])
+            if item["colophon_key"] or not _unsent_v2(ops):
+                continue
+            for op in ops:
+                if op.get("op") == "create_v2" and not op.get("attempted_at"):
+                    _pin_op_identity(op)
+                    op["attempted_at"] = ts
+            updates.append((json.dumps(ops), item_id))
+        if updates:
+            conn.executemany(
+                "UPDATE work_items SET pending_sync_json=?, version=version + 1 WHERE id=?",
+                updates,
+            )
+    for row in rows:
+        if str(row["id"]) in live:
+            fresh = live[str(row["id"])]
+            row["pending_sync"] = fresh["pending_sync"]
+            row["colophon_key"] = fresh["colophon_key"]
 
 
 def _conversation_ref(actor: radar.Actor) -> dict[str, str] | None:
@@ -907,12 +1257,20 @@ def start_work(
     issue_type: str = "",
     priority: str = "",
     description: str = "",
+    parent: str = "",
+    assignee: str = "",
+    labels: Sequence[str] = (),
+    fields: Sequence[tuple[str, str]] = (),
     offline: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Start a work item by binding an existing Colophon ticket or creating one (with offline fallback)."""
+    """Start a work item by binding an existing Colophon ticket or creating one (with offline fallback).
+
+    Once a create has been sent the work item is saved whatever the answer, because only the item's own
+    idempotency key makes a retry safe. Before that (a bad flag, a leak, a missing required field) nothing is saved.
+    """
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     clean_ticket = ticket_key.strip().upper()
@@ -925,8 +1283,24 @@ def start_work(
     repo_name, branch_name = _current_git_context(ws)
     checkout = radar.checkout_label(ws)
 
+    saved_item: dict[str, Any] | None = None
     with open_db(config, ws, write=False) as ro_conn:
         meta = _read_meta(ro_conn)
+        if ro_conn is not None and not clean_ticket:
+            # The same thread starting the same work again finds what its earlier start saved.
+            saved_row = ro_conn.execute(
+                "SELECT * FROM work_items WHERE thread_id = ? AND colophon_key = '' AND title = ? "
+                "AND status NOT IN ('done', 'landed', 'closed_unverified') "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (actor.thread_id, clean_title),
+            ).fetchone()
+            if saved_row is not None:
+                candidate = _row_to_item(saved_row)
+                if any(
+                    queued.get("op") in _CREATE_OPS
+                    for queued in cast(list[dict[str, Any]], candidate["pending_sync"])
+                ):
+                    saved_item = candidate
     saved_proj = meta.get("project_key", "")
     saved_col_ws = meta.get("colophon_workspace_id", "")
 
@@ -938,21 +1312,31 @@ def start_work(
     online = status.authenticated and status.tickets_enabled
     item_col_ws = status.workspace_id.strip() if online else saved_col_ws
     ticket_warnings: list[dict[str, str]] = []
-    projects: list[dict[str, str]] = []
-    if online and not clean_ticket:
+    resolved_proj, proj_source = colophon_tickets.discover_project(
+        ws, explicit=project_key, saved=saved_proj
+    )
+    if not resolved_proj and online and not clean_ticket:
+        # The list only serves to match a project to the folder's name, so a known key never costs this call.
+        projects: list[dict[str, str]] = []
         try:
             projects = colophon_tickets.list_projects(binary=colophon_bin)
         except colophon_tickets.TicketCallError as exc:
             ticket_warnings.append(_ticket_failure("project_list", exc, ruleset))
-    resolved_proj, proj_source = colophon_tickets.discover_project(
-        ws, explicit=project_key, saved=saved_proj, projects=projects
-    )
+        resolved_proj, proj_source = colophon_tickets.discover_project(
+            ws, explicit=project_key, saved=saved_proj, projects=projects
+        )
 
     colophon_key = clean_ticket
     synced = False
     pending_sync: list[dict[str, Any]] = []
     remote_status = "in_progress"
     warning = ""
+    local_id = ""
+    create_failure: dict[str, Any] | None = None
+    interrupted: KeyboardInterrupt | None = None
+    # What the pre-check of required fields did, so a check that did not run is never silent.
+    field_check: dict[str, str] = {"state": "not_needed"}
+    resumed_fields: colophon_tickets.CreateFields | None = None
 
     if clean_ticket:
         if not resolved_proj and "-" in clean_ticket:
@@ -987,21 +1371,146 @@ def start_work(
             [("summary", clean_title), ("description", description)],
             ruleset=ruleset,
         )
-        if online and resolved_proj:
-            idem = _idempotency_key(f"create:{resolved_proj}:{clean_title}:{ts // 60}")
-            created = colophon_tickets.create_issue(
-                resolved_proj,
-                clean_title,
-                issue_type=issue_type,
-                priority=priority,
-                description=description,
-                conversation=_conversation_ref(actor),
-                idempotency_key=idem,
-                ruleset=ruleset,
-                binary=colophon_bin,
+        explicit = colophon_tickets.create_fields(
+            issue_type=issue_type,
+            priority=priority,
+            parent=parent,
+            assignee=assignee,
+            labels=labels,
+            fields=fields,
+        )
+        _screen_create_fields(explicit, ruleset)
+        item_proj = str(saved_item["project_key"]).upper() if saved_item else ""
+        if resolved_proj and item_proj and resolved_proj != item_proj:
+            saved_item = None  # the same title in another project is other work
+        # A flag wins over the project's saved default; the result is written into the operation, so a build
+        # that does not read defaults can never send this create without them.
+        create = explicit.over(_create_defaults(meta, resolved_proj))
+        sending = online and bool(resolved_proj) and saved_item is None
+        local_id = (
+            str(saved_item["id"])
+            if saved_item is not None
+            else _slug_local_id(clean_title, ts, thread_id=actor.thread_id)
+        )
+        op: dict[str, Any] = {
+            "op_id": _idempotency_key(
+                f"op-create:{resolved_proj}:{clean_title}:{actor.thread_id}:{ts}"
+            ),
+            "op": "create",
+            "project_key": resolved_proj,
+            "colophon_workspace_id": item_col_ws,
+            "summary": clean_title,
+            "issue_type": "",
+            "priority": "",
+            "description": description,
+            "ts": ts,
+        }
+        created_in = _conversation_ref(actor) if sending else None
+        if created_in:
+            # Kept with the operation so a replay sends the same request the online attempt sent.
+            op["created_in"] = created_in
+        _set_create_fields(op, create)
+        if saved_item is not None:
+            # Nothing is sent from here: the saved create has its own key, and only `work sync` replays it.
+            if explicit != colophon_tickets.CreateFields():
+                resumed_fields = explicit
+            warning = (
+                f"This work was already started as {local_id} and is waiting for its ticket; no second "
+                "work item was made. "
+                + (
+                    "Its pending create now carries what was given here. "
+                    if resumed_fields is not None
+                    else ""
+                )
+                + f"Next: `harness work sync`. To add fields: harness work start --work {local_id} <flags>."
             )
-            colophon_key = str(created["key"]).upper()
-            synced = True
+        elif sending:
+            requirements = _read_requirements(
+                resolved_proj, status.binary, ruleset, ticket_warnings
+            )
+            lacking = (
+                requirements.missing(create, has_description=bool(description.strip()))
+                if requirements is not None
+                else None
+            )
+            if not status.binary:
+                field_check = {
+                    "state": "skipped",
+                    "reason": "no ticket CLI answered sign-in",
+                }
+            elif requirements is None:
+                field_check = {
+                    "state": "unreadable",
+                    "reason": ticket_warnings[-1]["code"],
+                }
+            elif lacking is None:
+                field_check = {
+                    "state": "skipped",
+                    "reason": "the issue type is not in the project's configuration",
+                }
+            else:
+                field_check = {"state": "checked"}
+            if requirements is not None and lacking:
+                kind = requirements.type_named(create.issue_type)
+                raise colophon_tickets.TicketCallError(
+                    "work_fields_required",
+                    colophon_tickets.ticket_reason(
+                        f"{kind.name if kind else 'this type'} in {resolved_proj} needs "
+                        + ", ".join(lacking),
+                        ruleset,
+                    ),
+                    [
+                        "Nothing was sent or saved. Run the command again with:",
+                        *[
+                            _supply_hint(name, resolved_proj, requirements, ruleset)
+                            for name in lacking
+                        ],
+                    ],
+                )
+            try:
+                created = _send_create(
+                    op,
+                    local_id,
+                    clean_title,
+                    meta,
+                    resolved_proj,
+                    ruleset=ruleset,
+                    colophon_bin=colophon_bin,
+                )
+                colophon_key = str(created["key"]).upper()
+                synced = True
+            except KeyboardInterrupt as stop:
+                # Stopped while Colophon may already hold the request: keep the item, then stop.
+                op["attempted_at"] = ts
+                pending_sync.append(op)
+                interrupted = stop
+            except HarnessError as exc:
+                if exc.code not in _MAYBE_SENT:
+                    raise
+                # The request may have reached Colophon. Keep the item with its key, so the only way to
+                # try again is a replay of the same request, never a second create under a new key.
+                op["attempted_at"] = ts
+                pending_sync.append(op)
+                if exc.code == "colophon_create_failed":
+                    failure = _ticket_failure("create", exc, ruleset)
+                    create_failure = {
+                        "code": exc.code,
+                        "reason": failure["reason"],
+                        "hints": _create_failure_hints(
+                            exc.code,
+                            failure["reason"],
+                            work_id=local_id,
+                            project=resolved_proj,
+                            requirements=requirements,
+                            ruleset=ruleset,
+                        ),
+                    }
+                else:
+                    warning = (
+                        f"Colophon did not answer the create ({exc.code}); the ticket may already exist. "
+                        "The work item is saved as pending and `harness work sync` settles it with the "
+                        "same key."
+                    )
         else:
             reason = (
                 status.reason
@@ -1011,23 +1520,9 @@ def start_work(
                 else "no Colophon project key configured (.harness.toml or --project)"
             )
             warning = f"Created local work item (pending Colophon sync: {reason})."
-            pending_sync.append(
-                {
-                    "op_id": _idempotency_key(
-                        f"op-create:{resolved_proj}:{clean_title}:{actor.thread_id}:{ts}"
-                    ),
-                    "op": "create",
-                    "project_key": resolved_proj,
-                    "colophon_workspace_id": item_col_ws,
-                    "summary": clean_title,
-                    "issue_type": issue_type,
-                    "priority": priority,
-                    "description": description,
-                    "ts": ts,
-                }
-            )
+            pending_sync.append(op)
 
-    work_id = colophon_key or _slug_local_id(clean_title, ts, thread_id=actor.thread_id)
+    work_id = colophon_key or local_id
     model = _author_model()
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
@@ -1090,7 +1585,26 @@ def start_work(
                     work_id,
                 ),
             )
+            if resumed_fields is not None:
+                live_pending = cast(
+                    list[dict[str, Any]], _row_to_item(existing)["pending_sync"]
+                )
+                queued = next(
+                    (q for q in live_pending if q.get("op") in _CREATE_OPS), None
+                )
+                if queued is not None:
+                    _pin_op_identity(queued)
+                    _set_create_fields(
+                        queued, resumed_fields.over(_op_create_fields(queued))
+                    )
+                    conn.execute(
+                        "UPDATE work_items SET pending_sync_json=?, synced=0 WHERE id=?",
+                        (json.dumps(live_pending), work_id),
+                    )
         else:
+            if saved_item is not None:
+                # The saved item this start meant to continue is gone; never invent one without its create.
+                raise HarnessError("work_item_not_found")
             conn.execute(
                 """INSERT INTO work_items(
                      id, colophon_key, colophon_workspace_id, project_key, title, status, thread_id, provider,
@@ -1133,6 +1647,8 @@ def start_work(
         ).fetchone()
         assert row is not None
         item = _row_to_item(row)
+    if interrupted is not None:
+        raise interrupted
 
     collisions: list[dict[str, Any]] = []
     if norm_files:
@@ -1164,14 +1680,183 @@ def start_work(
         now=ts,
     )
     return {
-        "ok": True,
+        "ok": create_failure is None,
         "item": item,
         "project_key": resolved_proj,
         "project_source": proj_source,
         "colophon_connected": online,
         "warning": warning,
+        "resumed": saved_item is not None,
+        "field_check": field_check,
+        "create_failure": create_failure,
         "ticket_warnings": ticket_warnings,
         "radar_collisions": collisions,
+    }
+
+
+def complete_pending_create(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str,
+    issue_type: str = "",
+    priority: str = "",
+    parent: str = "",
+    assignee: str = "",
+    labels: Sequence[str] = (),
+    fields: Sequence[tuple[str, str]] = (),
+    ticket_key: str = "",
+    new_ticket: bool = False,
+    ruleset: leak.Ruleset | None = None,
+    colophon_bin: str | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Change what a work item's pending create will send, bind the item to a ticket that already exists, or
+    confirm that a new ticket should be made.
+
+    It never makes a second work item. Adding a type, fields, a parent, an assignee or labels rewrites the
+    pending create in place: the operation's id stays, so the idempotency key stays. ``new_ticket`` is the one
+    deliberate exception: it gives the create a new id, for a create whose old key Colophon may have forgotten.
+    """
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    clean_id = work_id.strip()
+    explicit = colophon_tickets.create_fields(
+        issue_type=issue_type,
+        priority=priority,
+        parent=parent,
+        assignee=assignee,
+        labels=labels,
+        fields=fields,
+    )
+    _screen_create_fields(explicit, ruleset)
+    changes = explicit != colophon_tickets.CreateFields()
+    clean_ticket = ticket_key.strip().upper()
+    if clean_ticket and not colophon_tickets.ISSUE_KEY_RE.fullmatch(clean_ticket):
+        raise HarnessError(
+            "work_ticket_invalid", detail={"reason": "expected_issue_key"}
+        )
+    if clean_ticket and (changes or new_ticket):
+        # Binding uses the ticket as it is; fields for it are edited in Colophon, not through a create.
+        raise HarnessError("work_bind_takes_no_fields")
+    if not (clean_ticket or changes or new_ticket):
+        raise HarnessError("work_nothing_to_change")
+
+    with open_db(config, ws, write=False) as ro_conn:
+        if ro_conn is None:
+            raise HarnessError("work_item_not_found")
+        ro_row = ro_conn.execute(
+            "SELECT * FROM work_items WHERE id = ?", (clean_id,)
+        ).fetchone()
+        saved_col_ws = _read_meta(ro_conn).get("colophon_workspace_id", "")
+    if ro_row is None:
+        raise HarnessError("work_item_not_found")
+
+    warning = ""
+    bound_title = ""
+    bound_ws = ""
+    bound_project = clean_ticket.split("-", 1)[0]
+    if clean_ticket:
+        # The ticket is read before the write transaction opens: no lock is held across a network call.
+        status = colophon_tickets.whoami(binary=colophon_bin)
+        if status.authenticated and status.tickets_enabled:
+            expected_ws = str(ro_row["colophon_workspace_id"] or saved_col_ws)
+            _assert_colophon_workspace_match(
+                expected_ws, status.workspace_id, work_id=clean_id
+            )
+            viewed = colophon_tickets.view_issue(clean_ticket, binary=colophon_bin)
+            if viewed is None:
+                raise HarnessError("work_ticket_unreadable")
+            bound_title = str(viewed.get("summary", ""))
+            bound_ws = status.workspace_id.strip()
+            bound_project = str(viewed.get("project") or bound_project).upper()
+        else:
+            warning = f"Colophon unavailable ({status.reason}); bound {clean_ticket} without reading it."
+
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        row = conn.execute(
+            "SELECT * FROM work_items WHERE id = ?", (clean_id,)
+        ).fetchone()
+        if row is None:
+            raise HarnessError("work_item_not_found")
+        item = _row_to_item(row)
+        if item["colophon_key"]:
+            raise HarnessError("work_item_has_ticket")
+        pending = cast(list[dict[str, Any]], item["pending_sync"])
+        index = next(
+            (i for i, queued in enumerate(pending) if queued.get("op") in _CREATE_OPS),
+            -1,
+        )
+        if index < 0:
+            raise HarnessError("work_no_pending_create")
+        op = pending[index]
+        if clean_ticket:
+            taken = conn.execute(
+                "SELECT 1 FROM work_items WHERE (id = ? OR colophon_key = ?) AND id != ? LIMIT 1",
+                (clean_ticket, clean_ticket, clean_id),
+            ).fetchone()
+            if taken is not None:
+                raise HarnessError("work_ticket_already_bound")
+            pending.pop(index)
+            conn.execute(
+                """UPDATE work_items
+                   SET colophon_key=?,
+                       project_key=?,
+                       colophon_workspace_id=CASE WHEN colophon_workspace_id='' THEN ? ELSE colophon_workspace_id END,
+                       pending_sync_json=?, synced=?, version=version + 1, updated_at=?
+                   WHERE id=?""",
+                (
+                    clean_ticket,
+                    bound_project,  # the ticket decides the project, so the status refresh finds it
+                    bound_ws,
+                    json.dumps(pending),
+                    0 if pending else 1,
+                    ts,
+                    clean_id,
+                ),
+            )
+            action = "bound"
+        else:
+            _pin_op_identity(op)
+            if changes:
+                _set_create_fields(op, explicit.over(_op_create_fields(op)))
+            if new_ticket:
+                op["op_id"] = _idempotency_key(
+                    f"op-create-again:{clean_id}:{op['op_id']}:{ts}"
+                )
+                op["ts"] = ts
+                op.pop("attempted_at", None)
+            conn.execute(
+                "UPDATE work_items SET pending_sync_json=?, synced=0, version=version + 1, updated_at=? WHERE id=?",
+                (json.dumps(pending), ts, clean_id),
+            )
+            action = "new_key" if new_ticket else "updated"
+        conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            (
+                clean_id,
+                "pending_create",
+                f"Pending create of {clean_id}: {action}",
+                json.dumps({"action": action, "by": actor.thread_id}),
+                ts,
+            ),
+        )
+        saved = conn.execute(
+            "SELECT * FROM work_items WHERE id = ?", (clean_id,)
+        ).fetchone()
+        assert saved is not None
+        result_item = _row_to_item(saved)
+
+    return {
+        "ok": True,
+        "action": action,
+        "item": result_item,
+        "ticket": clean_ticket,
+        "ticket_summary": bound_title,
+        "warning": warning,
+        "next": "" if result_item["synced"] else "harness work sync",
     }
 
 
@@ -2357,16 +3042,22 @@ def sync_work(
         ws, explicit=project_key, saved=meta.get("project_key", ""), projects=projects
     )
     bound_ws_meta = meta.get("colophon_workspace_id", "").strip()
+    _record_first_sends(config, ws, pending_rows, ts)
 
     synced_items = 0
     refreshed = 0
     errors: list[str] = []
-    # One entry per `errors` line, in the same order, with Colophon's reason where a ticket call failed.
-    error_details: list[dict[str, str]] = []
+    # One entry per `errors` line, in the same order, with Colophon's reason where a ticket call failed
+    # and the commands that supply what it asked for.
+    error_details: list[dict[str, Any]] = []
+    # At most one configuration read per project per command, and only after Colophon named missing fields.
+    requirements_seen: dict[str, colophon_tickets.ProjectRequirements | None] = {}
 
-    def fail(scope: str, code: str, **detail: str) -> None:
+    def fail(scope: str, code: str, **detail: Any) -> None:
         errors.append(f"{scope}: {code}")
-        error_details.append({"scope": scope, "code": code, "reason": "", **detail})
+        error_details.append(
+            {"scope": scope, "code": code, "reason": "", "hints": [], **detail}
+        )
 
     # Collect per-item delivery acknowledgements across the page, then commit in ONE O(1) SQL batch!
     delivered: list[tuple[str, str, str, str, set[str]]] = []
@@ -2397,26 +3088,53 @@ def sync_work(
                 break
             ops_budget -= 1
             try:
-                if kind == "create":
+                if kind in _CREATE_OPS:
                     if ckey:
                         acked_ids.add(op_id)
                         changed = True
                         continue
                     target_proj = str(op.get("project_key") or pkey).upper()
                     if not target_proj:
-                        fail(str(item["id"]), "missing_project_key", op=kind)
+                        fail(
+                            str(item["id"]),
+                            "missing_project_key",
+                            op=kind,
+                            reason=(
+                                "the Colophon project list could not be read, so no project "
+                                "could be matched to this workspace"
+                                if any(
+                                    w["call"] == "project_list" for w in ticket_warnings
+                                )
+                                else ""
+                            ),
+                        )
                         break
-                    created = colophon_tickets.create_issue(
-                        target_proj,
-                        str(op.get("summary") or item["title"]),
-                        issue_type=str(op.get("issue_type", "")),
-                        priority=str(op.get("priority", "")),
-                        description=str(op.get("description", "")),
-                        idempotency_key=_idempotency_key(
-                            f"sync-create:{item['id']}:{op_id}"
-                        ),
+                    first_send = _first_possible_send(op)
+                    if first_send and ts - first_send > _KEY_REPLAY_WINDOW_S:
+                        # Colophon may have forgotten this key, so sending again could make a second ticket.
+                        # Nothing is sent: a person or agent binds the ticket that exists or confirms a new one.
+                        fail(
+                            str(item["id"]),
+                            "work_create_key_expired",
+                            op=kind,
+                            hints=_create_failure_hints(
+                                "work_create_key_expired",
+                                "",
+                                work_id=str(item["id"]),
+                                project=target_proj,
+                                requirements=None,
+                                ruleset=ruleset,
+                            ),
+                        )
+                        break
+                    created = _send_create(
+                        op,
+                        str(item["id"]),
+                        str(item["title"]),
+                        meta,
+                        pkey,
                         ruleset=ruleset,
-                        binary=colophon_bin,
+                        colophon_bin=colophon_bin,
                     )
                     ckey = str(created["key"]).upper()
                     pkey = target_proj
@@ -2471,7 +3189,31 @@ def sync_work(
                     break
             except HarnessError as exc:
                 failure = _ticket_failure(kind, exc, ruleset)
-                fail(str(item["id"]), exc.code, op=kind, reason=failure["reason"])
+                hints: list[str] = []
+                if kind in _CREATE_OPS:
+                    proj = str(op.get("project_key") or pkey).upper()
+                    if (
+                        colophon_tickets.required_names(failure["reason"])
+                        and proj not in requirements_seen
+                    ):
+                        requirements_seen[proj] = _read_requirements(
+                            proj, status.binary, ruleset, ticket_warnings
+                        )
+                    hints = _create_failure_hints(
+                        exc.code,
+                        failure["reason"],
+                        work_id=str(item["id"]),
+                        project=proj,
+                        requirements=requirements_seen.get(proj),
+                        ruleset=ruleset,
+                    )
+                fail(
+                    str(item["id"]),
+                    exc.code,
+                    op=kind,
+                    reason=failure["reason"],
+                    hints=hints,
+                )
                 break
 
         if changed:

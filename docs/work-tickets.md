@@ -1,0 +1,138 @@
+# Work items and their tickets
+
+`harness work start` makes a work item and its Colophon ticket. This page covers what a ticket can be
+given, what happens when Colophon refuses a call, and how a work item that is still waiting for its ticket
+is completed.
+
+## What a create can carry
+
+| Flag on `harness work start` | Sent to Colophon as | Check before anything is stored or sent |
+|---|---|---|
+| `--type NAME` | the issue type | 1 to 80 printable characters |
+| `--priority NAME` | the priority | 1 to 80 printable characters |
+| `--parent KEY-1` | the parent issue | an issue key |
+| `--assignee me\|EMAIL` | the assignee | 1 to 254 characters, no spaces |
+| `--labels a,b` | labels | at most 50, each 1 to 64 characters, no spaces |
+| `--field id=value` (repeatable) | a custom field | id `[A-Za-z][A-Za-z0-9_.-]{0,63}`; value 1 to 8,192 bytes; at most 50 fields; no id twice |
+
+Colophon's command line reads a field value that looks like a number, `true`, `false`, `null`, a list or an
+object as JSON, and anything else as text.
+
+A value that breaks a check is refused by name and nothing is stored or sent. Every value passes the leak
+screen, at start and again when it is sent. An assignee is personal data: it is stored and sent, and never
+printed. Results show it as `(set)`, and it is taken out of Colophon's answer when a refusal repeats it.
+
+The bounds are constants in `colophon_tickets.py`. They are input checks: one argument to the ticket CLI
+must stay well below Linux's 131,072-byte limit for a single argument, and the pending create is stored
+whole in the work item's row.
+
+Colophon's command line cannot send components, fix or affected versions, a due date, an estimate or
+remaining time when it creates an issue. A type that requires one of these cannot be created from
+`harness work start`; the message says which.
+
+## Defaults for a project
+
+```
+harness work config --project DEMO --default-type Widget --default-parent DEMO-7 \
+    --default-field severity=normal --default-labels triage
+harness work config                      # shows the saved settings; an assignee shows as (set)
+harness work config --project DEMO --clear-defaults
+```
+
+Defaults are stored with the other work settings, per project. A default set for one project is never
+applied to a create in another. With a default flag, `--project` names whose defaults change; it does not
+change the workspace's own project. A flag on `harness work start` wins over a default. Defaults fill what a
+pending create lacks when it is sent, so setting them and running `harness work sync` completes every
+pending create of that project.
+
+## Before the create
+
+When `harness work start` is about to create a ticket online it reads the project's configuration once
+(`colophon project export KEY`). If the issue type requires something the command was not given, the create
+is not attempted, nothing is stored, the exit status is 1, and each missing name is listed with the flag
+that supplies it and, for a choice field, up to 12 of its option ids. If the configuration cannot be read,
+a warning says why and the create goes ahead: Colophon decides.
+
+The result says what the check did, as `field_check.state`: `checked`; `not_needed` (nothing was sent);
+`unreadable` (the read was refused, with its code); or `skipped`, with the reason. A skipped check is also
+printed as a note.
+
+When the project key is already known (from `--project`, `.harness.toml` or the saved setting) the project
+list is not read, so a configured workspace still runs three ticket processes: sign-in, configuration,
+create.
+
+## When Colophon refuses a call
+
+Every refused ticket call shows Colophon's own sentence, as `reason`: one line, at most 500 characters,
+without control characters. It passes the leak screen first; a match withholds the text and names the rule.
+
+- `harness work sync`: each `errors` line has a matching entry in `error_details` (`scope`, `op`, `code`,
+  `reason`, `hints`). In text the reason and each hint follow the `!` line.
+- `harness work submit`, `land`, `done`: the reason is printed, and under `--json` an object with
+  `ok: false`, `action`, `code`, `reason` and `hints`. The exit status is 1, as before.
+- `harness work start`: a create that Colophon refuses exits 1 and prints the reason and the command that
+  completes the item. The work item is saved as `[pending-sync]`; under `--json` the result has `ok: false`
+  and `create_failure` (`code`, `reason`, `hints`). A failure before anything was sent (a bad flag, a leak,
+  a missing required field) saves nothing and prints an object with `ok: false`, `action`, `code`, `reason`
+  and `hints`.
+- A read that fails without stopping the command (a status refresh, a project list, a ticket read before a
+  transition) is listed under `ticket_warnings` and printed with `~`. It does not change `ok` or the exit
+  status.
+
+## A work item that is waiting for its ticket
+
+A work item whose create has not succeeded is `[pending-sync]` and has an id that starts with `LOCAL-`.
+`harness work sync` sends its create again. One command changes what that create will send:
+
+```
+harness work start --work LOCAL-fix-login-1a2b3c4d --type Widget --field severity=high --parent DEMO-7
+harness work sync
+```
+
+It adds to the pending create and never makes a second work item. The create keeps its idempotency key:
+the key comes from the work item's id and the operation's id, and neither changes.
+
+Running `harness work start "<the same title>"` again from the same thread does the same thing: it finds
+the saved item, sends nothing, adds any flags to the pending create, and says so.
+
+### One key for one work item
+
+The online attempt at `harness work start` and every later replay use the same key. If Colophon does not
+answer in time, the work item is saved as pending with a warning that the ticket may already exist;
+`harness work sync` then repeats the same request under the same key and Colophon answers with the ticket
+it made the first time.
+
+Once a create has been sent, the work item is saved whatever the answer, because only its key makes a
+retry safe. That includes a command interrupted while the create is out.
+
+### What the key guarantees, and for how long
+
+Facts about the Colophon server, read on 2026-12-21:
+
+- the same key with the same request returns the first answer;
+- the same key with a changed request is refused;
+- a refused request stores nothing, so the corrected request runs under the same key;
+- answers are kept for 7 days (`IDEMPOTENCY_KEY_DAYS` in `colophon_tickets.py`; a server can be configured
+  differently).
+
+So two cases need a decision from a person or agent, and `harness work sync` reports them instead of
+guessing:
+
+1. **The pending create was changed after an attempt that Colophon accepted.** Colophon refuses the key.
+   The message says an earlier attempt probably created the ticket. Find it and bind it:
+   `harness work start --work LOCAL-… --ticket DEMO-41`.
+2. **The create may have been sent more than 6 days ago** (7 days less a day's margin). It is not sent,
+   and the rest of the page is still synced. Either bind the ticket that exists, as above, or confirm that
+   a new one should be made: `harness work start --work LOCAL-… --new-ticket`, which gives the create a
+   new key.
+
+For a create that carries fields, the harness records the moment just before it first sends it, so a
+process that stops mid-send cannot leave a sent create looking unsent. A plain create can also be sent by
+an older harness build that records nothing, so its own age is used.
+
+## Two builds side by side
+
+A pending create with no type-specific values is written exactly as older builds write it, and any build
+can send it. One that carries fields, a parent, an assignee or labels is written as `create_v2`. An older
+build does not send it and does not fail on it: its `harness work sync` reports `OK` with nothing synced
+and the item stays `[pending-sync]` until a current build syncs it.

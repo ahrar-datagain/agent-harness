@@ -13,7 +13,6 @@ import pytest
 
 import harness_cli
 from harness_core import colophon_tickets, leak, paths, radar, work
-from harness_core.errors import HarnessError
 
 REFUSAL = "a Widget needs severity, parent"
 FAKE_SECRET = "".join(["AK", "IA", "98765432", "10ABCDEF"])
@@ -146,7 +145,7 @@ def env(
 
 def _pending(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor, title: str) -> str:
     started = work.start_work(
-        cfg, ws, actor, title=title, project_key="DEMO", offline=True, now=1000
+        cfg, ws, actor, title=title, project_key="DEMO", offline=True
     )
     assert started["item"]["synced"] is False
     return str(started["item"]["id"])
@@ -273,17 +272,13 @@ def test_sync_reports_the_reason_for_a_refused_create(
     work_id = _pending(cfg, ws, actor, "Needs more fields")
     _set(state_file, refuse={"issue create": REFUSAL})
 
-    res = work.sync_work(cfg, ws, actor, now=2000)
+    res = work.sync_work(cfg, ws, actor)
     assert res["ok"] is False and res["synced_items"] == 0
     assert res["errors"] == [f"{work_id}: colophon_create_failed"]
-    assert res["error_details"] == [
-        {
-            "scope": work_id,
-            "code": "colophon_create_failed",
-            "reason": REFUSAL,
-            "op": "create",
-        }
-    ]
+    (detail,) = res["error_details"]
+    assert (detail["scope"], detail["op"]) == (work_id, "create")
+    assert (detail["code"], detail["reason"]) == ("colophon_create_failed", REFUSAL)
+    assert detail["hints"][0].endswith(f"harness work start --work {work_id} <flags>")
 
     assert harness_cli.main(["work", "--workspace", str(ws), "sync"]) == 3
     text = capsys.readouterr().out
@@ -296,7 +291,7 @@ def test_sync_reports_the_reason_for_a_refused_create(
     # Nothing was created, the item is still pending, and the next sync delivers it once.
     assert _state(state_file)["issues"] == {}
     _set(state_file, refuse={})
-    assert work.sync_work(cfg, ws, actor, now=2100)["synced_items"] == 1
+    assert work.sync_work(cfg, ws, actor)["synced_items"] == 1
     assert list(_state(state_file)["issues"]) == ["DEMO-1"]
 
 
@@ -451,38 +446,38 @@ def test_status_does_not_say_none_when_the_listing_was_refused(
     assert doc["ticket_warnings"][0]["reason"] == "listing is closed"
 
 
-def test_start_prints_the_reason_and_keeps_exit_status_and_saves_nothing(
+def test_start_prints_the_reason_keeps_exit_status_and_saves_the_item_it_sent(
     env: tuple[paths.HarnessPaths, Path, radar.Actor, Path, Path],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg, ws, actor, fake_bin, state_file = env
     _set(state_file, refuse={"issue create": REFUSAL})
-    with pytest.raises(colophon_tickets.TicketCallError) as caught:
-        work.start_work(
-            cfg, ws, actor, title="Refused online", colophon_bin=str(fake_bin)
-        )
-    assert isinstance(caught.value, HarnessError)
-    assert caught.value.reason == REFUSAL
+    refused = work.start_work(
+        cfg, ws, actor, title="Refused online", colophon_bin=str(fake_bin)
+    )
+    # The create was sent, so the item is kept with its key; the refusal is the result, not an exception.
+    assert refused["ok"] is False and refused["item"]["synced"] is False
+    assert refused["create_failure"]["code"] == "colophon_create_failed"
+    assert refused["create_failure"]["reason"] == REFUSAL
 
     argv = ["work", "--workspace", str(ws), "--project", "DEMO", "start", "Refused"]
     assert harness_cli.main(argv) == 1
     captured = capsys.readouterr()
+    assert "[local/pending-sync]" in captured.out
     assert (
-        f"work start: FAILED (colophon_create_failed)\n  reason: {REFUSAL}\n"
+        f"  ! Colophon refused the create (colophon_create_failed)\n    reason: {REFUSAL}\n"
         in captured.out
     )
     assert captured.err.strip() == "error code=colophon_create_failed"
 
+    argv[-1] = "Refused again"
     assert harness_cli.main([*argv, "--json"]) == 1
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == {
-        "ok": False,
-        "action": "start",
-        "code": "colophon_create_failed",
-        "reason": REFUSAL,
-    }
+    doc = json.loads(captured.out)
+    assert doc["ok"] is False and doc["create_failure"]["reason"] == REFUSAL
     assert captured.err.strip() == "error code=colophon_create_failed"
-    assert work.status_work(cfg, ws, actor, include_remote=False)["local_items"] == []
+    items = work.status_work(cfg, ws, actor, include_remote=False)["local_items"]
+    assert len(items) == 3 and all(not item["synced"] for item in items)
 
 
 def test_start_says_why_a_ticket_could_not_be_read_or_projects_listed(
@@ -576,5 +571,6 @@ def test_submit_prints_the_reason_for_a_refused_comment(
         "action": "submit",
         "code": "colophon_comment_failed",
         "reason": "comments are closed",
+        "hints": [],
     }
     assert captured.err.strip() == "error code=colophon_comment_failed"

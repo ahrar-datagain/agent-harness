@@ -69,6 +69,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
+- Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

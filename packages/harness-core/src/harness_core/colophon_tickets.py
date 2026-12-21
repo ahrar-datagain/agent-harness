@@ -31,31 +31,63 @@ _SITE_ROW_RE: Final = re.compile(
     r"(?P<visibility>public|unlisted|password|restricted|private)\s+"
     r"(?P<url>https?://\S+)\s*$"
 )
+# What a create can carry besides its summary and description. These are input checks, not capacity limits:
+# one argument to the ticket CLI stays far below Linux's 131,072-byte cap for a single argument, and a pending
+# create is stored whole in its work item's row.
+MAX_CREATE_FIELDS: Final = 50
+MAX_FIELD_VALUE_BYTES: Final = 8192
+MAX_LABELS: Final = 50
+MAX_NAME_CHARS: Final = 80
+MAX_ASSIGNEE_CHARS: Final = 254
+MAX_OPTIONS_SHOWN: Final = 12
+FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
+_LABEL_RE: Final = re.compile(r"\S{1,64}")
+
+# A fact about the Colophon server, read on 2026-12-21: it keeps the answer stored under an idempotency key for
+# this many days (its TICKETS_IDEMPOTENCY_DAYS default). After that, the same create sent again is a new create.
+IDEMPOTENCY_KEY_DAYS: Final = 7
+
+# Names an issue type can require that `colophon issue create` (0.20.0) has no option to send.
+UNSENDABLE_ON_CREATE: Final = frozenset(
+    {"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"}
+)
+# Names every create already satisfies.
+_ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
+_NEEDS_RE: Final = re.compile(r"^(?:issues\[\d+\]\.)?an? .{1,120}? needs (.{1,400})$")
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class TicketCallError(HarnessError):
-    """A ticket call that Colophon answered with a refusal.
+    """A ticket call that Colophon refused, or a create its own configuration shows it would refuse.
 
     ``reason`` is Colophon's own answer after `ticket_reason` cleaned it. It stays out of ``detail``, where
     the value-free renderer redacts free text, so a command prints it on purpose and nothing prints it by accident.
+    ``hints`` are the commands that supply what was refused, when they are known.
     """
 
     reason: str = ""
+    hints: tuple[str, ...] = ()
 
-    def __init__(self, code: str, reason: str = "") -> None:
+    def __init__(self, code: str, reason: str = "", hints: Sequence[str] = ()) -> None:
         super().__init__(code)
         self.reason = reason
+        self.hints = tuple(hints)
 
 
-def ticket_reason(text: str, ruleset: leak.Ruleset | None = None) -> str:
+def ticket_reason(
+    text: str, ruleset: leak.Ruleset | None = None, *, hide: Sequence[str] = ()
+) -> str:
     """Colophon's answer as one printable line: no control characters, bounded, withheld on a leak-screen hit.
 
     The answer can echo ticket text, so it passes the same screen as outbound text before anything shows or
     keeps it. The screen reads more than the part that is kept, so a cut cannot print half of a secret.
+    ``hide`` names values that were sent and must not be shown even when the answer repeats them.
     """
+    for value in hide:
+        if value:
+            text = re.sub(re.escape(value), "(not shown)", text, flags=re.IGNORECASE)
     flat = "".join(ch if ch.isprintable() else " " for ch in _ANSI_RE.sub("", text))
     cleaned = " ".join(flat.split())[:_REASON_SCAN_CHARS]
     if cleaned[:6].lower() == "error:":
@@ -79,10 +111,358 @@ def _refused(
     code: str,
     proc: subprocess.CompletedProcess[str],
     ruleset: leak.Ruleset | None = None,
+    *,
+    hide: Sequence[str] = (),
 ) -> TicketCallError:
     """The refusal as an error. Without a ruleset the built-in rules screen the reason; a caller that holds the
     workspace's rules screens it again with them before showing it (`ticket_reason` is safe to repeat)."""
-    return TicketCallError(code, ticket_reason(proc.stderr or proc.stdout, ruleset))
+    return TicketCallError(
+        code, ticket_reason(proc.stderr or proc.stdout, ruleset, hide=hide)
+    )
+
+
+def _printable(text: str) -> bool:
+    return bool(text) and all(ch.isprintable() for ch in text)
+
+
+@dataclass(frozen=True)
+class CreateFields:
+    """What a create sends besides project, summary and description. An empty member is not sent."""
+
+    issue_type: str = ""
+    priority: str = ""
+    parent: str = ""
+    assignee: str = ""
+    labels: tuple[str, ...] = ()
+    fields: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def beyond_type_and_priority(self) -> bool:
+        """True when a build that only knows type and priority would drop part of this create."""
+        return bool(self.parent or self.assignee or self.labels or self.fields)
+
+    def over(self, base: CreateFields) -> CreateFields:
+        """This create with ``base`` filling what it leaves empty; a custom field is filled per id."""
+        merged = dict(base.fields)
+        merged.update(self.fields)
+        return CreateFields(
+            issue_type=self.issue_type or base.issue_type,
+            priority=self.priority or base.priority,
+            parent=self.parent or base.parent,
+            assignee=self.assignee or base.assignee,
+            labels=self.labels or base.labels,
+            fields=tuple(sorted(merged.items())),
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        """The members that are set, as stored in a pending create or a project's defaults."""
+        out: dict[str, Any] = {}
+        if self.issue_type:
+            out["issue_type"] = self.issue_type
+        if self.priority:
+            out["priority"] = self.priority
+        if self.parent:
+            out["parent"] = self.parent
+        if self.assignee:
+            out["assignee"] = self.assignee
+        if self.labels:
+            out["labels"] = list(self.labels)
+        if self.fields:
+            out["fields"] = dict(self.fields)
+        return out
+
+    @classmethod
+    def from_json(cls, raw: Mapping[str, Any]) -> CreateFields:
+        """Read stored members back and check them again: a stored value is input like any other."""
+        labels: Any = raw.get("labels") or ()
+        fields: Any = raw.get("fields") or {}
+        if not isinstance(labels, (list, tuple)) or not isinstance(fields, Mapping):
+            raise HarnessError("work_create_fields_invalid")
+        return create_fields(
+            issue_type=str(raw.get("issue_type") or ""),
+            priority=str(raw.get("priority") or ""),
+            parent=str(raw.get("parent") or ""),
+            assignee=str(raw.get("assignee") or ""),
+            labels=[str(label) for label in cast(Sequence[Any], labels)],
+            fields=[
+                (str(key), str(value))
+                for key, value in cast(Mapping[Any, Any], fields).items()
+            ],
+        )
+
+
+def parse_field_pairs(pairs: Sequence[str]) -> list[tuple[str, str]]:
+    """Split repeated ``id=value`` arguments at the first ``=``; the checks are in `create_fields`."""
+    out: list[tuple[str, str]] = []
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep:
+            raise HarnessError(
+                "work_field_invalid", detail={"reason": "expected_id_equals_value"}
+            )
+        out.append((name.strip(), value))
+    return out
+
+
+def create_fields(
+    *,
+    issue_type: str = "",
+    priority: str = "",
+    parent: str = "",
+    assignee: str = "",
+    labels: Sequence[str] = (),
+    fields: Sequence[tuple[str, str]] = (),
+) -> CreateFields:
+    """Check what a create is asked to carry and refuse anything outside the bounds by name, never by value."""
+    kind = issue_type.strip()
+    if kind and (len(kind) > MAX_NAME_CHARS or not _printable(kind)):
+        raise HarnessError("work_type_invalid", detail={"limit": MAX_NAME_CHARS})
+    prio = priority.strip()
+    if prio and (len(prio) > MAX_NAME_CHARS or not _printable(prio)):
+        raise HarnessError("work_priority_invalid", detail={"limit": MAX_NAME_CHARS})
+    parent_key = parent.strip().upper()
+    if parent_key and not ISSUE_KEY_RE.fullmatch(parent_key):
+        raise HarnessError(
+            "work_parent_invalid", detail={"reason": "expected_issue_key"}
+        )
+    person = assignee.strip()
+    if person and (
+        len(person) > MAX_ASSIGNEE_CHARS
+        or not _printable(person)
+        or any(ch.isspace() for ch in person)
+    ):
+        raise HarnessError(
+            "work_assignee_invalid", detail={"limit": MAX_ASSIGNEE_CHARS}
+        )
+    clean_labels = tuple(
+        dict.fromkeys(label.strip() for label in labels if label.strip())
+    )
+    if len(clean_labels) > MAX_LABELS:
+        raise HarnessError(
+            "work_labels_invalid", detail={"reason": "too_many", "limit": MAX_LABELS}
+        )
+    if any(
+        not _LABEL_RE.fullmatch(label) or not _printable(label)
+        for label in clean_labels
+    ):
+        raise HarnessError("work_labels_invalid", detail={"reason": "bad_label"})
+    if len(fields) > MAX_CREATE_FIELDS:
+        raise HarnessError(
+            "work_field_invalid",
+            detail={"reason": "too_many", "limit": MAX_CREATE_FIELDS},
+        )
+    seen: dict[str, str] = {}
+    for name, value in fields:
+        if not FIELD_ID_RE.fullmatch(name):
+            raise HarnessError("work_field_invalid", detail={"reason": "bad_id"})
+        if name in seen:
+            raise HarnessError(
+                "work_field_invalid", detail={"reason": "duplicate", "field": name}
+            )
+        if not value or "\x00" in value:
+            raise HarnessError(
+                "work_field_invalid", detail={"reason": "empty_value", "field": name}
+            )
+        if len(value.encode("utf-8")) > MAX_FIELD_VALUE_BYTES:
+            raise HarnessError(
+                "work_field_invalid",
+                detail={
+                    "reason": "too_long",
+                    "field": name,
+                    "limit": MAX_FIELD_VALUE_BYTES,
+                },
+            )
+        seen[name] = value
+    return CreateFields(
+        kind, prio, parent_key, person, clean_labels, tuple(sorted(seen.items()))
+    )
+
+
+def _fold(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+@dataclass(frozen=True)
+class IssueTypeRule:
+    id: str
+    name: str
+    level: int
+    subtask: bool
+    required: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FieldRule:
+    id: str
+    name: str
+    options: tuple[str, ...]
+    required_for: frozenset[str]
+
+
+@dataclass(frozen=True)
+class ProjectRequirements:
+    """What a project's issue types require, as its configuration states it.
+
+    This mirrors Colophon's own check to tell someone what is missing before a create is sent. Colophon stays
+    the authority: a create this mirror passes can still be refused, and its reason is shown then.
+    """
+
+    types: tuple[IssueTypeRule, ...]
+    fields: tuple[FieldRule, ...]
+
+    def type_named(self, name: str) -> IssueTypeRule | None:
+        """The type a create with this ``--type`` gets: by id, then by name; with none, the first level-0 type
+        that is not a sub-task, which is what Colophon uses."""
+        wanted = name.strip()
+        if not wanted:
+            return next((t for t in self.types if not t.subtask and t.level == 0), None)
+        by_id = next((t for t in self.types if t.id == wanted), None)
+        if by_id is not None:
+            return by_id
+        return next((t for t in self.types if _fold(t.name) == _fold(wanted)), None)
+
+    def field(self, name: str) -> FieldRule | None:
+        return next((f for f in self.fields if f.id == name), None)
+
+    def missing(
+        self, create: CreateFields, *, has_description: bool
+    ) -> list[str] | None:
+        """The required names this create lacks, or ``None`` when its type cannot be told from here."""
+        kind = self.type_named(create.issue_type)
+        if kind is None:
+            return None
+        given = {name for name, _ in create.fields}
+        folded = {_fold(name) for name in given}
+        required = dict.fromkeys(
+            [*kind.required, *(f.id for f in self.fields if kind.id in f.required_for)]
+        )
+        lacking: list[str] = []
+        for name in required:
+            if name in _ALWAYS_PRESENT:
+                continue
+            if name == "priority":
+                absent = not create.priority
+            elif name == "description":
+                absent = not has_description
+            elif name == "labels":
+                absent = not create.labels
+            elif name == "assignee":
+                absent = not create.assignee
+            elif name == "parent":
+                absent = not create.parent
+            elif name in UNSENDABLE_ON_CREATE:
+                absent = True
+            else:
+                rule = self.field(name)
+                absent = name not in given and (
+                    rule is None or _fold(rule.name) not in folded
+                )
+            if absent:
+                lacking.append(name)
+        return lacking
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def parse_project_requirements(raw: Any) -> ProjectRequirements:
+    """Read the two lists a create depends on from a project's configuration document; ignore the rest."""
+    if not isinstance(raw, Mapping):
+        raise HarnessError("colophon_project_config_invalid")
+    doc = cast(Mapping[str, Any], raw)
+    types: list[IssueTypeRule] = []
+    for entry in cast(list[Any], doc.get("issue_types") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        item = cast(Mapping[str, Any], entry)
+        if not _text(item.get("id")):
+            continue
+        level = item.get("level")
+        types.append(
+            IssueTypeRule(
+                id=_text(item.get("id")),
+                name=_text(item.get("name")) or _text(item.get("id")),
+                level=level if isinstance(level, int) else 0,
+                subtask=item.get("subtask") is True,
+                required=tuple(
+                    name
+                    for name in cast(list[Any], item.get("required") or [])
+                    if isinstance(name, str)
+                ),
+            )
+        )
+    fields: list[FieldRule] = []
+    for entry in cast(list[Any], doc.get("fields") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        item = cast(Mapping[str, Any], entry)
+        if not _text(item.get("id")):
+            continue
+        options = tuple(
+            _text(cast(Mapping[str, Any], option).get("id"))
+            for option in cast(list[Any], item.get("options") or [])
+            if isinstance(option, Mapping)
+        )
+        fields.append(
+            FieldRule(
+                id=_text(item.get("id")),
+                name=_text(item.get("name")) or _text(item.get("id")),
+                options=tuple(option for option in options if option),
+                required_for=frozenset(
+                    name
+                    for name in cast(list[Any], item.get("required_for") or [])
+                    if isinstance(name, str)
+                ),
+            )
+        )
+    if not types:
+        raise HarnessError("colophon_project_config_invalid")
+    return ProjectRequirements(tuple(types), tuple(fields))
+
+
+def project_requirements(
+    project_key: str,
+    *,
+    binary: str | None = None,
+    timeout: int = 12,
+    ruleset: leak.Ruleset | None = None,
+) -> ProjectRequirements:
+    """One read-only call for a project's issue types and what each requires (`colophon project export KEY`)."""
+    proc = _run_colophon(
+        ["project", "export", project_key], binary=binary, timeout=timeout
+    )
+    if proc.returncode != 0:
+        raise _refused("colophon_project_export_failed", proc, ruleset)
+    try:
+        raw: Any = json.loads(proc.stdout)
+    except ValueError:
+        raise HarnessError("colophon_project_config_invalid") from None
+    return parse_project_requirements(raw)
+
+
+def required_names(reason: str) -> tuple[str, ...]:
+    """The names in Colophon's "a <Type> needs a, b" sentence, or none when it is not that sentence.
+
+    The ticket CLI prints the sentence and drops the structured list, so this reads the sentence as Colophon
+    0.20.0 writes it. A name that does not look like an id means the sentence is something else: nothing is guessed.
+    """
+    match = _NEEDS_RE.match(reason.strip())
+    if match is None:
+        return ()
+    names = tuple(part.strip() for part in match.group(1).split(","))
+    if not names or any(not FIELD_ID_RE.fullmatch(name) for name in names):
+        return ()
+    return names
+
+
+def key_was_reused(reason: str) -> bool:
+    """True for Colophon's refusal of an idempotency key that already answered a different request.
+
+    Colophon stores a key only when the write succeeded, so this refusal means an earlier attempt went through.
+    """
+    lowered = reason.lower()
+    return "idempotency-key" in lowered and "different request" in lowered
 
 
 @dataclass(frozen=True)
@@ -348,9 +728,14 @@ def ensure_no_leaks(
                 }
             )
     if all_hits:
+        # The label and the rule id are tokens, never the matched text, so the error can say where to look.
         raise HarnessError(
             "work_leak_detected",
-            detail={"hits": all_hits[:10]},
+            detail={
+                "field": all_hits[0]["field"],
+                "pattern": all_hits[0]["pattern"],
+                "count": len(all_hits),
+            },
         )
 
 
@@ -439,28 +824,53 @@ def create_issue(
     priority: str = "",
     description: str = "",
     labels: Sequence[str] = (),
+    parent: str = "",
+    assignee: str = "",
+    fields: Mapping[str, str] | None = None,
     conversation: Mapping[str, Any] | None = None,
     idempotency_key: str = "",
     ruleset: leak.Ruleset | None = None,
     binary: str | None = None,
     timeout: int = 15,
 ) -> dict[str, Any]:
-    """Create a Colophon issue after scanning summary & description for secrets/leaks."""
+    """Create a Colophon issue after checking and leak-screening everything it carries."""
     clean_summary = " ".join(summary.split()).strip()
     if not clean_summary:
         raise HarnessError("work_summary_required")
+    carried = create_fields(
+        issue_type=issue_type,
+        priority=priority,
+        parent=parent,
+        assignee=assignee,
+        labels=labels,
+        fields=list((fields or {}).items()),
+    )
     ensure_no_leaks(
-        [("summary", clean_summary), ("description", description)],
+        [
+            ("summary", clean_summary),
+            ("description", description),
+            ("type", carried.issue_type),
+            ("priority", carried.priority),
+            ("assignee", carried.assignee),
+            *[("labels", label) for label in carried.labels],
+            *[("field_id", name) for name, _ in carried.fields],
+            *[(f"field:{name}", value) for name, value in carried.fields],
+        ],
         ruleset=ruleset,
     )
     args = ["issue", "create", "--project", project_key, "--summary", clean_summary]
-    if issue_type.strip():
-        args.extend(["--type", issue_type.strip()])
-    if priority.strip():
-        args.extend(["--priority", priority.strip()])
-    clean_labels = [lb.strip() for lb in labels if lb.strip()]
-    if clean_labels:
-        args.extend(["--labels", ",".join(clean_labels)])
+    if carried.issue_type:
+        args.extend(["--type", carried.issue_type])
+    if carried.priority:
+        args.extend(["--priority", carried.priority])
+    if carried.labels:
+        args.extend(["--labels", ",".join(carried.labels)])
+    if carried.parent:
+        args.extend(["--parent", carried.parent])
+    if carried.assignee:
+        args.extend(["--assignee", carried.assignee])
+    for name, value in carried.fields:
+        args.extend(["--field", f"{name}={value}"])
     if conversation:
         args.extend(
             ["--created-in", json.dumps(dict(conversation), separators=(",", ":"))]
@@ -487,7 +897,9 @@ def create_issue(
         except HarnessError, OSError:
             print("warning colophon_description_cleanup_failed", file=sys.stderr)
     if proc.returncode != 0:
-        raise _refused("colophon_create_failed", proc, ruleset)
+        # An assignee is personal data: it is sent, and never shown, even when Colophon's answer repeats it.
+        personal = (carried.assignee,) if carried.assignee.lower() != "me" else ()
+        raise _refused("colophon_create_failed", proc, ruleset, hide=personal)
     parsed = _parse_json_or_key(proc.stdout)
     if not parsed.get("key"):
         raise TicketCallError(
