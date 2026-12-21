@@ -321,6 +321,37 @@ review_by=2027-01-20
     assert all(c["local_evidence"] is None for c in result["candidates"])
 
 
+@pytest.mark.parametrize("size", [1, 1000])
+def test_missing_preferences_list_alternatives_once_per_scope(
+    review_catalog: Path, local: Path, capsys: Capture, size: int
+) -> None:
+    provider(review_catalog, "codex", [f"gpt-x{i}-1" for i in range(size)], [])
+    selectors = [f"codex/old-x{i}" for i in range(size)] + [
+        "absent/default",
+        "other/default",
+    ]
+    local.write_text(f"""[[preferences]]
+kinds=["writer"]
+lines={json.dumps(selectors)}
+effort="high"
+observed_at=2026-12-01
+review_by=2027-01-20
+""")
+    args = ("advise", "--kind", "writer")
+    result = run(capsys, *args, rc=1)
+    assert [c["selector"] for c in result["candidates"]] == selectors
+    expected = sorted(f"gpt-x{i}" for i in range(size))
+    assert result["alternative_lines"] == {"codex": expected}
+    assert result["enabled_instances"] == ["antigravity", "claudeAgent", "codex"]
+    assert all(c["hint"] and "candidates" not in c for c in result["candidates"])
+    direct = run(capsys, "resolve", selectors[0], rc=1)
+    assert direct["candidates"] == expected
+    with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+        assert harness_cli.main(["roster", *args]) == 1
+    text = capsys.readouterr().out
+    assert text.count("gpt-x0") == text.count("antigravity") == 1
+
+
 def test_observations_follow_the_resolved_line_without_ranking(
     review_catalog: Path, local: Path, capsys: Capture
 ) -> None:

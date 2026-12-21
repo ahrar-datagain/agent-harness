@@ -244,7 +244,7 @@ def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
         "ok": False,
         "code": code,
         "hint": hint,
-        "candidates": sorted(candidates),
+        "candidates": candidates,
         "target": None,
     }
 
@@ -604,9 +604,9 @@ class Catalog:
             )
         provider = self._get(instance)
         result = provider.choose(line.lower(), effort)
-        # Listing already shows the other lines. Avoid repeating them for each bad row.
+        # Share the immutable, sorted choices across failed lookups in this snapshot.
         if not result["ok"] and not provider.problem:
-            result["candidates"] = list(provider.selectors)
+            result["candidates"] = provider.selectors
         return (
             provider.metadata()
             | result

@@ -127,6 +127,10 @@ def _advice(result: Report) -> None:
             print(
                 f"    {prior['metric']} {prior['score']} · {prior['tested_version']} · {prior['tested_effort']} · {prior['tested_harness']} · {prior['observed_at']} · {flags} · {prior['source_url']}"
             )
+    if result["enabled_instances"]:
+        print("Enabled providers · " + ", ".join(result["enabled_instances"]))
+    for instance, lines in result["alternative_lines"].items():
+        print(f"{instance} lines · " + ", ".join(lines))
     if result["target"]:
         print(json.dumps(result["target"]))
 

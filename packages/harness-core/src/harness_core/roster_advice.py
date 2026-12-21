@@ -404,6 +404,8 @@ class Advice:
                     "Local evidence unavailable (no store). Run harness roster sync."
                 )
         candidates: list[Report] = []
+        alternative_lines: dict[str, tuple[str, ...]] = {}
+        enabled_instances: tuple[str, ...] = ()
         recommended = None
         target = None
         for selector in order["lines"]:
@@ -420,6 +422,11 @@ class Advice:
             candidates.append(entry)
             if not result["ok"]:
                 entry["reason"] = result["code"]
+                choices = entry.pop("candidates")
+                if result["code"] == "provider_unknown":
+                    enabled_instances = choices
+                elif choices:
+                    alternative_lines[instance] = choices
                 continue
             slug = result["target"]["model"]
             actual_line = catalog.model_line(slug)
@@ -457,6 +464,8 @@ class Advice:
             "kind": kind,
             "preference": order,
             "candidates": candidates,
+            "alternative_lines": alternative_lines,
+            "enabled_instances": enabled_instances,
             "recommended": recommended,
             "target": target,
             "warnings": warnings,
