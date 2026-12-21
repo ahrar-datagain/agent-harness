@@ -359,9 +359,7 @@ def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
         raise HarnessError("parity_scope_unknown")
     state["nested"] = ws != repo
     state["config_errors"] = [
-        parity.describe(i)
-        for i in snap["issues"]
-        if i["code"] == "parity_config_invalid"
+        parity.describe(i) for i in snap["issues"] if parity.is_config_error(i["code"])
     ]
     return state
 

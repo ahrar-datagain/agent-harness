@@ -85,6 +85,11 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
     }
 
 
+def is_config_error(code: str) -> bool:
+    """Unusable policy invalidates every inventory-based mutation plan."""
+    return code == "parity_config_invalid" or code.startswith("workspace_policy_")
+
+
 def policy(ws: Path) -> Row:
     return validate_parity(workspace_policy.load_section(ws, "parity"))
 
@@ -850,7 +855,7 @@ def leftovers_snapshot(
                 "repo": ws.name,
                 "count": 1,
                 "paths": [],
-                "message": str(exc.detail.get("key", "parity")),
+                "message": str(exc),
                 "next_command": shlex.join(
                     ["harness", "doctor", "--workspace", str(ws)]
                 ),
@@ -887,7 +892,6 @@ def leftovers_snapshot(
     incomplete = {
         "parity_unsafe_checkout",
         "parity_line_missing",
-        "parity_config_invalid",
         "parity_head_unknown",
         "parity_scan_failed",
         "parity_changed_during_scan",
@@ -901,7 +905,10 @@ def leftovers_snapshot(
         "regenerable_dirs": settings["regenerable_dirs"],
         "compact_directories": advisory,
         "ready": not issues and not advisory,
-        "complete": not advisory and not any(i["code"] in incomplete for i in issues),
+        "complete": not advisory
+        and not any(
+            is_config_error(i["code"]) or i["code"] in incomplete for i in issues
+        ),
         "issues": issues,
         "repos": result,
     }

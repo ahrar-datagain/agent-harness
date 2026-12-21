@@ -532,8 +532,12 @@ def run_gc(
         config, ws, include_scratch=True, shm_root=shm_root, now=int(ts)
     )
 
-    if any(i["code"] == "parity_unsafe_checkout" for i in snap["leftovers"]["issues"]):
+    if any(
+        i["code"] == "parity_unsafe_checkout" or parity.is_config_error(i["code"])
+        for i in snap["leftovers"]["issues"]
+    ):
         apply = False
+
     expired_slots = watchdog.prune_slots(config, now=int(ts), apply=apply)
     expired_claims = _prune_all_radar_dbs(config, now=int(ts), apply=apply)
     stale_locks = _scan_stale_git_locks(ws, now=ts)
@@ -657,11 +661,11 @@ def run_gc(
         and not (wt_branch_report and wt_branch_report["issues"])
         and (not check_parity or inventory["ready"])
         and not any(
-            i["code"]
+            parity.is_config_error(i["code"])
+            or i["code"]
             in (
                 "parity_unsafe_checkout",
                 "parity_scan_failed",
-                "parity_config_invalid",
                 "parity_changed_during_scan",
             )
             for i in inventory["issues"]

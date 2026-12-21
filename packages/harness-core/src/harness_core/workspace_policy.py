@@ -108,13 +108,27 @@ def shadow_warning(shadowed: tuple[Path, ...]) -> str:
     return f"workspace_policy_shadowed file={names} using owning workspace {_FILENAME}"
 
 
+def _shadowed(chosen: Path, candidate: Path) -> bool:
+    # T3 can expose the owner's file through a link in its task folder.
+    # Compare identity only. Never open a lower-priority file for parsing.
+    if not _present(candidate):
+        return False
+    try:
+        return not candidate.samefile(chosen)
+    except OSError:
+        # A broken or inaccessible alternative still needs the shadow warning.
+        return True
+
+
 def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
     """Include member files even when doctor was asked about the container itself."""
     loc = location(workspace)
     if not loc.path or loc.path.parent != workspace:
         return loc.shadowed
     return loc.shadowed + tuple(
-        member / _FILENAME for member in members if _present(member / _FILENAME)
+        member / _FILENAME
+        for member in members
+        if _shadowed(loc.path, member / _FILENAME)
     )
 
 
@@ -128,7 +142,8 @@ def location(workspace: Path) -> Location:
     path = files[0] if files else None
     # The first TOML file owns the entire policy. Never fill missing tables
     # from a lower-priority checkout or its legacy sidecars.
-    result = Location((path.parent,) if path else roots, path, files[1:])
+    shadowed = tuple(p for p in files[1:] if path and _shadowed(path, p))
+    result = Location((path.parent,) if path else roots, path, shadowed)
     if scope is not None:
         scope.locations[start] = result
     if result.shadowed:

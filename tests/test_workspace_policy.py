@@ -152,3 +152,25 @@ def test_one_snapshot_per_command_and_no_stale_retry(group: Path) -> None:
         assert parsed.call_count == private.call_count == 1
     assert workspace_policy.allow_private_names(start)
     assert not ui_proof.load_ui_policy(start).require_walkthrough
+
+
+def test_task_policy_link_is_not_a_shadow(
+    group: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    task = group.parent / "task"
+    mirror = task / ".harness.toml"
+    mirror.symlink_to(group / ".harness.toml")
+    with workspace_policy.command_scope():
+        assert workspace_policy.location(task).shadowed == ()
+        assert parity.policy(task)["enforce"] is False
+    assert not capsys.readouterr().err
+    mirror.unlink()
+    other = group.parent / "other.toml"
+    other.write_text("[do-not-parse")
+    mirror.symlink_to(other)
+    with workspace_policy.command_scope():
+        assert workspace_policy.location(task).shadowed == (mirror,)
+        assert parity.policy(task)["enforce"] is False
+    assert (
+        "workspace_policy_shadowed file=task/.harness.toml" in capsys.readouterr().err
+    )

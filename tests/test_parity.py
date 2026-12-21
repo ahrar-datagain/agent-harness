@@ -553,3 +553,31 @@ def test_fast_forward_respects_claimed_edits(
             git(repo, "rev-parse", "HEAD") == new
             and (repo / "b").read_text() == "published\n"
         )
+
+
+@pytest.mark.parametrize("operation", ["snapshot", "gc", "land"])
+def test_broken_policy_blocks_mutation(
+    cfg: paths.HarnessPaths, tmp_path: Path, operation: str
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = commit(repo, ".harness.toml", "[broken")
+    git(repo, "update-ref", LINE, old)
+    git(repo, "branch", "merged")
+    git(repo, "switch", "-qc", "feature")
+    commit(repo, "change", "next")
+    git(repo, "switch", "-q", "main")
+    if operation == "snapshot":
+        result = snapshot(cfg, repo)
+        assert not result["complete"] and not result["ready"]
+        assert any(i["code"] == "workspace_policy_parse" for i in result["issues"])
+    elif operation == "gc":
+        code = harness_cli.main(
+            ["gc", "--workspace", str(repo), "--branches", "--worktrees", "--fix"]
+        )
+        assert git(repo, "branch", "--list", "merged")
+        assert code != 0
+    else:
+        result = land.land_branch(cfg, repo, ACTOR, "feature", apply=True)
+        assert result["verdict"] == "BLOCKED" and not result["applied"]
+        assert "workspace_policy_parse" in str(result)
+        assert git(repo, "rev-parse", "HEAD") == old
