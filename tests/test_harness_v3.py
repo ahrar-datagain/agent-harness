@@ -1189,7 +1189,7 @@ def test_gc_worktrees_branches_and_land_post_cleanup(
     rc_dry = harness_cli.main(
         ["gc", "--workspace", str(repo), "--worktrees", "--branches", "--json"]
     )
-    assert rc_dry == 3
+    assert rc_dry == 0
     dry = json.loads(capsys.readouterr().out)
     wb_dry = dry["worktrees_and_branches"]
     assert wb_dry["applied"] is False

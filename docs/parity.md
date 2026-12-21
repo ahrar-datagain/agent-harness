@@ -2,8 +2,8 @@
 
 Run `harness radar --workspace .` to see the workspace. Add `--check` when a
 script should stop on drift, missing evidence or conflicting claims. A plain
-`harness gc` retains its existing hygiene checks. Add `--check` to include
-parity in its exit status. `harness doctor --workspace .` always checks readiness.
+`harness gc` reports findings and exits zero. Add `--check` to fail on
+unresolved hygiene or parity findings. A failed repair exits nonzero. `harness doctor --workspace .` always checks readiness.
 Exit 3 means action is required. All comparisons use local Git refs. Refresh
 those refs separately before relying on them for a release.
 
@@ -70,3 +70,10 @@ the reported work command after publication and required verification.
 checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and
 failed cleanup in the report before retrying.
+
+
+Scratch cleanup requires both `harness gc --fix --scratch` and an unused,
+user-owned directory at least 12 hours old under the shared scratch root.
+The name must start with the literal `scratch_prefix` printed by
+`harness gc --json`, which includes the canonical workspace ID. Size or
+age alone never authorizes deletion. Review other names separately.

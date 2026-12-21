@@ -635,7 +635,7 @@ def run_gc(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--fix",
         action="store_true",
-        help="Safely remove expired claims, dead >24h git locks, open=0 stale scratch dirs, and (with --worktrees/--branches) merged worktrees/branches.",
+        help="Safely remove expired claims, dead >24h git locks, and (with --worktrees/--branches) merged worktrees/branches.",
     )
     cli.add_argument(
         "--check",
@@ -643,7 +643,14 @@ def run_gc(argv: Sequence[str]) -> int:
         help="Also exit 3 on drift from the cached remote line.",
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
+    cli.add_argument(
+        "--scratch",
+        action="store_true",
+        help="With --fix, remove only stale unused directories with this workspace’s scratch prefix.",
+    )
     opts = cli.parse_args(list(argv))
+    if opts.scratch and not opts.fix:
+        cli.error("--scratch requires --fix")
     config = paths.resolve()
     ws = opts.workspace or _resolve_ws(None, config)
     report = gc.run_gc(
@@ -653,6 +660,7 @@ def run_gc(argv: Sequence[str]) -> int:
         include_worktrees=opts.worktrees,
         include_branches=opts.branches,
         check_parity=opts.check,
+        scratch=opts.scratch,
     )
     if opts.json:
         if not opts.check:
@@ -660,4 +668,4 @@ def run_gc(argv: Sequence[str]) -> int:
         print(json.dumps(report))
     else:
         print(gc.format_gc_text(report))
-    return 0 if report["ok"] else 3
+    return 3 if (opts.check and not report["ok"]) or report.get("repair_failed") else 0

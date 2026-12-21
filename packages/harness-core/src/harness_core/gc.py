@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import sqlite3
 import stat
 import sys
@@ -21,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, parity, paths, radar, telemetry, watchdog
+from harness_core import files, fs, parity, paths, radar, telemetry, watchdog
 from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from harness_core.skills import tree
@@ -290,6 +289,8 @@ def cleanup_worktrees_and_branches(
         i for i in snap["issues"] if i["code"] == "parity_unsafe_checkout"
     ]
     if report["issues"]:
+        if include_worktrees:
+            report["stale_worktrees"] = parity.stale(snap)
         return report
     try:
         ws = radar.canonical_workspace(parity.checked_workspace(workspace))
@@ -349,7 +350,9 @@ def cleanup_worktrees_and_branches(
         if not include_branches:
             candidates = []
         report["stale_worktrees"].extend(
-            t for t in candidate_trees if t["leftover"] and t["clean"]
+            t
+            for t in candidate_trees
+            if t["leftover"] and (t["clean"] or t["merge_kind"] == "prunable")
         )
         report["merged_branches"].extend(
             b
@@ -512,10 +515,14 @@ def run_gc(
     include_worktrees: bool = False,
     include_branches: bool = False,
     check_parity: bool = False,
+    scratch: bool = False,
     shm_root: Path = Path("/dev/shm"),
     now: float | None = None,
 ) -> dict[str, Any]:
     """Run workspace hygiene audit (and optional safe cleanup when apply=True)."""
+    if scratch and not apply:
+        raise HarnessError("gc_scratch_requires_fix")
+    requested = apply
     try:
         ws = parity.checked_workspace(workspace)
     except parity.UnsafeCheckout as exc:
@@ -523,6 +530,7 @@ def run_gc(
             "ok": False,
             "workspace": str(workspace),
             "applied": False,
+            "repair_failed": requested,
             "cleaned": [],
             "issues": [exc.issue()],
             "leftovers": parity.leftovers_snapshot(config, workspace),
@@ -549,6 +557,7 @@ def run_gc(
             if lock["safe_to_remove"]:
                 try:
                     if _remove_lock(lock):
+                        lock["removed"] = True
                         cleaned.append(f"removed stale lock {lock['path']}")
                     else:
                         lock["reason"] = "lock changed during cleanup"
@@ -559,34 +568,68 @@ def run_gc(
                         else "lock removal failed"
                     )
 
-    # Evaluate stale /dev/shm directories; remove only verified open=0 dirs >12h old under --fix.
+    # Directory size and age alone never establish ownership of shared scratch.
+    prefix = f"harness-{radar.workspace_id(ws)}-"
     shm_items: list[dict[str, Any]] = []
-    for w in snap["scratch_warnings"]:
-        wpath = Path(str(w["path"]))
-        is_dir = wpath.is_dir() and not wpath.is_symlink()
-        open_fds: set[str] = _open_paths_under(str(wpath)) if is_dir else set()
-        safe = is_dir and not open_fds and float(w["age_hours"]) >= 12.0
-        item = {
-            **w,
-            "is_dir": is_dir,
-            "open_handles": len(open_fds),
-            "safe_to_remove": safe,
-        }
-        if apply and safe:
-            try:
-                parity.checked_path(wpath)
-                if wpath.parent != shm_root:
-                    raise parity.UnsafeCheckout(wpath, "outside scratch registration")
-                with tree.directory(wpath.parent) as parent:
-                    shutil.rmtree(wpath.name, dir_fd=parent)
-                cleaned.append(f"removed stale scratch dir {wpath} ({w['size_mb']} MB)")
-                item["removed"] = True
-            except parity.UnsafeCheckout as exc:
-                item["removed"] = False
-                item["reason"] = exc.reason
-            except OSError:
-                item["removed"] = False
-        shm_items.append(item)
+    if snap["scratch_warnings"]:
+        with fs.SafeDir.open(shm_root, root=shm_root) as area:
+            consumers: set[str] = (
+                _open_paths_under(str(area.path)) if scratch else set()
+            )
+            occupied: dict[str, int] = {}
+            for path in consumers:
+                parts = Path(path).relative_to(area.path).parts
+                if parts:
+                    occupied[parts[0]] = occupied.get(parts[0], 0) + 1
+            for w in snap["scratch_warnings"]:
+                wpath = Path(w["path"])
+                name = wpath.name
+                held = occupied.get(name, 0) if scratch else None
+                item: dict[str, Any] = {
+                    **w,
+                    "is_dir": False,
+                    "open_handles": held,
+                    "safe_to_remove": False,
+                    "removed": False,
+                    "selected": False,
+                }
+                shm_items.append(item)
+                if (
+                    wpath.parent != shm_root
+                    or not name.startswith(prefix)
+                    or name == prefix
+                ):
+                    item["reason"] = "outside_workspace_prefix"
+                    continue
+                if not scratch:
+                    item["reason"] = "requires --fix --scratch"
+                    continue
+                item["selected"] = True
+                try:
+                    info = area.info(name, directory=True)
+                    if info is None:
+                        item["reason"] = "scratch_missing"
+                        continue
+                    item["is_dir"] = True
+                    if held or not Path("/proc/self/fd").is_dir():
+                        item["reason"] = "open_or_unknown"
+                        continue
+                    if ts - info.st_mtime < 12 * 3600:
+                        item["reason"] = "too_recent"
+                        continue
+                    item["safe_to_remove"] = True
+                    if apply:
+                        area.remove_tree(name, info)
+                        cleaned.append(
+                            f"removed stale scratch dir {wpath} ({w['size_mb']} MB)"
+                        )
+                        item["removed"] = True
+                except (OSError, HarnessError) as exc:
+                    item["reason"] = (
+                        exc.code
+                        if isinstance(exc, HarnessError)
+                        else "scratch_removal_failed"
+                    )
 
     wt_branch_report: dict[str, Any] | None = None
     if include_worktrees or include_branches:
@@ -641,51 +684,55 @@ def run_gc(
     inventory = snap["leftovers"]
     if apply and wt_branch_report:
         inventory = parity.leftovers_snapshot(config, ws, now=int(ts))
-    wt_issues = (
-        len(cast(list[Any], wt_branch_report["stale_worktrees"]))
-        + len(cast(list[Any], wt_branch_report["merged_branches"]))
-        if wt_branch_report is not None
-        else 0
-    )
-    issues = (
-        expired_claims
-        + expired_slots
-        + sum(1 for item in stale_locks if not item["pid_alive"])
-        + len(shm_items)
-        + len(rule_bloat)
-        + wt_issues
-        + (1 if int(snap["unclaimed_dirty_count"]) >= 20 else 0)
-    )
-    return {
-        "ok": not any(lock.get("reason") for lock in stale_locks)
-        and not (wt_branch_report and wt_branch_report["issues"])
-        and (not check_parity or inventory["ready"])
-        and not any(
-            parity.is_config_error(i["code"])
-            or i["code"]
-            in (
-                "parity_unsafe_checkout",
-                "parity_scan_failed",
-                "parity_changed_during_scan",
-            )
-            for i in inventory["issues"]
+    errors = any(
+        parity.is_config_error(i["code"])
+        or i["code"]
+        in (
+            "parity_unsafe_checkout",
+            "parity_scan_failed",
+            "parity_changed_during_scan",
         )
+        for i in inventory["issues"]
+    )
+    repair_failed = bool(
+        requested
         and (
-            issues == 0
+            not apply
+            or errors
+            or any(lock.get("reason") for lock in stale_locks)
+            or any(i["selected"] and not i["removed"] for i in shm_items)
             or (
-                apply
-                and not rule_bloat
-                and not any(not i.get("removed") for i in shm_items)
-                and not (
-                    wt_branch_report
-                    and (
-                        wt_branch_report["skipped_folders"]
-                        or wt_branch_report["skipped_worktrees"]
-                        or wt_branch_report["skipped_branches"]
+                wt_branch_report
+                and any(
+                    wt_branch_report[k]
+                    for k in (
+                        "issues",
+                        "skipped_folders",
+                        "skipped_worktrees",
+                        "skipped_branches",
                     )
                 )
             )
-        ),
+        )
+    )
+    outstanding = bool(
+        (not apply and (expired_claims or expired_slots))
+        or any(
+            not item["pid_alive"] and not item.get("removed") for item in stale_locks
+        )
+        or any(not item["removed"] for item in shm_items)
+        or rule_bloat
+        or int(snap["unclaimed_dirty_count"]) >= 20
+        or (include_worktrees and parity.stale(inventory))
+        or (include_branches and _merged(inventory))
+    )
+    return {
+        "ok": not repair_failed
+        and not outstanding
+        and not errors
+        and (not check_parity or inventory["ready"]),
+        "repair_failed": repair_failed,
+        "scratch_prefix": prefix,
         "leftovers": inventory,
         "workspace": str(ws),
         "applied": apply,
@@ -752,7 +799,7 @@ def format_gc_text(report: dict[str, Any]) -> str:
             tag = (
                 " [removed]"
                 if item.get("removed")
-                else f" (open={item['open_handles']})"
+                else f" ({item.get('reason', 'retained')}, open={item['open_handles']})"
             )
             lines.append(
                 f"  Scratch: {item['path']} — {item['size_mb']} MB, {item['age_hours']}h old{tag}"

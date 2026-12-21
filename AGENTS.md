@@ -30,7 +30,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness roster [resolve INSTANCE/LINE --effort TIER] [--max-age-hours N] [--json]` — List local T3 models and usage or resolve a line or provider default from a snapshot up to 24 hours old by default
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
-- `harness gc [--worktrees] [--branches] [--fix]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
+- `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
 - `harness t3-sync [--check | --apply]` — Self-healing T3 delivery bridge for the installed T3 version
 
 ## Where Code Lives

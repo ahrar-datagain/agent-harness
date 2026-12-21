@@ -224,7 +224,7 @@ def test_gc_detects_and_safely_cleans_locks_claims_scratch_and_bloat(
     # 4. Stale /dev/shm scratch dir (open=0, >12h old)
     shm = tmp_path / "shm"
     shm.mkdir()
-    stale = shm / "stale-run"
+    stale = shm / f"harness-{radar.workspace_id(ws)}-stale-run"
     stale.mkdir()
     with (stale / "big.bin").open("wb") as fh:
         fh.truncate(60 * 1024 * 1024)
@@ -239,7 +239,9 @@ def test_gc_detects_and_safely_cleans_locks_claims_scratch_and_bloat(
     assert dead_lock.exists() and live_lock.exists() and stale.exists()
 
     # --fix removes ONLY expired claims, dead >24h lock, and open=0 stale scratch dir; preserves live lock!
-    fixed = gc.run_gc(cfg, ws, apply=True, shm_root=shm, now=1_800_000_000.0)
+    fixed = gc.run_gc(
+        cfg, ws, apply=True, scratch=True, shm_root=shm, now=1_800_000_000.0
+    )
     assert not dead_lock.exists()
     assert live_lock.exists()
     assert not stale.exists()
