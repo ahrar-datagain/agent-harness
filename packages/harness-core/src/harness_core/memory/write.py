@@ -7,13 +7,13 @@ the same name, the two first change places): there is never a moment with neithe
 what stood there at that instant, even if another writer changed it a moment before.
 
 Nobody adds a line to an index for it. The write changes the folder's time, so the next question looks again.
+When a note is replaced, the links that pointed at the old one (in the index file and in other notes) are
+pointed at the new one, each edited file recorded in the same run, so that undoing the run undoes them too.
 """
 
-import errno
 import json
 import os
 import re
-import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,10 +22,9 @@ from typing import Final
 from harness_core import files, paths
 from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
-from harness_core.memory import archive, notes, sharing, stores
+from harness_core.memory import archive, index, links, notes, sharing, stores
 from harness_core.memory.policy import MemoryPolicy
 
-LOCK: Final = "write.lock"
 _PLAIN: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 _NOT_TEXT: Final = frozenset(
     {"true", "false", "null", "yes", "no", "on", "off", "y", "n"}
@@ -49,6 +48,11 @@ class Written:
     """Where the replaced note is kept. None with ``replaced`` set: someone removed it in the same moment."""
     left_out: tuple[int, ...]
     """Lines of the new note that match a credential pattern and so will not be searchable."""
+    relinked: tuple[str, ...] = ()
+    """Files (paths inside the store) whose links to the replaced note now point at this one."""
+    not_relinked: tuple[tuple[str, str], ...] = ()
+    """Files that still point at the replaced note, with why (`links.Edited.left`); ``("", "not_searched")``
+    when the other notes could not be searched for links at all."""
 
 
 def _refuse(code: str, **detail: int | str) -> HarnessError:
@@ -183,7 +187,10 @@ def add(
             )
     path = store.real / f"{draft.name}.md"
     left_out = tuple(sorted(notes.credential_lines(text)))
-    with files.exclusive_lock(stores.state_dir(config, store) / LOCK):
+    following = (
+        _following(config, store, policy, rel, supersedes, draft.name) if rel else None
+    )
+    with files.exclusive_lock(stores.state_dir(config, store) / stores.LOCK):
         if not rel:
             if not files.atomic_write(path, data, replace=False):
                 raise _refuse("memory_note_exists")
@@ -201,7 +208,7 @@ def add(
         # The old note leaves its name by one rename to a name nobody else uses, so what is kept is what stood
         # there at that instant: a save another writer made a moment before is kept, never overwritten. Both
         # rows are synced first, so a run that stops half-way can be finished or undone from them.
-        aside = former.with_name(f".{former.name}.replaced-{secrets.token_hex(8)}")
+        aside = archive.aside_of(former)
         run.record(
             {
                 "op": "move",
@@ -249,32 +256,72 @@ def add(
                     "size": arrived[1],
                 }
             )
-        return Written(path, former, kept, left_out)
+        if following is None:
+            return Written(path, former, kept, left_out)
+        done = links.edit(
+            store,
+            run,
+            [target for target in following.targets if target != rel],
+            following.fate,
+            limit=policy.max_note_bytes,
+        )
+        if not following.searched:
+            done.left.append(("", "not_searched"))
+        return Written(
+            path, former, kept, left_out, tuple(done.files), tuple(done.left)
+        )
 
 
-_NO_EXCHANGE: Final = frozenset(
-    {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP}
-)
+@dataclass(frozen=True)
+class _Following:
+    """What it takes to point the links to a replaced note at the note that replaced it."""
+
+    targets: tuple[str, ...]
+    """The files to look in: the index file and every note the search cache knows to link to the old one."""
+    fate: links.Fate
+    searched: bool
+
+
+def _following(
+    config: paths.HarnessPaths,
+    store: stores.Store,
+    policy: MemoryPolicy,
+    rel: str,
+    was_called: str,
+    name: str,
+) -> _Following | None:
+    """Found before the store's lock is taken, because the look at the folder can take a while the first time
+    and no other writer should wait for it. ``None`` when every link is still right: same file, same name."""
+    new_rel = f"{name}.md"
+    old_names = {Path(rel).stem, was_called} - {name, ""}
+    if rel == new_rel and not old_names:
+        return None
+
+    def fate(kind: str, target: str) -> str | None:
+        if kind == "file":
+            return new_rel if target == rel and rel != new_rel else links.STILL_THERE
+        return name if target in old_names else links.STILL_THERE
+
+    targets = [notes.INDEX_NAME]
+    searched = True
+    try:
+        state = stores.state_dir(config, store)
+        with index.Index(
+            store.real, state, max_note_bytes=policy.max_note_bytes
+        ) as cache:
+            cache.refresh(refresh_seconds=policy.refresh_seconds, force=True)
+            targets += cache.linkers([Path(rel).name, *sorted(old_names)])
+    except HarnessError as exc:
+        if exc.code not in ("memory_search_unsupported", "memory_index_format"):
+            raise
+        searched = False  # no cache on this machine: the index file is still brought up to date
+    return _Following(tuple(targets), fate, searched)
 
 
 def _publish(path: Path, aside: Path, data: bytes, *, same_name: bool) -> None:
     """Put the new note at ``path``. Under the same name the two files change places in one step, so the old
     note is at ``aside`` afterwards and the name is never empty. A failure means nothing changed."""
-    if not same_name:
-        if not files.atomic_write(path, data, replace=False):
-            raise _refuse("memory_note_exists")
-        return
-    # Imported here: only this case needs it, and a question (`find`) should not pay for loading the skills
-    # package.
-    from harness_core.skills import swap
-
-    files.atomic_write(aside, data, replace=False)
-    try:
-        swap.exchange_back(aside, path)
-    except OSError as exc:
-        os.unlink(aside)
-        if exc.errno == errno.ENOENT:
-            raise _refuse("memory_note_not_found", reason="no_such_note") from None
-        if exc.errno in _NO_EXCHANGE:
-            raise _refuse("memory_replace_unsupported") from None
-        raise
+    if same_name:
+        archive.swap_in(path, data, aside=aside)
+    elif not files.atomic_write(path, data, replace=False):
+        raise _refuse("memory_note_exists")

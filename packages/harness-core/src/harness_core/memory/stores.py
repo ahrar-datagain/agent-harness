@@ -28,6 +28,11 @@ MAX_FOLDER_NAME: Final = 200
 _SETTINGS_KEY: Final = "autoMemoryDirectory"
 
 
+LOCK: Final = "write.lock"
+"""The lock, in a store's state folder, that every command which writes in the store holds: `add`, `retire`,
+undo and the start map. One at a time per store."""
+
+
 @dataclass(frozen=True)
 class Store:
     scope: str

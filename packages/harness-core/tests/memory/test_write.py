@@ -245,6 +245,54 @@ def test_replacing_keeps_the_old_note_exactly_and_takes_it_out_of_the_folder(
     assert add["sha256"] == hashlib.sha256(new.path.read_bytes()).hexdigest()
 
 
+def test_links_to_a_replaced_note_follow_it_and_the_edits_are_recorded(
+    config: paths.HarnessPaths, store: stores.Store
+) -> None:
+    old = store.real / "cache-rule.md"
+    old.write_text("---\nname: cache-rule-2025\n---\n\nOld text.\n")
+    index_file = store.real / "MEMORY.md"
+    index_file.write_text(
+        "- [Cache](cache-rule.md) — where it lives\n- [Other](other.md)\n"
+    )
+    linker = store.real / "other.md"
+    linker.write_text(
+        "See [[cache-rule-2025]], [[cache-rule|the rule]] and [it](cache-rule.md#why).\n"
+    )
+    os.utime(linker, (1_700_000_000, 1_700_000_000))
+    bystander = store.real / "bystander.md"
+    bystander.write_text("Mentions cache-rule.md in words only.\n")
+    new = write.add(
+        config,
+        store,
+        draft("cache-location", description="Second ruling"),
+        RULES,
+        replaces="cache-rule",
+    )
+    assert new.relinked == ("MEMORY.md", "other.md") and new.not_relinked == ()
+    assert index_file.read_text() == (
+        "- [Cache](cache-location.md) — where it lives\n- [Other](other.md)\n"
+    )
+    assert linker.read_text() == (
+        "See [[cache-location]], [[cache-location|the rule]] and [it](cache-location.md#why).\n"
+    )
+    assert linker.stat().st_mtime == 1_700_000_000
+    assert bystander.read_text() == "Mentions cache-rule.md in words only.\n"
+    assert new.archived is not None
+    manifest = rows(new.archived.parents[2])
+    assert [row["op"] for row in manifest] == ["format", "move", "add", "edit", "edit"]
+    assert (
+        Path(str(manifest[4]["original"]))
+        .read_text()
+        .startswith("See [[cache-rule-2025]]")
+    )
+    assert sorted(p.name for p in store.real.iterdir()) == [
+        "MEMORY.md",
+        "bystander.md",
+        "cache-location.md",
+        "other.md",
+    ]
+
+
 def test_replacing_under_the_same_name_never_leaves_the_name_empty(
     config: paths.HarnessPaths, store: stores.Store
 ) -> None:

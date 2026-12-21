@@ -22,7 +22,7 @@ import os
 import sqlite3
 import stat
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Self, cast
@@ -210,9 +210,18 @@ class Index:
     """One store's cache. Use as a context manager; call `refresh` before `search`."""
 
     def __init__(
-        self, folder: Path, state: Path, *, max_note_bytes: int, clock: Clock = SYSTEM
+        self,
+        folder: Path,
+        state: Path,
+        *,
+        max_note_bytes: int,
+        clock: Clock = SYSTEM,
+        wanted: Callable[[str, bool], bool] | None = None,
     ) -> None:
         self.folder = folder
+        self._wanted = wanted
+        """Which subfolders to look in and which files are notes, by path inside the folder (the flag says
+        whether it is a folder). ``None``: every subfolder that is not hidden, every Markdown file."""
         self.path = state / FILENAME
         self.statements = 0
         """Statements this object has run: what the cost tests count."""
@@ -382,8 +391,12 @@ class Index:
                 if entry.is_symlink():
                     skipped["linked"] += 1
                 elif entry.is_dir(follow_symlinks=False):
-                    if not entry.name.startswith("."):
+                    if not entry.name.startswith(".") and (
+                        self._wanted is None or self._wanted(rel, True)
+                    ):
                         pending.append(rel)
+                elif self._wanted is not None and not self._wanted(rel, False):
+                    continue  # not a note of this cache: another store's, or a run's own records
                 elif not entry.is_file(
                     follow_symlinks=False
                 ) or not entry.name.endswith(".md"):
@@ -541,6 +554,33 @@ class Index:
         )
         self._live = live
         return self._freshness(meta, swept=True, changed=changed, removed=len(gone))
+
+    # --- what retirement and replacement ask ----------------------------------------------------------------
+
+    def census(self) -> tuple[list[tuple[Any, ...]], list[tuple[int, str]]]:
+        """Every live note as retirement sees it (id, path, type, name, description, first heading, file time,
+        size, links) and every link between notes (linking note, target). Two statements, whatever the size."""
+        rows = self._run(
+            "SELECT id, rel, type, name, description, heading, mtime_ns, size, links FROM note "
+            "WHERE state = 'live'"
+        )
+        edges = cast(
+            list[tuple[int, str]],
+            self._run(
+                "SELECT l.note_id, l.target FROM link l JOIN note n ON n.id = l.note_id "
+                "WHERE n.state = 'live'"
+            ),
+        )
+        return rows, edges
+
+    def linkers(self, targets: Sequence[str]) -> list[str]:
+        """The live notes that link to any of ``targets`` (file names or ``[[names]]``), by path. One statement."""
+        found = self._run(
+            "SELECT DISTINCT n.rel FROM link l JOIN note n ON n.id = l.note_id "
+            "WHERE n.state = 'live' AND l.target IN (SELECT value FROM json_each(?)) ORDER BY n.rel",
+            (json.dumps(list(targets)),),
+        )
+        return [cast(str, rel) for (rel,) in found]
 
     def _forget_children(self, ids: str) -> None:
         self._run(
