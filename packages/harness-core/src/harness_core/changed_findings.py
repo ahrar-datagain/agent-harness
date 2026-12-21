@@ -67,7 +67,7 @@ class Comparison:
             [fp.policy_hash, self.bases, self.new, self.older], sort_keys=True
         )
         return replace(
-            fp, policy_hash="quick-v1-" + hashlib.sha256(payload.encode()).hexdigest()
+            fp, policy_hash="quick-v2-" + hashlib.sha256(payload.encode()).hexdigest()
         )
 
 

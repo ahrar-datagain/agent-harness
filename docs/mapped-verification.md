@@ -147,3 +147,9 @@ Ruff lint uses the same occurrence comparison as formatting and sensors.
 Both revisions are checked. For example, removing the last use of a name
 can make an unchanged import newly unused. Such a finding still blocks.
 Reports give the rule and current location without copying the source text.
+
+Pyright, ESLint and Oxlint can depend on project imports, plugins and
+configuration beyond the selected files. The quick checks cannot reconstruct
+those inputs from the selected parent files. These steps show `not compared`
+in text and JSON. Their errors still block, including errors on unchanged
+lines caused by changed dependencies.

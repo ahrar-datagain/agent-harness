@@ -39,7 +39,11 @@ class StepResult:
         return self.status == "passed"
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "ok": self.ok}
+        row = {**asdict(self), "ok": self.ok}
+        if self.name in {"pyright", "eslint", "oxlint"}:
+            # Imports, project config and plugins are not captured by a pair of source files.
+            row["comparison"] = "not compared"
+        return row
 
 
 @dataclass

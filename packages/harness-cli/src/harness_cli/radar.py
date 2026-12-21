@@ -340,6 +340,9 @@ def run_brief(argv: Sequence[str]) -> int:
 
 def _print_comparison(report: dict[str, Any]) -> None:
     print(f"  {report['older_count']} older finding(s)")
+    for step in report.get("steps", []):
+        if step.get("comparison") == "not compared":
+            print(f"  [not compared] {step['repo']} / {step['name']}")
     for error in report["comparison_errors"]:
         print(f"  [unverified] {error}")
     for item in report["format_findings"]:
