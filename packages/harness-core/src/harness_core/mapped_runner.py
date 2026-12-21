@@ -17,6 +17,12 @@ from typing import Any, Literal
 
 from harness_core.processes import finish_group
 
+# Per-file summaries are a capability floor. The matrix is coverage, not an allowlist.
+NODE_SUMMARY_FLOOR = (22, 10, 0)
+NODE_CI_LINES = (22, 24, 26)
+NODE_REPORTER = Path(__file__).with_name("_verify_plugins") / "node_progress.mjs"
+
+
 type Status = Literal["passed", "failed", "timeout", "unverified", "unavailable_runner"]
 
 
@@ -233,12 +239,11 @@ def run_pytest(
 def run_node(
     repo: Path, label: str, command: list[str], tests: list[str], idle: float
 ) -> StepResult:
-    reporter = Path(__file__).with_name("_verify_plugins") / "node_progress.mjs"
     cmd = [
         *command,
         "--test-reporter=spec",
         "--test-reporter-destination=stdout",
-        f"--test-reporter={reporter.as_uri()}",
+        f"--test-reporter={NODE_REPORTER.as_uri()}",
         "--test-reporter-destination=stderr",
         "--",
         *tests,
@@ -256,14 +261,16 @@ def run_node(
     found = probe.output if version else "unknown version"
     runtime = f"Node {found} at {command[0]}"
     numbers = tuple(map(int, version.groups())) if version else (0, 0, 0)
-    if numbers < (22, 10, 0) or numbers[0] not in (22, 24, 26):
+    if numbers < NODE_SUMMARY_FLOOR:
         return replace(
             probe,
             name="node-test",
             status="unverified",
             runtime=runtime,
-            output=f"Found {runtime}. Mapped tests need Node 22.10.0+ on 22.x, 24.x or 26.x.",
+            output=f"Found {runtime}. Mapped tests need Node {'.'.join(map(str, NODE_SUMMARY_FLOOR))} or later.",
         )
+    if numbers[0] not in NODE_CI_LINES:
+        runtime += " (outside CI matrix)"
     inline_flags = {"--test-isolation=none", "--experimental-test-isolation=none"}
     env["HARNESS_NODE_INLINE"] = "1" if inline_flags.intersection(command) else "0"
     if numbers[0] == 22:

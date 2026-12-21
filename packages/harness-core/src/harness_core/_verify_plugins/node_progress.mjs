@@ -14,19 +14,31 @@ export default async function* progress(source) {
   const workers = new Set();
   for await (const { type, data } of source) {
     if (type !== "test:dequeue" && type !== "test:complete" && type !== "test:summary") continue;
-    const origin = data.entryFile || data.file;
-    if (!origin) continue; // The aggregate summary has no file.
+    const origin = data?.entryFile ?? data?.file;
+    if (typeof origin !== "string" || !origin) continue; // Aggregate summary or unknown format.
     const file = relative(invocation, origin);
     if (inline) {
       // Without child processes there is only one aggregate summary. Count
       // concrete cases at their source, never the synthetic empty-file pass.
       if (type === "test:dequeue") send("call", file);
-      if (type === "test:complete" && data.details?.passed && data.details?.type !== "suite" &&
-          !data.skip && !data.todo && data.name !== file) send("executed", file);
+      // Node 22 omits type on plain cases. A skip/todo reason can be "".
+      if (type === "test:complete" && data.details?.passed === true &&
+          (data.details.type === "test" || data.details.type === undefined) &&
+          Number.isSafeInteger(data.testNumber) && data.testNumber > 0 &&
+          Number.isSafeInteger(data.line) && data.line > 0 &&
+          Number.isSafeInteger(data.column) && data.column > 0 &&
+          data.skip === undefined && data.todo === undefined &&
+          typeof data.name === "string" && data.name !== file) {
+        send("executed", file);
+      }
     } else if (type === "test:summary") {
       // Node 22 lacks entryFile on individual cases. The file summary
       // identifies their actual owner even when the file imports tests.
-      if (data.counts?.passed > 0) send("executed", file);
+      const { passed, tests } = data.counts ?? {};
+      if (workers.has(file) && data.success === true && Number.isSafeInteger(passed) &&
+          Number.isSafeInteger(tests) && passed > 0 && passed <= tests) {
+        send("executed", file);
+      }
     } else if (!data.entryFile && data.nesting === 0 && data.name === file) {
       if (type === "test:dequeue") {
         workers.add(file);

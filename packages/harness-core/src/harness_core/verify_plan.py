@@ -129,6 +129,9 @@ def resolve(
             digest.update(
                 str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)).encode()
             )
+            if step == NODE:
+                # A pass from a reporter that accepted weaker evidence must expire.
+                digest.update(mapped_runner.NODE_REPORTER.read_bytes())
             configs = _PY_MANIFESTS if step == PYTEST else ("package.json",)
             for name in (*configs, *tests):
                 path = repo / name

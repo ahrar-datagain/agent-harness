@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from harness_core.mapped_runner import NODE_CI_LINES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -29,7 +31,9 @@ def test_pr_checks_the_candidate_sha_and_the_selected_node() -> None:
     assert config["prior"]["if"] == "github.event_name == 'push'"
     assert config["check"]["steps"][1]["with"]["node-version-file"] == ".node-version"
     assert (ROOT / ".node-version").read_text().strip() == "26"
-    assert config["mapped-node"]["strategy"]["matrix"]["node"] == ["22", "24", "26"]
+    assert config["mapped-node"]["strategy"]["matrix"]["node"] == [
+        str(line) for line in NODE_CI_LINES
+    ]
 
 
 @pytest.mark.parametrize(

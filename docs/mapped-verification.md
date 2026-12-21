@@ -60,9 +60,10 @@ execution leave the selection unverified. The ordinary spec reporter still
 supplies test diagnostics.
 
 CI reads the repository's Node line from `.node-version`. The mapped runner
-supports Node 22 from 22.10.0 onward, Node 24 and Node 26. It reports the
-selected executable and version. Under process isolation it counts a pass
-only from the file's own summary. Without isolation it uses completed cases
+requires Node 22.10.0 or later. It reports the executable and version, and
+marks lines outside the CI matrix without refusing them. Missing or malformed
+execution evidence leaves the run unverified. Under process isolation it
+counts a pass only from the file's own summary. Without isolation it uses completed cases
 with source locations. Empty modules and skipped-only files do not qualify.
 Pyright may use its bundled Node independently of this selection.
 
@@ -113,6 +114,7 @@ executable that cannot start reports unavailable_runner and exits 3.
 Checks in other repositories still run. A partial selection never certifies
 the combined result. Reuse requires matching commands, interpreter identity,
 selected test paths and contents, project settings and timeout policy.
+Changing the Node reporter also invalidates earlier Node results.
 Historical receipts remain readable but cannot substitute for these checks.
 
 Pass individual files to `verify-changed` and `land-check`. Both commands
