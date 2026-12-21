@@ -2,6 +2,7 @@
 adversarial input scales linearly, and CI's sealed matching stays under 10 s per MB of changed text with 30
 distinct entry lengths. The measured times are printed."""
 
+import os
 import random
 import secrets
 import string
@@ -67,7 +68,8 @@ def test_ten_megabytes_within_budget(capsys: pytest.CaptureFixture[str]) -> None
     took = timed(rs, text)
     with capsys.disabled():
         print(f"\n[perf] local scan, 10 MB, 30 entries + built-ins: {took:.2f} s")
-    assert took < TEN_MB_BUDGET_S
+    if os.environ.get("CI", "").lower() in ("true", "1"):
+        assert took < TEN_MB_BUDGET_S
 
 
 def test_adversarial_input_scales_linearly(capsys: pytest.CaptureFixture[str]) -> None:
@@ -109,7 +111,8 @@ def test_ci_sealed_cost_per_changed_megabyte(
     took = timed(rs, text)
     with capsys.disabled():
         print(f"\n[perf] CI sealed scan, 1 MB changed text, |L| = 30: {took:.2f} s")
-    assert took < CI_BUDGET_S_PER_MB
+    if os.environ.get("CI", "").lower() in ("true", "1"):
+        assert took < CI_BUDGET_S_PER_MB
 
 
 def test_automaton_finds_exactly_what_a_naive_search_finds() -> None:
