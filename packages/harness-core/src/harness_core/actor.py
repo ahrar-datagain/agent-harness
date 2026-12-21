@@ -1,0 +1,84 @@
+"""Direct identity observations only. No database, contact hints or host lookups."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+_NATIVE = {
+    "CODEX_THREAD_ID": "codex",
+    "CODEX_SESSION_ID": "codex",
+    "CLAUDE_CODE_SESSION_ID": "claude",
+    "ANTIGRAVITY_CONVERSATION_ID": "antigravity",
+}
+
+
+@dataclass(frozen=True)
+class Actor:
+    thread_id: str
+    provider: str
+    steerable: bool
+    # Keep positional construction, equality and logging compatible. A supplied
+    # environment or payload is a snapshot, never re-read from a later process.
+    observed: frozenset[str] | None = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
+
+
+def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
+    """Provider marker names and values, including distinct thread/session IDs."""
+    source = os.environ if env is None else env
+    return tuple(
+        (key, value) for key in _NATIVE if (value := source.get(key, "").strip())
+    )
+
+
+def current_actor(
+    env: Mapping[str, str] | None = None, *, session_id: object = None
+) -> Actor:
+    """Choose one write ID and retain every co-present ID for compatibility reads."""
+    source = os.environ if env is None else env
+    host = source.get("T3CODE_THREAD_ID", "").strip()
+    markers = native_markers(source)
+    payload = session_id.strip() if isinstance(session_id, str) else ""
+    observed = frozenset(v for v in (host, payload, *(v for _, v in markers)) if v)
+    if not observed:
+        return Actor(f"shell:{os.getpid()}", "shell", False, observed=frozenset())
+    # Provider selection is independent of whether the T3 ID was supplied.
+    native = next(
+        (
+            (provider, value)
+            for provider in ("antigravity", "codex", "claude")
+            for key, value in markers
+            if _NATIVE[key] == provider
+        ),
+        None,
+    )
+    provider, preferred = native or ("t3" if host else "agent", payload)
+    return Actor(
+        host or preferred,
+        provider,
+        bool(host),
+        observed=observed if env is not None or payload else None,
+    )
+
+
+def actor_ids(actor: Actor) -> frozenset[str]:
+    """Only expand manually constructed actors if the supplied ID matches the caller."""
+    observed = actor.observed
+    if observed is None:
+        observed = current_actor(os.environ).observed
+    if observed and actor.thread_id in observed:
+        return observed
+    return frozenset((actor.thread_id,))
+
+
+def owns_thread(actor: Actor, thread_id: str) -> bool:
+    """Use actor_ids once outside a loop when comparing many owners."""
+    return thread_id in actor_ids(actor)
+
+
+def owner_ids(thread_id: str) -> frozenset[str]:
+    """Expand a stored owner only if it identifies the current actor."""
+    return actor_ids(Actor(thread_id, "agent", False))

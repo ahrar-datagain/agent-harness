@@ -26,6 +26,11 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import files, paths
+from harness_core.actor import Actor as Actor
+from harness_core.actor import actor_ids as actor_ids
+from harness_core.actor import current_actor as current_actor
+from harness_core.actor import owner_ids as owner_ids
+from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
 
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
@@ -89,13 +94,6 @@ CREATE INDEX IF NOT EXISTS claims_by_expiry ON claims(updated_at);
 
 
 @dataclass(frozen=True)
-class Actor:
-    thread_id: str
-    provider: str
-    steerable: bool
-
-
-@dataclass(frozen=True)
 class DirtyEntry:
     path: str
     repo: str
@@ -133,53 +131,6 @@ class ScratchWarning:
     age_hours: float
 
 
-def current_actor(
-    env: Mapping[str, str] | None = None,
-    *,
-    session_id: object = None,
-) -> Actor:
-    """Resolve a direct, human-readable session/thread ID (preferring T3CODE_THREAD_ID)."""
-    e = os.environ if env is None else env
-    t3 = e.get("T3CODE_THREAD_ID", "").strip()
-    if t3:
-        provider = _infer_provider(e)
-        return Actor(thread_id=t3, provider=provider, steerable=True)
-    for key, provider in (
-        ("CODEX_THREAD_ID", "codex"),
-        ("CODEX_SESSION_ID", "codex"),
-        ("CLAUDE_CODE_SESSION_ID", "claude"),
-        ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
-    ):
-        val = e.get(key, "").strip()
-        if val:
-            return Actor(thread_id=val, provider=provider, steerable=False)
-    if isinstance(session_id, str) and session_id.strip():
-        return Actor(thread_id=session_id.strip(), provider="agent", steerable=False)
-    return Actor(thread_id=f"shell:{os.getpid()}", provider="shell", steerable=False)
-
-
-def actor_ids(actor: Actor) -> frozenset[str]:
-    """Equivalent current IDs from this process only, never infer peers from a workspace."""
-    native = current_actor({**os.environ, "T3CODE_THREAD_ID": ""})
-    ids = {os.environ.get("T3CODE_THREAD_ID", "").strip()}
-    if native.provider != "shell":
-        ids.add(native.thread_id)
-    if native.provider == "codex":
-        ids.add(os.environ.get("CODEX_SESSION_ID", "").strip())
-    ids.discard("")
-    return frozenset(ids if actor.thread_id in ids else (actor.thread_id,))
-
-
-def owns_thread(actor: Actor, thread_id: str) -> bool:
-    """Use actor_ids once outside a loop when comparing many owners."""
-    return thread_id in actor_ids(actor)
-
-
-def owner_ids(thread_id: str) -> frozenset[str]:
-    """Expand a stored owner only if it identifies the current actor."""
-    return actor_ids(Actor(thread_id, "agent", False))
-
-
 def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[str]:
     """One path per logical claim even if both the CLI and a hook recorded it."""
     return sorted({c.path for c in claims if c.thread_id in owners})
@@ -208,16 +159,6 @@ def remember_message_target(
             WHERE EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value)""",
             (actor.thread_id, json.dumps(sorted(native))),
         )
-
-
-def _infer_provider(env: Mapping[str, str]) -> str:
-    if env.get("ANTIGRAVITY_CONVERSATION_ID"):
-        return "antigravity"
-    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
-        return "codex"
-    if env.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude"
-    return "t3"
 
 
 def _main_repo_from_gitdir(repo: Path) -> Path | None:
@@ -601,7 +542,7 @@ def _record_thread_workspace(
 
 def release_thread_everywhere(
     config: paths.HarnessPaths,
-    thread_id: str,
+    thread_id: str | Actor,
     *,
     extra_workspace: Path | None = None,
     state: Path | None = None,
@@ -609,7 +550,7 @@ def release_thread_everywhere(
     """Close each workspace once, including indexes left by native hooks."""
     from harness_core.errors import render
 
-    ids = owner_ids(thread_id)
+    ids = actor_ids(thread_id) if isinstance(thread_id, Actor) else owner_ids(thread_id)
     workspaces: set[Path] = set()
     indexes: list[Path] = []
     for tid in ids:
@@ -2409,7 +2350,7 @@ def context(
     if event == "SessionEnd":
         from harness_core import watchdog as watchdog_mod
 
-        release_thread_everywhere(cfg, actor.thread_id, extra_workspace=ws, state=state)
+        release_thread_everywhere(cfg, actor, extra_workspace=ws, state=state)
         for tid in actor_ids(actor):
             watchdog_mod.clear_thread(cfg, tid)
         _session_end_hygiene(cfg, ws)
