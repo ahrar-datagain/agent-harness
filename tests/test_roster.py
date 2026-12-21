@@ -272,21 +272,82 @@ def test_usage_is_separate_and_instance_scoped(home: Path, capsys: Capture) -> N
     assert "OMITTED_METADATA" not in text and "west" not in text
 
 
-def test_stale_is_explicit_and_overridable(home: Path, capsys: Capture) -> None:
+def test_stale_warns_for_inventory_and_resolve_without_hiding_clamp(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(
+        home,
+        model("sky-1", "effort", "high", isDefault=True),
+        model("reef-2"),
+        checkedAt=stamp(25),
+        usageLimits={"checkedAt": stamp(), "windows": []},
+    )
+    args = ("resolve", "north/default", "--effort", "max")
+    result = cli(capsys, *args)
+    assert result["target"] == {
+        "providerInstanceId": "north",
+        "model": "sky-1",
+        "options": {"effort": "high"},
+    }
+    assert result["age_seconds"] >= 90000 and result["max_age_hours"] == 24
+    assert not result["age_enforced"]
+    stale, clamp = result["warnings"]
+    assert all(
+        word in stale for word in ("north", "25h", "stale", "Refresh provider status")
+    )
+    assert "max" in clamp and "high" in clamp
+    listed = cli(capsys)["providers"][0]
+    assert listed["warnings"] == [stale] and len(listed["lines"]) == 2
+    for cmd in ([], list(args)):
+        assert harness_cli.main(["roster", *cmd]) == 0
+        text = capsys.readouterr().out
+        assert text.count("Refresh provider status") == 1 and "sky-1" in text
+    unresolved = cli(capsys, "resolve", "north/unknown", rc=1)
+    assert unresolved["code"] == "line_not_found" and unresolved["warnings"] == [stale]
+    snapshot(home, model("sky-2", isDefault=True))
+    assert cli(capsys, "resolve", "north/default")["warnings"] == []
+
+
+def test_explicit_age_limit_fails_even_when_equal_to_default(
+    home: Path, capsys: Capture
+) -> None:
     snapshot(
         home,
         model("sky-1"),
         checkedAt=stamp(25),
         usageLimits={"checkedAt": stamp(), "windows": []},
     )
-    stale = cli(capsys, "resolve", "north/sky", rc=1)
+    stale = cli(capsys, "resolve", "north/sky", "--max-age-hours", "24", rc=1)
+    assert stale["age_enforced"]
     assert stale["code"] == "catalog_stale" and stale["age_seconds"] >= 90000
     assert stale["candidates"] == ["sky"] and stale["hint"] and not stale.get("target")
-    assert harness_cli.main(["roster"]) == 1
+    assert harness_cli.main(["roster", "--max-age-hours", "24"]) == 1
     text = capsys.readouterr().out
     assert "sky" in text and "sky-1" not in text and "stale" in text and "24" in text
     assert cli(capsys, "--max-age-hours", "26")["ok"]
     assert cli(capsys, "resolve", "north/sky", "--max-age-hours", "26")["ok"]
+    snapshot(home, model("sky-1"), checkedAt=stamp(2))
+    assert (
+        cli(capsys, "resolve", "north/sky", "--max-age-hours", "1", rc=1)["code"]
+        == "catalog_stale"
+    )
+    assert not cli(capsys, "resolve", "north/sky")["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"enabled": False}, "provider_disabled"),
+        ({"models": []}, "catalog_empty"),
+        ({"models": [None]}, "catalog_invalid"),
+    ],
+)
+def test_old_invalid_and_disabled_snapshots_stay_unusable(
+    home: Path, capsys: Capture, changes: Row, code: str
+) -> None:
+    snapshot(home, model("sky-1"), checkedAt=stamp(50), **changes)
+    refused = cli(capsys, "resolve", "north/sky", rc=1)
+    assert refused["code"] == code and not refused.get("target")
 
 
 @pytest.mark.parametrize(
@@ -417,10 +478,12 @@ def test_snapshot_boundaries_and_same_instance_in_two_homes(home: Path) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(read, [home, sibling])) == ["sky-0", "sky-1"]
+    assert Catalog(home=home, now=now, max_age_hours=24).resolve("north", "sky")["ok"]
+    assert not Catalog(home=home, now=now).resolve("north", "sky")["warnings"]
+    later = now + timedelta(microseconds=1)
+    assert Catalog(home=home, now=later).resolve("north", "sky")["warnings"]
     assert (
-        Catalog(home=home, now=now + timedelta(microseconds=1)).resolve("north", "sky")[
-            "code"
-        ]
+        Catalog(home=home, now=later, max_age_hours=24).resolve("north", "sky")["code"]
         == "catalog_stale"
     )
     configure(home, north={"driver": "lab", "enabled": False})
@@ -481,4 +544,6 @@ def test_help_discovers_roster_and_override(capsys: Capture) -> None:
     assert harness_cli.main(["--help"]) == 0
     assert "roster" in capsys.readouterr().out
     assert harness_cli.main(["roster", "--help"]) == 0
-    assert "--max-age-hours" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "--max-age-hours" in help_text
+    assert "Codex" in help_text and "demand" in help_text and "24" in help_text

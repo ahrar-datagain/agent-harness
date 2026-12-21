@@ -25,7 +25,7 @@ _TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
 _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
 _EFFORT_IDS = {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
 _TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-_REFRESH = "Check the provider and refresh its models in T3, then retry."
+_REFRESH = "In T3, open Settings → Providers and select Refresh provider status."
 _CHOOSE = "Choose a listed selector or check the provider in T3 if none are available."
 _SETTINGS = "Check T3CODE_HOME and the provider settings in T3."
 type Report = dict[str, Any]
@@ -222,10 +222,11 @@ def _apply_effort(model: _Model, requested: str) -> str | None:
 @dataclass
 class _Provider:
     instance: str
-    limit: int
+    limit: int | None
     age: int | None = None
     checked_at: str | None = None
     problem: Report | None = None
+    warnings: list[str] = field(default_factory=list[str])
     usage: Report | None = None
     lines: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
@@ -255,10 +256,16 @@ class _Provider:
                 "Check the local clock and refresh T3.",
                 self.selectors,
             )
-        elif elapsed > self.limit * 3600:
-            self.problem = _error("catalog_stale", _REFRESH, self.selectors)
         elif not models:
             self.problem = _error("catalog_empty", _REFRESH)
+        elif self.limit is not None:
+            if elapsed > self.limit * 3600:
+                self.problem = _error("catalog_stale", _REFRESH, self.selectors)
+        elif elapsed > DEFAULT_MAX_AGE_HOURS * 3600:
+            self.warnings.append(
+                f"{self.instance} catalog is stale ({self.age // 3600}h "
+                f"{self.age // 60 % 60}m old). {_REFRESH}"
+            )
         try:
             self.usage = _usage(obj.get("usageLimits"), now)
         except ValueError, OverflowError:
@@ -269,7 +276,10 @@ class _Provider:
             "providerInstanceId": self.instance,
             "age_seconds": self.age,
             "checked_at": self.checked_at,
-            "max_age_hours": self.limit,
+            "max_age_hours": self.limit
+            if self.limit is not None
+            else DEFAULT_MAX_AGE_HOURS,
+            "age_enforced": self.limit is not None,
         }
 
     def _matches(self, line: str) -> tuple[list[_Model], str]:
@@ -367,6 +377,7 @@ class _Provider:
             | {
                 "lines": rows,
                 "usage": self.usage,
+                "warnings": self.warnings,
                 "ok": all(row["ok"] for row in rows)
                 and not (self.usage and "code" in self.usage),
             }
@@ -404,7 +415,7 @@ def _settings(home: Path) -> dict[str, str | None]:
 
 
 def _provider(
-    home: Path, instance: str, driver: str, limit: int, now: datetime
+    home: Path, instance: str, driver: str, limit: int | None, now: datetime
 ) -> _Provider:
     provider = _Provider(instance, limit)
     try:
@@ -437,7 +448,7 @@ class Catalog:
         self,
         *,
         home: Path | None = None,
-        max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
+        max_age_hours: int | None = None,
         now: datetime | None = None,
     ):
         self.now = now or datetime.now(UTC)
@@ -491,7 +502,15 @@ class Catalog:
         # Listing already shows the other lines. Avoid repeating them for each bad row.
         if not result["ok"] and not provider.problem:
             result["candidates"] = list(provider.selectors)
-        return provider.metadata() | {"line": line, "requested_effort": effort} | result
+        return (
+            provider.metadata()
+            | result
+            | {
+                "line": line,
+                "requested_effort": effort,
+                "warnings": provider.warnings + result.get("warnings", []),
+            }
+        )
 
     def roster(self) -> Report:
         providers = [

@@ -51,7 +51,8 @@ def _usage(usage: Report | None) -> str:
 
 
 def _header(row: Report) -> str:
-    return f"{row['providerInstanceId']} · catalog age {_age(row['age_seconds'])} (limit {row['max_age_hours']}h)"
+    policy = "limit" if row["age_enforced"] else "warn after"
+    return f"{row['providerInstanceId']} · catalog age {_age(row['age_seconds'])} ({policy} {row['max_age_hours']}h)"
 
 
 def _line(row: Report) -> str:
@@ -70,6 +71,8 @@ def _render(result: Report) -> None:
             print(_problem(result))
         for provider in result["providers"]:
             print(f"{_header(provider)} · {_usage(provider['usage'])}")
+            for warning in provider["warnings"]:
+                print("  Warning:", warning)
             if provider.get("code"):
                 print("  " + _problem(provider))
             for line in provider["lines"]:
@@ -77,20 +80,23 @@ def _render(result: Report) -> None:
         return
     if "providerInstanceId" in result:
         print(_header(result))
+    for warning in result.get("warnings", []):
+        print("Warning:", warning)
     if not result["ok"]:
         print(_problem(result))
         if result.get("efforts"):
             print("Offered efforts", ", ".join(result["efforts"]))
         return
     print(f"{_line(result)} · via {result['matched_via']}")
-    for warning in result["warnings"]:
-        print("Warning:", warning)
     print(json.dumps(result["target"]))
 
 
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="harness roster", description=__doc__, allow_abbrev=False
+        prog="harness roster",
+        description=__doc__,
+        allow_abbrev=False,
+        epilog="T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve"])
     parser.add_argument("selector", nargs="?", metavar="INSTANCE/LINE")
@@ -98,12 +104,12 @@ def run(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--max-age-hours",
         type=int,
-        default=catalog.DEFAULT_MAX_AGE_HOURS,
-        help="Maximum catalog age in hours (default %(default)s)",
+        help=f"Reject catalogs older than N hours. By default, warn after {catalog.DEFAULT_MAX_AGE_HOURS} hours.",
+        metavar="N",
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if args.max_age_hours <= 0:
+    if args.max_age_hours is not None and args.max_age_hours <= 0:
         parser.error("--max-age-hours must be a positive integer")
     if args.command:
         instance, _, line = (args.selector or "").partition("/")
