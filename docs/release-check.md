@@ -39,8 +39,11 @@ Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
 
-Wait for green pull request checks, fast-forward main to the same commit,
-then delete the temporary branch. Install only that verified commit.
+Push the checked commit to a temporary branch and open a pull request
+against `main`. CI runs every check on that exact commit. When the checks
+are green, fast-forward `main` to the same commit and delete the branch.
+The push to `main` then reuses the pull request's result instead of running
+the suite again. Install only that verified commit.
 
 ## Refresh installed hooks
 

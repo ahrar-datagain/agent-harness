@@ -76,5 +76,5 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Wait for green PR checks, fast-forward main to that exact SHA, then delete the temporary branch.
+5. Push the gated commit to a temporary branch and open a pull request against `main`. When its checks are green, fast-forward `main` to that exact commit and delete the branch. Install only from that commit.
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
