@@ -141,9 +141,12 @@ The board never refreshes the ledger. A host without T3 gets a single availabili
 column. No host database or provider cache is queried.
 
 JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
-`unknowns` and `unknown_count`. Follow a unit's tip through its repository's
-`graph` to enumerate its unmerged commits. Each unknown names its scope,
-field and reason. Missing evidence is a successful observation (exit 0).
+`unknowns` and `unknown_count`. Each source reports its `tip`, `tree`,
+`ahead` count and `based_on_main` when known. The board keeps the commit
+graph internal. To list the commits outside the sampled integration line,
+run `git rev-list <tip> ^<head>` in that repository using the unit's `tip`
+and the repository header's `head`. Each unknown names its scope, field
+and reason. Missing evidence is a successful observation (exit 0).
 No usable inventory exits 1 and invalid usage exits 2. Version 1 excludes
 pull request and CI state, hand-in cards, owner holds and active rulings.
 

@@ -188,7 +188,6 @@ def _inventory(
         ahead=None,
         behind=None,
         checkout=None,
-        graph={},
     )
     board.repos.append(header)
     controls = merge_preview.GitControls(repo)
@@ -326,7 +325,6 @@ def _inventory(
     if not base or shallow:
         return pinned
     graph = _graph(repo, base, set(by_tip))
-    header["graph"] = graph
     histories = {tip: _history(graph, tip, base) for tip in by_tip}
     diverged = {
         tip for tip, (history, based) in histories.items() if history and not based

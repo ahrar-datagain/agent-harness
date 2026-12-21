@@ -495,6 +495,32 @@ def test_merge_framing() -> None:
             merge_preview.parse_previews(raw, 2)
 
 
+def test_json_summarizes_history(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init(tmp_path / "repo")
+    base = git(repo, "rev-parse", "main")
+    sizes: list[int] = []
+    for depth in (2, 400):
+        data = "".join(
+            "commit refs/heads/topic\n"
+            "committer Fixture <fixture@example.invalid> 1700000000 +0000\ndata 3\nnew\n"
+            + (f"from {base}\n" if i == 0 else "")
+            + f"M 100644 inline a\ndata {len(str(i))}\n{i}\n\n"
+            for i in range(depth)
+        )
+        git(repo, "fast-import", "--quiet", data=data)
+        report = observe(repo, capsys)
+        (unit,) = report["units"]
+        assert report["repos"][0]["head"] == base
+        assert unit["tip"] == git(repo, "rev-parse", "topic")
+        assert unit["tree"] == git(repo, "rev-parse", "topic^{tree}")
+        assert unit["ahead"] == depth and unit["based_on_main"]
+        sizes.append(len(json.dumps(report)))
+    # Only the two extra digits in the ahead count grow with this history.
+    assert sizes[1] == sizes[0] + 2
+
+
 def populate(repo: Path, count: int) -> None:
     base = git(repo, "rev-parse", "main^")
     data = "".join(
