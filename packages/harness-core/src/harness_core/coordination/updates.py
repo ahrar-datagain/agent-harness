@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from . import focus
 from .store import Doc, Store, actor_for_thread, key, positive, require
 from .view import View, when
 
@@ -618,7 +619,7 @@ def coverage(v: View, rows: list[Doc] | None = None) -> Doc:
     shared: dict[str, Doc] = {}
     reported = paused = returned = pending = 0
     for row in rows:
-        if row["status"] in ("cancelled", "verified"):
+        if not focus.is_open(row):
             continue
         pending += len(row["job_ids"])
         paused += row["status"] == "paused"

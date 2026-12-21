@@ -18,6 +18,7 @@ from harness_core.coordination import (
     commands,
     delivery,
     engine,
+    focus,
     intake,
     threads,
     updates,
@@ -590,9 +591,7 @@ def run(argv: Sequence[str]) -> int:
                 v = View(store, db, who, operator=args.operator)
                 meta = v.overview()
                 open_rows = v.active_rows(0, 200, True)
-                active_tasks = [
-                    r for r in open_rows if r["status"] not in ("verified", "cancelled")
-                ]
+                active_tasks = [r for r in open_rows if focus.is_open(r)]
                 claims = {r["id"]: r["claims"] for r in active_tasks if r["claims"]}
                 pending_outbox = db.execute(
                     "SELECT count(*) FROM outbox WHERE status IN ('ready','deferred','queued','uncertain')"

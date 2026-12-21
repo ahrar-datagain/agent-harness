@@ -10,8 +10,12 @@ graph still validates every returned result. No notification is required.
 from __future__ import annotations
 
 import sqlite3
+from typing import TYPE_CHECKING, Literal
 
-from .store import canonical
+from .store import Doc, canonical
+
+if TYPE_CHECKING:
+    from .view import View
 
 SCHEMA = (
     "ALTER TABLE tasks ADD COLUMN settled INTEGER NOT NULL DEFAULT 0",
@@ -141,27 +145,84 @@ def review(db: sqlite3.Connection, name: str, seq: int) -> None:
         )
 
 
-def active(sql: str, wide: bool, *, due: bool = False, complete: bool = False) -> str:
-    """Bound each sorted arm before combining the active and reopened pages."""
-    order = "due,id" if due else "created"
-    limit = "" if complete else " LIMIT :limit"
+def is_open(row: Doc) -> bool:
+    """Final board decision, after current evidence, prerequisites and holds."""
+    return row["status"] not in ("verified", "cancelled")
 
-    def arm(role: str) -> str:
+
+def active(
+    wide: bool,
+    *,
+    window: Literal["created", "due", "newest", "recent"] = "created",
+    complete: bool = False,
+    indexed: bool = True,
+    owner_only: bool = False,
+) -> str:
+    """Bound each arm before merging a page, or seek the caller's recent(target) keys."""
+    roles = ("owner",) if owner_only else ("",) if wide else ("owner", "reviewer")
+    due = window == "due"
+    recent_only = window == "recent"
+    sort = "due,id" if due else "created DESC" if window == "newest" else "created"
+    fields = "due,id" if due else "id,created"
+    # Complete readers either aggregate or order the final rows themselves.
+    page = "" if complete or recent_only else f" ORDER BY {sort} LIMIT :limit"
+    tasks = "recent r CROSS JOIN tasks ON id=r.target" if recent_only else "tasks"
+
+    def seek(name: str) -> str:
+        if due:
+            return f"due IS NOT NULL AND (due,{name})>(:floor,:id) AND due<=:ceiling"
+        return "created>:after"
+
+    arms: list[str] = []
+    for role in roles:
         scope = f"{role}=:actor AND " if role else ""
+        unfinished = "settled=0 AND " if indexed else ""
+        arms.append(f"""SELECT * FROM (SELECT {fields} FROM {tasks}
+            WHERE {scope}{unfinished}cancelled=0 AND {seek("id")}{page})""")
+        if not indexed:
+            continue
         index = "awake_" + (role + "_" if role else "") + ("due" if due else "created")
-        where = (
-            "due IS NOT NULL AND (due,task)>(:floor,:id) AND due<=:ceiling"
-            if due
-            else "created>:after"
+        watches = (
+            "recent r CROSS JOIN watched w ON w.task=r.target"
+            if recent_only
+            else f"watched w INDEXED BY {index}"
         )
-        # Put task first in the DISTINCT projection. Identical DISTINCT
-        # and ORDER BY lists make SQLite group the entire fan-out before
-        # limiting. This shape lets it stop at the current page per edition.
-        fields = "task AS id,due" if due else "task AS id,created"
-        project = "due,id" if due else "id,created"
-        return f"""SELECT {project} FROM (SELECT DISTINCT {fields} FROM watched INDEXED BY {index}
-            WHERE epoch IN (SELECT epoch FROM invalidated) AND {scope}{where}
-            ORDER BY {order}{limit})"""
+        # A pass subscribes only while settled. Check current role and cancellation
+        # at the task too. Multiple retired editions still yield one key.
+        current = f"AND t.{role}=:actor" if role else ""
+        # Put task first in DISTINCT. Matching DISTINCT and ORDER BY lists make
+        # SQLite group the entire fan-out before limiting a deadline page.
+        # LIMIT 1 keeps the PK recheck from becoming a join that sorts every
+        # subscriber before the page cut (test_coordination_cost).
+        key = "due" if due else "created"
+        arms.append(f"""SELECT {fields} FROM (
+            SELECT DISTINCT task AS id,{key} FROM {watches}
+            WHERE epoch IN (SELECT epoch FROM invalidated) AND {scope}{seek("task")}
+              AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=w.task AND t.settled=1
+                  AND t.cancelled=0 {current} LIMIT 1)
+            {page})""")
+    return " UNION ALL ".join(arms) + page
 
-    reopened = arm("") if wide else arm("owner") + " UNION ALL " + arm("reviewer")
-    return f"SELECT * FROM ({sql}) UNION ALL {reopened} ORDER BY {order}{limit}"
+
+def open_tasks(v: View, *, owner: str | None = None) -> tuple[str, Doc]:
+    """Workspace identity query for aggregate and privileged readers in this snapshot.
+
+    An invalidated subscription witnesses a change *after* the pass. Ordinary
+    unfinished rows without an independent pass cannot be verified either.
+    Other passes (notably live pins and their dependents) need the board's
+    actual status. Validate those together, without hydrating all open work.
+    """
+    indexed = bool(v.meta["workflows"])
+    params: Doc = {"after": 0, "actor": owner}
+    scope = "t.owner=:actor AND " if owner is not None else ""
+    unfinished = "t.settled=0 AND " if indexed else ""
+    check = f"""SELECT t.id FROM tasks t CROSS JOIN proofs p ON p.task=t.id
+        WHERE {scope}{unfinished}t.cancelled=0 AND p.verdict='pass'
+          AND p.judge IS NOT NULL AND p.author=t.owner AND p.version>=t.seq"""
+    params["closed"] = canonical(v.closed_candidates(check, params))
+    keys = active(True, complete=True, indexed=indexed, owner_only=owner is not None)
+    return (
+        f"""SELECT id, created FROM ({keys})
+            WHERE id NOT IN (SELECT value FROM json_each(:closed))""",
+        params,
+    )

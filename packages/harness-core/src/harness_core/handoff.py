@@ -275,6 +275,7 @@ def _tasks(cfg: paths.HarnessPaths, ws: Path) -> list[Row]:
 
 
 def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[Row]:
+    from harness_core.coordination import focus
     from harness_core.coordination.store import Store, session
     from harness_core.coordination.view import View
 
@@ -286,6 +287,7 @@ def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[R
         view = View(store, db, principal)
         if not view.wide:
             raise HarnessError("handoff_team_scope_unavailable")
+        keys, params = focus.open_tasks(view)
         # Use the team principal for authorization. Do not copy private notes or job payloads.
         return [
             {
@@ -298,7 +300,8 @@ def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[R
                 else "",
             }
             for r in db.execute(
-                "SELECT id,owner FROM tasks WHERE settled=0 AND cancelled=0 ORDER BY created"
+                f"SELECT a.id,t.owner FROM ({keys}) a CROSS JOIN tasks t ON t.id=a.id ORDER BY a.created",
+                params,
             )
         ]
 

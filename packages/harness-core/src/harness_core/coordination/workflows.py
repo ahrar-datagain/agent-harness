@@ -481,7 +481,7 @@ def transfer(report: Doc) -> Doc:
     """
     obligations: list[Doc] = []
     for t in report["tasks"]:
-        if t["status"] in ("verified", "cancelled") and not t["pending"]:
+        if not focus.is_open(t) and not t["pending"]:
             continue
         obligations.append(
             {

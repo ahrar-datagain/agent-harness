@@ -1080,20 +1080,24 @@ def _read_team_context(
     db_file = config.state / "teams" / workspace_id(workspace) / "work.sqlite3"
     if not db_file.is_file():
         return None
+    from harness_core.coordination import focus
+    from harness_core.coordination.store import Store
+    from harness_core.coordination.view import View
+
     try:
-        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True, timeout=1.0)
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
         return None
     try:
-        proj = conn.execute(
-            "SELECT name, generation, delivery, routing FROM project"
-        ).fetchone()
-        if proj is None:
-            return None
-        open_tasks = conn.execute(
-            "SELECT COUNT(*) FROM tasks WHERE cancelled=0 AND settled=0"
-        ).fetchone()[0]
+        conn.execute("BEGIN")
+        # A workspace aggregate, without assuming the session has a team role.
+        view = View(Store(config, canonical_workspace(workspace)), conn, "")
+        proj = view.meta
+        keys, params = focus.open_tasks(view)
+        open_tasks = conn.execute(f"SELECT count(*) FROM ({keys})", params).fetchone()[
+            0
+        ]
         topics = [
             {
                 "id": str(r["id"]),
@@ -1114,7 +1118,7 @@ def _read_team_context(
             "open_tasks": int(open_tasks),
             "decisions": topics,
         }
-    except sqlite3.Error:
+    except sqlite3.Error, HarnessError, OSError, TypeError, ValueError, KeyError:
         return None
     finally:
         conn.close()

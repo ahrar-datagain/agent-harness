@@ -69,13 +69,13 @@ def _lead(v: View, generation: int) -> None:
 
 def busy(v: View) -> bool:
     """Seek one current responsibility. The number of old messages is irrelevant."""
+    tasks, params = focus.open_tasks(v, owner=v.meta["lead"])
     return bool(
         v.db.execute(
-            """SELECT 1 FROM tasks t INDEXED BY active_owned
-        LEFT JOIN mandates m ON m.task=t.id LEFT JOIN proofs p ON p.task=t.id
-        WHERE t.owner=? AND t.settled=0 AND t.cancelled=0 AND t.hold IS NULL
-          AND m.cadence IS NULL AND (p.verdict IS NOT 'pass' OR p.version!=t.seq OR p.author!=t.owner) LIMIT 1""",
-            (v.meta["lead"],),
+            f"""SELECT 1 FROM ({tasks}) a CROSS JOIN tasks t ON t.id=a.id
+            LEFT JOIN mandates m ON m.task=t.id
+            WHERE t.hold IS NULL AND m.cadence IS NULL LIMIT 1""",
+            params,
         ).fetchone()
     )
 

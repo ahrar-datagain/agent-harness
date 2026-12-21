@@ -13,11 +13,9 @@ from .board import STEPS
 from .store import Doc, key, positive, require
 from .view import View, when
 
-CLOSED = ("verified", "cancelled")
-
 
 def gaps(t: Doc, meta: Doc) -> list[str]:
-    if t["status"] in CLOSED:
+    if not focus.is_open(t):
         return []
     flags: list[str] = []
     if t["overdue"]:
@@ -54,7 +52,7 @@ def gaps(t: Doc, meta: Doc) -> list[str]:
 
 
 def summary(rows: list[Doc], meta: Doc) -> Doc:
-    open_tasks = [t for t in rows if t["status"] not in CLOSED]
+    open_tasks = [t for t in rows if focus.is_open(t)]
     return {
         "scope": "visible_tasks_on_this_page",
         "total": len(rows),
@@ -132,32 +130,33 @@ def assignments(v: View, *, since: int | None = None, limit: int = 50) -> Doc:
     head = v.meta["updated"]
     start = max(0, head - 50, since or 0)
     window = v.db.execute(
-        """WITH recent AS MATERIALIZED (
+        f"""WITH recent AS MATERIALIZED (
       SELECT target,max(seq) changed FROM events WHERE seq>:start AND seq<=:head
         AND kind IN ('assign','bind','plan','work','correct','reference','pause','resume','return','renew',
             'submit','review','challenge','answer','resolve','ticket')
         GROUP BY target
-    ), mine AS (
-      SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_owned
-        WHERE owner=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
-      UNION ALL SELECT * FROM (SELECT id,created FROM tasks INDEXED BY active_reviewed
-        WHERE reviewer=:me AND settled=0 AND cancelled=0 ORDER BY created DESC LIMIT :take)
-      UNION ALL SELECT * FROM (SELECT DISTINCT task AS id,created FROM watched INDEXED BY awake_owner_created
-        WHERE epoch IN (SELECT epoch FROM invalidated) AND owner=:me ORDER BY created DESC LIMIT :take)
-      UNION ALL SELECT * FROM (SELECT DISTINCT task AS id,created FROM watched INDEXED BY awake_reviewer_created
-        WHERE epoch IN (SELECT epoch FROM invalidated) AND reviewer=:me ORDER BY created DESC LIMIT :take)
-      UNION ALL SELECT t.id,t.created FROM recent r CROSS JOIN tasks t ON t.id=r.target
-        WHERE (t.owner=:me OR t.reviewer=:me) AND t.cancelled=0 AND (t.settled=0 OR EXISTS(
-            SELECT 1 FROM watched w JOIN invalidated i ON i.epoch=w.epoch WHERE w.task=t.id))
-    ) SELECT id FROM mine LEFT JOIN recent ON target=id GROUP BY id
-     ORDER BY coalesce(max(changed),0) DESC, max(created) DESC LIMIT :take""",
-        {"start": start, "head": head, "me": v.actor, "take": positive(limit) + 1},
+    ), mine(id,created,on_page) AS (
+      SELECT id,created,1 FROM ({focus.active(False, window="newest")})
+      UNION ALL SELECT id,created,0 FROM ({focus.active(False, window="recent")})
+    ) SELECT id,max(on_page) FROM mine LEFT JOIN recent ON target=id GROUP BY id
+     ORDER BY coalesce(max(changed),0) DESC, max(created) DESC""",
+        {
+            "start": start,
+            "head": head,
+            "actor": v.actor,
+            "after": 0,
+            "limit": positive(limit) + 1,
+        },
     ).fetchall()
-    ids = [x[0] for x in window[:limit]]
+    # The recent override adds at most one event window. Filter before
+    # truncation so a recent pass cannot crowd out an older assignment.
+    ids = [x[0] for x in window]
     records = {t["id"]: t for t in v.selected(ids)}
     items: list[Doc] = []
     for name in ids:
         t = records[name]
+        if not focus.is_open(t):
+            continue
         role = "owner" if t["owner"] == v.actor else "reviewer"
         items.append(
             {
@@ -172,8 +171,10 @@ def assignments(v: View, *, since: int | None = None, limit: int = 50) -> Doc:
         "generation": v.meta["generation"],
         "position": head,
         "current": v.current(),
-        "assignments": items,
-        "more": len(window) > limit or (since is not None and since < start),
+        "assignments": items[:limit],
+        "more": len(items) > limit
+        or sum(row[1] for row in window) > limit
+        or (since is not None and since < start),
         "next": "Use team refresh TASK to select. Check team catch-up and inbox for all work, including reopened results.",
     }
 
@@ -186,7 +187,7 @@ def catch_up(v: View, after: int, limit: int, position: int | None = None) -> Do
         **meta,
         "health": page["health"],
         "current": page["current"],
-        "work": [concise(t, meta) for t in rows if t["status"] not in CLOSED],
+        "work": [concise(t, meta) for t in rows],
         "next": page["next"],
     }
 
@@ -262,28 +263,7 @@ def due_window(
         "limit": limit,
     }
 
-    def arm(role: str | None) -> str:
-        condition = f"{role}=:actor AND " if role else ""
-        if v.meta["workflows"]:
-            condition += "settled=0 AND "
-        return (
-            """SELECT * FROM (SELECT due,id FROM tasks WHERE """
-            + condition
-            + """
-           due IS NOT NULL AND cancelled=0 AND (due,id)>(:floor,:id)
-           AND due<=:ceiling ORDER BY due,id LIMIT :limit)"""
-        )
-
-    sql = (
-        arm(None)
-        if v.wide
-        else arm("owner")
-        + " UNION ALL "
-        + arm("reviewer")
-        + " ORDER BY due,id LIMIT :limit"
-    )
-    if v.meta["workflows"]:
-        sql = focus.active(sql, v.wide, due=True)
+    sql = focus.active(v.wide, window="due", indexed=v.meta["workflows"])
     return [(row["due"], row["id"]) for row in v.db.execute(sql, params)]
 
 
@@ -310,7 +290,7 @@ def deadlines(
     alerts: list[Doc] = []
     for due, name in page[:limit]:
         t = scoped[name]
-        if t["status"] in CLOSED:
+        if not focus.is_open(t):
             continue
         alerts.append(
             {

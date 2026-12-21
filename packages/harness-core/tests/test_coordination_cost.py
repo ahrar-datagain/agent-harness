@@ -384,6 +384,108 @@ def test_closed_history_does_not_hide_the_first_overdue_work(tmp_path: Path) -> 
             assert len({item["id"] for item in due}) == len(due)
 
 
+def test_recent_assignment_does_not_bypass_the_active_index(tmp_path: Path) -> None:
+    from harness_core.coordination import attention
+
+    root = tmp_path / "work"
+    root.mkdir()
+    store = Store(paths.resolve({"HOME": str(tmp_path)}), root)
+    commands.initialize(store, LEAD, name="example")
+    engine.execute(
+        store,
+        LEAD,
+        dict(
+            op="work",
+            id="recent",
+            generation=1,
+            request="new",
+            owner=WRITER,
+            objective="Inspect",
+            done_when="Checked",
+        ),
+    )
+    with store.open(write=True) as db:
+        # Older settled-only row with no watch and no retained proof.
+        db.execute("UPDATE tasks SET settled=1 WHERE id='recent'")
+        v = View(store, db, WRITER)
+        assert not v.board(active=True)["tasks"]
+        assert not attention.assignments(v)["assignments"]
+
+
+def test_reopened_readers_batch_the_whole_fanout(tmp_path: Path) -> None:
+    from typing import Any
+    from unittest.mock import patch
+
+    from harness_core import handoff, radar
+    from harness_core.coordination import attention, focus, threads
+    from harness_core.coordination.store import actor_for_thread
+
+    lead = actor_for_thread("synthetic")
+    connect = sqlite3.connect
+
+    def measure_readers(size: int) -> list[int]:
+        root = tmp_path / str(size)
+        root.mkdir()
+        store = Store(paths.resolve({"HOME": str(tmp_path)}), root)
+        commands.initialize(store, lead, name="example")
+        topic: Doc = dict(op="topic", id="shared", generation=1, source="input")
+        engine.execute(store, lead, dict(topic, version=0, request="first", note="one"))
+        seed(store, size, lead)
+        with store.open(write=True) as db:
+            db.execute("UPDATE tasks SET due=1")
+            db.execute(
+                """INSERT INTO proofs(task,version,submitted,author,evidence,result,verdict,judge,reviewed)
+                   SELECT id,seq,seq,owner,'record','passed','pass',?,seq FROM tasks""",
+                (OTHER,),
+            )
+            focus.reconcile(db)
+            assert db.execute("SELECT sum(settled) FROM tasks").fetchone()[0] == size
+        engine.execute(
+            store, lead, dict(topic, version=2, request="second", note="two")
+        )
+        calls: list[int] = []
+        sql: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            db = connect(*args, **kwargs)
+            if str(args[0]).startswith(store.file.as_uri()):
+                db.set_trace_callback(sql.append)
+            return db
+
+        def record() -> None:
+            calls.append(len(sql))
+            sql.clear()
+
+        with (
+            patch("sqlite3.connect", side_effect=trace),
+            patch.dict("os.environ", T3CODE_THREAD_ID="synthetic"),
+        ):
+            assert radar.snapshot(store.config, root)["team"]["open_tasks"] == size
+            record()
+            state = handoff.collect_state(
+                store.config, root, radar.current_actor(), full=False
+            )
+            assert len(state["tasks"]) == size
+            record()
+            with store.open() as db:
+                v = View(store, db, lead)
+                sql.clear()
+                assert threads.busy(v)
+                record()
+                assert len(attention.assignments(v, limit=size)["assignments"]) == size
+                record()
+                assert len(attention.deadlines(v, "", size)["alerts"]) == size
+                record()
+                report = v.board(complete=True, active=True)
+                assert report["health"]["open"] == size
+                record()
+        return calls
+
+    small = measure_readers(1)
+    assert small == measure_readers(1000)
+    assert all(small)
+
+
 def test_format_deltas_batched_constant_sql_and_outside_write_txn(
     tmp_path: Path,
 ) -> None:

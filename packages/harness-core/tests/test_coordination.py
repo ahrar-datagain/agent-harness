@@ -29,7 +29,9 @@ START = 1_800_000_000_000_000_000
 
 
 class Project:
-    def __init__(self, home: Path):
+    def __init__(
+        self, home: Path, *, tenant: str | None = None, project_key: str | None = None
+    ):
         self.home = home
         self.root = home / "scope"
         self.root.mkdir()
@@ -37,7 +39,14 @@ class Project:
         self.store = Store(
             paths.resolve({"HOME": str(home)}), self.root, timer=self.timer
         )
-        commands.initialize(self.store, LEAD, name="example", host_project="project")
+        commands.initialize(
+            self.store,
+            LEAD,
+            name="example",
+            host_project="project",
+            tenant=tenant,
+            project_key=project_key,
+        )
         self.ids = count()
 
     def send(
@@ -70,27 +79,27 @@ class Project:
         }
         return self.send("work", name, **{**opts, **fields})["version"]
 
-    def apply(self, name: str) -> int:
-        version = engine.refresh(self.store, AUTHOR, name)["task"]["version"]
+    def apply(self, name: str, writer: str = AUTHOR) -> int:
+        version = engine.refresh(self.store, writer, name)["task"]["version"]
         self.send(
-            "apply", name, AUTHOR, note="Checked the actual scope", version=version
+            "apply", name, writer, note="Checked the actual scope", version=version
         )
         return version
 
-    def submit(self, name: str, version: int) -> int:
+    def submit(self, name: str, version: int, writer: str = AUTHOR) -> int:
         return self.send(
             "submit",
             name,
-            AUTHOR,
+            writer,
             version=version,
             result="Author conclusion",
             evidence="run-19",
             counts={"total": 8, "passed": 8, "failed": 0, "errors": 0, "skipped": 0},
         )["position"]
 
-    def verify(self, name: str) -> None:
-        v = self.apply(name)
-        oid = self.submit(name, v)
+    def verify(self, name: str, writer: str = AUTHOR) -> None:
+        v = self.apply(name, writer)
+        oid = self.submit(name, v, writer)
         self.send(
             "assess",
             name,
@@ -792,22 +801,23 @@ def test_offline_delivery_and_rollback_failures_stay_explicit(project: Project) 
     assert not observed
 
 
-def test_sealed_input_is_rechecked_after_assignment(tmp_path: Path) -> None:
+def test_sealed_input_is_rechecked_after_assignment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from harness_core import decisions as d
-    from harness_core import leak
+    from harness_core import handoff, leak, radar
+    from harness_core.coordination import attention
     from harness_core.coordination.store import digest
 
-    timer = clock.ManualClock(START)
-    config = paths.resolve({"HOME": str(tmp_path)})
-    root = tmp_path / "example"
-    root.mkdir()
-    t = Store(config, root, timer=timer)
     k = d.DecisionKey(
         digest("tenant"), digest("proj"), digest("unit"), "edit", 1, digest("identity")
     )
-    commands.initialize(t, LEAD, name="example", tenant=k.tenant, project_key=k.project)
+    p = Project(tmp_path, tenant=k.tenant, project_key=k.project)
+    t = p.store
+    monkeypatch.setattr(clock, "SYSTEM", p.timer)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
     facts = d.DecisionStore(
-        config, k.tenant, k.project, clock=timer, denylist=leak.Denylist.empty()
+        t.config, k.tenant, k.project, clock=p.timer, denylist=leak.Denylist.empty()
     )
     record = d.RecordRef(k, "scope", digest("scope"))
     source = d.Provenance(
@@ -857,6 +867,28 @@ def test_sealed_input_is_rechecked_after_assignment(tmp_path: Path) -> None:
     )
     with t.open() as db:
         assert View(t, db, AUTHOR).authorize("a", 2)["status"] == "working"
+    p.work("pinned", pins=[pin.to_dict()])
+    p.verify("pinned")
+    p.work("dependent", after=["pinned"])
+    p.verify("dependent")
+
+    def check_pins(expected: set[str]) -> None:
+        with t.open() as db:
+            assert db.execute("SELECT sum(settled) FROM tasks").fetchone()[0] == 0
+            v = View(t, db, AUTHOR)
+            assert {r["id"] for r in v.board(active=True)["tasks"]} == expected
+            assert {
+                r["id"] for r in attention.assignments(v)["assignments"]
+            } == expected
+        assert radar.snapshot(t.config, p.root)["team"]["open_tasks"] == len(expected)
+        state = handoff.collect_state(
+            t.config, p.root, radar.current_actor(), full=False
+        )
+        assert {r["id"] for r in state["tasks"]} == {
+            "team:" + name for name in expected
+        }
+
+    check_pins({"a"})
     facts.invalidate(
         record,
         "revoked",
@@ -870,6 +902,7 @@ def test_sealed_input_is_rechecked_after_assignment(tmp_path: Path) -> None:
         assert v.one("a")["status"] == "evidence_changed"
         with pytest.raises(HarnessError):
             v.authorize("a", 2)
+    check_pins({"a", "pinned", "dependent"})
 
 
 def test_successor_reconciles_old_launch_without_another_dispatch(
@@ -2638,6 +2671,97 @@ def test_progress_does_not_invalidate_protected_transfer(project: Project) -> No
         accepted["progress_since"] == view["position"] and accepted["generation"] == 2
     )
     assert p.task("release", NEXT)["note"] == "Checking the last workload"
+
+
+def passed_chain(p: Project) -> int:
+    version = p.send("topic", "shape", version=0, note="first", source="report")[
+        "version"
+    ]
+    p.work("base", needs=["shape"], due="2027-01-15T08:30:00Z")
+    p.work("next", after=["base"], owner=NEXT, due="2027-01-15T08:30:00Z")
+    p.work("other")
+    p.verify("base")
+    p.verify("next", NEXT)
+    p.verify("other")
+    return version
+
+
+def test_reopened_work_agrees_across_readers(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import handoff, radar
+    from harness_core.coordination import attention, focus
+
+    p = project
+    monkeypatch.setenv("T3CODE_THREAD_ID", "alpha")
+    actor = radar.current_actor()
+
+    def check(expected: dict[str, str]) -> None:
+        ids = list(expected)
+        board = p.board(complete=True, active=True)
+        assert {r["id"]: r["status"] for r in board["tasks"]} == expected
+        assert p.board()["health"]["open"] == len(ids)
+        report = engine.handover(p.store, LEAD)
+        assert [x["task"] for x in report["transfer"]["account_for"]] == ids
+        with p.store.open() as db:
+            reviewer = View(p.store, db, JUDGE)
+            assert {
+                r["id"] for r in attention.assignments(reviewer)["assignments"]
+            } == set(ids)
+            assert [
+                r["id"] for r in attention.deadlines(reviewer, "", 10)["alerts"]
+            ] == ids
+        text, snapshot = radar.build_brief(p.store.config, p.root)
+        state = handoff.collect_state(p.store.config, p.root, actor, full=False)
+        assert "team" not in state["unavailable"]
+        assert (snapshot["team"]["open_tasks"], [r["id"] for r in state["tasks"]]) == (
+            len(ids),
+            ["team:" + name for name in ids],
+        )
+        assert f"({len(ids)} open," in text
+
+    version = passed_chain(p)
+    check({})
+    edit: Doc = dict(version=version, note="second", source="report", request="revise")
+    changed = p.send("topic", "shape", **edit)["position"]
+    reopened = {"base": "refresh", "next": "waiting"}
+    check(reopened)
+    assert p.send("topic", "shape", **edit)["replayed"]
+    p.store = Store(p.store.config, p.root, timer=p.timer)
+    assert [r["id"] for r in p.board(AUTHOR, active=True)["tasks"]] == ["base"]
+    assert [r["id"] for r in p.board(NEXT, active=True)["tasks"]] == ["next"]
+    assert {r["version"] for r in p.board(active=True)["tasks"]} == {changed}
+    p.send("topic", "unrelated", version=0, note="extra", source="report")
+    p.send("topic", "shape", version=changed, note="third", source="report")
+    check(reopened)
+    with p.store.open(write=True) as db:
+        assert db.execute("SELECT sum(settled) FROM tasks").fetchone()[0] == 3
+        focus.reconcile(db)
+    check(reopened)
+    p.verify("base")
+    check({"next": "refresh"})
+    p.verify("next", NEXT)
+    check({})
+    p.send("pause", "next", version=p.task("next")["version"], reason="Hold")
+    check({"next": "paused"})
+    p.send("cancel", "next", version=p.task("next")["version"], reason="Done")
+    check({})
+
+
+def test_lead_workload_includes_reopened_pass(project: Project) -> None:
+    from harness_core.coordination import threads
+
+    p = project
+    version = p.send("topic", "shape", version=0, note="first", source="report")[
+        "version"
+    ]
+    p.work("base", needs=["shape"], owner=LEAD)
+    p.verify("base", LEAD)
+    with p.store.open() as db:
+        assert not threads.busy(View(p.store, db, LEAD))
+    p.send("topic", "shape", version=version, note="second", source="report")
+    with p.store.open() as db:
+        assert threads.busy(View(p.store, db, LEAD))
 
 
 def test_reopen_only_the_affected_verified_results(project: Project) -> None:

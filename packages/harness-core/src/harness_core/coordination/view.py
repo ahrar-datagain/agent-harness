@@ -234,25 +234,7 @@ class View:
         return sql + ("" if all_tasks else " LIMIT :limit"), params
 
     def active_rows(self, after: int, limit: int, complete: bool) -> list[Doc]:
-        if not self.meta["workflows"]:
-            return self.rows(after=after, limit=limit, all_tasks=complete)
-        stop = "" if complete else " LIMIT :limit"
-
-        def part(role: str | None) -> str:
-            scope = f"{role}=:actor AND " if role else ""
-            return f"""SELECT * FROM (SELECT id,created FROM tasks
-              WHERE {scope} settled=0 AND cancelled=0 AND created>:after ORDER BY created{stop})"""
-
-        query = (
-            part(None)
-            if self.wide
-            else part("owner")
-            + " UNION ALL "
-            + part("reviewer")
-            + " ORDER BY created"
-            + stop
-        )
-        sql = focus.active(query, self.wide, complete=complete)
+        sql = focus.active(self.wide, complete=complete, indexed=self.meta["workflows"])
         return self._hydrate(
             "SELECT id FROM (" + sql + ")",
             {
@@ -261,6 +243,10 @@ class View:
                 "limit": positive(limit),
             },
         )
+
+    def closed_candidates(self, query: str, params: Doc) -> list[str]:
+        """Resolve possible live passes without exporting task details to a count."""
+        return [t["id"] for t in self._hydrate(query, params) if not focus.is_open(t)]
 
     def _check_pins(self, pinned: dict[str, str]) -> set[str]:
         if not pinned:
@@ -626,14 +612,15 @@ class View:
             t["overdue"] = (
                 t["due"] is not None
                 and t["due"] < self.now
-                and t["status"] not in ("verified", "cancelled", "scheduled")
+                and focus.is_open(t)
+                and t["status"] != "scheduled"
             )
             t["due_soon"] = bool(
                 t["due"] is not None
                 and self.now
                 <= t["due"]
                 <= self.now + self.meta.get("notice_hours", 1) * 3600
-                and t["status"] not in ("verified", "cancelled")
+                and focus.is_open(t)
             )
             t["last_activity"] = max(
                 x
@@ -806,9 +793,7 @@ class View:
             rows.pop()
         cursor = rows[-1]["created"] if more else None
         if active:
-            rows = [
-                row for row in rows if row["status"] not in ("verified", "cancelled")
-            ]
+            rows = [row for row in rows if focus.is_open(row)]
         if complete and self.wide:
             from .updates import coverage
 
