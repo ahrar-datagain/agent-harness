@@ -47,6 +47,7 @@ version_url = "https://api.example.org/version"
 allowed_origins = ["https://api.example.org"]
 require_deployed_on = ["origin/main"]
 [land.environments.test.repos]
+web = ["origin/main"]
 api = ["refs/remotes/origin/release"]
 docs = []
 [land.environments.live]
@@ -110,7 +111,7 @@ def test_invalid_environment_is_keyed(tmp_path: Path, body: str, key: str) -> No
     base = "" if body.startswith("base_url") else 'base_url="https://example.org"\n'
     (tmp_path / ".harness.toml").write_text(f"[land.environments.test]\n{base}{body}")
     with pytest.raises(HarnessError) as problem:
-        workspace_policy.validate(tmp_path)
+        workspace_policy.validate(tmp_path, purpose="land")
     assert problem.value.code == "workspace_policy_invalid"
     assert str(problem.value.detail["key"]).startswith("land.environments.")
     assert str(problem.value.detail["key"]).endswith(key)
@@ -166,7 +167,7 @@ def test_empty_or_malformed_policy_is_not_flat(
 def test_new_command_rechecks_destinations(tmp_path: Path) -> None:
     member = repo(tmp_path / "web")
     repo(tmp_path / "api")
-    base = '[land.environments.stage]\nbase_url="https://test.example.org"\n'
+    base = '[ui]\nfrontend_repo="web"\n[land.environments.stage]\nbase_url="https://test.example.org"\n'
     document = tmp_path / ".harness.toml"
     document.write_text(base + 'require_deployed_on=["origin/main"]')
     with workspace_policy.command_scope():
@@ -174,7 +175,7 @@ def test_new_command_rechecks_destinations(tmp_path: Path) -> None:
         document.write_text(base + 'require_deployed_on=["origin/next"]')
         assert ui_proof.deployment_environment(member, "web", "origin/main") == "stage"
     with pytest.raises(HarnessError) as problem:
-        workspace_policy.validate(member)
+        workspace_policy.validate(member, purpose="land")
     assert problem.value.detail["reason"] == "unresolved_remote_line"
 
 
@@ -198,8 +199,123 @@ def test_direct_profile_reads_use_one_preflight(tmp_path: Path) -> None:
 
         git(member, "update-ref", "-d", "refs/remotes/origin/main")
         with workspace_policy.command_scope():
-            for reader in (workspace_policy.landing_profiles, ui_proof.load_ui_policy):
+            for reader in (
+                workspace_policy.landing_profiles,
+                ui_proof.resolve_environment,
+            ):
                 with pytest.raises(HarnessError) as error:
                     reader(tmp_path)
                 assert error.value.detail["reason"] == "unresolved_remote_line"
             assert refs.call_count == 3
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_unrelated_member_is_not_read_for_an_environment(
+    tmp_path: Path, explicit: bool
+) -> None:
+    from unittest.mock import patch
+
+    from harness_core import parity
+
+    for key in ("api", "web", "docs"):
+        member = repo(tmp_path / key)
+        if key == "docs":
+            git(member, "update-ref", "-d", "refs/remotes/origin/main")
+    policy = """[ui]
+frontend_repo="web"
+backend_repo="api"
+[land.environments.stage]
+base_url="https://test.example.org"
+require_deployed_on=["origin/main"]
+"""
+    if explicit:
+        policy += '[land.environments.stage.repos]\napi=["origin/main"]\n'
+    (tmp_path / ".harness.toml").write_text(policy)
+    with (
+        workspace_policy.command_scope(),
+        patch.object(parity, "ref_inventory", wraps=parity.ref_inventory) as refs,
+    ):
+        assert workspace_policy.validate(tmp_path) == ""
+        assert ui_proof.deployment_environment(tmp_path, "docs", "origin/main") == ""
+        assert ui_proof.deployment_environment(tmp_path, "web", "origin/main") == (
+            "" if explicit else "stage"
+        )
+        assert (
+            ui_proof.deployment_environment(tmp_path, "api", "origin/main") == "stage"
+        )
+        assert {call.args[0].name for call in refs.call_args_list} == (
+            {"api"} if explicit else {"web", "api"}
+        )
+
+
+def test_advisory_reader_warns_once_and_session_start_never_checks_refs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import patch
+
+    from harness_core import parity, paths, radar, watchdog
+
+    member = repo(tmp_path / "web")
+    (member / ".harness.toml").write_text(
+        '[land.environments.stage]\nbase_url="https://web.example.org"\nrequire_deployed_on=["origin/missing"]'
+    )
+    cfg = paths.resolve()
+    with (
+        patch.object(radar, "build_brief", return_value=("brief", {})),
+        patch.object(watchdog, "record_observation", return_value=""),
+        patch.object(parity, "ref_inventory", wraps=parity.ref_inventory) as refs,
+    ):
+        message = radar.context(
+            "SessionStart",
+            {
+                "hook_event_name": "SessionStart",
+                "cwd": str(member),
+                "session_id": "fixture",
+            },
+            cfg.state,
+            config=cfg,
+        )
+        assert not refs.called
+        assert message == "brief"
+    with workspace_policy.command_scope():
+        for _ in range(2):
+            assert "unresolved_remote_line" in workspace_policy.validate(member)
+        assert capsys.readouterr().err.count("unresolved_remote_line") == 1
+        with pytest.raises(HarnessError):
+            ui_proof.resolve_environment(member)
+
+
+def test_missing_scope_is_a_warning_except_for_landing(tmp_path: Path) -> None:
+    from harness_core import land, paths, radar
+
+    repo(tmp_path / "web")
+    repo(tmp_path / "docs")
+    (tmp_path / ".harness.toml").write_text(
+        '[land.environments.stage]\nbase_url="https://web.example.org"\nrequire_deployed_on=["origin/main"]'
+    )
+    assert "missing_repository_scope" in workspace_policy.validate(tmp_path)
+    assert ui_proof.resolve_environment(tmp_path)[0] == "stage"
+    with pytest.raises(HarnessError) as failed:
+        land.land_branch(
+            paths.resolve(), tmp_path, radar.current_actor(), "main", repo_rel="web"
+        )
+    assert failed.value.detail["key"] == "land.environments.stage.require_deployed_on"
+    assert failed.value.detail["reason"] == "missing_repository_scope"
+
+
+def test_missing_line_blocks_environment_consumers_and_waiver_is_visible(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import harness_cli
+    from harness_core import land, paths, radar
+
+    member = repo(tmp_path / "web")
+    base = '[land.environments.stage]\nbase_url="https://web.example.org"\nrequire_deployed_on=["origin/missing"]\n'
+    document = member / ".harness.toml"
+    document.write_text(base)
+    for args in (["ui", "status"], ["land", "main"], ["work", "done", "missing"]):
+        assert harness_cli.main([*args, "--workspace", str(member)]) == 1
+        assert "unresolved_remote_line" in capsys.readouterr().err
+    document.write_text(base + "[land.environments.stage.repos]\nweb=[]\n")
+    result = land.land_branch(paths.resolve(), member, radar.current_actor(), "main")
+    assert any("stage.repos.web" in note for note in result["warnings"]), result

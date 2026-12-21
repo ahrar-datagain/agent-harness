@@ -2535,9 +2535,9 @@ def context(
 
         if not data.get("agent_id"):
             watchdog_mod.record_observation(cfg, ws, actor, kind="start")
-        with workspace_policy.command_scope():
+        with workspace_policy.command_scope(shape_only=True, report_warnings=False):
             try:
-                workspace_policy.validate(ws)
+                warning = workspace_policy.validate(ws)
             except HarnessError as exc:
                 return _policy_warning(str(exc))
             brief_text, _ = build_brief(
@@ -2548,7 +2548,9 @@ def context(
                 use_scratch_cache=True,
                 advisory=True,
             )
-            return brief_text
+            return "\n".join(
+                filter(None, (f"Warning: {warning}" if warning else "", brief_text))
+            )
 
     if event != "PostToolUse":
         return ""

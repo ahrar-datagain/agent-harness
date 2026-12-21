@@ -35,6 +35,7 @@ from harness_core import (
     telemetry,
     verify,
     work_scope,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 
@@ -1702,6 +1703,7 @@ def _release_thread_resources(
     }
 
 
+@workspace_policy.reader_scope()
 def land_work(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1729,6 +1731,7 @@ def land_work(
 ) -> dict[str, Any]:
     """Record landed commit + receipt on Colophon ticket after passing the shared completion decision."""
     ws = workspace.resolve()
+    workspace_policy.validate(ws, purpose="environment")
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         if conn is None:

@@ -963,12 +963,17 @@ def run(command: str, argv: Sequence[str]) -> int:
         try:
             warning = workspace_policy.validate(workspace_path or Path.cwd())
             if warning:
+                unknown = warning.startswith("workspace_policy_unknown_table")
                 policy_check = Check(
                     "agents",
-                    "workspace.policy_unknown_table",
+                    "workspace.policy_unknown_table"
+                    if unknown
+                    else "workspace.deployment_warning",
                     "you",
                     warning,
-                    "Check the table name and installed harness version.",
+                    "Check the table name and installed harness version."
+                    if unknown
+                    else "Check the selected member repositories and cached deployment lines before landing.",
                     True,
                 )
         except HarnessError as exc:

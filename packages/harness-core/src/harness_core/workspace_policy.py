@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote
 
 from harness_core.errors import HarnessError
@@ -41,6 +41,7 @@ type Owner = Path | tuple[Path, ...]
 @dataclass(frozen=True)
 class _Validated:
     warning: str = ""
+    deployment_error: HarnessError | None = None
     landing: dict[str, LandingEnvironment] = field(
         default_factory=dict[str, "LandingEnvironment"]
     )
@@ -58,6 +59,7 @@ class _Invocation:
     )
     warnings: set[str] = field(default_factory=set[str])
     report_warnings: bool = True
+    shape_only: bool = False
     validating: set[Owner] = field(default_factory=set[Owner])
     checked: dict[Owner, _Validated | HarnessError] = field(
         default_factory=dict[Owner, _Validated | HarnessError]
@@ -70,9 +72,13 @@ _invocation: ContextVar[_Invocation | None] = ContextVar(
 
 
 @contextmanager
-def command_scope(*, report_warnings: bool = True) -> Generator[None]:
+def command_scope(
+    *, report_warnings: bool = True, shape_only: bool = False
+) -> Generator[None]:
     """Keep nested gate reads consistent. A retry or another caller takes a fresh snapshot."""
-    token = _invocation.set(_Invocation(report_warnings=report_warnings))
+    token = _invocation.set(
+        _Invocation(report_warnings=report_warnings, shape_only=shape_only)
+    )
     try:
         yield
     finally:
@@ -261,9 +267,28 @@ def invalid(source: str, key: str, reason: str = "invalid_value") -> HarnessErro
     )
 
 
-def validate(workspace: Path) -> str:
-    """Preflight every known section before a gate can act, including non-UI gates."""
-    return _validated(workspace).warning
+type Purpose = Literal["inspect", "environment", "land"]
+
+
+def _for_command(workspace: Path, purpose: Purpose) -> _Validated:
+    """A later strict reader cannot inherit a warning as a successful validation."""
+    if _invocation.get() is None:
+        with command_scope():
+            return _for_command(workspace, purpose)
+    checked = _validated(workspace)
+    if problem := checked.deployment_error:
+        if purpose == "land" or (
+            purpose == "environment"
+            and problem.detail.get("reason") != "missing_repository_scope"
+        ):
+            raise problem.with_traceback(None) from None
+        _warn(checked.warning)
+    return checked
+
+
+def validate(workspace: Path, *, purpose: Purpose = "inspect") -> str:
+    """Validate shape everywhere, and enforce deployment refs on their consumers."""
+    return _for_command(workspace, purpose).warning
 
 
 def _validated(workspace: Path) -> _Validated:
@@ -328,14 +353,28 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
 
     consult.load_policy(workspace)
     colophon_tickets.read_workspace_config(workspace)
-    ui_proof.load_ui_policy(workspace)
+    ui = ui_proof.load_ui_policy(workspace)
     if "leak" in doc:
         allow_private_names(workspace)
     profiles: dict[str, LandingEnvironment] = {}
+    problem = None
     try:
         if loc.path is not None and "land" in doc:
             profiles = ui_proof.validate_landing(doc["land"])
-            ui_proof.validate_deployment_lines(loc.path.parent, profiles)
+            scope = _invocation.get()
+            assert scope is not None
+            try:
+                ui_proof.validate_deployment_lines(
+                    loc.path.parent, profiles, ui, check_refs=not scope.shape_only
+                )
+            except HarnessError as exc:
+                if exc.detail.get("reason") not in {
+                    "unresolved_remote_line",
+                    "ref_inventory_unavailable",
+                    "missing_repository_scope",
+                }:
+                    raise
+                problem = exc.with_traceback(None)
         if "parity" in doc:
             from harness_core import parity
 
@@ -354,12 +393,16 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
     if unknown:
         warning = f"workspace_policy_unknown_table file={_FILENAME} tables={','.join(sorted(unknown))}"
         _warn(warning)
-    return _Validated(warning, profiles)
+    if problem:
+        warning = str(problem)
+    return _Validated(warning, problem, profiles)
 
 
-def landing_profiles(workspace: Path) -> dict[str, LandingEnvironment]:
-    """Return only the destinations verified with this owner's whole document."""
-    return _validated(workspace).landing
+def landing_profiles(
+    workspace: Path, *, purpose: Purpose = "land"
+) -> dict[str, LandingEnvironment]:
+    """Reuse the command's validated profile map without a second Git lookup."""
+    return _for_command(workspace, purpose).landing
 
 
 def section_key(workspace: Path, table: str, option: str) -> str:

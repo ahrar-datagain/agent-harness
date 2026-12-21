@@ -386,9 +386,10 @@ class LandingEnvironment:
     addresses: UiPolicy
     required: tuple[str, ...]
     repos: dict[str, tuple[str, ...]]
+    members: frozenset[str] = frozenset()
 
     def lines(self, repo: str) -> tuple[str, ...]:
-        return self.repos.get(repo, self.required)
+        return self.repos.get(repo, self.required) if repo in self.members else ()
 
 
 def _environment_error(key: str, reason: str) -> NoReturn:
@@ -467,39 +468,60 @@ def validate_landing(section: Mapping[str, Any]) -> dict[str, LandingEnvironment
 
 
 def validate_deployment_lines(
-    root: Path, profiles: Mapping[str, LandingEnvironment]
+    root: Path,
+    profiles: dict[str, LandingEnvironment],
+    ui: UiPolicy,
+    *,
+    check_refs: bool,
 ) -> None:
-    """Check all declared destinations once, including overrides on sibling members."""
+    """Bind explicit members or UI roles. Inspect each participating Git store at most once."""
     if not any(profile.required or profile.repos for profile in profiles.values()):
         return
     members = {repo.name: repo for repo in radar.discover_repos(root)}
+    roles = {value for value in (ui.frontend_repo, ui.backend_repo) if value}
+    by_repo: dict[str, dict[str, str]] = {}
+    missing_scope = ""
     for name, profile in profiles.items():
-        for key in profile.repos:
-            if key not in members:
-                _environment_error(
-                    f"land.environments.{name}.repos.{key}", "unknown_repository"
-                )
-        if profile.required and not members:
-            _environment_error(
-                f"land.environments.{name}.require_deployed_on", "no_repository"
-            )
-    for repo, path in members.items():
-        requested: set[str] = set()
-        refs: dict[str, str] | None = None
-        for name, profile in profiles.items():
+        key = f"land.environments.{name}"
+        selected = set(profile.repos) or roles
+        if not selected and profile.required:
+            if len(members) != 1:
+                missing_scope = missing_scope or key + ".require_deployed_on"
+                continue
+            selected = set(members)
+        profiles[name] = profile = replace(profile, members=frozenset(selected))
+        for repo in sorted(selected):
             field = "repos." + repo if repo in profile.repos else "require_deployed_on"
+            if repo not in members:
+                if repo in profile.repos:
+                    _environment_error(f"{key}.{field}", "unknown_repository")
+                if profile.required:
+                    _environment_error(
+                        "ui.frontend_repo"
+                        if repo == ui.frontend_repo
+                        else "ui.backend_repo",
+                        "unknown_repository",
+                    )
             for index, line in enumerate(profile.lines(repo)):
-                key = f"land.environments.{name}.{field}.{index}"
+                option = f"{key}.{field}.{index}"
+                requested = by_repo.setdefault(repo, {})
                 if line in requested:
-                    _environment_error(key, "ambiguous_environment")
-                requested.add(line)
-                if refs is None:
-                    try:
-                        refs, _ = parity.ref_inventory(path)
-                    except HarnessError, OSError:
-                        _environment_error(key, "ref_inventory_unavailable")
-                if parity.REMOTE + line not in refs:
-                    _environment_error(key, "unresolved_remote_line")
+                    _environment_error(option, "ambiguous_environment")
+                requested[line] = option
+    if missing_scope:
+        _environment_error(missing_scope, "missing_repository_scope")
+    if not check_refs:
+        return
+    for repo, requested in by_repo.items():
+        try:
+            refs, _ = parity.ref_inventory(members[repo])
+        except HarnessError, OSError:
+            _environment_error(
+                next(iter(requested.values())), "ref_inventory_unavailable"
+            )
+        for line, option in requested.items():
+            if parity.REMOTE + line not in refs:
+                _environment_error(option, "unresolved_remote_line")
 
 
 def deployment_environment(workspace: Path, repo: str, line: str) -> str:
@@ -513,7 +535,7 @@ def deployment_environment(workspace: Path, repo: str, line: str) -> str:
 def resolve_environment(workspace: Path, environment: str = "") -> tuple[str, UiPolicy]:
     with workspace_policy.reader_scope():
         policy = load_ui_policy(workspace)
-        profiles = workspace_policy.landing_profiles(workspace)
+        profiles = workspace_policy.landing_profiles(workspace, purpose="environment")
     if not profiles:
         return environment, policy
     if not environment:

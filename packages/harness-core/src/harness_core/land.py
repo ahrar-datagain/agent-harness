@@ -530,6 +530,7 @@ def _scan_commit_sensors(
 
 
 def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
+    workspace_policy.validate(ws, purpose="land")
     snap = parity.leftovers_snapshot(config, ws)
     for issue in snap["issues"]:
         if issue["code"] == "parity_unsafe_checkout":
@@ -759,6 +760,7 @@ def _catch_up(repo: Path, state: dict[str, Any]) -> str:
     )
 
 
+@workspace_policy.reader_scope()
 def fast_forward(
     config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
 ) -> dict[str, Any]:
@@ -1076,6 +1078,11 @@ def land_branch(
     )
     consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
     warnings: list[str] = [advice] if advice else []
+    for env, profile in workspace_policy.landing_profiles(ws).items():
+        if profile.repos.get(repo_key) == ():
+            warnings.append(
+                f"land.environments.{env}.repos.{repo_key} explicitly waives deployed proof for this member."
+            )
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
