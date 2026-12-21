@@ -1745,9 +1745,10 @@ def land_check(
 
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
-    consult_target = consult_mod.pick_reviewer_target(ws)
-    consult_suggestion = ""
-    if high_risk:
+    consult_target, consult_suggestion = consult_mod.reviewer_suggestion(
+        ws, actor, targets
+    )
+    if high_risk and consult_target:
         consult_suggestion = (
             f"High-risk path(s) touched ({', '.join(high_risk[:3])}): "
             f"run `harness consult` for a read-only {consult_target['reviewer_provider']} "
@@ -1758,7 +1759,7 @@ def land_check(
         same_provider_warning = (
             f"Review receipt {review_receipt['review_id']} used the same provider "
             f"({review_receipt['reviewer_provider']}) as the author ({review_receipt['author_provider']}); "
-            f"prefer an opposite-provider review via `harness consult` ({consult_target['reviewer_provider']})."
+            "prefer an opposite-provider review via `harness consult`."
         )
 
     repos = _all_repo_statuses(ws)

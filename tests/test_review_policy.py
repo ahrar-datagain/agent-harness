@@ -170,3 +170,110 @@ options={reasoningEffort="high", other="private value"}
         doctor()
         == "Reviewers source=.harness.toml custom/custom-reviewer reasoningEffort=high"
     )
+
+
+@pytest.mark.parametrize("provider", ["", "unknown", "unlisted-host"])
+def test_unknown_author_blocks_consult_not_land_check(
+    roster: Path,
+    provider: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+    from unittest.mock import patch
+
+    import harness_cli
+    from harness_core import receipts
+
+    monkeypatch.setenv("HOME", str(roster / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(roster / "state"))
+    for var in (
+        "T3CODE_THREAD_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDECODE",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    args = ["--workspace", str(roster), "--json", "auth/change.txt"]
+    explicit = ["--author-provider", provider] if provider else []
+    with patch.object(receipts, "create_review_dispatch") as dispatch:
+        assert harness_cli.main(["consult", *explicit, *args]) == 1
+        out = capsys.readouterr()
+        assert "consult_unknown_author" in out.err and "delegate_task" not in out.out
+        dispatch.assert_not_called()
+    assert harness_cli.main(["land-check", *args]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["consult_target"] is None
+    assert "--author-provider" in report["consult_suggestion"]
+
+
+def test_directory_and_member_relative_exclusions(roster: Path) -> None:
+    for root in ("api", "web"):
+        (roster / root / ".git").mkdir(parents=True)
+    policy = roster / ".harness.toml"
+    policy.write_text(policy.read_text().replace("restricted/", "api/restricted/"))
+    for start, path in (
+        (roster / "api", "restricted/index.py"),
+        (roster, "api/restricted"),
+        (roster, "src"),
+    ):
+        picked = consult.pick_reviewer_target(
+            start, author_provider="codex", target_paths=[path]
+        )
+        assert picked["reviewer_provider"] == "antigravity"
+        assert not picked["alternates"]
+
+
+def test_work_scope_cannot_be_narrowed_by_cli_paths(roster: Path) -> None:
+    from harness_core import paths, radar, work
+
+    actor = radar.Actor("writer", "codex", True)
+    cfg = paths.resolve(
+        {"HOME": str(roster / "home"), "XDG_STATE_HOME": str(roster / "state")}
+    )
+    item = work.start_work(
+        cfg,
+        roster,
+        actor,
+        title="scope",
+        raw_files=["restricted/item.txt"],
+        offline=True,
+    )["item"]
+    packet = consult.build_consult_packet(
+        cfg,
+        roster,
+        actor,
+        author_provider="codex",
+        raw_paths=["public.txt"],
+        work_id=item["id"],
+        mode="second-opinion",
+    )
+    assert packet["selection"]["reviewer_provider"] == "antigravity"
+    assert packet["targets"] == ["public.txt"]
+    assert "claude-fixture" not in packet["brief"]
+
+
+def test_disallowed_paths_leave_no_advisory_fallback(roster: Path) -> None:
+    from harness_core import paths, radar
+
+    config = roster / ".harness.toml"
+    config.write_text(
+        '[[review.allowed_models]]\nprovider="claude"\nmodel="claude-fixture"\nexclude_paths=["restricted/"]'
+    )
+    cfg = paths.resolve(
+        {"HOME": str(roster / "home"), "XDG_STATE_HOME": str(roster / "state")}
+    )
+    actor = radar.Actor("writer", "codex", True)
+    with pytest.raises(HarnessError, match="consult_no_eligible_target"):
+        consult.build_consult_packet(
+            cfg,
+            roster,
+            actor,
+            author_provider="codex",
+            raw_paths=["restricted/item.py"],
+        )
+    result = radar.land_check(cfg, roster, actor, ["restricted/item.py"])
+    assert result["ok"] and result["consult_target"] is None
+    assert "review.allowed_models" in result["consult_suggestion"]

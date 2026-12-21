@@ -420,7 +420,7 @@ def test_provider_family_independence_and_anti_self_certification(
         is True
     )
 
-    # 3. Consult with unknown author returns cross_provider=False; skips Copilot when single-family exists!
+    # 3. Reject an unknown author and prefer a verified independent family.
     (ws / ".harness.toml").write_text(
         """
 [review]
@@ -438,9 +438,8 @@ model = "gpt-5.4"
 """,
         encoding="utf-8",
     )
-    unk = consult.pick_reviewer_target(ws, author_provider="unknown", env={})
-    assert unk["cross_provider"] is False
-    assert "unknown" in unk["warning"].lower()
+    with pytest.raises(HarnessError, match="consult_unknown_author"):
+        consult.pick_reviewer_target(ws, author_provider="unknown", env={})
 
     picked = consult.pick_reviewer_target(ws, author_provider="antigravity", env={})
     assert picked["reviewer_provider"] == "codex"

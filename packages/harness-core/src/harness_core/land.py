@@ -829,8 +829,13 @@ def land_branch(
         work.note_evidence_producer(config, ws, work_id.strip(), cached_receipt)
     review_policy = consult.load_policy(ws)
     high_risk = consult.match_high_risk_paths(changed_files, review_policy)
-    consult_target = consult.pick_reviewer_target(ws)
-    warnings: list[str] = []
+    prefixed_changed = (
+        [f"{repo_key}/{p}" for p in changed_files]
+        if repo != ws
+        else list(changed_files)
+    )
+    consult_target, advice = consult.reviewer_suggestion(ws, actor, prefixed_changed)
+    warnings: list[str] = [advice] if advice else []
     before_dirty = _root_dirty(state)
     unowned = sorted(p for p, d in before_dirty.items() if not d["owners"])
     if unowned:
@@ -844,11 +849,13 @@ def land_branch(
         same_provider_warning = (
             f"Review {review_receipt['review_id']} came from the same provider "
             f"({review_receipt['reviewer_provider']}) as author ({review_receipt['author_provider']}); "
-            f"recommend opposite-provider review via `harness consult` ({consult_target['reviewer_provider']})."
+            "recommend opposite-provider review via `harness consult`."
         )
         warnings.append(same_provider_warning)
-    if high_risk and (
-        review_receipt is None or not review_receipt.get("cross_provider")
+    if (
+        consult_target
+        and high_risk
+        and (review_receipt is None or not review_receipt.get("cross_provider"))
     ):
         warnings.append(
             f"High-risk path(s) touched ({', '.join(high_risk[:3])}) without cross-provider review receipt — "
@@ -872,11 +879,6 @@ def land_branch(
 
     visual_gate: dict[str, Any] | None = None
     if changed_files:
-        prefixed_changed = (
-            [f"{repo_key}/{p}" for p in changed_files]
-            if repo != ws
-            else list(changed_files)
-        )
         visual_gate = ui_proof.evaluate_visual_gate(
             config,
             ws,

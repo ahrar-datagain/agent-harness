@@ -22,7 +22,13 @@ owning location. Use one spelling of each setting.
   true), `high_risk_paths` and `[[review.allowed_models]]`. List the model
   and provider, the provider instance if different, and any provider
   options. Options accept strings or booleans. Check the effective IDs
-  against the provider catalog before starting the reviewer.
+  against the provider catalog before starting the reviewer. On an individual
+  model entry, `exclude_paths = ["restricted/", "src/private.py"]` excludes
+  those workspace-relative files or subtrees from that model. Use literal
+  prefixes only. One matching path excludes the model for the entire packet,
+  including alternate choices. When the author cannot be detected, pass
+  `--author-provider` to `harness consult`. A landing can proceed without
+  a suggested reviewer unless another gate explicitly requires review.
 - `[leak]` defaults to blocking private names. See
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).

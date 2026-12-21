@@ -125,6 +125,7 @@ class ReviewPolicy:
     allowed_models: tuple[ModelSpec, ...]
     high_risk_paths: tuple[str, ...]
     source: str
+    root: Path | None = None
 
 
 def normalize_provider(raw: str) -> str:
@@ -296,7 +297,7 @@ def load_policy(workspace: Path) -> ReviewPolicy:
                 source, option("high_risk_paths"), "expected_nonempty_paths"
             )
         hr = tuple(item.strip() for item in cast(list[str], paths_list))
-    return ReviewPolicy(cross, allowed, hr, source)
+    return ReviewPolicy(cross, allowed, hr, source, path.parent if path else None)
 
 
 def match_high_risk_paths(
@@ -336,23 +337,43 @@ def pick_reviewer_target(
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist."""
     policy = load_policy(workspace)
     author = detect_author_provider(env, explicit=author_provider)
+    if not receipts.is_known_provider(author):
+        raise HarnessError(
+            "consult_unknown_author", detail={"hint": "set_author_provider"}
+        )
     eff_author_model = detect_author_model(env, explicit=author_model)
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
-    # Index components once for the whole packet. A directory rule covers
-    # descendants but never a sibling with a similar name.
+    # Match both the caller's coordinate system and the owning container's.
+    # A directory target also covers files explicitly excluded below it.
     covered: set[str] = set()
+    selected: set[str] = set()
     if any(m.exclude_paths for m in policy.allowed_models):
+        canonical = radar.canonical_workspace(workspace)
+        prefix = PurePosixPath()
+        if policy.root is not None and canonical.is_relative_to(policy.root):
+            prefix = PurePosixPath(
+                canonical.relative_to(policy.root).as_posix().casefold()
+            )
         for raw in target_paths:
             path = PurePosixPath(raw.replace("\\", "/").casefold())
             if path.is_absolute() or ".." in path.parts or not path.parts:
                 raise HarnessError("consult_invalid_target_path")
-            covered.add(str(path))
-            covered.update(str(parent) for parent in path.parents)
+            for candidate in {path, prefix / path}:
+                selected.add(str(candidate))
+                covered.update(str(parent) for parent in candidate.parents)
 
     def eligible(model: ModelSpec) -> bool:
-        if not covered.isdisjoint(model.exclude_paths):
-            return False
+        for excluded in model.exclude_paths:
+            if (
+                excluded in selected
+                or excluded in covered
+                or any(
+                    str(parent) in selected
+                    for parent in PurePosixPath(excluded).parents
+                )
+            ):
+                return False
         if excluded_families:
             families = receipts.resolve_model_families(
                 model.provider, model=model.model
@@ -371,9 +392,15 @@ def pick_reviewer_target(
             reviewer_model=m.model,
         )
     ]
-    constrained = excluded_families or len(candidates) != len(policy.allowed_models)
+    # Preserve the advisory-only result for a known host with ambiguous model
+    # provenance, but never substitute an excluded or same-family reviewer.
     if not candidates or (
-        constrained and policy.cross_provider_review and not verified_opposite
+        policy.cross_provider_review
+        and not verified_opposite
+        and (
+            excluded_families
+            or receipts.resolve_model_families(author, model=eff_author_model)
+        )
     ):
         raise HarnessError("consult_no_eligible_target")
     opposite = verified_opposite or [m for m in candidates if m.provider != author]
@@ -411,12 +438,7 @@ def pick_reviewer_target(
         reviewer_model=chosen.model,
     )
     warning = ""
-    if author == "unknown":
-        warning = (
-            "Author provider could not be verified (`unknown`); cross-provider independence "
-            "cannot be established until `--author-provider` or provider environment is set."
-        )
-    elif same_provider_fallback:
+    if same_provider_fallback:
         warning = (
             f"Workspace allowlist only contains author's provider ({author}); "
             "add another provider in `.harness.toml` [[review.allowed_models]] for true cross-provider review."
@@ -441,6 +463,28 @@ def pick_reviewer_target(
         "alternates": [m.delegate_target() for m in opposite if m != chosen],
         "warning": warning,
     }
+
+
+def reviewer_suggestion(
+    workspace: Path, actor: radar.Actor, targets: Sequence[str]
+) -> tuple[dict[str, Any] | None, str]:
+    """A missing suggestion must not block a landing. Policy errors still do."""
+    try:
+        return pick_reviewer_target(
+            workspace, author_provider=actor.provider, target_paths=targets
+        ), ""
+    except HarnessError as exc:
+        if exc.code == "consult_unknown_author":
+            return (
+                None,
+                "No reviewer suggested. Run harness consult with --author-provider.",
+            )
+        if exc.code == "consult_no_eligible_target":
+            return (
+                None,
+                "No eligible reviewer. Check review.allowed_models and exclude_paths.",
+            )
+        raise
 
 
 _ARCH_MAP_NAMES: Final[tuple[str, ...]] = (
@@ -745,13 +789,13 @@ def build_consult_packet(
     policy = load_policy(ws)
 
     if raw_paths:
-        targets = sorted(
-            {
-                p
-                for raw in raw_paths
-                if (p := radar.normalize_claim_path(ws, raw)) is not None
-            }
-        )
+        scope: set[str] = set()
+        for raw in raw_paths:
+            normalized = radar.normalize_claim_path(ws, raw)
+            if normalized is None:
+                raise HarnessError("consult_invalid_target_path")
+            scope.add(normalized)
+        targets = sorted(scope)
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
@@ -765,8 +809,8 @@ def build_consult_packet(
     fp_now: receipts.TreeFingerprint | None = None
     # Share one snapshot across code, visual and walkthrough dispatches, including
     # evaluation with visual attachments disabled.
+    fp_targets_vis = list(targets)
     if include_visual or targets or is_evaluate or walkthrough_receipt_id.strip():
-        fp_targets_vis = list(targets)
         if not fp_targets_vis and (
             force_visual
             or visual_receipt_id.strip()
@@ -857,6 +901,13 @@ def build_consult_packet(
         if is_evaluate and wt_rec
         else None
     )
+    # The routing scope can be broader than the exact fingerprint a receipt
+    # certifies. Never narrow away auto-discovered visual paths or work files.
+    routing_paths = set(fp_targets_vis)
+    if contract_spec_ctx:
+        routing_paths.update(contract_spec_ctx["item"].get("files", ()))
+    if review_ctx.get("architecture_excerpt"):
+        routing_paths.add(review_ctx["primary_architecture_doc"])
     try:
         pick = pick_reviewer_target(
             ws,
@@ -864,7 +915,7 @@ def build_consult_packet(
             author_model=author_model,
             prefer_provider=prefer_provider,
             env=env,
-            target_paths=targets,
+            target_paths=sorted(routing_paths),
             excluded_families=producers.families if producers else frozenset(),
         )
     except HarnessError as exc:
@@ -902,7 +953,9 @@ def build_consult_packet(
         lc_leaks = cast(list[dict[str, Any]], lc.get("leak_hits", []))
         leak_hits.extend(lc_leaks)
         if not lc_leaks:
-            review_packet_text = radar.build_review_packet(ws, lc, context=review_ctx)
+            review_packet_text = radar.build_review_packet(
+                ws, {**lc, "consult_target": pick}, context=review_ctx
+            )
 
     is_second_opinion = mode == "second-opinion"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local

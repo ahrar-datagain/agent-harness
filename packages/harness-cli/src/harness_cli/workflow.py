@@ -1935,11 +1935,15 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                     res.get("review_receipt")
                     and res["review_receipt"].get("cross_provider")
                 ):
-                    ct = cast(dict[str, Any], res.get("consult_target") or {})
-                    print(
-                        f"  [consult] High-risk paths touched — consider `harness consult` "
-                        f"({ct.get('reviewer_provider')}/{ct.get('reviewer_model')})."
-                    )
+                    ct = cast(dict[str, Any] | None, res.get("consult_target"))
+                    if ct:
+                        print(
+                            f"  [consult] High-risk paths touched. Run harness consult ({ct['reviewer_provider']}/{ct['reviewer_model']})."
+                        )
+                    else:
+                        print(
+                            "  [consult] No target suggested. Check --author-provider and review.allowed_models."
+                        )
             else:
                 print(f"work submit ({res['work_id']}): BLOCKED")
                 for fail in res["land_check"].get("actionable_failures", [])[:8]:

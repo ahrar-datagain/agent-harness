@@ -1697,6 +1697,7 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
         cfg,
         ws_r,
         actor,
+        author_provider="codex",
         topic="Investigate CANARY_SECRET_TOKEN failure",
         raw_paths=["m.py"],
         mode="second-opinion",
