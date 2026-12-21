@@ -20,6 +20,7 @@ _PRIMARY_COMMANDS = {
 _UTILITY_COMMANDS = {
     "ui": ("harness_cli.workflow", "run_ui"),
     "consult": ("harness_cli.workflow", "run_consult"),
+    "roster": ("harness_cli.roster", "run"),
     "routes": ("harness_cli.workflow", "run_routes"),
     "stats": ("harness_cli.workflow", "run_stats"),
     "eval": ("harness_cli.workflow", "run_eval"),
@@ -77,6 +78,7 @@ def _usage() -> str:
         f"Utilities & inspection:\n"
         f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
+        f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
         f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
         f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"

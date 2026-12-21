@@ -1,0 +1,475 @@
+"""Resolve model lines only from T3's per-instance, machine-level snapshots.
+
+One Catalog belongs to one command. Never retain T3 settings or cache payloads
+in the projected catalog, diagnostics, receipts or telemetry.
+"""
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+from harness_core import files
+from harness_core.errors import HarnessError
+from harness_core.files import JSON
+
+DEFAULT_MAX_AGE_HOURS: Final = 24
+# T3's unconfigured default instances. Other instances come from providerInstances.
+_IMPLICIT: Final = ("codex", "claudeAgent")
+_INSTANCE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
+_TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+-]*")
+_VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
+_EFFORT_IDS = {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
+_TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_REFRESH = "Check the provider and refresh its models in T3, then retry."
+_CHOOSE = "Choose a current line from harness roster or explicitly request a provider default."
+_SETTINGS = "Check T3CODE_HOME and the provider settings in T3."
+type Report = dict[str, Any]
+
+
+def _identifier(value: str) -> bool:
+    return all(_TOKEN.fullmatch(part) for part in value.split("/"))
+
+
+def valid_selector(instance: str, line: str, effort: str | None = None) -> bool:
+    return (
+        bool(_INSTANCE.fullmatch(instance))
+        and _identifier(line)
+        and (effort is None or bool(_TOKEN.fullmatch(effort)))
+    )
+
+
+def _object(value: JSON) -> dict[str, JSON]:
+    if not isinstance(value, dict):
+        raise ValueError
+    return value
+
+
+def _array(value: JSON) -> list[JSON]:
+    if not isinstance(value, list):
+        raise ValueError
+    return value
+
+
+def _token(value: JSON) -> str:
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def _flag(obj: Mapping[str, JSON], key: str, default: bool = False) -> bool:
+    value = obj.get(key, default)
+    if type(value) is not bool:
+        raise ValueError
+    return value
+
+
+def _timestamp(value: JSON) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError
+    when = datetime.fromisoformat(value)
+    if when.utcoffset() is None:
+        raise ValueError
+    return when.astimezone(UTC)
+
+
+def _line(slug: str) -> tuple[str, tuple[int, ...]]:
+    """Only compare one contiguous numeric run. Preserve namespaces and variants."""
+    prefix, _, leaf = slug.lower().rpartition("/")
+    parts = leaf.split("-")
+    words: list[str] = []
+    numbers: list[int] = []
+    previous_word = False
+    for part in parts:
+        match = _VERSION.fullmatch(part)
+        if not match:
+            words.append(part)
+            previous_word = True
+            continue
+        if numbers and (previous_word or match[1]):
+            # Independent numbers can encode different axes. Keep the opaque slug.
+            return slug.lower(), ()
+        if match[1] == "k":
+            words.append("k")
+        numbers.extend(int(n) for n in match[2].split("."))
+        previous_word = False
+    if not words or not numbers:
+        return slug.lower(), ()
+    while len(numbers) > 1 and not numbers[-1]:
+        numbers.pop()
+    return (prefix + "/" if prefix else "") + "-".join(words), tuple(numbers)
+
+
+@dataclass(frozen=True)
+class _Model:
+    slug: str
+    line: str
+    version: tuple[int, ...]
+    legacy: bool
+    default: bool
+    aliases: tuple[str, ...]
+    option: str | None
+    efforts: tuple[str, ...]
+
+
+def _model(value: JSON) -> _Model:
+    obj = _object(value)
+    slug = obj.get("slug")
+    if not isinstance(slug, str) or not _identifier(slug):
+        raise ValueError
+    aliases: list[str] = []
+    for alias in _array(obj.get("aliases", [])):
+        if not isinstance(alias, str) or not _identifier(alias):
+            raise ValueError
+        if not _line(alias)[1]:
+            aliases.append(alias.lower())
+    capabilities = _object(obj.get("capabilities", {}))
+    option = None
+    efforts: tuple[str, ...] = ()
+    for item in _array(capabilities.get("optionDescriptors", [])):
+        descriptor = _object(item)
+        key = _token(descriptor.get("id"))
+        role = descriptor.get("role")
+        if role != "reasoning" and not (role is None and key in _EFFORT_IDS):
+            continue
+        if option is not None or descriptor.get("type") != "select":
+            raise ValueError
+        option = key
+        efforts = tuple(
+            _token(_object(c).get("id")) for c in _array(descriptor.get("options"))
+        )
+        if not efforts or len(set(efforts)) != len(efforts):
+            raise ValueError
+    return _Model(
+        slug,
+        *_line(slug),
+        _flag(obj, "isLegacy"),
+        _flag(obj, "isDefault"),
+        tuple(dict.fromkeys(aliases)),
+        option,
+        efforts,
+    )
+
+
+def _usage(value: JSON, now: datetime) -> Report | None:
+    if value is None:
+        return None
+    usage = _object(value)
+    checked = _timestamp(usage.get("checkedAt"))
+    if checked > now:
+        raise ValueError
+    windows: list[Report] = []
+    for item in _array(usage.get("windows")):
+        row = _object(item)
+        percent = row.get("usedPercent")
+        if (
+            isinstance(percent, bool)
+            or not isinstance(percent, (int, float))
+            or not 0 <= percent <= 100
+        ):
+            raise ValueError
+        window: Report = {"usedPercent": percent}
+        # Never pass free-form labels, links, messages or credential metadata through.
+        kind = row.get("kind")
+        window["kind"] = kind if kind in ("weekly", "monthly", "session") else "other"
+        if "id" in row:
+            window["id"] = _token(row["id"])
+        if "resetsAt" in row:
+            window["resetsAt"] = _timestamp(row["resetsAt"]).isoformat()
+        windows.append(window)
+    return {
+        "checked_at": checked.isoformat(),
+        "age_seconds": int((now - checked).total_seconds()),
+        "windows": windows,
+        "needs_access": _flag(usage, "needsUsageAccess"),
+        "zero_spend_cap": _flag(usage, "zeroSpendCap"),
+        "unavailable": "unavailable" in usage,
+    }
+
+
+def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
+    return {
+        "ok": False,
+        "code": code,
+        "hint": hint,
+        "candidates": sorted(candidates),
+        "target": None,
+    }
+
+
+def _apply_effort(model: _Model, requested: str) -> str | None:
+    if requested in model.efforts:
+        return requested
+    # Provider-specific tiers are only comparable with the common scale.
+    tiers = _TIERS
+    for extra in (("ultra", "persistent"), ("ultrathink",)):
+        if requested in extra:
+            tiers += extra
+    if (
+        not model.efforts
+        or requested not in tiers
+        or not set(model.efforts).issubset(tiers)
+    ):
+        return None
+    highest = max(model.efforts, key=tiers.index)
+    return highest if tiers.index(requested) > tiers.index(highest) else None
+
+
+@dataclass
+class _Provider:
+    instance: str
+    limit: int
+    age: int | None = None
+    checked_at: str | None = None
+    problem: Report | None = None
+    usage: Report | None = None
+    lines: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
+    aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
+    defaults: list[_Model] = field(default_factory=list[_Model])
+    slugs: tuple[str, ...] = ()
+
+    def project(self, obj: dict[str, JSON], now: datetime) -> None:
+        checked = _timestamp(obj.get("checkedAt"))
+        self.checked_at = checked.isoformat()
+        elapsed = (now - checked).total_seconds()
+        self.age = int(elapsed)
+        models = [_model(row) for row in _array(obj.get("models"))]
+        self.slugs = tuple(m.slug for m in models)
+        if len(set(self.slugs)) != len(models):
+            raise ValueError
+        if elapsed < 0:
+            self.problem = _error(
+                "catalog_future", "Check the local clock and refresh T3.", self.slugs
+            )
+        elif elapsed > self.limit * 3600:
+            self.problem = _error("catalog_stale", _REFRESH, self.slugs)
+        elif not models:
+            self.problem = _error("catalog_empty", _REFRESH)
+        for model in models:
+            self.lines.setdefault(model.line, []).append(model)
+            if model.legacy:
+                continue
+            if model.default:
+                self.defaults.append(model)
+            for alias in model.aliases:
+                self.aliases.setdefault(alias, []).append(model)
+        try:
+            self.usage = _usage(obj.get("usageLimits"), now)
+        except ValueError, OverflowError:
+            self.usage = {"code": "usage_invalid", "hint": "Check usage data in T3."}
+
+    def metadata(self) -> Report:
+        return {
+            "providerInstanceId": self.instance,
+            "age_seconds": self.age,
+            "checked_at": self.checked_at,
+            "max_age_hours": self.limit,
+        }
+
+    def choose(self, line: str, effort: str | None) -> Report:
+        if self.problem:
+            return self.problem
+        group = self.lines.get(line, [])
+        current = [m for m in group if not m.legacy]
+        aliases = self.aliases.get(line, [])
+        if line == "default":
+            matches, method = self.defaults, "default"
+        elif aliases:
+            matches, method = list(dict.fromkeys(aliases + current)), "alias"
+        elif current:
+            matches, method = current, "line"
+            if len(current) > 1 and all(m.version for m in current):
+                best = max(m.version for m in current)
+                matches = [m for m in current if m.version == best]
+                method = "version"
+        else:
+            return _error(
+                "line_legacy" if group else "line_not_found",
+                _CHOOSE,
+                tuple(m.slug for m in group) or self.slugs,
+            )
+        if not matches:
+            return _error(
+                "default_missing", "Choose a current line explicitly.", self.slugs
+            )
+        if len(matches) > 1:
+            return _error(
+                "line_ambiguous",
+                "Check the competing models in T3 and choose an unambiguous selector.",
+                tuple(m.slug for m in matches),
+            )
+        model = matches[0]
+        target: Report = {"providerInstanceId": self.instance, "model": model.slug}
+        warnings: list[str] = []
+        applied = None
+        details: Report = {
+            "matched_via": method,
+            "effort_option": model.option,
+            "efforts": list(model.efforts),
+            "is_default": model.default,
+        }
+        if effort is not None:
+            applied = _apply_effort(model, effort)
+            if applied is None:
+                return details | _error(
+                    "effort_unsupported",
+                    "Choose an offered effort or omit --effort.",
+                    (model.slug,),
+                )
+            target["options"] = {model.option: applied}
+            if applied != effort:
+                warnings.append(
+                    f"Requested effort {effort} lowered to {applied}, the highest offered."
+                )
+        return details | {
+            "ok": True,
+            "target": target,
+            "applied_effort": applied,
+            "warnings": warnings,
+            "candidate_count": len(group or matches),
+        }
+
+    def inventory(self) -> Report:
+        rows: list[Report] = []
+        if not self.problem:
+            for line in sorted(self.lines):
+                rows.append({"line": line, **self.choose(line, None)})
+        return (
+            self.metadata()
+            | {
+                "lines": rows,
+                "usage": self.usage,
+                "ok": all(row["ok"] for row in rows)
+                and not (self.usage and "code" in self.usage),
+            }
+            | (self.problem or {})
+        )
+
+
+def _read(path: Path) -> dict[str, JSON]:
+    value = files.read_state(path, default=False)
+    if value is False:
+        raise FileNotFoundError
+    return _object(value)
+
+
+def _settings(home: Path) -> dict[str, str | None]:
+    raw = _read(home / "userdata/settings.json")
+    # T3 migrates legacy per-driver settings using private provider history.
+    # Applying implicit defaults here could resurrect an explicitly disabled driver.
+    if raw.get("providers"):
+        raise ValueError
+    instances: dict[str, str | None] = {key: key for key in _IMPLICIT}
+    for key, entry in _object(raw.get("providerInstances", {})).items():
+        if not _INSTANCE.fullmatch(key):
+            raise ValueError
+        instance = _object(entry)
+        driver = _token(instance.get("driver"))
+        config = _object(instance.get("config", {}))
+        enabled = _flag(instance, "enabled", True) and _flag(config, "enabled", True)
+        instances[key] = driver if enabled else None
+    return instances
+
+
+def _provider(
+    home: Path, instance: str, driver: str, limit: int, now: datetime
+) -> _Provider:
+    provider = _Provider(instance, limit)
+    try:
+        data = _read(home / "caches" / f"{instance}.json")
+        if data.get("instanceId") != instance or data.get("driver") != driver:
+            provider.problem = _error("catalog_mismatch", _REFRESH)
+        elif not _flag(data, "enabled") or data.get("status") == "disabled":
+            provider.problem = _error("provider_disabled", _SETTINGS)
+        elif (
+            not _flag(data, "installed")
+            or data.get("status") not in ("ready", "warning")
+            or data.get("availability", "available") != "available"
+        ):
+            provider.problem = _error("provider_unavailable", _REFRESH)
+        else:
+            provider.project(data, now)
+    except FileNotFoundError:
+        provider.problem = _error("catalog_missing", _REFRESH)
+    except OSError, HarnessError:
+        provider.problem = _error("catalog_unreadable", _REFRESH)
+    except ValueError, OverflowError, RecursionError:
+        provider.problem = _error("catalog_invalid", _REFRESH, provider.slugs)
+    return provider
+
+
+class Catalog:
+    """Load settings once and only read the distinct instances needed for this operation."""
+
+    def __init__(
+        self,
+        *,
+        home: Path | None = None,
+        max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
+        now: datetime | None = None,
+    ):
+        self.now = now or datetime.now(UTC)
+        self.limit = max_age_hours
+        self.home = home or Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+        self.providers: dict[str, _Provider] = {}
+        self.instances: dict[str, str | None] = {}
+        self.problem: Report | None = None
+        try:
+            if self.home.parts[:1] == ("~",):
+                self.home = Path.home().joinpath(*self.home.parts[1:])
+            if not self.home.is_absolute():
+                raise ValueError
+            self.instances = _settings(self.home)
+        except FileNotFoundError:
+            self.problem = _error("settings_missing", _SETTINGS)
+        except OSError, HarnessError, ValueError, OverflowError, RecursionError:
+            self.problem = _error("settings_invalid", _SETTINGS)
+
+    def _get(self, instance: str) -> _Provider:
+        if instance not in self.providers:
+            driver = self.instances.get(instance)
+            if driver:
+                provider = _provider(self.home, instance, driver, self.limit, self.now)
+            else:
+                code = (
+                    "provider_disabled"
+                    if instance in self.instances
+                    else "provider_unknown"
+                )
+                provider = _Provider(
+                    instance,
+                    self.limit,
+                    problem=self.problem or _error(code, _SETTINGS),
+                )
+            self.providers[instance] = provider
+        return self.providers[instance]
+
+    def resolve(self, instance: str, line: str, effort: str | None = None) -> Report:
+        if not valid_selector(instance, line, effort):
+            return _error(
+                "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
+            )
+        provider = self._get(instance)
+        return (
+            provider.metadata()
+            | {"line": line, "requested_effort": effort}
+            | provider.choose(line.lower(), effort)
+        )
+
+    def roster(self) -> Report:
+        providers = [
+            self._get(key).inventory()
+            for key, driver in sorted(self.instances.items())
+            if driver
+        ]
+        if not providers:
+            return {"providers": providers} | (
+                self.problem or _error("no_enabled_providers", _SETTINGS)
+            )
+        return {
+            "ok": all(provider["ok"] for provider in providers),
+            "providers": providers,
+        }

@@ -27,6 +27,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness routes [--repo R] [--ref SHA] [--filter Q] [--schema] [--check-callers]` — Zero-boot pure AST route, payload schema, and FE↔BE caller drift resolver
 - `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
+- `harness roster [resolve INSTANCE/LINE --effort TIER] [--max-age-hours N] [--json]` — List local T3 models and usage or resolve a line or provider default from a snapshot up to 24 hours old by default
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--fix]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)

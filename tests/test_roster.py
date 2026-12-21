@@ -1,0 +1,438 @@
+"""A new decision always reads the current, instance-local T3 snapshot."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+
+type Row = dict[str, Any]
+type Capture = pytest.CaptureFixture[str]
+
+
+def stamp(hours: int = 0) -> str:
+    return (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+
+
+def model(slug: str, key: str = "effort", *tiers: str, **fields: Any) -> Row:
+    descriptor: Row = {
+        "type": "select",
+        "id": key,
+        "options": [{"id": t} for t in tiers or ("low", "high", "max")],
+    }
+    if key == "new_control":
+        descriptor["role"] = "reasoning"
+    return {
+        "slug": slug,
+        "name": "OMITTED_METADATA",
+        "capabilities": {"optionDescriptors": [descriptor] if key else []},
+        **fields,
+    }
+
+
+def configure(home: Path, **instances: Row) -> None:
+    providers = {
+        key: {"driver": key, "enabled": False} for key in ("codex", "claudeAgent")
+    }
+    providers.update(instances)
+    (home / "userdata").mkdir(parents=True, exist_ok=True)
+    (home / "userdata/settings.json").write_text(
+        json.dumps({"providerInstances": providers})
+    )
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path))
+    configure(tmp_path, north={"driver": "lab", "enabled": True})
+    (tmp_path / "caches").mkdir()
+    return tmp_path
+
+
+def snapshot(home: Path, *models: Row, name: str = "north", **changes: Any) -> Path:
+    data = {
+        "driver": "lab",
+        "instanceId": name,
+        "enabled": True,
+        "installed": True,
+        "status": "ready",
+        "checkedAt": stamp(),
+        "models": models,
+        **changes,
+    }
+    path = home / "caches" / f"{name}.json"
+    temp = path.with_suffix(".new")
+    temp.write_text(json.dumps(data))
+    temp.replace(path)
+    return path
+
+
+def cli(cap: Capture, *args: str, rc: int = 0) -> Row:
+    status = harness_cli.main(["roster", *args, "--json"])
+    out, err = cap.readouterr()
+    assert "OMITTED_METADATA" not in out + err
+    assert status == rc, (out, err)
+    assert not err
+    return json.loads(out)
+
+
+def test_next_invocation_uses_new_version_descriptor_and_ceiling(
+    home: Path, capsys: Capture
+) -> None:
+    args = ("resolve", "north/sky-pro", "--effort", "max")
+    old = model("sky-1.9-pro", "reasoningEffort")
+    snapshot(home, old)
+    before = cli(capsys, *args)
+    assert before["target"] == {
+        "providerInstanceId": "north",
+        "model": "sky-1.9-pro",
+        "options": {"reasoningEffort": "max"},
+    }
+    assert before["applied_effort"] == "max" and not before["warnings"]
+    snapshot(home, old, model("sky-1.10-pro", "new_control", "high", "low"))
+    after = cli(capsys, *args)
+    assert after["target"] == {
+        "providerInstanceId": "north",
+        "model": "sky-1.10-pro",
+        "options": {"new_control": "high"},
+    }
+    assert after["matched_via"] == "version"
+    assert after["requested_effort"] == "max" and after["applied_effort"] == "high"
+    assert after["warnings"] and 0 <= after["age_seconds"] < 60
+    assert harness_cli.main(["roster", *args]) == 0
+    text = capsys.readouterr().out
+    assert all(
+        x in text
+        for x in ("north", "sky-1.10-pro", "max", "high", "new_control", "version")
+    )
+    snapshot(home, old)
+    assert cli(capsys, *args)["target"] == before["target"]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("default", "aqua-2-1"),
+        ("aqua", "aqua-2-1"),
+        ("blue", "aqua-2-1"),
+        ("plain", "plain"),
+        ("aqua-fast", "aqua-3-fast"),
+        ("space/kite-k-pro", "space/kite-k2.3-pro"),
+    ],
+)
+def test_lines_aliases_modifiers_and_provider_default(
+    home: Path, capsys: Capture, line: str, expected: str
+) -> None:
+    snapshot(
+        home,
+        model("aqua-9", isLegacy=True),
+        model("aqua-2.0"),
+        model("plain", ""),
+        model("aqua-2-1", aliases=["blue"], isDefault=True),
+        model("aqua-3-fast"),
+        model("space/kite-k2.3-pro"),
+    )
+    result = cli(capsys, "resolve", f"north/{line}")
+    assert result["target"] == {"providerInstanceId": "north", "model": expected}
+    if line in ("blue", "default"):
+        assert result["matched_via"] == ("alias" if line == "blue" else "default")
+
+
+@pytest.mark.parametrize(
+    ("line", "models"),
+    [
+        ("lost", [model("renamed-2")]),
+        ("sky", [model("sky-1", isLegacy=True)]),
+        ("sky", [model("sky-2.0"), model("sky-2", isDefault=True)]),
+        ("sky", [model("sky-2-1"), model("sky-2.1")]),
+        ("sky", [model("sky-2"), model("sky")]),
+        ("sky", [model("other", aliases=["sky"]), model("sky-1")]),
+        ("blue", [model("one", aliases=["blue"]), model("two", aliases=["blue"])]),
+        ("default", [model("one", isDefault=True), model("two", isDefault=True)]),
+        ("default", [model("one")]),
+        ("sky-1", [model("sky-2")]),
+    ],
+)
+def test_no_guessing(home: Path, capsys: Capture, line: str, models: list[Row]) -> None:
+    snapshot(home, *models)
+    result = cli(capsys, "resolve", f"north/{line}", rc=1)
+    assert (
+        not result["ok"]
+        and result["code"]
+        and result["hint"]
+        and not result.get("target")
+    )
+    assert set(result["candidates"]) == {m["slug"] for m in models}
+
+
+def test_usage_is_separate_and_instance_scoped(home: Path, capsys: Capture) -> None:
+    configure(
+        home,
+        north={"driver": "lab"},
+        south={"driver": "lab", "enabled": True},
+        west={"driver": "lab", "enabled": True, "config": {"enabled": False}},
+    )
+    snapshot(
+        home,
+        model("sky-1"),
+        usageLimits={
+            "checkedAt": stamp(30),
+            "windows": [
+                {
+                    "kind": "weekly",
+                    "id": "primary",
+                    "usedPercent": 45,
+                    "label": "OMITTED_METADATA",
+                }
+            ],
+        },
+        message="OMITTED_METADATA",
+    )
+    snapshot(home, model("sky-1", "thought_level", "low", "high"), name="south")
+    snapshot(home, model("sky-3"), name="west")
+    (home / "caches/unrelated.json").write_text("{")
+    roster = cli(capsys)
+    north, south = roster["providers"]
+    assert (
+        north["providerInstanceId"] == "north"
+        and south["providerInstanceId"] == "south"
+    )
+    assert north["usage"]["age_seconds"] >= 30 * 3600 and north["age_seconds"] < 60
+    assert north["usage"]["windows"][0]["usedPercent"] == 45
+    assert south["usage"] is None
+    assert cli(capsys, "resolve", "west/sky", rc=1)["code"] == "provider_disabled"
+    assert cli(capsys, "resolve", "south/sky", "--effort", "max")["target"][
+        "options"
+    ] == {"thought_level": "high"}
+    assert harness_cli.main(["roster"]) == 0
+    text = capsys.readouterr().out
+    assert all(
+        x in text
+        for x in (
+            "north",
+            "south",
+            "sky-1",
+            "effort",
+            "thought_level",
+            "45%",
+            "weekly",
+            "low",
+            "high",
+            "max",
+        )
+    )
+    assert "OMITTED_METADATA" not in text and "west" not in text
+
+
+def test_stale_is_explicit_and_overridable(home: Path, capsys: Capture) -> None:
+    snapshot(
+        home,
+        model("sky-1"),
+        checkedAt=stamp(25),
+        usageLimits={"checkedAt": stamp(), "windows": []},
+    )
+    stale = cli(capsys, "resolve", "north/sky", rc=1)
+    assert stale["code"] == "catalog_stale" and stale["age_seconds"] >= 90000
+    assert (
+        stale["candidates"] == ["sky-1"] and stale["hint"] and not stale.get("target")
+    )
+    assert harness_cli.main(["roster"]) == 1
+    text = capsys.readouterr().out
+    assert "sky-1" in text and "stale" in text and "24" in text
+    assert cli(capsys, "--max-age-hours", "26")["ok"]
+    assert cli(capsys, "resolve", "north/sky", "--max-age-hours", "26")["ok"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"instanceId": "elsewhere"},
+        {"driver": "other"},
+        {"enabled": False},
+        {"installed": False},
+        {"status": "error"},
+        {"availability": "unavailable"},
+        {"checkedAt": None},
+        {"checkedAt": stamp(-3)},
+        {"checkedAt": "yesterday"},
+        {"models": []},
+        {"models": {}},
+        {"models": [model("sky-1"), {}]},
+        {"models": [model("sky-1", isLegacy="false")]},
+        {"models": [model("sky-1"), model("sky-1")]},
+    ],
+)
+def test_invalid_snapshot_never_returns_a_target(
+    home: Path, capsys: Capture, changes: Row
+) -> None:
+    snapshot(home, model("sky-1"), **changes)
+    result = cli(capsys, "resolve", "north/sky", rc=1)
+    assert result["hint"] and result["code"] and not result.get("target")
+
+
+def test_partial_inventory_and_refill(home: Path, capsys: Capture) -> None:
+    configure(home, north={"driver": "lab"}, south={"driver": "lab"})
+    snapshot(home, model("sky-1"), name="south")
+    assert cli(capsys, "resolve", "north/sky", rc=1)["code"] == "catalog_missing"
+    path = home / "caches/north.json"
+    path.write_text('{"OMITTED_METADATA":')
+    result = cli(capsys, rc=1)
+    assert not result["ok"] and len(result["providers"]) == 2
+    assert cli(capsys, "resolve", "south/sky")["ok"]
+    path.unlink()
+    path.symlink_to(home / "caches/south.json")
+    assert cli(capsys, "resolve", "north/sky", rc=1)["code"] == "catalog_unreadable"
+    snapshot(home, model("sky-2"))
+    assert cli(capsys)["ok"]
+
+
+def test_no_t3_or_broken_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Capture
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("T3CODE_HOME", raising=False)
+    assert cli(capsys, rc=1)["hint"]
+    assert not (tmp_path / ".t3").exists()
+    configure(tmp_path / ".t3", north={"driver": "lab"})
+    (tmp_path / ".t3/userdata/settings.json").write_text("[")
+    assert cli(capsys, "resolve", "north/sky", rc=1)["hint"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["resolve", "../bad"],
+        ["resolve", "north/"],
+        ["resolve", "north/sky", "--max-age-hours", "0"],
+        ["--max-age-hours", "-1"],
+        ["--effort", "high"],
+    ],
+)
+def test_usage_errors(args: list[str], home: Path) -> None:
+    assert harness_cli.main(["roster", *args]) == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "effort"),
+    [("", "high"), ("effort", "medium"), ("effort", "typo"), ("mode", "max")],
+)
+def test_effort_is_never_silently_ignored(
+    home: Path, capsys: Capture, key: str, effort: str
+) -> None:
+    snapshot(home, model("sky-1", key))
+    result = cli(capsys, "resolve", "north/sky", "--effort", effort, rc=1)
+    assert result["hint"] and not result.get("target")
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_one_snapshot_read_per_instance(
+    home: Path, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    from harness_core import catalog, files
+
+    # A skewed line and many unrelated lines must not cause another file read.
+    snapshot(
+        home,
+        *(model(f"sky-{n}") for n in range(size)),
+        *(model(f"cloud{n}") for n in range(size - 1)),
+    )
+    records: list[Path] = []
+    read = files.read_state
+
+    def counted(path: Path, *, default: files.JSON = None) -> files.JSON:
+        records.append(path)
+        return read(path, default=default)
+
+    monkeypatch.setattr(files, "read_state", counted)
+    one_call = catalog.Catalog(home=home)
+    actual = one_call.resolve("north", "sky")
+    assert actual["target"]["model"] == f"sky-{size - 1}"
+    assert len(json.dumps(actual)) < 1000
+    assert len(one_call.roster()["providers"][0]["lines"]) == size
+    assert records == [home / "userdata/settings.json", home / "caches/north.json"]
+
+
+def test_snapshot_boundaries_and_same_instance_in_two_homes(home: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from harness_core.catalog import Catalog
+
+    sibling = home / "sibling"
+    configure(sibling, north={"driver": "lab"})
+    (sibling / "caches").mkdir()
+    now = datetime.now(UTC)
+    for n, folder in enumerate((home, sibling)):
+        snapshot(
+            folder, model(f"sky-{n}"), checkedAt=(now - timedelta(hours=24)).isoformat()
+        )
+
+    def read(folder: Path) -> str:
+        return Catalog(home=folder, now=now).resolve("north", "sky")["target"]["model"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(read, [home, sibling])) == ["sky-0", "sky-1"]
+    assert (
+        Catalog(home=home, now=now + timedelta(microseconds=1)).resolve("north", "sky")[
+            "code"
+        ]
+        == "catalog_stale"
+    )
+    configure(home, north={"driver": "lab", "enabled": False})
+    assert (
+        Catalog(home=home, now=now).resolve("north", "sky")["code"]
+        == "provider_disabled"
+    )
+    assert read(sibling) == "sky-1"
+
+
+def test_invalid_usage_and_ambiguous_descriptor(home: Path, capsys: Capture) -> None:
+    sky = model("sky-1")
+    snapshot(
+        home,
+        sky,
+        usageLimits={"checkedAt": stamp(), "windows": [{"usedPercent": True}]},
+    )
+    assert cli(capsys, rc=1)["providers"][0]["usage"]["code"] == "usage_invalid"
+    assert cli(capsys, "resolve", "north/sky")["ok"]
+    sky["capabilities"]["optionDescriptors"] += model("sky-1", "new_control")[
+        "capabilities"
+    ]["optionDescriptors"]
+    snapshot(home, sky)
+    assert (
+        cli(capsys, "resolve", "north/sky", "--effort", "high", rc=1)["code"]
+        == "catalog_invalid"
+    )
+
+
+def test_legacy_settings_are_not_unchecked_implicit_defaults(
+    home: Path, capsys: Capture
+) -> None:
+    snapshot(home, model("sky-1"), name="codex", driver="codex")
+    settings = home / "userdata/settings.json"
+    settings.write_text(json.dumps({"providers": {"codex": {"enabled": False}}}))
+    assert not cli(capsys, "resolve", "codex/sky", rc=1).get("target")
+    settings.write_text("{}")
+    assert cli(capsys, "resolve", "codex/sky")["ok"]
+
+
+def test_unreadable_data_and_unsupported_shapes_are_value_free(
+    home: Path, capsys: Capture
+) -> None:
+    path = snapshot(home, model("sky-1"))
+    for data in (b"\x80", b"[" * 4000, b"null", b'{"OMITTED_METADATA":0}'):
+        path.write_bytes(data)
+        assert not cli(capsys, "resolve", "north/sky", rc=1).get("target")
+    path.unlink()
+    assert harness_cli.main(["roster", "resolve", "north/sky"]) == 1
+    text = capsys.readouterr().out
+    assert "catalog_missing" in text and "T3" in text and "candidates" in text
+
+
+def test_help_discovers_roster_and_override(capsys: Capture) -> None:
+    assert harness_cli.main(["--help"]) == 0
+    assert "roster" in capsys.readouterr().out
+    assert harness_cli.main(["roster", "--help"]) == 0
+    assert "--max-age-hours" in capsys.readouterr().out
