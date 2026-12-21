@@ -34,6 +34,7 @@ from harness_core import (
     telemetry,
     ui_proof,
     verify,
+    work,
 )
 from harness_core.errors import HarnessError
 
@@ -93,20 +94,23 @@ def _resolve_source(repo: Path, source: str) -> tuple[str, str, Path | None]:
     return sha_p.stdout.strip(), source, None
 
 
-def _check_merge_tree_conflicts(
+def _merge_tree_preview(
     repo: Path, into_sha: str, source_sha: str
-) -> list[str]:
-    """Run read-only `git merge-tree --write-tree` to detect exact conflicting paths."""
+) -> tuple[str, list[str], str]:
+    """Run read-only `git merge-tree --write-tree` returning `(predicted_tree_oid, conflicting_paths, error)`."""
     proc = _run_git(
         repo,
         ["merge-tree", "--write-tree", "--name-only", into_sha, source_sha],
         timeout=30,
     )
+    lines = proc.stdout.splitlines()
     if proc.returncode == 0:
-        return []
+        pred_tree = lines[0].strip() if lines else ""
+        if not pred_tree:
+            return "", [], "git merge-tree returned exit 0 with empty tree OID."
+        return pred_tree, [], ""
     conflicts: list[str] = []
     # Lines between the tree OID (line 0) and the first blank line are conflicting paths.
-    lines = proc.stdout.splitlines()
     for line in lines[1:]:
         if not line.strip():
             break
@@ -115,7 +119,14 @@ def _check_merge_tree_conflicts(
         for line in lines:
             if "CONFLICT" in line:
                 conflicts.append(line.strip())
-    return sorted(set(conflicts))
+    if conflicts:
+        return "", sorted(set(conflicts)), ""
+    err_detail = (proc.stderr or proc.stdout or "").strip()[:200]
+    return (
+        "",
+        [],
+        f"git merge-tree failed (exit {proc.returncode}): {err_detail or 'unknown error'}",
+    )
 
 
 def _rewrite_down_revision(path: Path, old_rev: str, new_rev: str) -> bool:
@@ -331,6 +342,14 @@ def land_branch(
     check_callers: bool = False,
     require_visual: bool = False,
     require_visual_review: bool = False,
+    work_id: str = "",
+    require_proof: bool = False,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
     ruleset: leak.Ruleset | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
@@ -369,8 +388,8 @@ def land_branch(
     files_p = _run_git(repo, ["diff", "--name-only", f"{merge_base}..{source_sha}"])
     changed_files = [f.strip() for f in files_p.stdout.splitlines() if f.strip()]
 
-    conflicts = (
-        _check_merge_tree_conflicts(repo, target_sha, source_sha) if ahead > 0 else []
+    predicted_tree_sha, conflicts, merge_tree_error = (
+        _merge_tree_preview(repo, target_sha, source_sha) if ahead > 0 else ("", [], "")
     )
     migrations = _inspect_range_migrations(repo, merge_base, source_sha, target_ref)
 
@@ -514,6 +533,77 @@ def land_branch(
         )
         warnings.extend(cast(list[str], visual_gate.get("warnings", [])))
 
+    walkthrough_gate: dict[str, Any] = ui_proof.evaluate_walkthrough_gate(
+        config,
+        ws,
+        repo_key=repo_key,
+        tree_sha=source_tree_sha or "",
+        work_id=work_id,
+        require_walkthrough=require_walkthrough,
+        require_evaluator=require_evaluator,
+        expected_environment=expected_environment,
+        expected_frontend_sha=expected_frontend_sha,
+        expected_backend_sha=expected_backend_sha,
+        expected_deployment_id=expected_deployment_id,
+    )
+    warnings.extend(cast(list[str], walkthrough_gate.get("warnings", [])))
+
+    completion_decision: dict[str, Any] | None = None
+    missing_work_id_error = ""
+    if require_proof and not work_id.strip():
+        missing_work_id_error = (
+            "--require-proof requires explicit --work <work_id> "
+            "(will not silently evaluate an unrelated active work item)."
+        )
+    elif work_id.strip():
+        if not source_tree_sha:
+            missing_work_id_error = (
+                f"Could not resolve git tree SHA for {source_label} ({source_sha[:12]}) "
+                "to verify work-item completion proof."
+            )
+        else:
+            completion_decision = work.evaluate_completion_decision(
+                config,
+                ws,
+                actor,
+                work_id=work_id.strip(),
+                expected_repo=repo_key,
+                expected_tree_sha=source_tree_sha,
+                require_proof=require_proof,
+                require_walkthrough=require_walkthrough,
+                require_evaluator=require_evaluator,
+                expected_environment=expected_environment,
+                expected_frontend_sha=expected_frontend_sha,
+                expected_backend_sha=expected_backend_sha,
+                expected_deployment_id=expected_deployment_id,
+                allow_cross_thread=True,
+            )
+
+    integrated_tree_drift_error = ""
+    if (
+        apply
+        and ahead > 0
+        and not conflicts
+        and predicted_tree_sha
+        and source_tree_sha
+        and predicted_tree_sha != source_tree_sha
+        and work_id.strip()
+        and (
+            require_proof
+            or require_walkthrough
+            or require_evaluator
+            or (
+                completion_decision is not None
+                and int(completion_decision.get("contract_gen", 0) or 0) > 0
+            )
+        )
+    ):
+        integrated_tree_drift_error = (
+            f"Target ref {target_ref} advanced: predicted integrated tree ({predicted_tree_sha[:12]}) "
+            f"differs from verified branch tip ({source_tree_sha[:12]}). "
+            "Rebase and re-verify on the updated target before applying contracted work."
+        )
+
     verdict = "READY"
     reasons: list[str] = []
     if ahead == 0:
@@ -522,6 +612,9 @@ def land_branch(
     if conflicts:
         verdict = "CONFLICT"
         reasons.append(f"{len(conflicts)} merge conflict(s) against {target_ref}.")
+    if merge_tree_error:
+        verdict = "BLOCKED"
+        reasons.append(merge_tree_error)
     if leak_hits:
         verdict = "BLOCKED"
         reasons.append(f"{len(leak_hits)} secret/private leak hit(s) in range diff.")
@@ -534,12 +627,24 @@ def land_branch(
     if missing_tests_error:
         verdict = "BLOCKED"
         reasons.append(missing_tests_error)
+    if missing_work_id_error:
+        verdict = "BLOCKED"
+        reasons.append(missing_work_id_error)
+    if integrated_tree_drift_error:
+        verdict = "BLOCKED"
+        reasons.append(integrated_tree_drift_error)
     if verify_report is not None and not verify_report.get("ok", True):
         verdict = "BLOCKED"
         reasons.append("verify-changed checks failed.")
     if visual_gate is not None and not visual_gate.get("ok", True):
         verdict = "BLOCKED"
         reasons.extend(cast(list[str], visual_gate.get("reasons", [])))
+    if not walkthrough_gate.get("ok", True):
+        verdict = "BLOCKED"
+        reasons.extend(cast(list[str], walkthrough_gate.get("reasons", [])))
+    if completion_decision is not None and not completion_decision.get("ok", True):
+        verdict = "BLOCKED"
+        reasons.extend(cast(list[str], completion_decision.get("reasons", [])))
     if migrations["rechain_needed"] and verdict == "READY":
         verdict = "NEEDS_RECHAIN"
         reasons.append(
@@ -550,6 +655,8 @@ def land_branch(
     rechained: list[dict[str, Any]] = []
     apply_error = ""
     landed_sha = ""
+    landed_tree_sha = ""
+    tree_changed_on_land = False
     if apply and ahead > 0 and verdict in ("READY", "NEEDS_RECHAIN"):
         if verdict == "NEEDS_RECHAIN" and not rechain_migrations:
             apply_error = "Migration re-chaining required; re-run with --rechain-migrations --apply."
@@ -624,7 +731,21 @@ def land_branch(
                         applied = True
                         head_p = _run_git(repo, ["rev-parse", "HEAD"])
                         if head_p.returncode == 0:
-                            landed_sha = head_p.stdout.strip()[:12]
+                            full_head = head_p.stdout.strip()
+                            landed_sha = full_head[:12]
+                            landed_tree_sha = receipts.git_tree_sha_for_commit(
+                                repo, full_head
+                            )
+                            if (
+                                landed_tree_sha
+                                and source_tree_sha
+                                and landed_tree_sha != source_tree_sha
+                            ):
+                                tree_changed_on_land = True
+                                warnings.append(
+                                    f"Integrated HEAD tree ({landed_tree_sha[:12]}) differs from branch tip "
+                                    f"({source_tree_sha[:12]}) after cherry-pick — re-verify on integrated HEAD before QA certification."
+                                )
                         # Close any reserved migration slots landed by this branch.
                         for item in migrations["added"]:
                             locks.close_migration_slot(
@@ -700,6 +821,8 @@ def land_branch(
         "into_ref": target_ref,
         "into_sha": target_sha[:12],
         "landed_sha": landed_sha,
+        "landed_tree_sha": landed_tree_sha,
+        "tree_changed_on_land": tree_changed_on_land,
         "ahead": ahead,
         "behind": behind,
         "commits": [c[:12] for c in commits],
@@ -733,4 +856,6 @@ def land_branch(
         "cleanup": cleanup_report,
         "caller_drift": caller_drift,
         "visual_proof": visual_gate,
+        "walkthrough_proof": walkthrough_gate,
+        "completion_decision": completion_decision,
     }

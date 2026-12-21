@@ -1114,6 +1114,9 @@ def snapshot(
 
     task_summary = tasks_mod.read_summary(config, ws)
     work_summary = work_mod.read_summary(config, ws)
+    contract_pointer = work_mod.read_recovery_pointer(
+        config, ws, thread_id=self_thread or ""
+    )
     active_locks = locks_mod.list_locks(config, ws, now=ts)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
@@ -1179,6 +1182,7 @@ def snapshot(
         "team": team,
         "tasks": task_summary,
         "work": work_summary,
+        "contract_pointer": contract_pointer,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
@@ -1284,6 +1288,7 @@ def build_brief(
     team = cast(dict[str, Any] | None, data["team"])
     task_summary = cast(dict[str, Any] | None, data.get("tasks"))
     work_summary = cast(dict[str, Any] | None, data.get("work"))
+    contract_pointer = cast(dict[str, Any] | None, data.get("contract_pointer"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
@@ -1308,6 +1313,7 @@ def build_brief(
         and not (team and team["decisions"])
         and not task_summary
         and not work_summary
+        and not contract_pointer
     ):
         return "", data
 
@@ -1372,6 +1378,12 @@ def build_brief(
         )
         lines.append(
             f"Tasks: {task_summary['in_progress']} in_progress, {task_summary['ready']} ready{nxt}."
+        )
+    if contract_pointer:
+        lines.append(
+            f"Active contract {contract_pointer['work_id']} v{contract_pointer['generation']}: "
+            f"{contract_pointer['unresolved_count']}/{contract_pointer['required_count']} required criteria unresolved, "
+            f"{contract_pointer['reference_count']} approved ref(s). Run `harness work context`."
         )
     if work_summary:
         unsync = (

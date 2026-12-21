@@ -279,7 +279,7 @@ def test_work_lifecycle_colophon_online_offline_sync_and_leak_gate(
         ws,
         actor,
         work_id="ACME-1",
-        landed_sha="deadbeef1234",
+        landed_sha=_git(ws, "rev-parse", "HEAD"),
         transition="done",
         colophon_bin=str(fake_bin),
     )
@@ -810,6 +810,8 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
                 str(ws),
                 "--record-verdict",
                 "pass",
+                "--author-provider",
+                "antigravity",
                 "--reviewer-provider",
                 "antigravity",
                 "--reviewer-model",
@@ -823,7 +825,28 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
     lc_same = radar.land_check(cfg, ws, actor, ["auth/rls_policy.py"])
     assert "same provider" in lc_same["same_provider_review_warning"].lower()
 
-    # 5. Recording an OPPOSITE-provider review clears the warning and improves `harness stats` coverage!
+    # 5. Recording an authenticated OPPOSITE-provider review (via consult dispatch from the reviewer thread)
+    # clears the warning and improves `harness stats` coverage!
+    assert (
+        harness_cli.main(
+            [
+                "consult",
+                "--workspace",
+                str(ws),
+                "--mode",
+                "review",
+                "--json",
+                "auth/rls_policy.py",
+            ]
+        )
+        == 0
+    )
+    rev_pkt = json.loads(capsys.readouterr().out)
+    rev_disp_id = str(rev_pkt["dispatch_id"])
+    assert rev_disp_id.startswith("disp-")
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-codex-reviewer")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread-codex-reviewer")
     assert (
         harness_cli.main(
             [
@@ -832,6 +855,8 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
                 str(ws),
                 "--record-verdict",
                 "pass",
+                "--dispatch",
+                rev_disp_id,
                 "--reviewer-provider",
                 "codex",
                 "--reviewer-model",
@@ -842,6 +867,9 @@ def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
         == 0
     )
     assert "cross-provider" in capsys.readouterr().out
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "c2")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread-consult-1")
     lc_cross = radar.land_check(cfg, ws, actor, ["auth/rls_policy.py"])
     assert lc_cross["same_provider_review_warning"] == ""
 
@@ -1700,7 +1728,12 @@ def test_codex_review_regressions_p0_p1_safety_and_invariants(
     sub_off = work.submit_work(cfg, ws_w, actor, work_id=local_id, raw_paths=["a.py"])
     assert sub_off["ok"] is True and sub_off["queued_sync"] is True
     land_off = work.land_work(
-        cfg, ws_w, actor, work_id=local_id, landed_sha="abc1234", transition="Done"
+        cfg,
+        ws_w,
+        actor,
+        work_id=local_id,
+        landed_sha=_git(ws_w, "rev-parse", "HEAD"),
+        transition="Done",
     )
     assert land_off["ok"] is True and land_off["queued_sync"] is True
 
@@ -2161,7 +2194,7 @@ def test_codex_round2_regressions_atomic_workspace_receipts_and_js_routes(
             str(r["detail"])
             for r in conn.execute(
                 "EXPLAIN QUERY PLAN SELECT * FROM work_items "
-                "WHERE status NOT IN ('done', 'landed') AND colophon_key != '' "
+                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') AND colophon_key != '' "
                 "AND (updated_at, id) > (0, '') ORDER BY updated_at ASC, id ASC LIMIT 50"
             ).fetchall()
         )

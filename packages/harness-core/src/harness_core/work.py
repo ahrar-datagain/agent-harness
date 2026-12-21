@@ -16,9 +16,10 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, cast
@@ -37,6 +38,224 @@ from harness_core import (
 from harness_core.errors import HarnessError
 
 _SLUG_RE: Final = re.compile(r"[^a-z0-9]+")
+_VALID_PROOF_CLASSES: Final[frozenset[str]] = frozenset(
+    {"walkthrough", "visual", "api_calc", "test", "manual"}
+)
+_VALID_EVIDENCE_KINDS: Final[frozenset[str]] = frozenset(
+    {"walkthrough", "visual", "receipt", "manual"}
+)
+_PROOF_CLASS_ALLOWED_EVIDENCE: Final[dict[str, frozenset[str]]] = {
+    "walkthrough": frozenset({"walkthrough"}),
+    "visual": frozenset({"visual", "walkthrough"}),
+    "api_calc": frozenset({"walkthrough", "receipt"}),
+    "test": frozenset({"receipt"}),
+    "manual": frozenset({"manual", "receipt", "visual", "walkthrough"}),
+}
+_API_CALC_ASSERTION_KINDS: Final[frozenset[str]] = frozenset(
+    {"partition", "sum", "equals", "ratio", "range", "independent_calc"}
+)
+_TERMINAL_STATUSES: Final[tuple[str, ...]] = ("done", "landed", "closed_unverified")
+
+
+def _is_allowed_proof_class_transition(old_cls: str, new_cls: str) -> bool:
+    """Only identical class, upgrade from `manual`, or `visual -> walkthrough` is allowed without a distinct approver."""
+    return (
+        new_cls == old_cls
+        or old_cls == "manual"
+        or (old_cls == "visual" and new_cls == "walkthrough")
+    )
+
+
+def _receipt_matches_scope(
+    rec_repo: str,
+    rec_tree: str,
+    *,
+    expected_repo: str,
+    expected_tree_sha: str,
+    allowed_repo_trees: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Verify `(rec_repo, rec_tree)` matches the candidate repo & tree scope."""
+    r_repo = rec_repo.strip()
+    r_tree = rec_tree.strip()
+    exp_r = expected_repo.strip()
+    exp_t = expected_tree_sha.strip()
+    if allowed_repo_trees:
+        if r_repo in allowed_repo_trees and allowed_repo_trees[r_repo] == r_tree:
+            return (True, "")
+    if exp_r and exp_t:
+        if r_repo == exp_r and r_tree == exp_t:
+            return (True, "")
+        return (
+            False,
+            f"receipt scope ({r_repo}@{r_tree[:12]}) != expected candidate ({exp_r}@{exp_t[:12]}).",
+        )
+    if exp_r and r_repo != exp_r:
+        return (False, f"receipt repo {r_repo!r} != expected {exp_r!r}.")
+    if exp_t and r_tree != exp_t:
+        return (
+            False,
+            f"receipt tree {r_tree[:12]} != expected {exp_t[:12]}.",
+        )
+    return (True, "")
+
+
+def _route_matches_spec(expected_route: str, actual_route: str) -> bool:
+    from harness_core import ui_proof
+
+    exp_n = ui_proof.normalize_route(expected_route)
+    if "[" in exp_n:
+        # Dynamic template check MUST run before literal equality so `/accounts/[id]` or
+        # `/accounts/%5Bid%5D` never satisfies its own template!
+        return receipts.dynamic_template_matches(exp_n, actual_route)
+    act_n = ui_proof.normalize_route(actual_route)
+    return act_n == exp_n
+
+
+def _invariant_expected_digest(inv: Mapping[str, Any]) -> str:
+    raw_spec = inv.get("spec")
+    spec_map: Mapping[str, Any]
+    if isinstance(raw_spec, Mapping):
+        spec_map = cast(Mapping[str, Any], raw_spec)
+    else:
+        spec_json = str(inv.get("spec_json", "{}") or "{}")
+        try:
+            parsed = json.loads(spec_json)
+            spec_map = (
+                cast(Mapping[str, Any], parsed) if isinstance(parsed, Mapping) else {}
+            )
+        except ValueError:
+            spec_map = {}
+    return receipts.invariant_spec_digest(
+        kind=str(inv.get("kind", "")),
+        unit=str(inv.get("unit", "")),
+        route=str(inv.get("route", "")),
+        observation_key=str(inv.get("observation_key", "")),
+        spec=spec_map,
+    )
+
+
+def _assertion_matches_contract_invariant(
+    assertions: Sequence[Mapping[str, Any]],
+    inv_id: str,
+    inv_def: Mapping[str, Any] | None,
+) -> bool:
+    """True iff `inv_def` is defined on the contract AND `assertions` contains a passing entry matching ID, kind, unit, and spec digest."""
+    if inv_def is None:
+        return False
+    target_id = inv_id.strip().upper()
+    exp_kind = str(inv_def.get("kind", "")).strip().lower()
+    exp_unit = str(inv_def.get("unit", "")).strip().lower()
+    exp_dig = _invariant_expected_digest(inv_def)
+    for a in assertions:
+        if not a.get("ok"):
+            continue
+        if str(a.get("id", "")).strip().upper() != target_id:
+            continue
+        if str(a.get("kind", "")).strip().lower() != exp_kind:
+            continue
+        if exp_unit and str(a.get("unit", "")).strip().lower() != exp_unit:
+            continue
+        if str(a.get("contract_invariant_digest", "")).strip() != exp_dig:
+            continue
+        return True
+    return False
+
+
+def walkthrough_satisfies_criterion(
+    wt: Mapping[str, Any],
+    criterion: Mapping[str, Any],
+    contract_invariants: Mapping[str, Mapping[str, Any]],
+) -> tuple[bool, str]:
+    """Verify a passing walkthrough actually proved the criterion's required invariant(s), math/API kind, and route."""
+    pclass = str(criterion.get("proof_class", "")).strip().lower()
+    req_inv = str(criterion.get("invariant_id", "")).strip().upper()
+    req_route = str(criterion.get("route", "")).strip()
+    assertions = cast(list[dict[str, Any]], wt.get("assertions", []))
+    if req_inv:
+        inv_def = contract_invariants.get(req_inv)
+        if not _assertion_matches_contract_invariant(assertions, req_inv, inv_def):
+            return (
+                False,
+                f"walkthrough {wt['walkthrough_id']} did not prove contract invariant `{req_inv}` with matching spec digest.",
+            )
+    if pclass == "api_calc":
+        if not req_inv and contract_invariants:
+            missing = [
+                iid
+                for iid, idef in sorted(contract_invariants.items())
+                if not _assertion_matches_contract_invariant(assertions, iid, idef)
+            ]
+            if missing:
+                return (
+                    False,
+                    f"walkthrough {wt['walkthrough_id']} is missing passing contract invariant(s) with matching spec digest: {', '.join(missing[:4])}.",
+                )
+        elif not req_inv:
+            # Without explicit contract invariants, a DOM-only walkthrough CANNOT certify `api_calc`!
+            has_calc = any(
+                a.get("ok")
+                and str(a.get("kind", "")).strip().lower() in _API_CALC_ASSERTION_KINDS
+                for a in assertions
+            )
+            if not has_calc:
+                return (
+                    False,
+                    f"walkthrough {wt['walkthrough_id']} contains no passing quantitative/API calculation assertion for `api_calc` criterion.",
+                )
+    if req_route:
+        bare_required = not any(ch in req_route for ch in ("?", "#", ";"))
+        wt_base = str(wt.get("base_url", ""))
+        passing_steps = [
+            eff_r
+            for st in cast(list[dict[str, Any]], wt.get("steps", []))
+            if st.get("ok")
+            and (
+                eff_r := receipts.verified_step_route(
+                    st, base_url=wt_base, require_bare=bare_required
+                )
+            )
+        ]
+        if not any(_route_matches_spec(req_route, pr) for pr in passing_steps):
+            return (
+                False,
+                f"walkthrough {wt['walkthrough_id']} did not visit required bare route `{req_route}`.",
+            )
+    return (True, "")
+
+
+_walkthrough_satisfies_criterion = walkthrough_satisfies_criterion
+
+
+def _visual_satisfies_criterion(
+    vis: Mapping[str, Any],
+    criterion: Mapping[str, Any],
+) -> tuple[bool, str]:
+    """Verify a passing visual receipt covers the criterion's required bare route when declared."""
+    req_route = str(criterion.get("route", "")).strip()
+    if not req_route:
+        return (True, "")
+    bare_required = not any(ch in req_route for ch in ("?", "#", ";"))
+    vis_base = str(vis.get("base_url", ""))
+    cap_routes = [
+        eff_r
+        for c in cast(list[dict[str, Any]], vis.get("captures", []))
+        if c.get("ok")
+        and (
+            eff_r := receipts.verified_step_route(
+                c,
+                base_url=vis_base,
+                require_bare=bare_required,
+                allow_attached_relative=True,
+            )
+        )
+    ]
+    if not any(_route_matches_spec(req_route, cr) for cr in cap_routes):
+        return (
+            False,
+            f"visual receipt {vis['visual_id']} did not capture required bare route `{req_route}`.",
+        )
+    return (True, "")
+
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS meta(
@@ -50,6 +269,9 @@ CREATE TABLE IF NOT EXISTS work_items(
   project_key TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'in_progress',
+  remote_status TEXT NOT NULL DEFAULT '',
+  active_contract_gen INTEGER NOT NULL DEFAULT 0,
+  certified INTEGER NOT NULL DEFAULT 0,
   thread_id TEXT NOT NULL DEFAULT '',
   provider TEXT NOT NULL DEFAULT '',
   checkout TEXT NOT NULL DEFAULT '',
@@ -69,12 +291,112 @@ CREATE TABLE IF NOT EXISTS work_items(
 CREATE INDEX IF NOT EXISTS work_items_thread ON work_items(thread_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS work_items_colophon ON work_items(colophon_key);
 CREATE INDEX IF NOT EXISTS work_items_status ON work_items(status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS work_active_thread
+  ON work_items(thread_id, updated_at DESC, id DESC)
+  WHERE status NOT IN ('done', 'landed', 'closed_unverified');
+CREATE INDEX IF NOT EXISTS work_active_summary
+  ON work_items(updated_at DESC, id DESC)
+  WHERE status NOT IN ('done', 'landed', 'closed_unverified');
 CREATE INDEX IF NOT EXISTS work_items_pending_queue
   ON work_items(updated_at ASC, id ASC)
   WHERE synced = 0 AND pending_sync_json != '[]';
 CREATE INDEX IF NOT EXISTS work_items_active_refresh
   ON work_items(updated_at ASC, id ASC)
-  WHERE status NOT IN ('done', 'landed') AND colophon_key != '';
+  WHERE status NOT IN ('done', 'landed', 'closed_unverified') AND colophon_key != '';
+
+CREATE TABLE IF NOT EXISTS work_contracts(
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  scope_digest TEXT NOT NULL DEFAULT '',
+  policy_digest TEXT NOT NULL DEFAULT '',
+  source_ref TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  author_thread TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(work_id, generation)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS work_criteria(
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  code TEXT NOT NULL,
+  text TEXT NOT NULL,
+  proof_class TEXT NOT NULL DEFAULT 'test'
+    CHECK (proof_class IN ('walkthrough', 'visual', 'api_calc', 'test', 'manual')),
+  required INTEGER NOT NULL DEFAULT 1,
+  route TEXT NOT NULL DEFAULT '',
+  invariant_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(work_id, generation, code)
+) STRICT;
+CREATE INDEX IF NOT EXISTS work_criteria_lookup
+  ON work_criteria(work_id, generation, required DESC, code ASC);
+
+CREATE TABLE IF NOT EXISTS work_invariants(
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  route TEXT NOT NULL DEFAULT '',
+  observation_key TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(work_id, generation, id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS work_references(
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  uri TEXT NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '',
+  source_ref TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(work_id, generation, id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS proof_attempts(
+  attempt_id TEXT PRIMARY KEY,
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  criterion_code TEXT NOT NULL,
+  evidence_kind TEXT NOT NULL
+    CHECK (evidence_kind IN ('walkthrough', 'visual', 'receipt', 'ux_release', 'manual')),
+  evidence_ref TEXT NOT NULL DEFAULT '',
+  candidate_sha TEXT NOT NULL DEFAULT '',
+  deployed_frontend_sha TEXT NOT NULL DEFAULT '',
+  deployed_backend_sha TEXT NOT NULL DEFAULT '',
+  deployment_id TEXT NOT NULL DEFAULT '',
+  environment TEXT NOT NULL DEFAULT '',
+  manifest_sha TEXT NOT NULL DEFAULT '',
+  ok INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  actor_thread TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS proof_attempts_lookup
+  ON proof_attempts(work_id, generation, criterion_code, created_at DESC);
+CREATE INDEX IF NOT EXISTS proof_attempts_ref
+  ON proof_attempts(evidence_ref);
+
+CREATE TABLE IF NOT EXISTS proof_waivers(
+  waiver_id TEXT PRIMARY KEY,
+  work_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  criterion_code TEXT NOT NULL,
+  approved_by TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS proof_waivers_lookup
+  ON proof_waivers(work_id, generation, criterion_code, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS work_events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +431,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
+            conn.execute("BEGIN IMMEDIATE")
             cols = {
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(work_items)").fetchall()
@@ -121,13 +444,24 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 conn.execute(
                     "ALTER TABLE work_items ADD COLUMN colophon_workspace_id TEXT NOT NULL DEFAULT ''"
                 )
+            if "remote_status" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN remote_status TEXT NOT NULL DEFAULT ''"
+                )
+            if "active_contract_gen" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN active_contract_gen INTEGER NOT NULL DEFAULT 0"
+                )
+            if "certified" not in cols:
+                conn.execute(
+                    "ALTER TABLE work_items ADD COLUMN certified INTEGER NOT NULL DEFAULT 0"
+                )
             # Remove legacy non-partial `work_items_synced` index so SQLite always seeks `work_items_pending_queue`.
             conn.execute("DROP INDEX IF EXISTS work_items_synced")
             try:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
-            conn.execute("BEGIN IMMEDIATE")
         yield conn
         if write:
             conn.execute("COMMIT")
@@ -197,17 +531,21 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
         except ValueError:
             return []
 
+    keys = set(row.keys())
     return {
         "id": str(row["id"]),
         "colophon_key": str(row["colophon_key"]),
         "colophon_workspace_id": (
-            str(row["colophon_workspace_id"])
-            if "colophon_workspace_id" in row.keys()
-            else ""
+            str(row["colophon_workspace_id"]) if "colophon_workspace_id" in keys else ""
         ),
         "project_key": str(row["project_key"]),
         "title": str(row["title"]),
         "status": str(row["status"]),
+        "remote_status": str(row["remote_status"]) if "remote_status" in keys else "",
+        "active_contract_gen": (
+            int(row["active_contract_gen"]) if "active_contract_gen" in keys else 0
+        ),
+        "certified": bool(row["certified"]) if "certified" in keys else False,
         "thread_id": str(row["thread_id"]),
         "provider": str(row["provider"]),
         "checkout": str(row["checkout"]),
@@ -275,6 +613,8 @@ def _resolve_active_item(
     conn: sqlite3.Connection,
     actor: radar.Actor,
     work_id: str = "",
+    *,
+    allow_cross_thread: bool = False,
 ) -> dict[str, Any]:
     if work_id.strip():
         key = work_id.strip()
@@ -282,12 +622,29 @@ def _resolve_active_item(
             "SELECT * FROM work_items WHERE id = ? OR colophon_key = ? LIMIT 1",
             (key, key.upper()),
         ).fetchone()
+        if row is not None and not allow_cross_thread:
+            owner_thread = str(row["thread_id"]).strip()
+            if (
+                owner_thread
+                and actor.thread_id
+                and owner_thread != actor.thread_id
+                and str(row["status"]) not in _TERMINAL_STATUSES
+            ):
+                raise HarnessError(
+                    "work_item_thread_mismatch",
+                    detail={
+                        "work_id": str(row["id"]),
+                        "owner_thread": owner_thread,
+                        "actor_thread": actor.thread_id,
+                        "hint": "Work item belongs to another active thread; pass allow_cross_thread=True explicitly to operate across threads.",
+                    },
+                )
     else:
         # Never silently hijack another thread's work item; require explicit `work_id` cross-thread!
         row = conn.execute(
             "SELECT * FROM work_items "
-            "WHERE thread_id = ? AND status NOT IN ('done', 'landed') "
-            "ORDER BY updated_at DESC LIMIT 1",
+            "WHERE thread_id = ? AND status NOT IN ('done', 'landed', 'closed_unverified') "
+            "ORDER BY updated_at DESC, id DESC LIMIT 1",
             (actor.thread_id,),
         ).fetchone()
     if row is None:
@@ -613,8 +970,8 @@ def status_work(
             meta = _read_meta(conn)
             saved_proj = meta.get("project_key", "")
             rows = conn.execute(
-                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed') "
-                "ORDER BY updated_at DESC LIMIT ?",
+                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+                "ORDER BY updated_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             local_items = [_row_to_item(r) for r in rows]
@@ -697,6 +1054,7 @@ def verify_work(
         fix_format=fix_format,
         use_cache=use_cache,
     )
+    auto_proof_attempts: list[dict[str, Any]] = []
     if item is not None and rep.get("receipt_id"):
         with open_db(config, ws, write=True) as conn:
             assert conn is not None
@@ -726,11 +1084,46 @@ def verify_work(
                     ts,
                 ),
             )
+        # Auto-attach verification receipt attempts for `test` criteria on an active contract:
+        # pass ONLY when tests actually executed (`receipt_has_executed_tests`); always record failures.
+        active_gen = int(item.get("active_contract_gen", 0) or 0)
+        if active_gen > 0:
+            rcpt_obj = cast(dict[str, Any] | None, rep.get("receipt"))
+            tests_executed = bool(
+                rcpt_obj is not None and receipts.receipt_has_executed_tests(rcpt_obj)
+            )
+            should_record = (not bool(rep["ok"])) or tests_executed
+            if should_record:
+                try:
+                    spec = get_contract_spec(config, ws, actor, work_id=item["id"])
+                    test_codes = [
+                        str(crit["code"])
+                        for crit in cast(list[dict[str, Any]], spec.get("criteria", []))
+                        if crit.get("proof_class") == "test"
+                    ]
+                    if test_codes:
+                        att = record_proof_attempt(
+                            config,
+                            ws,
+                            actor,
+                            work_id=item["id"],
+                            criterion_codes=test_codes,
+                            evidence_kind="receipt",
+                            evidence_ref=str(rep["receipt_id"]),
+                            candidate_sha=str(rep.get("tree_sha") or ""),
+                            ok=bool(rep["ok"]),
+                            note="auto-attached by harness work verify",
+                            now=ts,
+                        )
+                        auto_proof_attempts.append(att)
+                except HarnessError:
+                    pass
     return {
         "ok": bool(rep["ok"]),
         "work_id": item["id"] if item else "",
         "colophon_key": item["colophon_key"] if item else "",
         "verify": rep,
+        "auto_proof_attempts": auto_proof_attempts,
     }
 
 
@@ -740,6 +1133,7 @@ def _format_receipt_comment(
     item: dict[str, Any],
     receipt: dict[str, Any] | None,
     visual_receipt: dict[str, Any] | None = None,
+    walkthrough_receipt: dict[str, Any] | None = None,
     review_ref: str = "",
     landed_sha: str = "",
     note: str = "",
@@ -768,6 +1162,19 @@ def _format_receipt_comment(
             f"(routes: {v_routes or 'none'}, capture={'OK' if visual_receipt.get('ok') else 'FAIL'}, "
             f"review={v_rev})"
         )
+    if walkthrough_receipt:
+        wt_asserts = cast(
+            list[dict[str, Any]], walkthrough_receipt.get("assertions", [])
+        )
+        wt_passed = sum(1 for a in wt_asserts if a.get("ok"))
+        wt_rev = str(walkthrough_receipt.get("review_verdict", "pending"))
+        if walkthrough_receipt.get("reviewer_provider"):
+            wt_rev = f"{wt_rev} by {walkthrough_receipt['reviewer_provider']}"
+        lines.append(
+            f"- Walkthrough receipt: `{walkthrough_receipt.get('walkthrough_id', '')}` "
+            f"(env={walkthrough_receipt.get('environment', 'local')}, "
+            f"assertions={wt_passed}/{len(wt_asserts)}, evaluator={wt_rev})"
+        )
     if review_ref.strip():
         lines.append(f"- Review packet/ref: {review_ref.strip()}")
     if note.strip():
@@ -787,34 +1194,37 @@ def submit_work(
     reviewer_model: str = "",
     note: str = "",
     strict: bool = False,
+    require_proof: bool = False,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    allow_cross_thread: bool = False,
     publish_comment: bool = True,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Run pre-landing check with Tree-SHA receipt reuse and attach receipt/review ref to Colophon."""
-    from harness_core import consult as consult_mod
+    """Run pre-landing check with Tree-SHA receipt reuse and attach receipt/review ref to Colophon.
 
+    Never records an author-supplied review verdict before or during `submit_work`; only inspects
+    already-authenticated independent review receipts after `land_check` passes!
+    """
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         if conn is None:
             raise HarnessError("work_item_not_found")
-        item = _resolve_active_item(conn, actor, work_id)
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
 
     target_paths = list(raw_paths) or list(cast(list[str], item["files"]))
-    review_record: dict[str, Any] | None = None
-    if reviewer_provider.strip():
-        review_record = consult_mod.record_review_outcome(
-            config,
-            ws,
-            actor,
-            raw_paths=target_paths,
-            reviewer_provider=reviewer_provider,
-            reviewer_model=reviewer_model,
-            verdict="pass",
-            summary=review_ref or note,
-            now=ts,
+    # Reject author-supplied review flags loudly instead of silently ignoring or self-certifying!
+    if reviewer_provider.strip() or reviewer_model.strip():
+        raise HarnessError(
+            "self_review_rejected",
+            detail={
+                "hint": "submit_work cannot record reviewer verdicts; record reviews from the reviewer thread via `harness consult --record-verdict --dispatch-id ...`."
+            },
         )
     lc = radar.land_check(
         config,
@@ -833,27 +1243,97 @@ def submit_work(
             "work_id": item["id"],
             "colophon_key": item["colophon_key"],
             "land_check": lc,
-            "review_receipt": review_record or lc.get("review_receipt"),
+            "review_receipt": lc.get("review_receipt"),
             "consult_target": lc.get("consult_target"),
             "comment_posted": False,
         }
 
     rcpt = cast(dict[str, Any] | None, lc.get("receipt"))
+    # Always union submitted paths with all declared `item["files"]` so a subset `--files` flag
+    # can never narrow away an edited declared file!
+    all_scope_paths = sorted(
+        set(target_paths) | set(cast(list[str], item.get("files") or []))
+    )
+    cand_repo = ""
+    cand_tree = ""
+    live_repo_trees: dict[str, str] | None = None
+    live_tree_err = ""
+    try:
+        cand_repo, cand_tree, live_repo_trees = receipts.workspace_live_repo_trees(
+            ws, all_scope_paths
+        )
+    except HarnessError as exc:
+        if exc.code == "live_tree_resolution_failed":
+            live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
+        else:
+            raise
+    if (
+        strict
+        or require_proof
+        or require_walkthrough
+        or require_evaluator
+        or int(item.get("active_contract_gen", 0)) > 0
+    ):
+        decision: dict[str, Any]
+        if live_tree_err:
+            decision = {
+                "ok": False,
+                "certified_eligible": False,
+                "work_id": str(item["id"]),
+                "contract_gen": int(item.get("active_contract_gen", 0)),
+                "required_count": 0,
+                "satisfied_count": 0,
+                "unresolved": [],
+                "waivers_used": [],
+                "reasons": [live_tree_err],
+            }
+        else:
+            decision = evaluate_completion_decision(
+                config,
+                ws,
+                actor,
+                work_id=str(item["id"]),
+                expected_repo=cand_repo,
+                expected_tree_sha=cand_tree,
+                allowed_repo_trees=live_repo_trees,
+                require_proof=require_proof,
+                require_walkthrough=require_walkthrough,
+                require_evaluator=require_evaluator,
+                allow_cross_thread=allow_cross_thread,
+                now=ts,
+            )
+        if not decision["ok"]:
+            return {
+                "ok": False,
+                "work_id": item["id"],
+                "colophon_key": item["colophon_key"],
+                "land_check": lc,
+                "decision": decision,
+                "review_receipt": lc.get("review_receipt"),
+                "consult_target": lc.get("consult_target"),
+                "comment_posted": False,
+            }
+
     vis_gate = cast(dict[str, Any] | None, lc.get("visual_proof"))
     vis_rcpt = (
         cast(dict[str, Any] | None, vis_gate.get("visual_receipt"))
         if vis_gate is not None
         else None
     )
-    if vis_rcpt is None and rcpt and rcpt.get("tree_sha"):
-        vis_rcpt = receipts.latest_visual_receipt(
-            config, ws, tree_sha=str(rcpt.get("tree_sha", ""))
-        )
+    if vis_rcpt is None and cand_tree:
+        vis_rcpt = receipts.latest_visual_receipt(config, ws, tree_sha=cand_tree)
+    wt_rcpt = receipts.latest_walkthrough_receipt(
+        config,
+        ws,
+        tree_sha=cand_tree,
+        work_id=str(item["id"]) if not cand_tree else "",
+    )
     comment_body = _format_receipt_comment(
         action="submit",
         item=item,
         receipt=rcpt,
         visual_receipt=vis_rcpt,
+        walkthrough_receipt=wt_rcpt,
         review_ref=review_ref,
         note=note,
     )
@@ -983,7 +1463,7 @@ def submit_work(
         "work_id": item["id"],
         "colophon_key": item["colophon_key"],
         "land_check": lc,
-        "review_receipt": review_record or lc.get("review_receipt"),
+        "review_receipt": lc.get("review_receipt"),
         "consult_target": lc.get("consult_target"),
         "high_risk_paths": lc.get("high_risk_paths", []),
         "same_provider_review_warning": lc.get("same_provider_review_warning", ""),
@@ -995,35 +1475,33 @@ def submit_work(
 def _release_thread_resources(
     config: paths.HarnessPaths,
     workspace: Path,
-    actor: radar.Actor,
+    owner_thread_id: str,
     item_files: Sequence[str],
+    *,
+    repo: str = "",
+    repos: Sequence[str] = (),
+    now: int | None = None,
 ) -> dict[str, int]:
-    """Automatically release Radar claims, owned singleton locks, and owned migration slots on land."""
+    """Set-based O(1) release of Radar claims, owned singleton locks, and repo-scoped migration slots for `owner_thread_id`."""
+    owner_t = owner_thread_id.strip()
+    if not owner_t:
+        return {"radar_claims": 0, "locks": 0, "migrations": 0}
     released_claims = radar.release_paths(
-        config, workspace, actor.thread_id, item_files or None
+        config, workspace, owner_t, item_files or None
     )
-    released_locks = 0
-    for lk in locks.list_locks(config, workspace):
-        if lk["owner_thread"] == actor.thread_id:
-            res = locks.release_lock(config, workspace, actor, str(lk["name"]))
-            if res.get("released"):
-                released_locks += 1
-    landed_migrations = 0
-    for mig in locks.list_migrations(config, workspace):
-        if mig["owner_thread"] == actor.thread_id:
-            res = locks.close_migration_slot(
-                config,
-                workspace,
-                actor,
-                str(mig["revision"]),
-                repo_rel=str(mig["repo"]),
-                status="landed",
-            )
-            landed_migrations += int(res.get("updated", 0))
+    batch = locks.release_thread_resources_batch(
+        config,
+        workspace,
+        owner_t,
+        repo=repo,
+        repos=repos,
+        migration_status="landed",
+        now=now,
+    )
     return {
         "radar_claims": released_claims,
-        "locks": released_locks,
-        "migrations": landed_migrations,
+        "locks": batch["locks"],
+        "migrations": batch["migrations"],
     }
 
 
@@ -1037,24 +1515,151 @@ def land_work(
     note: str = "",
     transition: str = "",
     release_resources: bool = True,
+    require_proof: bool = False,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    unverified_close: bool = False,
+    unverified_reason: str = "",
+    allow_cross_thread: bool = False,
+    target_status: str = "landed",
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record landed commit + receipt on Colophon ticket, transition state, and release claims/locks/migrations."""
+    """Record landed commit + receipt on Colophon ticket after passing the shared completion decision."""
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
         if conn is None:
             raise HarnessError("work_item_not_found")
         meta = _read_meta(conn)
-        item = _resolve_active_item(conn, actor, work_id)
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
+
+    # Resolve landed tree SHA if landed_sha was provided (reject unresolvable SHAs loudly!),
+    # otherwise bind to the live candidate tree of the item's files / workspace repos.
+    landed_tree_sha = ""
+    landed_repo_key = ""
+    live_repo_trees: dict[str, str] | None = None
+    live_tree_err = ""
+    if landed_sha.strip():
+        for r in radar.discover_repos(ws):
+            l_tree = receipts.git_tree_sha_for_commit(r, landed_sha.strip())
+            if l_tree:
+                landed_tree_sha = l_tree
+                landed_repo_key = receipts.canonical_repo_key(r, ws)
+                break
+        if not landed_tree_sha:
+            raise HarnessError(
+                "invalid_landed_sha",
+                detail={
+                    "landed_sha": landed_sha.strip(),
+                    "hint": "Provide a valid git commit SHA in this workspace or omit --sha.",
+                },
+            )
+    else:
+        try:
+            landed_repo_key, landed_tree_sha, live_repo_trees = (
+                receipts.workspace_live_repo_trees(
+                    ws, cast(list[str], item.get("files") or [])
+                )
+            )
+        except HarnessError as exc:
+            if exc.code == "live_tree_resolution_failed":
+                live_tree_err = f"live_tree_resolution_failed: {exc.detail}"
+            else:
+                raise
+
+    # Evaluate the SINGLE shared authoritative completion decision BEFORE any remote mutation or resource release!
+    decision: dict[str, Any]
+    if live_tree_err:
+        decision = {
+            "ok": False,
+            "certified_eligible": False,
+            "work_id": str(item["id"]),
+            "contract_gen": int(item.get("active_contract_gen", 0)),
+            "required_count": 0,
+            "satisfied_count": 0,
+            "unresolved": [],
+            "waivers_used": [],
+            "reasons": [live_tree_err],
+        }
+    else:
+        decision = evaluate_completion_decision(
+            config,
+            ws,
+            actor,
+            work_id=str(item["id"]),
+            expected_tree_sha=landed_tree_sha,
+            expected_repo=landed_repo_key,
+            allowed_repo_trees=live_repo_trees,
+            expected_environment=expected_environment,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+            expected_deployment_id=expected_deployment_id,
+            require_proof=require_proof,
+            require_walkthrough=require_walkthrough,
+            require_evaluator=require_evaluator,
+            allow_cross_thread=allow_cross_thread,
+            now=ts,
+        )
+    if not decision["ok"]:
+        if not unverified_close:
+            telemetry.record(
+                config,
+                ws,
+                actor,
+                "work_done_blocked",
+                ok=False,
+                meta={
+                    "work_id": item["id"],
+                    "reasons": decision["reasons"][:4],
+                },
+                now=ts,
+            )
+            return {
+                "ok": False,
+                "certified": False,
+                "unverified_close": False,
+                "status": item["status"],
+                "work_id": item["id"],
+                "colophon_key": item["colophon_key"],
+                "decision": decision,
+                "reasons": list(cast(list[str], decision.get("reasons", []))),
+                "comment_posted": False,
+                "queued_sync": False,
+                "released": {"radar_claims": 0, "locks": 0, "migrations": 0},
+            }
+        clean_reason = " ".join(unverified_reason.split()).strip()
+        if not clean_reason:
+            raise HarnessError(
+                "unverified_close_reason_required",
+                detail={"hint": "Provide a non-empty --reason for --unverified-close."},
+            )
+        final_status = "closed_unverified"
+        is_certified = False
+        effective_note = f"[CLOSED UNVERIFIED — NOT CERTIFIED: {clean_reason}]" + (
+            f" {note.strip()}" if note.strip() else ""
+        )
+    else:
+        final_status = target_status
+        is_certified = bool(decision.get("certified_eligible", False))
+        effective_note = note
 
     ws_cfg = colophon_tickets.read_workspace_config(ws)
     target_transition = (
-        transition.strip()
-        or str(ws_cfg.get("land_transition", "")).strip()
-        or meta.get("land_transition", "").strip()
+        ""
+        if final_status == "closed_unverified"
+        else (
+            transition.strip()
+            or str(ws_cfg.get("land_transition", "")).strip()
+            or meta.get("land_transition", "").strip()
+        )
     )
     receipt_summary: dict[str, Any] | None = None
     if item["last_receipt_id"]:
@@ -1074,29 +1679,31 @@ def land_work(
                 "cached": False,
             }
     vis_rcpt: dict[str, Any] | None = None
-    if landed_sha.strip():
-        for r in radar.discover_repos(ws):
-            l_tree = receipts.git_tree_sha_for_commit(r, landed_sha.strip())
-            if l_tree:
-                r_key = receipts.canonical_repo_key(r, ws)
-                cand = receipts.latest_visual_receipt(
-                    config, ws, repo=r_key, tree_sha=l_tree
-                )
-                if cand is not None:
-                    vis_rcpt = cand
-                    break
-    elif receipt_summary and receipt_summary.get("tree_sha"):
+    wt_rcpt: dict[str, Any] | None = None
+    if landed_tree_sha and landed_repo_key:
         vis_rcpt = receipts.latest_visual_receipt(
-            config, ws, tree_sha=str(receipt_summary.get("tree_sha", ""))
+            config, ws, repo=landed_repo_key, tree_sha=landed_tree_sha
+        )
+        wt_rcpt = receipts.latest_walkthrough_receipt(
+            config, ws, repo=landed_repo_key, tree_sha=landed_tree_sha
+        )
+    elif receipt_summary and receipt_summary.get("tree_sha"):
+        t_sha = str(receipt_summary.get("tree_sha", ""))
+        vis_rcpt = receipts.latest_visual_receipt(config, ws, tree_sha=t_sha)
+        wt_rcpt = receipts.latest_walkthrough_receipt(config, ws, tree_sha=t_sha)
+    if wt_rcpt is None:
+        wt_rcpt = receipts.latest_walkthrough_receipt(
+            config, ws, work_id=str(item["id"])
         )
     comment_body = _format_receipt_comment(
-        action="land",
+        action="close-unverified" if final_status == "closed_unverified" else "land",
         item=item,
         receipt=receipt_summary,
         visual_receipt=vis_rcpt,
+        walkthrough_receipt=wt_rcpt,
         review_ref=item["last_review_ref"],
         landed_sha=landed_sha,
-        note=note,
+        note=effective_note,
     )
     colophon_tickets.ensure_no_leaks([("land_comment", comment_body)], ruleset=ruleset)
 
@@ -1113,7 +1720,7 @@ def land_work(
                 expected_col_ws, status.workspace_id, work_id=str(item["id"])
             )
             idem = _idempotency_key(
-                f"land:{item['colophon_key']}:{landed_sha}:{item['last_receipt_id']}:{ts // 60}"
+                f"land:{item['colophon_key']}:{landed_sha}:{item['last_receipt_id']}:{final_status}:{ts // 60}"
             )
             moved = False
             if target_transition:
@@ -1146,7 +1753,7 @@ def land_work(
         else:
             new_pending_op = {
                 "op_id": _idempotency_key(
-                    f"op-land:{item['id']}:{landed_sha}:{target_transition}:{ts}"
+                    f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
                 ),
                 "op": "land",
                 "colophon_workspace_id": expected_col_ws,
@@ -1156,10 +1763,9 @@ def land_work(
             }
             queued_sync = True
     else:
-        # Offline-created work item without remote key yet: queue land comment + transition in order!
         new_pending_op = {
             "op_id": _idempotency_key(
-                f"op-land:{item['id']}:{landed_sha}:{target_transition}:{ts}"
+                f"op-land:{item['id']}:{landed_sha}:{target_transition}:{final_status}:{ts}"
             ),
             "op": "land",
             "colophon_workspace_id": expected_col_ws,
@@ -1169,9 +1775,28 @@ def land_work(
         }
         queued_sync = True
 
+    owner_thread = str(item.get("thread_id") or "").strip()
+    release_repos: list[str]
+    if landed_sha.strip() and landed_repo_key:
+        release_repos = [landed_repo_key]
+    elif live_repo_trees:
+        release_repos = sorted(live_repo_trees.keys())
+    elif landed_repo_key:
+        release_repos = [landed_repo_key]
+    elif str(item.get("repo") or "").strip():
+        release_repos = [str(item["repo"]).strip()]
+    else:
+        release_repos = []
     released = (
-        _release_thread_resources(config, ws, actor, cast(list[str], item["files"]))
-        if release_resources
+        _release_thread_resources(
+            config,
+            ws,
+            owner_thread,
+            cast(list[str], item["files"]),
+            repos=release_repos,
+            now=ts,
+        )
+        if release_resources and owner_thread
         else {"radar_claims": 0, "locks": 0, "migrations": 0}
     )
 
@@ -1189,7 +1814,8 @@ def land_work(
             cur_pending.append(new_pending_op)
         conn.execute(
             """UPDATE work_items
-               SET status='landed',
+               SET status=?,
+                   certified=?,
                    landed_sha=CASE WHEN ? != '' THEN ? ELSE landed_sha END,
                    pending_sync_json=?,
                    synced=CASE WHEN ? = 1 THEN 0 ELSE synced END,
@@ -1197,6 +1823,8 @@ def land_work(
                    updated_at=?
                WHERE id=?""",
             (
+                final_status,
+                1 if is_certified else 0,
                 landed_sha.strip(),
                 landed_sha.strip(),
                 json.dumps(cur_pending),
@@ -1209,9 +1837,18 @@ def land_work(
             "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
             (
                 item["id"],
-                "land",
-                f"Landed {item['id']} sha={landed_sha or 'n/a'} transition={transitioned_to or 'none'}",
-                json.dumps({"released": released, "posted": comment_posted}),
+                "closed_unverified" if final_status == "closed_unverified" else "land",
+                f"{final_status} {item['id']} sha={landed_sha or 'n/a'} certified={is_certified} transition={transitioned_to or 'none'}",
+                json.dumps(
+                    {
+                        "released": released,
+                        "posted": comment_posted,
+                        "certified": is_certified,
+                        "unverified_reason": unverified_reason.strip()
+                        if final_status == "closed_unverified"
+                        else "",
+                    }
+                ),
                 ts,
             ),
         )
@@ -1220,20 +1857,28 @@ def land_work(
         config,
         ws,
         actor,
-        "work_landed",
-        ok=True,
+        "work_closed_unverified"
+        if final_status == "closed_unverified"
+        else "work_landed",
+        ok=(final_status != "closed_unverified"),
         meta={
             "work_id": item["id"],
             "colophon_synced": comment_posted,
             "transitioned": bool(transitioned_to),
+            "certified": is_certified,
         },
         now=ts,
     )
     return {
         "ok": True,
+        "certified": is_certified,
+        "unverified_close": final_status == "closed_unverified",
+        "status": final_status,
         "work_id": item["id"],
         "colophon_key": item["colophon_key"],
         "landed_sha": landed_sha,
+        "decision": decision,
+        "reasons": list(cast(list[str], decision.get("reasons", []))),
         "comment_posted": comment_posted,
         "transitioned_to": transitioned_to,
         "queued_sync": queued_sync,
@@ -1250,12 +1895,22 @@ def done_work(
     note: str = "",
     transition: str = "",
     release_resources: bool = True,
+    require_proof: bool = False,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    unverified_close: bool = False,
+    unverified_reason: str = "",
+    allow_cross_thread: bool = False,
     ruleset: leak.Ruleset | None = None,
     colophon_bin: str | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Complete a work item cleanly, releasing Radar claims/locks and optionally updating Colophon."""
-    res = land_work(
+    """Complete a work item through the single shared completion decision, releasing resources in O(1) SQL."""
+    return land_work(
         config,
         workspace,
         actor,
@@ -1264,20 +1919,21 @@ def done_work(
         note=note,
         transition=transition,
         release_resources=release_resources,
+        require_proof=require_proof,
+        require_walkthrough=require_walkthrough,
+        require_evaluator=require_evaluator,
+        expected_environment=expected_environment,
+        expected_frontend_sha=expected_frontend_sha,
+        expected_backend_sha=expected_backend_sha,
+        expected_deployment_id=expected_deployment_id,
+        unverified_close=unverified_close,
+        unverified_reason=unverified_reason,
+        allow_cross_thread=allow_cross_thread,
+        target_status="done",
         ruleset=ruleset,
         colophon_bin=colophon_bin,
         now=now,
     )
-    ws = workspace.resolve()
-    ts = int(time.time()) if now is None else now
-    with open_db(config, ws, write=True) as conn:
-        assert conn is not None
-        conn.execute(
-            "UPDATE work_items SET status='done', version=version + 1, updated_at=? WHERE id=?",
-            (ts, res["work_id"]),
-        )
-    res["status"] = "done"
-    return res
 
 
 def _op_identity(op: dict[str, Any]) -> str:
@@ -1369,7 +2025,7 @@ def sync_work(
                     _row_to_item(r)
                     for r in ro_conn.execute(
                         "SELECT * FROM work_items "
-                        "WHERE status NOT IN ('done', 'landed') AND colophon_key != '' "
+                        "WHERE status NOT IN ('done', 'landed', 'closed_unverified') AND colophon_key != '' "
                         "AND (updated_at, id) > (?, ?) "
                         "ORDER BY updated_at ASC, id ASC LIMIT ?",
                         (cursor_ts, cursor_id, page_limit),
@@ -1380,7 +2036,7 @@ def sync_work(
                     _row_to_item(r)
                     for r in ro_conn.execute(
                         "SELECT * FROM work_items "
-                        "WHERE status NOT IN ('done', 'landed') AND colophon_key != '' "
+                        "WHERE status NOT IN ('done', 'landed', 'closed_unverified') AND colophon_key != '' "
                         "ORDER BY updated_at ASC, id ASC LIMIT ?",
                         (page_limit,),
                     ).fetchall()
@@ -1397,8 +2053,11 @@ def sync_work(
     # Collect per-item delivery acknowledgements across the page, then commit in ONE O(1) SQL batch!
     delivered: list[tuple[str, str, str, str, set[str]]] = []
 
-    # 1. Deliver bounded pending operations in FIFO order.
+    # 1. Deliver bounded pending operations in FIFO order (globally capped at `page_limit` total ops!).
+    ops_budget = page_limit
     for item in pending_rows:
+        if ops_budget <= 0:
+            break
         ckey = item["colophon_key"]
         pkey = item["project_key"] or default_proj
         item_col_ws = str(item.get("colophon_workspace_id") or bound_ws_meta).strip()
@@ -1410,12 +2069,15 @@ def sync_work(
         changed = False
 
         for op in pending:
+            if ops_budget <= 0:
+                break
             kind = str(op.get("op", ""))
             op_id = _op_identity(op)
             op_col_ws = str(op.get("colophon_workspace_id") or item_col_ws).strip()
             if op_col_ws and (not live_col_ws or op_col_ws != live_col_ws):
                 errors.append(f"{item['id']}: colophon_workspace_mismatch")
                 break
+            ops_budget -= 1
             try:
                 if kind == "create":
                     if ckey:
@@ -1590,7 +2252,9 @@ def sync_work(
                 live_st = by_key.get(str(item["colophon_key"]).upper())
                 if live_st:
                     refreshed += 1
-                    if live_st != item["status"]:
+                    # Separate `remote_status` from verified local `status` so a remote Colophon
+                    # status change can NEVER mark local work `done` or `landed` without proof!
+                    if live_st != item.get("remote_status", ""):
                         status_updates.append(
                             (live_st, ts, item["id"], int(item["version"]))
                         )
@@ -1602,8 +2266,8 @@ def sync_work(
             if status_updates:
                 conn.executemany(
                     """UPDATE work_items
-                       SET status=?, version=version + 1, updated_at=MAX(updated_at, ?)
-                       WHERE id=? AND version=? AND status NOT IN ('done', 'landed')""",
+                       SET remote_status=?, version=version + 1, updated_at=MAX(updated_at, ?)
+                       WHERE id=? AND version=? AND status NOT IN ('done', 'landed', 'closed_unverified')""",
                     status_updates,
                 )
             conn.executemany(
@@ -1647,7 +2311,8 @@ def read_summary(config: paths.HarnessPaths, workspace: Path) -> dict[str, Any] 
     try:
         rows = conn.execute(
             "SELECT id, colophon_key, title, status, synced FROM work_items "
-            "WHERE status NOT IN ('done', 'landed') ORDER BY updated_at DESC LIMIT 5"
+            "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+            "ORDER BY updated_at DESC, id DESC LIMIT 5"
         ).fetchall()
         if not rows:
             return None
@@ -1683,14 +2348,16 @@ def read_active_for_thread(
     try:
         if thread_id:
             row = conn.execute(
-                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed') "
-                "AND thread_id = ? ORDER BY updated_at DESC LIMIT 1",
+                "SELECT * FROM work_items "
+                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+                "AND thread_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
                 (thread_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM work_items WHERE status NOT IN ('done', 'landed') "
-                "ORDER BY updated_at DESC LIMIT 1"
+                "SELECT * FROM work_items "
+                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1"
             ).fetchone()
         if row is None:
             return None
@@ -1699,3 +2366,1818 @@ def read_active_for_thread(
         return None
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Versioned Immutable Sprint Contracts, Derived Proof & Shared Completion Gate
+# ---------------------------------------------------------------------------
+
+
+def _sha256_json(obj: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
+    """Validate an explicitly approved reference (local file or HTTP(S) URL) and return `(clean_uri, sha256)`."""
+    from harness_core import ui_proof
+
+    clean_uri = uri.strip()
+    if not clean_uri:
+        raise HarnessError("invalid_reference_uri", detail={"kind": kind})
+    if kind in ("spec_url", "preview_url") or clean_uri.startswith(
+        ("http://", "https://")
+    ):
+        validated = ui_proof.validate_http_url(clean_uri, field="reference_uri")
+        return validated, ""
+    if kind in ("screenshot", "doc", "attachment"):
+        p = Path(clean_uri).expanduser()
+        if p.is_symlink() or not p.is_file():
+            raise HarnessError(
+                "reference_file_not_found", detail={"path": clean_uri, "kind": kind}
+            )
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        return str(p.resolve()), digest
+    raise HarnessError("invalid_reference_kind", detail={"kind": kind})
+
+
+def define_contract(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str = "",
+    criteria: Sequence[Mapping[str, Any]] = (),
+    invariants: Sequence[Mapping[str, Any]] = (),
+    references: Sequence[Mapping[str, Any]] = (),
+    approved_by: str = "",
+    source_ref: str = "",
+    replace: bool = False,
+    allow_cross_thread: bool = False,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Create a new immutable contract generation (`active_contract_gen + 1`) using set-based SQL.
+
+    Uses `INSERT ... SELECT FROM json_each(?)` so importing 1 or 1,000 criteria executes a
+    constant number of SQL statements. Prevents an author from weakening or deleting required
+    criteria from a previously approved contract generation without distinct re-approval.
+    """
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    clean_approver = approved_by.strip()
+
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
+        wid = str(item["id"])
+        cur_gen = int(item.get("active_contract_gen", 0))
+        next_gen = cur_gen + 1
+
+        prev_contract = (
+            conn.execute(
+                "SELECT * FROM work_contracts WHERE work_id = ? AND generation = ?",
+                (wid, cur_gen),
+            ).fetchone()
+            if cur_gen > 0
+            else None
+        )
+        prev_criteria: list[dict[str, Any]] = []
+        prev_invariants: list[dict[str, Any]] = []
+        prev_references: list[dict[str, Any]] = []
+        if cur_gen > 0:
+            prev_criteria = [
+                {
+                    "code": str(r["code"]),
+                    "text": str(r["text"]),
+                    "proof_class": str(r["proof_class"]),
+                    "required": bool(r["required"]),
+                    "route": str(r["route"]),
+                    "invariant_id": str(r["invariant_id"]),
+                }
+                for r in conn.execute(
+                    "SELECT * FROM work_criteria WHERE work_id = ? AND generation = ? ORDER BY code ASC",
+                    (wid, cur_gen),
+                ).fetchall()
+            ]
+            prev_invariants = [
+                {
+                    "id": str(r["id"]),
+                    "kind": str(r["kind"]),
+                    "label": str(r["label"]),
+                    "unit": str(r["unit"]),
+                    "spec": json.loads(str(r["spec_json"])),
+                    "route": str(r["route"]),
+                    "observation_key": str(r["observation_key"]),
+                }
+                for r in conn.execute(
+                    "SELECT * FROM work_invariants WHERE work_id = ? AND generation = ? ORDER BY id ASC",
+                    (wid, cur_gen),
+                ).fetchall()
+            ]
+            prev_references = [
+                {
+                    "id": str(r["id"]),
+                    "kind": str(r["kind"]),
+                    "label": str(r["label"]),
+                    "uri": str(r["uri"]),
+                    "sha256": str(r["sha256"]),
+                    "source_ref": str(r["source_ref"]),
+                }
+                for r in conn.execute(
+                    "SELECT * FROM work_references WHERE work_id = ? AND generation = ? ORDER BY id ASC",
+                    (wid, cur_gen),
+                ).fetchall()
+            ]
+
+        # Normalize & validate incoming criteria, invariants, and references.
+        merged_crit_by_code: dict[str, dict[str, Any]] = (
+            {} if replace else {c["code"]: dict(c) for c in prev_criteria}
+        )
+        next_ac_num = len(merged_crit_by_code) + 1
+        existing_texts = {
+            c["text"].strip().lower(): c["code"] for c in merged_crit_by_code.values()
+        }
+        for raw_c in criteria:
+            text = " ".join(str(raw_c.get("text", "")).split()).strip()
+            if len(text) < 5:
+                raise HarnessError(
+                    "trivial_acceptance_criterion",
+                    detail={
+                        "text": text,
+                        "hint": "Acceptance criteria must be non-trivial (>=5 characters).",
+                    },
+                )
+            pclass = str(raw_c.get("proof_class", "test")).strip().lower()
+            if pclass not in _VALID_PROOF_CLASSES:
+                raise HarnessError(
+                    "invalid_proof_class",
+                    detail={
+                        "proof_class": pclass,
+                        "expected": sorted(_VALID_PROOF_CLASSES),
+                    },
+                )
+            req_flag = bool(raw_c.get("required", True))
+            explicit_code = str(raw_c.get("code", "")).strip().upper()
+            if not explicit_code:
+                if text.lower() in existing_texts:
+                    explicit_code = existing_texts[text.lower()]
+                else:
+                    while f"AC-{next_ac_num}" in merged_crit_by_code:
+                        next_ac_num += 1
+                    explicit_code = f"AC-{next_ac_num}"
+                    next_ac_num += 1
+            merged_crit_by_code[explicit_code] = {
+                "code": explicit_code,
+                "text": text,
+                "proof_class": pclass,
+                "required": req_flag,
+                "route": str(raw_c.get("route", "")).strip(),
+                "invariant_id": str(raw_c.get("invariant_id", "")).strip(),
+            }
+            existing_texts[text.lower()] = explicit_code
+
+        merged_inv_by_id: dict[str, dict[str, Any]] = (
+            {} if replace else {i["id"]: dict(i) for i in prev_invariants}
+        )
+        next_inv_num = len(merged_inv_by_id) + 1
+        for raw_i in invariants:
+            iid = str(raw_i.get("id", "")).strip().upper()
+            if not iid:
+                while f"INV-{next_inv_num}" in merged_inv_by_id:
+                    next_inv_num += 1
+                iid = f"INV-{next_inv_num}"
+                next_inv_num += 1
+            kind = str(raw_i.get("kind", "")).strip().lower()
+            if not kind:
+                raise HarnessError("invalid_invariant", detail={"id": iid})
+            label = str(raw_i.get("label") or iid).strip()
+            unit = str(raw_i.get("unit", "")).strip()
+            spec_obj = (
+                dict(cast(Mapping[str, Any], raw_i["spec"]))
+                if isinstance(raw_i.get("spec"), Mapping)
+                else {
+                    k: v
+                    for k, v in raw_i.items()
+                    if k
+                    not in ("id", "kind", "label", "unit", "route", "observation_key")
+                }
+            )
+            merged_inv_by_id[iid] = {
+                "id": iid,
+                "kind": kind,
+                "label": label,
+                "unit": unit,
+                "spec": spec_obj,
+                "route": str(raw_i.get("route", "")).strip(),
+                "observation_key": str(raw_i.get("observation_key", "")).strip(),
+            }
+
+        # Every criterion that declares `invariant_id` MUST reference an invariant actually defined
+        # in this contract generation (never allow dangling invariant references)!
+        for c_entry in merged_crit_by_code.values():
+            ref_inv = str(c_entry.get("invariant_id", "")).strip().upper()
+            if ref_inv:
+                c_entry["invariant_id"] = ref_inv
+                if ref_inv not in merged_inv_by_id:
+                    raise HarnessError(
+                        "invariant_not_found",
+                        detail={
+                            "code": c_entry["code"],
+                            "invariant_id": ref_inv,
+                            "available": sorted(merged_inv_by_id),
+                        },
+                    )
+
+        # Anti-weakening guard (runtime-actor enforced!):
+        # Whenever the previous generation has ANY required criteria or invariants, ONLY a distinct
+        # runtime actor (neither the item owner nor the prior contract author — never a free-text
+        # `--approved-by` string from the author's own thread!) may remove, make optional, rewrite
+        # text, downgrade `proof_class`, or remove/alter invariants.
+        prev_author_thread = (
+            str(prev_contract["author_thread"]).strip()
+            if prev_contract is not None
+            else ""
+        )
+        item_owner_thread = str(item.get("thread_id") or "").strip()
+        is_distinct_approver_actor = bool(
+            actor.thread_id.strip()
+            and actor.thread_id != item_owner_thread
+            and (not prev_author_thread or actor.thread_id != prev_author_thread)
+        )
+        if not is_distinct_approver_actor:
+            for old_c in prev_criteria:
+                if not old_c["required"]:
+                    continue
+                new_c = merged_crit_by_code.get(old_c["code"])
+                if new_c is None or not new_c["required"]:
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "code": old_c["code"],
+                            "hint": "Cannot remove or mark optional an existing required criterion from the authoring thread; a distinct approver thread must revise the contract.",
+                        },
+                    )
+                if not _is_allowed_proof_class_transition(
+                    old_c["proof_class"], new_c["proof_class"]
+                ):
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "code": old_c["code"],
+                            "old_proof_class": old_c["proof_class"],
+                            "new_proof_class": new_c["proof_class"],
+                            "hint": "Cannot weaken or laterally swap required criterion proof_class from the authoring thread.",
+                        },
+                    )
+                if new_c["text"].strip() != old_c["text"].strip():
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "code": old_c["code"],
+                            "hint": "Cannot rewrite existing required criterion text from the authoring thread; add a new criterion or have a distinct approver thread revise it.",
+                        },
+                    )
+                if (
+                    old_c.get("invariant_id")
+                    and new_c.get("invariant_id", "") != old_c["invariant_id"]
+                ):
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "code": old_c["code"],
+                            "invariant_id": old_c["invariant_id"],
+                            "hint": "Cannot drop or alter required criterion invariant_id from the authoring thread.",
+                        },
+                    )
+                if old_c.get("route") and new_c.get("route", "") != old_c["route"]:
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "code": old_c["code"],
+                            "route": old_c["route"],
+                            "hint": "Cannot drop or alter required criterion route from the authoring thread.",
+                        },
+                    )
+            for old_inv in prev_invariants:
+                new_inv = merged_inv_by_id.get(old_inv["id"])
+                if new_inv is None or (
+                    new_inv["kind"],
+                    new_inv["unit"],
+                    new_inv["spec"],
+                    new_inv["route"],
+                    new_inv["observation_key"],
+                ) != (
+                    old_inv["kind"],
+                    old_inv["unit"],
+                    old_inv["spec"],
+                    old_inv["route"],
+                    old_inv["observation_key"],
+                ):
+                    raise HarnessError(
+                        "contract_weakening_rejected",
+                        detail={
+                            "invariant_id": old_inv["id"],
+                            "hint": "Cannot remove or alter an existing invariant from the authoring thread.",
+                        },
+                    )
+        # Never persist a spoofed `approved_by` label from the authoring thread!
+        effective_approved_by = (
+            (
+                f"{actor.thread_id}:{clean_approver}"
+                if clean_approver
+                else actor.thread_id
+            )
+            if is_distinct_approver_actor
+            else ""
+        )
+
+        merged_ref_by_id: dict[str, dict[str, Any]] = (
+            {} if replace else {r["id"]: dict(r) for r in prev_references}
+        )
+        next_ref_num = len(merged_ref_by_id) + 1
+        for raw_r in references:
+            rid = str(raw_r.get("id", "")).strip().upper()
+            if not rid:
+                while f"REF-{next_ref_num}" in merged_ref_by_id:
+                    next_ref_num += 1
+                rid = f"REF-{next_ref_num}"
+                next_ref_num += 1
+            kind = str(raw_r.get("kind", "spec_url")).strip().lower()
+            label = str(raw_r.get("label") or rid).strip()
+            clean_uri, file_sha = _validate_reference_uri(
+                kind, str(raw_r.get("uri", ""))
+            )
+            merged_ref_by_id[rid] = {
+                "id": rid,
+                "kind": kind,
+                "label": label,
+                "uri": clean_uri,
+                "sha256": file_sha,
+                "source_ref": str(raw_r.get("source_ref", "")).strip(),
+            }
+
+        final_criteria = sorted(merged_crit_by_code.values(), key=lambda c: c["code"])
+        final_invariants = sorted(merged_inv_by_id.values(), key=lambda i: i["id"])
+        final_references = sorted(merged_ref_by_id.values(), key=lambda r: r["id"])
+
+        scope_digest = _sha256_json(
+            {
+                "work_id": wid,
+                "criteria": final_criteria,
+                "invariants": final_invariants,
+                "references": final_references,
+            }
+        )[:32]
+        policy_digest = _sha256_json(
+            {"files": item["files"], "branch": item["branch"], "repo": item["repo"]}
+        )[:32]
+
+        # Do not bump contract generation on a no-op call with identical criteria/invariants/references!
+        if (
+            cur_gen > 0
+            and prev_contract is not None
+            and final_criteria == prev_criteria
+            and final_invariants == prev_invariants
+            and final_references == prev_references
+        ):
+            return {
+                "ok": True,
+                "noop": True,
+                "work_id": wid,
+                "generation": cur_gen,
+                "scope_digest": str(prev_contract["scope_digest"]),
+                "criteria_count": len(final_criteria),
+                "invariants_count": len(final_invariants),
+                "references_count": len(final_references),
+                "criteria": final_criteria,
+                "invariants": final_invariants,
+                "references": final_references,
+            }
+
+        if cur_gen > 0:
+            conn.execute(
+                "UPDATE work_contracts SET status='superseded' WHERE work_id = ? AND generation = ?",
+                (wid, cur_gen),
+            )
+        conn.execute(
+            """INSERT INTO work_contracts(
+                 work_id, generation, scope_digest, policy_digest,
+                 source_ref, approved_by, author_thread, status, created_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+            (
+                wid,
+                next_gen,
+                scope_digest,
+                policy_digest,
+                source_ref.strip(),
+                effective_approved_by,
+                actor.thread_id,
+                ts,
+            ),
+        )
+        # Set-based `INSERT ... SELECT FROM json_each(?)`: strictly 1 SQL statement at 1 vs 1,000 items!
+        if final_criteria:
+            conn.execute(
+                """INSERT INTO work_criteria(
+                     work_id, generation, code, text, proof_class,
+                     required, route, invariant_id, created_at
+                   )
+                   SELECT ?, ?,
+                          json_extract(j.value, '$.code'),
+                          json_extract(j.value, '$.text'),
+                          json_extract(j.value, '$.proof_class'),
+                          CASE WHEN json_extract(j.value, '$.required') THEN 1 ELSE 0 END,
+                          COALESCE(json_extract(j.value, '$.route'), ''),
+                          COALESCE(json_extract(j.value, '$.invariant_id'), ''),
+                          ?
+                   FROM json_each(?) AS j""",
+                (wid, next_gen, ts, json.dumps(final_criteria, separators=(",", ":"))),
+            )
+        if final_invariants:
+            inv_payload = [
+                {
+                    "id": i["id"],
+                    "kind": i["kind"],
+                    "label": i["label"],
+                    "unit": i["unit"],
+                    "spec_json": json.dumps(
+                        i["spec"], sort_keys=True, separators=(",", ":")
+                    ),
+                    "route": i["route"],
+                    "observation_key": i["observation_key"],
+                }
+                for i in final_invariants
+            ]
+            conn.execute(
+                """INSERT INTO work_invariants(
+                     work_id, generation, id, kind, label, unit,
+                     spec_json, route, observation_key, created_at
+                   )
+                   SELECT ?, ?,
+                          json_extract(j.value, '$.id'),
+                          json_extract(j.value, '$.kind'),
+                          json_extract(j.value, '$.label'),
+                          COALESCE(json_extract(j.value, '$.unit'), ''),
+                          COALESCE(json_extract(j.value, '$.spec_json'), '{}'),
+                          COALESCE(json_extract(j.value, '$.route'), ''),
+                          COALESCE(json_extract(j.value, '$.observation_key'), ''),
+                          ?
+                   FROM json_each(?) AS j""",
+                (wid, next_gen, ts, json.dumps(inv_payload, separators=(",", ":"))),
+            )
+        if final_references:
+            conn.execute(
+                """INSERT INTO work_references(
+                     work_id, generation, id, kind, label, uri,
+                     sha256, source_ref, created_at
+                   )
+                   SELECT ?, ?,
+                          json_extract(j.value, '$.id'),
+                          json_extract(j.value, '$.kind'),
+                          json_extract(j.value, '$.label'),
+                          json_extract(j.value, '$.uri'),
+                          COALESCE(json_extract(j.value, '$.sha256'), ''),
+                          COALESCE(json_extract(j.value, '$.source_ref'), ''),
+                          ?
+                   FROM json_each(?) AS j""",
+                (
+                    wid,
+                    next_gen,
+                    ts,
+                    json.dumps(final_references, separators=(",", ":")),
+                ),
+            )
+        conn.execute(
+            "UPDATE work_items SET active_contract_gen=?, certified=0, version=version+1, updated_at=? WHERE id=?",
+            (next_gen, ts, wid),
+        )
+        conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            (
+                wid,
+                "contract_updated",
+                f"Contract v{next_gen}: {len(final_criteria)} criteria, {len(final_invariants)} invariants, {len(final_references)} refs",
+                json.dumps({"generation": next_gen, "scope_digest": scope_digest}),
+                ts,
+            ),
+        )
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "work_contract_updated",
+        ok=True,
+        count=len(final_criteria),
+        meta={"work_id": wid, "generation": next_gen},
+        now=ts,
+    )
+    return {
+        "ok": True,
+        "work_id": wid,
+        "generation": next_gen,
+        "scope_digest": scope_digest,
+        "criteria_count": len(final_criteria),
+        "invariants_count": len(final_invariants),
+        "references_count": len(final_references),
+        "criteria": final_criteria,
+        "invariants": final_invariants,
+        "references": final_references,
+    }
+
+
+def resolve_canonical_work_id(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    raw_work_id: str,
+) -> tuple[str, int]:
+    """Resolve a local work ID or Colophon ticket key to `(canonical_work_id, active_contract_gen)`."""
+    clean = raw_work_id.strip()
+    if not clean:
+        return ("", 0)
+    with open_db(config, workspace.resolve(), write=False) as conn:
+        if conn is None:
+            return (clean, 0)
+        row = conn.execute(
+            "SELECT id, active_contract_gen FROM work_items WHERE id = ? OR UPPER(colophon_key) = UPPER(?) LIMIT 1",
+            (clean, clean),
+        ).fetchone()
+        if row is None:
+            return (clean, 0)
+        return (str(row["id"]), int(row["active_contract_gen"] or 0))
+
+
+def record_proof_attempt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str = "",
+    criterion_codes: Sequence[str] = (),
+    evidence_kind: str,
+    evidence_ref: str = "",
+    candidate_sha: str = "",
+    deployed_frontend_sha: str = "",
+    deployed_backend_sha: str = "",
+    deployment_id: str = "",
+    environment: str = "",
+    ok: bool = True,
+    note: str = "",
+    allow_cross_thread: bool = False,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Append an immutable proof attempt strictly bound to verified receipt metadata.
+
+    For receipt-backed evidence (`walkthrough`, `visual`, `receipt`), binding fields
+    (`candidate_sha`, `environment`, deployed SHAs, `deployment_id`, `manifest_sha`) are derived
+    strictly from the verified receipt itself — author-typed overrides that disagree with the
+    receipt are rejected loudly (`proof_binding_mismatch`).
+    """
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    clean_kind = evidence_kind.strip().lower()
+    if clean_kind not in _VALID_EVIDENCE_KINDS:
+        raise HarnessError(
+            "invalid_evidence_kind",
+            detail={"kind": evidence_kind, "expected": sorted(_VALID_EVIDENCE_KINDS)},
+        )
+    clean_ref = evidence_ref.strip()
+    typed_cand_sha = candidate_sha.strip()
+    typed_fe_sha = deployed_frontend_sha.strip()
+    typed_be_sha = deployed_backend_sha.strip()
+    typed_dep_id = deployment_id.strip()
+    typed_env = environment.strip()
+
+    with open_db(config, ws, write=False) as ro_conn:
+        if ro_conn is None:
+            raise HarnessError("work_item_not_found")
+        pre_item = _resolve_active_item(
+            ro_conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
+        pre_wid = str(pre_item["id"])
+        pre_gen = int(pre_item.get("active_contract_gen", 0))
+        if pre_gen <= 0:
+            raise HarnessError("work_contract_missing", detail={"work_id": pre_wid})
+        pre_crit = {
+            str(r["code"]): dict(r)
+            for r in ro_conn.execute(
+                "SELECT * FROM work_criteria WHERE work_id = ? AND generation = ?",
+                (pre_wid, pre_gen),
+            ).fetchall()
+        }
+        pre_inv_map: dict[str, dict[str, Any]] = {
+            str(r["id"]).strip().upper(): dict(r)
+            for r in ro_conn.execute(
+                "SELECT id, kind, unit, route, observation_key, spec_json FROM work_invariants WHERE work_id = ? AND generation = ?",
+                (pre_wid, pre_gen),
+            ).fetchall()
+            if str(r["id"]).strip()
+        }
+
+    codes = [c.strip().upper() for c in criterion_codes if c.strip()]
+    if not codes:
+        raise HarnessError(
+            "criterion_code_required", detail={"available": sorted(pre_crit)}
+        )
+    requires_executed_tests = False
+    for code in codes:
+        crow = pre_crit.get(code)
+        if crow is None:
+            raise HarnessError(
+                "criterion_not_found",
+                detail={"work_id": pre_wid, "generation": pre_gen, "code": code},
+            )
+        pclass = str(crow["proof_class"])
+        if ok and clean_kind not in _PROOF_CLASS_ALLOWED_EVIDENCE[pclass]:
+            raise HarnessError(
+                "evidence_kind_insufficient",
+                detail={
+                    "code": code,
+                    "proof_class": pclass,
+                    "evidence_kind": clean_kind,
+                    "allowed": sorted(_PROOF_CLASS_ALLOWED_EVIDENCE[pclass]),
+                },
+            )
+        if pclass in ("test", "api_calc"):
+            requires_executed_tests = True
+
+    live_repo, live_tree, live_repo_trees = receipts.workspace_live_repo_trees(
+        ws, cast(list[str], pre_item.get("files") or [])
+    )
+
+    eff_cand_sha = ""
+    eff_fe_sha = ""
+    eff_be_sha = ""
+    eff_dep_id = ""
+    eff_env = ""
+    manifest_sha = ""
+
+    if clean_kind == "walkthrough":
+        wt = receipts.latest_walkthrough_receipt(config, ws, walkthrough_id=clean_ref)
+        if wt is None:
+            raise HarnessError(
+                "walkthrough_receipt_not_found", detail={"walkthrough_id": clean_ref}
+            )
+        wt_wid = str(wt.get("work_id") or "").strip()
+        wt_gen = int(wt.get("contract_gen") or 0)
+        if wt_wid != pre_wid or wt_gen != pre_gen:
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={
+                    "walkthrough_id": clean_ref,
+                    "expected_work_id": pre_wid,
+                    "receipt_work_id": wt_wid,
+                    "expected_generation": pre_gen,
+                    "receipt_generation": wt_gen,
+                },
+            )
+        if typed_cand_sha and typed_cand_sha != str(wt["tree_sha"]):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={"field": "candidate_sha", "receipt": wt["tree_sha"]},
+            )
+        if typed_env and typed_env.lower() != str(wt["environment"]).lower():
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={"field": "environment", "receipt": wt["environment"]},
+            )
+        if typed_fe_sha and not receipts.sha_matches(
+            str(wt["deployed_frontend_sha"]), typed_fe_sha
+        ):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={
+                    "field": "deployed_frontend_sha",
+                    "receipt": wt["deployed_frontend_sha"],
+                },
+            )
+        if typed_be_sha and not receipts.sha_matches(
+            str(wt["deployed_backend_sha"]), typed_be_sha
+        ):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={
+                    "field": "deployed_backend_sha",
+                    "receipt": wt["deployed_backend_sha"],
+                },
+            )
+        if typed_dep_id and typed_dep_id != str(wt["deployment_id"]):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={"field": "deployment_id", "receipt": wt["deployment_id"]},
+            )
+        if ok:
+            scope_ok, scope_err = _receipt_matches_scope(
+                str(wt["repo"]),
+                str(wt["tree_sha"]),
+                expected_repo=live_repo,
+                expected_tree_sha=live_tree,
+                allowed_repo_trees=live_repo_trees,
+            )
+            if not scope_ok:
+                raise HarnessError(
+                    "proof_binding_mismatch",
+                    detail={"walkthrough_id": clean_ref, "reason": scope_err},
+                )
+            if wt["state"] != "captured" or not wt["ok"]:
+                raise HarnessError(
+                    "walkthrough_receipt_incomplete",
+                    detail={"walkthrough_id": clean_ref, "state": wt["state"]},
+                )
+            if not wt["certified_eligible"]:
+                raise HarnessError(
+                    "walkthrough_not_certified_eligible",
+                    detail={"walkthrough_id": clean_ref},
+                )
+            if wt["review_verdict"] == "fail":
+                raise HarnessError(
+                    "walkthrough_receipt_rejected",
+                    detail={"walkthrough_id": clean_ref},
+                )
+            wt_asserts = cast(list[dict[str, Any]], wt.get("assertions", []))
+            if not wt_asserts or any(not a.get("ok") for a in wt_asserts):
+                raise HarnessError(
+                    "walkthrough_assertions_failed",
+                    detail={"walkthrough_id": clean_ref},
+                )
+            for code in codes:
+                sat_ok, sat_err = walkthrough_satisfies_criterion(
+                    wt, pre_crit[code], pre_inv_map
+                )
+                if not sat_ok:
+                    raise HarnessError(
+                        "walkthrough_assertions_failed",
+                        detail={
+                            "walkthrough_id": clean_ref,
+                            "code": code,
+                            "reason": sat_err,
+                        },
+                    )
+            arts_ok, art_errs = receipts.verify_walkthrough_artifacts_on_disk(wt)
+            if not arts_ok:
+                raise HarnessError(
+                    "walkthrough_receipt_incomplete",
+                    detail={"walkthrough_id": clean_ref, "errors": art_errs[:3]},
+                )
+            latest_wt, wt_reasons = receipts.lookup_fresh_walkthrough_receipt(
+                config,
+                ws,
+                repo=str(wt["repo"]),
+                tree_sha=str(wt["tree_sha"]),
+                work_id=pre_wid,
+                contract_gen=pre_gen,
+                require_assertions=True,
+                require_certified_sandbox=True,
+                now=ts,
+            )
+            if latest_wt is None or latest_wt["walkthrough_id"] != clean_ref:
+                raise HarnessError(
+                    "walkthrough_receipt_superseded",
+                    detail={"walkthrough_id": clean_ref, "reasons": wt_reasons[:3]},
+                )
+        eff_cand_sha = str(wt["tree_sha"])
+        eff_fe_sha = str(wt["deployed_frontend_sha"])
+        eff_be_sha = str(wt["deployed_backend_sha"])
+        eff_dep_id = str(wt["deployment_id"])
+        eff_env = str(wt["environment"])
+        manifest_sha = str(wt["manifest_sha"])
+    elif clean_kind == "visual":
+        vis = receipts.latest_visual_receipt(config, ws, visual_id=clean_ref)
+        if vis is None:
+            raise HarnessError(
+                "visual_receipt_not_found", detail={"visual_id": clean_ref}
+            )
+        if typed_cand_sha and typed_cand_sha != str(vis["tree_sha"]):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={"field": "candidate_sha", "receipt": vis["tree_sha"]},
+            )
+        if typed_env or typed_fe_sha or typed_be_sha or typed_dep_id:
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={
+                    "hint": "Visual receipts cannot be manually tagged with deployment environment/SHAs."
+                },
+            )
+        if ok:
+            scope_ok, scope_err = _receipt_matches_scope(
+                str(vis["repo"]),
+                str(vis["tree_sha"]),
+                expected_repo=live_repo,
+                expected_tree_sha=live_tree,
+                allowed_repo_trees=live_repo_trees,
+            )
+            if not scope_ok:
+                raise HarnessError(
+                    "proof_binding_mismatch",
+                    detail={"visual_id": clean_ref, "reason": scope_err},
+                )
+            if not vis["ok"] or vis["review_verdict"] == "fail":
+                raise HarnessError(
+                    "visual_receipt_incomplete",
+                    detail={
+                        "visual_id": clean_ref,
+                        "review_verdict": vis["review_verdict"],
+                    },
+                )
+            for code in codes:
+                vis_ok, vis_err = _visual_satisfies_criterion(vis, pre_crit[code])
+                if not vis_ok:
+                    raise HarnessError(
+                        "visual_receipt_incomplete",
+                        detail={
+                            "visual_id": clean_ref,
+                            "code": code,
+                            "reason": vis_err,
+                        },
+                    )
+            arts_ok, art_errs = receipts.verify_capture_artifacts_on_disk(
+                cast(list[dict[str, Any]], vis.get("captures", []))
+            )
+            if not arts_ok:
+                raise HarnessError(
+                    "visual_receipt_incomplete",
+                    detail={"visual_id": clean_ref, "errors": art_errs[:3]},
+                )
+        eff_cand_sha = str(vis["tree_sha"])
+        manifest_sha = str(vis.get("manifest_sha", ""))
+    elif clean_kind == "receipt":
+        rc = receipts.get_receipt(config, ws, clean_ref)
+        if rc is None:
+            raise HarnessError(
+                "verification_receipt_invalid", detail={"receipt_id": clean_ref}
+            )
+        if typed_cand_sha and typed_cand_sha != str(rc["tree_sha"]):
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={"field": "candidate_sha", "receipt": rc["tree_sha"]},
+            )
+        if typed_env or typed_fe_sha or typed_be_sha or typed_dep_id:
+            raise HarnessError(
+                "proof_binding_mismatch",
+                detail={
+                    "hint": "Verification receipts cannot be manually tagged with deployment environment/SHAs."
+                },
+            )
+        if ok:
+            scope_ok, scope_err = _receipt_matches_scope(
+                str(rc["repo"]),
+                str(rc["tree_sha"]),
+                expected_repo=live_repo,
+                expected_tree_sha=live_tree,
+                allowed_repo_trees=live_repo_trees,
+            )
+            if not scope_ok:
+                raise HarnessError(
+                    "proof_binding_mismatch",
+                    detail={"receipt_id": clean_ref, "reason": scope_err},
+                )
+            if not rc["ok"] or (
+                requires_executed_tests and not receipts.receipt_has_executed_tests(rc)
+            ):
+                raise HarnessError(
+                    "verification_receipt_invalid", detail={"receipt_id": clean_ref}
+                )
+        eff_cand_sha = str(rc["tree_sha"])
+    else:
+        eff_cand_sha = typed_cand_sha
+        eff_env = typed_env
+
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
+        wid = str(item["id"])
+        gen = int(item.get("active_contract_gen", 0))
+        if wid != pre_wid or gen != pre_gen:
+            raise HarnessError(
+                "work_contract_changed",
+                detail={"work_id": wid, "generation": gen},
+            )
+        rows_to_insert: list[dict[str, Any]] = []
+        for code in codes:
+            aid = (
+                "att-"
+                + hashlib.sha256(
+                    f"{wid}:{gen}:{code}:{clean_kind}:{clean_ref}:{ts}:{secrets.token_hex(4)}".encode()
+                ).hexdigest()[:16]
+            )
+            rows_to_insert.append(
+                {
+                    "attempt_id": aid,
+                    "criterion_code": code,
+                }
+            )
+        conn.execute(
+            """INSERT INTO proof_attempts(
+                 attempt_id, work_id, generation, criterion_code,
+                 evidence_kind, evidence_ref, candidate_sha,
+                 deployed_frontend_sha, deployed_backend_sha,
+                 deployment_id, environment, manifest_sha,
+                 ok, note, actor_thread, created_at
+               )
+               SELECT json_extract(j.value, '$.attempt_id'),
+                      ?, ?, json_extract(j.value, '$.criterion_code'),
+                      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               FROM json_each(?) AS j""",
+            (
+                wid,
+                gen,
+                clean_kind,
+                clean_ref,
+                eff_cand_sha,
+                eff_fe_sha,
+                eff_be_sha,
+                eff_dep_id,
+                eff_env,
+                manifest_sha,
+                1 if ok else 0,
+                " ".join(note.split())[:300],
+                actor.thread_id,
+                ts,
+                json.dumps(rows_to_insert, separators=(",", ":")),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO work_events(work_id, kind, summary, meta_json, created_at) VALUES(?, ?, ?, ?, ?)",
+            (
+                wid,
+                "proof_attempt",
+                f"Proof attempt v{gen} ({','.join(codes)}): {clean_kind}={clean_ref or 'note'} ok={ok}",
+                json.dumps({"generation": gen, "codes": codes, "ok": ok}),
+                ts,
+            ),
+        )
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "work_proof_attempt",
+        ok=ok,
+        count=len(codes),
+        meta={"work_id": wid, "generation": gen, "evidence_kind": clean_kind},
+        now=ts,
+    )
+    return {
+        "ok": True,
+        "work_id": wid,
+        "generation": gen,
+        "criterion_codes": codes,
+        "attempts": rows_to_insert,
+        "evidence_kind": clean_kind,
+        "evidence_ref": clean_ref,
+        "passed": ok,
+    }
+
+
+def grant_waiver(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str = "",
+    criterion_code: str,
+    approved_by: str = "",
+    reason: str,
+    ttl_seconds: int = 86_400,
+    require_independent: bool = True,
+    allow_cross_thread: bool = True,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Record an expiring, revocable waiver executed by a DISTINCT runtime approver thread.
+
+    Free-text `--approved-by` NEVER authorizes a waiver from the item owner's or contract author's
+    own thread; waivers are also excluded from `certified=True` completion status.
+    """
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    clean_label = approved_by.strip()
+    clean_reason = " ".join(reason.split()).strip()
+    if not clean_reason:
+        raise HarnessError(
+            "invalid_waiver",
+            detail={"hint": "Waivers require a non-empty reason."},
+        )
+    expires_at = ts + max(60, min(30 * 86_400, int(ttl_seconds)))
+    code = criterion_code.strip().upper()
+    with open_db(config, ws, write=True) as conn:
+        assert conn is not None
+        item = _resolve_active_item(
+            conn,
+            actor,
+            work_id,
+            allow_cross_thread=(allow_cross_thread or require_independent),
+        )
+        wid = str(item["id"])
+        gen = int(item.get("active_contract_gen", 0))
+        if gen <= 0:
+            raise HarnessError("work_contract_missing", detail={"work_id": wid})
+        contract_row = conn.execute(
+            "SELECT author_thread FROM work_contracts WHERE work_id = ? AND generation = ?",
+            (wid, gen),
+        ).fetchone()
+        contract_author = (
+            str(contract_row["author_thread"]).strip()
+            if contract_row is not None
+            else ""
+        )
+        item_owner = str(item.get("thread_id") or "").strip()
+        if require_independent:
+            if (
+                not actor.thread_id.strip()
+                or actor.thread_id == item_owner
+                or (contract_author and actor.thread_id == contract_author)
+            ):
+                raise HarnessError(
+                    "self_waiver_rejected",
+                    detail={
+                        "hint": "Waivers must be executed from a distinct approver thread (neither item owner nor contract author)."
+                    },
+                )
+        recorded_approver = (
+            f"{actor.thread_id}:{clean_label}"
+            if (clean_label and clean_label != actor.thread_id)
+            else actor.thread_id
+        )
+        crow = conn.execute(
+            "SELECT code FROM work_criteria WHERE work_id = ? AND generation = ? AND code = ?",
+            (wid, gen, code),
+        ).fetchone()
+        if crow is None:
+            raise HarnessError(
+                "criterion_not_found",
+                detail={"work_id": wid, "generation": gen, "code": code},
+            )
+        waiver_id = (
+            "waiv-"
+            + hashlib.sha256(
+                f"{wid}:{gen}:{code}:{recorded_approver}:{ts}:{secrets.token_hex(4)}".encode()
+            ).hexdigest()[:16]
+        )
+        conn.execute(
+            """INSERT INTO proof_waivers(
+                 waiver_id, work_id, generation, criterion_code,
+                 approved_by, reason, expires_at, revoked_at, created_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+            (
+                waiver_id,
+                wid,
+                gen,
+                code,
+                recorded_approver,
+                clean_reason,
+                expires_at,
+                ts,
+            ),
+        )
+    return {
+        "ok": True,
+        "waiver_id": waiver_id,
+        "work_id": wid,
+        "generation": gen,
+        "criterion_code": code,
+        "approved_by": recorded_approver,
+        "reason": clean_reason,
+        "expires_at": expires_at,
+    }
+
+
+def revoke_waiver(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    waiver_id: str,
+    *,
+    now: int | None = None,
+) -> dict[str, Any]:
+    ts = int(time.time()) if now is None else now
+    with open_db(config, workspace.resolve(), write=True) as conn:
+        assert conn is not None
+        cur = conn.execute(
+            "UPDATE proof_waivers SET revoked_at = ? WHERE waiver_id = ? AND revoked_at = 0",
+            (ts, waiver_id.strip()),
+        )
+    return {
+        "ok": cur.rowcount > 0,
+        "waiver_id": waiver_id.strip(),
+        "revoked": cur.rowcount > 0,
+    }
+
+
+def get_contract_spec(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Read-only view of the active work item's versioned contract and derived per-criterion status."""
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    with open_db(config, ws, write=False) as conn:
+        if conn is None:
+            raise HarnessError("work_item_not_found")
+        item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
+        wid = str(item["id"])
+        gen = int(item.get("active_contract_gen", 0))
+        contract_row = (
+            conn.execute(
+                "SELECT * FROM work_contracts WHERE work_id = ? AND generation = ?",
+                (wid, gen),
+            ).fetchone()
+            if gen > 0
+            else None
+        )
+        criteria_rows: list[Any] = (
+            conn.execute(
+                "SELECT * FROM work_criteria WHERE work_id = ? AND generation = ? ORDER BY required DESC, code ASC",
+                (wid, gen),
+            ).fetchall()
+            if gen > 0
+            else []
+        )
+        inv_rows: list[Any] = (
+            conn.execute(
+                "SELECT * FROM work_invariants WHERE work_id = ? AND generation = ? ORDER BY id ASC",
+                (wid, gen),
+            ).fetchall()
+            if gen > 0
+            else []
+        )
+        ref_rows: list[Any] = (
+            conn.execute(
+                "SELECT * FROM work_references WHERE work_id = ? AND generation = ? ORDER BY id ASC",
+                (wid, gen),
+            ).fetchall()
+            if gen > 0
+            else []
+        )
+        # Constant-SQL window query for latest attempt per criterion!
+        latest_attempts = (
+            {
+                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
+                for r in conn.execute(
+                    """SELECT * FROM (
+                         SELECT *, ROW_NUMBER() OVER (
+                           PARTITION BY criterion_code ORDER BY created_at DESC, rowid DESC
+                         ) AS rn
+                         FROM proof_attempts
+                         WHERE work_id = ? AND generation = ?
+                       ) WHERE rn = 1""",
+                    (wid, gen),
+                ).fetchall()
+            }
+            if gen > 0
+            else {}
+        )
+        active_waivers = (
+            {
+                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
+                for r in conn.execute(
+                    """SELECT * FROM proof_waivers
+                       WHERE work_id = ? AND generation = ?
+                         AND revoked_at = 0 AND expires_at > ?
+                       ORDER BY created_at DESC""",
+                    (wid, gen, ts),
+                ).fetchall()
+            }
+            if gen > 0
+            else {}
+        )
+
+    criteria_out: list[dict[str, Any]] = []
+    for r in criteria_rows:
+        code = str(r["code"])
+        att = latest_attempts.get(code)
+        waiv = active_waivers.get(code)
+        derived = "pending"
+        if waiv is not None:
+            derived = "waived"
+        elif att is not None:
+            derived = "proved" if bool(att["ok"]) else "failed"
+        criteria_out.append(
+            {
+                "code": code,
+                "text": str(r["text"]),
+                "proof_class": str(r["proof_class"]),
+                "required": bool(r["required"]),
+                "route": str(r["route"]),
+                "invariant_id": str(r["invariant_id"]),
+                "derived_status": derived,
+                "latest_attempt": att,
+                "active_waiver": waiv,
+            }
+        )
+    return {
+        "ok": True,
+        "item": item,
+        "generation": gen,
+        "contract": {k: contract_row[k] for k in contract_row.keys()}
+        if contract_row is not None
+        else None,
+        "criteria": criteria_out,
+        "invariants": [
+            {
+                "id": str(r["id"]),
+                "kind": str(r["kind"]),
+                "label": str(r["label"]),
+                "unit": str(r["unit"]),
+                "spec": json.loads(str(r["spec_json"])),
+                "route": str(r["route"]),
+                "observation_key": str(r["observation_key"]),
+            }
+            for r in inv_rows
+        ],
+        "references": [
+            {
+                "id": str(r["id"]),
+                "kind": str(r["kind"]),
+                "label": str(r["label"]),
+                "uri": str(r["uri"]),
+                "sha256": str(r["sha256"]),
+                "source_ref": str(r["source_ref"]),
+            }
+            for r in ref_rows
+        ],
+    }
+
+
+def evaluate_completion_decision(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    work_id: str = "",
+    expected_repo: str = "",
+    expected_tree_sha: str = "",
+    allowed_repo_trees: Mapping[str, str] | None = None,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    require_proof: bool = False,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    allow_cross_thread: bool = False,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Single shared authoritative completion decision consumed by `done`, `land`, `submit`, and `land_branch`.
+
+    Derives criterion satisfaction strictly from the active contract generation, candidate repo/tree
+    scope, latest attempts, contract invariants & routes, on-disk artifact integrity, deployment
+    binding, active waivers, and authenticated independent evaluator verdicts. Uses constant SQL
+    when criteria share receipts (bounded by distinct referenced receipts).
+    """
+    from harness_core import ui_proof
+
+    ws = workspace.resolve()
+    ts = int(time.time()) if now is None else now
+    policy = ui_proof.load_ui_policy(ws)
+    eff_eval = bool(require_evaluator or policy.require_evaluator)
+    eff_wt = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
+
+    with open_db(config, ws, write=False) as conn:
+        if conn is None:
+            if require_proof or eff_wt or eff_eval:
+                return {
+                    "ok": False,
+                    "certified_eligible": False,
+                    "work_id": work_id,
+                    "contract_gen": 0,
+                    "required_count": 0,
+                    "satisfied_count": 0,
+                    "unresolved": [],
+                    "waivers_used": [],
+                    "reasons": [
+                        "No active work item or contract found to satisfy required proof policy."
+                    ],
+                }
+            return {
+                "ok": True,
+                "certified_eligible": False,
+                "work_id": work_id,
+                "contract_gen": 0,
+                "required_count": 0,
+                "satisfied_count": 0,
+                "unresolved": [],
+                "waivers_used": [],
+                "reasons": [],
+            }
+        item = _resolve_active_item(
+            conn, actor, work_id, allow_cross_thread=allow_cross_thread
+        )
+        wid = str(item["id"])
+        gen = int(item.get("active_contract_gen", 0))
+        criteria_rows: list[Any] = (
+            conn.execute(
+                "SELECT * FROM work_criteria WHERE work_id = ? AND generation = ? ORDER BY code ASC",
+                (wid, gen),
+            ).fetchall()
+            if gen > 0
+            else []
+        )
+        contract_invs: dict[str, dict[str, Any]] = (
+            {
+                str(r["id"]).strip().upper(): dict(r)
+                for r in conn.execute(
+                    "SELECT id, kind, unit, route, observation_key, spec_json FROM work_invariants WHERE work_id = ? AND generation = ?",
+                    (wid, gen),
+                ).fetchall()
+                if str(r["id"]).strip()
+            }
+            if gen > 0
+            else {}
+        )
+        latest_attempts = (
+            {
+                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
+                for r in conn.execute(
+                    """SELECT * FROM (
+                         SELECT *, ROW_NUMBER() OVER (
+                           PARTITION BY criterion_code ORDER BY created_at DESC, rowid DESC
+                         ) AS rn
+                         FROM proof_attempts
+                         WHERE work_id = ? AND generation = ?
+                       ) WHERE rn = 1""",
+                    (wid, gen),
+                ).fetchall()
+            }
+            if gen > 0
+            else {}
+        )
+        active_waivers = (
+            {
+                str(r["criterion_code"]): {k: r[k] for k in r.keys()}
+                for r in conn.execute(
+                    """SELECT * FROM proof_waivers
+                       WHERE work_id = ? AND generation = ?
+                         AND revoked_at = 0 AND expires_at > ?
+                       ORDER BY created_at DESC""",
+                    (wid, gen, ts),
+                ).fetchall()
+            }
+            if gen > 0
+            else {}
+        )
+
+    req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
+    reasons: list[str] = []
+    unresolved: list[dict[str, Any]] = []
+    waivers_used: list[dict[str, Any]] = []
+    satisfied = 0
+
+    eff_repo = expected_repo.strip()
+    eff_tree = expected_tree_sha.strip()
+    eff_repo_trees: Mapping[str, str] | None = allowed_repo_trees
+    if not eff_tree:
+        try:
+            live_r, live_t, live_rt = receipts.workspace_live_repo_trees(
+                ws, cast(list[str], item.get("files") or [])
+            )
+        except HarnessError as exc:
+            if exc.code == "live_tree_resolution_failed":
+                return {
+                    "ok": False,
+                    "certified_eligible": False,
+                    "work_id": wid,
+                    "contract_gen": gen,
+                    "required_count": len(req_criteria),
+                    "satisfied_count": 0,
+                    "unresolved": [],
+                    "waivers_used": [],
+                    "reasons": [f"live_tree_resolution_failed: {exc.detail}"],
+                }
+            raise
+        if eff_repo:
+            if eff_repo in live_rt:
+                eff_tree = live_rt[eff_repo]
+                eff_repo_trees = {eff_repo: eff_tree}
+            else:
+                eff_tree = live_t if live_r == eff_repo else ""
+                eff_repo_trees = {eff_repo: eff_tree} if eff_tree else {}
+                if not eff_tree:
+                    reasons.append(
+                        f"Could not resolve live candidate git tree SHA for expected repo {eff_repo!r}."
+                    )
+        else:
+            eff_repo, eff_tree, eff_repo_trees = live_r, live_t, live_rt
+
+    if require_proof and not req_criteria:
+        reasons.append(
+            f"empty_acceptance_inventory: work item {wid} has 0 required acceptance criteria."
+        )
+
+    # Cache receipt re-validations by `evidence_ref` so 1,000 criteria referencing 1 walkthrough
+    # validate on disk exactly ONCE!
+    wt_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
+    vis_cache: dict[str, tuple[bool, list[str], dict[str, Any] | None]] = {}
+    rcpt_cache: dict[str, tuple[bool, str]] = {}
+    machine_verified = 0
+    manual_used = 0
+
+    for c in req_criteria:
+        code = str(c["code"])
+        pclass = str(c["proof_class"])
+        waiv = active_waivers.get(code)
+        if waiv is not None:
+            satisfied += 1
+            waivers_used.append(
+                {
+                    "code": code,
+                    "waiver_id": waiv["waiver_id"],
+                    "approved_by": waiv["approved_by"],
+                    "expires_at": waiv["expires_at"],
+                }
+            )
+            continue
+
+        att = latest_attempts.get(code)
+        if att is None:
+            unresolved.append(
+                {"code": code, "proof_class": pclass, "reason": "no_proof_attempt"}
+            )
+            reasons.append(f"{code} ({pclass}): no proof recorded for contract v{gen}.")
+            continue
+        if not bool(att["ok"]):
+            unresolved.append(
+                {"code": code, "proof_class": pclass, "reason": "latest_attempt_failed"}
+            )
+            reasons.append(f"{code} ({pclass}): latest proof attempt failed.")
+            continue
+        ev_kind = str(att["evidence_kind"])
+        ev_ref = str(att["evidence_ref"])
+        if ev_kind not in _PROOF_CLASS_ALLOWED_EVIDENCE[pclass]:
+            unresolved.append(
+                {
+                    "code": code,
+                    "proof_class": pclass,
+                    "reason": "insufficient_evidence_kind",
+                }
+            )
+            reasons.append(
+                f"{code}: evidence_kind={ev_kind!r} cannot satisfy proof_class={pclass!r}."
+            )
+            continue
+
+        # Re-verify backing receipt integrity, scope (`work_id`, `contract_gen`, `repo`, `tree_sha`),
+        # contract invariants/routes, deployment expectations, and freshness DIRECTLY from the verified receipt!
+        if ev_kind == "walkthrough":
+            if ev_ref not in wt_cache:
+                wt = receipts.latest_walkthrough_receipt(
+                    config, ws, walkthrough_id=ev_ref
+                )
+                if wt is None:
+                    wt_cache[ev_ref] = (
+                        False,
+                        [f"Walkthrough receipt {ev_ref} missing."],
+                        None,
+                    )
+                else:
+                    errs: list[str] = []
+                    if str(wt.get("work_id", "")).strip() != wid:
+                        errs.append(
+                            f"Walkthrough {ev_ref} belongs to work_id={wt.get('work_id')!r} (expected {wid!r})."
+                        )
+                    if int(wt.get("contract_gen", 0)) != gen:
+                        errs.append(
+                            f"Walkthrough {ev_ref} belongs to contract v{wt.get('contract_gen', 0)} (expected v{gen})."
+                        )
+                    sc_ok, sc_err = _receipt_matches_scope(
+                        str(wt["repo"]),
+                        str(wt["tree_sha"]),
+                        expected_repo=eff_repo,
+                        expected_tree_sha=eff_tree,
+                        allowed_repo_trees=eff_repo_trees,
+                    )
+                    if not sc_ok:
+                        errs.append(f"Walkthrough {ev_ref}: {sc_err}")
+                    if not errs:
+                        fresh_wt, fresh_reasons = (
+                            receipts.lookup_fresh_walkthrough_receipt(
+                                config,
+                                ws,
+                                repo=str(wt["repo"]),
+                                tree_sha=str(wt["tree_sha"]),
+                                work_id=wid,
+                                contract_gen=gen,
+                                expected_environment=expected_environment,
+                                expected_frontend_sha=expected_frontend_sha,
+                                expected_backend_sha=expected_backend_sha,
+                                expected_deployment_id=expected_deployment_id,
+                                require_assertions=True,
+                                require_certified_sandbox=True,
+                                require_evaluator=eff_eval,
+                                now=ts,
+                            )
+                        )
+                        if fresh_wt is None:
+                            errs.extend(fresh_reasons)
+                        elif fresh_wt["walkthrough_id"] != ev_ref:
+                            errs.append(
+                                f"Walkthrough {ev_ref} was superseded by newer walkthrough {fresh_wt['walkthrough_id']}."
+                            )
+                    wt_cache[ev_ref] = (len(errs) == 0, errs, wt)
+            ok_wt, errs_wt, wt_obj = wt_cache[ev_ref]
+            if not ok_wt or wt_obj is None:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "invalid_walkthrough_receipt",
+                    }
+                )
+                reasons.append(f"{code}: {errs_wt[0]}")
+                continue
+            sat_ok, sat_err = walkthrough_satisfies_criterion(wt_obj, c, contract_invs)
+            if not sat_ok:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "criterion_invariant_or_route_unproven",
+                    }
+                )
+                reasons.append(f"{code}: {sat_err}")
+                continue
+            machine_verified += 1
+        elif ev_kind == "visual":
+            if ev_ref not in vis_cache:
+                vis = receipts.latest_visual_receipt(config, ws, visual_id=ev_ref)
+                if vis is None:
+                    vis_cache[ev_ref] = (
+                        False,
+                        [f"Visual receipt {ev_ref} missing."],
+                        None,
+                    )
+                else:
+                    errs_v: list[str] = []
+                    sc_ok, sc_err = _receipt_matches_scope(
+                        str(vis["repo"]),
+                        str(vis["tree_sha"]),
+                        expected_repo=eff_repo,
+                        expected_tree_sha=eff_tree,
+                        allowed_repo_trees=eff_repo_trees,
+                    )
+                    if not sc_ok:
+                        errs_v.append(f"Visual receipt {ev_ref}: {sc_err}")
+                    if not errs_v:
+                        fresh_v, fresh_v_reasons = receipts.lookup_fresh_visual_receipt(
+                            config,
+                            ws,
+                            repo=str(vis["repo"]),
+                            tree_sha=str(vis["tree_sha"]),
+                            require_review=eff_eval,
+                            require_cross_provider=eff_eval,
+                            now=ts,
+                        )
+                        if fresh_v is None:
+                            errs_v.extend(fresh_v_reasons)
+                        elif fresh_v["visual_id"] != ev_ref:
+                            errs_v.append(
+                                f"Visual receipt {ev_ref} was superseded by {fresh_v['visual_id']}."
+                            )
+                    vis_cache[ev_ref] = (len(errs_v) == 0, errs_v, vis)
+            ok_v, errs_v, vis_obj = vis_cache[ev_ref]
+            if not ok_v or vis_obj is None:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "invalid_visual_receipt",
+                    }
+                )
+                reasons.append(f"{code}: {errs_v[0]}")
+                continue
+            vis_sat_ok, vis_sat_err = _visual_satisfies_criterion(vis_obj, c)
+            if not vis_sat_ok:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "criterion_route_unproven",
+                    }
+                )
+                reasons.append(f"{code}: {vis_sat_err}")
+                continue
+            machine_verified += 1
+        elif ev_kind == "receipt":
+            needs_tests = pclass in ("test", "api_calc")
+            rkey = f"{ev_ref}:{'test' if needs_tests else 'any'}"
+            if rkey not in rcpt_cache:
+                rc = receipts.get_receipt(config, ws, ev_ref)
+                err_r = ""
+                if rc is None or not rc["ok"]:
+                    err_r = f"verification receipt {ev_ref} missing or failed."
+                else:
+                    sc_ok, sc_err = _receipt_matches_scope(
+                        str(rc["repo"]),
+                        str(rc["tree_sha"]),
+                        expected_repo=eff_repo,
+                        expected_tree_sha=eff_tree,
+                        allowed_repo_trees=eff_repo_trees,
+                    )
+                    if not sc_ok:
+                        err_r = f"verification receipt {ev_ref}: {sc_err}"
+                    elif needs_tests and not receipts.receipt_has_executed_tests(rc):
+                        err_r = f"verification receipt {ev_ref} lacks executed tests."
+                rcpt_cache[rkey] = (not err_r, err_r)
+            ok_r, err_r = rcpt_cache[rkey]
+            if not ok_r:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "invalid_verification_receipt",
+                    }
+                )
+                reasons.append(f"{code}: {err_r}")
+                continue
+            machine_verified += 1
+        else:
+            cand_s = str(att["candidate_sha"]).strip()
+            valid_trees: set[str] = {eff_tree} if eff_tree else set()
+            if eff_repo_trees:
+                valid_trees.update(eff_repo_trees.values())
+            if valid_trees and cand_s not in valid_trees:
+                unresolved.append(
+                    {
+                        "code": code,
+                        "proof_class": pclass,
+                        "reason": "stale_candidate_sha",
+                    }
+                )
+                reasons.append(
+                    f"{code}: manual proof candidate_sha ({cand_s[:12] or 'none'}) does not match target tree {eff_tree[:12]}."
+                )
+                continue
+            manual_used += 1
+
+        satisfied += 1
+
+    evaluator_receipt: dict[str, Any] | None = None
+    if eff_wt or eff_eval:
+        wt_gate = ui_proof.evaluate_walkthrough_gate(
+            config,
+            ws,
+            repo_key=eff_repo or str(item.get("repo", "")),
+            tree_sha=eff_tree or str(item.get("last_tree_sha", "")),
+            work_id=wid,
+            contract_gen=gen if gen > 0 else None,
+            require_walkthrough=eff_wt,
+            require_evaluator=eff_eval,
+            expected_environment=expected_environment,
+            expected_frontend_sha=expected_frontend_sha,
+            expected_backend_sha=expected_backend_sha,
+            expected_deployment_id=expected_deployment_id,
+            now=ts,
+        )
+        evaluator_receipt = cast(
+            dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
+        )
+        if not wt_gate["ok"]:
+            reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
+
+    ok = len(reasons) == 0
+    certified_eligible = bool(
+        ok
+        and len(waivers_used) == 0
+        and manual_used == 0
+        and (machine_verified > 0 or eff_wt or eff_eval)
+    )
+    return {
+        "ok": ok,
+        "certified_eligible": certified_eligible,
+        "work_id": wid,
+        "contract_gen": gen,
+        "required_count": len(req_criteria),
+        "satisfied_count": satisfied,
+        "unresolved": unresolved,
+        "waivers_used": waivers_used,
+        "evaluator_receipt": evaluator_receipt,
+        "reasons": reasons,
+    }
+
+
+def read_recovery_pointer(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    thread_id: str = "",
+    *,
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Fast O(1) pointer-only contract recovery summary for `SessionStart`/`harness brief` (ZERO raw prompt text!)."""
+    path = db_path(config, workspace)
+    if not path.is_file():
+        return None
+    ts = int(time.time()) if now is None else now
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "work_criteria" not in tables:
+            return None
+        if thread_id:
+            row = conn.execute(
+                "SELECT id, colophon_key, title, active_contract_gen FROM work_items "
+                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+                "AND thread_id = ? AND active_contract_gen > 0 "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, colophon_key, title, active_contract_gen FROM work_items "
+                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
+                "AND active_contract_gen > 0 "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        wid = str(row["id"])
+        gen = int(row["active_contract_gen"])
+        counts = conn.execute(
+            """WITH latest AS (
+                 SELECT criterion_code, ok,
+                        ROW_NUMBER() OVER (PARTITION BY criterion_code ORDER BY created_at DESC, rowid DESC) AS rn
+                 FROM proof_attempts
+                 WHERE work_id = ? AND generation = ?
+               ),
+               waived AS (
+                 SELECT DISTINCT criterion_code
+                 FROM proof_waivers
+                 WHERE work_id = ? AND generation = ? AND revoked_at = 0 AND expires_at > ?
+               )
+               SELECT
+                 COUNT(*) AS total_req,
+                 SUM(CASE WHEN (l.ok = 1 OR w.criterion_code IS NOT NULL) THEN 1 ELSE 0 END) AS sat_req
+               FROM work_criteria c
+               LEFT JOIN latest l ON l.criterion_code = c.code AND l.rn = 1
+               LEFT JOIN waived w ON w.criterion_code = c.code
+               WHERE c.work_id = ? AND c.generation = ? AND c.required = 1""",
+            (wid, gen, wid, gen, ts, wid, gen),
+        ).fetchone()
+        total_req = int(counts["total_req"] or 0) if counts is not None else 0
+        sat_req = int(counts["sat_req"] or 0) if counts is not None else 0
+        ref_row = conn.execute(
+            "SELECT COUNT(*) FROM work_references WHERE work_id = ? AND generation = ?",
+            (wid, gen),
+        ).fetchone()
+        ref_cnt = int(ref_row[0] or 0) if ref_row is not None else 0
+        return {
+            "work_id": str(row["colophon_key"] or wid),
+            "internal_id": wid,
+            "generation": gen,
+            "required_count": total_req,
+            "unresolved_count": max(0, total_req - sat_req),
+            "reference_count": ref_cnt,
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def format_contract_spec_text(spec: Mapping[str, Any]) -> str:
+    item = cast(dict[str, Any], spec["item"])
+    gen = int(spec.get("generation", 0))
+    lines = [
+        f"Work Contract {item['id']} v{gen} [{item['status']}] — {item['title']}",
+    ]
+    if item.get("remote_status"):
+        lines.append(f"  remote_status: {item['remote_status']}")
+    criteria = cast(list[dict[str, Any]], spec.get("criteria", []))
+    if criteria:
+        lines.append(f"  Acceptance Criteria ({len(criteria)}):")
+        for c in criteria:
+            req_tag = "REQ" if c["required"] else "OPT"
+            st = str(c["derived_status"]).upper()
+            lines.append(
+                f"    [{st}] {c['code']} ({req_tag}, proof={c['proof_class']}): {c['text']}"
+            )
+    else:
+        lines.append(
+            "  Acceptance Criteria: none pinned yet (`harness work spec --ac ...`)."
+        )
+    invs = cast(list[dict[str, Any]], spec.get("invariants", []))
+    if invs:
+        lines.append(f"  Typed Invariants ({len(invs)}):")
+        for inv in invs:
+            u = f" unit={inv['unit']}" if inv.get("unit") else ""
+            lines.append(f"    - {inv['id']} [{inv['kind']}{u}]: {inv['label']}")
+    refs = cast(list[dict[str, Any]], spec.get("references", []))
+    if refs:
+        lines.append(f"  Approved References ({len(refs)}):")
+        for r in refs:
+            lines.append(f"    - {r['id']} ({r['kind']}) {r['label']}: {r['uri']}")
+    return "\n".join(lines)

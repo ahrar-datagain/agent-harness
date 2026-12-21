@@ -7,11 +7,13 @@ Uses SQLite WAL + `BEGIN IMMEDIATE` for race-free atomic CAS allocation.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
 import subprocess
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS resource_locks(
   acquired_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS resource_locks_owner ON resource_locks(owner_thread);
 CREATE TABLE IF NOT EXISTS migration_slots(
   repo TEXT NOT NULL,
   revision TEXT NOT NULL,
@@ -49,6 +52,7 @@ CREATE TABLE IF NOT EXISTS migration_slots(
   PRIMARY KEY(repo, revision)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS migration_slots_status ON migration_slots(repo, status, created_at);
+CREATE INDEX IF NOT EXISTS migration_slots_owner ON migration_slots(owner_thread, status);
 """
 
 
@@ -329,12 +333,23 @@ def _resolve_migration_repo(
     if repo_rel:
         for r in repos:
             rel = "" if r == ws else r.relative_to(ws).as_posix()
-            if repo_rel in (r.name, rel):
+            canon_name = radar.canonical_workspace(r).name
+            if repo_rel in (r.name, rel, canon_name):
                 vdir = r / versions_dir
-                return r, rel or r.name, vdir
+                return r, rel or canon_name, vdir
         cand = (ws / repo_rel).resolve()
         if cand.is_dir():
-            return cand, repo_rel, cand / versions_dir
+            rel_cand = ""
+            if cand != ws:
+                try:
+                    rel_cand = cand.relative_to(ws).as_posix()
+                except ValueError:
+                    rel_cand = ""
+            return (
+                cand,
+                rel_cand or radar.canonical_workspace(cand).name,
+                cand / versions_dir,
+            )
         raise HarnessError(
             "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
         )
@@ -342,7 +357,8 @@ def _resolve_migration_repo(
         vdir = r / versions_dir
         if vdir.is_dir():
             rel = "" if r == ws else r.relative_to(ws).as_posix()
-            return r, rel or r.name, vdir
+            canon_name = radar.canonical_workspace(r).name
+            return r, rel or canon_name, vdir
     raise HarnessError(
         "migrations_dir_not_found",
         detail={"versions_dir": versions_dir, "workspace": str(ws)},
@@ -399,7 +415,13 @@ def allocate_migration(
             "SELECT * FROM migration_slots WHERE repo = ? AND status = 'reserved' ORDER BY created_at ASC",
             (repo_key,),
         ).fetchall()
-        for row in active:
+        # Include ALL historical slots for `repo_key` (including released/landed whose files may be absent)
+        # so the allocated revision never collides with PRIMARY KEY(repo, revision).
+        all_repo_slots = conn.execute(
+            "SELECT revision FROM migration_slots WHERE repo = ?",
+            (repo_key,),
+        ).fetchall()
+        for row in all_repo_slots:
             m = _NUMERIC_REV_RE.match(str(row["revision"]))
             if m:
                 all_numeric.append((int(m.group(1)), len(m.group(1))))
@@ -562,3 +584,69 @@ def close_migration_slot(
             "revision": revision,
             "status": status,
         }
+
+
+def release_thread_resources_batch(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    thread_id: str,
+    *,
+    repo: str = "",
+    repos: Sequence[str] = (),
+    migration_status: str = "landed",
+    release_migrations: bool = True,
+    now: int | None = None,
+) -> dict[str, int]:
+    """Set-based O(1) release of resource locks and reserved migration slots owned by `thread_id`.
+
+    Executes at most 2 SQL DML statements inside a single transaction regardless of whether
+    the thread owns 1 or 1,000 locks/migrations. When `repo` or `repos` is provided, migration
+    slot updates are scoped strictly to those repository key(s).
+    """
+    if migration_status not in ("released", "landed"):
+        raise HarnessError(
+            "invalid_migration_status", detail={"status": migration_status}
+        )
+    if not thread_id.strip() or not db_path(config, workspace).is_file():
+        return {"locks": 0, "migrations": 0}
+    ts = int(time.time()) if now is None else now
+    target_repos: list[str] = []
+    for raw_r in ([repo] if repo.strip() else []) + list(repos):
+        for part in str(raw_r).split(","):
+            p = part.strip()
+            if p and p not in target_repos:
+                target_repos.append(p)
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        lock_cur = conn.execute(
+            "DELETE FROM resource_locks WHERE owner_thread = ?",
+            (thread_id,),
+        )
+        migs_updated = 0
+        if release_migrations:
+            if len(target_repos) == 1:
+                mig_cur = conn.execute(
+                    "UPDATE migration_slots SET status = ?, updated_at = ? "
+                    "WHERE owner_thread = ? AND repo = ? AND status = 'reserved'",
+                    (migration_status, ts, thread_id, target_repos[0]),
+                )
+            elif len(target_repos) > 1:
+                mig_cur = conn.execute(
+                    "UPDATE migration_slots SET status = ?, updated_at = ? "
+                    "WHERE owner_thread = ? AND status = 'reserved' "
+                    "AND repo IN (SELECT value FROM json_each(?))",
+                    (
+                        migration_status,
+                        ts,
+                        thread_id,
+                        json.dumps(target_repos, separators=(",", ":")),
+                    ),
+                )
+            else:
+                mig_cur = conn.execute(
+                    "UPDATE migration_slots SET status = ?, updated_at = ? "
+                    "WHERE owner_thread = ? AND status = 'reserved'",
+                    (migration_status, ts, thread_id),
+                )
+            migs_updated = mig_cur.rowcount
+        return {"locks": lock_cur.rowcount, "migrations": migs_updated}

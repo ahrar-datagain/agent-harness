@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import struct
 import subprocess
 import tempfile
@@ -29,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from harness_core import files, paths, radar, sensors
 from harness_core.errors import HarnessError
@@ -39,8 +40,13 @@ RETENTION_DAYS: Final = 30
 MAX_RECEIPTS: Final = 2_000
 MAX_STEP_HISTORY: Final = 10_000
 MAX_VISUAL_RECEIPTS: Final = 500
+MAX_WALKTHROUGH_RECEIPTS: Final = 200
+MAX_WALKTHROUGH_STORE_BYTES: Final = 128 * 1024 * 1024  # 128 MiB per workspace
 _PRUNE_STRIDE: Final = 100
 _PNG_SIGNATURE: Final = b"\x89PNG\r\n\x1a\n"
+_UNKNOWN_PROVIDERS: Final[frozenset[str]] = frozenset(
+    {"", "unknown", "none", "null", "local", "default"}
+)
 
 HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
     {
@@ -73,6 +79,8 @@ CREATE TABLE IF NOT EXISTS receipts(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS receipts_lookup
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, ok, created_at DESC);
+CREATE INDEX IF NOT EXISTS receipts_latest_attempt
+  ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_thread
   ON receipts(thread_id, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_time
@@ -123,10 +131,16 @@ CREATE TABLE IF NOT EXISTS visual_receipts(
   captures_json TEXT NOT NULL DEFAULT '[]',
   spec_refs_json TEXT NOT NULL DEFAULT '[]',
   ok INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'captured',
+  manifest_sha TEXT NOT NULL DEFAULT '',
   review_verdict TEXT NOT NULL DEFAULT 'pending',
   author_provider TEXT NOT NULL DEFAULT '',
+  author_thread TEXT NOT NULL DEFAULT '',
   reviewer_provider TEXT NOT NULL DEFAULT '',
   reviewer_model TEXT NOT NULL DEFAULT '',
+  reviewer_thread TEXT NOT NULL DEFAULT '',
+  reviewer_run_id TEXT NOT NULL DEFAULT '',
+  dispatch_id TEXT NOT NULL DEFAULT '',
   cross_provider INTEGER NOT NULL DEFAULT 0,
   review_summary TEXT NOT NULL DEFAULT '',
   thread_id TEXT NOT NULL DEFAULT '',
@@ -139,6 +153,79 @@ CREATE INDEX IF NOT EXISTS visual_receipts_tree
   ON visual_receipts(tree_sha, created_at DESC);
 CREATE INDEX IF NOT EXISTS visual_receipts_time
   ON visual_receipts(created_at);
+
+CREATE TABLE IF NOT EXISTS review_dispatches(
+  dispatch_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'review',
+  receipt_id TEXT NOT NULL DEFAULT '',
+  work_id TEXT NOT NULL DEFAULT '',
+  contract_gen INTEGER NOT NULL DEFAULT 0,
+  repo TEXT NOT NULL,
+  tree_sha TEXT NOT NULL,
+  manifest_sha TEXT NOT NULL DEFAULT '',
+  author_provider TEXT NOT NULL,
+  author_model TEXT NOT NULL DEFAULT '',
+  author_thread TEXT NOT NULL DEFAULT '',
+  target_provider TEXT NOT NULL,
+  target_model TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'dispatched',
+  reviewer_provider TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  reviewer_thread TEXT NOT NULL DEFAULT '',
+  reviewer_run_id TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  completed_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS review_dispatches_lookup
+  ON review_dispatches(repo, tree_sha, created_at DESC);
+CREATE INDEX IF NOT EXISTS review_dispatches_work
+  ON review_dispatches(work_id, contract_gen, created_at DESC);
+CREATE INDEX IF NOT EXISTS review_dispatches_created ON review_dispatches(created_at);
+
+CREATE TABLE IF NOT EXISTS walkthrough_receipts(
+  walkthrough_id TEXT PRIMARY KEY,
+  attempt_seq INTEGER NOT NULL DEFAULT 0,
+  work_id TEXT NOT NULL DEFAULT '',
+  contract_gen INTEGER NOT NULL DEFAULT 0,
+  repo TEXT NOT NULL,
+  tree_sha TEXT NOT NULL,
+  targets_hash TEXT NOT NULL,
+  policy_hash TEXT NOT NULL,
+  environment TEXT NOT NULL DEFAULT 'local',
+  base_url TEXT NOT NULL DEFAULT '',
+  deployed_frontend_sha TEXT NOT NULL DEFAULT '',
+  deployed_backend_sha TEXT NOT NULL DEFAULT '',
+  deployment_id TEXT NOT NULL DEFAULT '',
+  effective_role TEXT NOT NULL DEFAULT '',
+  certified_eligible INTEGER NOT NULL DEFAULT 1,
+  routes_json TEXT NOT NULL DEFAULT '[]',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  observations_json TEXT NOT NULL DEFAULT '[]',
+  assertions_json TEXT NOT NULL DEFAULT '[]',
+  manifest_sha TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'started',
+  ok INTEGER NOT NULL DEFAULT 0,
+  review_verdict TEXT NOT NULL DEFAULT 'pending',
+  author_provider TEXT NOT NULL DEFAULT '',
+  author_thread TEXT NOT NULL DEFAULT '',
+  reviewer_provider TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  reviewer_thread TEXT NOT NULL DEFAULT '',
+  reviewer_run_id TEXT NOT NULL DEFAULT '',
+  dispatch_id TEXT NOT NULL DEFAULT '',
+  cross_provider INTEGER NOT NULL DEFAULT 0,
+  review_summary TEXT NOT NULL DEFAULT '',
+  thread_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS walkthrough_receipts_lookup
+  ON walkthrough_receipts(repo, tree_sha, created_at DESC, attempt_seq DESC);
+CREATE INDEX IF NOT EXISTS walkthrough_receipts_work
+  ON walkthrough_receipts(work_id, contract_gen, created_at DESC, attempt_seq DESC);
+CREATE INDEX IF NOT EXISTS walkthrough_receipts_time
+  ON walkthrough_receipts(created_at);
 """
 
 
@@ -176,11 +263,58 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_DDL)
+            # Serialize column checks with the ALTERs on concurrent first use.
+            conn.execute("BEGIN IMMEDIATE")
+            disp_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(review_dispatches)").fetchall()
+            }
+            if "receipt_id" not in disp_cols:
+                conn.execute(
+                    "ALTER TABLE review_dispatches ADD COLUMN receipt_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "author_model" not in disp_cols:
+                conn.execute(
+                    "ALTER TABLE review_dispatches ADD COLUMN author_model TEXT NOT NULL DEFAULT ''"
+                )
+            # Additive migrations for pre-V3.3 visual_receipts / review_receipts schemas.
+            vis_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(visual_receipts)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("state", "TEXT NOT NULL DEFAULT 'captured'"),
+                ("manifest_sha", "TEXT NOT NULL DEFAULT ''"),
+                ("author_thread", "TEXT NOT NULL DEFAULT ''"),
+                ("reviewer_thread", "TEXT NOT NULL DEFAULT ''"),
+                ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
+                ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in vis_cols:
+                    # harness: allow-loop-io bounded one-time DDL schema migration
+                    conn.execute(
+                        f"ALTER TABLE visual_receipts ADD COLUMN {col_name} {col_ddl}"
+                    )
+            rev_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(review_receipts)").fetchall()
+            }
+            for col_name, col_ddl in (
+                ("author_thread", "TEXT NOT NULL DEFAULT ''"),
+                ("reviewer_thread", "TEXT NOT NULL DEFAULT ''"),
+                ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
+                ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
+                ("authenticated", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in rev_cols:
+                    # harness: allow-loop-io bounded one-time DDL schema migration
+                    conn.execute(
+                        f"ALTER TABLE review_receipts ADD COLUMN {col_name} {col_ddl}"
+                    )
             try:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
-            conn.execute("BEGIN IMMEDIATE")
         yield conn
         if write:
             conn.execute("COMMIT")
@@ -275,25 +409,79 @@ def _git_tree_sha_for_paths(repo: Path, repo_paths: Sequence[str]) -> str | None
             if rt.returncode != 0:
                 return None
         if repo_paths:
-            upd = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo),
-                    "update-index",
-                    "--add",
-                    "--remove",
-                    "--",
-                    *repo_paths,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                env=env,
-                check=False,
-            )
-            if upd.returncode != 0:
-                return None
+            # Apply removals BEFORE additions with `--replace` so replacing a tracked directory
+            # with a regular file OR a symlink (including a symlink to a directory!) succeeds cleanly
+            # without D/F index collisions or "beyond a symbolic link" errors.
+            def _has_symlink_parent(rel_p: str) -> bool:
+                cur = repo
+                for part in Path(rel_p).parts[:-1]:
+                    cur = cur / part
+                    if cur.is_symlink():
+                        return True
+                return False
+
+            removals: list[str] = []
+            additions: list[str] = []
+            for p in repo_paths:
+                if _has_symlink_parent(p):
+                    removals.append(p)
+                    continue
+                fp_abs = repo / p
+                if fp_abs.is_symlink() or fp_abs.is_file():
+                    additions.append(p)
+                else:
+                    removals.append(p)
+            if removals:
+                rem_payload = (
+                    b"\0".join(
+                        p.encode("utf-8", errors="surrogateescape") for p in removals
+                    )
+                    + b"\0"
+                )
+                upd_rem = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo),
+                        "update-index",
+                        "--force-remove",
+                        "-z",
+                        "--stdin",
+                    ],
+                    input=rem_payload,
+                    capture_output=True,
+                    timeout=30,
+                    env=env,
+                    check=False,
+                )
+                if upd_rem.returncode != 0:
+                    return None
+            if additions:
+                add_payload = (
+                    b"\0".join(
+                        p.encode("utf-8", errors="surrogateescape") for p in additions
+                    )
+                    + b"\0"
+                )
+                upd_add = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo),
+                        "update-index",
+                        "--add",
+                        "--replace",
+                        "-z",
+                        "--stdin",
+                    ],
+                    input=add_payload,
+                    capture_output=True,
+                    timeout=30,
+                    env=env,
+                    check=False,
+                )
+                if upd_add.returncode != 0:
+                    return None
         wt = subprocess.run(
             ["git", "-C", str(repo), "write-tree"],
             capture_output=True,
@@ -354,18 +542,126 @@ def canonical_repo_key(repo: Path, workspace: Path) -> str:
         return radar.canonical_workspace(r).name
 
 
+def _git_all_dirty_paths(repo: Path) -> tuple[bool, list[str]]:
+    """Return `(ok, dirty_paths)` for every modified, staged, deleted, renamed, or untracked file (`-z -uall`).
+
+    Returns `(False, [])` on git errors or timeouts so callers fail closed instead of silently
+    falling back to `HEAD`. Preserves exact filenames including leading/trailing spaces.
+    """
+    if not (repo / ".git").exists():
+        return (True, [])
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "-uall"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return (False, [])
+    if proc.returncode != 0:
+        return (False, [])
+    if not proc.stdout:
+        return (True, [])
+    entries = proc.stdout.split(b"\0")
+    out: list[str] = []
+    i = 0
+    while i < len(entries):
+        rec = entries[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        status = rec[:2]
+        path = rec[3:].decode("utf-8", errors="surrogateescape")
+        if path:
+            out.append(path)
+        if b"R" in status or b"C" in status:
+            if i < len(entries):
+                old_p = entries[i].decode("utf-8", errors="surrogateescape")
+                if old_p:
+                    out.append(old_p)
+                i += 1
+    return (True, sorted(set(out)))
+
+
+def _expand_target_paths(
+    workspace: Path,
+    raw_targets: Sequence[str],
+    repos: Sequence[Path],
+) -> list[str]:
+    """Expand any directory target into its regular files (+ tracked git files) so git update-index never fails."""
+    ws = workspace.resolve()
+    expanded: set[str] = set()
+    for raw in raw_targets:
+        clean = raw.strip().rstrip("/")
+        if not clean:
+            continue
+        full = (ws / clean).resolve(strict=False)
+        if full.is_dir() and not full.is_symlink():
+            for root_dir, dirnames, filenames in os.walk(full):
+                dirnames[:] = [
+                    d
+                    for d in dirnames
+                    if d != ".git" and not (Path(root_dir) / d).is_symlink()
+                ]
+                for fname in filenames:
+                    fp = Path(root_dir) / fname
+                    if fp.is_symlink():
+                        continue
+                    try:
+                        expanded.add(fp.resolve().relative_to(ws).as_posix())
+                    except ValueError:
+                        continue
+            # Also include tracked git files under this directory so deletions inside it are reflected.
+            for repo in repos:
+                try:
+                    rel_in_repo = full.relative_to(repo).as_posix()
+                except ValueError:
+                    continue
+                if not (repo / ".git").exists():
+                    continue
+                try:
+                    ls_p = subprocess.run(
+                        [
+                            "git",
+                            "-C",
+                            str(repo),
+                            "ls-files",
+                            "-z",
+                            "--",
+                            rel_in_repo if rel_in_repo != "." else ".",
+                        ],
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                except OSError, subprocess.SubprocessError:
+                    continue
+                if ls_p.returncode == 0 and ls_p.stdout:
+                    prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
+                    for item_b in ls_p.stdout.split(b"\0"):
+                        item_s = item_b.decode(
+                            "utf-8", errors="surrogateescape"
+                        ).strip()
+                        if item_s:
+                            expanded.add(f"{prefix}{item_s}")
+        else:
+            expanded.add(clean)
+    return sorted(expanded)
+
+
 def compute_tree_fingerprint(
     workspace: Path,
     targets: Sequence[str],
 ) -> TreeFingerprint:
     """Compute the deterministic git-tree + files-digest + policy fingerprint for target paths."""
     ws = workspace.resolve()
-    sorted_targets = sorted(set(targets))
+    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
+    sorted_targets = _expand_target_paths(ws, targets, repos)
     targets_hash = targets_hash_for(sorted_targets)
     fdigest = _files_digest(ws, sorted_targets)
     phash = _policy_hash(ws)
 
-    repos = sorted(radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True)
     grouped: dict[Path, list[str]] = {}
     for rel in sorted_targets:
         full = (ws / rel).resolve(strict=False)
@@ -406,6 +702,74 @@ def compute_tree_fingerprint(
         policy_hash=phash,
         repo_trees=repo_trees,
     )
+
+
+def workspace_live_repo_trees(
+    workspace: Path,
+    raw_paths: Sequence[str] = (),
+) -> tuple[str, str, dict[str, str]]:
+    """Return live `(repo_key, tree_sha, repo_trees)` bound to full live working-tree state.
+
+    Expands directory targets and always overlays ALL dirty/untracked files (`git status -uall`)
+    in every scoped repository so edits outside declared `item.files` and new untracked
+    directories immediately invalidate stale proofs.
+    """
+    ws = workspace.resolve()
+    repos_by_depth = sorted(
+        radar.discover_repos(ws), key=lambda p: len(p.parts), reverse=True
+    )
+    expanded = _expand_target_paths(ws, raw_paths, repos_by_depth)
+    grouped: dict[Path, set[str]] = {}
+    for rel in expanded:
+        full = (ws / rel).resolve(strict=False)
+        owner: Path | None = None
+        for repo in repos_by_depth:
+            try:
+                full.relative_to(repo)
+                owner = repo
+                break
+            except ValueError:
+                continue
+        if owner is not None:
+            grouped.setdefault(owner, set()).add(full.relative_to(owner).as_posix())
+
+    target_repos = (
+        sorted(grouped.keys(), key=lambda p: str(p))
+        if grouped
+        else sorted(repos_by_depth, key=lambda p: str(p))
+    )
+    repo_trees: dict[str, str] = {}
+    for repo in target_repos:
+        label = canonical_repo_key(repo, ws)
+        ok_dirty, dirty_paths = _git_all_dirty_paths(repo)
+        if not ok_dirty:
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": label, "reason": "git_status_failed"},
+            )
+        merged_paths = sorted(grouped.get(repo, set()) | set(dirty_paths))
+        tsha = _git_tree_sha_for_paths(repo, merged_paths)
+        if not tsha and (repo / ".git").exists():
+            # Never silently fall back to committed HEAD when live tree resolution fails!
+            head_tree = git_tree_sha_for_commit(repo, "HEAD")
+            if head_tree or merged_paths:
+                raise HarnessError(
+                    "live_tree_resolution_failed",
+                    detail={"repo": label, "reason": "git_write_tree_failed"},
+                )
+        if tsha:
+            repo_trees[label] = tsha
+    if len(repo_trees) == 1:
+        r_key, t_sha = next(iter(repo_trees.items()))
+        return r_key, t_sha, repo_trees
+    if repo_trees:
+        r_key = ",".join(sorted(repo_trees))
+        t_sha = _sha256_bytes(
+            json.dumps(sorted(repo_trees.items()), separators=(",", ":")).encode()
+        )[:40]
+        return r_key, t_sha, repo_trees
+    r_key = canonical_repo_key(ws, ws)
+    return r_key, _sha256_bytes(f"empty:{r_key}".encode())[:40], {}
 
 
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
@@ -868,6 +1232,311 @@ def known_flaky_steps(
     }
 
 
+_SINGLE_FAMILY_PROVIDERS: Final[dict[str, str]] = {
+    "antigravity": "google",
+    "agy": "google",
+    "gemini": "google",
+    "google": "google",
+    "codex": "openai",
+    "openai": "openai",
+    "claudeagent": "anthropic",
+    "claude": "anthropic",
+    "claude-code": "anthropic",
+    "claude_code": "anthropic",
+    "anthropic": "anthropic",
+}
+_MULTI_MODEL_HOST_TOKENS: Final[tuple[str, ...]] = (
+    "copilot",
+    "fusion",
+    "openrouter",
+    "router",
+    "aggregator",
+)
+_MODEL_FAMILY_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (
+        re.compile(
+            r"(?:claude|anthropic|mythos)|(?:^|[^a-z])(opus|sonnet|haiku|fable)(?:$|[^a-z])"
+        ),
+        "anthropic",
+    ),
+    (
+        re.compile(
+            r"(?:chatgpt|openai|codex)|(?:^|[^a-z])(gpt|astra)(?:$|[^a-z])|(?:^|[^a-z0-9])(o1|o3|o4|o5)(?:$|[^a-z0-9])"
+        ),
+        "openai",
+    ),
+    (
+        re.compile(
+            r"(?:gemini)|(?:^|[^a-z])(google|neon|carbon|helium|hydrogen)(?:$|[^a-z])"
+        ),
+        "google",
+    ),
+)
+# Antigravity can serve both Google Gemini and Anthropic Claude models (never OpenAI).
+# When no explicit model ID is supplied for Antigravity, conservatively report BOTH families
+# so Antigravity vs Claude requires an explicit Gemini model ID, while Antigravity vs Codex
+# remains provably disjoint ({google, anthropic} ∩ {openai} = ∅).
+_DUAL_FAMILY_EMPTY_MODEL_HOSTS: Final[dict[str, frozenset[str]]] = {
+    "antigravity": frozenset({"google", "anthropic"}),
+    "agy": frozenset({"google", "anthropic"}),
+}
+
+
+def _infer_families_from_model(model: str) -> frozenset[str]:
+    """Return all recognizable model families present in `model` (handles concatenated, digits, and `/` prefixes)."""
+    low = model.strip().lower()
+    if not low:
+        return frozenset()
+    matched: set[str] = set()
+    for pat, fam in _MODEL_FAMILY_PATTERNS:
+        if pat.search(low):
+            matched.add(fam)
+    return frozenset(matched)
+
+
+def resolve_model_families(
+    provider: str,
+    *,
+    model: str = "",
+    observed_families: Sequence[str] = (),
+) -> frozenset[str] | None:
+    """Resolve verified underlying model family set for independence checks.
+
+    Separates execution host from underlying model family:
+    - Single-family providers (`gemini`/`google` -> `google`, `codex`/`openai` -> `openai`,
+      `claudeAgent`/`claude` -> `anthropic`) resolve to their single family ONLY when `model`
+      does not identify a different or ambiguous multi-family model.
+    - Antigravity (`antigravity`/`agy`) can host both Google Gemini and Anthropic Claude models:
+      with an empty model ID it conservatively resolves to `{"google", "anthropic"}` (disjoint
+      from OpenAI/Codex, NOT disjoint from Anthropic/Claude until an explicit Gemini model ID is
+      supplied); with a mismatched or ambiguous model ID (`claude-*`, `claudesonnet55`,
+      `google/claude-sonnet-5-5`, `gpt-*`, `mythos-*`) it returns advisory `None`.
+    - Multi-model routers (`acpRegistry_github_copilot`, Copilot `default` / Fusion) and unlisted
+      or unknown providers return `None` (advisory only) unless trusted run provenance explicitly
+      supplies `observed_families` containing only verified families.
+    """
+    if observed_families:
+        resolved: set[str] = set()
+        for raw_f in observed_families:
+            key = str(raw_f).strip().lower()
+            fam = _SINGLE_FAMILY_PROVIDERS.get(key)
+            if fam is None:
+                return None
+            resolved.add(fam)
+        return frozenset(resolved) if resolved else None
+
+    p = provider.strip().lower()
+    if p in _UNKNOWN_PROVIDERS:
+        return None
+    if any(tok in p for tok in _MULTI_MODEL_HOST_TOKENS):
+        return None
+    m = model.strip().lower()
+    if m in {"default", "auto"} or any(tok in m for tok in _MULTI_MODEL_HOST_TOKENS):
+        return None
+    fam = _SINGLE_FAMILY_PROVIDERS.get(p)
+    if fam is None:
+        return None
+    model_fams = _infer_families_from_model(m)
+    if len(model_fams) > 1:
+        return None
+    if len(model_fams) == 1 and next(iter(model_fams)) != fam:
+        return None
+    if not model_fams and p in _DUAL_FAMILY_EMPTY_MODEL_HOSTS:
+        # Both empty AND unrecognized non-empty aliases on Antigravity stay conservatively dual-family
+        # (`{"google", "anthropic"}`) until an explicit Google/Gemini model ID narrows it to `{"google"}`.
+        return _DUAL_FAMILY_EMPTY_MODEL_HOSTS[p]
+    return frozenset({fam})
+
+
+def is_known_provider(name: str) -> bool:
+    """Return True iff `name` maps to a verified single-family provider (never blank/unknown/unlisted/multi-model router)."""
+    return resolve_model_families(name) is not None
+
+
+def is_cross_provider_pair(
+    author_provider: str,
+    reviewer_provider: str,
+    *,
+    author_model: str = "",
+    reviewer_model: str = "",
+    author_families: Sequence[str] = (),
+    reviewer_families: Sequence[str] = (),
+) -> bool:
+    """True strictly when BOTH sides resolve to verified, disjoint model families.
+
+    Rejects unknown/blank providers, unlisted providers, same-family aliases (e.g. `claude` vs
+    `claudeAgent`), and multi-model hosts (`acpRegistry_github_copilot`, Copilot `default`/Fusion)
+    unless trusted provenance proves strictly disjoint underlying model families.
+    """
+    af = resolve_model_families(
+        author_provider, model=author_model, observed_families=author_families
+    )
+    rf = resolve_model_families(
+        reviewer_provider, model=reviewer_model, observed_families=reviewer_families
+    )
+    if af is None or rf is None or not af or not rf:
+        return False
+    return af.isdisjoint(rf)
+
+
+def is_independent_reviewer_actor(
+    *,
+    author_provider: str,
+    reviewer_provider: str,
+    author_thread: str = "",
+    reviewer_thread: str = "",
+    reviewer_run_id: str = "",
+    caller_thread: str = "",
+    author_model: str = "",
+    reviewer_model: str = "",
+    author_families: Sequence[str] = (),
+    reviewer_families: Sequence[str] = (),
+    require_distinct_thread: bool = True,
+) -> bool:
+    """True when model families are verified & disjoint AND reviewer identity is strictly distinct from author.
+
+    A manually supplied `reviewer_run_id` NEVER overrides a same-thread check or substitutes for a
+    distinct reviewer thread.
+    """
+    _ = reviewer_run_id  # Explicitly never trusted alone to override thread separation.
+    if not is_cross_provider_pair(
+        author_provider,
+        reviewer_provider,
+        author_model=author_model,
+        reviewer_model=reviewer_model,
+        author_families=author_families,
+        reviewer_families=reviewer_families,
+    ):
+        return False
+    at = author_thread.strip()
+    rt = reviewer_thread.strip()
+    ct = caller_thread.strip()
+    if at and rt and at == rt:
+        return False
+    if ct and (ct == at or ct != rt):
+        return False
+    if require_distinct_thread:
+        if not at or not rt or at == rt:
+            return False
+    return True
+
+
+def review_manifest_sha(fingerprint: TreeFingerprint) -> str:
+    """Bind the paths, file contents and policy as well as the tree for a code review."""
+    return _sha256_bytes(
+        json.dumps(
+            fingerprint.to_dict(), sort_keys=True, separators=(",", ":")
+        ).encode()
+    )
+
+
+@dataclass(frozen=True)
+class _ReviewSubject:
+    kind: str
+    repo: str
+    tree_sha: str
+    manifest_sha: str
+    receipt_id: str = ""
+    work_id: str = ""
+    contract_gen: int = 0
+
+    @classmethod
+    def capture(cls, rec: Mapping[str, Any]) -> _ReviewSubject:
+        return cls(
+            kind="evaluate" if "walkthrough_id" in rec else "visual",
+            repo=rec["repo"],
+            tree_sha=rec["tree_sha"],
+            manifest_sha=rec["manifest_sha"],
+            receipt_id=rec.get("walkthrough_id") or rec["visual_id"],
+            work_id=rec.get("work_id", ""),
+            contract_gen=rec.get("contract_gen", 0),
+        )
+
+    def matches(self, dispatch: Mapping[str, Any]) -> bool:
+        return bool(self.manifest_sha) and all(
+            dispatch.get(key) == value for key, value in asdict(self).items()
+        )
+
+
+def _same_family(left: str, right: str) -> bool:
+    family = resolve_model_families(left)
+    return family is not None and family == resolve_model_families(right)
+
+
+def _complete_dispatch(
+    conn: sqlite3.Connection,
+    dispatch_id: str,
+    subject: _ReviewSubject,
+    *,
+    author_provider: str,
+    author_thread: str,
+    caller_provider: str,
+    caller_thread: str,
+    reviewer_provider: str,
+    reviewer_model: str,
+    reviewer_thread: str,
+    reviewer_run_id: str,
+    verdict: str,
+    now: int,
+) -> sqlite3.Row:
+    """Consume one assignment inside the transaction that records its outcome."""
+    if not dispatch_id:
+        raise HarnessError("review_dispatch_required")
+    row = conn.execute(
+        "SELECT * FROM review_dispatches WHERE dispatch_id = ?", (dispatch_id,)
+    ).fetchone()
+    detail = {"dispatch_id": dispatch_id}
+    if row is None:
+        raise HarnessError("review_dispatch_not_found", detail=detail)
+    if row["state"] != "dispatched":
+        raise HarnessError("review_dispatch_already_used", detail=detail)
+    if (
+        not caller_thread.strip()
+        or not _same_family(caller_provider, reviewer_provider)
+        or not is_independent_reviewer_actor(
+            author_provider=row["author_provider"],
+            author_model=str(row["author_model"] or "")
+            if "author_model" in row.keys()
+            else "",
+            reviewer_provider=reviewer_provider,
+            author_thread=row["author_thread"],
+            reviewer_thread=reviewer_thread,
+            caller_thread=caller_thread,
+            reviewer_model=reviewer_model,
+        )
+    ):
+        raise HarnessError("self_review_rejected", detail=detail)
+    if (
+        not subject.matches(dict(row))
+        or not _same_family(row["target_provider"], reviewer_provider)
+        or not row["target_model"]
+        or row["target_model"] != reviewer_model
+        or (
+            author_provider
+            and not _same_family(row["author_provider"], author_provider)
+        )
+        or (author_thread and row["author_thread"] != author_thread)
+    ):
+        raise HarnessError("review_dispatch_mismatch", detail=detail)
+    updated = conn.execute(
+        """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
+               reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?
+           WHERE dispatch_id=? AND state='dispatched'""",
+        (
+            reviewer_provider,
+            reviewer_model,
+            reviewer_thread,
+            reviewer_run_id,
+            verdict,
+            now,
+            dispatch_id,
+        ),
+    )
+    if updated.rowcount != 1:
+        raise HarnessError("review_dispatch_already_used", detail=detail)
+    return row
+
+
 def save_review_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -879,27 +1548,64 @@ def save_review_receipt(
     reviewer_model: str = "",
     verdict: str = "pass",
     summary: str = "",
+    author_thread: str = "",
+    reviewer_thread: str = "",
+    reviewer_run_id: str = "",
+    dispatch_id: str = "",
+    require_independent: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Persist a blind review receipt recording author_provider vs reviewer_provider."""
+    """Record a code review. Unassigned notes retain provider attribution only."""
     ts = int(time.time()) if now is None else now
+    verdict = verdict.strip().lower()
+    if verdict not in {"pass", "changes_requested", "fail"}:
+        raise HarnessError("invalid_review_verdict")
     clean_author = author_provider.strip() or "unknown"
     clean_reviewer = reviewer_provider.strip() or "unknown"
-    cross = (
-        clean_author != "unknown"
-        and clean_reviewer != "unknown"
-        and clean_author.lower() != clean_reviewer.lower()
-    )
-    seed = f"rev:{fingerprint.repo}:{fingerprint.tree_sha}:{clean_author}:{clean_reviewer}:{ts}"
-    review_id = "rev-" + _sha256_bytes(seed.encode("utf-8"))[:16]
+    eff_author_thread = author_thread.strip()
+    eff_reviewer_thread = reviewer_thread.strip() or actor.thread_id.strip()
+    eff_run_id = reviewer_run_id.strip()
+    clean_dispatch = dispatch_id.strip()
+    authenticated = False
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
+        if clean_dispatch or require_independent:
+            assignment = _complete_dispatch(
+                conn,
+                clean_dispatch,
+                _ReviewSubject(
+                    "review",
+                    fingerprint.repo,
+                    fingerprint.tree_sha,
+                    review_manifest_sha(fingerprint),
+                ),
+                author_provider=author_provider.strip(),
+                author_thread=eff_author_thread,
+                caller_provider=actor.provider,
+                caller_thread=actor.thread_id,
+                reviewer_provider=clean_reviewer,
+                reviewer_model=reviewer_model.strip(),
+                reviewer_thread=eff_reviewer_thread,
+                reviewer_run_id=eff_run_id,
+                verdict=verdict,
+                now=ts,
+            )
+            clean_author = assignment["author_provider"]
+            eff_author_thread = assignment["author_thread"]
+            authenticated = True
+        cross = authenticated
+        seed = (
+            f"rev:{fingerprint.repo}:{fingerprint.tree_sha}:{clean_author}:"
+            f"{clean_reviewer}:{clean_dispatch}:{ts}:{secrets.token_hex(4)}"
+        )
+        review_id = "rev-" + _sha256_bytes(seed.encode("utf-8"))[:16]
         conn.execute(
-            """INSERT OR REPLACE INTO review_receipts(
+            """INSERT INTO review_receipts(
                  review_id, repo, tree_sha, targets_hash, author_provider,
                  reviewer_provider, reviewer_model, cross_provider,
-                 verdict, summary, thread_id, created_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 verdict, summary, thread_id, created_at,
+                 author_thread, reviewer_thread, reviewer_run_id, dispatch_id, authenticated
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 review_id,
                 fingerprint.repo,
@@ -909,10 +1615,15 @@ def save_review_receipt(
                 clean_reviewer,
                 reviewer_model.strip(),
                 1 if cross else 0,
-                verdict.strip() or "pass",
+                verdict,
                 " ".join(summary.split())[:300],
                 actor.thread_id,
                 ts,
+                eff_author_thread,
+                eff_reviewer_thread,
+                eff_run_id,
+                clean_dispatch,
+                1 if authenticated else 0,
             ),
         )
     return {
@@ -921,10 +1632,15 @@ def save_review_receipt(
         "tree_sha": fingerprint.tree_sha,
         "targets_hash": fingerprint.targets_hash,
         "author_provider": clean_author,
+        "author_thread": eff_author_thread,
         "reviewer_provider": clean_reviewer,
         "reviewer_model": reviewer_model.strip(),
+        "reviewer_thread": eff_reviewer_thread,
+        "reviewer_run_id": eff_run_id,
+        "dispatch_id": clean_dispatch,
         "cross_provider": cross,
-        "verdict": verdict.strip() or "pass",
+        "authenticated": authenticated,
+        "verdict": verdict,
         "summary": " ".join(summary.split())[:300],
         "thread_id": actor.thread_id,
         "created_at": ts,
@@ -938,7 +1654,7 @@ def latest_review_receipt(
     repo: str,
     tree_sha: str,
 ) -> dict[str, Any] | None:
-    """Look up the most recent blind review receipt for a `(repo, tree_sha)`."""
+    """Look up the most recent review receipt for a `(repo, tree_sha)`."""
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return None
@@ -953,20 +1669,154 @@ def latest_review_receipt(
             return None
         if row is None:
             return None
+        keys = set(row.keys())
         return {
             "review_id": str(row["review_id"]),
             "repo": str(row["repo"]),
             "tree_sha": str(row["tree_sha"]),
             "targets_hash": str(row["targets_hash"]),
             "author_provider": str(row["author_provider"]),
+            "author_thread": str(row["author_thread"])
+            if "author_thread" in keys
+            else "",
             "reviewer_provider": str(row["reviewer_provider"]),
             "reviewer_model": str(row["reviewer_model"]),
+            "reviewer_thread": str(row["reviewer_thread"])
+            if "reviewer_thread" in keys
+            else "",
+            "reviewer_run_id": str(row["reviewer_run_id"])
+            if "reviewer_run_id" in keys
+            else "",
+            "dispatch_id": str(row["dispatch_id"]) if "dispatch_id" in keys else "",
             "cross_provider": bool(row["cross_provider"]),
+            "authenticated": bool(row["authenticated"])
+            if "authenticated" in keys
+            else False,
             "verdict": str(row["verdict"]),
             "summary": str(row["summary"]),
             "thread_id": str(row["thread_id"]),
             "created_at": int(row["created_at"]),
         }
+
+
+def create_review_dispatch(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    repo: str,
+    tree_sha: str,
+    author_provider: str,
+    author_model: str = "",
+    target_provider: str,
+    target_model: str = "",
+    kind: str = "review",
+    receipt_id: str = "",
+    work_id: str = "",
+    contract_gen: int = 0,
+    manifest_sha: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Persist an immutable evaluator/reviewer dispatch record before delegating review."""
+    ts = int(time.time()) if now is None else now
+    clean_author = author_provider.strip() or "unknown"
+    clean_target = target_provider.strip() or "unknown"
+    kind = kind.strip()
+    receipt_id = receipt_id.strip()
+    if (
+        kind not in {"review", "visual", "evaluate"}
+        or not repo.strip()
+        or not tree_sha.strip()
+        or not manifest_sha.strip()
+        or not actor.thread_id.strip()
+        or not target_model.strip()
+        or (kind == "review") != (not receipt_id)
+        or (kind != "evaluate" and (work_id.strip() or contract_gen))
+    ):
+        raise HarnessError("review_dispatch_incomplete")
+    if not _same_family(actor.provider, clean_author) or not is_cross_provider_pair(
+        clean_author,
+        clean_target,
+        author_model=author_model,
+        reviewer_model=target_model,
+    ):
+        raise HarnessError("self_review_rejected")
+    seed = (
+        f"disp:{kind}:{repo}:{tree_sha}:{work_id}:{contract_gen}:"
+        f"{manifest_sha}:{clean_author}:{clean_target}:{ts}:{secrets.token_hex(4)}"
+    )
+    dispatch_id = "disp-" + _sha256_bytes(seed.encode("utf-8"))[:16]
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        # Bound cleanup even if a workspace has accumulated a long dispatch history.
+        conn.execute(
+            """DELETE FROM review_dispatches WHERE rowid IN (
+                 SELECT rowid FROM review_dispatches WHERE created_at < ?
+                 ORDER BY created_at LIMIT ?)""",
+            (ts - RETENTION_DAYS * 86_400, _PRUNE_STRIDE),
+        )
+        conn.execute(
+            """INSERT INTO review_dispatches(
+                 dispatch_id, kind, receipt_id, work_id, contract_gen, repo, tree_sha,
+                 manifest_sha, author_provider, author_model, author_thread,
+                 target_provider, target_model, state, created_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dispatched', ?)""",
+            (
+                dispatch_id,
+                kind,
+                receipt_id,
+                work_id.strip(),
+                int(contract_gen),
+                repo.strip(),
+                tree_sha.strip(),
+                manifest_sha.strip(),
+                clean_author,
+                author_model.strip(),
+                actor.thread_id,
+                clean_target,
+                target_model.strip(),
+                ts,
+            ),
+        )
+    return {
+        "dispatch_id": dispatch_id,
+        "kind": kind,
+        "receipt_id": receipt_id,
+        "work_id": work_id.strip(),
+        "contract_gen": int(contract_gen),
+        "repo": repo.strip(),
+        "tree_sha": tree_sha.strip(),
+        "manifest_sha": manifest_sha.strip(),
+        "author_provider": clean_author,
+        "author_model": author_model.strip(),
+        "author_thread": actor.thread_id,
+        "target_provider": clean_target,
+        "target_model": target_model.strip(),
+        "state": "dispatched",
+        "created_at": ts,
+    }
+
+
+def get_review_dispatch(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    dispatch_id: str,
+) -> dict[str, Any] | None:
+    if not dispatch_id.strip():
+        return None
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT * FROM review_dispatches WHERE dispatch_id = ?",
+                (dispatch_id.strip(),),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None:
+            return None
+        return {k: row[k] for k in row.keys()}
 
 
 def format_actionable_failures(
@@ -1071,6 +1921,10 @@ def visual_proof_dir(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "visual-proof" / radar.workspace_id(workspace)
 
 
+def walkthrough_proof_dir(config: paths.HarnessPaths, workspace: Path) -> Path:
+    return config.state / "walkthrough-proof" / radar.workspace_id(workspace)
+
+
 def _normalize_visual_route(route: str) -> str:
     cleaned = route.strip()
     if not cleaned:
@@ -1084,6 +1938,7 @@ def _normalize_visual_route(route: str) -> str:
 
 
 def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
     return {
         "visual_id": str(row["visual_id"]),
         "repo": str(row["repo"]),
@@ -1095,10 +1950,24 @@ def _row_to_visual_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "captures": cast(list[dict[str, Any]], json.loads(str(row["captures_json"]))),
         "spec_refs": cast(list[dict[str, Any]], json.loads(str(row["spec_refs_json"]))),
         "ok": bool(row["ok"]),
+        "state": str(row["state"])
+        if "state" in keys
+        else ("captured" if row["ok"] else "failed"),
+        "manifest_sha": str(row["manifest_sha"]) if "manifest_sha" in keys else "",
         "review_verdict": str(row["review_verdict"]),
         "author_provider": str(row["author_provider"]),
+        "author_thread": str(row["author_thread"])
+        if "author_thread" in keys
+        else str(row["thread_id"]),
         "reviewer_provider": str(row["reviewer_provider"]),
         "reviewer_model": str(row["reviewer_model"]),
+        "reviewer_thread": str(row["reviewer_thread"])
+        if "reviewer_thread" in keys
+        else "",
+        "reviewer_run_id": str(row["reviewer_run_id"])
+        if "reviewer_run_id" in keys
+        else "",
+        "dispatch_id": str(row["dispatch_id"]) if "dispatch_id" in keys else "",
         "cross_provider": bool(row["cross_provider"]),
         "review_summary": str(row["review_summary"]),
         "thread_id": str(row["thread_id"]),
@@ -1290,10 +2159,116 @@ def fold_dims_match_viewport(width: int, height: int, viewport: str) -> bool:
 _fold_dims_match_viewport = fold_dims_match_viewport
 
 
+def verify_file_descriptor_safe(
+    raw_path: str,
+    expected_sha: str,
+    *,
+    check_png: bool = False,
+    expected_viewport: str = "",
+) -> tuple[bool, str, tuple[int, int]]:
+    """Descriptor-relative TOCTOU-safe artifact verifier (modeled on `ux/evaluate.py:artifacts`).
+
+    Opens parent directory and file with `O_NOFOLLOW`, checks regular file, single hard link
+    (`st_nlink == 1`), current-user ownership (`st_uid == os.getuid()`), non-zero size, exact
+    SHA-256 digest, and optional RFC-2083 PNG + viewport dimension match.
+    """
+    p = Path(raw_path)
+    if not p.name or p.name in (".", "..") or "/" in p.name or "\\" in p.name:
+        return (False, f"Invalid artifact filename: {raw_path}", (0, 0))
+    parent = p.parent
+    dir_fd = -1
+    file_fd = -1
+    try:
+        dir_fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        d_stat = os.fstat(dir_fd)
+        if not stat.S_ISDIR(d_stat.st_mode):
+            return (False, f"Artifact parent is not a directory: {raw_path}", (0, 0))
+        if hasattr(os, "getuid") and d_stat.st_uid != os.getuid():
+            return (
+                False,
+                f"Artifact parent directory ownership mismatch: {raw_path}",
+                (0, 0),
+            )
+        file_fd = os.open(
+            p.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=dir_fd,
+        )
+        f_stat = os.fstat(file_fd)
+        if not stat.S_ISREG(f_stat.st_mode) or f_stat.st_size <= 0:
+            return (
+                False,
+                f"Artifact missing or non-regular/empty file: {raw_path}",
+                (0, 0),
+            )
+        if f_stat.st_nlink != 1:
+            return (
+                False,
+                f"Artifact has unexpected hard-link count ({f_stat.st_nlink}): {raw_path}",
+                (0, 0),
+            )
+        if hasattr(os, "getuid") and f_stat.st_uid != os.getuid():
+            return (False, f"Artifact file ownership mismatch: {raw_path}", (0, 0))
+        if f_stat.st_size > 64 * 1024 * 1024:
+            return (
+                False,
+                f"Artifact exceeds 64 MiB safety ceiling: {raw_path}",
+                (0, 0),
+            )
+        with os.fdopen(file_fd, "rb") as stream:
+            file_fd = -1
+            data = stream.read()
+    except OSError:
+        return (False, f"Artifact missing, symlink, or unreadable: {raw_path}", (0, 0))
+    finally:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+    actual_sha = hashlib.sha256(data).hexdigest()
+    sha_ok = actual_sha == expected_sha.strip().lower()
+    if check_png:
+        valid_png, w, h = is_valid_png_bytes(data)
+        if not valid_png:
+            suffix = "" if sha_ok else " (and digest mismatch)"
+            return (
+                False,
+                f"Artifact is not a valid decodable PNG ({w}x{h}){suffix}: {raw_path}",
+                (0, 0),
+            )
+        if not sha_ok:
+            return (
+                False,
+                f"Artifact digest mismatch (tampered/modified): {raw_path}",
+                (w, h),
+            )
+        if expected_viewport and not _fold_dims_match_viewport(w, h, expected_viewport):
+            return (
+                False,
+                f"Screenshot dimensions {w}x{h} do not match viewport {expected_viewport}: {raw_path}",
+                (w, h),
+            )
+        return (True, "", (w, h))
+    if not sha_ok:
+        return (
+            False,
+            f"Artifact digest mismatch (tampered/modified): {raw_path}",
+            (0, 0),
+        )
+    return (True, "", (0, 0))
+
+
 def verify_capture_artifacts_on_disk(
     captures: Sequence[Mapping[str, Any]],
 ) -> tuple[bool, list[str]]:
-    """Verify every recorded PNG exists on disk, is decodable, matches SHA256, and matches viewport dims."""
+    """Verify every recorded PNG exists on disk (descriptor-relative), is decodable, matches SHA256, and matches viewport dims."""
     errors: list[str] = []
     artifact_count = 0
     for cap in captures:
@@ -1317,29 +2292,7 @@ def verify_capture_artifacts_on_disk(
                     f"Missing screenshot path or sha256 for route {route or '?'}."
                 )
                 continue
-            p = Path(raw_path)
-            if p.is_symlink() or not p.is_file():
-                errors.append(
-                    f"Screenshot artifact missing or non-regular file: {raw_path}"
-                )
-                continue
-            try:
-                data = p.read_bytes()
-            except OSError:
-                errors.append(f"Screenshot artifact unreadable: {raw_path}")
-                continue
-            valid_png, w, h = is_valid_png_bytes(data)
-            if not valid_png:
-                errors.append(
-                    f"Artifact is not a valid decodable PNG ({w}x{h}): {raw_path}"
-                )
-                continue
-            actual_sha = hashlib.sha256(data).hexdigest()
-            if actual_sha != expected_sha:
-                errors.append(
-                    f"Screenshot artifact digest mismatch (tampered/modified): {raw_path}"
-                )
-                continue
+            eff_vp = ""
             if kind in ("fold", "spec"):
                 if cap_vp and shot_vp and shot_vp != cap_vp:
                     errors.append(
@@ -1348,15 +2301,54 @@ def verify_capture_artifacts_on_disk(
                     )
                     continue
                 eff_vp = cap_vp or shot_vp
-                if eff_vp and not _fold_dims_match_viewport(w, h, eff_vp):
-                    errors.append(
-                        f"Screenshot {kind} dimensions {w}x{h} do not match viewport {eff_vp}: {raw_path}"
-                    )
-                    continue
+            ok_file, err_msg, _dims = verify_file_descriptor_safe(
+                raw_path,
+                expected_sha,
+                check_png=True,
+                expected_viewport=eff_vp,
+            )
+            if not ok_file:
+                errors.append(err_msg)
+                continue
             artifact_count += 1
     if artifact_count == 0 and not errors:
         errors.append("Visual receipt contains zero verified screenshot artifacts.")
     return (len(errors) == 0, errors)
+
+
+def _active_protected_receipt_ids(
+    config: paths.HarnessPaths, workspace: Path
+) -> set[str]:
+    """Read receipt IDs referenced by active work contracts so retention never evicts required evidence."""
+    work_db = config.state / "work" / (radar.workspace_id(workspace) + ".sqlite3")
+    if not work_db.is_file():
+        return set()
+    try:
+        conn = sqlite3.connect(f"file:{work_db}?mode=ro", uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return set()
+    try:
+        tables = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        protected: set[str] = set()
+        if "proof_attempts" in tables and "work_items" in tables:
+            rows = conn.execute(
+                """SELECT DISTINCT pa.evidence_ref
+                   FROM proof_attempts pa
+                   JOIN work_items wi ON wi.id = pa.work_id
+                   WHERE wi.status NOT IN ('done', 'landed', 'closed_unverified')
+                     AND pa.evidence_ref != ''"""
+            ).fetchall()
+            protected.update(str(r[0]) for r in rows if r[0])
+        return protected
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
 
 
 def _prune_visual_receipts(
@@ -1365,35 +2357,30 @@ def _prune_visual_receipts(
     workspace: Path,
     now: int,
 ) -> None:
+    protected = _active_protected_receipt_ids(config, workspace)
     cutoff = now - RETENTION_DAYS * 86400
     expired_rows = conn.execute(
-        "SELECT visual_id FROM visual_receipts WHERE created_at < ?", (cutoff,)
+        "SELECT visual_id FROM visual_receipts WHERE created_at < ? AND state != 'started'",
+        (cutoff,),
     ).fetchall()
-    conn.execute("DELETE FROM visual_receipts WHERE created_at < ?", (cutoff,))
-    # Retain up to MAX_VISUAL_RECEIPTS per repository so unrelated repo activity never evicts active evidence.
     overflow_rows = conn.execute(
         """SELECT visual_id FROM (
              SELECT visual_id,
                     ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
              FROM visual_receipts
+             WHERE state != 'started'
            ) WHERE rn > ?""",
         (MAX_VISUAL_RECEIPTS,),
     ).fetchall()
-    if overflow_rows:
-        conn.execute(
-            """DELETE FROM visual_receipts WHERE visual_id IN (
-                 SELECT visual_id FROM (
-                   SELECT visual_id,
-                          ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, rowid DESC) AS rn
-                   FROM visual_receipts
-                 ) WHERE rn > ?
-               )""",
-            (MAX_VISUAL_RECEIPTS,),
-        )
-    stale_ids = {str(r["visual_id"]) for r in expired_rows} | {
-        str(r["visual_id"]) for r in overflow_rows
-    }
+    stale_ids = (
+        {str(r["visual_id"]) for r in expired_rows}
+        | {str(r["visual_id"]) for r in overflow_rows}
+    ) - protected
     if stale_ids:
+        conn.execute(
+            "DELETE FROM visual_receipts WHERE visual_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(stale_ids)),),
+        )
         root = visual_proof_dir(config, workspace).resolve()
         for vid in stale_ids:
             if not vid.startswith("vis-") or "/" in vid or "\\" in vid or ".." in vid:
@@ -1405,6 +2392,43 @@ def _prune_visual_receipts(
             cand = raw_cand.resolve()
             if cand != root and cand.parent == root and cand.is_dir():
                 shutil.rmtree(raw_cand, ignore_errors=True)
+
+
+def _compute_visual_manifest_sha(
+    *,
+    repo: str,
+    tree_sha: str,
+    base_url: str,
+    routes: Sequence[str],
+    captures: Sequence[Mapping[str, Any]],
+) -> str:
+    payload = {
+        "repo": repo,
+        "tree_sha": tree_sha,
+        "base_url": base_url,
+        "routes": list(routes),
+        "captures": [
+            {
+                "route": str(c.get("route", "")),
+                "viewport": str(c.get("viewport", "")),
+                "ok": bool(c.get("ok")),
+                "requested_url": str(c.get("requested_url", "")),
+                "final_url": str(c.get("final_url", "")),
+                "query_bypass": bool(c.get("query_bypass", False)),
+                "shots": [
+                    {
+                        "kind": str(s.get("kind", "")),
+                        "sha256": str(s.get("sha256", "")),
+                    }
+                    for s in cast(list[dict[str, Any]], c.get("screenshots", []))
+                ],
+            }
+            for c in captures
+        ],
+    }
+    return _sha256_bytes(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
 
 
 def save_visual_receipt(
@@ -1420,6 +2444,7 @@ def save_visual_receipt(
     ok: bool,
     author_provider: str = "",
     visual_id: str = "",
+    state: str = "",
     now: int | None = None,
 ) -> dict[str, Any]:
     """Persist a deterministic Tree-SHA visual proof receipt."""
@@ -1432,19 +2457,36 @@ def save_visual_receipt(
             f"{','.join(norm_routes)}:{ts}:{secrets.token_hex(4)}"
         )
         vid = "vis-" + _sha256_bytes(seed.encode("utf-8"))[:16]
+    eff_state = state.strip().lower()
+    if not eff_state:
+        eff_state = (
+            "started" if (not ok and not captures) else ("captured" if ok else "failed")
+        )
+    manifest = (
+        _compute_visual_manifest_sha(
+            repo=fingerprint.repo,
+            tree_sha=fingerprint.tree_sha,
+            base_url=base_url.strip(),
+            routes=norm_routes,
+            captures=captures,
+        )
+        if captures
+        else ""
+    )
+    eff_author = author_provider.strip() or actor.provider or "unknown"
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         # Strict INSERT for new attempts: preserves immutable original `rowid` & `created_at`
-        # ordering; finalization must call `finalize_visual_receipt` (UPDATE-only) so an evicted
-        # older attempt can NEVER insert a fresh row ahead of a newer failure!
+        # ordering; finalization must call `finalize_visual_receipt` (conditional UPDATE-only).
         conn.execute(
             """INSERT INTO visual_receipts(
                  visual_id, repo, tree_sha, targets_hash, policy_hash,
                  base_url, routes_json, captures_json, spec_refs_json,
-                 ok, review_verdict, author_provider, reviewer_provider,
-                 reviewer_model, cross_provider, review_summary,
-                 thread_id, created_at, updated_at
-               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', '', 0, '', ?, ?, ?)""",
+                 ok, state, manifest_sha, review_verdict, author_provider,
+                 author_thread, reviewer_provider, reviewer_model,
+                 reviewer_thread, reviewer_run_id, dispatch_id,
+                 cross_provider, review_summary, thread_id, created_at, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
             (
                 vid,
                 fingerprint.repo,
@@ -1456,7 +2498,10 @@ def save_visual_receipt(
                 json.dumps(list(captures), separators=(",", ":")),
                 json.dumps(list(spec_refs), separators=(",", ":")),
                 1 if ok else 0,
-                author_provider.strip() or actor.provider or "unknown",
+                eff_state,
+                manifest,
+                eff_author,
+                actor.thread_id,
                 actor.thread_id,
                 ts,
                 ts,
@@ -1483,27 +2528,59 @@ def finalize_visual_receipt(
     spec_refs: Sequence[Mapping[str, Any]] | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Finalize an existing visual receipt attempt in-place without altering its `rowid` or `created_at`.
+    """Conditionally finalize a `started` visual receipt in-place without altering `rowid` or `created_at`.
 
-    Raises `visual_receipt_not_found` if the initial attempt row was evicted or does not exist,
-    preventing a stale attempt from inserting a newer row ahead of a concurrent failure.
+    Strictly enforces `state = 'started'`: a rejected (`review_verdict='fail'`) or already-finalized
+    receipt can NEVER be re-finalized back to `pending`! Raises `visual_receipt_not_found` if evicted
+    or `visual_receipt_already_finalized` if already transitioned out of `started`.
     """
     ts = int(time.time()) if now is None else now
     vid = visual_id.strip()
+    new_state = "captured" if ok else "failed"
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
+        existing = conn.execute(
+            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
+        ).fetchone()
+        if existing is None:
+            raise HarnessError("visual_receipt_not_found", detail={"visual_id": vid})
+        cur_state = (
+            str(existing["state"])
+            if "state" in existing.keys()
+            else ("captured" if existing["ok"] else "failed")
+        )
+        if cur_state != "started":
+            raise HarnessError(
+                "visual_receipt_already_finalized",
+                detail={
+                    "visual_id": vid,
+                    "state": cur_state,
+                    "review_verdict": str(existing["review_verdict"]),
+                },
+            )
+        manifest = _compute_visual_manifest_sha(
+            repo=str(existing["repo"]),
+            tree_sha=str(existing["tree_sha"]),
+            base_url=str(existing["base_url"]),
+            routes=cast(list[str], json.loads(str(existing["routes_json"]))),
+            captures=captures,
+        )
         if spec_refs is not None:
             cur = conn.execute(
                 """UPDATE visual_receipts
                    SET captures_json = ?, spec_refs_json = ?, ok = ?,
+                       state = ?, manifest_sha = ?,
                        review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', cross_provider = 0,
-                       review_summary = '', updated_at = ?
-                   WHERE visual_id = ?""",
+                       reviewer_model = '', reviewer_thread = '',
+                       reviewer_run_id = '', dispatch_id = '',
+                       cross_provider = 0, review_summary = '', updated_at = ?
+                   WHERE visual_id = ? AND state = 'started'""",
                 (
                     json.dumps(list(captures), separators=(",", ":")),
                     json.dumps(list(spec_refs), separators=(",", ":")),
                     1 if ok else 0,
+                    new_state,
+                    manifest,
                     ts,
                     vid,
                 ),
@@ -1511,25 +2588,201 @@ def finalize_visual_receipt(
         else:
             cur = conn.execute(
                 """UPDATE visual_receipts
-                   SET captures_json = ?, ok = ?,
+                   SET captures_json = ?, ok = ?, state = ?, manifest_sha = ?,
                        review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', cross_provider = 0,
-                       review_summary = '', updated_at = ?
-                   WHERE visual_id = ?""",
+                       reviewer_model = '', reviewer_thread = '',
+                       reviewer_run_id = '', dispatch_id = '',
+                       cross_provider = 0, review_summary = '', updated_at = ?
+                   WHERE visual_id = ? AND state = 'started'""",
                 (
                     json.dumps(list(captures), separators=(",", ":")),
                     1 if ok else 0,
+                    new_state,
+                    manifest,
                     ts,
                     vid,
                 ),
             )
         if cur.rowcount == 0:
-            raise HarnessError("visual_receipt_not_found", detail={"visual_id": vid})
+            raise HarnessError(
+                "visual_receipt_already_finalized", detail={"visual_id": vid}
+            )
         row = conn.execute(
             "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
         ).fetchone()
         assert row is not None
         return _row_to_visual_receipt(row)
+
+
+def _visual_manifest_matches(rec: Mapping[str, Any]) -> bool:
+    return rec["manifest_sha"] == _compute_visual_manifest_sha(
+        repo=rec["repo"],
+        tree_sha=rec["tree_sha"],
+        base_url=rec["base_url"],
+        routes=rec["routes"],
+        captures=rec["captures"],
+    )
+
+
+def _review_matches_capture(
+    rec: Mapping[str, Any], dispatch: Mapping[str, Any] | None
+) -> bool:
+    """Check the persisted assignment again at the point of use."""
+    if not dispatch or not rec["cross_provider"] or rec["review_verdict"] != "pass":
+        return False
+    subject = _ReviewSubject.capture(rec)
+    return (
+        subject.matches(dispatch)
+        and dispatch["state"] == "completed"
+        and dispatch["verdict"] == "pass"
+        and dispatch["author_thread"] == (rec["author_thread"] or rec["thread_id"])
+        and _same_family(dispatch["author_provider"], rec["author_provider"])
+        and _same_family(dispatch["target_provider"], rec["reviewer_provider"])
+        and dispatch["target_model"] == rec["reviewer_model"]
+        and all(
+            dispatch[key] == rec[key]
+            for key in (
+                "reviewer_thread",
+                "reviewer_provider",
+                "reviewer_model",
+                "reviewer_run_id",
+            )
+        )
+        and is_independent_reviewer_actor(
+            author_provider=rec["author_provider"],
+            author_model=str(dispatch.get("author_model", "")),
+            reviewer_provider=rec["reviewer_provider"],
+            reviewer_model=rec["reviewer_model"],
+            author_thread=dispatch["author_thread"],
+            reviewer_thread=rec["reviewer_thread"],
+        )
+    )
+
+
+def _record_capture_review(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    walkthrough: bool,
+    receipt_id: str,
+    verdict: str,
+    reviewer_provider: str,
+    reviewer_model: str,
+    author_provider: str,
+    reviewer_thread: str,
+    reviewer_run_id: str,
+    caller_thread: str,
+    caller_provider: str,
+    dispatch_id: str,
+    summary: str,
+    require_independent: bool,
+    now: int | None,
+) -> dict[str, Any]:
+    kind = "walkthrough" if walkthrough else "visual"
+    key = f"{kind}_id"
+    receipt_id = receipt_id.strip()
+    detail = {key: receipt_id}
+    verdict = verdict.strip().lower()
+    if verdict not in ("pass", "fail"):
+        raise HarnessError(f"invalid_{kind}_verdict", detail={"verdict": verdict})
+    if not receipt_id:
+        raise HarnessError(f"{kind}_receipt_not_found", detail=detail)
+    ts = int(time.time()) if now is None else now
+    reviewer_provider = reviewer_provider.strip() or "unknown"
+    reviewer_model = reviewer_model.strip()
+    reviewer_thread = reviewer_thread.strip() or caller_thread.strip()
+    reviewer_run_id = reviewer_run_id.strip()
+    dispatch_id = dispatch_id.strip()
+    # Read and hash PNGs without holding the SQLite writer lock. Recheck the
+    # snapshot inside the transaction before committing either change.
+    rec = (
+        latest_walkthrough_receipt(config, workspace, walkthrough_id=receipt_id)
+        if walkthrough
+        else latest_visual_receipt(config, workspace, visual_id=receipt_id)
+    )
+    if rec is None:
+        raise HarnessError(f"{kind}_receipt_not_found", detail=detail)
+    if verdict == "pass":
+        if rec["state"] == "captured" and rec["review_verdict"] == "fail":
+            raise HarnessError(
+                "review_shopping_rejected",
+                detail={
+                    **detail,
+                    "hint": "A rejected capture cannot be overridden to pass; fix the defect and record a fresh capture.",
+                },
+            )
+        if (
+            rec["state"] != "captured"
+            or not rec["ok"]
+            or not rec["steps" if walkthrough else "captures"]
+        ):
+            raise HarnessError(f"{kind}_receipt_incomplete", detail=detail)
+        if walkthrough:
+            if any(not a.get("ok") for a in rec["assertions"]):
+                raise HarnessError("walkthrough_assertions_failed", detail=detail)
+            valid, errors = verify_walkthrough_artifacts_on_disk(rec)
+        else:
+            valid, errors = verify_capture_artifacts_on_disk(rec["captures"])
+            if rec["manifest_sha"] and not _visual_manifest_matches(rec):
+                valid = False
+                errors.append("Visual manifest digest mismatch.")
+        if not valid:
+            raise HarnessError(
+                f"{kind}_receipt_incomplete", detail={**detail, "errors": errors[:3]}
+            )
+        if require_independent and not dispatch_id:
+            raise HarnessError("review_dispatch_required", detail=detail)
+        if walkthrough and not require_independent and dispatch_id:
+            raise HarnessError("review_dispatch_conflict", detail=detail)
+        if not dispatch_id and rec["dispatch_id"]:
+            raise HarnessError("review_dispatch_required", detail=detail)
+    if author_provider.strip() and not _same_family(
+        author_provider, rec["author_provider"]
+    ):
+        raise HarnessError("review_author_mismatch", detail=detail)
+    decode = _row_to_walkthrough_receipt if walkthrough else _row_to_visual_receipt
+    select = f"SELECT * FROM {kind}_receipts WHERE {key} = ?"
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        if dispatch_id:
+            _complete_dispatch(
+                conn,
+                dispatch_id,
+                _ReviewSubject.capture(rec),
+                author_provider=rec["author_provider"],
+                author_thread=rec["author_thread"] or rec["thread_id"],
+                caller_provider=caller_provider,
+                caller_thread=caller_thread,
+                reviewer_provider=reviewer_provider,
+                reviewer_model=reviewer_model,
+                reviewer_thread=reviewer_thread,
+                reviewer_run_id=reviewer_run_id,
+                verdict=verdict,
+                now=ts,
+            )
+        current = conn.execute(select, (receipt_id,)).fetchone()
+        if current is None or decode(current) != rec:
+            raise HarnessError("review_receipt_changed", detail=detail)
+        conn.execute(
+            f"""UPDATE {kind}_receipts
+                SET review_verdict=?, reviewer_provider=?, reviewer_model=?,
+                    reviewer_thread=?, reviewer_run_id=?, dispatch_id=?,
+                    cross_provider=?, review_summary=?, updated_at=?
+                WHERE {key}=?""",
+            (
+                verdict,
+                reviewer_provider,
+                reviewer_model,
+                reviewer_thread,
+                reviewer_run_id,
+                dispatch_id,
+                int(bool(dispatch_id)),
+                " ".join(summary.split())[:400],
+                ts,
+                receipt_id,
+            ),
+        )
+        return decode(conn.execute(select, (receipt_id,)).fetchone())
 
 
 def record_visual_review(
@@ -1542,78 +2795,33 @@ def record_visual_review(
     reviewer_model: str = "",
     author_provider: str = "",
     summary: str = "",
+    reviewer_thread: str = "",
+    reviewer_run_id: str = "",
+    caller_thread: str = "",
+    caller_provider: str = "",
+    dispatch_id: str = "",
+    require_independent: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record a multimodal visual review outcome (`pass` | `fail`) on an existing visual receipt."""
-    clean_verdict = verdict.strip().lower()
-    if clean_verdict not in ("pass", "fail"):
-        raise HarnessError(
-            "invalid_visual_verdict",
-            detail={"verdict": verdict, "expected": ["pass", "fail"]},
-        )
-    ts = int(time.time()) if now is None else now
-    clean_reviewer = reviewer_provider.strip() or "unknown"
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        row = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?",
-            (visual_id.strip(),),
-        ).fetchone()
-        if row is None:
-            raise HarnessError(
-                "visual_receipt_not_found", detail={"visual_id": visual_id}
-            )
-        if clean_verdict == "pass":
-            row_caps = cast(list[dict[str, Any]], json.loads(str(row["captures_json"])))
-            if not bool(row["ok"]) or not row_caps:
-                raise HarnessError(
-                    "visual_receipt_incomplete",
-                    detail={
-                        "visual_id": visual_id,
-                        "hint": "Cannot record a passing review on an incomplete or failed capture.",
-                    },
-                )
-            arts_ok, art_errs = verify_capture_artifacts_on_disk(row_caps)
-            if not arts_ok:
-                raise HarnessError(
-                    "visual_receipt_incomplete",
-                    detail={"visual_id": visual_id, "errors": art_errs[:3]},
-                )
-        eff_author = (
-            author_provider.strip() or str(row["author_provider"]).strip() or "unknown"
-        )
-        cross = (
-            eff_author != "unknown"
-            and clean_reviewer != "unknown"
-            and eff_author.lower() != clean_reviewer.lower()
-        )
-        conn.execute(
-            """UPDATE visual_receipts
-               SET review_verdict = ?,
-                   author_provider = ?,
-                   reviewer_provider = ?,
-                   reviewer_model = ?,
-                   cross_provider = ?,
-                   review_summary = ?,
-                   updated_at = ?
-               WHERE visual_id = ?""",
-            (
-                clean_verdict,
-                eff_author,
-                clean_reviewer,
-                reviewer_model.strip(),
-                1 if cross else 0,
-                " ".join(summary.split())[:400],
-                ts,
-                visual_id.strip(),
-            ),
-        )
-        updated = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?",
-            (visual_id.strip(),),
-        ).fetchone()
-        assert updated is not None
-        return _row_to_visual_receipt(updated)
+    """Record a visual verdict. Only a scoped dispatch can prove independence."""
+    return _record_capture_review(
+        config,
+        workspace,
+        walkthrough=False,
+        receipt_id=visual_id,
+        verdict=verdict,
+        reviewer_provider=reviewer_provider,
+        reviewer_model=reviewer_model,
+        author_provider=author_provider,
+        reviewer_thread=reviewer_thread,
+        reviewer_run_id=reviewer_run_id,
+        caller_thread=caller_thread,
+        caller_provider=caller_provider,
+        dispatch_id=dispatch_id,
+        summary=summary,
+        require_independent=require_independent,
+        now=now,
+    )
 
 
 def latest_visual_receipt(
@@ -1665,6 +2873,249 @@ def latest_visual_receipt(
         return None if row is None else _row_to_visual_receipt(row)
 
 
+def dynamic_template_matches(template: str, concrete: str) -> bool:
+    """True if concrete path `concrete` matches a Next.js dynamic route template like `/orders/[id]` or `/docs/[...slug]`."""
+    t_norm = _normalize_visual_route(template)
+    # Decode up to 2 rounds of percent-encoding so `/accounts/%5Bid%5D` or `%255Bid%255D` cannot sneak past!
+    decoded = concrete
+    for _ in range(2):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    c_norm = _normalize_visual_route(decoded)
+    t_segs = [s for s in t_norm.strip("/").split("/") if s]
+    c_segs = [s for s in c_norm.strip("/").split("/") if s]
+    # Concrete captures must never contain literal or percent-encoded dynamic template brackets like `[id]`.
+    if any("[" in s or "]" in s for s in c_segs) or "[" in concrete or "]" in concrete:
+        return False
+    i = 0
+    j = 0
+    while i < len(t_segs):
+        seg = t_segs[i]
+        if seg.startswith("[[...") and seg.endswith("]]"):
+            return True  # Optional catch-all matches 0+ concrete remaining segments
+        if seg.startswith("[...") and seg.endswith("]"):
+            return j < len(c_segs)  # Catch-all requires >=1 concrete remaining segment
+        if j >= len(c_segs):
+            return False
+        if seg.startswith("[") and seg.endswith("]"):
+            if not c_segs[j]:
+                return False
+        elif seg != c_segs[j]:
+            return False
+        i += 1
+        j += 1
+    return j == len(c_segs)
+
+
+_dynamic_template_matches = dynamic_template_matches
+
+
+def _normalized_http_origin(raw_url: str) -> tuple[str, str, int] | None:
+    """Parse an HTTP(S) URL into normalized `(scheme, hostname, port)` or None if invalid/non-HTTP(S)."""
+    s = raw_url.strip()
+    if not s:
+        return None
+    try:
+        parsed = urlparse(s)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            return None
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, eff_port)
+
+
+def verified_step_route(
+    entry: Mapping[str, Any],
+    *,
+    base_url: str = "",
+    require_bare: bool = False,
+    allow_attached_relative: bool = False,
+) -> str:
+    """Return the verified normalized route path for a walkthrough step or visual capture, or `""` if invalid.
+
+    Single source of truth shared by assertion route filters (`ui_proof.py`) and criterion matchers
+    (`work.py`):
+    - Requires a valid HTTP(S) `final_url` (never falls back to declared `route` on `chrome-error://`,
+      `about:blank`, empty string, or non-HTTP(S) schemes), except when `allow_attached_relative=True`
+      and `entry` is a strict manually attached relative capture (`source == "attach"`, empty `base_url`,
+      `requested_url == final_url == route` starting with `/`).
+    - When `base_url` is provided, requires `final_url`'s normalized origin to equal `base_url`'s origin.
+    - Rejects any entry whose declared `route` disagrees with `final_url`'s pathname.
+    - When `require_bare=True`, rejects `query_bypass=True` and any `?`, `#`, or `;` in `final_url` or
+      `requested_url`.
+    """
+    fin_url = str(entry.get("final_url", "")).strip()
+    req_url = str(entry.get("requested_url", "")).strip()
+    declared = str(entry.get("route", "")).strip()
+    if (
+        allow_attached_relative
+        and not base_url.strip()
+        and str(entry.get("source", "")).strip().lower() == "attach"
+        and fin_url.startswith("/")
+        and not fin_url.startswith("//")
+        and req_url == fin_url
+    ):
+        fin_path = _normalize_visual_route(fin_url)
+        if declared and _normalize_visual_route(declared) != fin_path:
+            return ""
+        if require_bare:
+            if bool(entry.get("query_bypass")):
+                return ""
+            if any(ch in fin_url for ch in ("?", "#", ";")):
+                return ""
+        return fin_path
+
+    fin_origin = _normalized_http_origin(fin_url)
+    if fin_origin is None:
+        return ""
+    if base_url.strip():
+        base_origin = _normalized_http_origin(base_url)
+        if base_origin is None or fin_origin != base_origin:
+            return ""
+    try:
+        fin_path = _normalize_visual_route(urlparse(fin_url).path or "/")
+    except ValueError:
+        return ""
+    if declared and _normalize_visual_route(declared) != fin_path:
+        return ""
+    if require_bare:
+        if bool(entry.get("query_bypass")):
+            return ""
+        for u_val in (fin_url, req_url):
+            if any(ch in u_val for ch in ("?", "#", ";")):
+                return ""
+    return fin_path
+
+
+def is_authenticated_capture_pass(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    rec: Mapping[str, Any] | None,
+) -> bool:
+    """Return True iff `rec` carries an authenticated independent passing review dispatch."""
+    if rec is None or str(rec.get("review_verdict", "")).strip().lower() != "pass":
+        return False
+    disp_id = str(rec.get("dispatch_id", "")).strip()
+    if not disp_id:
+        return False
+    return _review_matches_capture(rec, get_review_dispatch(config, workspace, disp_id))
+
+
+def latest_rejected_visual_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+) -> dict[str, Any] | None:
+    """Return the most recent rejected visual receipt on `(repo, tree_sha)` if any."""
+    return _has_sticky_visual_rejection(config, workspace, repo=repo, tree_sha=tree_sha)
+
+
+def latest_rejected_walkthrough_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+    work_id: str = "",
+    contract_gen: int | None = None,
+) -> dict[str, Any] | None:
+    """Return the most recent rejected walkthrough receipt in the same scope if any."""
+    return _has_sticky_walkthrough_rejection(
+        config,
+        workspace,
+        repo=repo,
+        tree_sha=tree_sha,
+        work_id=work_id,
+        contract_gen=contract_gen,
+    )
+
+
+def _has_sticky_visual_rejection(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+) -> dict[str, Any] | None:
+    """Return the most recent rejected visual receipt on `(repo, tree_sha)` if any."""
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return None
+        try:
+            row = conn.execute(
+                """SELECT * FROM visual_receipts
+                   WHERE repo = ? AND tree_sha = ? AND review_verdict = 'fail'
+                   ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (repo, tree_sha),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if row is None else _row_to_visual_receipt(row)
+
+
+def _has_sticky_walkthrough_rejection(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+    work_id: str = "",
+    contract_gen: int | None = None,
+) -> dict[str, Any] | None:
+    """Return the most recent rejected walkthrough receipt on `(repo, tree_sha)`.
+
+    Intentionally scoped to `(repo, tree_sha)` (independent of `work_id` and `contract_gen`)
+    so neither a contract bump nor opening a second work item on the exact same rejected code
+    tree can erase an evaluator's `fail` verdict.
+    """
+    _ = (work_id, contract_gen)
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return None
+        try:
+            row = conn.execute(
+                """SELECT * FROM walkthrough_receipts
+                   WHERE repo = ? AND tree_sha = ? AND review_verdict = 'fail'
+                   ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
+                (repo, tree_sha),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if row is None else _row_to_walkthrough_receipt(row)
+
+
+def invariant_spec_digest(
+    *,
+    kind: str,
+    unit: str = "",
+    route: str = "",
+    observation_key: str = "",
+    spec: Mapping[str, Any] | None = None,
+) -> str:
+    """Canonical SHA-256 digest binding a contract invariant definition to its evaluated walkthrough result."""
+    clean_route = _normalize_visual_route(route) if route.strip() else ""
+    payload = {
+        "kind": kind.strip().lower(),
+        "unit": unit.strip().lower(),
+        "route": clean_route,
+        "observation_key": observation_key.strip(),
+        "spec": dict(spec or {}),
+    }
+    return _sha256_bytes(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )[:24]
+
+
 def lookup_fresh_visual_receipt(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1672,6 +3123,7 @@ def lookup_fresh_visual_receipt(
     repo: str,
     tree_sha: str,
     required_routes: Sequence[str] = (),
+    required_dynamic_routes: Sequence[str] = (),
     required_viewports: Sequence[str] = (),
     required_spec_routes: Sequence[str] = (),
     require_review: bool = False,
@@ -1682,7 +3134,8 @@ def lookup_fresh_visual_receipt(
     """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
 
     Returns `(receipt_if_valid, reasons)`. A newer failed capture or a `fail` visual review
-    verdict always invalidates earlier passing visual proof.
+    verdict always invalidates earlier passing visual proof, and a `fail` verdict on the same
+    `(repo, tree_sha)` stays sticky across re-captures until an authenticated independent pass.
     """
     ts = int(time.time()) if now is None else now
     rec = latest_visual_receipt(config, workspace, repo=repo, tree_sha=tree_sha)
@@ -1705,19 +3158,36 @@ def lookup_fresh_visual_receipt(
             f"Visual receipt {rec['visual_id']} was rejected by reviewer "
             f"({rec['reviewer_provider'] or 'unknown'}): {rec['review_summary'] or 'VISUAL_CHANGES_REQUESTED'}."
         )
+    else:
+        # Sticky rejection: re-capturing the exact same `(repo, tree_sha)` MUST NOT erase an earlier `fail`
+        # verdict until an authenticated independent pass clears it!
+        sticky_fail = _has_sticky_visual_rejection(
+            config, workspace, repo=repo, tree_sha=tree_sha
+        )
+        if sticky_fail is not None and not (
+            rec["review_verdict"] == "pass"
+            and _visual_manifest_matches(rec)
+            and _review_matches_capture(
+                rec, get_review_dispatch(config, workspace, rec["dispatch_id"])
+            )
+        ):
+            reasons.append(
+                f"Earlier visual capture {sticky_fail['visual_id']} on {repo} @ {tree_sha[:12]} was rejected by reviewer "
+                f"({sticky_fail['reviewer_provider'] or 'unknown'}); requires an authenticated independent pass."
+            )
     if require_review and rec["review_verdict"] != "pass":
         reasons.append(
             f"Visual receipt {rec['visual_id']} has review_verdict={rec['review_verdict']!r} "
             "(expected 'pass' from multimodal visual review)."
         )
-    if (
-        require_cross_provider
-        and rec["review_verdict"] == "pass"
-        and not rec["cross_provider"]
+    if require_cross_provider and not (
+        _visual_manifest_matches(rec)
+        and _review_matches_capture(
+            rec, get_review_dispatch(config, workspace, rec["dispatch_id"])
+        )
     ):
         reasons.append(
-            f"Visual review on {rec['visual_id']} came from the same provider "
-            f"({rec['reviewer_provider']}) as author ({rec['author_provider']})."
+            f"Visual receipt {rec['visual_id']} lacks a matching independent review."
         )
 
     captures = cast(list[dict[str, Any]], rec.get("captures", []))
@@ -1794,9 +3264,12 @@ def lookup_fresh_visual_receipt(
     req_norm = sorted(
         {_normalize_visual_route(r) for r in required_routes if r.strip()}
     )
+    req_dyn = sorted(
+        {_normalize_visual_route(r) for r in required_dynamic_routes if r.strip()}
+    )
     req_vps = sorted({v.strip().lower() for v in required_viewports if v.strip()})
     req_specs = {_normalize_visual_route(r) for r in required_spec_routes if r.strip()}
-    if req_norm:
+    if req_norm or req_dyn:
         valid_caps_by_route: dict[str, list[dict[str, Any]]] = {}
         for cap in captures:
             c_route = _normalize_visual_route(str(cap.get("route", "")))
@@ -1836,9 +3309,26 @@ def lookup_fresh_visual_receipt(
                         and c.get("spec_status") in ("captured", "attached")
                     ):
                         missing_specs.append(f"{r}@{vp}" if vp else r)
+        for dyn_tmpl in req_dyn:
+            matched_caps = [
+                c
+                for c_route, caps_list in valid_caps_by_route.items()
+                if _dynamic_template_matches(dyn_tmpl, c_route)
+                for c in caps_list
+            ]
+            if not matched_caps:
+                missing_routes.append(dyn_tmpl)
+                continue
+            if req_vps:
+                matched_vps = {
+                    str(c.get("viewport", "")).strip().lower() for c in matched_caps
+                }
+                for vp in req_vps:
+                    if vp not in matched_vps:
+                        missing_vps.append(f"{dyn_tmpl}@{vp}")
         if missing_routes:
             reasons.append(
-                f"Visual receipt {rec['visual_id']} does not cover bare default route(s): "
+                f"Visual receipt {rec['visual_id']} does not cover required route(s): "
                 + ", ".join(missing_routes)
             )
         if missing_vps:
@@ -1852,6 +3342,709 @@ def lookup_fresh_visual_receipt(
                 + ", ".join(missing_specs)
             )
 
+    if reasons:
+        return None, reasons
+    return rec, []
+
+
+# ---------------------------------------------------------------------------
+# Live QA Walkthrough Receipts (`wt-...`) — Deployment-Bound & Typed Evidence
+# ---------------------------------------------------------------------------
+
+
+def _row_to_walkthrough_receipt(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "walkthrough_id": str(row["walkthrough_id"]),
+        "attempt_seq": int(row["attempt_seq"]),
+        "work_id": str(row["work_id"]),
+        "contract_gen": int(row["contract_gen"]),
+        "repo": str(row["repo"]),
+        "tree_sha": str(row["tree_sha"]),
+        "targets_hash": str(row["targets_hash"]),
+        "policy_hash": str(row["policy_hash"]),
+        "environment": str(row["environment"]),
+        "base_url": str(row["base_url"]),
+        "deployed_frontend_sha": str(row["deployed_frontend_sha"]),
+        "deployed_backend_sha": str(row["deployed_backend_sha"]),
+        "deployment_id": str(row["deployment_id"]),
+        "effective_role": str(row["effective_role"]),
+        "certified_eligible": bool(row["certified_eligible"]),
+        "routes": cast(list[str], json.loads(str(row["routes_json"]))),
+        "steps": cast(list[dict[str, Any]], json.loads(str(row["steps_json"]))),
+        "observations": cast(
+            list[dict[str, Any]], json.loads(str(row["observations_json"]))
+        ),
+        "assertions": cast(
+            list[dict[str, Any]], json.loads(str(row["assertions_json"]))
+        ),
+        "manifest_sha": str(row["manifest_sha"]),
+        "state": str(row["state"]),
+        "ok": bool(row["ok"]),
+        "review_verdict": str(row["review_verdict"]),
+        "author_provider": str(row["author_provider"]),
+        "author_thread": str(row["author_thread"]),
+        "reviewer_provider": str(row["reviewer_provider"]),
+        "reviewer_model": str(row["reviewer_model"]),
+        "reviewer_thread": str(row["reviewer_thread"]),
+        "reviewer_run_id": str(row["reviewer_run_id"]),
+        "dispatch_id": str(row["dispatch_id"]),
+        "cross_provider": bool(row["cross_provider"]),
+        "review_summary": str(row["review_summary"]),
+        "thread_id": str(row["thread_id"]),
+        "created_at": int(row["created_at"]),
+        "updated_at": int(row["updated_at"]),
+    }
+
+
+def compute_walkthrough_manifest_sha(
+    *,
+    repo: str,
+    tree_sha: str,
+    work_id: str,
+    contract_gen: int,
+    environment: str,
+    base_url: str,
+    deployed_frontend_sha: str,
+    deployed_backend_sha: str,
+    deployment_id: str,
+    effective_role: str,
+    routes: Sequence[str],
+    steps: Sequence[Mapping[str, Any]],
+    observations: Sequence[Mapping[str, Any]],
+    assertions: Sequence[Mapping[str, Any]],
+) -> str:
+    """Canonical SHA-256 over deployment identity, steps, artifact digests, typed observations, and assertions."""
+    payload = {
+        "repo": repo,
+        "tree_sha": tree_sha,
+        "work_id": work_id,
+        "contract_gen": int(contract_gen),
+        "environment": environment,
+        "base_url": base_url,
+        "deployed_frontend_sha": deployed_frontend_sha,
+        "deployed_backend_sha": deployed_backend_sha,
+        "deployment_id": deployment_id,
+        "effective_role": effective_role,
+        "routes": list(routes),
+        "steps": [
+            {
+                "index": int(s.get("index", 0)),
+                "action": str(s.get("action", "")),
+                "route": str(s.get("route", "")),
+                "ok": bool(s.get("ok")),
+                "requested_url": str(s.get("requested_url", "")),
+                "final_url": str(s.get("final_url", "")),
+                "query_bypass": bool(s.get("query_bypass", False)),
+                "status_code": int(s.get("status_code", 0)),
+                "shots": [
+                    {
+                        "kind": str(sh.get("kind", "")),
+                        "viewport": str(sh.get("viewport", "")),
+                        "sha256": str(sh.get("sha256", "")),
+                    }
+                    for sh in cast(list[dict[str, Any]], s.get("screenshots", []))
+                ],
+            }
+            for s in steps
+        ],
+        "observations": list(observations),
+        "assertions": [
+            {
+                "id": str(a.get("id", "")),
+                "kind": str(a.get("kind", "")),
+                "ok": bool(a.get("ok")),
+                "unit": str(a.get("unit", "")),
+                **(
+                    {"contract_invariant_digest": str(a["contract_invariant_digest"])}
+                    if a.get("contract_invariant_digest")
+                    else {}
+                ),
+            }
+            for a in assertions
+        ],
+    }
+    return _sha256_bytes(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+
+
+def verify_walkthrough_artifacts_on_disk(
+    receipt: Mapping[str, Any],
+) -> tuple[bool, list[str]]:
+    """Verify walkthrough manifest digest and every step screenshot via descriptor-relative safe IO."""
+    errors: list[str] = []
+    steps = cast(list[dict[str, Any]], receipt.get("steps", []))
+    if not steps:
+        return (False, ["Walkthrough receipt contains zero steps."])
+    expected_manifest = str(receipt.get("manifest_sha", "")).strip().lower()
+    recomputed = compute_walkthrough_manifest_sha(
+        repo=str(receipt.get("repo", "")),
+        tree_sha=str(receipt.get("tree_sha", "")),
+        work_id=str(receipt.get("work_id", "")),
+        contract_gen=int(receipt.get("contract_gen", 0)),
+        environment=str(receipt.get("environment", "")),
+        base_url=str(receipt.get("base_url", "")),
+        deployed_frontend_sha=str(receipt.get("deployed_frontend_sha", "")),
+        deployed_backend_sha=str(receipt.get("deployed_backend_sha", "")),
+        deployment_id=str(receipt.get("deployment_id", "")),
+        effective_role=str(receipt.get("effective_role", "")),
+        routes=cast(list[str], receipt.get("routes", [])),
+        steps=steps,
+        observations=cast(list[dict[str, Any]], receipt.get("observations", [])),
+        assertions=cast(list[dict[str, Any]], receipt.get("assertions", [])),
+    )
+    if not expected_manifest or recomputed != expected_manifest:
+        errors.append(
+            f"Walkthrough manifest digest mismatch (expected={expected_manifest[:12]}, actual={recomputed[:12]})."
+        )
+    shot_count = 0
+    for st in steps:
+        step_vp = str(st.get("viewport", "")).strip().lower()
+        shots = st.get("screenshots")
+        if not isinstance(shots, list):
+            continue
+        for item in cast(list[Any], shots):
+            if not isinstance(item, Mapping):
+                errors.append("Malformed screenshot entry in walkthrough step.")
+                continue
+            item_m = cast(Mapping[str, Any], item)
+            raw_path = str(item_m.get("path", "")).strip()
+            expected_sha = str(item_m.get("sha256", "")).strip().lower()
+            kind = str(item_m.get("kind", "")).strip().lower()
+            shot_vp = str(item_m.get("viewport", "")).strip().lower()
+            if not raw_path or not expected_sha:
+                errors.append("Walkthrough screenshot missing path or sha256.")
+                continue
+            eff_vp = ""
+            if kind == "fold":
+                if step_vp and shot_vp and step_vp != shot_vp:
+                    errors.append(
+                        f"Conflicting viewport metadata on walkthrough fold screenshot: {raw_path}"
+                    )
+                    continue
+                eff_vp = step_vp or shot_vp
+            ok_file, err_msg, _dims = verify_file_descriptor_safe(
+                raw_path,
+                expected_sha,
+                check_png=True,
+                expected_viewport=eff_vp,
+            )
+            if not ok_file:
+                errors.append(err_msg)
+                continue
+            shot_count += 1
+    if shot_count == 0 and not errors:
+        errors.append(
+            "Walkthrough receipt contains zero verified screenshot artifacts."
+        )
+    return (len(errors) == 0, errors)
+
+
+def _dir_size_bytes(directory: Path) -> int:
+    total = 0
+    if directory.is_symlink() or not directory.is_dir():
+        return 0
+    try:
+        for child in directory.rglob("*"):
+            if child.is_symlink() or not child.is_file():
+                continue
+            try:
+                total += child.stat().st_size
+            except OSError:
+                continue
+    except OSError:
+        return total
+    return total
+
+
+def _prune_walkthrough_receipts(
+    conn: sqlite3.Connection,
+    config: paths.HarnessPaths,
+    workspace: Path,
+    now: int,
+) -> None:
+    protected = _active_protected_receipt_ids(config, workspace)
+    cutoff = now - RETENTION_DAYS * 86400
+    expired_rows = conn.execute(
+        "SELECT walkthrough_id FROM walkthrough_receipts WHERE created_at < ? AND state != 'started'",
+        (cutoff,),
+    ).fetchall()
+    overflow_rows = conn.execute(
+        """SELECT walkthrough_id FROM (
+             SELECT walkthrough_id,
+                    ROW_NUMBER() OVER (PARTITION BY repo ORDER BY created_at DESC, attempt_seq DESC, rowid DESC) AS rn
+             FROM walkthrough_receipts
+             WHERE state != 'started'
+           ) WHERE rn > ?""",
+        (MAX_WALKTHROUGH_RECEIPTS,),
+    ).fetchall()
+    stale_ids = (
+        {str(r["walkthrough_id"]) for r in expired_rows}
+        | {str(r["walkthrough_id"]) for r in overflow_rows}
+    ) - protected
+
+    # Enforce aggregate byte budget across unprotected finished walkthrough artifact directories.
+    root = walkthrough_proof_dir(config, workspace).resolve()
+    if root.is_dir():
+        kept_rows = conn.execute(
+            """SELECT walkthrough_id FROM walkthrough_receipts
+               WHERE state != 'started'
+               ORDER BY created_at DESC, attempt_seq DESC, rowid DESC"""
+        ).fetchall()
+        running_bytes = 0
+        for row in kept_rows:
+            wid = str(row["walkthrough_id"])
+            if wid in stale_ids:
+                continue
+            cand = root / wid
+            sz = _dir_size_bytes(cand)
+            running_bytes += sz
+            if running_bytes > MAX_WALKTHROUGH_STORE_BYTES and wid not in protected:
+                stale_ids.add(wid)
+
+    if stale_ids:
+        conn.execute(
+            "DELETE FROM walkthrough_receipts WHERE walkthrough_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(stale_ids)),),
+        )
+        for wid in stale_ids:
+            if not wid.startswith("wt-") or "/" in wid or "\\" in wid or ".." in wid:
+                continue
+            raw_cand = root / wid
+            if raw_cand.is_symlink() or not raw_cand.is_dir():
+                continue
+            cand = raw_cand.resolve()
+            if cand != root and cand.parent == root and cand.is_dir():
+                shutil.rmtree(raw_cand, ignore_errors=True)
+
+
+def save_walkthrough_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    fingerprint: TreeFingerprint,
+    base_url: str,
+    routes: Sequence[str],
+    work_id: str = "",
+    contract_gen: int = 0,
+    environment: str = "local",
+    deployed_frontend_sha: str = "",
+    deployed_backend_sha: str = "",
+    deployment_id: str = "",
+    effective_role: str = "",
+    certified_eligible: bool = True,
+    author_provider: str = "",
+    walkthrough_id: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Strictly INSERT a new `started` walkthrough attempt with an immutable monotonic `attempt_seq`."""
+    ts = int(time.time()) if now is None else now
+    norm_routes = sorted({_normalize_visual_route(r) for r in routes if r.strip()})
+    wid = walkthrough_id.strip()
+    if not wid:
+        seed = (
+            f"wt:{fingerprint.repo}:{fingerprint.tree_sha}:{work_id}:{contract_gen}:"
+            f"{','.join(norm_routes)}:{ts}:{secrets.token_hex(4)}"
+        )
+        wid = "wt-" + _sha256_bytes(seed.encode("utf-8"))[:16]
+    eff_author = author_provider.strip() or actor.provider or "unknown"
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        seq_row = conn.execute(
+            "SELECT COALESCE(MAX(attempt_seq), 0) FROM walkthrough_receipts"
+        ).fetchone()
+        next_seq = (int(seq_row[0]) if seq_row is not None else 0) + 1
+        conn.execute(
+            """INSERT INTO walkthrough_receipts(
+                 walkthrough_id, attempt_seq, work_id, contract_gen,
+                 repo, tree_sha, targets_hash, policy_hash,
+                 environment, base_url, deployed_frontend_sha,
+                 deployed_backend_sha, deployment_id, effective_role,
+                 certified_eligible, routes_json, steps_json,
+                 observations_json, assertions_json, manifest_sha,
+                 state, ok, review_verdict, author_provider, author_thread,
+                 reviewer_provider, reviewer_model, reviewer_thread,
+                 reviewer_run_id, dispatch_id, cross_provider,
+                 review_summary, thread_id, created_at, updated_at
+               ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', '[]', '',
+                        'started', 0, 'pending', ?, ?, '', '', '', '', '', 0, '', ?, ?, ?)""",
+            (
+                wid,
+                next_seq,
+                work_id.strip(),
+                int(contract_gen),
+                fingerprint.repo,
+                fingerprint.tree_sha,
+                fingerprint.targets_hash,
+                fingerprint.policy_hash,
+                environment.strip() or "local",
+                base_url.strip(),
+                deployed_frontend_sha.strip(),
+                deployed_backend_sha.strip(),
+                deployment_id.strip(),
+                effective_role.strip(),
+                1 if certified_eligible else 0,
+                json.dumps(norm_routes, separators=(",", ":")),
+                eff_author,
+                actor.thread_id,
+                actor.thread_id,
+                ts,
+                ts,
+            ),
+        )
+        if next_seq % _PRUNE_STRIDE == 0:
+            _prune_walkthrough_receipts(conn, config, workspace, ts)
+        row = conn.execute(
+            "SELECT * FROM walkthrough_receipts WHERE walkthrough_id = ?", (wid,)
+        ).fetchone()
+        assert row is not None
+        return _row_to_walkthrough_receipt(row)
+
+
+def finalize_walkthrough_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    walkthrough_id: str,
+    steps: Sequence[Mapping[str, Any]],
+    observations: Sequence[Mapping[str, Any]],
+    assertions: Sequence[Mapping[str, Any]],
+    ok: bool,
+    deployed_frontend_sha: str | None = None,
+    deployed_backend_sha: str | None = None,
+    deployment_id: str | None = None,
+    certified_eligible: bool | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Conditionally finalize a `started` walkthrough receipt in-place without altering `attempt_seq` or `created_at`."""
+    ts = int(time.time()) if now is None else now
+    wid = walkthrough_id.strip()
+    new_state = "captured" if ok else "failed"
+    with open_db(config, workspace, write=True) as conn:
+        assert conn is not None
+        existing = conn.execute(
+            "SELECT * FROM walkthrough_receipts WHERE walkthrough_id = ?", (wid,)
+        ).fetchone()
+        if existing is None:
+            raise HarnessError(
+                "walkthrough_receipt_not_found", detail={"walkthrough_id": wid}
+            )
+        if str(existing["state"]) != "started":
+            raise HarnessError(
+                "walkthrough_receipt_already_finalized",
+                detail={"walkthrough_id": wid, "state": str(existing["state"])},
+            )
+        fe_sha = (
+            deployed_frontend_sha.strip()
+            if deployed_frontend_sha is not None
+            else str(existing["deployed_frontend_sha"])
+        )
+        be_sha = (
+            deployed_backend_sha.strip()
+            if deployed_backend_sha is not None
+            else str(existing["deployed_backend_sha"])
+        )
+        dep_id = (
+            deployment_id.strip()
+            if deployment_id is not None
+            else str(existing["deployment_id"])
+        )
+        cert_ok = (
+            bool(certified_eligible)
+            if certified_eligible is not None
+            else bool(existing["certified_eligible"])
+        )
+        routes_val = cast(list[str], json.loads(str(existing["routes_json"])))
+        manifest = compute_walkthrough_manifest_sha(
+            repo=str(existing["repo"]),
+            tree_sha=str(existing["tree_sha"]),
+            work_id=str(existing["work_id"]),
+            contract_gen=int(existing["contract_gen"]),
+            environment=str(existing["environment"]),
+            base_url=str(existing["base_url"]),
+            deployed_frontend_sha=fe_sha,
+            deployed_backend_sha=be_sha,
+            deployment_id=dep_id,
+            effective_role=str(existing["effective_role"]),
+            routes=routes_val,
+            steps=steps,
+            observations=observations,
+            assertions=assertions,
+        )
+        cur = conn.execute(
+            """UPDATE walkthrough_receipts
+               SET deployed_frontend_sha = ?,
+                   deployed_backend_sha = ?,
+                   deployment_id = ?,
+                   certified_eligible = ?,
+                   steps_json = ?,
+                   observations_json = ?,
+                   assertions_json = ?,
+                   manifest_sha = ?,
+                   state = ?,
+                   ok = ?,
+                   review_verdict = 'pending',
+                   reviewer_provider = '',
+                   reviewer_model = '',
+                   reviewer_thread = '',
+                   reviewer_run_id = '',
+                   dispatch_id = '',
+                   cross_provider = 0,
+                   review_summary = '',
+                   updated_at = ?
+               WHERE walkthrough_id = ? AND state = 'started'""",
+            (
+                fe_sha,
+                be_sha,
+                dep_id,
+                1 if cert_ok else 0,
+                json.dumps(list(steps), separators=(",", ":")),
+                json.dumps(list(observations), separators=(",", ":")),
+                json.dumps(list(assertions), separators=(",", ":")),
+                manifest,
+                new_state,
+                1 if ok else 0,
+                ts,
+                wid,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise HarnessError(
+                "walkthrough_receipt_already_finalized", detail={"walkthrough_id": wid}
+            )
+        row = conn.execute(
+            "SELECT * FROM walkthrough_receipts WHERE walkthrough_id = ?", (wid,)
+        ).fetchone()
+        assert row is not None
+        return _row_to_walkthrough_receipt(row)
+
+
+def record_walkthrough_review(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    walkthrough_id: str,
+    verdict: str,
+    reviewer_provider: str,
+    reviewer_model: str = "",
+    author_provider: str = "",
+    reviewer_thread: str = "",
+    reviewer_run_id: str = "",
+    caller_thread: str = "",
+    caller_provider: str = "",
+    dispatch_id: str = "",
+    summary: str = "",
+    require_independent: bool = True,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Record an evaluator verdict on one complete walkthrough."""
+    return _record_capture_review(
+        config,
+        workspace,
+        walkthrough=True,
+        receipt_id=walkthrough_id,
+        verdict=verdict,
+        reviewer_provider=reviewer_provider,
+        reviewer_model=reviewer_model,
+        author_provider=author_provider,
+        reviewer_thread=reviewer_thread,
+        reviewer_run_id=reviewer_run_id,
+        caller_thread=caller_thread,
+        caller_provider=caller_provider,
+        dispatch_id=dispatch_id,
+        summary=summary,
+        require_independent=require_independent,
+        now=now,
+    )
+
+
+def sha_matches(observed: str, expected: str) -> bool:
+    """Strict revision prefix match requiring exact equality or >=7-char hex prefix."""
+    obs = observed.strip().lower()
+    exp = expected.strip().lower()
+    if not obs or not exp:
+        return False
+    if obs == exp:
+        return True
+    return len(exp) >= 7 and obs.startswith(exp)
+
+
+def latest_walkthrough_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str = "",
+    tree_sha: str = "",
+    work_id: str = "",
+    contract_gen: int | None = None,
+    walkthrough_id: str = "",
+) -> dict[str, Any] | None:
+    """Return the most recent walkthrough receipt matching all provided scope filters."""
+    with open_db(config, workspace, write=False) as conn:
+        if conn is None:
+            return None
+        try:
+            if walkthrough_id.strip():
+                row = conn.execute(
+                    "SELECT * FROM walkthrough_receipts WHERE walkthrough_id = ?",
+                    (walkthrough_id.strip(),),
+                ).fetchone()
+            else:
+                clauses: list[str] = []
+                params: list[Any] = []
+                if repo.strip():
+                    clauses.append("repo = ?")
+                    params.append(repo.strip())
+                if tree_sha.strip():
+                    clauses.append("tree_sha = ?")
+                    params.append(tree_sha.strip())
+                if work_id.strip():
+                    clauses.append("work_id = ?")
+                    params.append(work_id.strip())
+                if contract_gen is not None:
+                    clauses.append("contract_gen = ?")
+                    params.append(int(contract_gen))
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                row = conn.execute(
+                    f"""SELECT * FROM walkthrough_receipts
+                        {where_sql}
+                        ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
+                    tuple(params),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if row is None else _row_to_walkthrough_receipt(row)
+
+
+def lookup_fresh_walkthrough_receipt(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo: str,
+    tree_sha: str,
+    work_id: str = "",
+    contract_gen: int | None = None,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    require_assertions: bool = True,
+    require_certified_sandbox: bool = True,
+    require_evaluator: bool = False,
+    max_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
+    now: int | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants."""
+    ts = int(time.time()) if now is None else now
+    rec = latest_walkthrough_receipt(
+        config,
+        workspace,
+        repo=repo,
+        tree_sha=tree_sha,
+        work_id=work_id,
+        contract_gen=contract_gen,
+    )
+    if rec is None:
+        return None, [
+            f"No walkthrough proof receipt found for {repo or work_id} @ tree {tree_sha[:12]}."
+        ]
+
+    reasons: list[str] = []
+    if ts - int(rec["created_at"]) > max_age_s:
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} is stale (older than {max_age_s}s)."
+        )
+    if rec["state"] != "captured" or not rec["ok"]:
+        reasons.append(
+            f"Latest walkthrough receipt {rec['walkthrough_id']} did not pass (state={rec['state']!r})."
+        )
+    if require_certified_sandbox and not rec["certified_eligible"]:
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} ran without Chromium sandboxing (not eligible for certification)."
+        )
+    if work_id.strip() and rec["work_id"] != work_id.strip():
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} belongs to work item {rec['work_id']!r} (expected {work_id.strip()!r})."
+        )
+    if contract_gen is not None and int(rec["contract_gen"]) != int(contract_gen):
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} belongs to contract generation v{rec['contract_gen']} (expected v{contract_gen})."
+        )
+    if (
+        expected_environment
+        and rec["environment"].lower() != expected_environment.strip().lower()
+    ):
+        reasons.append(
+            f"Walkthrough environment mismatch: got {rec['environment']!r}, expected {expected_environment!r}."
+        )
+    if expected_frontend_sha and not sha_matches(
+        rec["deployed_frontend_sha"], expected_frontend_sha
+    ):
+        reasons.append(
+            f"Walkthrough deployed frontend revision mismatch: got {rec['deployed_frontend_sha'] or '(unbound)'}, expected {expected_frontend_sha}."
+        )
+    if expected_backend_sha and not sha_matches(
+        rec["deployed_backend_sha"], expected_backend_sha
+    ):
+        reasons.append(
+            f"Walkthrough deployed backend revision mismatch: got {rec['deployed_backend_sha'] or '(unbound)'}, expected {expected_backend_sha}."
+        )
+    if (
+        expected_deployment_id
+        and rec["deployment_id"] != expected_deployment_id.strip()
+    ):
+        reasons.append(
+            f"Walkthrough deployment_id mismatch: got {rec['deployment_id'] or '(unbound)'}, expected {expected_deployment_id}."
+        )
+    assertions = cast(list[dict[str, Any]], rec.get("assertions", []))
+    if require_assertions and not assertions:
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} has zero evaluated assertions (empty assertion set cannot establish success)."
+        )
+    failed_a = [a for a in assertions if not a.get("ok")]
+    if failed_a:
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} has {len(failed_a)} failed assertion(s): "
+            + ", ".join(str(a.get("id") or a.get("kind")) for a in failed_a[:4])
+        )
+    if rec["review_verdict"] == "fail":
+        reasons.append(
+            f"Walkthrough receipt {rec['walkthrough_id']} was rejected by evaluator ({rec['reviewer_provider']}): {rec['review_summary'] or 'CHANGES_REQUESTED'}."
+        )
+    else:
+        sticky_wt_fail = _has_sticky_walkthrough_rejection(
+            config,
+            workspace,
+            repo=rec["repo"],
+            tree_sha=rec["tree_sha"],
+            work_id=work_id or rec["work_id"],
+            contract_gen=contract_gen,
+        )
+        if sticky_wt_fail is not None and not (
+            rec["review_verdict"] == "pass"
+            and _review_matches_capture(
+                rec, get_review_dispatch(config, workspace, rec["dispatch_id"])
+            )
+        ):
+            reasons.append(
+                f"Earlier walkthrough {sticky_wt_fail['walkthrough_id']} on this candidate was rejected by evaluator "
+                f"({sticky_wt_fail['reviewer_provider'] or 'unknown'}); requires an authenticated independent evaluator pass."
+            )
+    if require_evaluator:
+        if rec["review_verdict"] != "pass":
+            reasons.append(
+                f"Walkthrough receipt {rec['walkthrough_id']} lacks independent evaluator approval (review_verdict={rec['review_verdict']!r})."
+            )
+        elif not _review_matches_capture(
+            rec, get_review_dispatch(config, workspace, rec["dispatch_id"])
+        ):
+            reasons.append(
+                f"Walkthrough receipt {rec['walkthrough_id']} lacks verified disjoint-provider independent evaluator identity."
+            )
+    arts_ok, art_errs = verify_walkthrough_artifacts_on_disk(rec)
+    if not arts_ok:
+        reasons.extend(art_errs)
     if reasons:
         return None, reasons
     return rec, []

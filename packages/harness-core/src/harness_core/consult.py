@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import leak, paths, radar, receipts, telemetry, ui_proof, verify, work
+from harness_core.errors import HarnessError
 
 DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
     "alembic/",
@@ -141,6 +143,31 @@ def detect_author_provider(
     if actor.provider in ("antigravity", "codex", "claude"):
         return normalize_provider(actor.provider)
     return "unknown"
+
+
+def detect_author_model(
+    env: Mapping[str, str] | None = None,
+    *,
+    explicit: str = "",
+) -> str:
+    """Detect the author's active model ID from explicit flag or runtime env vars."""
+    if explicit.strip():
+        return explicit.strip()
+    e = os.environ if env is None else env
+    for key in (
+        "HARNESS_AUTHOR_MODEL",
+        "T3CODE_MODEL",
+        "ANTIGRAVITY_MODEL",
+        "CODEX_MODEL",
+        "CLAUDE_MODEL",
+        "ANTHROPIC_MODEL",
+        "OPENAI_MODEL",
+        "GEMINI_MODEL",
+    ):
+        val = e.get(key, "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _parse_model_spec(raw: Mapping[str, Any]) -> ModelSpec | None:
@@ -261,15 +288,29 @@ def pick_reviewer_target(
     workspace: Path,
     *,
     author_provider: str = "",
+    author_model: str = "",
     prefer_provider: str = "",
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist."""
     policy = load_policy(workspace)
     author = detect_author_provider(env, explicit=author_provider)
+    eff_author_model = detect_author_model(env, explicit=author_model)
     prefer = normalize_provider(prefer_provider) if prefer_provider.strip() else ""
 
-    opposite = [m for m in policy.allowed_models if m.provider != author]
+    verified_opposite = [
+        m
+        for m in policy.allowed_models
+        if receipts.is_cross_provider_pair(
+            author,
+            m.provider,
+            author_model=eff_author_model,
+            reviewer_model=m.model,
+        )
+    ]
+    opposite = verified_opposite or [
+        m for m in policy.allowed_models if m.provider != author
+    ]
     chosen: ModelSpec | None = None
     same_provider_fallback = False
 
@@ -301,19 +342,37 @@ def pick_reviewer_target(
         chosen = policy.allowed_models[0]
         same_provider_fallback = chosen.provider == author
 
-    cross_ok = chosen.provider != author and author != "unknown"
+    cross_ok = receipts.is_cross_provider_pair(
+        author,
+        chosen.provider,
+        author_model=eff_author_model,
+        reviewer_model=chosen.model,
+    )
     warning = ""
-    if same_provider_fallback:
+    if author == "unknown":
+        warning = (
+            "Author provider could not be verified (`unknown`); cross-provider independence "
+            "cannot be established until `--author-provider` or provider environment is set."
+        )
+    elif same_provider_fallback:
         warning = (
             f"Workspace allowlist only contains author's provider ({author}); "
             "add another provider in `.harness.toml` [[review.allowed_models]] for true cross-provider review."
         )
+    elif not cross_ok:
+        warning = (
+            f"Selected pair ({author}/{eff_author_model or 'default'} -> {chosen.provider}/{chosen.model}) "
+            "lacks verified disjoint model-family provenance (e.g., multi-model router such as Copilot "
+            "default/Fusion, cross-family hosted model, or unlisted provider); treat review as advisory "
+            "until verified disjoint provenance is established."
+        )
 
     return {
         "author_provider": author,
+        "author_model": eff_author_model,
         "reviewer_provider": chosen.provider,
         "reviewer_model": chosen.model,
-        "cross_provider": cross_ok or (author == "unknown"),
+        "cross_provider": cross_ok,
         "same_provider_fallback": same_provider_fallback,
         "policy_source": policy.source,
         "target": chosen.delegate_target(),
@@ -608,8 +667,11 @@ def build_consult_packet(
     raw_paths: Sequence[str] = (),
     mode: str = "review",
     author_provider: str = "",
+    author_model: str = "",
     prefer_provider: str = "",
     visual_receipt_id: str = "",
+    walkthrough_receipt_id: str = "",
+    work_id: str = "",
     include_visual: bool = True,
     force_visual: bool = False,
     screenshot_paths: Sequence[str] = (),
@@ -622,6 +684,7 @@ def build_consult_packet(
     pick = pick_reviewer_target(
         ws,
         author_provider=author_provider,
+        author_model=author_model,
         prefer_provider=prefer_provider,
         env=env,
     )
@@ -674,6 +737,7 @@ def build_consult_packet(
             review_packet_text = radar.build_review_packet(ws, lc, context=review_ctx)
 
     is_second_opinion = mode == "second-opinion"
+    is_evaluate = mode == "evaluate"
     # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
     # path header lines mask `str(ws)` / verified PNG paths to prevent `path.home` self-blocking on
     # `/Users/<user>/...` hosts, while EVERY user/repo/diff/commit/context/DOM line stays 100% unmasked).
@@ -685,13 +749,21 @@ def build_consult_packet(
         brief_lines.append(line)
         scan_lines.append(line if scan_line is None else scan_line)
 
-    _add_line(
-        f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
-    )
+    if is_evaluate:
+        _add_line("# Independent QA Evaluation (Cross-Provider)")
+    else:
+        _add_line(
+            f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
+        )
     _add_line("")
-    _add_line(
-        f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
-    )
+    if is_evaluate:
+        _add_line(
+            "- Role: independent read-only skeptical evaluator (do NOT edit files; assume defects exist until independently verified against real observations and screenshots)."
+        )
+    else:
+        _add_line(
+            f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
+        )
     _add_line(
         f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`)."
     )
@@ -805,27 +877,19 @@ def build_consult_packet(
         "default_view_traps": [],
         "artifact_errors": [],
     }
-    if include_visual:
-        ui_impact: dict[str, Any] = (
-            ui_proof.analyze_ui_impact(ws, targets)
-            if targets
-            else {
-                "affected_routes": [],
-                "default_capture_routes": [],
-                "default_view_traps": [],
-            }
-        )
-        aff_routes = cast(list[dict[str, Any]], ui_impact.get("affected_routes", []))
-        def_routes = cast(list[str], ui_impact.get("default_capture_routes", []))
-        traps = cast(list[dict[str, Any]], ui_impact.get("default_view_traps", []))
-        visual_ctx["affected_routes"] = aff_routes
-        visual_ctx["default_view_traps"] = traps
-
-        # Compute exact current working-tree `(repo, tree_sha)` identities (including dirty UI files when `targets` is empty)
-        # so neither `--visual` nor `--visual-receipt` can silently attach stale or sibling-repo evidence!
-        expected_repo_trees: set[tuple[str, str]] = set()
+    v_rec: dict[str, Any] | None = None
+    expected_repo_trees: set[tuple[str, str]] = set()
+    fp_now: receipts.TreeFingerprint | None = None
+    # Share one snapshot across code, visual and walkthrough dispatches, including
+    # evaluation with visual attachments disabled.
+    if include_visual or targets or is_evaluate or walkthrough_receipt_id.strip():
         fp_targets_vis = list(targets)
-        if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
+        if not fp_targets_vis and (
+            force_visual
+            or visual_receipt_id.strip()
+            or is_evaluate
+            or walkthrough_receipt_id.strip()
+        ):
             for r in radar.discover_repos(ws):
                 st_r = radar.git_repo_status(r, r)
                 prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
@@ -858,7 +922,21 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-        v_rec: dict[str, Any] | None = None
+    if include_visual:
+        ui_impact: dict[str, Any] = (
+            ui_proof.analyze_ui_impact(ws, targets)
+            if targets
+            else {
+                "affected_routes": [],
+                "default_capture_routes": [],
+                "default_view_traps": [],
+            }
+        )
+        aff_routes = cast(list[dict[str, Any]], ui_impact.get("affected_routes", []))
+        def_routes = cast(list[str], ui_impact.get("default_capture_routes", []))
+        traps = cast(list[dict[str, Any]], ui_impact.get("default_view_traps", []))
+        visual_ctx["affected_routes"] = aff_routes
+        visual_ctx["default_view_traps"] = traps
         historical_receipt_mismatch = ""
         if visual_receipt_id.strip():
             cand_rec = receipts.latest_visual_receipt(
@@ -1046,18 +1124,271 @@ def build_consult_packet(
             _add_line(
                 "  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects."
             )
-            if v_rec is not None:
+
+    dispatch_record: dict[str, Any] | None = None
+    walkthrough_ctx: dict[str, Any] | None = None
+    contract_spec_ctx: dict[str, Any] | None = None
+    eff_work_id = work_id.strip() or (
+        str(active_work["id"]) if active_work is not None else ""
+    )
+    wt_rec: dict[str, Any] | None = None
+    if walkthrough_receipt_id.strip():
+        wt_rec = receipts.latest_walkthrough_receipt(
+            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
+        )
+        if wt_rec is None:
+            raise HarnessError("walkthrough_receipt_not_found")
+        eff_work_id = eff_work_id or str(wt_rec["work_id"])
+
+    if eff_work_id:
+        contract_spec_ctx = work.get_contract_spec(
+            config, ws, actor, work_id=eff_work_id
+        )
+        eff_work_id = str(contract_spec_ctx["item"]["id"])
+    generation = int(contract_spec_ctx["generation"]) if contract_spec_ctx else 0
+    if is_evaluate and wt_rec is None:
+        if fp_now is not None or len(expected_repo_trees) == 1:
+            repo, tree = (
+                (fp_now.repo, fp_now.tree_sha)
+                if fp_now
+                else next(iter(expected_repo_trees))
+            )
+            wt_rec = receipts.latest_walkthrough_receipt(
+                config,
+                ws,
+                repo=repo,
+                tree_sha=tree,
+                work_id=eff_work_id,
+                contract_gen=generation,
+            )
+        elif eff_work_id:
+            wt_rec = receipts.latest_walkthrough_receipt(
+                config, ws, work_id=eff_work_id, contract_gen=generation
+            )
+        if wt_rec is None:
+            raise HarnessError("walkthrough_receipt_not_found")
+    if wt_rec is not None and (
+        (wt_rec["repo"], wt_rec["tree_sha"]) not in expected_repo_trees
+        or wt_rec["work_id"] != eff_work_id
+        or wt_rec["contract_gen"] != generation
+    ):
+        raise HarnessError("walkthrough_scope_mismatch")
+
+    if contract_spec_ctx and int(contract_spec_ctx.get("generation", 0)) > 0:
+        _add_line("")
+        _add_line(
+            f"## Immutable Work Contract (`{eff_work_id}` v{contract_spec_ctx['generation']})"
+        )
+        for c in cast(list[dict[str, Any]], contract_spec_ctx.get("criteria", []))[:20]:
+            req_s = "REQUIRED" if c["required"] else "OPTIONAL"
+            extra_c: list[str] = []
+            if c.get("route"):
+                extra_c.append(f"route={c['route']}")
+            if c.get("invariant_id"):
+                extra_c.append(f"invariant={c['invariant_id']}")
+            extra_s = f", {', '.join(extra_c)}" if extra_c else ""
+            _add_line(
+                f"- `{c['code']}` [{req_s}, proof={c['proof_class']}{extra_s}]: {c['text']}"
+            )
+        inv_items = cast(list[dict[str, Any]], contract_spec_ctx.get("invariants", []))
+        if inv_items:
+            _add_line(
+                "- **Required Typed Invariants (verify against raw observations):**"
+            )
+            for inv in inv_items[:15]:
+                u_part = f", unit={inv['unit']}" if inv.get("unit") else ""
+                r_part = f", route={inv['route']}" if inv.get("route") else ""
+                spec_s = json.dumps(inv.get("spec", {}), sort_keys=True)
                 _add_line(
-                    f"  5. After review, author records outcome via: `harness ui record --receipt {v_rec['visual_id']} --verdict pass|fail --reviewer {pick['reviewer_provider']}`."
+                    f"  - `{inv['id']}` ({inv['kind']}{u_part}{r_part}): {inv['label']} — `{spec_s}`"
                 )
+        for ref_item in cast(
+            list[dict[str, Any]], contract_spec_ctx.get("references", [])
+        )[:8]:
+            uri = str(ref_item["uri"])
+            if uri.startswith(("http://", "https://")):
+                _add_line(
+                    f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): {uri}"
+                )
+            else:
+                _add_line(
+                    f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): `{uri}`",
+                    scan_line=f"- Reference `{ref_item['id']}` ({ref_item['kind']}, {ref_item['label']}): `<APPROVED_LOCAL_REF>`",
+                )
+
+    if wt_rec is not None:
+        wt_arts_ok, wt_art_errs = receipts.verify_walkthrough_artifacts_on_disk(wt_rec)
+        walkthrough_ctx = {
+            "walkthrough_id": wt_rec["walkthrough_id"],
+            "manifest_sha": wt_rec["manifest_sha"],
+            "environment": wt_rec["environment"],
+            "deployed_frontend_sha": wt_rec["deployed_frontend_sha"],
+            "deployed_backend_sha": wt_rec["deployed_backend_sha"],
+            "deployment_id": wt_rec["deployment_id"],
+            "artifacts_ok": wt_arts_ok,
+            "artifact_errors": wt_art_errs,
+        }
+        _add_line("")
+        _add_line("## Live Walkthrough Evidence (Unbiased Raw Observations)")
+        _add_line(
+            f"- Walkthrough Receipt: `{wt_rec['walkthrough_id']}` (env=`{wt_rec['environment']}`, "
+            f"manifest=`{str(wt_rec['manifest_sha'])[:16]}`, certified_eligible=`{wt_rec['certified_eligible']}`)"
+        )
+        _add_line(
+            f"- Deployment Binding: frontend=`{wt_rec['deployed_frontend_sha'] or '(unbound)'}`, "
+            f"backend=`{wt_rec['deployed_backend_sha'] or '(unbound)'}`, "
+            f"deployment_id=`{wt_rec['deployment_id'] or '(unbound)'}`, role=`{wt_rec['effective_role'] or '(default)'}`"
+        )
+        if not wt_arts_ok:
+            _add_line(
+                f"- **WALKTHROUGH ARTIFACT INTEGRITY ERROR:** {'; '.join(wt_art_errs[:3])}"
+            )
+        else:
+            # Attach clean, un-badged step screenshots (avoiding PASS-badge anchoring bias!).
+            for st_item in cast(list[dict[str, Any]], wt_rec.get("steps", []))[:12]:
+                _add_line(
+                    f"  - Step {st_item.get('index')} `{st_item.get('action')}` `{st_item.get('route')}` (HTTP {st_item.get('status_code', 0)})"
+                )
+                for sh in cast(list[dict[str, Any]], st_item.get("screenshots", [])):
+                    sp = str(sh.get("path", "")).strip()
+                    if sp and "\r" not in sp and "\n" not in sp:
+                        _add_line(
+                            f"    - screenshot ({sh.get('viewport', '')}): `{sp}`",
+                            scan_line=f"    - screenshot ({sh.get('viewport', '')}): `<WALKTHROUGH_PNG>`",
+                        )
+        obs_list = cast(list[dict[str, Any]], wt_rec.get("observations", []))
+        if obs_list:
+            _add_line(
+                "- **Observed Typed Measurements (verify arithmetic & units independently):**"
+            )
+            for ob in obs_list[:15]:
+                u_s = f" unit={ob['unit']}" if ob.get("unit") else ""
+                _add_line(
+                    f"  - `{ob.get('name')}` [{ob.get('phase', '')}{u_s}] (HTTP {ob.get('status', 0)}): `{json.dumps(ob.get('fields', {}), sort_keys=True)}`"
+                )
+        if is_evaluate:
+            _add_line("- **Independent Evaluator Checklist:**")
+            _add_line(
+                "  1. Inspect EVERY un-badged step screenshot and compare visible totals/units against observed API counts and expected domain definitions."
+            )
+            _add_line(
+                "  2. Verify deployment binding matches the candidate revision — never certify an older deployment."
+            )
+            _add_line(
+                "  3. Verify persistence across reload, role/permission boundaries, bare default routes, and zero forbidden legacy UI."
+            )
+    # Screen every command argument with the rest of the brief. Only the
+    # harness-generated ID is appended after the leak gate has passed.
+    dispatch_fields: dict[str, Any] | None = None
+    command: list[str] = []
+    outcomes = "pass or fail"
+    if (
+        not is_second_opinion
+        and pick["cross_provider"]
+        and receipts.resolve_model_families(
+            actor.provider, model=str(pick.get("author_model", ""))
+        )
+        == receipts.resolve_model_families(
+            pick["author_provider"], model=str(pick.get("author_model", ""))
+        )
+    ):
+        reviewer = str(pick["reviewer_provider"])
+        model = str(pick["reviewer_model"])
+        capture = (
+            wt_rec
+            if is_evaluate
+            else (
+                v_rec
+                if (
+                    force_visual
+                    or bool(visual_receipt_id.strip())
+                    or bool(visual_ctx.get("affected_routes"))
+                )
+                else None
+            )
+        )
+        if capture is not None:
+            clean = (
+                walkthrough_ctx is not None and walkthrough_ctx["artifacts_ok"]
+                if is_evaluate
+                else not visual_ctx["artifact_errors"]
+            )
+            if (
+                clean
+                and capture["state"] == "captured"
+                and bool(capture.get("ok"))
+                and str(capture.get("review_verdict", "")) != "fail"
+                and capture["manifest_sha"]
+                and capture["author_thread"] == actor.thread_id
+                and normalize_provider(capture["author_provider"])
+                == pick["author_provider"]
+            ):
+                receipt_id = capture["walkthrough_id" if is_evaluate else "visual_id"]
+                dispatch_fields = {
+                    "kind": "evaluate" if is_evaluate else "visual",
+                    "receipt_id": receipt_id,
+                    "repo": capture["repo"],
+                    "tree_sha": capture["tree_sha"],
+                    "manifest_sha": capture["manifest_sha"],
+                    "work_id": capture.get("work_id", ""),
+                    "contract_gen": capture.get("contract_gen", 0),
+                }
+                command = [
+                    "harness",
+                    "ui",
+                    "record-walkthrough" if is_evaluate else "record",
+                    "--receipt",
+                    receipt_id,
+                    "--verdict",
+                    "RESULT",
+                    "--reviewer",
+                    reviewer,
+                    "--model",
+                    model,
+                ]
+        if (
+            dispatch_fields is None
+            and not is_evaluate
+            and targets
+            and fp_now
+            and not (force_visual or visual_receipt_id)
+        ):
+            dispatch_fields = {
+                "kind": "review",
+                "repo": fp_now.repo,
+                "tree_sha": fp_now.tree_sha,
+                "manifest_sha": receipts.review_manifest_sha(fp_now),
+            }
+            command = [
+                "harness",
+                "consult",
+                *("./" + path for path in targets),
+                "--record-verdict",
+                "RESULT",
+                "--reviewer-provider",
+                reviewer,
+                "--reviewer-model",
+                model,
+            ]
+            outcomes = "pass or changes_requested"
+        if command:
+            _add_line(
+                f"Record your verdict from your own reviewer thread. Replace RESULT with {outcomes}."
+            )
+            _add_line(f"`{shlex.join(command)} --dispatch-id ")
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
-    delegate_title = (
-        f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
-        if is_second_opinion and topic.strip()
-        else f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
-    )
+    if is_evaluate:
+        delegate_title = f"Independent evaluation ({pick['reviewer_provider']}): {eff_work_id or ws.name}"
+    elif is_second_opinion and topic.strip():
+        delegate_title = (
+            f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
+        )
+    else:
+        delegate_title = (
+            f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
+        )
 
     # Full outbound leak gate:
     # 1. Scan `delegate_title` and `brief_for_scan` with ALL patterns (including `path.home`).
@@ -1090,6 +1421,23 @@ def build_consult_packet(
         brief = (
             f"Consult brief suppressed: {len(leak_hits)} outbound leak/secret hit(s) detected. "
             "Fix or redact sensitive terms before delegating."
+        )
+
+    elif dispatch_fields is not None:
+        dispatch_record = receipts.create_review_dispatch(
+            config,
+            ws,
+            actor,
+            author_provider=pick["author_provider"],
+            author_model=str(pick.get("author_model", "")),
+            target_provider=pick["reviewer_provider"],
+            target_model=pick["reviewer_model"],
+            **dispatch_fields,
+        )
+        brief += f"{dispatch_record['dispatch_id']}`"
+    elif not is_second_opinion:
+        brief += (
+            "\nAdvisory only. No assignment could be bound to this author and evidence."
         )
 
     delegate_payload = {
@@ -1129,6 +1477,10 @@ def build_consult_packet(
         "selection": pick,
         "context": review_ctx,
         "visual_proof": visual_ctx,
+        "walkthrough_proof": walkthrough_ctx,
+        "dispatch": dispatch_record,
+        "dispatch_id": dispatch_record["dispatch_id"] if dispatch_record else "",
+        "walkthrough_receipt_id": wt_rec["walkthrough_id"] if wt_rec else "",
         "delegate_task": delegate_payload,
         "brief": brief,
     }
@@ -1145,10 +1497,15 @@ def record_review_outcome(
     reviewer_model: str = "",
     verdict: str = "pass",
     summary: str = "",
+    author_thread: str = "",
+    reviewer_thread: str = "",
+    reviewer_run_id: str = "",
+    dispatch_id: str = "",
+    require_independent: bool = False,
     env: Mapping[str, str] | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Record a blind review receipt with author_provider vs reviewer_provider for land & stats gating."""
+    """Record a review receipt binding author_provider, reviewer_provider, and independent run/dispatch identity."""
     ws = workspace.resolve()
     if raw_paths:
         targets = sorted(
@@ -1162,8 +1519,26 @@ def record_review_outcome(
         claims, _ = radar.active_claims(config, ws)
         targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
     fp = receipts.compute_tree_fingerprint(ws, targets)
-    author = detect_author_provider(env, explicit=author_provider)
+    # A dispatched review runs in the reviewer's environment; the author's
+    # identity is pinned in the assignment. Without a dispatch, never fabricate
+    # the reviewer's own runtime provider as the author when `--author-provider`
+    # was omitted!
     reviewer = normalize_provider(reviewer_provider)
+    if dispatch_id.strip():
+        author = normalize_provider(author_provider) if author_provider.strip() else ""
+    elif author_provider.strip():
+        author = normalize_provider(author_provider)
+    else:
+        detected = detect_author_provider(env)
+        author = (
+            "unknown"
+            if (
+                detected != "unknown"
+                and receipts.resolve_model_families(detected)
+                == receipts.resolve_model_families(reviewer)
+            )
+            else detected
+        )
     rec = receipts.save_review_receipt(
         config,
         ws,
@@ -1174,6 +1549,11 @@ def record_review_outcome(
         reviewer_model=reviewer_model,
         verdict=verdict,
         summary=summary,
+        author_thread=author_thread,
+        reviewer_thread=reviewer_thread,
+        reviewer_run_id=reviewer_run_id,
+        dispatch_id=dispatch_id,
+        require_independent=require_independent,
         now=now,
     )
     telemetry.record(
@@ -1184,10 +1564,11 @@ def record_review_outcome(
         ok=(verdict == "pass"),
         meta={
             "review_id": rec["review_id"],
-            "author_provider": author,
+            "author_provider": rec["author_provider"],
             "reviewer_provider": reviewer,
             "reviewer_model": reviewer_model,
             "cross_provider": rec["cross_provider"],
+            "authenticated": rec.get("authenticated", False),
             "verdict": verdict,
         },
         now=now,

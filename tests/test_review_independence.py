@@ -1,0 +1,467 @@
+"""Review decisions must refer to the caller, assignment and evidence actually reviewed."""
+
+import hashlib
+import json
+import shlex
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import harness_cli
+from harness_core import consult, leak, paths, radar, receipts
+from harness_core.errors import HarnessError
+
+WRITER = radar.Actor("writer", "antigravity", True)
+REVIEWER = radar.Actor("reviewer", "codex", True)
+FP = receipts.TreeFingerprint("repo", "a" * 40, "paths", "files", "policy", {})
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> paths.HarnessPaths:
+    return paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+
+
+def _capture(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    kind: str,
+    *,
+    fp: receipts.TreeFingerprint = FP,
+    work_id: str = "work",
+    generation: int = 2,
+) -> dict[str, Any]:
+    # A two-pixel-square RGB screenshot. Exercise the real on-disk verification.
+    png = ws / "shot.png"
+    png.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73"
+            "0000000b49444154789c6360400600000e0001a99173b10000000049454e44ae426082"
+        )
+    )
+    shot = {
+        "path": str(png),
+        "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+        "kind": "fold",
+        "viewport": "2x2",
+    }
+    step = {"route": "/", "ok": True, "screenshots": [shot]}
+    if kind == "visual":
+        return receipts.save_visual_receipt(
+            cfg,
+            ws,
+            WRITER,
+            fingerprint=fp,
+            base_url="",
+            routes=["/"],
+            captures=[step],
+            ok=True,
+        )
+    started = receipts.save_walkthrough_receipt(
+        cfg,
+        ws,
+        WRITER,
+        fingerprint=fp,
+        base_url="",
+        routes=["/"],
+        work_id=work_id,
+        contract_gen=generation,
+    )
+    return receipts.finalize_walkthrough_receipt(
+        cfg,
+        ws,
+        walkthrough_id=started["walkthrough_id"],
+        steps=[step],
+        observations=[],
+        assertions=[{"id": "total", "ok": True}],
+        ok=True,
+    )
+
+
+def test_unrelated_caller_cannot_nominate_reviewer() -> None:
+    assert not receipts.is_independent_reviewer_actor(
+        author_provider=WRITER.provider,
+        author_thread=WRITER.thread_id,
+        reviewer_provider=REVIEWER.provider,
+        reviewer_thread=REVIEWER.thread_id,
+        caller_thread="unrelated",
+        reviewer_run_id="claimed",
+    )
+
+
+def test_author_override_cannot_create_an_independent_assignment(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(HarnessError) as err:
+        receipts.create_review_dispatch(
+            cfg,
+            tmp_path,
+            REVIEWER,
+            repo=FP.repo,
+            tree_sha=FP.tree_sha,
+            author_provider=WRITER.provider,
+            target_provider=REVIEWER.provider,
+            target_model="model-a",
+            manifest_sha=receipts.review_manifest_sha(FP),
+        )
+    assert err.value.code == "self_review_rejected"
+
+
+def test_unassigned_notes_do_not_authenticate(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    note = receipts.save_review_receipt(
+        cfg,
+        tmp_path,
+        REVIEWER,
+        fingerprint=FP,
+        author_provider=WRITER.provider,
+        reviewer_provider=REVIEWER.provider,
+        author_thread=WRITER.thread_id,
+    )
+    assert not note["authenticated"]
+
+
+def test_advisory_walkthrough_cannot_count_as_independent(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+) -> None:
+    rec = _capture(cfg, tmp_path, "evaluate")
+    note = receipts.record_walkthrough_review(
+        cfg,
+        tmp_path,
+        walkthrough_id=rec["walkthrough_id"],
+        verdict="pass",
+        reviewer_provider=REVIEWER.provider,
+        reviewer_thread=REVIEWER.thread_id,
+        caller_thread=REVIEWER.thread_id,
+        require_independent=False,
+    )
+    assert not note["cross_provider"]
+    approved, reasons = receipts.lookup_fresh_walkthrough_receipt(
+        cfg,
+        tmp_path,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        require_evaluator=True,
+    )
+    assert approved is None and any("evaluator" in r for r in reasons)
+
+
+@pytest.mark.parametrize("kind", ["review", "visual", "evaluate"])
+def test_dispatch_cannot_be_substituted_or_replayed(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    kind: str,
+) -> None:
+    rec = _capture(cfg, tmp_path, kind) if kind != "review" else {}
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        tmp_path,
+        WRITER,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        kind=kind,
+        author_provider=WRITER.provider,
+        target_provider=REVIEWER.provider,
+        target_model="model-a",
+        work_id=rec.get("work_id", ""),
+        contract_gen=rec.get("contract_gen", 0),
+        receipt_id=rec.get("walkthrough_id") or rec.get("visual_id", ""),
+        manifest_sha=rec.get("manifest_sha", receipts.review_manifest_sha(FP)),
+    )
+    did = assignment["dispatch_id"]
+
+    def finish(model: str, actor: radar.Actor = REVIEWER) -> dict[str, Any]:
+        params: dict[str, Any] = dict(
+            reviewer_provider=REVIEWER.provider,
+            reviewer_model=model,
+            reviewer_thread=REVIEWER.thread_id,
+            dispatch_id=did,
+            require_independent=True,
+            verdict="pass",
+        )
+        if kind == "review":
+            return receipts.save_review_receipt(
+                cfg,
+                tmp_path,
+                actor,
+                fingerprint=FP,
+                author_provider=WRITER.provider,
+                **params,
+            )
+        params.update(caller_thread=actor.thread_id, caller_provider=actor.provider)
+        if kind == "visual":
+            return receipts.record_visual_review(
+                cfg,
+                tmp_path,
+                visual_id=rec["visual_id"],
+                **params,
+            )
+        return receipts.record_walkthrough_review(
+            cfg,
+            tmp_path,
+            walkthrough_id=rec["walkthrough_id"],
+            **params,
+        )
+
+    with pytest.raises(HarnessError) as wrong:
+        finish("model-b")
+    assert wrong.value.code == "review_dispatch_mismatch"
+    with pytest.raises(HarnessError):
+        finish("model-a", replace(REVIEWER, thread_id="other"))
+    with pytest.raises(HarnessError):
+        finish("model-a", replace(REVIEWER, provider="claude"))
+    pending = receipts.get_review_dispatch(cfg, tmp_path, did)
+    assert pending and pending["state"] == "dispatched"
+
+    def race(_: int) -> str:
+        try:
+            assert finish("model-a")["cross_provider"]
+        except HarnessError as exc:
+            return exc.code
+        return "accepted"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(race, (1, 2))) == [
+            "accepted",
+            "review_dispatch_already_used",
+        ]
+
+
+@pytest.mark.parametrize("kind", ["review", "visual", "evaluate"])
+def test_consult_command_round_trip(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    kind: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    targets = ["shared module.py"]
+    (ws / targets[0]).write_text("value = 1\n")
+    fp = receipts.compute_tree_fingerprint(ws, targets)
+    if kind != "review":
+        _capture(cfg, ws, kind, fp=fp, work_id="", generation=0)
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        WRITER,
+        author_provider=WRITER.provider,
+        raw_paths=targets,
+        mode="evaluate" if kind == "evaluate" else "review",
+        force_visual=kind == "visual",
+        include_visual=kind != "evaluate",
+    )
+    assert packet["ok"] and packet["dispatch_id"]
+    assert packet["dispatch"]["kind"] == kind
+    assert packet["delegate_task"]["task"] == packet["brief"]
+    cmd = shlex.split(packet["brief"].splitlines()[-1].strip("`"))
+    assert cmd.pop(0) == "harness"
+    cmd[cmd.index("RESULT")] = "pass"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", REVIEWER.thread_id)
+    monkeypatch.setenv("CODEX_THREAD_ID", REVIEWER.thread_id)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    assert harness_cli.main([*cmd, "--workspace", str(ws), "--json"]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["dispatch_id"] == packet["dispatch_id"]
+    assert saved["reviewer_thread"] == REVIEWER.thread_id
+    assert saved["author_provider"] == WRITER.provider
+    assert saved["cross_provider"] is True
+    if kind == "review":
+        assert saved["authenticated"]
+        return
+    if kind == "visual":
+        result, reasons = receipts.lookup_fresh_visual_receipt(
+            cfg,
+            ws,
+            repo=fp.repo,
+            tree_sha=fp.tree_sha,
+            require_cross_provider=True,
+        )
+    else:
+        assert saved["walkthrough_id"] == packet["walkthrough_receipt_id"]
+        result, reasons = receipts.lookup_fresh_walkthrough_receipt(
+            cfg,
+            ws,
+            repo=fp.repo,
+            tree_sha=fp.tree_sha,
+            require_evaluator=True,
+        )
+    assert result and not reasons
+
+
+def test_suppressed_brief_has_no_dispatch(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "file.py").write_text("a = 1\n")
+    deny = tmp_path / "deny.txt"
+    deny.write_text("ExcludedWord\n")
+    packet = consult.build_consult_packet(
+        cfg,
+        ws,
+        WRITER,
+        author_provider=WRITER.provider,
+        raw_paths=["file.py"],
+        context="Look up ExcludedWord",
+        ruleset=leak.Ruleset.local(leak.Denylist.load(deny)),
+    )
+    assert (
+        not packet["ok"]
+        and not packet["dispatch_id"]
+        and not packet["delegate_task"]["task"]
+    )
+    with receipts.open_db(cfg, ws) as conn:
+        assert (
+            conn is None
+            or conn.execute("SELECT COUNT(*) FROM review_dispatches").fetchone()[0] == 0
+        )
+
+
+def test_stale_walkthrough_cannot_enter_evaluator_brief(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+) -> None:
+    rec = _capture(cfg, tmp_path, "evaluate", work_id="", generation=0)
+    (tmp_path / "source.py").write_text("value = 2\n")
+    with pytest.raises(HarnessError) as err:
+        consult.build_consult_packet(
+            cfg,
+            tmp_path,
+            WRITER,
+            mode="evaluate",
+            raw_paths=["source.py"],
+            author_provider=WRITER.provider,
+            walkthrough_receipt_id=rec["walkthrough_id"],
+        )
+    assert err.value.code == "walkthrough_scope_mismatch"
+
+
+def test_walkthrough_assignment_is_scoped_even_for_identical_artifacts(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _capture(cfg, tmp_path, "evaluate")
+    current = _capture(cfg, tmp_path, "evaluate")
+    assert first["manifest_sha"] == current["manifest_sha"]
+    assignment = receipts.create_review_dispatch(
+        cfg,
+        tmp_path,
+        WRITER,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        kind="evaluate",
+        author_provider=WRITER.provider,
+        target_provider=REVIEWER.provider,
+        target_model="model-a",
+        work_id="work",
+        contract_gen=2,
+        receipt_id=current["walkthrough_id"],
+        manifest_sha=current["manifest_sha"],
+    )
+    did = assignment["dispatch_id"]
+
+    def finish(receipt_id: str) -> None:
+        receipts.record_walkthrough_review(
+            cfg,
+            tmp_path,
+            walkthrough_id=receipt_id,
+            verdict="pass",
+            dispatch_id=did,
+            caller_thread=REVIEWER.thread_id,
+            caller_provider=REVIEWER.provider,
+            reviewer_provider=REVIEWER.provider,
+            reviewer_model="model-a",
+        )
+
+    with pytest.raises(HarnessError) as err:
+        finish(first["walkthrough_id"])
+    assert err.value.code == "review_dispatch_mismatch"
+
+    verify = receipts.verify_walkthrough_artifacts_on_disk
+
+    def verify_without_writer_lock(rec: dict[str, Any]) -> tuple[bool, list[str]]:
+        db = sqlite3.connect(receipts.db_path(cfg, tmp_path), timeout=0)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.rollback()
+        finally:
+            db.close()
+        return verify(rec)
+
+    monkeypatch.setattr(
+        receipts, "verify_walkthrough_artifacts_on_disk", verify_without_writer_lock
+    )
+    finish(current["walkthrough_id"])
+    with receipts.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET contract_gen=3 WHERE dispatch_id=?", (did,)
+        )
+    approved, reasons = receipts.lookup_fresh_walkthrough_receipt(
+        cfg,
+        tmp_path,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        require_evaluator=True,
+    )
+    assert approved is None and any("evaluator" in r for r in reasons)
+
+
+def test_code_dispatch_cannot_change_paths_or_cross_capture_kinds(
+    cfg: paths.HarnessPaths,
+    tmp_path: Path,
+) -> None:
+    visual = _capture(cfg, tmp_path, "visual")
+    dispatch = receipts.create_review_dispatch(
+        cfg,
+        tmp_path,
+        WRITER,
+        repo=FP.repo,
+        tree_sha=FP.tree_sha,
+        author_provider=WRITER.provider,
+        target_provider=REVIEWER.provider,
+        target_model="model-a",
+        manifest_sha=receipts.review_manifest_sha(FP),
+    )
+    did = dispatch["dispatch_id"]
+    with pytest.raises(HarnessError) as changed:
+        receipts.save_review_receipt(
+            cfg,
+            tmp_path,
+            REVIEWER,
+            fingerprint=replace(FP, targets_hash="other"),
+            dispatch_id=did,
+            author_provider=WRITER.provider,
+            reviewer_provider=REVIEWER.provider,
+            reviewer_model="model-a",
+        )
+    assert changed.value.code == "review_dispatch_mismatch"
+    with pytest.raises(HarnessError) as wrong_kind:
+        receipts.record_visual_review(
+            cfg,
+            tmp_path,
+            visual_id=visual["visual_id"],
+            dispatch_id=did,
+            verdict="pass",
+            reviewer_provider=REVIEWER.provider,
+            reviewer_model="model-a",
+            caller_thread=REVIEWER.thread_id,
+            caller_provider=REVIEWER.provider,
+        )
+    assert wrong_kind.value.code == "review_dispatch_mismatch"
+    pending = receipts.get_review_dispatch(cfg, tmp_path, did)
+    assert pending and pending["state"] == "dispatched"

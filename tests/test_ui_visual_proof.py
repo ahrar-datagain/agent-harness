@@ -706,14 +706,71 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
     )
     assert rejected["ok"] is False and rejected["verdict"] == "BLOCKED"
 
-    # Cross-provider `pass` unblocks both `require_visual` and `require_visual_review`!
+    # Anti-review-shopping: cannot flip a rejected finalized capture back to `pass`!
+    with pytest.raises(HarnessError) as exc_shop:
+        receipts.record_visual_review(
+            cfg,
+            ws,
+            visual_id=vis_id,
+            verdict="pass",
+            reviewer_provider="codex",
+            reviewer_model="gpt-5.4",
+            summary="Attempt to override fail on same receipt",
+        )
+    assert exc_shop.value.code == "review_shopping_rejected"
+
+    # Re-attaching a fresh capture keeps the rejection sticky until an authenticated independent pass!
+    _git(ws, "checkout", "-q", "feat/directory-ui")
+    att2 = ui_proof.attach_visual_proof(
+        cfg,
+        ws,
+        actor,
+        route="/directory",
+        image_path=good_png,
+        spec_image_path=spec_png,
+        raw_paths=["src/app/directory/page.tsx"],
+        author_provider="antigravity",
+    )
+    vis_id_2 = att2["receipt"]["visual_id"]
+    _git(ws, "checkout", "-q", "main")
+    still_sticky = land.land_branch(
+        cfg,
+        ws,
+        actor,
+        "feat/directory-ui",
+        into_ref="main",
+        require_visual=True,
+        require_visual_review=False,
+    )
+    assert still_sticky["ok"] is False and still_sticky["verdict"] == "BLOCKED"
+
+    # Authenticated independent cross-provider `pass` clears the sticky fail and unblocks!
+    vis_disp = receipts.create_review_dispatch(
+        cfg,
+        ws,
+        actor,
+        repo=att2["receipt"]["repo"],
+        tree_sha=att2["receipt"]["tree_sha"],
+        author_provider="antigravity",
+        target_provider="codex",
+        target_model="gpt-5.4",
+        kind="visual",
+        receipt_id=vis_id_2,
+        manifest_sha=att2["receipt"]["manifest_sha"],
+    )
+    reviewer_actor = radar.Actor("t-codex-vis-rev", "codex", True)
     receipts.record_visual_review(
         cfg,
         ws,
-        visual_id=vis_id,
+        visual_id=vis_id_2,
         verdict="pass",
         reviewer_provider="codex",
         reviewer_model="gpt-5.4",
+        reviewer_thread=reviewer_actor.thread_id,
+        caller_thread=reviewer_actor.thread_id,
+        caller_provider=reviewer_actor.provider,
+        dispatch_id=vis_disp["dispatch_id"],
+        require_independent=True,
         summary="VISUAL_PASS: matches grouped sidebar and top tabs",
     )
     telemetry.record(
@@ -722,7 +779,7 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
         actor,
         "ui_visual_review",
         ok=True,
-        meta={"visual_id": vis_id, "cross_provider": True},
+        meta={"visual_id": vis_id_2, "cross_provider": True},
     )
     passed = land.land_branch(
         cfg,
@@ -768,7 +825,7 @@ def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visua
     )
     assert sub["ok"] is True and sub["comment_posted"] is True
     saved_state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert any(vis_id in c["body"] for c in saved_state["comments"])
+    assert any(vis_id_2 in c["body"] for c in saved_state["comments"])
 
 
 def test_ui_cli_flags_and_doctor_visual_check(

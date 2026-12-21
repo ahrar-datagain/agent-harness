@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from harness_core import (
     consult,
+    context_pack,
     evals_api,
     land,
     leak,
@@ -945,6 +946,42 @@ def run_land(argv: Sequence[str]) -> int:
         help="Also require a passing multimodal visual review verdict on the Visual Proof Receipt.",
     )
     cli.add_argument(
+        "--require-proof",
+        action="store_true",
+        help="Require active work-item acceptance contract criteria to be satisfied before landing.",
+    )
+    cli.add_argument(
+        "--require-walkthrough",
+        action="store_true",
+        help="Require a fresh sandboxed live QA walkthrough receipt with passing assertions.",
+    )
+    cli.add_argument(
+        "--require-evaluator",
+        action="store_true",
+        help="Require independent cross-provider evaluator approval on the walkthrough receipt.",
+    )
+    cli.add_argument(
+        "--env",
+        dest="expected_environment",
+        default="",
+        help="Expected walkthrough environment label (e.g. qa, staging).",
+    )
+    cli.add_argument(
+        "--expected-frontend-sha",
+        default="",
+        help="Expected deployed frontend revision SHA observed during walkthrough.",
+    )
+    cli.add_argument(
+        "--expected-backend-sha",
+        default="",
+        help="Expected deployed backend revision SHA observed during walkthrough.",
+    )
+    cli.add_argument(
+        "--expected-deployment-id",
+        default="",
+        help="Expected live deployment ID observed during walkthrough.",
+    )
+    cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
 
@@ -969,6 +1006,14 @@ def run_land(argv: Sequence[str]) -> int:
         check_callers=opts.check_callers,
         require_visual=opts.require_visual,
         require_visual_review=opts.require_visual_review,
+        work_id=opts.work_id,
+        require_proof=opts.require_proof,
+        require_walkthrough=opts.require_walkthrough,
+        require_evaluator=opts.require_evaluator,
+        expected_environment=opts.expected_environment,
+        expected_frontend_sha=opts.expected_frontend_sha,
+        expected_backend_sha=opts.expected_backend_sha,
+        expected_deployment_id=opts.expected_deployment_id,
         ruleset=ruleset,
     )
     if report["applied"] and opts.work_id:
@@ -978,8 +1023,25 @@ def run_land(argv: Sequence[str]) -> int:
             actor,
             work_id=opts.work_id,
             landed_sha=str(report.get("landed_sha") or report["source_sha"]),
+            require_proof=opts.require_proof,
+            require_walkthrough=opts.require_walkthrough,
+            require_evaluator=opts.require_evaluator,
+            expected_environment=opts.expected_environment,
+            expected_frontend_sha=opts.expected_frontend_sha,
+            expected_backend_sha=opts.expected_backend_sha,
+            expected_deployment_id=opts.expected_deployment_id,
+            allow_cross_thread=True,
             ruleset=ruleset,
         )
+        if not report["work_update"].get("ok", True):
+            report["ok"] = False
+            wu_reasons = list(cast(list[str], report["work_update"].get("reasons", [])))
+            if not wu_reasons:
+                wu_dec = cast(
+                    dict[str, Any], report["work_update"].get("decision") or {}
+                )
+                wu_reasons = list(cast(list[str], wu_dec.get("reasons", [])))
+            report["reasons"].extend(wu_reasons)
     if opts.json:
         print(json.dumps(report, indent=2))
     else:
@@ -1104,12 +1166,177 @@ def run_work(argv: Sequence[str]) -> int:
     subm_p.add_argument(
         "--reviewer-provider",
         default="",
-        help="Optional provider that performed the cross-provider review (recorded in review receipt).",
+        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
     )
-    subm_p.add_argument("--reviewer-model", default="")
+    subm_p.add_argument(
+        "--reviewer-model",
+        default="",
+        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
+    )
     subm_p.add_argument("--note", default="")
     subm_p.add_argument("--strict", action="store_true")
+    subm_p.add_argument("--require-proof", action="store_true")
+    subm_p.add_argument("--require-walkthrough", action="store_true")
+    subm_p.add_argument("--require-evaluator", action="store_true")
+    subm_p.add_argument("--allow-cross-thread", action="store_true")
     subm_p.add_argument("--no-comment", action="store_true")
+
+    spec_p = sub.add_parser(
+        "spec",
+        parents=[sub_common],
+        help="View or define versioned acceptance criteria, invariants, and visual/spec references on a work item.",
+    )
+    spec_p.add_argument("work_id", nargs="?", default="")
+    spec_p.add_argument(
+        "--ac",
+        action="append",
+        help="Acceptance criterion text (or 'proof_class:text' / 'CODE|proof_class|text'). Repeatable.",
+    )
+    spec_p.add_argument(
+        "--proof-class",
+        default="test",
+        choices=("test", "visual", "walkthrough", "api_calc", "manual"),
+        help="Default proof class for --ac entries (default: test).",
+    )
+    spec_p.add_argument(
+        "--optional",
+        action="store_true",
+        help="Mark newly added --ac entries as optional.",
+    )
+    spec_p.add_argument(
+        "--invariant-file",
+        type=Path,
+        default=None,
+        help="JSON file containing typed invariant definitions (list or {invariants/assertions: [...]}).",
+    )
+    spec_p.add_argument(
+        "--from-file",
+        type=Path,
+        default=None,
+        help="JSON file containing {criteria, invariants, references}.",
+    )
+    spec_p.add_argument(
+        "--screenshot",
+        action="append",
+        help="Approved reference screenshot file path (repeatable).",
+    )
+    spec_p.add_argument(
+        "--spec-url",
+        action="append",
+        help="Approved Colophon or design spec URL (repeatable).",
+    )
+    spec_p.add_argument(
+        "--preview-url",
+        action="append",
+        help="Approved preview/QA URL reference (repeatable).",
+    )
+    spec_p.add_argument(
+        "--ref",
+        action="append",
+        help="Explicit reference as 'kind:uri' (repeatable).",
+    )
+    spec_p.add_argument(
+        "--approved-by",
+        default="",
+        help="Distinct approver identity (e.g. owner or lead thread).",
+    )
+    spec_p.add_argument("--source-ref", default="")
+    spec_p.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace prior generation criteria/invariants/references instead of merging.",
+    )
+    spec_p.add_argument("--allow-cross-thread", action="store_true")
+
+    prove_p = sub.add_parser(
+        "prove",
+        parents=[sub_common],
+        help="Record an immutable proof attempt linking evidence to contract acceptance criteria.",
+    )
+    prove_p.add_argument("work_id", nargs="?", default="")
+    prove_p.add_argument(
+        "--ac",
+        action="append",
+        help="Criterion code(s) (repeatable or comma-separated, e.g. AC-1,AC-2).",
+    )
+    prove_p.add_argument(
+        "--walkthrough", default="", help="Walkthrough receipt ID (wt-...)."
+    )
+    prove_p.add_argument(
+        "--visual", default="", help="Visual proof receipt ID (vis-...)."
+    )
+    prove_p.add_argument(
+        "--receipt", default="", help="Verification receipt ID (rcpt-...)."
+    )
+    prove_p.add_argument(
+        "--manual",
+        action="store_true",
+        help="Record manual proof (ONLY valid for proof_class=manual criteria).",
+    )
+    prove_p.add_argument(
+        "--fail",
+        action="store_true",
+        help="Record a failed proof attempt (invalidates earlier passing attempts).",
+    )
+    prove_p.add_argument("--candidate-sha", default="")
+    prove_p.add_argument("--env", default="")
+    prove_p.add_argument("--deployed-frontend-sha", default="")
+    prove_p.add_argument("--deployed-backend-sha", default="")
+    prove_p.add_argument("--deployment-id", default="")
+    prove_p.add_argument("--note", default="")
+    prove_p.add_argument("--allow-cross-thread", action="store_true")
+
+    waive_p = sub.add_parser(
+        "waive",
+        parents=[sub_common],
+        help="Grant or revoke an expiring waiver for a specific acceptance criterion.",
+    )
+    waive_p.add_argument("work_id", nargs="?", default="")
+    waive_p.add_argument(
+        "--ac", default="", help="Criterion code to waive (e.g. AC-2)."
+    )
+    waive_p.add_argument(
+        "--approved-by",
+        default="",
+        help="Distinct approver identity (must not be the authoring actor).",
+    )
+    waive_p.add_argument(
+        "--reason", default="", help="Concrete justification for waiver."
+    )
+    waive_p.add_argument("--ttl", default="24h", help="Expiry duration (default: 24h).")
+    waive_p.add_argument("--revoke", default="", help="Revoke an existing waiver ID.")
+    waive_p.add_argument("--allow-cross-thread", action="store_true")
+
+    ctx_p = sub.add_parser(
+        "context",
+        parents=[sub_common],
+        help="Build a compact structural Context Pack (contract, routes, schemas, callers, tests, visual/evidence gaps).",
+    )
+    ctx_p.add_argument("targets", nargs="*", help="Optional target file paths.")
+    ctx_p.add_argument(
+        "--route", default="", help="Filter routes/schemas by substring."
+    )
+    ctx_p.add_argument("--work", dest="work_id", default="", help="Explicit work ID.")
+    ctx_p.add_argument(
+        "--remote-specs",
+        action="store_true",
+        help="Also query remote Colophon specs (disabled by default for speed/offline safety).",
+    )
+    ctx_p.add_argument(
+        "--full",
+        action="store_true",
+        help="Emit extended text budget instead of compact ~2k-token summary.",
+    )
+
+    ho_p = sub.add_parser(
+        "handoff",
+        parents=[sub_common],
+        help="Build a leak-screened compact handoff packet for fresh-session / post-compaction continuation.",
+    )
+    ho_p.add_argument("work_id", nargs="?", default="")
+    ho_p.add_argument(
+        "--files", action="append", help="Optional explicit target files."
+    )
 
     land_p = sub.add_parser(
         "land",
@@ -1121,16 +1348,40 @@ def run_work(argv: Sequence[str]) -> int:
     land_p.add_argument("--transition", default="")
     land_p.add_argument("--note", default="")
     land_p.add_argument("--keep-resources", action="store_true")
+    land_p.add_argument("--require-proof", action="store_true")
+    land_p.add_argument("--require-walkthrough", action="store_true")
+    land_p.add_argument("--require-evaluator", action="store_true")
+    land_p.add_argument("--env", dest="expected_environment", default="")
+    land_p.add_argument("--expected-frontend-sha", default="")
+    land_p.add_argument("--expected-backend-sha", default="")
+    land_p.add_argument("--expected-deployment-id", default="")
+    land_p.add_argument("--unverified-close", action="store_true")
+    land_p.add_argument("--reason", dest="unverified_reason", default="")
+    land_p.add_argument("--allow-cross-thread", action="store_true")
 
     done_p = sub.add_parser(
         "done",
         parents=[sub_common],
-        help="Mark work item done and release Radar claims/locks.",
+        help="Mark work item done (enforcing contract & walkthrough proof gates) and release Radar claims/locks.",
     )
     done_p.add_argument("work_id", nargs="?", default="")
     done_p.add_argument("--transition", default="")
     done_p.add_argument("--note", default="")
     done_p.add_argument("--keep-resources", action="store_true")
+    done_p.add_argument("--require-proof", action="store_true")
+    done_p.add_argument("--require-walkthrough", action="store_true")
+    done_p.add_argument("--require-evaluator", action="store_true")
+    done_p.add_argument("--env", dest="expected_environment", default="")
+    done_p.add_argument("--expected-frontend-sha", default="")
+    done_p.add_argument("--expected-backend-sha", default="")
+    done_p.add_argument("--expected-deployment-id", default="")
+    done_p.add_argument(
+        "--unverified-close",
+        action="store_true",
+        help="Explicitly close without certification (marks status=closed_unverified, certified=0; requires --reason).",
+    )
+    done_p.add_argument("--reason", dest="unverified_reason", default="")
+    done_p.add_argument("--allow-cross-thread", action="store_true")
 
     sub.add_parser(
         "sync",
@@ -1222,6 +1473,235 @@ def run_work(argv: Sequence[str]) -> int:
                 print(f"  [FLAKY] {fw}")
         return 0 if res["ok"] else 3
 
+    if action == "spec":
+        has_mutations = bool(
+            opts.ac
+            or opts.invariant_file is not None
+            or opts.from_file is not None
+            or opts.screenshot
+            or opts.spec_url
+            or opts.preview_url
+            or opts.ref
+            or opts.replace
+        )
+        if not has_mutations:
+            spec = work.get_contract_spec(config, ws, actor, work_id=opts.work_id)
+            if as_json:
+                print(json.dumps(spec, indent=2))
+            else:
+                print(work.format_contract_spec_text(spec))
+            return 0
+
+        criteria_list: list[dict[str, Any]] = []
+        invariants_list: list[dict[str, Any]] = []
+        references_list: list[dict[str, Any]] = []
+
+        if opts.from_file is not None:
+            if not opts.from_file.is_file():
+                print(f"Contract file not found: {opts.from_file}")
+                return 2
+            raw_doc = json.loads(opts.from_file.read_text(encoding="utf-8"))
+            if isinstance(raw_doc, dict):
+                doc_map = cast(dict[str, Any], raw_doc)
+                criteria_list.extend(
+                    cast(list[dict[str, Any]], doc_map.get("criteria") or [])
+                )
+                invariants_list.extend(
+                    cast(
+                        list[dict[str, Any]],
+                        doc_map.get("invariants") or doc_map.get("assertions") or [],
+                    )
+                )
+                references_list.extend(
+                    cast(list[dict[str, Any]], doc_map.get("references") or [])
+                )
+
+        if opts.invariant_file is not None:
+            if not opts.invariant_file.is_file():
+                print(f"Invariant file not found: {opts.invariant_file}")
+                return 2
+            raw_inv = json.loads(opts.invariant_file.read_text(encoding="utf-8"))
+            if isinstance(raw_inv, list):
+                invariants_list.extend(cast(list[dict[str, Any]], raw_inv))
+            elif isinstance(raw_inv, dict):
+                inv_map = cast(dict[str, Any], raw_inv)
+                invariants_list.extend(
+                    cast(
+                        list[dict[str, Any]],
+                        inv_map.get("invariants") or inv_map.get("assertions") or [],
+                    )
+                )
+
+        valid_classes = {"test", "visual", "walkthrough", "api_calc", "manual"}
+        for raw_ac in opts.ac or ():
+            entry = str(raw_ac).strip()
+            code = ""
+            pclass = str(opts.proof_class)
+            text = entry
+            if "|" in entry:
+                parts = [p.strip() for p in entry.split("|", 2)]
+                if len(parts) == 3 and parts[1].lower() in valid_classes:
+                    code, pclass, text = parts[0], parts[1].lower(), parts[2]
+            elif ":" in entry:
+                prefix, rest = entry.split(":", 1)
+                if prefix.strip().lower() in valid_classes and rest.strip():
+                    pclass, text = prefix.strip().lower(), rest.strip()
+            criteria_list.append(
+                {
+                    "code": code,
+                    "text": text,
+                    "proof_class": pclass,
+                    "required": not bool(opts.optional),
+                }
+            )
+
+        for sp in opts.screenshot or ():
+            references_list.append({"kind": "screenshot", "uri": str(sp).strip()})
+        for su in opts.spec_url or ():
+            references_list.append({"kind": "spec_url", "uri": str(su).strip()})
+        for pu in opts.preview_url or ():
+            references_list.append({"kind": "preview_url", "uri": str(pu).strip()})
+        for rf in opts.ref or ():
+            if ":" in str(rf):
+                rk, ru = str(rf).split(":", 1)
+                references_list.append({"kind": rk.strip(), "uri": ru.strip()})
+            else:
+                references_list.append({"kind": "doc", "uri": str(rf).strip()})
+
+        res = work.define_contract(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            criteria=criteria_list,
+            invariants=invariants_list,
+            references=references_list,
+            approved_by=opts.approved_by,
+            source_ref=opts.source_ref,
+            replace=opts.replace,
+            allow_cross_thread=opts.allow_cross_thread,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(work.format_contract_spec_text(res))
+        return 0
+
+    if action == "prove":
+        ev_kind = ""
+        ev_ref = ""
+        if opts.walkthrough:
+            ev_kind, ev_ref = "walkthrough", opts.walkthrough
+        elif opts.visual:
+            ev_kind, ev_ref = "visual", opts.visual
+        elif opts.receipt:
+            ev_kind, ev_ref = "receipt", opts.receipt
+        elif opts.manual:
+            ev_kind, ev_ref = "manual", ""
+        else:
+            print("Provide one of --walkthrough, --visual, --receipt, or --manual.")
+            return 2
+        res = work.record_proof_attempt(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            criterion_codes=_split_csv(opts.ac),
+            evidence_kind=ev_kind,
+            evidence_ref=ev_ref,
+            candidate_sha=opts.candidate_sha,
+            deployed_frontend_sha=opts.deployed_frontend_sha,
+            deployed_backend_sha=opts.deployed_backend_sha,
+            deployment_id=opts.deployment_id,
+            environment=opts.env,
+            ok=not opts.fail,
+            note=opts.note,
+            allow_cross_thread=opts.allow_cross_thread,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            codes_s = ", ".join(cast(list[str], res.get("criterion_codes", [])))
+            passed = bool(res.get("passed", False))
+            tag = "OK" if passed else "FAIL"
+            print(
+                f"work prove ({res['work_id']} v{res['generation']}): {tag} "
+                f"[{ev_kind}:{ev_ref or 'manual'}] -> {codes_s}"
+            )
+        return 0 if bool(res.get("passed", False)) else 3
+
+    if action == "waive":
+        if opts.revoke:
+            res = work.revoke_waiver(config, ws, opts.revoke)
+            if as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Waiver {opts.revoke}: {'revoked' if res['revoked'] else 'not found / already revoked'}"
+                )
+            return 0 if res["revoked"] else 2
+        if not opts.ac or not opts.reason:
+            print(
+                "Provide --ac and --reason from a distinct approver thread (or --revoke <waiver_id>)."
+            )
+            return 2
+        ttl_s = locks.parse_ttl_seconds(opts.ttl)
+        res = work.grant_waiver(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            criterion_code=opts.ac,
+            approved_by=opts.approved_by,
+            reason=opts.reason,
+            ttl_seconds=ttl_s,
+            allow_cross_thread=opts.allow_cross_thread,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(
+                f"Granted waiver {res['waiver_id']} for {res['work_id']} v{res['generation']} "
+                f"{res['criterion_code']} (approved_by={res['approved_by']})"
+            )
+        return 0
+
+    if action == "context":
+        ctx = context_pack.build_work_context(
+            config,
+            ws,
+            actor,
+            raw_targets=opts.targets,
+            route_filter=opts.route,
+            work_id=opts.work_id,
+            include_remote_specs=opts.remote_specs,
+            full=opts.full,
+        )
+        if as_json:
+            print(json.dumps(ctx, indent=2))
+        else:
+            print(
+                context_pack.format_work_context_text(
+                    ctx, max_chars=24_000 if opts.full else 9000
+                )
+            )
+        return 0
+
+    if action == "handoff":
+        ho = context_pack.build_work_handoff(
+            config,
+            ws,
+            actor,
+            work_id=opts.work_id,
+            raw_targets=_split_csv(opts.files),
+            ruleset=ruleset,
+        )
+        if as_json:
+            print(json.dumps(ho, indent=2))
+        else:
+            print(ho["markdown"])
+        return 0 if ho["ok"] else 3
+
     if action == "submit":
         res = work.submit_work(
             config,
@@ -1234,6 +1714,10 @@ def run_work(argv: Sequence[str]) -> int:
             reviewer_model=opts.reviewer_model,
             note=opts.note,
             strict=opts.strict,
+            require_proof=opts.require_proof,
+            require_walkthrough=opts.require_walkthrough,
+            require_evaluator=opts.require_evaluator,
+            allow_cross_thread=opts.allow_cross_thread,
             publish_comment=not opts.no_comment,
             ruleset=ruleset,
         )
@@ -1265,6 +1749,10 @@ def run_work(argv: Sequence[str]) -> int:
                         f"  [{fail['rule']}] {fail['path']}:{fail['line']} — {fail['message']}\n"
                         f"    fix: {fail['fix']}"
                     )
+                cd = cast(dict[str, Any] | None, res.get("decision"))
+                if cd is not None:
+                    for reason in cast(list[str], cd.get("reasons", [])):
+                        print(f"  [proof] {reason}")
         return 0 if res["ok"] else 3
 
     if action in ("land", "done"):
@@ -1274,6 +1762,16 @@ def run_work(argv: Sequence[str]) -> int:
             "note": opts.note,
             "transition": opts.transition,
             "release_resources": not opts.keep_resources,
+            "require_proof": opts.require_proof,
+            "require_walkthrough": opts.require_walkthrough,
+            "require_evaluator": opts.require_evaluator,
+            "expected_environment": opts.expected_environment,
+            "expected_frontend_sha": opts.expected_frontend_sha,
+            "expected_backend_sha": opts.expected_backend_sha,
+            "expected_deployment_id": opts.expected_deployment_id,
+            "unverified_close": opts.unverified_close,
+            "unverified_reason": opts.unverified_reason,
+            "allow_cross_thread": opts.allow_cross_thread,
             "ruleset": ruleset,
         }
         if action == "land":
@@ -1282,17 +1780,31 @@ def run_work(argv: Sequence[str]) -> int:
         if as_json:
             print(json.dumps(res, indent=2))
         else:
-            rel = res["released"]
-            tr = (
-                f", transition={res['transitioned_to']}"
-                if res.get("transitioned_to")
-                else ""
-            )
-            print(
-                f"work {action} ({res['work_id']}): OK{tr} "
-                f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
-            )
-        return 0
+            if not res.get("ok", True):
+                print(f"work {action} ({res.get('work_id', '')}): BLOCKED")
+                blk_reasons = list(cast(list[str], res.get("reasons", [])))
+                if not blk_reasons:
+                    dec = cast(dict[str, Any], res.get("decision") or {})
+                    blk_reasons = list(cast(list[str], dec.get("reasons", [])))
+                for reason in blk_reasons:
+                    print(f"  - {reason}")
+            else:
+                rel = res["released"]
+                tr = (
+                    f", transition={res['transitioned_to']}"
+                    if res.get("transitioned_to")
+                    else ""
+                )
+                cert_s = (
+                    " [CLOSED-UNVERIFIED]"
+                    if res.get("unverified_close")
+                    else (" [CERTIFIED]" if res.get("certified") else "")
+                )
+                print(
+                    f"work {action} ({res['work_id']}): OK{cert_s}{tr} "
+                    f"[released: claims={rel['radar_claims']}, locks={rel['locks']}, migrations={rel['migrations']}]"
+                )
+        return 0 if res.get("ok", True) else 3
 
     if action == "sync":
         res = work.sync_work(
@@ -1447,9 +1959,9 @@ def run_consult(argv: Sequence[str]) -> int:
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
         "--mode",
-        choices=("review", "second-opinion"),
+        choices=("review", "second-opinion", "evaluate"),
         default="review",
-        help="Consult mode (default: review).",
+        help="Consult mode (default: review; use 'evaluate' for independent walkthrough certification).",
     )
     cli.add_argument(
         "--topic", default="", help="Short focus question or stuck symptom."
@@ -1471,6 +1983,11 @@ def run_consult(argv: Sequence[str]) -> int:
         help="Override detected author provider (antigravity, codex, claudeAgent).",
     )
     cli.add_argument(
+        "--author-model",
+        default="",
+        help="Optional author model ID (used for family provenance checks on multi-model hosts).",
+    )
+    cli.add_argument(
         "--prefer-provider",
         default="",
         help="Prefer a specific opposite provider when allowed by workspace policy.",
@@ -1486,6 +2003,16 @@ def run_consult(argv: Sequence[str]) -> int:
         help="Specific Visual Proof Receipt ID (vis-...) to attach to the multimodal review brief.",
     )
     cli.add_argument(
+        "--walkthrough-receipt",
+        default="",
+        help="Specific Walkthrough Proof Receipt ID (wt-...) for --mode evaluate.",
+    )
+    cli.add_argument(
+        "--work-id",
+        default="",
+        help="Optional work item ID whose contract & references ground the review/evaluation.",
+    )
+    cli.add_argument(
         "--screenshots",
         action="append",
         help="Additional PNG screenshot path(s) to include in the multimodal review brief (repeatable or comma-separated).",
@@ -1498,6 +2025,11 @@ def run_consult(argv: Sequence[str]) -> int:
     )
     cli.add_argument("--reviewer-provider", default="")
     cli.add_argument("--reviewer-model", default="")
+    cli.add_argument("--author-thread", default="")
+    cli.add_argument("--reviewer-thread", default="")
+    cli.add_argument("--reviewer-run-id", default="")
+    cli.add_argument("--dispatch-id", default="")
+    cli.add_argument("--require-independent", action="store_true")
     cli.add_argument("--summary", default="")
     cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
@@ -1521,11 +2053,25 @@ def run_consult(argv: Sequence[str]) -> int:
             reviewer_model=opts.reviewer_model,
             verdict=opts.record_verdict,
             summary=opts.summary,
+            author_thread=opts.author_thread,
+            reviewer_thread=opts.reviewer_thread,
+            reviewer_run_id=opts.reviewer_run_id,
+            dispatch_id=opts.dispatch_id,
+            require_independent=opts.require_independent,
         )
         if opts.json:
             print(json.dumps(rec, indent=2))
         else:
-            cross = "cross-provider" if rec["cross_provider"] else "SAME-PROVIDER"
+            if rec["cross_provider"]:
+                cross = "cross-provider"
+            elif (
+                rec["author_provider"]
+                and rec["reviewer_provider"]
+                and rec["author_provider"] != rec["reviewer_provider"]
+            ):
+                cross = "advisory/unassigned"
+            else:
+                cross = "SAME-PROVIDER"
             print(
                 f"Recorded review {rec['review_id']} ({rec['verdict']}, {cross}: "
                 f"author={rec['author_provider']} -> reviewer={rec['reviewer_provider']})"
@@ -1555,8 +2101,11 @@ def run_consult(argv: Sequence[str]) -> int:
         raw_paths=opts.paths,
         mode=opts.mode,
         author_provider=opts.author_provider,
+        author_model=opts.author_model,
         prefer_provider=opts.prefer_provider,
         visual_receipt_id=opts.visual_receipt,
+        walkthrough_receipt_id=opts.walkthrough_receipt,
+        work_id=opts.work_id,
         include_visual=True,
         force_visual=opts.visual,
         screenshot_paths=_split_csv(opts.screenshots),
@@ -1572,6 +2121,10 @@ def run_consult(argv: Sequence[str]) -> int:
             f"author={sel['author_provider']} -> reviewer={sel['reviewer_provider']} "
             f"({sel['reviewer_model']}, policy={sel['policy_source']})"
         )
+        if packet.get("dispatch_id"):
+            print(f"  Dispatch ID: {packet['dispatch_id']}")
+        if packet.get("walkthrough_receipt_id"):
+            print(f"  Walkthrough: {packet['walkthrough_receipt_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
         if packet["high_risk_paths"]:
@@ -1801,12 +2354,18 @@ def run_ui(argv: Sequence[str]) -> int:
     st_p = sub.add_parser(
         "status",
         parents=[sub_common],
-        help="Inspect the latest Visual Proof Receipt for the workspace or tree SHA.",
+        help="Inspect the latest Visual or Walkthrough Proof Receipt for the workspace or tree SHA.",
     )
     st_p.add_argument("--tree-sha", default="", help="Specific git tree SHA.")
     st_p.add_argument(
-        "--receipt", default="", help="Specific visual receipt ID (vis-...)."
+        "--receipt", default="", help="Specific receipt ID (vis-... or wt-...)."
     )
+    st_p.add_argument(
+        "--walkthrough",
+        action="store_true",
+        help="Inspect latest walkthrough receipt instead of visual receipt.",
+    )
+    st_p.add_argument("--work", dest="work_id", default="", help="Filter by work ID.")
 
     rec_p = sub.add_parser(
         "record",
@@ -1824,7 +2383,73 @@ def run_ui(argv: Sequence[str]) -> int:
     rec_p.add_argument(
         "--author-provider", default="", help="Optional author provider override."
     )
+    rec_p.add_argument("--reviewer-thread", default="")
+    rec_p.add_argument("--reviewer-run-id", default="")
+    rec_p.add_argument("--dispatch-id", default="")
+    rec_p.add_argument("--require-independent", action="store_true")
     rec_p.add_argument("--summary", default="", help="Concise visual review summary.")
+
+    wt_p = sub.add_parser(
+        "walkthrough",
+        parents=[sub_common],
+        help="Run a trusted sandboxed live Chrome walkthrough with deployment binding and typed assertions.",
+    )
+    wt_p.add_argument(
+        "paths", nargs="*", help="Optional changed paths for tree-SHA binding."
+    )
+    wt_p.add_argument("--url", dest="base_url", default="", help="Base app URL.")
+    wt_p.add_argument(
+        "--routes",
+        action="append",
+        help="Bare route(s) to visit if --flow is omitted (repeatable or comma-separated).",
+    )
+    wt_p.add_argument(
+        "--flow",
+        type=Path,
+        default=None,
+        help="JSON flow file defining steps, observations, and typed assertions.",
+    )
+    wt_p.add_argument(
+        "--work", dest="work_id", default="", help="Work item ID to bind."
+    )
+    wt_p.add_argument("--contract-gen", type=int, default=0)
+    wt_p.add_argument("--env", dest="environment", default="local")
+    wt_p.add_argument("--version-url", default="")
+    wt_p.add_argument("--expected-frontend-sha", default="")
+    wt_p.add_argument("--expected-backend-sha", default="")
+    wt_p.add_argument("--expected-deployment-id", default="")
+    wt_p.add_argument("--role", dest="effective_role", default="")
+    wt_p.add_argument("--viewport", default="1440x900")
+    wt_p.add_argument("--storage-state", default="")
+    wt_p.add_argument("--wait-ms", type=int, default=None)
+    wt_p.add_argument("--headed", action="store_true")
+    wt_p.add_argument("--timeout", type=int, default=30)
+
+    rwt_p = sub.add_parser(
+        "record-walkthrough",
+        parents=[sub_common],
+        help="Record an independent evaluator verdict (`pass` | `fail`) on a Walkthrough Proof Receipt.",
+    )
+    rwt_p.add_argument(
+        "--receipt", required=True, help="Walkthrough receipt ID (wt-...)."
+    )
+    rwt_p.add_argument("--verdict", required=True, choices=("pass", "fail"))
+    rwt_p.add_argument(
+        "--reviewer",
+        required=True,
+        help="Evaluator provider (codex, claudeAgent, antigravity).",
+    )
+    rwt_p.add_argument("--model", default="")
+    rwt_p.add_argument("--author-provider", default="")
+    rwt_p.add_argument("--reviewer-thread", default="")
+    rwt_p.add_argument("--reviewer-run-id", default="")
+    rwt_p.add_argument("--dispatch-id", default="")
+    rwt_p.add_argument(
+        "--allow-same-actor",
+        action="store_true",
+        help="Disable independent-actor enforcement (not eligible for certified pass).",
+    )
+    rwt_p.add_argument("--summary", default="")
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
@@ -1935,8 +2560,104 @@ def run_ui(argv: Sequence[str]) -> int:
             print(ui_proof.format_visual_receipt_text(res["receipt"]))
         return 0
 
+    if action == "walkthrough":
+        author = consult.detect_author_provider()
+        flow_doc: dict[str, Any] = {}
+        if opts.flow is not None:
+            if not opts.flow.is_file():
+                print(f"Walkthrough flow file not found: {opts.flow}")
+                return 2
+            raw_flow = json.loads(opts.flow.read_text(encoding="utf-8"))
+            if isinstance(raw_flow, dict):
+                flow_doc = cast(dict[str, Any], raw_flow)
+        res = ui_proof.capture_walkthrough_proof(
+            config,
+            ws,
+            actor,
+            base_url=opts.base_url or str(flow_doc.get("base_url") or ""),
+            steps_spec=cast(list[dict[str, Any]], flow_doc.get("steps") or []),
+            routes_list=_split_csv(opts.routes)
+            or cast(list[str], flow_doc.get("routes") or []),
+            observations_spec=cast(
+                list[dict[str, Any]], flow_doc.get("observations") or []
+            ),
+            assertions_spec=cast(
+                list[dict[str, Any]], flow_doc.get("assertions") or []
+            ),
+            work_id=opts.work_id or str(flow_doc.get("work_id") or ""),
+            contract_gen=opts.contract_gen,
+            environment=opts.environment
+            if opts.environment != "local"
+            else str(flow_doc.get("environment") or "local"),
+            expected_frontend_sha=opts.expected_frontend_sha,
+            expected_backend_sha=opts.expected_backend_sha,
+            expected_deployment_id=opts.expected_deployment_id,
+            effective_role=opts.effective_role or str(flow_doc.get("role") or ""),
+            version_url=opts.version_url or str(flow_doc.get("version_url") or ""),
+            viewport=opts.viewport or str(flow_doc.get("viewport") or "1440x900"),
+            storage_state=opts.storage_state,
+            raw_paths=opts.paths,
+            repo_filter=repo_rel,
+            wait_ms=opts.wait_ms,
+            headed=opts.headed,
+            timeout_s=opts.timeout,
+            author_provider=author,
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(ui_proof.format_walkthrough_receipt_text(res["receipt"]))
+        return 0 if res["ok"] else 3
+
+    if action == "record-walkthrough":
+        author = (
+            consult.normalize_provider(opts.author_provider)
+            if opts.author_provider.strip()
+            else ""
+        )
+        reviewer = consult.normalize_provider(opts.reviewer)
+        updated = receipts.record_walkthrough_review(
+            config,
+            ws,
+            walkthrough_id=opts.receipt,
+            verdict=opts.verdict,
+            reviewer_provider=reviewer,
+            reviewer_model=opts.model,
+            author_provider=author,
+            reviewer_thread=opts.reviewer_thread or actor.thread_id,
+            reviewer_run_id=opts.reviewer_run_id,
+            caller_thread=actor.thread_id,
+            caller_provider=actor.provider,
+            dispatch_id=opts.dispatch_id,
+            summary=opts.summary,
+            require_independent=not opts.allow_same_actor,
+        )
+        telemetry.record(
+            config,
+            ws,
+            actor,
+            "ui_walkthrough_review",
+            ok=(opts.verdict == "pass"),
+            meta={
+                "walkthrough_id": updated["walkthrough_id"],
+                "verdict": opts.verdict,
+                "author_provider": updated["author_provider"],
+                "reviewer_provider": updated["reviewer_provider"],
+                "cross_provider": updated["cross_provider"],
+            },
+        )
+        if as_json:
+            print(json.dumps(updated, indent=2))
+        else:
+            print(ui_proof.format_walkthrough_receipt_text(updated))
+        return 0 if opts.verdict == "pass" else 3
+
     if action == "record":
-        author = consult.detect_author_provider(explicit=opts.author_provider)
+        author = (
+            consult.normalize_provider(opts.author_provider)
+            if opts.author_provider.strip()
+            else ""
+        )
         reviewer = consult.normalize_provider(opts.reviewer)
         updated = receipts.record_visual_review(
             config,
@@ -1946,6 +2667,12 @@ def run_ui(argv: Sequence[str]) -> int:
             reviewer_provider=reviewer,
             reviewer_model=opts.model,
             author_provider=author,
+            reviewer_thread=opts.reviewer_thread or actor.thread_id,
+            reviewer_run_id=opts.reviewer_run_id,
+            caller_thread=actor.thread_id,
+            caller_provider=actor.provider,
+            dispatch_id=opts.dispatch_id,
+            require_independent=opts.require_independent,
             summary=opts.summary,
         )
         telemetry.record(
@@ -1969,12 +2696,28 @@ def run_ui(argv: Sequence[str]) -> int:
         return 0 if opts.verdict == "pass" else 3
 
     # status
+    rcpt_arg = str(getattr(opts, "receipt", "") or "")
+    if getattr(opts, "walkthrough", False) or rcpt_arg.startswith("wt-"):
+        wrec = receipts.latest_walkthrough_receipt(
+            config,
+            ws,
+            repo=repo_rel,
+            tree_sha=getattr(opts, "tree_sha", ""),
+            work_id=getattr(opts, "work_id", ""),
+            walkthrough_id=rcpt_arg,
+        )
+        if as_json:
+            print(json.dumps({"workspace": str(ws), "receipt": wrec}, indent=2))
+        else:
+            print(ui_proof.format_walkthrough_receipt_text(wrec))
+        return 0
+
     rec = receipts.latest_visual_receipt(
         config,
         ws,
         repo=repo_rel,
         tree_sha=getattr(opts, "tree_sha", ""),
-        visual_id=getattr(opts, "receipt", ""),
+        visual_id=rcpt_arg,
     )
     if as_json:
         print(json.dumps({"workspace": str(ws), "receipt": rec}, indent=2))

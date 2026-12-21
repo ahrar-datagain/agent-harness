@@ -32,8 +32,9 @@ import tomllib
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, NoReturn, cast
 from urllib.parse import urlparse
 
 from harness_core import (
@@ -104,6 +105,8 @@ _DEFAULT_AUTH_PATTERNS: Final[tuple[str, ...]] = (
 class UiPolicy:
     require_visual_proof: bool = False
     require_visual_review: bool = False
+    require_walkthrough: bool = False
+    require_evaluator: bool = False
     base_url: str = ""
     storage_state: str = ""
     spec_storage_state: str = ""
@@ -111,6 +114,12 @@ class UiPolicy:
     has_explicit_viewports: bool = False
     route_specs: tuple[tuple[str, str], ...] = ()
     ignore_routes: tuple[str, ...] = ()
+    allowed_origins: tuple[str, ...] = ()
+    version_url: str = ""
+    frontend_sha_field: str = "frontend_sha"
+    backend_sha_field: str = "backend_sha"
+    deployment_id_field: str = "deployment_id"
+    assertions: tuple[dict[str, Any], ...] = ()
     wait_ms: int = 800
     max_console_errors: int = 0
     auth_path_patterns: tuple[str, ...] = _DEFAULT_AUTH_PATTERNS
@@ -164,6 +173,11 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
         raise HarnessError(
             "invalid_http_url",
             detail={"field": field, "url": cleaned[:160]},
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise HarnessError(
+            "invalid_http_url",
+            detail={"field": field, "reason": "userinfo_not_allowed"},
         )
     if host in _BLOCKED_METADATA_HOSTS:
         raise HarnessError("invalid_http_url", detail={"field": field, "host": host})
@@ -247,9 +261,23 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
             if isinstance(max_ce_raw, (int, float))
             else 0
         )
+        allowed_origins: list[str] = []
+        raw_ao = ui.get("allowed_origins")
+        if isinstance(raw_ao, list):
+            for item in cast(list[Any], raw_ao):
+                if isinstance(item, str) and item.strip():
+                    allowed_origins.append(item.strip())
+        assertions_list: list[dict[str, Any]] = []
+        raw_as = ui.get("assertions")
+        if isinstance(raw_as, list):
+            for item in cast(list[Any], raw_as):
+                if isinstance(item, dict):
+                    assertions_list.append(dict(cast(dict[str, Any], item)))
         return UiPolicy(
             require_visual_proof=bool(ui.get("require_visual_proof", False)),
             require_visual_review=bool(ui.get("require_visual_review", False)),
+            require_walkthrough=bool(ui.get("require_walkthrough", False)),
+            require_evaluator=bool(ui.get("require_evaluator", False)),
             base_url=str(ui.get("base_url") or "").strip(),
             storage_state=str(ui.get("storage_state") or "").strip(),
             spec_storage_state=str(ui.get("spec_storage_state") or "").strip(),
@@ -257,6 +285,16 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
             has_explicit_viewports=bool(vps),
             route_specs=tuple(route_specs_list),
             ignore_routes=tuple(ignore_list),
+            allowed_origins=tuple(allowed_origins),
+            version_url=str(ui.get("version_url") or "").strip(),
+            frontend_sha_field=str(
+                ui.get("frontend_sha_field") or "frontend_sha"
+            ).strip(),
+            backend_sha_field=str(ui.get("backend_sha_field") or "backend_sha").strip(),
+            deployment_id_field=str(
+                ui.get("deployment_id_field") or "deployment_id"
+            ).strip(),
+            assertions=tuple(assertions_list),
             wait_ms=wait_ms,
             max_console_errors=max_ce,
             auth_path_patterns=tuple(auth_pats)
@@ -686,57 +724,81 @@ def discover_design_specs(
     routes_list: Sequence[str] = (),
     ticket_key: str = "",
     query: str = "",
+    include_remote: bool = True,
     binary: str | None = None,
 ) -> dict[str, Any]:
-    """Discover Colophon design prototypes/specs matching routes, workspace config, or a ticket."""
+    """Discover Colophon design prototypes/specs — resolving statically configured specs FIRST before remote CLI calls."""
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     configured = policy.route_specs_map()
 
-    colophon_sites: list[dict[str, str]] = []
-    colophon_available = False
-    colophon_error = ""
-    try:
-        status = colophon_tickets.whoami(binary=binary)
-        if status.authenticated:
-            colophon_available = True
-            colophon_sites = colophon_tickets.list_sites(binary=binary)
-        else:
-            colophon_error = status.reason or "not signed in"
-    except HarnessError as exc:
-        colophon_error = exc.code
-
-    site_by_slug = {s["slug"]: s for s in colophon_sites}
     specs: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
-
-    # 1. Explicit `.harness.toml` `[ui].route_specs` mappings
     norm_routes = [normalize_route(r) for r in routes_list if r.strip()]
+    unresolved_slugs: list[tuple[str, str]] = []
+    covered_routes: set[str] = set()
+
+    # 1. Resolve statically configured HTTP(S) `.harness.toml` `[ui].route_specs` FIRST (zero external CLI calls!).
     for r_key, target in configured.items():
         if norm_routes and r_key not in norm_routes:
             continue
-        url = target
-        slug = ""
-        visibility = "configured"
-        if not target.startswith(("http://", "https://")):
-            slug = target
-            matched_site = site_by_slug.get(slug)
-            if matched_site:
-                url = matched_site["url"]
-                visibility = matched_site["visibility"]
+        if target.startswith(("http://", "https://")):
+            if target not in seen_urls:
+                seen_urls.add(target)
+                specs.append(
+                    {
+                        "route": r_key,
+                        "slug": "",
+                        "url": target,
+                        "visibility": "configured",
+                        "source": "workspace_config",
+                    }
+                )
+            covered_routes.add(r_key)
+        else:
+            unresolved_slugs.append((r_key, target))
+
+    needs_remote = bool(
+        include_remote
+        and (
+            unresolved_slugs
+            or ticket_key.strip()
+            or query.strip()
+            or (norm_routes and any(r not in covered_routes for r in norm_routes))
+            or (not norm_routes and not specs)
+        )
+    )
+
+    colophon_sites: list[dict[str, str]] = []
+    colophon_available = False
+    colophon_error = ""
+    if needs_remote:
+        try:
+            status = colophon_tickets.whoami(binary=binary)
+            if status.authenticated:
+                colophon_available = True
+                colophon_sites = colophon_tickets.list_sites(binary=binary)
             else:
-                continue
-        if url not in seen_urls:
-            seen_urls.add(url)
-            specs.append(
-                {
-                    "route": r_key,
-                    "slug": slug,
-                    "url": url,
-                    "visibility": visibility,
-                    "source": "workspace_config",
-                }
-            )
+                colophon_error = status.reason or "not signed in"
+        except HarnessError as exc:
+            colophon_error = exc.code
+
+    site_by_slug = {s["slug"]: s for s in colophon_sites}
+    for r_key, slug in unresolved_slugs:
+        matched_site = site_by_slug.get(slug)
+        if matched_site:
+            url = matched_site["url"]
+            if url not in seen_urls:
+                seen_urls.add(url)
+                specs.append(
+                    {
+                        "route": r_key,
+                        "slug": slug,
+                        "url": url,
+                        "visibility": matched_site["visibility"],
+                        "source": "workspace_config",
+                    }
+                )
 
     # 2. Ticket context URLs (`colophon context view <KEY>`)
     if ticket_key.strip() and colophon_available:
@@ -838,17 +900,50 @@ def discover_design_specs(
     }
 
 
-def probe_browser_runtime(workspace: Path | None = None) -> dict[str, Any]:
-    """Detect available Node, Playwright module, and host Chrome/Chromium executable."""
+def probe_browser_runtime(
+    workspace: Path | None = None,
+    *,
+    trusted_only: bool = True,
+) -> dict[str, Any]:
+    """Detect available Node, trusted Playwright module (system-first, never executing untrusted workspace JS by default), and host Chrome/Chromium."""
     node_bin = shutil.which("node") or ""
     pw_module = ""
+    pw_trusted = False
     env_pw = os.environ.get("HARNESS_PLAYWRIGHT_MODULE", "").strip()
-    pw_candidates: list[Path] = []
+    ws_resolved = workspace.resolve() if workspace is not None else None
+    home = Path.home()
+
+    def _is_inside_workspace(cand: Path) -> bool:
+        if ws_resolved is None:
+            return False
+        try:
+            cand.resolve().relative_to(ws_resolved)
+            return True
+        except ValueError:
+            return False
+
+    trusted_candidates: list[Path] = []
     if env_pw:
-        pw_candidates.append(Path(env_pw))
-    if workspace is not None:
-        ws = workspace.resolve()
-        search_roots = [ws, *radar.discover_repos(ws)]
+        ep = Path(env_pw)
+        if not trusted_only or not _is_inside_workspace(ep):
+            trusted_candidates.append(ep)
+    trusted_candidates.extend(
+        [
+            home / ".local/lib/node_modules/agent-browser/node_modules/playwright-core",
+            home / ".local/lib/node_modules/playwright-core",
+            home / ".local/lib/node_modules/playwright",
+            Path("/usr/local/lib/node_modules/playwright-core"),
+            Path("/usr/lib/node_modules/playwright-core"),
+        ]
+    )
+    for cand in trusted_candidates:
+        if cand.exists() and (cand / "package.json").is_file():
+            pw_module = str(cand.resolve())
+            pw_trusted = not _is_inside_workspace(cand)
+            break
+
+    if not pw_module and not trusted_only and ws_resolved is not None:
+        search_roots = [ws_resolved, *radar.discover_repos(ws_resolved)]
         for root in search_roots:
             for sub in (
                 "node_modules/playwright-core",
@@ -858,21 +953,13 @@ def probe_browser_runtime(workspace: Path | None = None) -> dict[str, Any]:
                 "apps/web/node_modules/playwright-core",
                 "apps/web/node_modules/playwright",
             ):
-                pw_candidates.append(root / sub)
-    home = Path.home()
-    pw_candidates.extend(
-        [
-            home / ".local/lib/node_modules/agent-browser/node_modules/playwright-core",
-            home / ".local/lib/node_modules/playwright-core",
-            home / ".local/lib/node_modules/playwright",
-            Path("/usr/local/lib/node_modules/playwright-core"),
-            Path("/usr/lib/node_modules/playwright-core"),
-        ]
-    )
-    for cand in pw_candidates:
-        if cand.exists() and (cand / "package.json").is_file():
-            pw_module = str(cand.resolve())
-            break
+                cand = root / sub
+                if cand.exists() and (cand / "package.json").is_file():
+                    pw_module = str(cand.resolve())
+                    pw_trusted = False
+                    break
+            if pw_module:
+                break
 
     chrome_bin = ""
     env_chrome = os.environ.get("HARNESS_CHROME_BIN", "").strip()
@@ -897,17 +984,17 @@ def probe_browser_runtime(workspace: Path | None = None) -> dict[str, Any]:
             if found:
                 chrome_bin = found
                 break
-
-    ready = bool(node_bin and pw_module)
+    ready = bool(node_bin and pw_module and chrome_bin)
     return {
         "ready": ready,
         "node": node_bin,
         "playwright_module": pw_module,
+        "playwright_trusted": pw_trusted,
         "chrome_executable": chrome_bin,
         "reason": (
             ""
             if ready
-            else "Missing Node.js or playwright-core (install playwright-core in workspace or set HARNESS_PLAYWRIGHT_MODULE)."
+            else "Missing Node.js, trusted playwright-core, or host Chrome/Chromium."
         ),
     }
 
@@ -1052,6 +1139,7 @@ function parseIpv6ToHextets(addr) {
 function isBlockedRequestUrl(rawUrl, isNavigation) {
   let u;
   try { u = new URL(rawUrl); } catch (_) { return true; }
+  if (u.username || u.password) return true;
   if (u.protocol === 'data:' || u.protocol === 'blob:') {
     // Allow inline data/blob subresources (fonts/images), NEVER document navigations!
     return Boolean(isNavigation);
@@ -1127,7 +1215,16 @@ async function installNetworkGuard(context) {
       browserServer = await chromium.launchServer(launchOpts);
       const bProc = typeof browserServer.process === 'function' ? browserServer.process() : null;
       if (bProc && bProc.pid && cfg.pid_file) {
-        fs.writeFileSync(cfg.pid_file, String(bProc.pid), { mode: 0o600 });
+        let startTok = '';
+        try {
+          const statRaw = fs.readFileSync(`/proc/${bProc.pid}/stat`, 'utf8');
+          const rp = statRaw.lastIndexOf(')');
+          if (rp > 0) {
+            const fields = statRaw.slice(rp + 2).trim().split(/\s+/);
+            if (fields.length >= 20) startTok = fields[19];
+          }
+        } catch (_) {}
+        fs.writeFileSync(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid), { mode: 0o600 });
       }
       browser = await chromium.connect(browserServer.wsEndpoint());
     } else {
@@ -1136,7 +1233,7 @@ async function installNetworkGuard(context) {
 
     for (const vp of cfg.viewports) {
       const vpLabel = `${vp.width}x${vp.height}`;
-      const ctxOpts = { viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 };
+      const ctxOpts = { viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, serviceWorkers: 'block' };
       if (cfg.storage_state) {
         ctxOpts.storageState = cfg.storage_state;
       }
@@ -1145,6 +1242,9 @@ async function installNetworkGuard(context) {
         context = await browser.newContext(ctxOpts);
         await installNetworkGuard(context);
         const page = await context.newPage();
+        if (typeof page.on === 'function') {
+          page.on('popup', (p) => { if (p && typeof p.close === 'function') p.close().catch(() => {}); });
+        }
 
         for (const item of cfg.targets) {
           const consoleErrors = [];
@@ -1264,7 +1364,7 @@ async function installNetworkGuard(context) {
             if (!(cacheKey in specCache)) {
               let specCtx;
               try {
-                const sOpts = { viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 };
+                const sOpts = { viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, serviceWorkers: 'block' };
                 if (cfg.spec_storage_state) sOpts.storageState = cfg.spec_storage_state;
                 specCtx = await browser.newContext(sOpts);
                 await installNetworkGuard(specCtx);
@@ -2052,6 +2152,7 @@ def evaluate_visual_gate(
 
     impact = analyze_ui_impact(ws, changed_files, repo_filter=repo_key, ref=ref)
     default_routes = cast(list[str], impact["default_capture_routes"])
+    dynamic_routes = cast(list[str], impact["dynamic_routes"])
     traps = cast(list[dict[str, Any]], impact["default_view_traps"])
     ui_changed = cast(list[str], impact["ui_files_changed"])
 
@@ -2060,19 +2161,39 @@ def evaluate_visual_gate(
         if tree_sha
         else None
     )
-    # A recorded `fail` visual review verdict ALWAYS blocks even for dynamic-only UI changes!
+    sticky_rej = (
+        receipts.latest_rejected_visual_receipt(
+            config, ws, repo=repo_key, tree_sha=tree_sha
+        )
+        if tree_sha
+        else None
+    )
+    # A recorded `fail` visual review verdict ALWAYS blocks (including sticky across re-captures on
+    # the exact same `(repo, tree_sha)` until an authenticated independent pass clears it)!
+    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
+        config, ws, latest_any
+    )
     explicitly_rejected = bool(
-        latest_any is not None and latest_any.get("review_verdict") == "fail"
+        (latest_any is not None and latest_any.get("review_verdict") == "fail")
+        or (sticky_rej is not None and not latest_has_auth_pass)
+    )
+    needs_dynamic_proof = bool(
+        eff_require_visual and not default_routes and dynamic_routes
     )
 
-    if not default_routes and not traps and not explicitly_rejected:
+    if (
+        not default_routes
+        and not traps
+        and not explicitly_rejected
+        and not needs_dynamic_proof
+    ):
         return {
             "ui_touched": bool(ui_changed),
             "required": False,
             "ok": True,
             "affected_routes": impact["affected_routes"],
             "default_capture_routes": [],
-            "dynamic_routes": impact["dynamic_routes"],
+            "dynamic_routes": dynamic_routes,
             "default_view_traps": [],
             "visual_receipt": latest_any,
             "reasons": [],
@@ -2097,19 +2218,56 @@ def evaluate_visual_gate(
             repo=repo_key,
             tree_sha=tree_sha,
             required_routes=default_routes,
+            required_dynamic_routes=dynamic_routes,
             required_viewports=req_viewports,
             required_spec_routes=req_spec_routes,
             require_review=eff_require_review,
+            require_cross_provider=eff_require_review,
             now=now,
         )
     elif default_routes:
         reasons = ["Could not resolve git tree SHA to match a visual proof receipt."]
-    elif explicitly_rejected and latest_any is not None:
-        reasons = [
-            f"Visual receipt {latest_any['visual_id']} was rejected by reviewer "
-            f"({latest_any.get('reviewer_provider') or 'unknown'}): "
-            f"{latest_any.get('review_summary') or 'VISUAL_CHANGES_REQUESTED'}."
-        ]
+    elif needs_dynamic_proof:
+        # Dynamic-only UI changes MUST NOT fail open when visual proof is required:
+        # require fresh, valid concrete-route capture(s) matching the changed dynamic template(s)!
+        if tree_sha:
+            valid_receipt, dyn_reasons = receipts.lookup_fresh_visual_receipt(
+                config,
+                ws,
+                repo=repo_key,
+                tree_sha=tree_sha,
+                required_routes=(),
+                required_dynamic_routes=dynamic_routes,
+                required_viewports=req_viewports,
+                require_review=eff_require_review,
+                require_cross_provider=eff_require_review,
+                now=now,
+            )
+            if valid_receipt is None:
+                reasons = [
+                    f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) require explicit concrete visual proof: "
+                    + (
+                        dyn_reasons[0]
+                        if dyn_reasons
+                        else "capture a concrete route matching the dynamic template via `harness ui capture --routes ...`."
+                    )
+                ]
+        else:
+            reasons = [
+                f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."
+            ]
+    elif explicitly_rejected:
+        rej_src = (
+            latest_any
+            if (latest_any is not None and latest_any.get("review_verdict") == "fail")
+            else sticky_rej
+        )
+        if rej_src is not None:
+            reasons = [
+                f"Visual receipt {rej_src['visual_id']} was rejected by reviewer "
+                f"({rej_src.get('reviewer_provider') or 'unknown'}): "
+                f"{rej_src.get('review_summary') or 'VISUAL_CHANGES_REQUESTED'}."
+            ]
 
     warnings: list[str] = []
     visual_issues: list[dict[str, Any]] = []
@@ -2167,7 +2325,9 @@ def evaluate_visual_gate(
         )
 
     blocking = (
-        eff_require_visual and bool(default_routes) and valid_receipt is None
+        eff_require_visual
+        and (bool(default_routes) or bool(dynamic_routes))
+        and valid_receipt is None
     ) or explicitly_rejected
     return {
         "ui_touched": True,
@@ -2253,5 +2413,2209 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None) -> str:
         for shot in cast(list[dict[str, Any]], cap.get("screenshots", [])):
             lines.append(
                 f"      {shot['kind']}: {shot['path']} ({shot.get('width', 0)}x{shot.get('height', 0)}, sha256={str(shot.get('sha256', ''))[:12]})"
+            )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Typed Unit-Aware Assertion Engine & Trusted Live QA Walkthrough Producer
+# ---------------------------------------------------------------------------
+
+_MAX_WALKTHROUGH_STEPS: Final = 20
+_MAX_OBSERVATION_RESPONSE_BYTES: Final = 512 * 1024  # 512 KiB per response
+_MAX_OBSERVATION_STRING_LEN: Final = 120
+_VALID_WALKTHROUGH_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"goto", "click", "fill", "select", "reload", "wait", "dom_check"}
+)
+_VALID_ASSERTION_KINDS: Final[frozenset[str]] = frozenset(
+    {
+        "equals",
+        "range",
+        "sum",
+        "partition",
+        "dom_present",
+        "dom_absent",
+        "persisted_after_reload",
+        "permission_denied",
+        "independent_calc",
+    }
+)
+
+
+def _to_decimal(val: Any) -> Decimal | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, Decimal)):
+        d = Decimal(val)
+    elif isinstance(val, float):
+        if val != val or val in (float("inf"), float("-inf")):
+            return None
+        d = Decimal(str(val))
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            d = Decimal(s)
+        except InvalidOperation:
+            return None
+    else:
+        return None
+    if not d.is_finite():
+        return None
+    return d
+
+
+def _lookup_obs_field(
+    obs_by_name: Mapping[str, Mapping[str, Any]],
+    ref: str,
+    default_obs: str = "",
+) -> tuple[bool, Any, Mapping[str, Any] | None]:
+    """Resolve `obs_name.field_name` (or `field_name` with `default_obs`) inside declared observations."""
+    clean = ref.strip()
+    if not clean:
+        return (False, None, None)
+    if "." in clean:
+        obs_name, field_key = clean.split(".", 1)
+        obs = obs_by_name.get(obs_name)
+        if obs is None:
+            return (False, None, None)
+        fields = cast(Mapping[str, Any], obs.get("fields") or {})
+        if field_key in fields:
+            return (True, fields[field_key], obs)
+        if field_key == "status" and "status" in obs:
+            return (True, obs["status"], obs)
+        return (False, None, obs)
+    if default_obs and default_obs in obs_by_name:
+        obs = obs_by_name[default_obs]
+        fields = cast(Mapping[str, Any], obs.get("fields") or {})
+        if clean in fields:
+            return (True, fields[clean], obs)
+    for obs in obs_by_name.values():
+        fields = cast(Mapping[str, Any], obs.get("fields") or {})
+        if clean in fields:
+            return (True, fields[clean], obs)
+    return (False, None, None)
+
+
+def _check_unit_match(
+    spec: Mapping[str, Any],
+    obs: Mapping[str, Any] | None,
+) -> tuple[bool, str]:
+    expected_unit = str(spec.get("unit", "")).strip().lower()
+    if not expected_unit:
+        return (True, "")
+    if obs is None:
+        return (False, f"expected unit {expected_unit!r} but observation is missing")
+    obs_unit = str(obs.get("unit", "")).strip().lower()
+    unit_field = str(spec.get("unit_field", "")).strip()
+    if unit_field:
+        fields = cast(Mapping[str, Any], obs.get("fields") or {})
+        raw_uf = fields.get(unit_field)
+        obs_unit = str(raw_uf).strip().lower() if raw_uf is not None else ""
+    if not obs_unit:
+        return (
+            False,
+            f"unit mismatch: expected {expected_unit!r}, observed unit is unspecified",
+        )
+    if obs_unit != expected_unit:
+        return (
+            False,
+            f"unit mismatch: expected {expected_unit!r}, observed {obs_unit!r}",
+        )
+    return (True, "")
+
+
+def evaluate_typed_assertions(
+    assertions: Sequence[Mapping[str, Any]],
+    *,
+    steps: Sequence[Mapping[str, Any]],
+    observations: Sequence[Mapping[str, Any]],
+    base_url: str = "",
+) -> list[dict[str, Any]]:
+    """Evaluate typed, unit-aware assertions using exact Decimal arithmetic (zero `eval()`)."""
+    # Index latest observation per name (and phase-scoped snapshots for reload persistence).
+    obs_by_name: dict[str, dict[str, Any]] = {}
+    obs_before_reload: dict[str, dict[str, Any]] = {}
+    obs_after_reload: dict[str, dict[str, Any]] = {}
+    for obs in observations:
+        name = str(obs.get("name", "")).strip()
+        if not name:
+            continue
+        obs_dict = dict(obs)
+        obs_by_name[name] = obs_dict
+        phase = str(obs.get("phase", "")).strip().lower()
+        if phase == "before_reload":
+            obs_before_reload[name] = obs_dict
+        elif phase == "after_reload":
+            obs_after_reload[name] = obs_dict
+
+    results: list[dict[str, Any]] = []
+    for idx, raw in enumerate(assertions, start=1):
+        aid = str(raw.get("id") or f"AS-{idx}").strip()
+        kind = str(raw.get("kind", "")).strip().lower()
+        label = str(raw.get("label") or aid).strip()
+        unit = str(raw.get("unit", "")).strip()
+        default_obs = str(raw.get("observation", "")).strip()
+        raw_route = str(raw.get("route", "")).strip()
+        route_filter = normalize_route(raw_route) if raw_route else ""
+        bare_route_req = bool(route_filter) and not any(
+            ch in raw_route for ch in ("?", "#", ";")
+        )
+
+        def _step_matches_route(
+            st_obj: Mapping[str, Any],
+            _rf: str = route_filter,
+            _bare: bool = bare_route_req,
+        ) -> bool:
+            if not _rf:
+                return True
+            eff_route = receipts.verified_step_route(
+                st_obj, base_url=base_url, require_bare=_bare
+            )
+            if not eff_route:
+                return False
+            if "[" in _rf:
+                return receipts.dynamic_template_matches(_rf, eff_route)
+            return normalize_route(eff_route) == _rf
+
+        if kind not in _VALID_ASSERTION_KINDS:
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": False,
+                    "observed": {},
+                    "reason": f"Unsupported assertion kind {kind!r}.",
+                }
+            )
+            continue
+
+        if route_filter and not any(_step_matches_route(st) for st in steps):
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": False,
+                    "observed": {},
+                    "reason": f"No valid walkthrough step visited required route {route_filter}.",
+                }
+            )
+            continue
+
+        if kind == "partition":
+            total_ref = str(raw.get("total", "")).strip()
+            parts_refs = [
+                str(p).strip()
+                for p in cast(list[Any], raw.get("parts") or [])
+                if str(p).strip()
+            ]
+            allow_untracked = bool(raw.get("allow_untracked", False))
+            req_nonneg = bool(raw.get("require_nonnegative", True))
+            if not total_ref or not parts_refs:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": "Partition assertion requires `total` and non-empty `parts`.",
+                    }
+                )
+                continue
+            ok_t, raw_t, obs_t = _lookup_obs_field(obs_by_name, total_ref, default_obs)
+            dec_t = _to_decimal(raw_t) if ok_t else None
+            if dec_t is None:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {total_ref: raw_t if ok_t else None},
+                        "reason": f"Missing or non-numeric partition total `{total_ref}`.",
+                    }
+                )
+                continue
+            unit_ok, unit_err = _check_unit_match(raw, obs_t)
+            part_vals: dict[str, str] = {}
+            dec_parts: list[Decimal] = []
+            missing_parts: list[str] = []
+            unit_mismatch_reason = unit_err if not unit_ok else ""
+            seen_units: set[str] = set()
+            if obs_t is not None and str(obs_t.get("unit", "")).strip():
+                seen_units.add(str(obs_t.get("unit", "")).strip().lower())
+            for pr in parts_refs:
+                ok_p, raw_p, obs_p = _lookup_obs_field(obs_by_name, pr, default_obs)
+                dp = _to_decimal(raw_p) if ok_p else None
+                if dp is None:
+                    missing_parts.append(pr)
+                else:
+                    part_vals[pr] = str(dp)
+                    dec_parts.append(dp)
+                    if obs_p is not None and str(obs_p.get("unit", "")).strip():
+                        seen_units.add(str(obs_p.get("unit", "")).strip().lower())
+                    if not unit_mismatch_reason:
+                        p_u_ok, p_u_err = _check_unit_match(raw, obs_p)
+                        if not p_u_ok:
+                            unit_mismatch_reason = p_u_err
+            if not unit_mismatch_reason and len(seen_units) > 1:
+                unit_mismatch_reason = (
+                    f"unit mismatch across partition operands: {sorted(seen_units)}"
+                )
+            if missing_parts:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {"total": str(dec_t), "parts": part_vals},
+                        "reason": f"Missing or non-numeric partition part(s): {', '.join(missing_parts)}.",
+                    }
+                )
+                continue
+            if unit_mismatch_reason:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {"total": str(dec_t), "parts": part_vals},
+                        "reason": unit_mismatch_reason,
+                    }
+                )
+                continue
+            if req_nonneg and (dec_t < 0 or any(p < 0 for p in dec_parts)):
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {"total": str(dec_t), "parts": part_vals},
+                        "reason": "Negative value encountered where non-negative counts are required.",
+                    }
+                )
+                continue
+            part_sum = sum(dec_parts, Decimal(0))
+            passed = (part_sum <= dec_t) if allow_untracked else (part_sum == dec_t)
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": passed,
+                    "observed": {
+                        "total": str(dec_t),
+                        "parts_sum": str(part_sum),
+                        "parts": part_vals,
+                    },
+                    "reason": (
+                        ""
+                        if passed
+                        else f"Partition violation ({unit or 'items'}): sum(parts)={part_sum} "
+                        f"{'>' if allow_untracked else '!='} total={dec_t}."
+                    ),
+                }
+            )
+            continue
+
+        if kind == "sum":
+            fields_refs = [
+                str(p).strip()
+                for p in cast(list[Any], raw.get("fields") or [])
+                if str(p).strip()
+            ]
+            op = str(raw.get("op", "==")).strip()
+            target_ref = str(raw.get("target_field", "")).strip()
+            expected_raw = raw.get("expected")
+            req_nonneg = bool(raw.get("require_nonnegative", True))
+            if op not in ("==", "<=", ">=", "<", ">") or not fields_refs:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": "Sum assertion requires `fields` and valid `op` (==, <=, >=, <, >).",
+                    }
+                )
+                continue
+            vals: list[Decimal] = []
+            obs_map: dict[str, str] = {}
+            operand_obs: list[Mapping[str, Any] | None] = []
+            missing: list[str] = []
+            for fr in fields_refs:
+                ok_f, rv, ob = _lookup_obs_field(obs_by_name, fr, default_obs)
+                df = _to_decimal(rv) if ok_f else None
+                if df is None:
+                    missing.append(fr)
+                else:
+                    vals.append(df)
+                    obs_map[fr] = str(df)
+                    operand_obs.append(ob)
+            target_obs: Mapping[str, Any] | None = None
+            if target_ref:
+                ok_tgt, raw_tgt, target_obs = _lookup_obs_field(
+                    obs_by_name, target_ref, default_obs
+                )
+                tgt_dec = _to_decimal(raw_tgt) if ok_tgt else None
+            else:
+                tgt_dec = _to_decimal(expected_raw)
+            if missing or tgt_dec is None:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": obs_map,
+                        "reason": "Missing or non-numeric operand(s) in sum assertion.",
+                    }
+                )
+                continue
+            sum_unit_err = ""
+            sum_seen_units: set[str] = set()
+            check_obs_list = list(operand_obs)
+            if target_ref:
+                check_obs_list.append(target_obs)
+            for ob_item in check_obs_list:
+                if ob_item is not None and str(ob_item.get("unit", "")).strip():
+                    sum_seen_units.add(str(ob_item.get("unit", "")).strip().lower())
+                if not sum_unit_err:
+                    u_ok, u_err = _check_unit_match(raw, ob_item)
+                    if not u_ok:
+                        sum_unit_err = u_err
+            if not sum_unit_err and len(sum_seen_units) > 1:
+                sum_unit_err = (
+                    f"unit mismatch across sum operands: {sorted(sum_seen_units)}"
+                )
+            if sum_unit_err:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": obs_map,
+                        "reason": sum_unit_err,
+                    }
+                )
+                continue
+            if req_nonneg and any(v < 0 for v in vals):
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": obs_map,
+                        "reason": "Negative operand in non-negative sum assertion.",
+                    }
+                )
+                continue
+            total = sum(vals, Decimal(0))
+            cmp_map = {
+                "==": total == tgt_dec,
+                "<=": total <= tgt_dec,
+                ">=": total >= tgt_dec,
+                "<": total < tgt_dec,
+                ">": total > tgt_dec,
+            }
+            passed = cmp_map[op]
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": passed,
+                    "observed": {"sum": str(total), "target": str(tgt_dec), **obs_map},
+                    "reason": ""
+                    if passed
+                    else f"Sum check failed: {total} {op} {tgt_dec} is False.",
+                }
+            )
+            continue
+
+        if kind == "equals":
+            field_ref = str(raw.get("field", "")).strip()
+            expected_val = raw.get("expected")
+            ok_f, actual_val, ob = _lookup_obs_field(
+                obs_by_name, field_ref, default_obs
+            )
+            if not ok_f:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": f"Missing observation field `{field_ref}`.",
+                    }
+                )
+                continue
+            u_ok, u_err = _check_unit_match(raw, ob)
+            if not u_ok:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {field_ref: actual_val},
+                        "reason": u_err,
+                    }
+                )
+                continue
+            dec_a = _to_decimal(actual_val)
+            dec_e = _to_decimal(expected_val)
+            if dec_a is not None and dec_e is not None:
+                passed = dec_a == dec_e
+            else:
+                passed = actual_val == expected_val
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": passed,
+                    "observed": {field_ref: actual_val, "expected": expected_val},
+                    "reason": ""
+                    if passed
+                    else f"Expected {field_ref} == {expected_val!r}, observed {actual_val!r}.",
+                }
+            )
+            continue
+
+        if kind == "range":
+            field_ref = str(raw.get("field", "")).strip()
+            min_v = _to_decimal(raw.get("min")) if raw.get("min") is not None else None
+            max_v = _to_decimal(raw.get("max")) if raw.get("max") is not None else None
+            ok_f, actual_val, ob = _lookup_obs_field(
+                obs_by_name, field_ref, default_obs
+            )
+            dec_a = _to_decimal(actual_val) if ok_f else None
+            if dec_a is None or (min_v is None and max_v is None):
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {field_ref: actual_val if ok_f else None},
+                        "reason": f"Missing numeric field `{field_ref}` or min/max bounds.",
+                    }
+                )
+                continue
+            u_ok, u_err = _check_unit_match(raw, ob)
+            if not u_ok:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {field_ref: str(dec_a)},
+                        "reason": u_err,
+                    }
+                )
+                continue
+            passed = (min_v is None or dec_a >= min_v) and (
+                max_v is None or dec_a <= max_v
+            )
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": passed,
+                    "observed": {field_ref: str(dec_a)},
+                    "reason": ""
+                    if passed
+                    else f"Value {dec_a} outside allowed range [{min_v}, {max_v}].",
+                }
+            )
+            continue
+
+        if kind in ("dom_present", "dom_absent"):
+            needle_text = str(raw.get("text", "")).strip()
+            needle_sel = str(raw.get("selector", "")).strip()
+            matching_steps = [st for st in steps if _step_matches_route(st)]
+            if not matching_steps:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": f"No walkthrough step visited route {route_filter or '(any)'}.",
+                    }
+                )
+                continue
+            found_count = 0
+            measured_steps = 0
+            unmeasured_steps = 0
+            selector_error = False
+            for st in matching_steps:
+                dom = cast(Mapping[str, Any], st.get("dom") or {})
+                step_measured = False
+                if needle_sel:
+                    sel_counts = cast(
+                        Mapping[str, Any], st.get("selector_counts") or {}
+                    )
+                    if needle_sel in sel_counts:
+                        raw_val = sel_counts[needle_sel]
+                        if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+                            selector_error = True
+                        elif raw_val < 0:
+                            selector_error = True
+                        else:
+                            step_measured = True
+                            found_count = max(found_count, raw_val)
+                elif needle_text:
+                    text_matches = cast(Mapping[str, Any], st.get("text_matches") or {})
+                    if needle_text in text_matches:
+                        step_measured = True
+                        if bool(text_matches[needle_text]):
+                            found_count += 1
+                    else:
+                        body = str(dom.get("body_text_sample", ""))
+                        # Never treat an empty DOM sample (e.g. when extractDomSummary threw) as
+                        # measured absence for `dom_absent`!
+                        if (
+                            "body_text_sample" in dom
+                            and (kind == "dom_present" or bool(body.strip()))
+                            and not bool(dom.get("body_text_truncated", False))
+                            and len(body) < 3990
+                        ):
+                            step_measured = True
+                            if needle_text.lower() in body.lower():
+                                found_count += 1
+                if step_measured:
+                    measured_steps += 1
+                else:
+                    unmeasured_steps += 1
+            # For `dom_absent`, EVERY matching step must be cleanly measured (an unmeasured or
+            # errored step could hide the forbidden element). For `dom_present`, any selector error
+            # or zero measured steps fails closed.
+            absent_incomplete = kind == "dom_absent" and unmeasured_steps > 0
+            if selector_error or measured_steps == 0 or absent_incomplete:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {
+                            "measured_steps": measured_steps,
+                            "unmeasured_steps": unmeasured_steps,
+                            "selector_error": selector_error,
+                        },
+                        "reason": (
+                            f"DOM selector {needle_sel!r} failed to evaluate cleanly in browser (failing closed)."
+                            if selector_error
+                            else f"DOM check for {needle_sel or needle_text!r} was not measured on all matching steps "
+                            f"({measured_steps} measured, {unmeasured_steps} unmeasured; failing closed)."
+                        ),
+                    }
+                )
+                continue
+            passed = found_count > 0 if kind == "dom_present" else found_count == 0
+            target_desc = (
+                f"selector `{needle_sel}`" if needle_sel else f"text {needle_text!r}"
+            )
+            results.append(
+                {
+                    "id": aid,
+                    "kind": kind,
+                    "label": label,
+                    "unit": unit,
+                    "ok": passed,
+                    "observed": {"matches": found_count},
+                    "reason": (
+                        ""
+                        if passed
+                        else (
+                            f"Required {target_desc} was NOT found on rendered route."
+                            if kind == "dom_present"
+                            else f"Forbidden {target_desc} IS STILL PRESENT on rendered route (matches={found_count})."
+                        )
+                    ),
+                }
+            )
+            continue
+
+        if kind == "persisted_after_reload":
+            reload_steps = [
+                st
+                for st in steps
+                if str(st.get("action", "")).lower() == "reload"
+                and _step_matches_route(st)
+            ]
+            if not reload_steps:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": "No `reload` step executed to verify persistence after reload.",
+                    }
+                )
+                continue
+            field_ref = str(raw.get("field", "")).strip()
+            needle_text = str(raw.get("text", "")).strip()
+            needle_sel = str(raw.get("selector", "")).strip()
+            expected_val = raw.get("expected")
+            if field_ref:
+                ok_b, val_b, _ = _lookup_obs_field(
+                    obs_before_reload, field_ref, default_obs
+                )
+                ok_a, val_a, _ = _lookup_obs_field(
+                    obs_after_reload, field_ref, default_obs
+                )
+                if not ok_b or not ok_a:
+                    results.append(
+                        {
+                            "id": aid,
+                            "kind": kind,
+                            "label": label,
+                            "unit": unit,
+                            "ok": False,
+                            "observed": {
+                                "before": val_b if ok_b else None,
+                                "after": val_a if ok_a else None,
+                            },
+                            "reason": f"Persistence check missing before/after reload observation for `{field_ref}`.",
+                        }
+                    )
+                    continue
+                passed = val_b == val_a and (
+                    expected_val is None or val_a == expected_val
+                )
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {"before": val_b, "after": val_a},
+                        "reason": ""
+                        if passed
+                        else f"State failed to persist across reload: before={val_b!r}, after={val_a!r}, expected={expected_val!r}.",
+                    }
+                )
+            elif needle_sel or needle_text:
+                last_reload = reload_steps[-1]
+                dom_after = cast(Mapping[str, Any], last_reload.get("dom") or {})
+                if needle_sel:
+                    sc = cast(
+                        Mapping[str, Any], last_reload.get("selector_counts") or {}
+                    )
+                    cnt = int(sc.get(needle_sel, 0) or 0)
+                    passed = cnt > 0
+                else:
+                    passed = (
+                        needle_text.lower()
+                        in str(dom_after.get("body_text_sample", "")).lower()
+                    )
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {"persisted": passed},
+                        "reason": ""
+                        if passed
+                        else f"Expected UI state ({needle_sel or needle_text}) did not persist after reload.",
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {},
+                        "reason": "persisted_after_reload requires `field`, `selector`, or `text`.",
+                    }
+                )
+            continue
+
+        if kind == "permission_denied":
+            target_obs_name = default_obs or str(raw.get("field", "")).strip()
+            obs = obs_by_name.get(target_obs_name) if target_obs_name else None
+            if obs is not None:
+                code = int(obs.get("status", 0) or 0)
+                passed = code in (401, 403)
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {"status": code},
+                        "reason": ""
+                        if passed
+                        else f"Permission denial expected HTTP 401/403 on `{target_obs_name}`, observed HTTP {code}.",
+                    }
+                )
+            else:
+                matching = [st for st in steps if _step_matches_route(st)]
+                codes = [int(st.get("status_code", 0) or 0) for st in matching]
+                passed = any(c in (401, 403) for c in codes)
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {"status_codes": codes},
+                        "reason": ""
+                        if passed
+                        else f"Expected HTTP 401/403 denial on {route_filter or 'step'}, observed {codes}.",
+                    }
+                )
+            continue
+
+        if kind == "independent_calc":
+            field_ref = str(raw.get("field", "")).strip()
+            exp_val_raw = raw.get("expected_value")
+            exp_digest = str(raw.get("expected_digest", "")).strip().lower()
+            ok_f, actual_val, ob = _lookup_obs_field(
+                obs_by_name, field_ref, default_obs
+            )
+            dec_a = _to_decimal(actual_val) if ok_f else None
+            if dec_a is None:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {field_ref: actual_val if ok_f else None},
+                        "reason": f"Missing numeric observation `{field_ref}` for independent calculation.",
+                    }
+                )
+                continue
+            u_ok, u_err = _check_unit_match(raw, ob)
+            if not u_ok:
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": False,
+                        "observed": {field_ref: str(dec_a)},
+                        "reason": u_err,
+                    }
+                )
+                continue
+            if exp_digest:
+                token = f"{unit.lower()}:{dec_a.normalize()}"
+                actual_dig = hashlib.sha256(token.encode("utf-8")).hexdigest()
+                passed = actual_dig == exp_digest
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {field_ref: str(dec_a), "digest": actual_dig[:16]},
+                        "reason": ""
+                        if passed
+                        else "Observed value does not match independent calculation digest.",
+                    }
+                )
+            else:
+                dec_e = _to_decimal(exp_val_raw)
+                if dec_e is None:
+                    results.append(
+                        {
+                            "id": aid,
+                            "kind": kind,
+                            "label": label,
+                            "unit": unit,
+                            "ok": False,
+                            "observed": {field_ref: str(dec_a)},
+                            "reason": "independent_calc requires `expected_value` or `expected_digest`.",
+                        }
+                    )
+                    continue
+                passed = dec_a == dec_e
+                results.append(
+                    {
+                        "id": aid,
+                        "kind": kind,
+                        "label": label,
+                        "unit": unit,
+                        "ok": passed,
+                        "observed": {field_ref: str(dec_a), "expected": str(dec_e)},
+                        "reason": ""
+                        if passed
+                        else f"Independent calculation mismatch ({unit or 'value'}): observed={dec_a}, expected={dec_e}.",
+                    }
+                )
+    inv_digests = {
+        str(r.get("id", "")).strip().upper(): str(r["contract_invariant_digest"])
+        for r in assertions
+        if str(r.get("id", "")).strip() and r.get("contract_invariant_digest")
+    }
+    if inv_digests:
+        for res_item in results:
+            dig = inv_digests.get(str(res_item.get("id", "")).strip().upper())
+            if dig:
+                res_item["contract_invariant_digest"] = dig
+    return results
+
+
+_WALKTHROUGH_RUNNER_JS: Final = r"""
+const fs = require('fs');
+const path = require('path');
+
+function loadPlaywright(modPath) {
+  return require(modPath);
+}
+
+function isRestrictedIpv4Octets(a, b, c, d) {
+  if ([a, b, c, d].some((v) => !Number.isInteger(v) || v < 0 || v > 255)) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 0) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6ToHextets(addr) {
+  let s = addr.toLowerCase();
+  const zoneIdx = s.indexOf('%');
+  if (zoneIdx !== -1) s = s.slice(0, zoneIdx);
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon !== -1 && s.slice(lastColon + 1).includes('.')) {
+    const parts = s.slice(lastColon + 1).split('.');
+    if (parts.length !== 4) return null;
+    const nums = parts.map((x) => Number(x));
+    if (nums.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) return null;
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    s = s.slice(0, lastColon + 1) + hi + ':' + lo;
+  }
+  const dbl = s.split('::');
+  if (dbl.length > 2) return null;
+  const left = dbl[0] ? dbl[0].split(':') : [];
+  const right = dbl.length === 2 && dbl[1] ? dbl[1].split(':') : [];
+  const missing = dbl.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (dbl.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array(missing).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const out = [];
+  for (const h of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(h)) return null;
+    out.push(parseInt(h, 16));
+  }
+  return out;
+}
+
+function isBlockedRequestUrl(rawUrl, isNavigation, allowedOrigins) {
+  let u;
+  try { u = new URL(rawUrl); } catch (_) { return true; }
+  if (u.username || u.password) return true;
+  if (u.protocol === 'data:' || u.protocol === 'blob:') {
+    return Boolean(isNavigation);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+  if (allowedOrigins && allowedOrigins.length > 0 && !allowedOrigins.includes(u.origin)) {
+    return true;
+  }
+  const host = (u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (host === 'metadata.google.internal' || host === 'metadata.goog' || host === '169.254.169.254') return true;
+  const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (m4) {
+    return isRestrictedIpv4Octets(Number(m4[1]), Number(m4[2]), Number(m4[3]), Number(m4[4]));
+  }
+  if (host.includes(':')) {
+    const h = parseIpv6ToHextets(host);
+    if (!h) return true;
+    if (h.every((v) => v === 0)) return true;
+    if ((h[0] & 0xff00) === 0xff00 || (h[0] & 0xffc0) === 0xfe80) return true;
+    const isMapped = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff;
+    const isTranslated = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0;
+    if (isMapped || isTranslated) {
+      const a = (h[6] >> 8) & 0xff;
+      const b = h[6] & 0xff;
+      const c = (h[7] >> 8) & 0xff;
+      const d = h[7] & 0xff;
+      if (isRestrictedIpv4Octets(a, b, c, d)) return true;
+    }
+  }
+  return false;
+}
+
+function extractDotted(obj, dotted) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  let cur = obj;
+  for (const part of String(dotted).split('.')) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number(part);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+    } else if (Object.prototype.hasOwnProperty.call(cur, part)) {
+      cur = cur[part];
+    } else {
+      return undefined;
+    }
+  }
+  if (cur === null || typeof cur === 'number' || typeof cur === 'boolean') return cur;
+  if (typeof cur === 'string') return cur.slice(0, 120);
+  return undefined;
+}
+
+async function extractDomSummary(page, selectors, textChecks) {
+  const base = await page.evaluate(({ texts }) => {
+    const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    const fullBody = clean(document.body ? document.body.innerText : '');
+    const fullBodyLower = fullBody.toLowerCase();
+    const bodyText = fullBody.slice(0, 4000);
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3'))
+      .map((el) => clean(el.textContent))
+      .filter(Boolean)
+      .slice(0, 12);
+    const overflowPx = Math.max(0, Math.round((document.documentElement.scrollWidth || 0) - window.innerWidth));
+    const textMatches = {};
+    for (const needle of (texts || [])) {
+      textMatches[needle] = fullBodyLower.includes(String(needle).toLowerCase());
+    }
+    return {
+      title: clean(document.title || ''),
+      headings,
+      horizontal_overflow: overflowPx > 2,
+      overflow_px: overflowPx,
+      body_text_sample: bodyText,
+      body_text_truncated: fullBody.length > 4000,
+      text_matches: textMatches,
+    };
+  }, { texts: textChecks });
+  const selectorCounts = {};
+  for (const sel of (selectors || [])) {
+    try {
+      selectorCounts[sel] = await page.locator(sel).count();
+    } catch (_) {
+      selectorCounts[sel] = -1;
+    }
+  }
+  base.selector_counts = selectorCounts;
+  return base;
+}
+
+(async () => {
+  const cfgPath = process.argv[2];
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  const { chromium } = loadPlaywright(cfg.playwright_module);
+  const launchArgs = ['--disable-dev-shm-usage'];
+  if (cfg.no_sandbox) launchArgs.push('--no-sandbox');
+  const launchOpts = {
+    headless: !cfg.headed,
+    chromiumSandbox: !cfg.no_sandbox,
+    args: launchArgs,
+  };
+  if (cfg.chrome_executable) launchOpts.executablePath = cfg.chrome_executable;
+
+  let browserServer = null;
+  let browser = null;
+  const shutdown = async () => {
+    if (browser) await browser.close().catch(() => {});
+    if (browserServer) await browserServer.close().catch(() => {});
+  };
+  process.on('SIGTERM', () => { shutdown().finally(() => process.exit(143)); });
+
+  const stepResults = [];
+  const observations = [];
+  const deploymentMeta = {
+    deployed_frontend_sha: '',
+    deployed_backend_sha: '',
+    deployment_id: '',
+  };
+
+  try {
+    if (typeof chromium.launchServer === 'function' && typeof chromium.connect === 'function') {
+      browserServer = await chromium.launchServer(launchOpts);
+      const bProc = typeof browserServer.process === 'function' ? browserServer.process() : null;
+      if (bProc && bProc.pid && cfg.pid_file) {
+        let startTok = '';
+        try {
+          const statRaw = fs.readFileSync(`/proc/${bProc.pid}/stat`, 'utf8');
+          const rp = statRaw.lastIndexOf(')');
+          if (rp > 0) {
+            const fields = statRaw.slice(rp + 2).trim().split(/\s+/);
+            if (fields.length >= 20) startTok = fields[19];
+          }
+        } catch (_) {}
+        fs.writeFileSync(cfg.pid_file, startTok ? `${bProc.pid}:${startTok}` : String(bProc.pid), { mode: 0o600 });
+      }
+      browser = await chromium.connect(browserServer.wsEndpoint());
+    } else {
+      browser = await chromium.launch(launchOpts);
+    }
+
+    const vp = cfg.viewport;
+    const vpLabel = `${vp.width}x${vp.height}`;
+    const ctxOpts = { viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, serviceWorkers: 'block' };
+    if (cfg.storage_state) ctxOpts.storageState = cfg.storage_state;
+
+    const context = await browser.newContext(ctxOpts);
+    await context.route('**/*', (route) => {
+      const req = route.request();
+      const isNav = typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false;
+      if (isBlockedRequestUrl(req.url(), isNav, cfg.allowed_origins)) {
+        return route.abort('blockedbyclient');
+      }
+      return route.continue();
+    });
+
+    const page = await context.newPage();
+    if (typeof page.on === 'function') {
+      page.on('popup', (p) => { if (p && typeof p.close === 'function') p.close().catch(() => {}); });
+    }
+
+    // Optional live deployment metadata probe (strictly allowlisted origin, zero redirects!).
+    if (cfg.version_url && !isBlockedRequestUrl(cfg.version_url, true, cfg.allowed_origins)) {
+      try {
+        const vResp = await context.request.get(cfg.version_url, { timeout: Math.min(8000, cfg.timeout_ms), maxRedirects: 0 });
+        if (vResp.ok()) {
+          const txt = await vResp.text();
+          if (txt.length <= 65536) {
+            const j = JSON.parse(txt);
+            const fe = extractDotted(j, cfg.frontend_sha_field || 'frontend_sha');
+            const be = extractDotted(j, cfg.backend_sha_field || 'backend_sha');
+            const dep = extractDotted(j, cfg.deployment_id_field || 'deployment_id');
+            if (typeof fe === 'string') deploymentMeta.deployed_frontend_sha = fe;
+            if (typeof be === 'string') deploymentMeta.deployed_backend_sha = be;
+            if (typeof dep === 'string') deploymentMeta.deployment_id = dep;
+          }
+        }
+      } catch (_) {}
+    }
+
+    let currentPhase = 'before_reload';
+    let currentStepIdx = 0;
+    let stepSawDenied = false;
+    const pendingObsPromises = [];
+
+    page.on('response', (resp) => {
+      const rUrl = resp.url();
+      let u;
+      try { u = new URL(rUrl); } catch (_) { return; }
+      if (cfg.allowed_origins && cfg.allowed_origins.length > 0 && !cfg.allowed_origins.includes(u.origin)) return;
+      const rStatus = resp.status();
+      if (rStatus === 401 || rStatus === 403) stepSawDenied = true;
+
+      // Capture deployment revision headers if not already populated.
+      try {
+        const hdrs = resp.headers();
+        if (!deploymentMeta.deployed_frontend_sha && (hdrs['x-frontend-revision'] || hdrs['x-app-revision'])) {
+          deploymentMeta.deployed_frontend_sha = String(hdrs['x-frontend-revision'] || hdrs['x-app-revision']).slice(0, 80);
+        }
+        if (!deploymentMeta.deployed_backend_sha && hdrs['x-backend-revision']) {
+          deploymentMeta.deployed_backend_sha = String(hdrs['x-backend-revision']).slice(0, 80);
+        }
+        if (!deploymentMeta.deployment_id && hdrs['x-deployment-id']) {
+          deploymentMeta.deployment_id = String(hdrs['x-deployment-id']).slice(0, 80);
+        }
+      } catch (_) {}
+
+      const matches = (cfg.observation_specs || []).filter((spec) => {
+        const needle = spec.api_match || spec.url_contains || '';
+        if (!needle) return false;
+        return u.pathname.includes(needle);
+      });
+      if (matches.length === 0) return;
+
+      const phaseSnap = currentPhase;
+      const stepSnap = currentStepIdx;
+      const status = resp.status();
+      const hdrs = resp.headers ? resp.headers() : {};
+      const clen = Number(hdrs['content-length'] || 0);
+      if (clen > cfg.max_response_bytes) return;
+
+      const p = (async () => {
+        try {
+          const buf = await resp.body();
+          if (!buf || buf.length > cfg.max_response_bytes) return;
+          let parsed = null;
+          try { parsed = JSON.parse(buf.toString('utf8')); } catch (_) { parsed = null; }
+          for (const spec of matches) {
+            const fieldsOut = {};
+            if (parsed && typeof parsed === 'object' && spec.fields) {
+              for (const [alias, dotted] of Object.entries(spec.fields)) {
+                const v = extractDotted(parsed, dotted);
+                if (v !== undefined) fieldsOut[alias] = v;
+              }
+            }
+            let obsUnit = String(spec.unit || '');
+            if (!obsUnit && spec.unit_field && parsed && typeof parsed === 'object') {
+              const uv = extractDotted(parsed, spec.unit_field);
+              if (typeof uv === 'string') obsUnit = uv;
+            }
+            observations.push({
+              name: String(spec.name),
+              step_index: stepSnap,
+              phase: phaseSnap,
+              path: u.pathname,
+              status,
+              unit: obsUnit,
+              fields: fieldsOut,
+            });
+          }
+        } catch (_) {}
+      })();
+      pendingObsPromises.push(p);
+    });
+
+    const baseOrigin = (() => {
+      try {
+        const u = new URL(cfg.base_url || '');
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
+      } catch (_) {
+        return '';
+      }
+    })();
+
+    let pageQueryBypass = false;
+    for (let i = 0; i < cfg.steps.length; i++) {
+      const st = cfg.steps[i];
+      currentStepIdx = i + 1;
+      stepSawDenied = false;
+      const consoleErrors = [];
+      const pageErrors = [];
+      const stepNavUrls = [];
+      let captureStarted = false;
+      let navigatedDuringCapture = false;
+      const onConsole = (msg) => {
+        if (msg.type() === 'error') {
+          const loc = (msg.location && msg.location()) ? String(msg.location().url || '') : '';
+          const txt = msg.text() || '';
+          if (/\/favicon\.ico(?:$|\?)/i.test(loc) && /404/.test(txt)) return;
+          if (st.expect_denied && /status of (401|403)\b/i.test(txt)) return;
+          consoleErrors.push(txt.slice(0, 200));
+        }
+      };
+      const onPageError = (err) => {
+        pageErrors.push(String(err && err.message ? err.message : err).slice(0, 200));
+      };
+      const onFrameNav = (frame) => {
+        if (!page.mainFrame || frame === page.mainFrame()) {
+          try {
+            const fUrl = frame.url();
+            if (fUrl) stepNavUrls.push(String(fUrl));
+          } catch (_) {}
+          if (captureStarted) {
+            navigatedDuringCapture = true;
+          }
+        }
+      };
+      const onStepRequest = (req) => {
+        try {
+          const isNav = typeof req.isNavigationRequest === 'function' ? req.isNavigationRequest() : false;
+          const isMain = !page.mainFrame || (typeof req.frame === 'function' && req.frame() === page.mainFrame());
+          if (isNav && isMain) {
+            const rUrl = req.url();
+            if (rUrl) stepNavUrls.push(String(rUrl));
+          }
+        } catch (_) {}
+      };
+      page.on('console', onConsole);
+      page.on('pageerror', onPageError);
+      if (typeof page.on === 'function') {
+        page.on('framenavigated', onFrameNav);
+        page.on('request', onStepRequest);
+      }
+
+      let statusCode = 0;
+      let stepError = '';
+      let requestedUrl = st.url || page.url();
+      try {
+        if (st.action === 'goto') {
+          const resp = await page.goto(st.url, { waitUntil: 'domcontentloaded', timeout: cfg.timeout_ms });
+          if (resp) statusCode = resp.status();
+          await page.waitForLoadState('networkidle', { timeout: Math.min(5000, cfg.timeout_ms) }).catch(() => {});
+        } else if (st.action === 'reload') {
+          currentPhase = 'after_reload';
+          const resp = await page.reload({ waitUntil: 'domcontentloaded', timeout: cfg.timeout_ms });
+          if (resp) statusCode = resp.status();
+          await page.waitForLoadState('networkidle', { timeout: Math.min(5000, cfg.timeout_ms) }).catch(() => {});
+        } else if (st.action === 'click') {
+          await page.locator(st.selector).first().click({ timeout: Math.min(10000, cfg.timeout_ms) });
+          await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+          statusCode = 200;
+        } else if (st.action === 'fill') {
+          await page.locator(st.selector).first().fill(String(st.value || ''), { timeout: Math.min(10000, cfg.timeout_ms) });
+          statusCode = 200;
+        } else if (st.action === 'select') {
+          await page.locator(st.selector).first().selectOption(String(st.value || ''), { timeout: Math.min(10000, cfg.timeout_ms) });
+          await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
+          statusCode = 200;
+        } else if (st.action === 'wait') {
+          if (st.selector) {
+            await page.waitForSelector(st.selector, { timeout: Math.min(10000, cfg.timeout_ms) });
+          }
+          statusCode = 200;
+        } else if (st.action === 'dom_check') {
+          statusCode = 200;
+        }
+        if (cfg.wait_ms > 0) await page.waitForTimeout(cfg.wait_ms);
+      } catch (err) {
+        stepError = String(err && err.message ? err.message : err).slice(0, 240);
+      }
+
+      await Promise.allSettled(pendingObsPromises.splice(0, pendingObsPromises.length));
+      const urlBeforeShot = page.url();
+      captureStarted = true;
+      let domSummary = { title: '', headings: [], horizontal_overflow: false, overflow_px: 0, body_text_sample: '', body_text_truncated: false, selector_counts: {}, text_matches: {} };
+      try { domSummary = await extractDomSummary(page, cfg.dom_selectors || [], cfg.dom_text_checks || []); } catch (_) {}
+
+      const foldPath = path.join(cfg.out_dir, `step_${String(i + 1).padStart(2, '0')}_${vpLabel}_fold.png`);
+      const shots = [];
+      if (!stepError) {
+        await page.screenshot({ path: foldPath, fullPage: false, type: 'png' });
+        shots.push({ kind: 'fold', viewport: vpLabel, path: foldPath });
+      }
+      const finalUrl = page.url();
+      if (finalUrl !== urlBeforeShot) navigatedDuringCapture = true;
+
+      page.off('console', onConsole);
+      page.off('pageerror', onPageError);
+      if (typeof page.off === 'function') {
+        page.off('framenavigated', onFrameNav);
+        page.off('request', onStepRequest);
+      }
+
+      let authRedirected = false;
+      let unexpectedRedirect = false;
+      const urlHasQueryOrFrag = (rawU) => {
+        const s = String(rawU || '');
+        if (!s) return false;
+        if (s.includes('?') || s.includes('#') || s.includes(';')) return true;
+        try {
+          const parsedU = new URL(s);
+          return Boolean((parsedU.search && parsedU.search !== '') || (parsedU.hash && parsedU.hash !== ''));
+        } catch (_) {
+          return false;
+        }
+      };
+      const stepUrlHasBypass = Boolean(st.allow_query)
+        || urlHasQueryOrFrag(finalUrl)
+        || (st.action === 'goto' && urlHasQueryOrFrag(requestedUrl))
+        || stepNavUrls.some(urlHasQueryOrFrag);
+      if (st.action === 'goto' || st.action === 'reload') {
+        pageQueryBypass = stepUrlHasBypass;
+      } else if (stepUrlHasBypass) {
+        pageQueryBypass = true;
+      }
+      const queryBypass = pageQueryBypass;
+
+      let curRoute = '';
+      let validBaseOrigin = false;
+      try {
+        const finParsed = new URL(finalUrl);
+        if (
+          (finParsed.protocol === 'http:' || finParsed.protocol === 'https:') &&
+          (!baseOrigin || finParsed.origin === baseOrigin)
+        ) {
+          validBaseOrigin = true;
+          curRoute = finParsed.pathname.replace(/\/+$/, '') || '/';
+        }
+      } catch (_) {}
+      if (!validBaseOrigin) {
+        unexpectedRedirect = true;
+      }
+
+      if (st.action === 'goto') {
+        try {
+          const reqU = new URL(st.url);
+          const finU = new URL(finalUrl);
+          const reqP = reqU.pathname.replace(/\/+$/, '') || '/';
+          const finP = finU.pathname.replace(/\/+$/, '') || '/';
+          const reqIsAuth = cfg.auth_path_patterns.some((p) => reqP.toLowerCase().startsWith(p.toLowerCase()));
+          const finIsAuth = cfg.auth_path_patterns.some((p) => finP.toLowerCase().startsWith(p.toLowerCase()));
+          if (!reqIsAuth && finIsAuth) authRedirected = true;
+          if (!st.allow_query && queryBypass) {
+            unexpectedRedirect = true;
+          }
+          if (reqU.origin !== finU.origin || reqP !== finP) {
+            if (!authRedirected) unexpectedRedirect = true;
+          }
+        } catch (_) {
+          unexpectedRedirect = true;
+        }
+      } else if (validBaseOrigin && st.route && String(st.route).trim()) {
+        const declRoute = String(st.route).trim().split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
+        if (declRoute !== curRoute) {
+          unexpectedRedirect = true;
+        }
+      }
+
+      const allowDenied = Boolean(st.expect_denied);
+      const httpOk = allowDenied
+        ? (statusCode === 401 || statusCode === 403 || (st.action !== 'goto' && stepSawDenied))
+        : (statusCode >= 200 && statusCode < 400);
+      const stepOk = !stepError && httpOk && !authRedirected && !unexpectedRedirect && !navigatedDuringCapture && pageErrors.length === 0 && consoleErrors.length <= cfg.max_console_errors;
+
+      stepResults.push({
+        index: i + 1,
+        action: st.action,
+        route: curRoute,
+        viewport: vpLabel,
+        requested_url: requestedUrl,
+        final_url: finalUrl,
+        status_code: statusCode,
+        auth_redirected: authRedirected,
+        unexpected_redirect: unexpectedRedirect,
+        navigated_during_capture: navigatedDuringCapture,
+        query_bypass: queryBypass,
+        step_error: stepError,
+        console_errors: consoleErrors,
+        page_errors: pageErrors,
+        dom: {
+          title: domSummary.title,
+          headings: domSummary.headings,
+          horizontal_overflow: domSummary.horizontal_overflow,
+          overflow_px: domSummary.overflow_px,
+          body_text_sample: domSummary.body_text_sample,
+          body_text_truncated: Boolean(domSummary.body_text_truncated),
+        },
+        selector_counts: domSummary.selector_counts,
+        text_matches: domSummary.text_matches || {},
+        screenshots: shots,
+        ok: stepOk,
+      });
+    }
+
+    await context.close().catch(() => {});
+  } finally {
+    await shutdown();
+  }
+
+  process.stdout.write(JSON.stringify({
+    steps: stepResults,
+    observations,
+    deployment: deploymentMeta,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def _origin_of(url: str) -> str:
+    p = urlparse(url)
+    scheme = p.scheme.lower()
+    host = (p.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = p.port
+    default_port = 443 if scheme == "https" else 80
+    if port is None or port == default_port:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def capture_walkthrough_proof(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    actor: radar.Actor,
+    *,
+    base_url: str = "",
+    steps_spec: Sequence[Mapping[str, Any]] = (),
+    routes_list: Sequence[str] = (),
+    observations_spec: Sequence[Mapping[str, Any]] = (),
+    assertions_spec: Sequence[Mapping[str, Any]] = (),
+    work_id: str = "",
+    contract_gen: int = 0,
+    environment: str = "local",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    effective_role: str = "",
+    version_url: str = "",
+    viewport: str = "1440x900",
+    storage_state: str = "",
+    raw_paths: Sequence[str] = (),
+    repo_filter: str = "",
+    wait_ms: int | None = None,
+    headed: bool = False,
+    timeout_s: int = 30,
+    author_provider: str = "",
+    trusted_playwright: bool = True,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Run a trusted isolated host Chrome live walkthrough with deployment binding and typed assertions."""
+    ws = workspace.resolve()
+    policy = load_ui_policy(ws)
+    eff_base_url = validate_http_url(
+        base_url.strip() or policy.base_url, field="base_url"
+    ).rstrip("/")
+    eff_version_url = (
+        validate_http_url(
+            version_url.strip() or policy.version_url, field="version_url"
+        )
+        if (version_url.strip() or policy.version_url)
+        else ""
+    )
+    allowed_origins: list[str] = [_origin_of(eff_base_url)]
+    if eff_version_url:
+        vo = _origin_of(eff_version_url)
+        if vo not in allowed_origins:
+            allowed_origins.append(vo)
+    for ao in policy.allowed_origins:
+        ao_clean = _origin_of(validate_http_url(ao, field="allowed_origin"))
+        if ao_clean not in allowed_origins:
+            allowed_origins.append(ao_clean)
+
+    runtime = probe_browser_runtime(ws, trusted_only=trusted_playwright)
+    if not runtime["ready"]:
+        raise HarnessError(
+            "browser_runtime_unavailable",
+            detail={"reason": runtime["reason"]},
+        )
+
+    vp_w, vp_h = parse_viewport(viewport or "1440x900")
+    eff_storage = storage_state.strip() or policy.storage_state
+    if eff_storage:
+        sp = Path(eff_storage).expanduser()
+        if not sp.is_absolute():
+            sp = ws / sp
+        if sp.is_symlink() or not sp.is_file():
+            raise HarnessError("storage_state_not_found", detail={"path": str(sp)})
+        eff_storage = str(sp.resolve())
+
+    # Build bounded validated steps.
+    prepared_steps: list[dict[str, Any]] = []
+    if steps_spec:
+        for raw_st in steps_spec:
+            action = str(raw_st.get("action", "goto")).strip().lower()
+            if action not in _VALID_WALKTHROUGH_ACTIONS:
+                raise HarnessError(
+                    "invalid_walkthrough_step", detail={"action": action}
+                )
+            st_out: dict[str, Any] = {"action": action}
+            if action == "goto":
+                raw_r = str(raw_st.get("route", "")).strip()
+                allow_q = bool(raw_st.get("allow_query", False))
+                if not allow_q and any(ch in raw_r for ch in ("?", "#", ";")):
+                    raise HarnessError(
+                        "query_param_not_allowed_on_default_route",
+                        detail={"route": raw_r},
+                    )
+                norm_r = normalize_route(raw_r)
+                req_path = raw_r if allow_q else norm_r
+                if not req_path.startswith("/"):
+                    req_path = "/" + req_path
+                st_out["route"] = norm_r
+                st_out["url"] = f"{eff_base_url}{req_path}"
+                st_out["allow_query"] = allow_q
+            else:
+                if raw_st.get("route"):
+                    st_out["route"] = normalize_route(str(raw_st["route"]))
+                if raw_st.get("selector"):
+                    st_out["selector"] = str(raw_st["selector"]).strip()
+                if action in ("fill", "select") and raw_st.get("value") is not None:
+                    st_out["value"] = str(raw_st["value"])
+            if raw_st.get("expect_denied"):
+                st_out["expect_denied"] = True
+            prepared_steps.append(st_out)
+    else:
+        for raw_r in routes_list:
+            if any(ch in raw_r for ch in ("?", "#", ";")):
+                raise HarnessError(
+                    "query_param_not_allowed_on_default_route",
+                    detail={"route": raw_r},
+                )
+            norm_r = normalize_route(raw_r)
+            prepared_steps.append(
+                {
+                    "action": "goto",
+                    "route": norm_r,
+                    "url": f"{eff_base_url}{norm_r}",
+                    "allow_query": False,
+                }
+            )
+    if not prepared_steps:
+        raise HarnessError(
+            "no_walkthrough_steps",
+            detail={
+                "hint": "Provide --routes or --flow with at least 1 walkthrough step."
+            },
+        )
+    if len(prepared_steps) > _MAX_WALKTHROUGH_STEPS:
+        raise HarnessError(
+            "walkthrough_step_limit_exceeded",
+            detail={"count": len(prepared_steps), "max": _MAX_WALKTHROUGH_STEPS},
+        )
+
+    # Canonicalize work_id (resolving Colophon keys like `DEMO-77` -> canonical `work_items.id`),
+    # bind active contract generation, and merge required contract invariants into walkthrough assertions!
+    eff_work_id = work_id.strip()
+    eff_contract_gen = int(contract_gen)
+    contract_spec_for_wt: dict[str, Any] | None = None
+    if eff_work_id:
+        from harness_core import work as work_mod
+
+        canon_wid, active_gen = work_mod.resolve_canonical_work_id(
+            config, ws, eff_work_id
+        )
+        eff_work_id = canon_wid
+        if eff_contract_gen <= 0:
+            eff_contract_gen = active_gen
+        try:
+            spec_loaded = work_mod.get_contract_spec(
+                config, ws, actor, work_id=eff_work_id
+            )
+            if int(spec_loaded.get("generation", 0) or 0) == eff_contract_gen:
+                contract_spec_for_wt = spec_loaded
+        except HarnessError:
+            contract_spec_for_wt = None
+
+    # Always evaluate contract invariants FIRST from the immutable contract (bound by canonical
+    # `contract_invariant_digest`). Flow or policy assertions that reuse a contract invariant's ID
+    # are REJECTED loudly so an author can never shadow a contract invariant with a trivial check!
+    eff_assertions: list[dict[str, Any]] = []
+    contract_inv_ids: set[str] = set()
+    if contract_spec_for_wt is not None:
+        for inv in cast(
+            list[dict[str, Any]], contract_spec_for_wt.get("invariants", [])
+        ):
+            inv_id = str(inv.get("id", "")).strip().upper()
+            inv_spec = dict(cast(Mapping[str, Any], inv.get("spec") or {}))
+            inv_kind = str(inv.get("kind", "")).strip().lower()
+            inv_unit = str(inv.get("unit", "")).strip()
+            inv_route = str(inv.get("route", "")).strip()
+            inv_obs = str(inv.get("observation_key", "")).strip()
+            inv_dig = receipts.invariant_spec_digest(
+                kind=inv_kind,
+                unit=inv_unit,
+                route=inv_route,
+                observation_key=inv_obs,
+                spec=inv_spec,
+            )
+            merged_inv: dict[str, Any] = dict(inv_spec)
+            merged_inv["id"] = inv_id or str(inv.get("id", ""))
+            merged_inv["kind"] = inv_kind
+            merged_inv["label"] = str(inv.get("label") or merged_inv["id"])
+            merged_inv["contract_invariant_digest"] = inv_dig
+            if inv_unit:
+                merged_inv["unit"] = inv_unit
+            if inv_route:
+                merged_inv["route"] = inv_route
+            if inv_obs and not merged_inv.get("observation"):
+                merged_inv["observation"] = inv_obs
+            if inv_id:
+                contract_inv_ids.add(inv_id)
+            eff_assertions.append(merged_inv)
+
+    for source_label, extra_list in (
+        ("policy", [dict(a) for a in policy.assertions]),
+        ("flow", [dict(a) for a in assertions_spec]),
+    ):
+        for a_dict in extra_list:
+            aid = str(a_dict.get("id", "")).strip().upper()
+            if aid and aid in contract_inv_ids:
+                raise HarnessError(
+                    "contract_invariant_id_collision",
+                    detail={
+                        "id": aid,
+                        "source": source_label,
+                        "hint": "Flow/policy assertions cannot reuse a contract invariant ID; contract invariants are evaluated automatically from the contract.",
+                    },
+                )
+            # Strip any caller-forged digest on non-contract assertions.
+            a_dict.pop("contract_invariant_digest", None)
+            eff_assertions.append(a_dict)
+
+    dom_selectors = sorted(
+        {
+            str(a["selector"]).strip()
+            for a in eff_assertions
+            if a.get("selector") and str(a["selector"]).strip()
+        }
+    )
+    dom_text_checks = sorted(
+        {
+            str(a["text"]).strip()
+            for a in eff_assertions
+            if a.get("text") and str(a["text"]).strip()
+        }
+    )
+
+    target_repo, repo_key = _resolve_repo_for_capture(ws, repo_filter=repo_filter)
+    fp_targets = list(raw_paths)
+    if not fp_targets:
+        _, _, live_trees = receipts.workspace_live_repo_trees(target_repo)
+        live_sha = live_trees.get(receipts.canonical_repo_key(target_repo, target_repo))
+        if not live_sha and (target_repo / ".git").exists():
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": repo_key, "reason": "live_tree_unavailable"},
+            )
+        fp = receipts.compute_tree_fingerprint(ws, [])
+        if live_sha:
+            fp = receipts.TreeFingerprint(
+                repo=repo_key,
+                tree_sha=live_sha,
+                targets_hash=fp.targets_hash,
+                files_digest=fp.files_digest,
+                policy_hash=fp.policy_hash,
+                repo_trees={repo_key: live_sha},
+            )
+    else:
+        fp = receipts.compute_tree_fingerprint(ws, fp_targets)
+        repo_tree = fp.repo_trees.get(repo_key)
+        if not repo_tree and (target_repo / ".git").exists():
+            raise HarnessError(
+                "live_tree_resolution_failed",
+                detail={"repo": repo_key, "reason": "live_tree_unavailable"},
+            )
+        if repo_tree:
+            fp = receipts.TreeFingerprint(
+                repo=repo_key,
+                tree_sha=repo_tree,
+                targets_hash=fp.targets_hash,
+                files_digest=fp.files_digest,
+                policy_hash=fp.policy_hash,
+                repo_trees=fp.repo_trees,
+            )
+
+    no_sandbox = os.environ.get("HARNESS_CHROME_NO_SANDBOX", "").strip() == "1"
+    certified_eligible = (not no_sandbox) and bool(runtime.get("playwright_trusted"))
+
+    ts = int(time.time()) if now is None else now
+    wid_seed = f"wt:{fp.repo}:{fp.tree_sha}:{eff_work_id}:{eff_contract_gen}:{ts}:{secrets.token_hex(4)}"
+    walkthrough_id = "wt-" + hashlib.sha256(wid_seed.encode("utf-8")).hexdigest()[:16]
+    out_dir = receipts.walkthrough_proof_dir(config, ws) / walkthrough_id
+    files.ensure_private_dir(out_dir, base=config.state)
+
+    unique_routes = sorted({str(s["route"]) for s in prepared_steps if s.get("route")})
+
+    # Pre-persist `started` receipt BEFORE launching Chrome!
+    receipts.save_walkthrough_receipt(
+        config,
+        ws,
+        actor,
+        fingerprint=fp,
+        base_url=eff_base_url,
+        routes=unique_routes,
+        work_id=eff_work_id,
+        contract_gen=eff_contract_gen,
+        environment=environment,
+        deployed_frontend_sha=expected_frontend_sha,
+        deployed_backend_sha=expected_backend_sha,
+        deployment_id=expected_deployment_id,
+        effective_role=effective_role,
+        certified_eligible=certified_eligible,
+        author_provider=author_provider or actor.provider,
+        walkthrough_id=walkthrough_id,
+        now=ts,
+    )
+
+    pid_file = str(out_dir / ".browser.pid")
+    runner_cfg = {
+        "playwright_module": runtime["playwright_module"],
+        "chrome_executable": runtime["chrome_executable"],
+        "headed": bool(headed),
+        "no_sandbox": no_sandbox,
+        "pid_file": pid_file,
+        "viewport": {"width": vp_w, "height": vp_h},
+        "storage_state": eff_storage,
+        "base_url": eff_base_url,
+        "allowed_origins": allowed_origins,
+        "version_url": eff_version_url,
+        "frontend_sha_field": policy.frontend_sha_field,
+        "backend_sha_field": policy.backend_sha_field,
+        "deployment_id_field": policy.deployment_id_field,
+        "max_response_bytes": _MAX_OBSERVATION_RESPONSE_BYTES,
+        "observation_specs": [dict(o) for o in observations_spec],
+        "dom_selectors": dom_selectors,
+        "dom_text_checks": dom_text_checks,
+        "wait_ms": policy.wait_ms
+        if wait_ms is None
+        else max(0, min(15000, int(wait_ms))),
+        "timeout_ms": max(5000, min(120000, int(timeout_s) * 1000)),
+        "max_console_errors": policy.max_console_errors,
+        "auth_path_patterns": list(policy.auth_path_patterns),
+        "out_dir": str(out_dir),
+        "steps": prepared_steps,
+    }
+
+    def _proc_starttime(pid: int) -> str:
+        stat_p = Path(f"/proc/{pid}/stat")
+        if not stat_p.is_file():
+            return ""
+        try:
+            raw_stat = stat_p.read_text(encoding="utf-8", errors="replace")
+            rp = raw_stat.rfind(")")
+            if rp > 0:
+                fields = raw_stat[rp + 2 :].strip().split()
+                if len(fields) >= 20:
+                    return fields[19]
+        except OSError:
+            return ""
+        return ""
+
+    def _is_owned_browser_pid(pid: int, expected_start: str = "") -> bool:
+        """Verify `pid` is still our exact Chromium/Playwright browser process incarnation before signaling."""
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        if proc_cmd.is_file():
+            try:
+                raw_cmd = (
+                    proc_cmd.read_bytes().decode("utf-8", errors="replace").lower()
+                )
+                if not any(
+                    tok in raw_cmd for tok in ("chrom", "playwright", "headless_shell")
+                ):
+                    return False
+            except OSError:
+                return False
+            if expected_start:
+                live_start = _proc_starttime(pid)
+                if not live_start or live_start != expected_start:
+                    return False
+        return True
+
+    def _reap_pid(path_str: str) -> None:
+        pf = Path(path_str)
+        if not pf.is_file() or pf.is_symlink():
+            return
+        try:
+            raw_pid = pf.read_text(encoding="utf-8").strip()
+            pid_s, _, expected_start = raw_pid.partition(":")
+            pid = int(pid_s)
+        except OSError, ValueError:
+            return
+        if pid <= 1 or not _is_owned_browser_pid(pid, expected_start):
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not _is_owned_browser_pid(pid, expected_start):
+                break
+            try:
+                os.killpg(os.getpgid(pid), sig)
+            except ProcessLookupError, PermissionError, OSError:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError, PermissionError, OSError:
+                    break
+            if sig == signal.SIGTERM:
+                time.sleep(0.15)
+
+    def _fail_and_cleanup(code: str, detail: dict[str, Any]) -> NoReturn:
+        try:
+            receipts.finalize_walkthrough_receipt(
+                config,
+                ws,
+                walkthrough_id=walkthrough_id,
+                steps=[],
+                observations=[],
+                assertions=[],
+                ok=False,
+                now=ts,
+            )
+        except HarnessError:
+            pass
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise HarnessError(code, detail=detail)
+
+    total_timeout = max(25, len(prepared_steps) * int(timeout_s) + 20)
+    with tempfile.TemporaryDirectory(prefix="harness-wt-runner-") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        script_file = tmp_path / "walkthrough_runner.js"
+        cfg_file = tmp_path / "config.json"
+        script_file.write_text(_WALKTHROUGH_RUNNER_JS, encoding="utf-8")
+        cfg_file.write_text(json.dumps(runner_cfg), encoding="utf-8")
+        proc = subprocess.Popen(
+            [runtime["node"], str(script_file), str(cfg_file)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=total_timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=3)
+            except OSError, subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait()
+            _reap_pid(pid_file)
+            _fail_and_cleanup("walkthrough_timeout", {"timeout_s": total_timeout})
+        finally:
+            if proc.returncode != 0:
+                _reap_pid(pid_file)
+            try:
+                Path(pid_file).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    if proc.returncode != 0:
+        _fail_and_cleanup(
+            "walkthrough_runner_failed",
+            {"returncode": proc.returncode, "stderr": (stderr or "").strip()[:400]},
+        )
+
+    try:
+        parsed = cast(dict[str, Any], json.loads(stdout))
+    except ValueError:
+        _fail_and_cleanup(
+            "walkthrough_runner_bad_output", {"stdout": (stdout or "")[:300]}
+        )
+
+    raw_steps = cast(list[dict[str, Any]], parsed.get("steps", []))
+    raw_obs = cast(list[dict[str, Any]], parsed.get("observations", []))
+    dep_meta = cast(dict[str, Any], parsed.get("deployment") or {})
+    obs_fe_sha = str(dep_meta.get("deployed_frontend_sha") or "").strip()
+    obs_be_sha = str(dep_meta.get("deployed_backend_sha") or "").strip()
+    obs_dep_id = str(dep_meta.get("deployment_id") or "").strip()
+
+    # Hash and validate every saved step screenshot via RFC-2083 PNG checks.
+    verified_steps: list[dict[str, Any]] = []
+    for st_res in raw_steps:
+        verified_shots: list[dict[str, Any]] = []
+        shot_bad = False
+        for shot in cast(list[dict[str, Any]], st_res.get("screenshots", [])):
+            sp = Path(str(shot.get("path", "")))
+            if not sp.is_file() or sp.is_symlink():
+                shot_bad = True
+                continue
+            try:
+                os.chmod(sp, 0o600)
+            except OSError:
+                pass
+            try:
+                digest, size_b, w, h = _sha256_file(sp)
+            except HarnessError:
+                shot_bad = True
+                continue
+            verified_shots.append(
+                {
+                    "kind": str(shot.get("kind", "fold")),
+                    "viewport": str(shot.get("viewport", "")),
+                    "path": str(sp.resolve()),
+                    "sha256": digest,
+                    "bytes": size_b,
+                    "width": w,
+                    "height": h,
+                }
+            )
+        st_copy = dict(st_res)
+        st_copy["screenshots"] = verified_shots
+        if shot_bad or not verified_shots:
+            st_copy["ok"] = False
+        verified_steps.append(st_copy)
+
+    assertion_results = evaluate_typed_assertions(
+        eff_assertions,
+        steps=verified_steps,
+        observations=raw_obs,
+        base_url=eff_base_url,
+    )
+
+    # Deployment identity verification: mismatched or unbound revision on non-local target FAILS loudly!
+    deployment_errors: list[str] = []
+    if expected_frontend_sha.strip():
+        if not receipts.sha_matches(obs_fe_sha, expected_frontend_sha.strip()):
+            deployment_errors.append(
+                f"Deployed frontend revision mismatch: expected {expected_frontend_sha.strip()}, observed {obs_fe_sha or '(unbound)'}."
+            )
+    if expected_backend_sha.strip():
+        if not receipts.sha_matches(obs_be_sha, expected_backend_sha.strip()):
+            deployment_errors.append(
+                f"Deployed backend revision mismatch: expected {expected_backend_sha.strip()}, observed {obs_be_sha or '(unbound)'}."
+            )
+    if expected_deployment_id.strip():
+        if not obs_dep_id or obs_dep_id != expected_deployment_id.strip():
+            deployment_errors.append(
+                f"Deployment ID mismatch: expected {expected_deployment_id.strip()}, observed {obs_dep_id or '(unbound)'}."
+            )
+    if deployment_errors:
+        assertion_results.append(
+            {
+                "id": "DEPLOY-BINDING",
+                "kind": "deployment_binding",
+                "label": "Live deployment revision binding",
+                "unit": "sha",
+                "ok": False,
+                "observed": {
+                    "deployed_frontend_sha": obs_fe_sha,
+                    "deployed_backend_sha": obs_be_sha,
+                    "deployment_id": obs_dep_id,
+                },
+                "reason": "; ".join(deployment_errors),
+            }
+        )
+
+    all_steps_ok = bool(verified_steps) and all(bool(s["ok"]) for s in verified_steps)
+    all_assertions_ok = all(bool(a["ok"]) for a in assertion_results)
+    overall_ok = all_steps_ok and all_assertions_ok and not deployment_errors
+
+    final_rec = receipts.finalize_walkthrough_receipt(
+        config,
+        ws,
+        walkthrough_id=walkthrough_id,
+        steps=verified_steps,
+        observations=raw_obs,
+        assertions=assertion_results,
+        ok=overall_ok,
+        deployed_frontend_sha=obs_fe_sha,
+        deployed_backend_sha=obs_be_sha,
+        deployment_id=obs_dep_id,
+        certified_eligible=certified_eligible,
+        now=ts,
+    )
+    # Phase 4.3: Automatically record walkthrough proof attempts (both pass AND fail!) for matching
+    # `walkthrough` / `api_calc` criteria on the bound active contract so a newer failed walkthrough
+    # immediately invalidates earlier passes, while passing runs only prove criteria whose declared
+    # `invariant_id` / `route` requirements actually passed.
+    auto_proof_attempts: list[dict[str, Any]] = []
+    auto_proof_warnings: list[str] = []
+    if eff_work_id and eff_contract_gen > 0:
+        from harness_core import work as work_mod
+
+        try:
+            spec = work_mod.get_contract_spec(config, ws, actor, work_id=eff_work_id)
+            if int(spec.get("generation", 0) or 0) == eff_contract_gen:
+                contract_invs_by_id = {
+                    str(i.get("id", "")).strip().upper(): i
+                    for i in cast(list[dict[str, Any]], spec.get("invariants", []))
+                    if str(i.get("id", "")).strip()
+                }
+                wt_codes: list[str] = []
+                for c in cast(list[dict[str, Any]], spec.get("criteria", [])):
+                    pclass = str(c.get("proof_class", ""))
+                    if pclass not in ("walkthrough", "api_calc"):
+                        continue
+                    if not overall_ok:
+                        wt_codes.append(str(c["code"]))
+                        continue
+                    sat_ok, _ = work_mod.walkthrough_satisfies_criterion(
+                        final_rec, c, contract_invs_by_id
+                    )
+                    if sat_ok:
+                        wt_codes.append(str(c["code"]))
+                if wt_codes and ((not overall_ok) or certified_eligible):
+                    att = work_mod.record_proof_attempt(
+                        config,
+                        ws,
+                        actor,
+                        work_id=eff_work_id,
+                        criterion_codes=wt_codes,
+                        evidence_kind="walkthrough",
+                        evidence_ref=walkthrough_id,
+                        ok=overall_ok,
+                        note="auto-attached by harness ui walkthrough",
+                        allow_cross_thread=True,
+                        now=ts,
+                    )
+                    auto_proof_attempts.append(att)
+        except HarnessError as exc:
+            auto_proof_warnings.append(f"auto_proof_attempt skipped: {exc.code}")
+
+    telemetry.record(
+        config,
+        ws,
+        actor,
+        "ui_walkthrough_capture",
+        ok=overall_ok,
+        count=len(verified_steps),
+        meta={
+            "walkthrough_id": walkthrough_id,
+            "environment": environment,
+            "assertions": len(assertion_results),
+            "failed_assertions": sum(1 for a in assertion_results if not a["ok"]),
+            "certified_eligible": certified_eligible,
+        },
+        now=ts,
+    )
+    return {
+        "ok": overall_ok,
+        "walkthrough_id": walkthrough_id,
+        "artifact_dir": str(out_dir),
+        "deployment_errors": deployment_errors,
+        "receipt": final_rec,
+        "auto_proof_attempts": auto_proof_attempts,
+        "auto_proof_warnings": auto_proof_warnings,
+    }
+
+
+def evaluate_walkthrough_gate(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    repo_key: str,
+    tree_sha: str,
+    work_id: str = "",
+    contract_gen: int | None = None,
+    require_walkthrough: bool = False,
+    require_evaluator: bool = False,
+    expected_environment: str = "",
+    expected_frontend_sha: str = "",
+    expected_backend_sha: str = "",
+    expected_deployment_id: str = "",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`."""
+    ws = workspace.resolve()
+    policy = load_ui_policy(ws)
+    eff_eval = bool(require_evaluator or policy.require_evaluator)
+    eff_req = bool(require_walkthrough or policy.require_walkthrough or eff_eval)
+    if eff_req and not tree_sha.strip():
+        return {
+            "required": True,
+            "ok": False,
+            "walkthrough_receipt": None,
+            "reasons": [
+                f"Could not resolve candidate git tree SHA for {repo_key or ws.name} to validate walkthrough proof."
+            ],
+            "warnings": [],
+        }
+    latest_any = (
+        receipts.latest_walkthrough_receipt(
+            config,
+            ws,
+            repo=repo_key,
+            tree_sha=tree_sha,
+            work_id=work_id,
+            contract_gen=contract_gen,
+        )
+        if tree_sha.strip()
+        else None
+    )
+    sticky_rej = (
+        receipts.latest_rejected_walkthrough_receipt(
+            config,
+            ws,
+            repo=repo_key,
+            tree_sha=tree_sha,
+            work_id=work_id,
+            contract_gen=contract_gen,
+        )
+        if repo_key and tree_sha
+        else None
+    )
+    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
+        config, ws, latest_any
+    )
+    explicitly_rejected = bool(
+        (latest_any is not None and latest_any.get("review_verdict") == "fail")
+        or (sticky_rej is not None and not latest_has_auth_pass)
+    )
+    if not eff_req and not explicitly_rejected:
+        return {
+            "required": False,
+            "ok": True,
+            "walkthrough_receipt": latest_any,
+            "reasons": [],
+            "warnings": [],
+        }
+    valid, reasons = receipts.lookup_fresh_walkthrough_receipt(
+        config,
+        ws,
+        repo=repo_key,
+        tree_sha=tree_sha,
+        work_id=work_id,
+        contract_gen=contract_gen,
+        expected_environment=expected_environment,
+        expected_frontend_sha=expected_frontend_sha,
+        expected_backend_sha=expected_backend_sha,
+        expected_deployment_id=expected_deployment_id,
+        require_assertions=True,
+        require_certified_sandbox=True,
+        require_evaluator=eff_eval,
+        now=now,
+    )
+    blocking = (eff_req and valid is None) or explicitly_rejected
+    return {
+        "required": eff_req,
+        "ok": not blocking,
+        "walkthrough_receipt": valid or latest_any,
+        "reasons": reasons if blocking else [],
+        "warnings": reasons if not blocking else [],
+    }
+
+
+def format_walkthrough_receipt_text(rec: Mapping[str, Any] | None) -> str:
+    if rec is None:
+        return "Walkthrough proof: none recorded yet. Run `harness ui walkthrough --url <url> --flow <flow.json>`."
+    status = "OK" if rec.get("ok") else "FAILED"
+    review = str(rec.get("review_verdict", "pending"))
+    if rec.get("reviewer_provider"):
+        xp = "cross-provider" if rec.get("cross_provider") else "same-provider"
+        review = f"{review} ({rec['reviewer_provider']}, {xp})"
+    lines = [
+        f"Walkthrough Receipt {rec['walkthrough_id']} [{status}] ({rec['repo']} @ {str(rec['tree_sha'])[:12]}, env={rec.get('environment', 'local')}):",
+        f"  base:       {rec.get('base_url', '')}",
+        f"  deployment: fe={rec.get('deployed_frontend_sha') or '(none)'} be={rec.get('deployed_backend_sha') or '(none)'} id={rec.get('deployment_id') or '(none)'}",
+        f"  evaluator:  {review} | certified_eligible={'yes' if rec.get('certified_eligible') else 'no'}",
+        f"  manifest:   {str(rec.get('manifest_sha', ''))[:16]}",
+    ]
+    for st in cast(list[dict[str, Any]], rec.get("steps", [])):
+        tag = "OK" if st.get("ok") else "FAIL"
+        err = f" err={st['step_error']}" if st.get("step_error") else ""
+        lines.append(
+            f"  [step {st.get('index')}] {tag} {st.get('action')} {st.get('route')} (HTTP {st.get('status_code', 0)}){err}"
+        )
+    assertions = cast(list[dict[str, Any]], rec.get("assertions", []))
+    if assertions:
+        passed_n = sum(1 for a in assertions if a.get("ok"))
+        lines.append(f"  Assertions ({passed_n}/{len(assertions)} passed):")
+        for a in assertions:
+            tag = "PASS" if a.get("ok") else "FAIL"
+            reason = f" — {a['reason']}" if a.get("reason") else ""
+            lines.append(
+                f"    [{tag}] {a.get('id')} ({a.get('kind')}): {a.get('label')}{reason}"
             )
     return "\n".join(lines)

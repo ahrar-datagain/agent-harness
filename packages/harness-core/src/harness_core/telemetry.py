@@ -319,12 +319,35 @@ def summarize(
             "landed": 0,
             "colophon_synced": 0,
             "sync_coverage_pct": None,
+            "contracts_defined": 0,
+            "done_blocked": 0,
+            "closed_unverified": 0,
+            "proof_attempts": 0,
         },
         "reviews": {
             "consults_routed": 0,
             "recorded": 0,
             "cross_provider": 0,
             "cross_provider_rate_pct": None,
+        },
+        "visual_proof": {
+            "captures": 0,
+            "captures_passed": 0,
+            "capture_pass_rate_pct": None,
+            "reviews": 0,
+            "reviews_passed": 0,
+            "cross_provider_reviews": 0,
+            "auth_redirects_caught": 0,
+            "console_errors_caught": 0,
+        },
+        "walkthroughs": {
+            "captures": 0,
+            "captures_passed": 0,
+            "capture_pass_rate_pct": None,
+            "reviews": 0,
+            "reviews_passed": 0,
+            "cross_provider_reviews": 0,
+            "assertions_failed": 0,
         },
         "tasks": {
             "created": 0,
@@ -508,24 +531,39 @@ def summarize(
         loop_nudges = wd_counts.get("watchdog_loop_nudge", 0)
         churn_nudges = wd_counts.get("watchdog_churn_nudge", 0)
 
-        # 5. Unified work & Colophon sync coverage
+        # 5. Unified work & Colophon sync coverage + V3.3 contract & proof telemetry
         work_rows = conn.execute(
             f"SELECT kind, meta FROM events "
-            f"WHERE {base_where} AND kind IN ('work_started', 'work_submitted', 'work_landed')",
+            f"WHERE {base_where} AND kind IN ("
+            f"'work_started', 'work_submitted', 'work_landed', "
+            f"'work_contract_updated', 'work_done_blocked', 'work_closed_unverified', 'work_proof_attempt')",
             base_params,
         ).fetchall()
         w_started = w_submitted = w_landed = w_synced = 0
+        w_contracts = w_done_blocked = w_closed_unverified = w_proof_attempts = 0
         for r in work_rows:
             k = str(r["kind"])
             m = _parse_meta(r["meta"])
             if k == "work_started":
                 w_started += 1
+                if bool(m.get("colophon_synced", False)):
+                    w_synced += 1
             elif k == "work_submitted":
                 w_submitted += 1
+                if bool(m.get("colophon_synced", False)):
+                    w_synced += 1
             elif k == "work_landed":
                 w_landed += 1
-            if bool(m.get("colophon_synced", False)):
-                w_synced += 1
+                if bool(m.get("colophon_synced", False)):
+                    w_synced += 1
+            elif k == "work_contract_updated":
+                w_contracts += 1
+            elif k == "work_done_blocked":
+                w_done_blocked += 1
+            elif k == "work_closed_unverified":
+                w_closed_unverified += 1
+            elif k == "work_proof_attempt":
+                w_proof_attempts += 1
         w_total_ops = w_started + w_submitted + w_landed
 
         # 5b. Cross-provider consults & review receipts
@@ -569,6 +607,29 @@ def summarize(
                     vis_rev_ok += 1
                 if bool(m.get("cross_provider", False)):
                     vis_rev_cross += 1
+
+        # 5d. Live walkthrough captures & independent evaluator reviews
+        wt_rows = conn.execute(
+            f"SELECT kind, ok, meta FROM events "
+            f"WHERE {base_where} AND kind IN ('ui_walkthrough_capture', 'ui_walkthrough_review')",
+            base_params,
+        ).fetchall()
+        wt_cap = wt_cap_ok = wt_rev = wt_rev_ok = wt_rev_cross = wt_assert_fail = 0
+        for r in wt_rows:
+            k = str(r["kind"])
+            ok_flag = bool(r["ok"])
+            m = _parse_meta(r["meta"])
+            if k == "ui_walkthrough_capture":
+                wt_cap += 1
+                if ok_flag:
+                    wt_cap_ok += 1
+                wt_assert_fail += int(m.get("failed_assertions", 0) or 0)
+            elif k == "ui_walkthrough_review":
+                wt_rev += 1
+                if ok_flag:
+                    wt_rev_ok += 1
+                if bool(m.get("cross_provider", False)):
+                    wt_rev_cross += 1
 
         # 6. Task throughput & rework rounds
         t_counts = {
@@ -657,6 +718,10 @@ def summarize(
             "landed": w_landed,
             "colophon_synced": w_synced,
             "sync_coverage_pct": _pct(w_synced, w_total_ops),
+            "contracts_defined": w_contracts,
+            "done_blocked": w_done_blocked,
+            "closed_unverified": w_closed_unverified,
+            "proof_attempts": w_proof_attempts,
         },
         "reviews": {
             "consults_routed": r_consults,
@@ -673,6 +738,15 @@ def summarize(
             "cross_provider_reviews": vis_rev_cross,
             "auth_redirects_caught": vis_auth_redirects,
             "console_errors_caught": vis_console_errs,
+        },
+        "walkthroughs": {
+            "captures": wt_cap,
+            "captures_passed": wt_cap_ok,
+            "capture_pass_rate_pct": _pct(wt_cap_ok, wt_cap),
+            "reviews": wt_rev,
+            "reviews_passed": wt_rev_ok,
+            "cross_provider_reviews": wt_rev_cross,
+            "assertions_failed": wt_assert_fail,
         },
         "tasks": {
             "created": t_counts.get("task_created", 0),
@@ -773,15 +847,31 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         )
 
     wk = cast(dict[str, Any], summary.get("work", {}))
-    if wk.get("started") or wk.get("submitted") or wk.get("landed"):
+    if (
+        wk.get("started")
+        or wk.get("submitted")
+        or wk.get("landed")
+        or wk.get("contracts_defined")
+        or wk.get("done_blocked")
+    ):
         sync_s = (
             f", colophon-sync {wk['sync_coverage_pct']}%"
             if wk.get("sync_coverage_pct") is not None
             else ""
         )
+        ct_parts: list[str] = []
+        if wk.get("contracts_defined"):
+            ct_parts.append(f"contracts={wk['contracts_defined']}")
+        if wk.get("proof_attempts"):
+            ct_parts.append(f"proofs={wk['proof_attempts']}")
+        if wk.get("done_blocked"):
+            ct_parts.append(f"blocked={wk['done_blocked']}")
+        if wk.get("closed_unverified"):
+            ct_parts.append(f"unverified-close={wk['closed_unverified']}")
+        ct_s = f" [{', '.join(ct_parts)}]" if ct_parts else ""
         lines.append(
             f"  work:           started={wk['started']}, submitted={wk['submitted']}, "
-            f"landed={wk['landed']}{sync_s}"
+            f"landed={wk['landed']}{sync_s}{ct_s}"
         )
 
     rv = cast(dict[str, Any], summary.get("reviews", {}))
@@ -806,6 +896,24 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         lines.append(
             f"  visual proof:   captures={vp.get('captures_passed', 0)}/{vp.get('captures', 0)} passed"
             f"{rev_s}"
+        )
+
+    wt = cast(dict[str, Any], summary.get("walkthroughs", {}))
+    if wt.get("captures") or wt.get("reviews"):
+        rev_s = (
+            f", evaluator={wt['reviews_passed']}/{wt['reviews']} pass "
+            f"({wt['cross_provider_reviews']} cross-provider)"
+            if wt.get("reviews")
+            else ""
+        )
+        fail_s = (
+            f", failed-assertions={wt['assertions_failed']}"
+            if wt.get("assertions_failed")
+            else ""
+        )
+        lines.append(
+            f"  walkthroughs:   runs={wt.get('captures_passed', 0)}/{wt.get('captures', 0)} passed"
+            f"{fail_s}{rev_s}"
         )
 
     t = cast(dict[str, Any], summary["tasks"])
