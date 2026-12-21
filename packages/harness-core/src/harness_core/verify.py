@@ -81,13 +81,24 @@ def _find_tool(repo: Path, name: str) -> list[str] | None:
     return None
 
 
+JS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+
+
+def is_test_file(path: Path) -> bool:
+    if path.suffix == ".py":
+        return path.name.startswith("test_") or path.name.endswith("_test.py")
+    return path.suffix in JS_SUFFIXES and (
+        ".test." in path.name or ".spec." in path.name
+    )
+
+
 def discover_mapped_python_tests(repo: Path, py_files: Sequence[str]) -> list[str]:
     """Find directly matching test files for changed Python modules without scanning the whole repo."""
     tests: list[str] = []
     seen: set[str] = set()
     for rel in py_files:
         p = Path(rel)
-        if p.name.startswith("test_") or p.name.endswith("_test.py"):
+        if is_test_file(p):
             if rel not in seen:
                 seen.add(rel)
                 tests.append(rel)
@@ -133,8 +144,8 @@ def select_tests(
         tests: list[str] = []
         if name.suffix == ".py":
             tests = discover_mapped_python_tests(repo, [source])
-        elif name.suffix in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
-            if ".test." in name.name or ".spec." in name.name:
+        elif name.suffix in JS_SUFFIXES:
+            if is_test_file(name):
                 tests.append(source)
             else:
                 for kind in ("test", "spec"):
@@ -334,6 +345,9 @@ def verify_changed(
         else compare_paths(config, ws, grouped)
     )
     plans, untested = plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
+    from harness_core import unmapped
+
+    gaps = unmapped.import_gaps(config, ws, grouped, plans, policy)
     expected = [plan for batch in plans.values() for plan in batch]
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
     if not whole_tree:
@@ -371,6 +385,7 @@ def verify_changed(
                 "status": "passed" if expected else "untested",
                 **comparison.report(),
                 "untested": untested,
+                "import_gaps": gaps,
                 "workspace": str(ws),
                 "targets": targets,
                 "sensor_findings": cached["sensor_findings"],
@@ -536,6 +551,7 @@ def verify_changed(
         ok=all_ok,
         duration_ms=duration_ms,
         run_tests=(run_tests and tests_executed),
+        unselected_importers=gaps["count"],
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,
@@ -565,6 +581,7 @@ def verify_changed(
         "status": status,
         **comparison.report(),
         "untested": untested,
+        "import_gaps": gaps,
         "workspace": str(ws),
         "targets": targets,
         "sensor_findings": finding_dicts,

@@ -1801,6 +1801,7 @@ def land_check(
                 "receipt_id": cached["receipt_id"],
                 "tree_sha": cached["tree_sha"],
                 "run_tests": cached["run_tests"],
+                "unselected_importers": cached.get("unselected_importers"),
                 "verified_at": cached["created_at"],
                 "cached": True,
             }
@@ -1816,6 +1817,7 @@ def land_check(
                     "receipt_id": vrep["receipt_id"],
                     "tree_sha": vrep["tree_sha"],
                     "run_tests": vrep["receipt"]["run_tests"],
+                    "unselected_importers": vrep["receipt"].get("unselected_importers"),
                     "verified_at": vrep["receipt"]["created_at"],
                     "cached": False,
                 }

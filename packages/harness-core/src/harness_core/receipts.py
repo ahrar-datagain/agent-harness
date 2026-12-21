@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS receipts(
   files_digest TEXT NOT NULL,
   policy_hash TEXT NOT NULL,
   run_tests INTEGER NOT NULL DEFAULT 1,
+  unselected_importers INTEGER,
   ok INTEGER NOT NULL DEFAULT 0,
   targets_json TEXT NOT NULL DEFAULT '[]',
   sensor_findings_json TEXT NOT NULL DEFAULT '[]',
@@ -309,6 +310,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             verification_cols = {
                 r["name"] for r in conn.execute("PRAGMA table_info(receipts)")
             }
+            if "unselected_importers" not in verification_cols:
+                conn.execute(
+                    "ALTER TABLE receipts ADD COLUMN unselected_importers INTEGER"
+                )
             for table, columns in (
                 ("receipts", verification_cols),
                 ("visual_receipts", vis_cols),
@@ -884,6 +889,9 @@ def _row_to_receipt(row: sqlite3.Row) -> dict[str, Any]:
         "files_digest": str(row["files_digest"]),
         "policy_hash": str(row["policy_hash"]),
         "run_tests": bool(row["run_tests"]),
+        "unselected_importers": row["unselected_importers"]
+        if "unselected_importers" in row.keys()
+        else None,
         "ok": bool(row["ok"]),
         "targets": _loads_list(row["targets_json"]),
         "sensor_findings": _loads_list(row["sensor_findings_json"]),
@@ -908,6 +916,7 @@ def save_receipt(
     ok: bool,
     duration_ms: float,
     run_tests: bool = True,
+    unselected_importers: int | None = None,
     now: int | None = None,
 ) -> dict[str, Any]:
     """Persist a verification attempt and step history in one SQLite transaction."""
@@ -942,8 +951,8 @@ def save_receipt(
                 """INSERT INTO receipts(author_model, author_ids_json,
                      receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
                      run_tests, ok, targets_json, sensor_findings_json, steps_json,
-                     duration_ms, thread_id, provider, created_at
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     duration_ms, thread_id, provider, created_at, unselected_importers
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     model,
                     author_ids,
@@ -962,6 +971,7 @@ def save_receipt(
                     actor.thread_id,
                     actor.provider,
                     ts,
+                    unselected_importers,
                 ),
             )
         except sqlite3.IntegrityError as exc:

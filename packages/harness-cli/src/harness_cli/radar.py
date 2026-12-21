@@ -491,6 +491,10 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
         _print_comparison(report)
+        if rcpt and rcpt.get("unselected_importers") is not None:
+            print(
+                f"  [receipt] {rcpt['unselected_importers']} importing Python test file(s) outside that selection"
+            )
         for col in collisions:
             peers = ", ".join(p["thread_id"] for p in col["peers"])
             print(f"  [collision] {col['path']} is claimed by active peer: {peers}")
@@ -585,6 +589,24 @@ def run_sensors(argv: Sequence[str]) -> int:
     return 0 if not findings else 3
 
 
+def _print_import_gaps(gaps: dict[str, Any], disabled: bool) -> None:
+    if gaps["incomplete"]:
+        print("  [incomplete] Could not inspect " + ", ".join(gaps["incomplete"]))
+    elif gaps["sources"]:
+        print(
+            f"  {gaps['count']} distinct importing Python test file(s) outside this selection"
+        )
+    if disabled and gaps["sources"]:
+        print("  Omit --no-tests to run mapped tests.")
+    for source, row in gaps["sources"].items():
+        if row["count"]:
+            print(
+                f"  [not selected] {source} has {row['count']} importing test file(s), showing {len(row['tests'])}"
+            )
+            print(f"    [verify.mappings] entry  {row['mapping']}")
+    print("  " + gaps["limitations"])
+
+
 def run_verify_changed(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness verify",
@@ -614,6 +636,11 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         help="Disable 1x quarantine retry for known-flaky test steps.",
     )
     cli.add_argument(
+        "--unmapped",
+        action="store_true",
+        help="List all source files with no selected tests across the workspace, without running checks.",
+    )
+    cli.add_argument(
         "--fix",
         action="store_true",
         help="Auto-format only the target files before checking.",
@@ -622,6 +649,26 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
+    if opts.unmapped:
+        if (
+            opts.paths
+            or opts.no_tests
+            or opts.no_cache
+            or opts.no_flaky_retry
+            or opts.fix
+        ):
+            cli.error("--unmapped accepts only --workspace and --json")
+        from harness_core import unmapped
+
+        inventory = unmapped.inventory(ws)
+        if opts.json:
+            print(json.dumps(inventory))
+        else:
+            print(f"{inventory['count']} source file(s) with no selected tests")
+            for name in inventory["unmapped"]:
+                print(f"  {name}")
+            print(inventory["limitations"])
+        return 0
     actor = radar.current_actor()
     report = verify.verify_changed(
         config,
@@ -660,6 +707,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             )
         for path in report.get("untested", []):
             print(f"  [untested] {path}")
+        _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")
         for sf in arch_hits[:10]:

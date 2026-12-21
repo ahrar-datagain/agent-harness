@@ -23,7 +23,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Literal, cast
@@ -137,14 +137,16 @@ def _extract_symbols(rel_path: str, text: str) -> list[dict[str, Any]]:
     return out
 
 
-def _cached_symbols_for_files(
+def cached_file_facts(
     config: paths.HarnessPaths,
     workspace: Path,
     file_entries: Sequence[tuple[str, str, str]],  # (repo_key, rel_path, source_text)
     *,
+    parser_version: str,
+    extract: Callable[[str, str], list[dict[str, Any]]],
     now: int | None = None,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """Batch-read and batch-write file-level AST symbols keyed by content blob SHA-256."""
+    """Batch-read and batch-write file facts keyed by parser, path and blob SHA-256."""
     if not file_entries:
         return {}
     ts = int(time.time()) if now is None else now
@@ -164,13 +166,13 @@ def _cached_symbols_for_files(
             if ro is not None:
                 rows = ro.execute(
                     """SELECT fs.repo_key, fs.rel_path, fs.blob_sha, fs.symbols_json
-                       FROM file_symbols fs
-                       JOIN json_each(?) j
+                       FROM json_each(?) j
+                       CROSS JOIN file_symbols fs
                          ON fs.repo_key = json_extract(j.value, '$.repo_key')
                         AND fs.rel_path = json_extract(j.value, '$.rel_path')
                         AND fs.blob_sha = json_extract(j.value, '$.blob_sha')
                        WHERE fs.parser_version = ?""",
-                    (json.dumps(lookup_keys, separators=(",", ":")), _PARSER_VERSION),
+                    (json.dumps(lookup_keys, separators=(",", ":")), parser_version),
                 ).fetchall()
                 for r in rows:
                     results[(str(r["repo_key"]), str(r["rel_path"]))] = cast(
@@ -183,7 +185,7 @@ def _cached_symbols_for_files(
     for (rk, rp), (sha, text) in digests.items():
         if (rk, rp) in results:
             continue
-        syms = _extract_symbols(rp, text)
+        syms = extract(rp, text)
         results[(rk, rp)] = syms
         misses.append(
             {
@@ -210,7 +212,7 @@ def _cached_symbols_for_files(
                               ?
                        FROM json_each(?) AS j""",
                     (
-                        _PARSER_VERSION,
+                        parser_version,
                         ts,
                         json.dumps(misses, separators=(",", ":")),
                     ),
@@ -371,7 +373,14 @@ def build_work_context(
         except OSError:
             continue
         sym_inputs.append((r_key, r_rel, text))
-    sym_map = _cached_symbols_for_files(config, ws, sym_inputs, now=ts)
+    sym_map = cached_file_facts(
+        config,
+        ws,
+        sym_inputs,
+        parser_version=_PARSER_VERSION,
+        extract=_extract_symbols,
+        now=ts,
+    )
     symbol_entries = [
         {"repo": rk, "file": rp, "symbols": syms[:10]}
         for (rk, rp), syms in sorted(sym_map.items())

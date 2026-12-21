@@ -85,6 +85,36 @@ file is a configuration error. Unmapped sources appear under `untested`,
 including when other files in the selection have tests. The review context
 uses this same selection.
 
+### Finding gaps in the selection
+
+Run `harness verify --unmapped` to list Python and JavaScript/TypeScript
+sources for which the normal filename rules and mappings select no tests.
+The inventory includes new, nonignored files in each checkout. It excludes
+test files, declared test targets and pytest's `conftest.py`. It runs no tests
+and creates no verification receipt. Add `--json` for `count` and `unmapped`.
+
+For a normal verification, `import_gaps.sources` lists each changed Python
+module, the count of direct importing tests outside the combined selection
+and up to ten names. Add the suggested line under `[verify.mappings]`, replacing
+the old entry for that source if present. It keeps existing mappings. Run
+verification again to see any remaining names. With `--no-tests`, first
+omit that flag to enable normal selection.
+
+A test selected through a second source or passed explicitly counts as
+selected for the whole run. A missed test importing two changed modules
+appears under both, once in the distinct total. The receipt records that
+total as `unselected_importers` for land-check. A cached receipt keeps its
+original count while verification recomputes the advice from current files.
+Old receipts, incomplete scans and selections without Python sources have
+a null count. Zero missed imports can coexist with an `untested` source
+when no test imports it.
+
+This advice leaves exit codes and test selection unchanged. It recognizes
+static Python imports in `test_*.py`, `*_test.py` and mapped Python tests
+within the same checkout. Dynamic imports, indirect calls, custom discovery
+and JavaScript/TypeScript imports can be missed. An import alone does not
+show that a test exercised the changed behavior.
+
 ## Repository commands
 
 Each batch starts in the actual checkout that owns its paths. The current
