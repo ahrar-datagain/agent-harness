@@ -73,7 +73,10 @@ def test_only_spill_cleanup_fails_after_a_completed_scan(
     assert all(not list(directory.iterdir()) for directory in cache.iterdir())
 
 
-def test_description_cleanup_does_not_remove_a_replacement(tmp_path: Path) -> None:
+@pytest.mark.parametrize("returncode", [0, 3])
+def test_description_cleanup_does_not_remove_a_replacement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], returncode: int
+) -> None:
     preserved = tmp_path / "held"
     replacement = tmp_path / "replacement"
     replacement.write_text("someone else's file")
@@ -84,14 +87,27 @@ def test_description_cleanup_does_not_remove_a_replacement(tmp_path: Path) -> No
         name = Path(args[args.index("--description-file") + 1])
         name.rename(preserved)
         name.symlink_to(replacement)
-        return subprocess.CompletedProcess(args, 0, '{"key":"EX-7"}', "")
+        return subprocess.CompletedProcess(
+            args, returncode, '{"key":"EX-7"}', "refused"
+        )
 
     with (
         patch("tempfile.tempdir", str(tmp_path)),
         patch.object(colophon_tickets, "_run_colophon", side_effect=substitute),
     ):
-        with pytest.raises(HarnessError):
-            colophon_tickets.create_issue("EX", "summary", description="public text")
+        if returncode:
+            with pytest.raises(colophon_tickets.TicketCallError) as error:
+                colophon_tickets.create_issue(
+                    "EX", "summary", description="public text"
+                )
+            assert error.value.code == "colophon_create_failed"
+            assert error.value.reason == "refused"
+        else:
+            issue = colophon_tickets.create_issue(
+                "EX", "summary", description="public text"
+            )
+            assert issue["key"] == "EX-7"
+    assert capsys.readouterr().err == "warning colophon_description_cleanup_failed\n"
     assert preserved.read_text() == "public text"
     assert replacement.read_text() == "someone else's file"
     assert [p for p in tmp_path.rglob("*") if p.is_symlink()]

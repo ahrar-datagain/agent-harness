@@ -356,11 +356,13 @@ def reconcile(
     changes: list[str] = []
     checks: list[Check] = []
     if write and not remove:
-        config.ensure_state_dir(home / "seen")
+        seen_dir = config.ensure_state_dir(home / "seen")
         config.ensure_config_dir(path.parent)
         runtime = _adapter(doc["library"])
         if sha(runtime) != doc["runtime"]:
             raise ValueError
+        if removed := files.sweep_stale_temps(seen_dir):
+            changes.append(f"Removed {removed} stale inbox health staging file(s).")
         for dest, data in (
             (home / "adapter.py", runtime),
             (home / "approval.json", encode(doc)),

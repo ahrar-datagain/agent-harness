@@ -82,7 +82,9 @@ def add(root: Path, preview: bool = False) -> list[str]:
     return args
 
 
-def invoke(provider: str, event: str, cwd: Path, **data: Any) -> Obj:
+def invoke(
+    provider: str, event: str, cwd: Path, *, expected_stderr: bytes = b"", **data: Any
+) -> Obj:
     target = next(
         p for p in hooks.destinations(paths.resolve()) if p.provider == provider
     )
@@ -115,9 +117,24 @@ def invoke(provider: str, event: str, cwd: Path, **data: Any) -> Obj:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
-    assert proc.returncode == 0 and not err
+    assert proc.returncode == 0 and err == expected_stderr
     assert b"private text" not in output and b"private-test-session" not in output
     return json.loads(output or b"{}")
+
+
+def test_sync_sweeps_only_old_owned_inbox_temps(root: Path) -> None:
+    assert hooks.run(add(root)) == 0
+    (seen,) = (paths.resolve().state / "inbox").glob("*/*/seen")
+    old = seen / ".profile-root-SessionStart.0123456789abcdef.tmp"
+    recent = seen / ".profile-root-SessionStart.fedcba9876543210.tmp"
+    health = seen / "profile-root-SessionStart"
+    for path in (old, recent, health):
+        path.write_text("observed")
+    for path in (old, health):
+        os.utime(path, (1, 1))
+    assert hooks.run(["sync"]) == 0
+    assert not old.exists()
+    assert recent.read_text() == health.read_text() == "observed"
 
 
 def test_inbox_uses_one_managed_build(
@@ -417,6 +434,15 @@ def test_codex_native_trust_is_required_on_every_root(
         == {}
     )
     assert calls == [2, 2]
+    (seen,) = (paths.resolve().state / "inbox").glob("*/*/seen")
+    seen.rename(seen.with_name("saved"))
+    for provider in ("codex", "claude", "antigravity"):
+        assert invoke(
+            provider,
+            "SessionStart",
+            root,
+            expected_stderr=b"warning inbox health write failed (FileNotFoundError)\n",
+        ) == inbox.context("SessionStart", provider == "antigravity", "Arrived")
 
 
 def test_unknown_nested_project_and_ambiguous_provider(

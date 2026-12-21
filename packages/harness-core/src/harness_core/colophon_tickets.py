@@ -12,7 +12,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
@@ -466,20 +468,24 @@ def create_issue(
     if idempotency_key.strip():
         args.extend(["--idempotency-key", idempotency_key.strip()])
 
-    if description.strip():
-        with fs.temporary_area("harness-colophon-") as area:
+    cleanup = ExitStack()
+    try:
+        if description.strip():
+            area = cleanup.enter_context(fs.temporary_area("harness-colophon-"))
             name = "description.md"
             area.write_new(name, description.encode())
             saved = area.info(name)
             if saved is None:
                 raise HarnessError("file_identity_changed")
+            cleanup.callback(area.remove_file, name, saved)
             args.extend(["--description-file", str(area.path / name)])
-            try:
-                proc = _run_colophon(args, binary=binary, timeout=timeout)
-            finally:
-                area.remove_file(name, saved)
-    else:
         proc = _run_colophon(args, binary=binary, timeout=timeout)
+    finally:
+        # A cleanup refusal must never turn a completed create into a retry.
+        try:
+            cleanup.close()
+        except HarnessError, OSError:
+            print("warning colophon_description_cleanup_failed", file=sys.stderr)
     if proc.returncode != 0:
         raise _refused("colophon_create_failed", proc, ruleset)
     parsed = _parse_json_or_key(proc.stdout)

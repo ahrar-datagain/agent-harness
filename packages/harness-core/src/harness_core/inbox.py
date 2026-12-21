@@ -234,7 +234,7 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
     # No thread, tool, message, arguments or project path. Coalesce successful calls
     # so a busy agent does not rewrite a health file on every tool invocation.
     target = base / "seen" / f"{provider}-{identity(folder)}-{event}"
-    temp = target.with_suffix(f".{os.getpid()}")
+    temp = None
     created = None
     try:
         try:
@@ -245,6 +245,8 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
                 return
         except FileNotFoundError:
             pass
+        # Match the owned-temp sweep on hook sync. A dead writer's PID can recur.
+        temp = target.with_name(f".{target.name}.{os.urandom(8).hex()}.tmp")
         with temp.open("x") as f:
             created = os.fstat(f.fileno())
             f.write(result)
@@ -255,7 +257,7 @@ def record(base: Path, folder: Path, provider: str, event: str, result: str) -> 
         print(
             f"warning inbox health write failed ({type(exc).__name__})", file=sys.stderr
         )
-        if created is not None:
+        if created is not None and temp is not None:
             try:
                 if os.path.samestat(created, temp.lstat()):
                     # harness: allow-private-unlink Exclusive staging file under the private inbox/seen state, checked by inode.
