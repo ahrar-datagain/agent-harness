@@ -217,7 +217,7 @@ def test_statement_count(ledger: Path, n: int, monkeypatch: pytest.MonkeyPatch) 
     if n > 1:
         assert result["local", "old"]["runs"] == n - 1
     print(n, sync_calls, len(calls), round(write * 1000, 2), round(read * 1000, 2))
-    assert (sync_calls, len(calls)) == (67, 6)
+    assert (sync_calls, len(calls)) == (68, 6)
 
 
 def test_drains_and_rolls_up(ledger: Path, monkeypatch: pytest.MonkeyPatch) -> None:

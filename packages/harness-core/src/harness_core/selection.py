@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from harness_core import catalog, files, paths, t3_runs
+from harness_core import catalog, files, paths, selection_facts, t3_runs
 from harness_core.errors import HarnessError
 from harness_core.roster_contract import KINDS, REASONS
 
@@ -168,6 +168,8 @@ def _prune(db: sqlite3.Connection, now: float, size: int) -> int:
     db.execute("""UPDATE state SET (retired_at,retired_key)=(SELECT completed_at,run_id
       FROM runs WHERE run_id IN expired ORDER BY completed_at DESC,run_id DESC LIMIT 1)
       WHERE EXISTS(SELECT 1 FROM expired)""")
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='run_facts'").fetchone():
+        db.execute("DELETE FROM run_facts WHERE run_id IN expired")
     return db.execute("DELETE FROM runs WHERE run_id IN expired").rowcount
 
 
@@ -294,6 +296,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
                 len(page.rejected),
             ),
         )
+        facts = selection_facts.reconcile(db, size=size) if not pending else {}
         pruned = _prune(db, now, size)
         total, unknown = db.execute(
             """SELECT (SELECT count(*) FROM runs),count(*) FROM runs INDEXED BY pending
@@ -304,6 +307,7 @@ def sync(*, size: int = PAGE_SIZE) -> dict[str, Any]:
             migration=page.migration,
             newer_host=page.migration > t3_runs.TESTED_MIGRATION,
             runs=total,
+            **facts,
             unknown=unknown,
             missing=page.missing,
             rows_not_accepted=len(page.rejected),

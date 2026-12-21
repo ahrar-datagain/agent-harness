@@ -103,6 +103,12 @@ def _show(result: dict[str, Any]) -> None:
         )
         if result["more"]:
             print("More pages pending. Run harness roster sync again.")
+        if result.get("facts_more"):
+            print(
+                "Local receipt pages remain. Run harness roster sync again to reconcile them."
+            )
+        if result.get("facts_errors"):
+            print("Local evidence sources unavailable", result["facts_errors"])
         if result["newer_host"]:
             print("Newer T3 schema with compatible shape", result["migration"])
         if result["capacity_warning"]:

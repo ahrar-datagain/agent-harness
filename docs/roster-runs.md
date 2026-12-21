@@ -59,3 +59,16 @@ Both sync and report show how many individual rows the last sync page
 could not accept. Malformed identifiers, selectors or timestamps are skipped
 without keeping their values. An existing run ID reassigned to another thread
 or ordinal still rejects the entire page, as does a changed required schema.
+
+## Local evidence
+
+Sync also processes a page of local harness telemetry and a page from one
+workspace receipt database after the host cursor catches up. The receipt
+files rotate so later verdicts are picked up. `facts_more` indicates more
+pages in the current pass. `facts_errors` counts unavailable local sources.
+A missing receipt is an unknown result. Local facts join only by run and
+thread, or by a unique run interval for the thread at the event's timestamp.
+A second shared by two runs is ambiguous. A cached verification does not
+count as an attempt. A dry-run land does not count as an applied branch.
+A review assignment and its verdict share an opaque key. Neither is used
+as a finding against the writer. Explicit lead judgments remain separate.

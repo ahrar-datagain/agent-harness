@@ -1,0 +1,120 @@
+"""Join only uniquely attributable work evidence, never turn a verdict into a charge."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from harness_core import paths, selection_facts, telemetry
+
+
+@pytest.fixture
+def stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    config = paths.resolve()
+    folder = config.state / "receipts"
+    folder.mkdir(parents=True)
+    file = folder / (("a" * 64) + ".sqlite3")
+    with closing(sqlite3.connect(file)) as db:
+        db.executescript("""
+        CREATE TABLE receipts(receipt_id TEXT,thread_id TEXT,created_at INTEGER,ok INTEGER);
+        CREATE TABLE review_dispatches(dispatch_id TEXT,kind TEXT,issuer_thread TEXT,
+             reviewer_thread TEXT, reviewer_run_id TEXT, state TEXT,verdict TEXT,
+             created_at INTEGER,completed_at INTEGER);
+        INSERT INTO receipts VALUES('first','t',102,0),('second','t',103,1),('third','t',113,1);
+        INSERT INTO review_dispatches VALUES('d','review','t','u','review','completed','changes_requested',102,150);
+        """)
+    with closing(sqlite3.connect(telemetry.db_path(config))) as db:
+        db.executescript("""
+         CREATE TABLE events(id INTEGER PRIMARY KEY,ts INTEGER,thread_id TEXT,kind TEXT,ok INTEGER,meta TEXT);
+         INSERT INTO events VALUES(1,101,'t','verify_changed',1,'{"receipt_id":"cached","cache_hit":true}'),
+          (2,104,'t','land_branch',1,'{"applied":false}'),
+          (3,116,'t','land_branch',1,'{"applied":true}'),
+          (4,110,'t','work_landed',1,'{}');
+        """)
+    return file
+
+
+def _runs(db: sqlite3.Connection) -> None:
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+    CREATE TABLE runs(run_id TEXT PRIMARY KEY, thread_id TEXT, started_at REAL,completed_at REAL,verify_clean INTEGER);
+    INSERT INTO runs VALUES ('one','t',100.1,110.1,NULL),('two','t',110.9,120.1,NULL),
+      ('review','u',105,115,NULL);
+    """)
+
+
+def test_attribution(stores: Path) -> None:
+    with closing(sqlite3.connect(":memory:")) as db:
+        _runs(db)
+        for _ in range(2):
+            selection_facts.reconcile(db, size=100)
+        assert [
+            r[0] for r in db.execute("SELECT verify_clean FROM runs ORDER BY rowid")
+        ] == [0, 1, None]
+        facts = [
+            tuple(r)
+            for r in db.execute(
+                "SELECT run_id,signal,verdict FROM run_facts WHERE signal!='verify' ORDER BY signal"
+            )
+        ]
+        assert facts == [
+            ("one", "dispatch", None),
+            ("two", "land", None),
+            ("review", "review", "changes_requested"),
+        ]
+        # No applied credit for the dry run or the ambiguous second at a run boundary.
+        assert (
+            db.execute(
+                "SELECT count(*) FROM run_facts WHERE signal='verify'"
+            ).fetchone()[0]
+            == 3
+        )
+
+
+def test_missing_or_unreadable(stores: Path) -> None:
+    stores.write_bytes(b"invalid")
+    with closing(sqlite3.connect(":memory:")) as db:
+        _runs(db)
+        assert selection_facts.reconcile(db, size=100)["facts_errors"] == 1
+        assert (
+            db.execute("SELECT count(*) FROM run_facts WHERE signal='land'").fetchone()[
+                0
+            ]
+            == 1
+        )
+
+
+def test_reconcile_paging_and_late_dispatch(stores: Path) -> None:
+    with (
+        closing(sqlite3.connect(stores)) as source,
+        closing(sqlite3.connect(":memory:")) as db,
+    ):
+        _runs(db)
+        source.execute("UPDATE review_dispatches SET state='dispatched',verdict=''")
+        source.commit()
+        first = selection_facts.reconcile(db, size=1)
+        assert first["facts_more"]
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM run_facts WHERE signal='review'"
+            ).fetchone()[0]
+            == 0
+        )
+        source.execute("UPDATE review_dispatches SET state='completed',verdict='pass'")
+        source.commit()
+        for _ in range(6):
+            selection_facts.reconcile(db, size=1)
+        assert (
+            db.execute(
+                "SELECT count(*) FROM run_facts WHERE signal='review' AND verdict='pass'"
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM run_facts WHERE signal='verify'"
+            ).fetchone()[0]
+            == 3
+        )

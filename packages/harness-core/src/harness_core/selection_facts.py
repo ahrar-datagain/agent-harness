@@ -1,0 +1,222 @@
+"""Join bounded, local evidence batches. Never infer the author from a review."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from harness_core import paths, telemetry
+
+type Fact = tuple[str, str, str, str, int, int, int | None, str | None, int]
+
+
+def _key(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _events(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+    ) as src:
+        src.execute("PRAGMA trusted_schema=OFF")
+        rows = src.execute(
+            """SELECT id,ts,thread_id,kind,ok,
+          CASE WHEN kind='verify_changed' AND json_extract(meta,'$.cache_hit')=0
+               THEN json_extract(meta,'$.receipt_id') END,
+          CASE WHEN kind='land_branch' THEN json_extract(meta,'$.applied') END
+          FROM events WHERE id>? ORDER BY id LIMIT ?""",
+            (after, size + 1),
+        ).fetchall()
+    facts: list[Fact] = []
+    for seq, ts, thread, kind, ok, receipt, applied in rows[:size]:
+        if kind == "verify_changed" and isinstance(receipt, str) and receipt:
+            facts.append(("verify", _key(receipt), thread, "", ts, seq, ok, None, 0))
+        elif ok and (kind == "work_landed" or (kind == "land_branch" and applied == 1)):
+            facts.append(
+                (
+                    "land" if kind == "land_branch" else "work_land",
+                    _key(str(seq)),
+                    thread,
+                    "",
+                    ts,
+                    seq,
+                    ok,
+                    None,
+                    0,
+                )
+            )
+    return facts, rows[min(size, len(rows)) - 1][0] if rows else after, len(rows) > size
+
+
+def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
+    """Rotate through mutable assignments as well as immutable attempts."""
+    with closing(
+        sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+    ) as src:
+        src.execute("PRAGMA trusted_schema=OFF")
+        src.execute("BEGIN")
+        attempts = src.execute(
+            """SELECT rowid,receipt_id,thread_id,created_at,ok
+              FROM receipts WHERE rowid>? ORDER BY rowid LIMIT ?""",
+            (after, size + 1),
+        ).fetchall()
+        columns = {r[1] for r in src.execute("PRAGMA table_info(review_dispatches)")}
+        # Legacy dispatches without a recorded issuer cannot identify the initiating run.
+        issuer = "issuer_thread" if "issuer_thread" in columns else "''"
+        dispatches = (
+            src.execute(
+                f"""SELECT rowid,dispatch_id,{issuer},reviewer_thread,reviewer_run_id,
+            state,verdict,created_at,completed_at FROM review_dispatches WHERE rowid>?
+            ORDER BY rowid LIMIT ?""",
+                (after, size + 1),
+            ).fetchall()
+            if columns
+            else []
+        )
+    boundary = min(
+        (page[size][0] for page in (attempts, dispatches) if len(page) > size),
+        default=0,
+    )
+    facts: list[Fact] = [
+        ("verify", _key(receipt), thread, "", stamp, seq, ok, None, 1)
+        for seq, receipt, thread, stamp, ok in attempts
+        if not boundary or seq < boundary
+    ]
+    for (
+        seq,
+        link,
+        author,
+        reviewer,
+        run,
+        state,
+        verdict,
+        created,
+        completed,
+    ) in dispatches:
+        if boundary and seq >= boundary:
+            break
+        if author:
+            facts.append(
+                ("dispatch", _key(link), author, "", created, seq, None, None, 1)
+            )
+        if (
+            state == "completed"
+            and reviewer
+            and verdict in ("pass", "fail", "changes_requested")
+        ):
+            facts.append(
+                ("review", _key(link), reviewer, run, completed, seq, None, verdict, 1)
+            )
+    return facts, max(0, boundary - 1), bool(boundary)
+
+
+def _join(db: sqlite3.Connection, facts: list[Fact]) -> None:
+    # Times from the harness have only second precision. A boundary can
+    # cover two runs. Keep no candidate in that case. An explicit reviewer
+    # run must match the thread, and may be reported well after completion.
+    # Sweep the start/end boundaries once per touched thread. Adding and
+    # removing a rowid leaves that exact rowid whenever just one run is open.
+    # This avoids pairing every receipt with every run on a busy thread.
+    db.execute(
+        """CREATE TEMP TABLE candidates AS
+        WITH batch AS MATERIALIZED (
+          SELECT key AS item,value->>0 signal,value->>1 link,value->>2 thread,value->>3 exact,
+                 value->>4 stamp,value->>5 seq,value->>6 ok,value->>7 verdict,value->>8 direct
+          FROM json_each(?)),
+        spans AS MATERIALIZED (
+          SELECT thread_id,rowid AS id,CAST(started_at AS INTEGER) AS lo,
+                 CAST(completed_at AS INTEGER)+1 AS hi FROM runs
+            WHERE thread_id IN (SELECT thread FROM batch WHERE exact='')
+             AND started_at IS NOT NULL),
+        points(thread,ts,delta,identity_delta,item) AS (
+          SELECT thread_id,lo,1,id,NULL FROM spans
+          UNION ALL SELECT thread_id,hi,-1,-id,NULL FROM spans WHERE hi IS NOT NULL
+          UNION ALL SELECT thread,stamp,0,0,item FROM batch WHERE exact=''),
+        coverage AS (
+          SELECT item,SUM(delta) OVER w AS n,SUM(identity_delta) OVER w AS id
+            FROM points WINDOW w AS (PARTITION BY thread ORDER BY ts RANGE UNBOUNDED PRECEDING)),
+        matched AS (
+          SELECT item,r.run_id FROM coverage c JOIN runs r ON r.rowid=c.id
+            WHERE c.item IS NOT NULL AND c.n=1
+          UNION ALL SELECT b.item,r.run_id FROM batch b JOIN runs r
+            ON r.run_id=b.exact AND r.thread_id=b.thread WHERE b.exact<>'')
+        SELECT b.signal,b.link,b.stamp,b.seq,b.ok,b.verdict,b.direct,m.run_id
+        FROM matched m JOIN batch b USING(item)""",
+        (json.dumps(facts),),
+    )
+    db.execute("""INSERT INTO run_facts(signal,link,stamp,seq,ok,verdict,direct,run_id)
+        SELECT signal,link,stamp,seq,ok,verdict,direct,run_id FROM candidates WHERE true
+        ON CONFLICT(signal,link) DO UPDATE SET stamp=excluded.stamp,seq=excluded.seq,
+         ok=excluded.ok,verdict=excluded.verdict,direct=excluded.direct,run_id=excluded.run_id
+        WHERE excluded.direct>=run_facts.direct""")
+    db.execute("""UPDATE runs SET verify_clean=(
+        SELECT f.ok FROM run_facts f WHERE f.run_id=runs.run_id AND f.signal='verify'
+        ORDER BY f.stamp,f.direct DESC,f.seq LIMIT 1)
+        WHERE run_id IN (SELECT run_id FROM candidates WHERE signal='verify')""")
+    db.execute("DROP TABLE candidates")
+
+
+def reconcile(db: sqlite3.Connection, *, size: int) -> dict[str, Any]:
+    """One bounded page from telemetry and one receipt shard per call."""
+    config = paths.resolve()
+    event_file = telemetry.db_path(config)
+    root = config.state / "receipts"
+    result: dict[str, Any] = {"facts_errors": 0, "facts_more": False, "facts_read": 0}
+    if not event_file.exists() and not root.exists():
+        return result
+    db.execute("""CREATE TABLE IF NOT EXISTS run_facts(
+        signal TEXT,link TEXT,stamp INTEGER,seq INTEGER,ok INTEGER,verdict TEXT,
+        direct INTEGER,run_id TEXT,PRIMARY KEY(signal,link)) STRICT""")
+    db.execute(
+        """CREATE INDEX IF NOT EXISTS evidence_run ON run_facts(run_id,signal,stamp,direct DESC,seq)"""
+    )
+    db.execute("""CREATE TABLE IF NOT EXISTS fact_cursor(
+        id INTEGER PRIMARY KEY,telemetry INTEGER,shard TEXT,position INTEGER) STRICT""")
+    cursor = db.execute(
+        "SELECT telemetry,shard,position FROM fact_cursor WHERE id=1"
+    ).fetchone()
+    after, shard, position = cursor or (0, "", 0)
+    facts: list[Fact] = []
+    try:
+        if event_file.is_symlink():
+            raise OSError
+        if event_file.exists():
+            events, after, result["facts_more"] = _events(event_file, after, size)
+            facts.extend(events)
+    except OSError, sqlite3.Error, TypeError, ValueError:
+        result["facts_errors"] += 1
+    try:
+        if root.is_symlink():
+            raise OSError
+        shards = sorted(
+            p.stem
+            for p in root.glob("*.sqlite3")
+            if re.fullmatch("[a-f0-9]{64}", p.stem)
+        )
+        if shards:
+            current = next((key for key in shards if key >= shard), shards[0])
+            file = root / (current + ".sqlite3")
+            index = shards.index(current)
+            next_key = shards[index + 1] if index + 1 < len(shards) else ""
+            prior = position if current == shard else 0
+            shard, position = next_key, 0
+            if file.is_symlink():
+                raise OSError
+            extra, position, more = _shard(file, prior, size)
+            facts.extend(extra)
+            if more:
+                shard = current
+    except OSError, sqlite3.Error, TypeError, ValueError:
+        result["facts_errors"] += 1
+    _join(db, facts)
+    db.execute(
+        "INSERT OR REPLACE INTO fact_cursor VALUES(1,?,?,?)", (after, shard, position)
+    )
+    result["facts_more"] = bool(result["facts_more"] or shard)
+    result["facts_read"] = len(facts)
+    return result
