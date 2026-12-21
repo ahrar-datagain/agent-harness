@@ -22,7 +22,16 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import colophon_tickets, gc, parity, paths, radar, skills, ui_proof
+from harness_core import (
+    colophon_tickets,
+    gc,
+    parity,
+    paths,
+    radar,
+    skills,
+    ui_proof,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
@@ -350,6 +359,18 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     repos = radar.discover_repos(ws)
     has_root_git = (ws / ".git").exists()
     child_repos = [r for r in repos if r != ws]
+    shadowed = workspace_policy.shadowed_members(ws, child_repos)
+    if shadowed:
+        checks.append(
+            Check(
+                "workspace",
+                "workspace.policy_shadowed",
+                "you",
+                workspace_policy.shadow_warning(shadowed),
+                "Keep workspace policy in the owning container.",
+                True,
+            )
+        )
 
     # 1. Nested .git trap
     if has_root_git and child_repos:

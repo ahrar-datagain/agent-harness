@@ -1,75 +1,161 @@
 """Find workspace policy independently of the current directory and Git target."""
 
+import json
 import os
 import stat
+import sys
 import tomllib
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote
 
-from harness_core import radar
 from harness_core.errors import HarnessError
 
 _FILENAME = ".harness.toml"
+_ALIASES = {"review": ("review", "consult"), "work": ("colophon", "work", "tickets")}
+_LEGACY = {
+    "review": ".harness-review.json",
+    "work": ".harness-work.json",
+    "ui": ".agent-harness/config.toml",
+}
 
 
-def _candidate(root: Path) -> Path | None:
-    candidate = root / _FILENAME
+@dataclass(frozen=True)
+class Location:
+    roots: tuple[Path, ...]
+    path: Path | None
+    shadowed: tuple[Path, ...]
+
+
+@dataclass
+class _Invocation:
+    locations: dict[Path, Location] = field(default_factory=dict[Path, Location])
+    documents: dict[Path, dict[str, Any]] = field(
+        default_factory=dict[Path, dict[str, Any]]
+    )
+    warnings: set[str] = field(default_factory=set[str])
+
+
+_invocation: ContextVar[_Invocation | None] = ContextVar(
+    "workspace_policy", default=None
+)
+
+
+@contextmanager
+def command_scope() -> Generator[None]:
+    """Keep nested gate reads consistent. A retry or another caller takes a fresh snapshot."""
+    token = _invocation.set(_Invocation())
     try:
-        mode = candidate.lstat().st_mode
+        yield
+    finally:
+        _invocation.reset(token)
+
+
+def _warn(message: str) -> None:
+    scope = _invocation.get()
+    if scope is not None and message not in scope.warnings:
+        scope.warnings.add(message)
+        print(f"warning {message}", file=sys.stderr)
+
+
+def _present(candidate: Path) -> bool:
+    try:
+        candidate.lstat()
     except FileNotFoundError:
-        return None
+        return False
     except OSError:
         raise HarnessError(
-            "workspace_policy_unreadable", detail={"file": _FILENAME}
+            "workspace_policy_unreadable", detail={"file": candidate.name}
         ) from None
-    if not stat.S_ISREG(mode):
-        raise HarnessError(
-            "workspace_policy_unreadable",
-            detail={"file": _FILENAME, "reason": "not_regular"},
-        )
-    return candidate
+    return True
 
 
-def discover_policy(workspace: Path) -> Path | None:
-    """Use the owning container or checkout, never a sibling's or incoming branch's file."""
-    start = workspace.resolve()
+def _roots(start: Path) -> tuple[Path, ...]:
+    from harness_core import radar
+
     if start.is_file():
         start = start.parent
     repo = next((p for p in (start, *start.parents) if (p / ".git").exists()), None)
     if repo is not None:
         canonical = radar.canonical_workspace(repo)
         owner = radar.resolve_workspace(canonical)
-        roots = (owner, canonical, repo)
-    else:
-        # A T3 task folder can point to the owner via each linked child.
-        canonical = radar.canonical_workspace(start)
-        if canonical != start:
-            if any(
-                radar.canonical_workspace(child).parent != canonical
-                for child in radar.discover_repos(start)
-            ):
-                raise HarnessError(
-                    "workspace_policy_ambiguous", detail={"file": _FILENAME}
-                )
-            roots = (canonical, start)
-        else:
-            roots = (start,)
-    for root in dict.fromkeys(roots):
-        if candidate := _candidate(root):
-            return candidate
-    return None
+        return tuple(dict.fromkeys((owner, canonical, repo)))
+    canonical = radar.canonical_workspace(start)
+    if canonical != start:
+        if any(
+            radar.canonical_workspace(child).parent != canonical
+            for child in radar.discover_repos(start)
+        ):
+            raise HarnessError("workspace_policy_ambiguous", detail={"file": _FILENAME})
+        return canonical, start
+    # A subdirectory of a plain container has no enclosing Git root.
+    for parent in start.parents:
+        if parent == Path.home() or parent.parent == parent or parent == Path("/tmp"):
+            break
+        if _present(parent / _FILENAME) and (
+            (parent / "t3.json").is_file() or radar.discover_repos(parent)
+        ):
+            return parent, start
+    return (start,)
 
 
-def load_section(workspace: Path, name: str) -> dict[str, Any]:
-    """Only absence allows defaults. Do not retry a different policy after a read error."""
-    path = discover_policy(workspace)
-    if path is None:
-        return {}
+def shadow_warning(shadowed: tuple[Path, ...]) -> str:
+    names = ", ".join(quote(f"{p.parent.name}/{p.name}") for p in shadowed)
+    return f"workspace_policy_shadowed file={names} using owning workspace {_FILENAME}"
+
+
+def shadowed_members(workspace: Path, members: list[Path]) -> tuple[Path, ...]:
+    """Include member files even when doctor was asked about the container itself."""
+    loc = location(workspace)
+    if not loc.path or loc.path.parent != workspace:
+        return loc.shadowed
+    return loc.shadowed + tuple(
+        member / _FILENAME for member in members if _present(member / _FILENAME)
+    )
+
+
+def location(workspace: Path) -> Location:
+    start = workspace.resolve()
+    scope = _invocation.get()
+    if scope is not None and start in scope.locations:
+        return scope.locations[start]
+    roots = _roots(start)
+    files = tuple(root / _FILENAME for root in roots if _present(root / _FILENAME))
+    path = files[0] if files else None
+    # The first TOML file owns the entire policy. Never fill missing tables
+    # from a lower-priority checkout or its legacy sidecars.
+    result = Location((path.parent,) if path else roots, path, files[1:])
+    if scope is not None:
+        scope.locations[start] = result
+    if result.shadowed:
+        _warn(shadow_warning(result.shadowed))
+    return result
+
+
+def discover_policy(workspace: Path) -> Path | None:
+    return location(workspace).path
+
+
+def _read(path: Path) -> dict[str, Any]:
+    scope = _invocation.get()
+    if scope is not None and path in scope.documents:
+        return scope.documents[path]
     try:
         # Refuse a link or FIFO substituted between discovery and open.
         with open(path, "rb", opener=_open_policy) as stream:
-            doc = tomllib.load(stream)
-    except tomllib.TOMLDecodeError as exc:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise HarnessError(
+                    "workspace_policy_unreadable",
+                    detail={"file": path.name, "reason": "not_regular"},
+                )
+            data: object = (
+                json.load(stream) if path.suffix == ".json" else tomllib.load(stream)
+            )
+    except (json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
         raise HarnessError(
             "workspace_policy_parse", detail={"file": path.name, "line": exc.lineno}
         ) from None
@@ -85,13 +171,65 @@ def load_section(workspace: Path, name: str) -> dict[str, Any]:
         raise HarnessError(
             "workspace_policy_unreadable", detail={"file": path.name}
         ) from None
-    table = doc.get(name, {})
-    if not isinstance(table, dict):
+    if not isinstance(data, dict):
         raise HarnessError(
             "workspace_policy_invalid",
-            detail={"file": path.name, "key": name, "reason": "expected_table"},
+            detail={"file": path.name, "key": "root", "reason": "expected_table"},
         )
-    return cast(dict[str, Any], table)
+    doc = cast(dict[str, Any], data)
+    if scope is not None:
+        scope.documents[path] = doc
+    return doc
+
+
+def section_with_source(
+    workspace: Path, name: str
+) -> tuple[dict[str, Any], Path | None]:
+    loc = location(workspace)
+    keys = _ALIASES.get(name, (name,))
+    if loc.path:
+        doc = _read(loc.path)
+        if any(key in doc for key in keys):
+            result: dict[str, Any] = {}
+            for key in keys:
+                if key not in doc:
+                    continue
+                section = doc[key]
+                if not isinstance(section, dict):
+                    raise HarnessError(
+                        "workspace_policy_invalid",
+                        detail={
+                            "file": loc.path.name,
+                            "key": key,
+                            "reason": "expected_table",
+                        },
+                    )
+                result.update(cast(dict[str, Any], section))
+            return result, loc.path
+    if name in _LEGACY:
+        for root in loc.roots:
+            path = root / _LEGACY[name]
+            if _present(path):
+                legacy = _read(path)
+                if path.suffix == ".json":
+                    return dict(legacy), path
+                if name in legacy:
+                    section = legacy[name]
+                    if not isinstance(section, dict):
+                        raise HarnessError(
+                            "workspace_policy_invalid",
+                            detail={
+                                "file": path.name,
+                                "key": name,
+                                "reason": "expected_table",
+                            },
+                        )
+                    return dict(cast(dict[str, Any], section)), path
+    return {}, None
+
+
+def load_section(workspace: Path, name: str) -> dict[str, Any]:
+    return section_with_source(workspace, name)[0]
 
 
 def _open_policy(path: str, flags: int) -> int:

@@ -135,7 +135,18 @@ def _dispatch(argv: Sequence[str]) -> int:
     handler = getattr(command, function, None)
     if not callable(handler):
         raise HarnessError(argv[0] + "_unavailable")
-    result = handler(argv[1:])
+    if module in {
+        "harness_cli.radar",
+        "harness_cli.workflow",
+        "harness_cli.onboarding",
+        "harness_cli.leak",
+    }:
+        from harness_core import workspace_policy
+
+        with workspace_policy.command_scope():
+            result = handler(argv[1:])
+    else:
+        result = handler(argv[1:])
     if type(result) is not int:
         raise HarnessError("command_status_invalid")
     return result

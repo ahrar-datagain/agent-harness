@@ -7,7 +7,6 @@ import shlex
 import stat
 import subprocess
 import time
-import tomllib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any, cast
 
-from harness_core import paths, radar
+from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines, oid
 from harness_core.processes import finish_group
@@ -87,20 +86,7 @@ def validate_parity(section: Mapping[str, Any]) -> Row:
 
 
 def policy(ws: Path) -> Row:
-    path = ws / ".harness.toml"
-    try:
-        table = tomllib.loads(path.read_text(encoding="utf-8")).get("parity", {})
-    except FileNotFoundError:
-        if path.is_symlink():
-            raise HarnessError(
-                "parity_config_invalid", detail={"key": "parity"}
-            ) from None
-        table = {}
-    except (ValueError, OSError) as exc:
-        raise HarnessError("parity_config_invalid", detail={"key": "parity"}) from exc
-    if not isinstance(table, dict):
-        raise HarnessError("parity_config_invalid", detail={"key": "parity"})
-    return validate_parity(cast(Row, table))
+    return validate_parity(workspace_policy.load_section(ws, "parity"))
 
 
 class UnsafeCheckout(HarnessError):
@@ -844,8 +830,16 @@ def leftovers_snapshot(
     issues: list[Row] = []
     try:
         settings: Row = policy(ws)
+        # A member's inherited policy may configure other members too.
+        source = workspace_policy.discover_policy(ws)
+        members = (
+            radar.discover_repos(source.parent)
+            if source and source.parent != ws
+            else repos
+        )
+        names = {r.name for r in members}
         for key in settings["repos"]:
-            if key not in {r.name for r in repos}:
+            if key not in names:
                 raise HarnessError(
                     "parity_config_invalid", detail={"key": "parity.repos." + key}
                 )

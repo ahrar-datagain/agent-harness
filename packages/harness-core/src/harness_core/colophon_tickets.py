@@ -13,13 +13,12 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import leak, radar
+from harness_core import leak, radar, workspace_policy
 from harness_core.errors import HarnessError
 
 ISSUE_KEY_RE: Final = re.compile(r"\b([A-Z][A-Z0-9]{1,15}-[1-9][0-9]*)\b")
@@ -206,34 +205,7 @@ def list_projects(
 
 def read_workspace_config(workspace: Path) -> dict[str, Any]:
     """Read optional workspace work/colophon config from `.harness.toml` or `.harness-work.json`."""
-    ws = workspace.resolve()
-    canon = radar.canonical_workspace(ws)
-    candidates: list[Path] = []
-    for base in (ws, canon):
-        for fname in (".harness.toml", ".harness-work.json"):
-            cand = base / fname
-            if cand not in candidates:
-                candidates.append(cand)
-    for cand in candidates:
-        if not cand.is_file():
-            continue
-        try:
-            if cand.suffix == ".toml":
-                raw = tomllib.loads(cand.read_text(encoding="utf-8"))
-                section: dict[str, Any] = {}
-                for sec_name in ("colophon", "work", "tickets"):
-                    sub = raw.get(sec_name)
-                    if isinstance(sub, dict):
-                        section.update(cast(dict[str, Any], sub))
-                if section:
-                    return section
-            else:
-                raw_json = json.loads(cand.read_text(encoding="utf-8"))
-                if isinstance(raw_json, dict):
-                    return cast(dict[str, Any], raw_json)
-        except OSError, ValueError:
-            continue
-    return {}
+    return workspace_policy.load_section(workspace, "work")
 
 
 def _name_tokens(text: str) -> set[str]:

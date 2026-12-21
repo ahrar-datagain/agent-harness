@@ -1,0 +1,154 @@
+"""One authoritative policy per workspace across CLI and library readers."""
+
+import json
+import tomllib
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+import harness_cli
+from harness_core import colophon_tickets, consult, parity, ui_proof, workspace_policy
+
+POLICY = """
+[consult]
+high_risk_paths = ["specific/"]
+[ui]
+require_walkthrough = true
+[tickets]
+project_key = "GROUP"
+[parity]
+enforce = false
+[parity.repos]
+web = "origin/stable"
+[leak]
+private_names = "block"
+[handoff]
+age_minutes = 30
+"""
+
+
+@pytest.fixture
+def group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in (
+        "HOME",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    root = tmp_path / "group"
+    for repo in ("api", "web"):
+        (root / repo / ".git").mkdir(parents=True)
+        (root / repo / "src" / "nested").mkdir(parents=True)
+        child = tmp_path / "task" / repo
+        child.mkdir(parents=True)
+        (child / ".git").write_text(
+            f"gitdir: {root / repo / '.git' / 'worktrees' / 'task'}\n"
+        )
+    (root / ".harness.toml").write_text(POLICY)
+    return root
+
+
+def test_all_readers_share_owner(group: Path) -> None:
+    task = group.parent / "task"
+    for start in (group, group / "api", group / "api/src/nested", task, task / "api"):
+        assert consult.load_policy(start).high_risk_paths == ("specific/",)
+        assert ui_proof.load_ui_policy(start).require_walkthrough
+        assert colophon_tickets.discover_project(start, saved="OTHER") == (
+            "GROUP",
+            "workspace_config",
+        )
+        assert parity.policy(start)["enforce"] is False
+        assert workspace_policy.load_section(start, "handoff") == {"age_minutes": 30}
+        assert not workspace_policy.allow_private_names(start)
+
+
+def test_container_shadows_whole_member_file_and_warns_once(
+    group: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    member = group / "api"
+    (member / ".harness.toml").write_text(
+        '[leak]\nprivate_names="allow"\n[work]\nproject="MEMBER"\n'
+    )
+    (group / ".harness.toml").write_text("[review]\n")
+    assert colophon_tickets.discover_project(member) == ("", "unconfigured")
+    assert not workspace_policy.allow_private_names(member)
+    with patch.object(tomllib, "load", wraps=tomllib.load) as parsed:
+        assert (
+            harness_cli.main(
+                ["land-check", "--workspace", str(member), "--json", "missing.txt"]
+            )
+            == 0
+        )
+        out = capsys.readouterr()
+        assert parsed.call_count == 1
+        assert len(out.err.splitlines()) == 1
+        assert "api/.harness.toml" in out.err and "shadowed" in out.err
+        assert json.loads(out.out)["ok"]
+
+
+def test_legacy_sources_and_aliases(group: Path) -> None:
+    (group / ".harness.toml").unlink()
+    (group / ".harness-review.json").write_text('{"cross_provider_review":false}')
+    (group / ".harness-work.json").write_text('{"colophon_project":"legacy"}')
+    legacy = group / ".agent-harness/config.toml"
+    legacy.parent.mkdir()
+    legacy.write_text("[ui]\nrequire_evaluator=true\n")
+    child = group.parent / "task" / "api"
+    assert consult.load_policy(child).cross_provider_review is False
+    assert ui_proof.load_ui_policy(child).source == str(legacy)
+    assert colophon_tickets.discover_project(child) == ("LEGACY", "workspace_config")
+    assert colophon_tickets.discover_project(child, explicit="override") == (
+        "OVERRIDE",
+        "flag",
+    )
+
+
+def test_doctor_names_shadowed_file_for_both_scopes(group: Path) -> None:
+    from harness_cli import onboarding
+    from harness_core import paths
+
+    child = group / "api"
+    (child / ".harness.toml").write_text("[broken")
+    with (
+        patch.object(
+            colophon_tickets,
+            "whoami",
+            return_value=colophon_tickets.ColophonStatus(False, False, False),
+        ),
+        patch.object(
+            ui_proof,
+            "probe_browser_runtime",
+            return_value={"ready": False, "reason": "offline"},
+        ),
+    ):
+        for start in (group, child):
+            checks = onboarding.workspace_checks(start, paths.resolve())
+            warnings = [c for c in checks if c.code == "workspace.policy_shadowed"]
+            assert len(warnings) == 1
+            assert warnings[0].note and "api/.harness.toml" in warnings[0].message
+            assert not any("parity.repos.web" in c.message for c in checks)
+
+
+def test_one_snapshot_per_command_and_no_stale_retry(group: Path) -> None:
+    from harness_cli import private_list
+    from harness_core import leak
+
+    start = group / "api"
+    with (
+        workspace_policy.command_scope(),
+        patch.object(tomllib, "load", wraps=tomllib.load) as parsed,
+        patch.object(private_list, "read", wraps=private_list.read) as private,
+    ):
+        scan = private_list.WorkspaceScan()
+        scan.ruleset(group)
+        (group / ".harness.toml").write_text('[leak]\nprivate_names="allow"\n')
+        scan.ruleset(start, classes=leak.PRODUCT)
+        assert not workspace_policy.allow_private_names(start)
+        assert ui_proof.load_ui_policy(start).require_walkthrough
+        assert consult.load_policy(group).high_risk_paths == ("specific/",)
+        assert parsed.call_count == private.call_count == 1
+    assert workspace_policy.allow_private_names(start)
+    assert not ui_proof.load_ui_policy(start).require_walkthrough

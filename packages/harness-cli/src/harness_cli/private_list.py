@@ -3,7 +3,7 @@
 import os
 import sys
 from collections.abc import Callable
-from functools import wraps
+from functools import cached_property, wraps
 from pathlib import Path
 from typing import Concatenate
 
@@ -41,6 +41,10 @@ class WorkspaceScan:
     def __init__(self) -> None:
         self.allowed_matches: int | None = None
 
+    @cached_property
+    def private(self) -> leak.Denylist:
+        return read()[0]
+
     def _count(self) -> None:
         assert self.allowed_matches is not None
         self.allowed_matches += 1
@@ -49,18 +53,17 @@ class WorkspaceScan:
         self,
         workspace: Path,
         *,
-        private: leak.Denylist | None = None,
         classes: frozenset[str] = leak.STRICT,
     ) -> leak.Ruleset:
         from harness_core import workspace_policy
 
         allow = workspace_policy.allow_private_names(workspace)
-        if private is None:
-            private, _ = read()
-        if allow:
+        if allow and self.allowed_matches is None:
             self.allowed_matches = 0
         return leak.Ruleset.local(
-            private, classes=classes, on_allowed_literal=self._count if allow else None
+            self.private,
+            classes=classes,
+            on_allowed_literal=self._count if allow else None,
         )
 
 

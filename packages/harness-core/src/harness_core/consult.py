@@ -19,13 +19,22 @@ import json
 import os
 import shlex
 import subprocess
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
-from harness_core import leak, paths, radar, receipts, telemetry, ui_proof, verify, work
+from harness_core import (
+    leak,
+    paths,
+    radar,
+    receipts,
+    telemetry,
+    ui_proof,
+    verify,
+    work,
+    workspace_policy,
+)
 from harness_core.errors import HarnessError
 
 DEFAULT_HIGH_RISK_PATHS: Final[tuple[str, ...]] = (
@@ -224,41 +233,8 @@ def _parse_model_spec(raw: Mapping[str, Any], source: str) -> ModelSpec | None:
 
 def load_policy(workspace: Path) -> ReviewPolicy:
     """Load workspace review/consult policy from `.harness.toml` (`[review]`/`[consult]`) or `.harness-review.json`."""
-    ws = workspace.resolve()
-    canon = radar.canonical_workspace(ws)
-    candidates: list[Path] = []
-    for base in (ws, canon):
-        for fname in (".harness.toml", ".harness-review.json"):
-            cand = base / fname
-            if cand not in candidates:
-                candidates.append(cand)
-
-    merged: dict[str, Any] = {}
-    source = "default"
-    for cand in candidates:
-        if not cand.is_file():
-            continue
-        try:
-            if cand.suffix == ".toml":
-                raw = tomllib.loads(cand.read_text(encoding="utf-8"))
-                found = False
-                for sec_name in ("review", "consult"):
-                    sub = raw.get(sec_name)
-                    if isinstance(sub, dict):
-                        merged.update(cast(dict[str, Any], sub))
-                        found = True
-                if found:
-                    source = cand.name
-                    break
-            else:
-                raw_json = json.loads(cand.read_text(encoding="utf-8"))
-                if isinstance(raw_json, dict):
-                    merged.update(cast(dict[str, Any], raw_json))
-                    source = cand.name
-                    break
-        except OSError, ValueError:
-            continue
-
+    merged, path = workspace_policy.section_with_source(workspace, "review")
+    source = path.name if path else "default"
     cross = bool(merged.get("cross_provider_review", True))
     raw_models = merged.get("allowed_models")
     models: list[ModelSpec] = []

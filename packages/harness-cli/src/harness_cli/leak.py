@@ -136,16 +136,17 @@ def _review(
     record: bool = False,
     notice: bool = False,
     scan: private_list.WorkspaceScan | None = None,
+    protected: bool = False,
 ) -> Review:
-    private, note = private_list.read()
+    private, note = private_list.read() if scan is None else (scan.private, None)
     if notice and note:
         print("Private names are not checked.", note)
     state.strict = state.strict or repo.strict()
     allowed = None
     if state.strict:
         allowed = leak.AllowBinary.parse(repo.committed_policy())
-    if scan is not None and not state.strict:
-        rs = scan.ruleset(repo.root, private=private, classes=leak.PRODUCT)
+    if scan is not None and not state.strict and not protected:
+        rs = scan.ruleset(repo.root, classes=leak.PRODUCT)
     else:
         rs = leak.Ruleset.local(
             private,
@@ -504,7 +505,8 @@ def _workspace_review(scan: private_list.WorkspaceScan, repo: Repository) -> Rev
     return _review(
         repo,
         state or hooks.State(),
-        scan=None if state or hooks.included(repo) else scan,
+        scan=scan,
+        protected=state is not None or hooks.included(repo),
     )
 
 

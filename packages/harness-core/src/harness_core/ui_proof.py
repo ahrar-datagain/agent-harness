@@ -28,7 +28,6 @@ import signal
 import subprocess
 import tempfile
 import time
-import tomllib
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +44,7 @@ from harness_core import (
     receipts,
     routes,
     telemetry,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 
@@ -212,18 +212,8 @@ def validate_http_url(url: str, *, field: str = "url") -> str:
 
 def load_ui_policy(workspace: Path) -> UiPolicy:
     """Load optional `[ui]` policy from workspace `.harness.toml` (zero hardcoded private URLs)."""
-    ws = workspace.resolve()
-    for cand in (ws / ".harness.toml", ws / ".agent-harness" / "config.toml"):
-        if not cand.is_file():
-            continue
-        try:
-            data = tomllib.loads(cand.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
-            continue
-        ui_raw: Any = data.get("ui")
-        if not isinstance(ui_raw, dict):
-            continue
-        ui = cast(dict[str, Any], ui_raw)
+    ui, cand = workspace_policy.section_with_source(workspace, "ui")
+    if cand is not None:
 
         def repo_key(key: str) -> str:
             if key not in ui:
