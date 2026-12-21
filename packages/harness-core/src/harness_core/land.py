@@ -1078,11 +1078,7 @@ def land_branch(
         )
     same_provider_warning = ""
     if review_receipt is not None and not review_receipt.get("cross_provider", True):
-        same_provider_warning = (
-            f"Review {review_receipt['review_id']} came from the same provider "
-            f"({review_receipt['reviewer_provider']}) as author ({review_receipt['author_provider']}); "
-            "recommend opposite-provider review via `harness consult`."
-        )
+        same_provider_warning = receipts.review_standing_note(review_receipt)
         warnings.append(same_provider_warning)
     if (
         consult_target

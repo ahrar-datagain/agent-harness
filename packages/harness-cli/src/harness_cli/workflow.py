@@ -2237,7 +2237,11 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument("--reviewer-model", default="")
     cli.add_argument("--author-thread", default="")
     cli.add_argument("--reviewer-thread", default="")
-    cli.add_argument("--reviewer-run-id", default="")
+    cli.add_argument(
+        "--reviewer-run-id",
+        default="",
+        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
+    )
     cli.add_argument("--dispatch-id", default="")
     cli.add_argument("--require-independent", action="store_true")
     cli.add_argument("--summary", default="")
@@ -2639,7 +2643,11 @@ def run_ui(argv: Sequence[str]) -> int:
         "--author-provider", default="", help="Optional author provider override."
     )
     rec_p.add_argument("--reviewer-thread", default="")
-    rec_p.add_argument("--reviewer-run-id", default="")
+    rec_p.add_argument(
+        "--reviewer-run-id",
+        default="",
+        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
+    )
     rec_p.add_argument("--dispatch-id", default="")
     rec_p.add_argument("--require-independent", action="store_true")
     rec_p.add_argument("--summary", default="", help="Concise visual review summary.")
@@ -2700,7 +2708,7 @@ def run_ui(argv: Sequence[str]) -> int:
     rwt_p.add_argument(
         "--reviewer-run-id",
         default="",
-        help="Required for evaluation. Supply your actual run ID (self-declared).",
+        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
     )
     rwt_p.add_argument("--dispatch-id", default="")
     rwt_p.add_argument(

@@ -1839,11 +1839,7 @@ def land_check(
         ) + (f" {consult_suggestion}" if consult_suggestion else "")
     same_provider_warning = ""
     if review_receipt is not None and not review_receipt.get("cross_provider", True):
-        same_provider_warning = (
-            f"Review receipt {review_receipt['review_id']} used the same provider "
-            f"({review_receipt['reviewer_provider']}) as the author ({review_receipt['author_provider']}); "
-            "prefer an opposite-provider review via `harness consult`."
-        )
+        same_provider_warning = receipts_mod.review_standing_note(review_receipt)
 
     repos = _all_repo_statuses(ws)
     dirty_by_path = {d.path: d for r in repos for d in r.dirty}

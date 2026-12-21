@@ -1087,3 +1087,71 @@ def test_whoever_attaches_evidence_is_recorded_as_a_producer(
     )
     threads = {r["thread_id"] for r in work.producer_history(cfg, tmp_path, wid, 1)}
     assert {"owner", "helper"} <= threads
+
+
+def test_an_unknown_lineage_is_not_called_a_self_review(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    # Known and overlapping families are a self review.
+    with pytest.raises(HarnessError) as overlap:
+        _assign(cfg, tmp_path, "review", {}, target="gemini")
+    assert overlap.value.code == "self_review_rejected"
+    # A reviewer whose family cannot be told is a different refusal, with a next step.
+    with pytest.raises(HarnessError) as unknown:
+        _assign(cfg, tmp_path, "review", {}, target="acpRegistry_github_copilot")
+    assert unknown.value.code == "lineage_unknown"
+    assert unknown.value.detail["hint"] == receipts.VERDICT_NEXT_STEP["lineage_unknown"]
+    # The same when the author's family stops being known after the assignment.
+    did = _assign(cfg, tmp_path, "review", {})["dispatch_id"]
+    with receipts.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET author_provider='acpRegistry_github_copilot' WHERE dispatch_id=?",
+            (did,),
+        )
+    with pytest.raises(HarnessError) as recorded:
+        _verdict(cfg, tmp_path, "review", {}, did)
+    assert recorded.value.code in {"lineage_unknown", "self_review_rejected"}
+
+
+@pytest.mark.parametrize("kind", ["review", "visual", "evaluate"])
+def test_an_assignment_without_a_recorded_issuer_asks_for_a_new_one(
+    cfg: paths.HarnessPaths, tmp_path: Path, kind: str
+) -> None:
+    rec = _capture(cfg, tmp_path, kind) if kind != "review" else {}
+    did = _assign(cfg, tmp_path, kind, rec)["dispatch_id"]
+    # What the installed build leaves when it issues and this build records.
+    with receipts.open_db(cfg, tmp_path, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET issuer_thread='', issuer_provider='', issuer_ids_json='[]' WHERE dispatch_id=?",
+            (did,),
+        )
+    with pytest.raises(HarnessError) as err:
+        _verdict(cfg, tmp_path, kind, rec, did)
+    assert err.value.code == "review_dispatch_outdated"
+    assert err.value.detail["hint"] == "issue_a_new_dispatch_with_this_build"
+    pending = receipts.get_review_dispatch(cfg, tmp_path, did)
+    assert pending and pending["state"] == "dispatched"
+
+
+def test_the_landing_path_says_why_a_code_review_does_not_count(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = tmp_path / "source"
+    ws.mkdir()
+    (ws / "module.py").write_text("value = 1\n")
+    fp = receipts.compute_tree_fingerprint(ws, ["module.py"])
+    did = _assign(cfg, ws, "review", {}, fp=fp)["dispatch_id"]
+    _verdict(cfg, ws, "review", {}, did, fp=fp)
+    assert not radar.land_check(cfg, ws, WRITER, ["module.py"])[
+        "same_provider_review_warning"
+    ]
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET evaluator_identity_source='' WHERE dispatch_id=?",
+            (did,),
+        )
+    line = radar.land_check(cfg, ws, WRITER, ["module.py"])[
+        "same_provider_review_warning"
+    ]
+    assert "recorded before independence checks" in line
+    assert "request a new review" in line and "same provider" not in line

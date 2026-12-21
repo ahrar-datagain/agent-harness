@@ -1626,11 +1626,6 @@ def evaluation_producers(
     )
 
 
-def _require_target(producers: EvaluationProducers, provider: str, model: str) -> bool:
-    families = resolve_model_families(provider, model=model)
-    return bool(families and families.isdisjoint(producers.families))
-
-
 def _actor_aliases(raw: object) -> frozenset[str]:
     if not isinstance(raw, str) or not raw:
         return frozenset()
@@ -1643,6 +1638,30 @@ def _actor_aliases(raw: object) -> frozenset[str]:
     ):
         raise HarnessError("review_dispatch_mismatch")
     return frozenset(cast(list[str], values))
+
+
+LEGACY_VERDICT: Final = "verdict_recorded_before_independence_checks"
+# What to do about a refusal, as a token: error text carries no free prose.
+VERDICT_NEXT_STEP: Final[dict[str, str]] = {
+    "lineage_unknown": "name_the_model_explicitly_or_record_from_a_thread_the_host_knows",
+    "review_dispatch_outdated": "issue_a_new_dispatch_with_this_build",
+    "reviewer_run_id_required": "pass_--reviewer-run-id_with_the_id_of_your_own_run",
+    "reviewer_run_id_invalid": "the_run_id_is_your_run_not_a_thread_or_the_placeholder",
+}
+
+
+def _lineage_conflict(
+    author: frozenset[str] | None, reviewer: frozenset[str] | None
+) -> str:
+    """Unknown lineage is its own answer. Only known, overlapping families are a self review."""
+    if not author or not reviewer:
+        return "lineage_unknown"
+    return "" if author.isdisjoint(reviewer) else "self_review_rejected"
+
+
+def _refusal(code: str, **detail: Any) -> HarnessError:
+    hint = VERDICT_NEXT_STEP.get(code)
+    return HarnessError(code, detail={**detail, **({"hint": hint} if hint else {})})
 
 
 def _verdict_error(
@@ -1660,7 +1679,10 @@ def _verdict_error(
     """
     issuer = str(dispatch.get("issuer_thread") or "").strip()
     issuer_ids = _actor_aliases(dispatch.get("issuer_ids_json"))
-    if not issuer or issuer not in issuer_ids or reviewer_thread not in reviewer_ids:
+    if not issuer or issuer not in issuer_ids:
+        # Issued by a build that did not record who issued it.
+        return "review_dispatch_outdated"
+    if reviewer_thread not in reviewer_ids:
         return "review_dispatch_mismatch"
     excluded = issuer_ids | {str(dispatch.get("author_thread") or "").strip()}
     if producers is not None:
@@ -1676,13 +1698,11 @@ def _verdict_error(
             dispatch["author_provider"], model=str(dispatch.get("author_model") or "")
         )
     )
-    if (
-        not reviewer_ids.isdisjoint(excluded)
-        or not target
-        or not barred
-        or not target.isdisjoint(barred)
-    ):
+    if not reviewer_ids.isdisjoint(excluded):
         return "self_review_rejected"
+    conflict = _lineage_conflict(barred, target)
+    if conflict:
+        return conflict
     run = run_id.strip()
     if not run:
         return "reviewer_run_id_required"
@@ -1754,7 +1774,7 @@ def _complete_dispatch(
         dict(row), reviewer_thread, reviewer_run_id, reviewer_ids, producers
     )
     if error:
-        raise HarnessError(error, detail=detail)
+        raise _refusal(error, **detail)
     updated = conn.execute(
         """UPDATE review_dispatches SET state='completed', reviewer_provider=?,
                reviewer_model=?, reviewer_thread=?, reviewer_run_id=?, verdict=?, completed_at=?, reviewer_ids_json=?,
@@ -1962,6 +1982,24 @@ def latest_review_receipt(
         }
 
 
+def review_standing_note(review: Mapping[str, Any]) -> str:
+    """Why the latest code review on a tree is not an independent one, with the next step."""
+    problem = str(review.get("independence_problem") or "")
+    if problem == LEGACY_VERDICT:
+        why = "was recorded before independence checks"
+    elif problem:
+        why = f"no longer matches its assignment ({problem})"
+    elif _same_family(review["reviewer_provider"], review["author_provider"]):
+        return (
+            f"Review {review['review_id']} came from the same provider "
+            f"({review['reviewer_provider']}) as the author ({review['author_provider']}); "
+            "request an opposite-provider review via `harness consult`."
+        )
+    else:
+        why = "is a note that was not recorded against an assignment"
+    return f"Review {review['review_id']} {why}: request a new review via `harness consult`."
+
+
 def create_review_dispatch(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1999,16 +2037,17 @@ def create_review_dispatch(
         raise HarnessError("review_dispatch_incomplete")
     # The declared provider is the caller's own. For a code or visual review the
     # caller is the author. For an evaluation the author is the capture's, below.
-    if not _same_family(actor.provider, clean_author) or (
-        kind != "evaluate"
-        and not is_cross_provider_pair(
-            clean_author,
-            clean_target,
-            author_model=author_model,
-            reviewer_model=target_model,
-        )
-    ):
+    target_families = resolve_model_families(clean_target, model=target_model)
+    if resolve_model_families(actor.provider) is None:
+        raise _refusal("lineage_unknown")
+    if not _same_family(actor.provider, clean_author):
         raise HarnessError("self_review_rejected")
+    if kind != "evaluate":
+        conflict = _lineage_conflict(
+            resolve_model_families(clean_author, model=author_model), target_families
+        )
+        if conflict:
+            raise _refusal(conflict)
     issuer_model = author_model.strip()
     author_thread = actor.thread_id
     issuer_ids = radar.actor_ids(actor)
@@ -2034,19 +2073,15 @@ def create_review_dispatch(
             or capture["review_verdict"] != "pending"
         ):
             raise HarnessError("review_dispatch_mismatch")
-        if not _require_target(
-            evaluation_producers(config, workspace, capture), clean_target, target_model
-        ):
-            raise HarnessError("self_review_rejected")
+        conflict = _lineage_conflict(
+            evaluation_producers(config, workspace, capture).families, target_families
+        )
+        if conflict:
+            raise _refusal(conflict)
         clean_author = capture["author_provider"]
         author_thread = capture["author_thread"]
         author_model = str(capture.get("author_model") or "")
-        if not author_thread or not is_cross_provider_pair(
-            clean_author,
-            clean_target,
-            author_model=author_model,
-            reviewer_model=target_model,
-        ):
+        if not author_thread:
             raise HarnessError("self_review_rejected")
     seed = (
         f"disp:{kind}:{repo}:{tree_sha}:{work_id}:{contract_gen}:"
@@ -2968,7 +3003,6 @@ def _visual_manifest_matches(rec: Mapping[str, Any]) -> bool:
     )
 
 
-LEGACY_VERDICT: Final = "verdict_recorded_before_independence_checks"
 _REVIEWER_FIELDS: Final = (
     "reviewer_thread",
     "reviewer_provider",
@@ -3038,6 +3072,15 @@ def _verdict_problem(
     ):
         return "review_dispatch_mismatch"
     return ""
+
+
+def _problem_note(problem: str, what: str) -> str:
+    """The code of a verdict that does not count, and the next step where there is one."""
+    if problem == LEGACY_VERDICT:
+        return f"{problem}: request a new {what} of a fresh capture"
+    if problem == "lineage_unknown":
+        return f"{problem}: a model family could not be established, name the model explicitly and request a new {what}"
+    return problem
 
 
 def _review_matches_capture(
@@ -3699,11 +3742,7 @@ def lookup_fresh_visual_receipt(
     if require_cross_provider and problem:
         reasons.append(
             f"Visual receipt {rec['visual_id']} lacks a matching independent review"
-            + (
-                f" ({LEGACY_VERDICT}: request a new review of a fresh capture)."
-                if problem == LEGACY_VERDICT
-                else "."
-            )
+            f" ({_problem_note(problem, 'review')})."
         )
 
     captures = cast(list[dict[str, Any]], rec.get("captures", []))
@@ -4755,9 +4794,9 @@ def lookup_fresh_walkthrough_receipt(
             )
             problem = _verdict_problem(rec, assignment, producers)
             independent = not problem
-            if problem == LEGACY_VERDICT:
+            if problem:
                 reasons.append(
-                    f"{LEGACY_VERDICT}: request a new evaluation of a fresh capture."
+                    f"evaluator_not_independent: {_problem_note(problem, 'evaluation')}."
                 )
         except HarnessError as exc:
             if exc.code not in (
