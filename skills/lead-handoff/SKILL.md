@@ -60,6 +60,53 @@ or user through the permitted channel.
    instruction, still-running writer or changed target can invalidate the
    plan. Resolve only the affected rows. Never start a competing writer.
 
+## Hand off at a safe interval
+
+Check `harness work handoff --help` on the installed build first. If it
+lacks the lead options, keep the manual checklist and flag the runtime gap.
+
+1. At a completed unit or an interval reminder run
+   `harness work handoff --check --json`. Exit 3 means resolve the listed
+   reasons and recheck. Confirm the remote tracking refs are current.
+   Release your locks and migration reservations when finished with them.
+   Account for every peer with pending edits using repeatable
+   `--in-flight THREAD_ID`. A screened alias also works. Match `actor_ref`
+   in `harness radar --json` to find the current contact. A repository with
+   no remote has no parity comparison. An unpublished line is still ahead.
+   Name your own verified or submitted items still
+   waiting for completion with repeatable `--carry WORK_ID`. Carrying an item
+   leaves its proof and ownership unchanged. Check host jobs and claimless
+   children separately. A workspace without repositories still has these checks.
+2. Use the same selections with `harness work handoff --lead` to see the
+   evidence and save a draft. Add `--notes -` and supply one JSON object on
+   stdin with four nonempty strings. Use `decisions` for dated owner quotes,
+   `in_flight` for holders and outstanding work, `unverified` for evidence gaps
+   and `next_action` for the first safe action. Say “none” where appropriate.
+   Rerun to correct the notes so the complete packet passes leak screening.
+   Exit 0 means saved. Only a **prepared** packet with a current safe verdict
+   is ready to transfer. Check the author and revision if two leads are active.
+3. When authorized, start a fresh lead in the same workspace with the
+   [host procedure](references/hosts/t3-code.md). Give it the exact packet
+   path. `harness brief` also locates the latest of eight packets retained
+   per workspace in private harness state. The receiver checks the packet,
+   assignment, current refs, claims and carried work before accepting.
+   Follow the transfer checks below and the enrolled team's inspect/accept
+   procedure. Use the host guide to settle the old thread only after
+   confirmed transfer and with settlement authority.
+
+The advisory uses positive integers in the workspace's `[handoff]` table.
+Tune the initial values to local practice. They came from 19 h 48 min of
+telemetry covering 16 threads, with file scans and checks as proxies.
+The first successful boundary after `observed_events = 200`,
+`boundary_events = 6` or `age_minutes = 240` can fire. Repeat at most once
+per `interval_minutes = 120`. Count observed Radar edits, confirmed Claude
+commits and outer command attempts including failures (`verify` and its
+`verify-changed` alias, `work verify`, `work submit`, `land --apply`,
+`work land` and `work done`). Reported compactions have a separate count.
+The next Radar event may repeat the line. An overdue brief keeps it visible.
+`harness stats` counts firings and packet writes. `harness gc --fix` removes
+watchdog slots idle for 30 days.
+
 ## Close or resume
 
 For pending `scale-architect` work, carry the operation, evidence revision,

@@ -232,6 +232,7 @@ def list_locks(
     workspace: Path,
     *,
     now: int | None = None,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Return all active (unexpired) resource locks for the canonical workspace."""
     ts = int(time.time()) if now is None else now
@@ -244,6 +245,8 @@ def list_locks(
                 (ts,),
             ).fetchall()
         except sqlite3.Error:
+            if strict:
+                raise
             return []
     return [_lock_row(r, ts) for r in rows]
 
@@ -495,6 +498,7 @@ def list_migrations(
     *,
     repo_rel: str = "",
     include_closed: bool = False,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """List reserved (or all) migration slots for the canonical workspace."""
     with open_db(config, workspace, write=False) as conn:
@@ -514,6 +518,8 @@ def list_migrations(
                 params,
             ).fetchall()
         except sqlite3.Error:
+            if strict:
+                raise
             return []
     return [
         {

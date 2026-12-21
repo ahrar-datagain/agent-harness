@@ -293,6 +293,25 @@ def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:
     files.update_state(path, fn, timeout_s=LOCK_S)
 
 
+def _observe(data: dict[str, Any], state: Path, kind: str) -> str:
+    if data.get("agent_id"):
+        return ""
+    from harness_core import paths, radar, watchdog
+
+    config = paths.resolve(state_dir=str(state.parent.resolve()))
+    folder = data.get("cwd")
+    workspace = radar.resolve_workspace(
+        Path(folder) if isinstance(folder, str) and folder else None, config=config
+    )
+    return watchdog.record_observation(
+        config,
+        workspace,
+        radar.current_actor(session_id=data.get("session_id")),
+        kind=kind,
+        boundary="commit" if kind == "commit" else "",
+    )
+
+
 def handle(
     event: str,
     data: dict[str, Any],
@@ -316,6 +335,7 @@ def handle(
 
     if event == "PostCompact":
         _update(advice, lambda s: {**_dict(s), "advised": 0, "compacted": now})
+        _observe(data, state, "compaction")
         return None
 
     if event == "SessionStart":
@@ -373,9 +393,15 @@ def handle(
     if not kind:
         return None
 
+    line = _observe(data, state, "commit") if sha else ""
+    reminder = (
+        {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}
+        if line
+        else None
+    )
     fd = transcript(data, roots)
     if fd is None:
-        return None
+        return reminder
     lines = tail(fd)
     tokens, sampled = usage(lines)
     seen = boundary_time(lines)
@@ -402,7 +428,7 @@ def handle(
 
     _update(advice, decide)
     if not advise or tokens is None:
-        return None
+        return reminder
     size = f"about {tokens // 1000}k tokens"
     if data.get("agent_id"):
         text = (
@@ -417,6 +443,8 @@ def handle(
         "state the remaining items and verification status in your next message. If the work is complete, give your "
         "final report as usual."
     )
+    if line:
+        text += "\n" + line
     reply: dict[str, Any] = {
         "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }

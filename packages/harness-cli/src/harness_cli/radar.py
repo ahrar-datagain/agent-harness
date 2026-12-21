@@ -565,6 +565,9 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )
+    from harness_core import watchdog
+
+    watchdog.command_result(config, ws, actor, "verify", report)
     if opts.json:
         print(json.dumps(report))
     else:

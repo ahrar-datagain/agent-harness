@@ -26,7 +26,7 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from harness_core import (
     consult,
@@ -563,9 +563,71 @@ def build_work_handoff(
     raw_targets: Sequence[str] = (),
     ruleset: leak.Ruleset | None = None,
     now: int | None = None,
+    mode: Literal["work", "lead", "check"] = "work",
+    in_flight: Sequence[str] = (),
+    carry: Sequence[str] = (),
+    notes: Mapping[str, str] | None = None,
+    source: Path | None = None,
 ) -> dict[str, Any]:
     """Build a leak-screened structured clean-reset handoff packet for seeding a fresh thread."""
     ws = workspace.resolve()
+    if mode != "work":
+        from harness_core import handoff
+
+        if (
+            mode not in ("lead", "check")
+            or work_id
+            or raw_targets
+            or (mode == "check" and (notes is not None or source is not None))
+        ):
+            raise HarnessError("handoff_invalid_selection")
+        if notes is not None and (
+            notes.keys() != handoff.NOTES.keys()
+            or not all(type(v) is str and v.strip() for v in notes.values())
+        ):
+            raise HarnessError("handoff_invalid_notes")
+        ctx = handoff.collect_state(
+            config, ws, actor, full=mode == "lead", source=source, now=now
+        )
+        in_flight = [radar.actor_ref(value) for value in in_flight]
+        verdict = handoff.safe_point(ctx, in_flight=in_flight, carry=carry)
+        if mode == "check":
+            hits = _handoff_hits(ws, verdict, "", "", (), ruleset)
+            if hits:
+                return {
+                    "safe": False,
+                    "reasons": [{"code": "leak_detected", "subject": "verdict"}],
+                }
+            return verdict
+        peers, carried = set(in_flight), set(carry)
+        for owner in ctx["threads"]:
+            owner["in_flight"] = owner["thread_id"] in peers
+        for item in ctx["work"]:
+            item["carried"] = item["id"] in carried
+        ctx.update(notes=notes, safe_point=verdict)
+        markdown = handoff.render(ctx, verdict, notes)
+        hits = _handoff_hits(ws, ctx, markdown, markdown, (), ruleset)
+        if hits:
+            return {
+                "ok": False,
+                "mode": mode,
+                "leak_hits": hits,
+                "markdown": "",
+                "context": None,
+            }
+        return {
+            "ok": True,
+            "mode": mode,
+            "leak_hits": [],
+            "workspace": ws.name,
+            "work_id": "",
+            "draft": notes is None or not verdict["safe"],
+            "safe_point": verdict,
+            "markdown": markdown,
+            "context": ctx,
+        }
+    if in_flight or carry or notes is not None or source is not None:
+        raise HarnessError("handoff_invalid_selection")
     ctx = build_work_context(
         config, ws, actor, raw_targets=raw_targets, work_id=work_id, full=False, now=now
     )
@@ -640,6 +702,25 @@ def build_work_handoff(
 
     markdown = "\n".join(brief_lines)
     scan_text = "\n".join(scan_lines)
+    hits = _handoff_hits(ws, ctx, markdown, scan_text, refs, ruleset)
+    return {
+        "ok": len(hits) == 0,
+        "workspace": str(ws),
+        "work_id": str(aw["id"]) if aw else "",
+        "leak_hits": hits,
+        "markdown": markdown if not hits else "",
+        "context": ctx if not hits else None,
+    }
+
+
+def _handoff_hits(
+    ws: Path,
+    ctx: dict[str, Any],
+    markdown: str,
+    scan_text: str,
+    refs: Sequence[dict[str, Any]],
+    ruleset: leak.Ruleset | None,
+) -> list[dict[str, Any]]:
     rs = ruleset if ruleset is not None else leak.Ruleset.local()
     scan_res = leak.scan_text(rs, scan_text, path="work_handoff.md")
     hits = [
@@ -692,11 +773,4 @@ def build_work_handoff(
             hd = {"pattern": h.pattern_id, "line": h.line, "col": h.col}
             if hd not in hits:
                 hits.append(hd)
-    return {
-        "ok": len(hits) == 0,
-        "workspace": str(ws),
-        "work_id": str(aw["id"]) if aw else "",
-        "leak_hits": hits,
-        "markdown": markdown if not hits else "",
-        "context": ctx if not hits else None,
-    }
+    return hits

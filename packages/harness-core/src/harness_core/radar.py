@@ -123,6 +123,7 @@ class ClaimRecord:
     claimed_at: int
     updated_at: int
     checkout: str = ""
+    message_thread_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,22 @@ def actor_ref(thread_id: str) -> str:
 
         return "actor-" + actor_for_thread(thread_id)
     return thread_id
+
+
+def remember_message_target(
+    config: paths.HarnessPaths, workspace: Path, actor: Actor
+) -> None:
+    """Attach the CLI's observed host ID to existing native claims for peer contact only."""
+    native = actor_ids(actor) - {actor.thread_id}
+    if not actor.steerable or not native or not _db_path(config, workspace).is_file():
+        return
+    with open_db(config, workspace, write=True) as db:
+        db.execute(
+            """INSERT OR REPLACE INTO meta(key,value)
+            SELECT 'contact:' || value, ? FROM json_each(?) j
+            WHERE EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value)""",
+            (actor.thread_id, json.dumps(sorted(native))),
+        )
 
 
 def _infer_provider(env: Mapping[str, str]) -> str:
@@ -452,7 +469,10 @@ def effective_settings(
         try:
             stored = {
                 str(r["key"]): str(r["value"])
-                for r in conn.execute("SELECT key, value FROM meta")
+                for r in conn.execute(
+                    "SELECT key, value FROM meta WHERE key IN "
+                    "('enabled','whispers','lease_minutes','scratch_warn_mb','scratch_cache_seconds')"
+                )
             }
         except sqlite3.Error:
             stored = {}
@@ -541,6 +561,11 @@ def _record_thread_workspace(
     ws_str = str(workspace.resolve())
     slot = _thread_index_slot(config, thread_id)
     try:
+        saved = files.read_state(slot)
+        if isinstance(saved, dict):
+            existing = saved.get("workspaces")
+            if isinstance(existing, list) and ws_str in existing:
+                return
         files.ensure_private_dir(slot.parent, base=config.state)
 
         def add_ws(data: files.JSON) -> files.JSON:
@@ -738,6 +763,8 @@ def prune_expired(
         cfg = effective_settings(conn)
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         cur = conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,))
+        conn.execute("""DELETE FROM meta WHERE key GLOB 'contact:*'
+            AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=substr(meta.key,9))""")
         conn.execute(
             "DELETE FROM threads WHERE updated_at < ? "
             "AND thread_id NOT IN (SELECT DISTINCT thread_id FROM claims)",
@@ -762,9 +789,10 @@ def active_claims(
             return [], cfg
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal
+            """SELECT c.*, t.provider, t.goal, m.value AS message_thread_id
                FROM claims c
                JOIN threads t ON t.thread_id = c.thread_id
+               LEFT JOIN meta m ON m.key='contact:' || c.thread_id
                WHERE c.updated_at >= ?
                ORDER BY c.updated_at DESC, c.path, c.thread_id""",
             (0 if include_expired else cutoff,),
@@ -779,6 +807,7 @@ def active_claims(
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
             checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
+            message_thread_id=str(r["message_thread_id"] or ""),
         )
         for r in rows
     ], cfg
@@ -1151,6 +1180,7 @@ def snapshot(
             {
                 "thread_id": tid,
                 "actor_ref": actor_ref(tid),
+                "message_thread_id": latest.message_thread_id or tid,
                 "is_self": self_thread is not None and tid == self_thread,
                 "provider": latest.provider,
                 "goal": latest.goal,
@@ -1321,6 +1351,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append("Active threads:")
         for t in threads[:10]:
             tag = " [you]" if t["is_self"] else ""
+            if t.get("message_thread_id") and t["message_thread_id"] != t["thread_id"]:
+                tag += f" [message {t['message_thread_id']}]"
             goal = f" — {t['goal']}" if t["goal"] else ""
             preview = ", ".join(t["paths"][:4])
             extra = f" (+{len(t['paths']) - 4} more)" if len(t["paths"]) > 4 else ""
@@ -1378,8 +1410,31 @@ def build_brief(
     any_behind = any(int(r.get("upstream_behind") or 0) > 0 for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
+    from harness_core import handoff, handoff_interval, watchdog
+    from harness_core.errors import render
+
+    reminders: list[str] = []
+    try:
+        latest = handoff.latest_packet(config, workspace)
+        if latest:
+            label = "draft" if latest.name.endswith("-draft.md") else "prepared"
+            data["latest_handoff"] = str(latest.relative_to(config.state))
+            reminders.append(
+                f"Latest lead handoff ({label}) · {data['latest_handoff']}"
+            )
+        if self_thread and data["settings"]["enabled"]:
+            counters = handoff_interval.status(config, self_thread, now=now)
+            data["handoff"] = counters
+            if counters["available"] and watchdog.handoff_policy(workspace).due(
+                counters, int(time.time()) if now is None else now
+            ):
+                reminders.append(handoff_interval.ADVICE)
+    except (OSError, HarnessError, ValueError) as exc:
+        reminders.append("Handoff warning · " + render(exc))
+
     if (
         quiet_if_clean
+        and not reminders
         and not peers
         and not collisions
         and not scratch
@@ -1407,6 +1462,7 @@ def build_brief(
     if data.get("checkout", "root") != "root":
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
+    lines.extend(reminders)
     if data["leftovers"]["issues"]:
         lines.append(
             "Workspace: "
@@ -2138,7 +2194,16 @@ def _merge_pending_notice(
 
 
 def _drain_pending_notice(slot: Path) -> str:
-    record = files.read_state(slot)
+    if not files.read_state(slot):
+        return ""
+    taken: list[files.JSON] = []
+
+    def take(current: files.JSON) -> files.JSON:
+        taken.append(current)
+        return {}
+
+    files.update_state(slot, take, timeout_s=1.0)
+    record = taken[0]
     if not isinstance(record, dict) or not record:
         return ""
     parts: list[str] = []
@@ -2156,8 +2221,6 @@ def _drain_pending_notice(slot: Path) -> str:
     wd = record.get("watchdog")
     if isinstance(wd, list):
         parts.extend(w.strip() for w in wd if isinstance(w, str) and w.strip())
-    if parts:
-        files.update_state(slot, lambda _: {}, timeout_s=1.0)
     return "\n\n".join(parts)
 
 
@@ -2302,6 +2365,10 @@ def context(
             return ""
 
     if event == "SessionStart":
+        from harness_core import watchdog as watchdog_mod
+
+        if not data.get("agent_id"):
+            watchdog_mod.record_observation(cfg, ws, actor, kind="start")
         brief_text, _ = build_brief(
             cfg,
             ws,
@@ -2377,12 +2444,8 @@ def context(
                 )
                 return ""
             return watchdog_text
-    # If the edited path lives inside a different workspace than cwd (e.g. agent-harness
-    # edited from agent-teams-plugin), resolve the workspace from the edited file itself!
-    first = Path(paths_list[0])
-    target_ws = (
-        resolve_workspace(first.parent, config=cfg) if first.is_absolute() else ws
-    )
+    # Explicit edits already resolved their own workspace before the watchdog.
+    # The shell fallback returns only paths relative to ws.
     target_settings = ws_settings
     if target_ws != ws:
         with open_db(cfg, target_ws, write=False) as target_conn:

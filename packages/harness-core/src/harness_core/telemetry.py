@@ -126,6 +126,7 @@ def record_many(
     events: Sequence[dict[str, Any]],
     *,
     now: int | None = None,
+    strict: bool = False,
 ) -> None:
     """Persist a batch of telemetry events in a single O(1) SQLite transaction."""
     if not events:
@@ -161,11 +162,16 @@ def record_many(
                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 rows,
             )
+            if strict and len(rows) == 1 and rows[0][5] == "handoff_advice":
+                # The hook must not scan history. Normal command telemetry and GC prune it.
+                return
             max_row = conn.execute("SELECT MAX(id) FROM events").fetchone()
             max_id = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
             if max_id > 0 and (max_id % _PRUNE_STRIDE) < len(rows):
                 _prune_conn(conn, now=ts)
     except OSError, sqlite3.Error:
+        if strict:
+            raise
         # Telemetry is strictly best-effort and must never interrupt agent work.
         return
 
@@ -183,6 +189,7 @@ def record(
     count: int = 0,
     meta: dict[str, Any] | None = None,
     now: int | None = None,
+    strict: bool = False,
 ) -> None:
     record_many(
         config,
@@ -200,6 +207,7 @@ def record(
             }
         ],
         now=now,
+        strict=strict,
     )
 
 
@@ -306,6 +314,11 @@ def summarize(
             "self_heal_rate_pct": None,
             "top_rules": [],
             "per_rule": [],
+        },
+        "handoff": {
+            "advice_fired": 0,
+            "packets_written": 0,
+            "last_observed_events": None,
         },
         "watchdog": {
             "loop_nudges": 0,
@@ -523,13 +536,17 @@ def summarize(
             str(r["kind"]): int(r["n"])
             for r in conn.execute(
                 f"SELECT kind, COUNT(*) AS n FROM events "
-                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge') "
+                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge','handoff_advice','handoff_packet_written') "
                 f"GROUP BY kind",
                 base_params,
             )
         }
         loop_nudges = wd_counts.get("watchdog_loop_nudge", 0)
         churn_nudges = wd_counts.get("watchdog_churn_nudge", 0)
+        sample = conn.execute(
+            f"SELECT count FROM events WHERE {base_where} AND kind IN ('handoff_advice','handoff_packet_written') ORDER BY ts DESC,id DESC LIMIT 1",
+            base_params,
+        ).fetchone()
 
         # 5. Unified work & Colophon sync coverage + V3.3 contract & proof telemetry
         work_rows = conn.execute(
@@ -706,6 +723,11 @@ def summarize(
             "top_rules": top_rules,
             "per_rule": per_rule,
         },
+        "handoff": {
+            "advice_fired": wd_counts.get("handoff_advice", 0),
+            "packets_written": wd_counts.get("handoff_packet_written", 0),
+            "last_observed_events": sample[0] if sample else None,
+        },
         "watchdog": {
             "loop_nudges": loop_nudges,
             "churn_nudges": churn_nudges,
@@ -846,6 +868,14 @@ def format_stats_text(summary: dict[str, Any]) -> str:
             f"active-stuck-threads={wd.get('stuck_threads', 0)}"
         )
 
+    handoff = summary.get("handoff", {})
+    last = handoff.get("last_observed_events")
+    lines.append(
+        f"  Handoff · advice fired {handoff.get('advice_fired', 0)} · packets written {handoff.get('packets_written', 0)} · observed events at last sample {last if last is not None else 'unavailable'}"
+    )
+    lines.append(
+        "    Counts Radar edits, confirmed Claude commits and outer attempts including failures (verify/verify-changed, work verify, work submit, land --apply, work land/done)."
+    )
     wk = cast(dict[str, Any], summary.get("work", {}))
     if (
         wk.get("started")
