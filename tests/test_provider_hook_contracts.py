@@ -15,15 +15,19 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, NamedTuple
+from unittest.mock import patch
 
 import pytest
 
 from harness_cli import review_hooks
 from harness_core import paths, radar, scale, telemetry, verify
+from harness_core.processes import finish_group
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -58,22 +62,46 @@ def _run_hook_subprocess(
     env: dict[str, str],
     *,
     trace_imports: bool = False,
+    trace_telemetry: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute the exact `exec ...` line from a registered hook command."""
+    """Run the registered command with optional child-only diagnostics."""
     exec_line = next(
         ln for ln in command.splitlines() if ln.strip().startswith("exec ")
     )
     argv = shlex.split(exec_line.strip().removeprefix("exec "))
     if trace_imports:
         argv[1:1] = ["-X", "importtime"]
-    return subprocess.run(
+    if trace_telemetry:
+        # Observe real transactions in the isolated interpreter. Keep hook stdout intact.
+        index = argv.index("-c") + 1
+        argv[index] = """
+import sqlite3
+import sys
+
+connect = sqlite3.connect
+
+def traced(database, *args, **kwargs):
+    db = connect(database, *args, **kwargs)
+    if "telemetry.sqlite3?" in str(database):
+        db.set_trace_callback(lambda sql: print("telemetry", sql.split()[0], file=sys.stderr))
+    return db
+
+sqlite3.connect = traced
+""" + argv[index]
+    with subprocess.Popen(
         argv,
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env=env,
-        timeout=10,
-        check=False,
+        start_new_session=True,
+    ) as child:
+        try:
+            out, err = child.communicate(json.dumps(payload).encode(), timeout=10)
+        finally:
+            finish_group(child)
+    return subprocess.CompletedProcess(
+        argv, child.returncode, out.decode(), err.decode()
     )
 
 
@@ -171,9 +199,31 @@ def test_zero_pre_tool_use_and_codex_command_contract_stability(
     assert str(acp_pre.entry["command"]).rstrip().endswith(" acp")
 
 
-def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+class ClaudeEdit(NamedTuple):
+    cfg: paths.HarnessPaths
+    cwd: Path
+    target: Path
+
+    def payload(self, filename: str = "service.py") -> dict[str, Any]:
+        return {
+            "hook_event_name": "PostToolUse",
+            "session_id": "claude-sess-42",
+            "cwd": str(self.cwd),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.target / filename)},
+        }
+
+    def send(self, filename: str = "service.py") -> str:
+        return radar.context(
+            "PostToolUse",
+            self.payload(filename),
+            self.cfg.state / "radar",
+            config=self.cfg,
+        )
+
+
+@pytest.fixture
+def claude_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClaudeEdit:
     cfg = _cfg(tmp_path)
     ws_cwd = tmp_path / "a" / "ws-cwd"
     ws_target = tmp_path / "b" / "ws-target"
@@ -187,72 +237,137 @@ def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
 
-    state = cfg.state / "radar"
     src_file = ws_target / "service.py"
     src_file.write_text(
         "def run(db, ids):\n    for i in ids:\n        db.execute('SELECT 1', (i,))\n",
         encoding="utf-8",
     )
 
-    # Warm up SQLite DB files (radar + telemetry) once, then measure warm cross-cwd PostToolUse latency.
+    edit = ClaudeEdit(cfg, ws_cwd, ws_target)
     radar.claim_paths(cfg, ws_target, radar.current_actor(), ["README.md"])
-    radar.context(
-        "PostToolUse",
-        {
-            "hook_event_name": "PostToolUse",
-            "session_id": "claude-sess-42",
-            "cwd": str(ws_cwd),
-            "tool_name": "Edit",
-            "tool_input": {"file_path": str(ws_target / "README.md")},
-        },
-        state,
-        config=cfg,
-    )
+    assert edit.send("README.md") == ""
+    assert not telemetry.db_path(cfg).exists()
+    return edit
+
+
+@pytest.fixture
+def warm_edit(claude_edit: ClaudeEdit) -> ClaudeEdit:
+    # A scannable file initializes telemetry. README.md only warms Radar.
+    (claude_edit.target / "prime.py").write_text("pass\n", encoding="utf-8")
+    assert claude_edit.send("prime.py") == ""
+    assert telemetry.db_path(claude_edit.cfg).is_file()
+    return claude_edit
+
+
+def _counted_edit(edit: ClaudeEdit) -> list[str]:
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    with (
+        patch.object(sqlite3, "connect", side_effect=traced) as connections,
+        patch.object(subprocess, "Popen", wraps=subprocess.Popen) as processes,
+    ):
+        msg = edit.send()
+    assert "arch.n_plus_one_loop" in msg
+    # Target Radar read, Radar write, telemetry write.
+    assert connections.call_count == 3
+    processes.assert_not_called()
+    return [sql.strip().upper() for sql in statements]
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["baseline", "identity-links"])
+def test_warm_post_tool_use_work(warm_edit: ClaudeEdit, linked: bool) -> None:
+    if linked:
+        with radar.open_db(warm_edit.cfg, warm_edit.target, write=True) as db:
+            radar.ensure_actor_links(db)
+    statements = _counted_edit(warm_edit)
+    assert len(statements) == (21 if linked else 20), statements
+    link_queries = [sql for sql in statements if "ACTOR_LINKS" in sql]
+    assert len(link_queries) == int(linked)
+    assert all(sql.startswith("SELECT ") for sql in link_queries)
+    assert not [
+        sql for sql in statements if sql.startswith(("CREATE ", "ALTER ", "DROP "))
+    ]
+
+
+@pytest.mark.skipif(
+    os.environ.get("CI", "").lower() not in ("true", "1"),
+    reason="The 250 ms wall-clock budget requires a controlled CI runner.",
+)
+def test_warm_post_tool_use_latency(warm_edit: ClaudeEdit) -> None:
     t0 = time.monotonic()
-    msg = radar.context(
-        "PostToolUse",
-        {
-            "hook_event_name": "PostToolUse",
-            "session_id": "claude-sess-42",
-            "cwd": str(ws_cwd),
-            "tool_name": "Edit",
-            "tool_input": {"file_path": str(src_file)},
-        },
-        state,
-        config=cfg,
-    )
+    msg = warm_edit.send()
     dt_ms = (time.monotonic() - t0) * 1000.0
     assert dt_ms < 250.0, f"Warm PostToolUse took {dt_ms:.1f}ms"
     assert "arch.n_plus_one_loop" in msg
+
+
+def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
+    claude_edit: ClaudeEdit,
+) -> None:
+    cfg, ws_cwd, ws_target = claude_edit
+    state = cfg.state / "radar"
+    statements = _counted_edit(claude_edit)
+    assert len(statements) == 26, statements
+    # Cold telemetry creates the events table and its three indexes.
+    assert sum(sql.startswith("CREATE ") for sql in statements) == 4
+    assert telemetry.db_path(cfg).is_file()
     # Claim landed in ws_target, NOT ws_cwd!
     claims_target, _ = radar.active_claims(cfg, ws_target)
     claims_cwd, _ = radar.active_claims(cfg, ws_cwd)
-    assert "service.py" in [c.path for c in claims_target]
+    assert [c.path for c in claims_target].count("service.py") == 1
     assert claims_cwd == []
 
     # Real subprocess invocation of the registered Claude hook outputs valid hookSpecificOutput JSON.
     reg = review_hooks.entry("radar", "PostToolUse", state, is_codex=False, acp=False)
     env = {
         "PATH": os.environ.get("PATH", ""),
-        "HOME": str(tmp_path / "home"),
-        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "HOME": str(cfg.home),
+        "XDG_STATE_HOME": str(cfg.state.parent),
         "CLAUDE_CODE_SESSION_ID": "claude-sess-42",
     }
     proc = _run_hook_subprocess(
         str(reg.entry["hooks"][0]["command"]),
-        {
-            "hook_event_name": "PostToolUse",
-            "session_id": "claude-sess-42",
-            "cwd": str(ws_cwd),
-            "tool_name": "Edit",
-            "tool_input": {"file_path": str(src_file)},
-        },
+        claude_edit.payload(),
         env,
+        trace_imports=True,
+        trace_telemetry=True,
     )
     assert proc.returncode == 0, proc.stderr
     out_json = json.loads(proc.stdout)
     assert out_json["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
     assert "arch.n_plus_one_loop" in out_json["hookSpecificOutput"]["additionalContext"]
+    assert "permissionDecision" not in out_json["hookSpecificOutput"]
+    loaded = _imports(proc)
+    assert {
+        "harness_core.radar",
+        "harness_core.sensors",
+        "harness_core.telemetry",
+    } <= loaded
+    assert not loaded.intersection(
+        {"harness_cli", "harness_core.verify", "harness_core.parity"}
+    )
+    # The sensor writes once. Emitting its message adds just one telemetry transaction.
+    transactions = [
+        line.split()[1]
+        for line in proc.stderr.splitlines()
+        if line.startswith(
+            ("telemetry BEGIN", "telemetry COMMIT", "telemetry ROLLBACK")
+        )
+    ]
+    assert transactions == ["BEGIN", "COMMIT"] * 2
+    with telemetry.open_db(cfg) as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM events WHERE kind='hook_text' AND rule='radar'"
+            ).fetchone()[0]
+            == 1
+        )
 
     # Watchdog: 3 identical failing Bash calls emit 2-line loop nudge (non-blocking!).
     fail_payload = {
