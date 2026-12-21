@@ -2496,21 +2496,27 @@ def evaluate_visual_gate(
         if tree_sha
         else None
     )
+    # A recorded `fail` visual review verdict ALWAYS blocks (and stands across re-captures on
+    # the exact same `(repo, tree_sha)` until a newer independent pass clears it)!
+    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
+        config, ws, latest_any
+    )
     sticky_rej = (
-        receipts.latest_rejected_visual_receipt(
-            config, ws, repo=repo_key, tree_sha=tree_sha
+        receipts.standing_rejection(
+            config,
+            ws,
+            kind="visual",
+            repo=repo_key,
+            tree_sha=tree_sha,
+            capture=latest_any,
+            holds=latest_has_auth_pass,
         )
         if tree_sha
         else None
     )
-    # A recorded `fail` visual review verdict ALWAYS blocks (including sticky across re-captures on
-    # the exact same `(repo, tree_sha)` until an authenticated independent pass clears it)!
-    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
-        config, ws, latest_any
-    )
     explicitly_rejected = bool(
         (latest_any is not None and latest_any.get("review_verdict") == "fail")
-        or (sticky_rej is not None and not latest_has_auth_pass)
+        or sticky_rej is not None
     )
     needs_dynamic_proof = bool(
         eff_require_visual and not default_routes and dynamic_routes
@@ -2592,16 +2598,24 @@ def evaluate_visual_gate(
                 f"Dynamic-only UI route(s) affected ({', '.join(dynamic_routes[:4])}) but git tree SHA could not be resolved."
             ]
     elif explicitly_rejected:
-        rej_src = (
-            latest_any
-            if (latest_any is not None and latest_any.get("review_verdict") == "fail")
-            else sticky_rej
-        )
-        if rej_src is not None:
+        rejected: tuple[str, str, str] | None = None
+        if latest_any is not None and latest_any.get("review_verdict") == "fail":
+            rejected = (
+                str(latest_any["visual_id"]),
+                str(latest_any.get("reviewer_provider") or ""),
+                str(latest_any.get("review_summary") or ""),
+            )
+        elif sticky_rej is not None:
+            rejected = (
+                sticky_rej.rejected_id,
+                sticky_rej.rejected_by,
+                sticky_rej.rejected_summary,
+            )
+        if rejected is not None:
             reasons = [
-                f"Visual receipt {rej_src['visual_id']} was rejected by reviewer "
-                f"({rej_src.get('reviewer_provider') or 'unknown'}): "
-                f"{rej_src.get('review_summary') or 'VISUAL_CHANGES_REQUESTED'}."
+                f"Visual receipt {rejected[0]} was rejected by reviewer "
+                f"({rejected[1] or 'unknown'}): "
+                f"{rejected[2] or 'VISUAL_CHANGES_REQUESTED'}."
             ]
 
     warnings: list[str] = []
@@ -4958,8 +4972,12 @@ def evaluate_walkthrough_gate(
     expected_backend_sha: str = "",
     expected_deployment_id: str = "",
     now: int | None = None,
+    _verdicts: Mapping[tuple[str, str], receipts.TreeVerdict] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`."""
+    """Evaluate deployment-bound walkthrough proof compliance for `land` and `work`.
+
+    `_verdicts` is the `tree_verdicts` answer of a caller that already read this tree.
+    """
     ws = workspace.resolve()
     policy = load_ui_policy(ws)
     eff_eval = bool(require_evaluator or policy.require_evaluator)
@@ -4986,24 +5004,27 @@ def evaluate_walkthrough_gate(
         if tree_sha.strip()
         else None
     )
+    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
+        config, ws, latest_any
+    )
     sticky_rej = (
-        receipts.latest_rejected_walkthrough_receipt(
+        receipts.standing_rejection(
             config,
             ws,
+            kind="evaluate",
             repo=repo_key,
             tree_sha=tree_sha,
+            capture=latest_any,
+            holds=latest_has_auth_pass,
             work_id=work_id,
-            contract_gen=contract_gen,
+            _verdicts=_verdicts,
         )
         if repo_key and tree_sha
         else None
     )
-    latest_has_auth_pass = receipts.is_authenticated_capture_pass(
-        config, ws, latest_any
-    )
     explicitly_rejected = bool(
         (latest_any is not None and latest_any.get("review_verdict") == "fail")
-        or (sticky_rej is not None and not latest_has_auth_pass)
+        or sticky_rej is not None
     )
     if not eff_req and not explicitly_rejected:
         return {
@@ -5034,7 +5055,11 @@ def evaluate_walkthrough_gate(
         require_certified_sandbox=True,
         require_evaluator=eff_eval,
         now=now,
+        _verdicts=_verdicts,
     )
+    # An item with no walkthrough of its own is still told which rejection blocks it.
+    if sticky_rej is not None and not any(sticky_rej.rejected_id in r for r in reasons):
+        reasons = [f"Earlier {sticky_rej.reason()}", *reasons]
     blocking = (eff_req and valid is None) or explicitly_rejected
     return {
         "required": eff_req,

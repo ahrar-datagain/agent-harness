@@ -25,6 +25,8 @@ address and rewrite the unpublished commits before checking again.
 
 The check scans outgoing history, the exported files and all built wheels.
 It verifies the skills and runs the matrix against a temporary installation.
+It also publishes the export's skills into its temporary folder, the way an
+installation will, and prints their digest as `Skills bundle`.
 The check works offline using the locked dependencies. If the cache is missing
 a package, run `uv sync --frozen` with network access in a trusted checkout
 of that version, then rerun the check. A failed build or worker can include
@@ -44,6 +46,36 @@ against `main`. CI runs every check on that exact commit. When the checks
 are green, fast-forward `main` to the same commit and delete the branch.
 The push to `main` then reuses the pull request's result instead of running
 the suite again. Install only that verified commit.
+
+## Publish the release's skills
+
+A release carries its skills as a bundle that agents can read without a
+checkout. After installing the verified wheels and before writing the release
+record, run the new launcher on the clean tree the wheels were built from.
+
+```sh
+"$HOME/.local/bin/harness" skills bundle --release-root CLEAN_TREE --revision COMMIT --pin DIGEST
+```
+
+`CLEAN_TREE` is the export of the verified commit and `COMMIT` its full ID.
+`DIGEST` is the value the release check printed as `Skills bundle`, or
+`skills_bundle.release_id` with `--json`. The command checks every file against
+that digest, publishes the bundle in the harness data folder in one step and
+records which revision shipped it. The bundle's folder is named by the digest,
+so a release that changes no skill reuses the one already there.
+
+Nothing published is ever replaced. Run the command again after an
+interruption and it finishes the work. Exit 3 means it refused: the tree holds
+something the commit does not, or the digest is not the approved one. Publishing
+a bundle changes no agent's skills folder.
+
+To see what each agent's skills folder holds, run `harness skills inventory`.
+It lists every placement of a harness skill with its kind, where a link leads,
+whether its files match the installed release and the state of its installation
+record. It changes nothing and exits 0 whenever the listing completes. Other
+entries in a folder are counted and never named. Add
+`--release-root CLEAN_TREE --pin DIGEST` to compare with a release before
+installing it, and `--json` for a versioned document.
 
 ## Refresh installed hooks
 

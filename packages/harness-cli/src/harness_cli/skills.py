@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from importlib.metadata import version
@@ -12,13 +13,20 @@ from pathlib import Path
 from typing import Never
 
 from harness_core import files, leak, paths, skills
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, relativise
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
-from harness_core.skills import manifest, ownership, tree, validation
+from harness_core.skills import (
+    bundle,
+    manifest,
+    ownership,
+    placements,
+    tree,
+    validation,
+)
 
 from . import private_list
-from .discovery import InvalidAgentHome, discover
+from .discovery import InvalidAgentHome, discover, locations, skill_homes
 
 _NAMING = "Use 1–64 lowercase letters or digits with single hyphens between words. The name synced is reserved."
 _MESSAGES = {
@@ -232,6 +240,54 @@ _MESSAGES = {
         "Cannot write the skill files.",
         "Check checkout permissions and run uv run harness skills update.",
     ),
+    "skill_manifest_pin": (
+        "The manifest in this tree is not the approved one.",
+        "Use the tree of the checked commit and the skills digest from harness release check --json.",
+    ),
+    "skill_source_changed": (
+        "This tree is not a clean copy of the release.",
+        "Use a fresh export of the commit, with no editor or cache files.",
+    ),
+    "skill_file_extra": (
+        "This tree holds a file the manifest does not list.",
+        "Use a fresh export of the commit, with no editor or cache files.",
+    ),
+    "skill_file_missing": (
+        "This tree lacks a file the manifest lists.",
+        "Use a fresh export of the commit.",
+    ),
+    "skill_file_size": (
+        "A file differs from the manifest.",
+        "Use a fresh export of the commit.",
+    ),
+    "skill_file_changed": (
+        "A file differs from the manifest.",
+        "Use a fresh export of the commit.",
+    ),
+    "skill_bundle_revision": (
+        "The revision must be a full commit ID.",
+        "Pass all 40 or 64 characters.",
+    ),
+    "skill_bundle_revision_conflict": (
+        "This revision is already recorded with other skills.",
+        "Check the commit and the digest. A record is never replaced.",
+    ),
+    "skill_bundle_conflict": (
+        "Something else took the bundle's name during publication.",
+        "Run the command again. It checks what is there and replaces nothing.",
+    ),
+    "skill_bundle_damaged": (
+        "The published bundle for this digest fails its check.",
+        "Leave it in place and report it. A bundle is never repaired while agents may read it.",
+    ),
+    "skill_bundle_record_invalid": (
+        "Cannot read the record for this revision.",
+        "Inspect the record under the harness data folder. It is never rewritten.",
+    ),
+    "skill_swap_unsupported": (
+        "This volume cannot publish a folder in one step.",
+        "Keep the harness data folder on a local volume.",
+    ),
 }
 
 
@@ -285,6 +341,16 @@ class Parser(argparse.ArgumentParser):
                 2,
                 "Use uv run harness skills install [--home PROVIDER=DIR] [--dry-run]. DIR is the agent's skills folder. [skill_usage]\n",
             )
+        if self.prog == "harness skills bundle":
+            self.exit(
+                2,
+                "Use harness skills bundle --release-root DIR --revision COMMIT --pin SHA256 [--json]. DIR is a clean tree of that commit. [skill_usage]\n",
+            )
+        if self.prog == "harness skills inventory":
+            self.exit(
+                2,
+                "Use harness skills inventory [--json] [--home PROVIDER=DIR] [--release-root DIR --pin SHA256]. [skill_usage]\n",
+            )
         if self.prog == "harness skills new":
             self.exit(
                 2,
@@ -336,6 +402,36 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
             )
             command.add_argument("--salt-fd", type=int)
             command.add_argument("--budget-config", type=Path)
+    emit = commands.add_parser(
+        "bundle",
+        help="Publish a release's skills from its clean tree. Run by the installer.",
+        allow_abbrev=False,
+        epilog="Exit 0 when the bundle is published or already there, 3 when refused, 1 for a failure.",
+    )
+    emit.add_argument("--release-root", type=Path, required=True)
+    emit.add_argument("--revision", required=True, help="full commit ID")
+    emit.add_argument("--pin", required=True, help="approved manifest SHA-256")
+    emit.add_argument("--json", action="store_true")
+    listing = commands.add_parser(
+        "inventory",
+        help="List what each agent's skills folder holds. Changes nothing.",
+        allow_abbrev=False,
+        epilog="Exit 0 whenever the listing completes, whatever it finds.",
+    )
+    listing.add_argument(
+        "--home",
+        type=_home,
+        action="append",
+        metavar="PROVIDER=DIR",
+        help="list this skills folder instead of the discovered ones (repeatable)",
+    )
+    listing.add_argument(
+        "--release-root",
+        type=Path,
+        help="compare with this clean tree instead of the installed release",
+    )
+    listing.add_argument("--pin", help="approved manifest SHA-256 of that tree")
+    listing.add_argument("--json", action="store_true")
     for action in ("check", "repair"):
         check = commands.add_parser(
             action,
@@ -367,6 +463,9 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.action == "validate":
         if (args.sealed_list is None) != (args.salt_fd is None):
+            parser.error("paired options")
+    elif args.action == "inventory":
+        if (args.release_root is None) != (args.pin is None):
             parser.error("paired options")
     elif args.action in ("check", "repair") and any(
         not all(item.partition("=")) for item in args.home
@@ -790,8 +889,225 @@ def _author(args: argparse.Namespace) -> int:
     return 1
 
 
+def _emit(args: argparse.Namespace) -> int:
+    try:
+        result = bundle.emit(
+            args.release_root,
+            bundle.Store.of(paths.resolve()),
+            revision=args.revision,
+            pin=args.pin,
+        )
+    except HarnessError as failure:
+        if not failure.code.startswith("skill_"):
+            raise
+        print(message(validation.Problem("", failure.code)), file=sys.stderr)
+        return 3
+    if args.json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+        return 0
+    count = f"{result.skills} skill{'s' if result.skills != 1 else ''}"
+    print(
+        f"Published the bundle {result.release_id[:12]} ({count}, {result.files} files)."
+        if result.published
+        else f"The bundle {result.release_id[:12]} ({count}) was already published and passes its check."
+    )
+    print(
+        f"Recorded that revision {result.revision[:12]} ships it."
+        if result.recorded
+        else f"Revision {result.revision[:12]} was already recorded as shipping it."
+    )
+    return 0
+
+
+_KIND = {
+    "checkout_link": "link into a checkout",
+    "release_link": "link into a release",
+    "other_link": "link elsewhere",
+    "copy": "copy",
+    "directory": "directory",
+    "other": "not a folder",
+    "missing": "missing",
+}
+_KINDS = {
+    "checkout_link": "links into a checkout",
+    "release_link": "links into a release",
+    "other_link": "links elsewhere",
+    "copy": "copies",
+    "directory": "directories",
+    "other": "not folders",
+    "missing": "missing",
+}
+_WHY = {
+    "skill_file_changed": "a file has other contents",
+    "skill_file_missing": "a file is missing",
+    "skill_file_extra": "it holds an extra file",
+    "skill_file_size": "a file has another size",
+    "skill_tree_entries": "it holds more entries than the release",
+    "skill_tree_type": "it holds a link or a special file",
+    "skill_tree_changed": "it changed while it was read",
+    "skill_tree_path": "it holds an ambiguous file name",
+    "skill_nested_git": "it holds its own Git history",
+    "skill_tree_owner": "another user owns it",
+    "skill_target_foreign": "the link leads outside the agents' folders",
+}
+_RECORD = {
+    "none": "no record",
+    "current": "record current",
+    "identity_changed": "record names another object",
+    "pending": "record has an unfinished change",
+    "invalid": "record unreadable",
+}
+
+
+def _compared(row: placements.Placement) -> str:
+    why = _WHY.get(row.reason or "", "")
+    code = f" [{row.reason}]" if row.reason else ""
+    if row.match == "match":
+        return "matches"
+    if row.match == "differs":
+        return f"differs: {why or 'see the code'}{code}"
+    if row.match == "not_compared":
+        if row.reason == "skill_tree_type":
+            return f"not compared: not a folder{code}"
+        return f"not compared: {why or 'see the code'}{code}"
+    return {
+        "no_reference": "nothing to compare with",
+        "not_shipped": "not in this release",
+        "target_missing": "its target is gone",
+        "absent": "nothing there",
+    }.get(row.match, f"could not be read{code}")
+
+
+def _recorded(row: placements.Placement, pin: str | None) -> str:
+    words = _RECORD[row.record]
+    if row.record_reason:
+        words += f" [{row.record_reason}]"
+    if row.receipt and pin:
+        same = row.receipt.release_id == pin
+        words += ", for this release" if same else ", for another release"
+    return words
+
+
+def _reference(found: bundle.Reference) -> list[str]:
+    revision = (found.revision or "")[:12]
+    digest = (found.release_id or "")[:12]
+    if found.manifest is not None:
+        count = len(found.manifest.skills)
+        what = (
+            "the tree given as --release-root"
+            if found.source == "candidate"
+            else f"the installed release {revision}"
+        )
+        return [
+            f"Compared with {what} (skills digest {digest}, {count} skill{'s' if count != 1 else ''})."
+        ]
+    if found.state == "no_release":
+        first = f"No installed release was found, so there is nothing to compare with. [{found.reason}]"
+    elif found.state == "no_bundle":
+        first = f"The installed release {revision} carries no skill bundle, so there is nothing to compare with."
+    else:
+        first = f"The skill bundle of the installed release {revision} fails its check, so nothing was compared. [{found.reason}]"
+    return [
+        first,
+        "Names known only from a release cannot be listed yet. "
+        "To compare with a tree before it is installed, pass --release-root DIR --pin SHA256.",
+    ]
+
+
+def _listing(args: argparse.Namespace) -> int:
+    config = paths.resolve()
+    ruleset, _ = rules(args, quiet=True)
+    scanner = Scanner(ruleset)
+    store = bundle.Store.of(config)
+    try:
+        homes = args.home or skill_homes(locations(config.home), absent=True)
+    except InvalidAgentHome as exc:
+        print(exc.hint, file=sys.stderr)
+        return 1
+    if args.release_root is not None:
+        try:
+            found = bundle.candidate(args.release_root, args.pin)
+        except HarnessError as failure:
+            print(message(validation.Problem("", failure.code)), file=sys.stderr)
+            print(
+                "The tree could not be verified, so nothing was listed.",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        found = bundle.installed(config, store)
+    result = placements.inventory(
+        homes, state_dir=config.skills_dir, store=store, reference=found
+    )
+    # The key that names an outside path is created on first use. Never create it here.
+    roots = config.roots()
+
+    def show(path: Path) -> str:
+        return scanner.display(relativise(path, roots))
+
+    if args.json:
+        print(json.dumps(result.to_dict(show, scanner.display), sort_keys=True))
+        return 0
+    pin = found.release_id if found.manifest is not None else None
+    for line in _reference(found):
+        print(line)
+    if result.records_reason:
+        print(f"The installation records could not be read. [{result.records_reason}]")
+    print(
+        "Entries not named: "
+        + ", ".join(
+            f"{scanner.display(view.home.provider)} {view.unnamed}"
+            for view in result.homes
+        )
+        + "."
+    )
+    width = max(
+        (len(scanner.display(row.skill)) for row in result.placements), default=0
+    )
+    by_home: dict[int, list[placements.Placement]] = {}
+    for row in result.placements:
+        by_home.setdefault(row.home, []).append(row)
+    for position, view in enumerate(result.homes):
+        note = (
+            ""
+            if view.state == "ok"
+            else "  (no skills folder)"
+            if view.state == "absent"
+            else f"  (could not be read [{view.reason}])"
+        )
+        print(f"{scanner.display(view.home.provider)}{note}")
+        for row in by_home.get(position, ()):
+            where = ""
+            if row.target is not None:
+                where = "  -> " + show(row.target)
+                if row.resolves_to is not None and row.resolves_to != row.target:
+                    where += " = " + show(row.resolves_to)
+            print(
+                f"  {scanner.display(row.skill):<{width}}  {_KIND[row.kind]:<20}  "
+                f"{_compared(row)}; {_recorded(row, pin)}{where}"
+            )
+    total = len(result.placements)
+    kinds = Counter(row.kind for row in result.placements)
+    detail = ", ".join(
+        f"{count} {_KINDS[kind] if count != 1 else _KIND[kind]}"
+        for kind, count in kinds.most_common()
+    )
+    print(
+        f"{total} placement{'s' if total != 1 else ''}"
+        + (f": {detail}." if detail else ".")
+    )
+    if pin:
+        same = sum(1 for row in result.placements if row.match == "match")
+        print(f"{same} of {total} match what they were compared with.")
+    return 0
+
+
 def run(argv: Sequence[str]) -> int:
     args = _parse(argv)
+    if args.action == "bundle":
+        return _emit(args)
+    if args.action == "inventory":
+        return _listing(args)
     if args.action not in ("check", "repair"):
         return _author(args)
     try:

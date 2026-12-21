@@ -1,0 +1,863 @@
+"""A rejection stands on its tree until a newer independent pass of the same kind is recorded on it."""
+
+import hashlib
+import json
+import sqlite3
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness_core import paths, radar, receipts, ui_proof, work
+
+pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+WRITER = radar.Actor("writer", "codex", True)
+EVALUATOR = radar.Actor("evaluator", "claude", True)
+MODEL = "claude-test-1"
+KINDS = ["evaluate", "visual", "review"]
+
+
+@pytest.fixture
+def cfg(tmp_path: Path) -> paths.HarnessPaths:
+    return paths.resolve(
+        {"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")}
+    )
+
+
+@pytest.fixture
+def ws(tmp_path: Path) -> Path:
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "app.py").write_text("x = 1\n")
+    return root
+
+
+def _live(ws: Path, files: list[str]) -> receipts.TreeFingerprint:
+    """The tree an item on these files is decided on."""
+    repo, tree, _ = receipts.workspace_live_repo_trees(ws, files)
+    return replace(
+        receipts.compute_tree_fingerprint(ws, files), repo=repo, tree_sha=tree
+    )
+
+
+def _capture(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    kind: str,
+    fp: receipts.TreeFingerprint,
+    now: int,
+    **scope: Any,
+) -> dict[str, Any]:
+    if kind == "review":
+        return {}
+    # A two-pixel-square RGB screenshot, so a verdict's on-disk check has a real file.
+    png = ws.parent / "shot.png"
+    png.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73"
+            "0000000b49444154789c6360400600000e0001a99173b10000000049454e44ae426082"
+        )
+    )
+    shot = {
+        "path": str(png),
+        "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+        "kind": "fold",
+        "viewport": "2x2",
+    }
+    step = {"route": "/", "ok": True, "screenshots": [shot]}
+    if kind == "visual":
+        return receipts.save_visual_receipt(
+            cfg,
+            ws,
+            WRITER,
+            fingerprint=fp,
+            base_url="",
+            routes=["/"],
+            captures=[step],
+            ok=True,
+            now=now,
+        )
+    started = receipts.save_walkthrough_receipt(
+        cfg, ws, WRITER, fingerprint=fp, base_url="", routes=["/"], now=now, **scope
+    )
+    return receipts.finalize_walkthrough_receipt(
+        cfg,
+        ws,
+        walkthrough_id=started["walkthrough_id"],
+        steps=[step],
+        observations=[],
+        assertions=[{"id": "total", "ok": True}],
+        ok=True,
+        now=now,
+    )
+
+
+def _judge(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    kind: str,
+    fp: receipts.TreeFingerprint,
+    verdict: str,
+    now: int,
+    *,
+    rec: dict[str, Any] | None = None,
+    assigned: bool = True,
+    **scope: Any,
+) -> dict[str, Any]:
+    """Record one verdict of a kind on the tree, on a capture of its own unless one is given."""
+    rec = _capture(cfg, ws, kind, fp, now, **scope) if rec is None else rec
+    said = verdict if kind != "review" or verdict == "pass" else "changes_requested"
+    who: dict[str, Any] = dict(
+        reviewer_provider="claudeAgent",
+        reviewer_model=MODEL,
+        reviewer_thread=EVALUATOR.thread_id,
+        verdict=said,
+        now=now,
+    )
+    if assigned:
+        assignment = receipts.create_review_dispatch(
+            cfg,
+            ws,
+            WRITER,
+            repo=fp.repo,
+            tree_sha=fp.tree_sha,
+            kind=kind,
+            author_provider="codex",
+            target_provider="claudeAgent",
+            target_model=MODEL,
+            work_id=rec.get("work_id", ""),
+            contract_gen=rec.get("contract_gen", 0),
+            receipt_id=rec.get("walkthrough_id") or rec.get("visual_id", ""),
+            manifest_sha=rec.get("manifest_sha", receipts.review_manifest_sha(fp)),
+            now=now,
+        )
+        who.update(
+            dispatch_id=assignment["dispatch_id"],
+            reviewer_run_id=f"run-{now}",
+            require_independent=True,
+        )
+    if kind == "review":
+        return receipts.save_review_receipt(
+            cfg, ws, EVALUATOR, fingerprint=fp, author_provider="", **who
+        )
+    who.update(caller_thread=EVALUATOR.thread_id, caller_provider="claude")
+    if kind == "visual":
+        return receipts.record_visual_review(cfg, ws, visual_id=rec["visual_id"], **who)
+    who.setdefault("require_independent", False)
+    return receipts.record_walkthrough_review(
+        cfg, ws, walkthrough_id=rec["walkthrough_id"], **who
+    )
+
+
+def _id(record: dict[str, Any]) -> str:
+    return next(
+        record[key]
+        for key in ("walkthrough_id", "visual_id", "review_id")
+        if key in record
+    )
+
+
+def _on(
+    cfg: paths.HarnessPaths, ws: Path, fp: receipts.TreeFingerprint, kind: str
+) -> receipts.TreeVerdict | None:
+    return receipts.tree_verdicts(cfg, ws, {fp.repo: fp.tree_sha}).get((kind, fp.repo))
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_rejection_stands_until_a_newer_independent_pass_of_its_kind(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    assert _on(cfg, ws, fp, kind) is None
+    earlier = _judge(cfg, ws, kind, fp, "pass", 50)
+    assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # An older pass never beats a newer rejection.
+    rejected = _judge(cfg, ws, kind, fp, "fail", 100)
+    stands = _on(cfg, ws, fp, kind)
+    assert stands and stands.stands
+    assert (stands.rejected_id, stands.passed_id) == (_id(rejected), _id(earlier))
+    assert stands.rejected_by == "claudeAgent"
+    # A newer independent pass of the same kind clears it.
+    later = _judge(cfg, ws, kind, fp, "pass", 200)
+    cleared = _on(cfg, ws, fp, kind)
+    assert cleared and not cleared.stands
+    assert (cleared.rejected_id, cleared.passed_id) == (_id(rejected), _id(later))
+    # And the next rejection stands again.
+    again = _judge(cfg, ws, kind, fp, "fail", 300)
+    newest = _on(cfg, ws, fp, kind)
+    assert newest and newest.stands and newest.rejected_id == _id(again)
+    # Other kinds on this tree, and this kind on another tree, are untouched.
+    others = receipts.tree_verdicts(cfg, ws, {fp.repo: fp.tree_sha, "other": "f" * 40})
+    assert set(others) == {(kind, fp.repo)}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_rejection_without_an_assignment_stands_like_any_other(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    note = _judge(cfg, ws, kind, fp, "fail", 100, assigned=False)
+    stands = _on(cfg, ws, fp, kind)
+    assert stands and stands.stands and stands.rejected_id == _id(note)
+    # A pass nobody was assigned to give clears nothing.
+    _judge(cfg, ws, kind, fp, "pass", 200, assigned=False)
+    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # A pass of another kind clears nothing either.
+    other = "visual" if kind != "visual" else "review"
+    _judge(cfg, ws, other, fp, "pass", 300)
+    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    assert not _on(cfg, ws, fp, other).stands  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_pass_from_before_the_independence_checks_clears_nothing(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, kind, fp, "fail", 100)
+    _judge(cfg, ws, kind, fp, "pass", 200)
+    assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # What an earlier build left: an assignment that does not say how its reviewer was identified.
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET evaluator_identity_source='' WHERE verdict='pass'"
+        )
+    old = _on(cfg, ws, fp, kind)
+    assert old and old.stands and old.passed_id == ""
+
+
+@pytest.mark.parametrize("kind", ["evaluate", "visual"])
+def test_within_one_second_the_verdict_on_the_later_capture_is_the_newer_one(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    first = _capture(cfg, ws, kind, fp, 10)
+    second = _capture(cfg, ws, kind, fp, 11)
+    # Rejected, captured again and passed, all inside one second.
+    _judge(cfg, ws, kind, fp, "fail", 100, rec=first)
+    _judge(cfg, ws, kind, fp, "pass", 100, rec=second)
+    assert not _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+    # The other way round: a pass, then a rejection of a later capture in that second.
+    third = _capture(cfg, ws, kind, fp, 12)
+    fourth = _capture(cfg, ws, kind, fp, 13)
+    _judge(cfg, ws, kind, fp, "fail", 500, rec=fourth)
+    _judge(cfg, ws, kind, fp, "pass", 500, rec=third)
+    assert _on(cfg, ws, fp, kind).stands  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_clock_stepping_back_leaves_a_rejection_standing(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, kind, fp, "fail", 2000)
+    # The machine's clock steps back, and the pass that follows is stamped earlier.
+    _judge(cfg, ws, kind, fp, "pass", 1000)
+    # A capture's verdict is ordered by its recorded time: the pass sorts older and the
+    # rejection stands. A code review keeps the order it was written in, so it clears.
+    assert _on(cfg, ws, fp, kind).stands is (kind != "review")  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_rejection_stamped_before_the_pass_it_follows_is_ordered_by_its_stamp(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    # The known limit of ordering capture verdicts by time, stated in the hand-back:
+    # a pass, the clock steps back, then a rejection.
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, kind, fp, "pass", 2000)
+    rejected = _judge(cfg, ws, kind, fp, "fail", 1000)
+    seen = _on(cfg, ws, fp, kind)
+    assert seen and seen.rejected_id == _id(rejected)
+    # Only a code review, ordered as written, still has the rejection standing.
+    assert seen.stands is (kind == "review")
+
+
+def _test_item(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    fp: receipts.TreeFingerprint,
+    now: int,
+    owner: radar.Actor = WRITER,
+) -> str:
+    """An item on the tree that needs a test and nothing else, proved by a passing receipt."""
+    wid = work.start_work(
+        cfg,
+        ws,
+        owner,
+        title=f"Tests {now}",
+        offline=True,
+        raw_files=["app.py"],
+        now=now,
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        ws,
+        owner,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Unit tests pass", "proof_class": "test"}],
+        now=now,
+    )
+    proved = receipts.save_receipt(
+        cfg,
+        ws,
+        owner,
+        fingerprint=fp,
+        targets=["app.py"],
+        sensor_findings=[],
+        steps=[{"name": "pytest", "ok": True, "duration_ms": 5.0}],
+        ok=True,
+        duration_ms=10,
+        run_tests=True,
+        now=now,
+    )
+    work.record_proof_attempt(
+        cfg,
+        ws,
+        owner,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="receipt",
+        evidence_ref=proved["receipt_id"],
+        ok=True,
+        now=now,
+    )
+    return wid
+
+
+def _decide(
+    cfg: paths.HarnessPaths,
+    ws: Path,
+    wid: str,
+    now: int,
+    actor: radar.Actor = WRITER,
+    **flags: Any,
+) -> dict[str, Any]:
+    return work.evaluate_completion_decision(
+        cfg, ws, actor, work_id=wid, now=now, **flags
+    )
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_rejected_tree_blocks_an_item_whatever_its_criteria_or_flags(
+    cfg: paths.HarnessPaths, ws: Path, kind: str
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _test_item(cfg, ws, fp, 1000)
+    assert _decide(cfg, ws, wid, 1010)["ok"]
+    # Another item's evidence is rejected on the same tree. No flag asks for it here.
+    rejected = _judge(cfg, ws, kind, fp, "fail", 1020)
+    blocked = _decide(cfg, ws, wid, 1030)
+    assert not blocked["ok"] and not blocked["certified_eligible"]
+    stands = [r for r in blocked["reasons"] if r.startswith("evaluation_rejected:")]
+    assert len(stands) == 1 and _id(rejected) in stands[0] and fp.repo in stands[0]
+    # The line names the rejection, both ways it clears, and the way to close regardless.
+    said = {"evaluate": "walkthrough evaluation", "visual": "visual review"}.get(
+        kind, "code review"
+    )
+    assert (
+        f"{said} {_id(rejected)} on {fp.repo} was rejected by claudeAgent" in stands[0]
+    )
+    assert (
+        f"until that tree changes or a newer independent {said} passes it" in stands[0]
+    )
+    assert "`harness work done --unverified-close --reason ...`" in stands[0]
+    assert blocked["satisfied_count"] == 1
+    # Nobody is left holding an item that cannot be closed: the lower close stays open.
+    refused = work.done_work(cfg, ws, WRITER, work_id=wid, now=1031)
+    assert not refused["ok"] and stands[0] in refused["reasons"]
+    # A newer independent pass of that kind on the tree lets the item through again.
+    _judge(cfg, ws, kind, fp, "pass", 1040)
+    assert _decide(cfg, ws, wid, 1050)["ok"]
+
+
+def test_a_blocked_item_can_still_be_closed_as_unverified(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _test_item(cfg, ws, fp, 1000)
+    _judge(cfg, ws, "review", fp, "fail", 1010, assigned=False)
+    assert not work.done_work(cfg, ws, WRITER, work_id=wid, now=1020)["ok"]
+    closed = work.done_work(
+        cfg,
+        ws,
+        WRITER,
+        work_id=wid,
+        unverified_close=True,
+        unverified_reason="Review asked for changes; superseded by the next item",
+        now=1021,
+    )
+    assert closed["ok"] and closed["unverified_close"] and not closed["certified"]
+    assert closed["status"] == "closed_unverified"
+
+
+def test_a_pass_given_by_someone_with_a_hand_in_the_item_clears_nothing_for_it(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    theirs = _test_item(cfg, ws, fp, 1000)
+    mine = _test_item(cfg, ws, fp, 1001, owner=EVALUATOR)
+    rejected = _judge(cfg, ws, "evaluate", fp, "fail", 1010)
+    # The evaluator later passes a walkthrough of some other item on this tree,
+    # from a shell that has two IDs for it.
+    monkeypatch.setenv("T3CODE_THREAD_ID", EVALUATOR.thread_id)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "evaluator-native")
+    passed = _judge(cfg, ws, "evaluate", fp, "pass", 1020)
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    # For an item it has no hand in, that pass clears the rejection.
+    assert _decide(cfg, ws, theirs, 1030)["ok"]
+    # For the item it produced itself, its own pass clears nothing.
+    blocked = _decide(cfg, ws, mine, 1030, actor=EVALUATOR)
+    assert [r for r in blocked["reasons"] if rejected["walkthrough_id"] in r]
+    # Under either of its IDs. And the pass is not offered as the newest one either.
+    trees = {fp.repo: fp.tree_sha}
+    for own in (EVALUATOR.thread_id, "evaluator-native"):
+        seen = receipts.tree_verdicts(cfg, ws, trees, excluding={own})
+        assert seen["evaluate", fp.repo].stands
+        assert seen["evaluate", fp.repo].passed_id == ""
+    other = receipts.tree_verdicts(cfg, ws, trees, excluding={"somebody-else"})
+    assert not other["evaluate", fp.repo].stands
+    assert other["evaluate", fp.repo].passed_id == passed["walkthrough_id"]
+
+    # The landing gate decides the same way when it is told the item, and names the
+    # rejection even though the item has no walkthrough of its own.
+    def gate(wid: str) -> dict[str, Any]:
+        return ui_proof.evaluate_walkthrough_gate(
+            cfg, ws, repo_key=fp.repo, tree_sha=fp.tree_sha, work_id=wid, now=1030
+        )
+
+    assert gate(theirs)["ok"] and gate("")["ok"]
+    held = gate(mine)
+    assert not held["ok"]
+    assert held["reasons"][0] == (
+        f"Earlier walkthrough evaluation {rejected['walkthrough_id']} on {fp.repo} was"
+        " rejected by claudeAgent. It stands until that tree changes or a newer"
+        " independent walkthrough evaluation passes it."
+    )
+
+
+def test_an_older_pass_of_the_item_does_not_beat_a_newer_rejection_of_its_tree(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = work.start_work(
+        cfg, ws, WRITER, title="Screen", offline=True, raw_files=["app.py"], now=1000
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        ws,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Looks right", "proof_class": "visual"}],
+        now=1000,
+    )
+    shown = _judge(cfg, ws, "visual", fp, "pass", 1005)
+    work.record_proof_attempt(
+        cfg,
+        ws,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="visual",
+        evidence_ref=shown["visual_id"],
+        ok=True,
+        now=1006,
+    )
+    assert _decide(cfg, ws, wid, 1010, require_evaluator=False)["ok"]
+    # Later a walkthrough of a second item on the same tree is rejected.
+    other = _judge(cfg, ws, "evaluate", fp, "fail", 2004)
+    blocked = _decide(cfg, ws, wid, 2005)
+    assert not blocked["ok"]
+    assert any(
+        r.startswith("evaluation_rejected:") and other["walkthrough_id"] in r
+        for r in blocked["reasons"]
+    )
+    # The lookup an item's own walkthrough goes through says the same.
+    first = _capture(cfg, ws, "evaluate", fp, 3000, work_id=wid, contract_gen=1)
+    _judge(cfg, ws, "evaluate", fp, "pass", 3001, rec=first)
+    assert not _on(cfg, ws, fp, "evaluate").stands  # type: ignore[union-attr]
+    _judge(cfg, ws, "evaluate", fp, "fail", 3002)
+    found, reasons = receipts.lookup_fresh_walkthrough_receipt(
+        cfg,
+        ws,
+        repo=fp.repo,
+        tree_sha=fp.tree_sha,
+        work_id=wid,
+        contract_gen=1,
+        require_evaluator=True,
+        now=3003,
+    )
+    assert found is None
+    assert any("It stands until that tree changes" in r for r in reasons), reasons
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        timeout=60,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin",
+            "HOME": str(repo.parent),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.test",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.test",
+        },
+    )
+
+
+def _two_repositories(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> tuple[Path, list[str], dict[str, str], str]:
+    """A plain folder holding two repositories, and an item on files in both."""
+    both = tmp_path / "container"
+    for name, file in (("web", "index.tsx"), ("api", "main.py")):
+        (both / name).mkdir(parents=True)
+        (both / name / file).write_text("1\n")
+        _git(both / name, "init", "-q")
+        _git(both / name, "add", ".")
+        _git(both / name, "commit", "-q", "-m", "base")
+    files = ["web/index.tsx", "api/main.py"]
+    _, _, trees = receipts.workspace_live_repo_trees(both, files)
+    assert set(trees) == {"web", "api"}
+    wid = work.start_work(
+        cfg, both, WRITER, title="Both", offline=True, raw_files=files, now=1000
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        both,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Checked by hand", "proof_class": "manual"}],
+        now=1000,
+    )
+    work.record_proof_attempt(
+        cfg,
+        both,
+        WRITER,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="manual",
+        candidate_sha=trees["web"],
+        note="seen",
+        ok=True,
+        now=1001,
+    )
+    assert _decide(cfg, both, wid, 1002)["ok"]
+    return both, files, trees, wid
+
+
+def test_a_code_review_of_both_repositories_blocks_an_item_on_those_two(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    both, files, trees, wid = _two_repositories(cfg, tmp_path)
+    # A review of files in two repositories is recorded under the pair, not under either.
+    reviewed = receipts.compute_tree_fingerprint(both, files)
+    assert reviewed.repo == "api,web" and reviewed.repo_trees == trees
+    rejected = _judge(cfg, both, "review", reviewed, "fail", 1010)
+    blocked = _decide(cfg, both, wid, 1011)
+    assert [
+        r
+        for r in blocked["reasons"]
+        if r.startswith(
+            f"evaluation_rejected: code review {rejected['review_id']} on api,web "
+        )
+    ]
+    _judge(cfg, both, "review", reviewed, "pass", 1020)
+    assert _decide(cfg, both, wid, 1021)["ok"]
+
+
+def test_a_rejection_on_either_repository_blocks_the_item(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    both, files, trees, wid = _two_repositories(cfg, tmp_path)
+    # The other repository's tree is rejected. The item's own evidence is on the first.
+    api = replace(
+        receipts.compute_tree_fingerprint(both, ["api/main.py"]),
+        repo="api",
+        tree_sha=trees["api"],
+    )
+    rejected = _judge(cfg, both, "review", api, "fail", 1010)
+    blocked = _decide(cfg, both, wid, 1011)
+    assert not blocked["ok"]
+    assert [r for r in blocked["reasons"] if r.startswith("evaluation_rejected:")] == [
+        r for r in blocked["reasons"] if rejected["review_id"] in r and " api " in r
+    ]
+    # A changed tree is a different tree: the rejection does not follow it.
+    (both / "api" / "main.py").write_text("2\n")
+    _, _, moved = receipts.workspace_live_repo_trees(both, files)
+    assert moved["api"] != trees["api"] and moved["web"] == trees["web"]
+    assert not [
+        r
+        for r in _decide(cfg, both, wid, 1012)["reasons"]
+        if r.startswith("evaluation_rejected:")
+    ]
+
+
+def test_a_pass_that_no_longer_holds_in_full_does_not_clear_a_rejection_for_its_own_item(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = work.start_work(
+        cfg, ws, WRITER, title="Flow", offline=True, raw_files=["app.py"], now=1000
+    )["item"]["id"]
+    work.define_contract(
+        cfg,
+        ws,
+        WRITER,
+        work_id=wid,
+        criteria=[{"code": "AC-1", "text": "Live check", "proof_class": "walkthrough"}],
+        now=1000,
+    )
+    scope = dict(work_id=wid, contract_gen=1)
+    _judge(cfg, ws, "evaluate", fp, "fail", 1010, **scope)
+    passed = _judge(cfg, ws, "evaluate", fp, "pass", 1020, **scope)
+
+    def lookup() -> list[str]:
+        return receipts.lookup_fresh_walkthrough_receipt(
+            cfg, ws, repo=fp.repo, tree_sha=fp.tree_sha, now=1030, **scope
+        )[1]
+
+    assert not [r for r in lookup() if "rejected" in r]
+    # The evaluator then takes part in the item. Its pass no longer holds, so it clears nothing.
+    work.record_proof_attempt(
+        cfg,
+        ws,
+        EVALUATOR,
+        work_id=wid,
+        criterion_codes=["AC-1"],
+        evidence_kind="walkthrough",
+        evidence_ref=passed["walkthrough_id"],
+        ok=True,
+        allow_cross_thread=True,
+        now=1025,
+    )
+    assert any("It stands until that tree changes" in r for r in lookup())
+    # For another item the pass still reads as recorded: one read cannot follow every item.
+    assert not _on(cfg, ws, fp, "evaluate").stands  # type: ignore[union-attr]
+
+
+def test_a_store_an_older_build_wrote_still_shows_its_rejections(
+    cfg: paths.HarnessPaths, ws: Path
+) -> None:
+    fp = _live(ws, ["app.py"])
+    rejected = {kind: _judge(cfg, ws, kind, fp, "fail", 100) for kind in KINDS}
+    for kind in KINDS:
+        _judge(cfg, ws, kind, fp, "pass", 200)
+    # The assignment and review tables as a build before the independence checks made them.
+    db = sqlite3.connect(receipts.db_path(cfg, ws))
+    try:
+        for table, column in (
+            ("review_dispatches", "evaluator_identity_source"),
+            ("review_receipts", "authenticated"),
+            ("review_receipts", "dispatch_id"),
+        ):
+            db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        for index in ("walkthrough_verdicts", "visual_verdicts", "review_verdicts"):
+            db.execute(f"DROP INDEX {index}")
+        db.commit()
+    finally:
+        db.close()
+    # Read without migrating: every rejection is found, and no pass of that build clears one.
+    seen = receipts.tree_verdicts(cfg, ws, {fp.repo: fp.tree_sha})
+    assert {kind: seen[kind, fp.repo].rejected_id for kind in KINDS} == {
+        kind: _id(rejected[kind]) for kind in KINDS
+    }
+    assert all(v.stands and not v.passed_id for v in seen.values())
+    # A store from before captures existed has no such tables: its reviews are still read.
+    db = sqlite3.connect(receipts.db_path(cfg, ws))
+    try:
+        db.execute("DROP TABLE walkthrough_receipts")
+        db.execute("DROP TABLE visual_receipts")
+        db.commit()
+    finally:
+        db.close()
+    older = receipts.tree_verdicts(cfg, ws, {fp.repo: fp.tree_sha})
+    assert set(older) == {("review", fp.repo)} and older["review", fp.repo].stands
+
+
+def test_the_read_costs_the_same_for_any_number_of_repositories_and_verdicts(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    for kind in KINDS:
+        _judge(cfg, ws, kind, fp, "fail", 100)
+    connect = sqlite3.connect
+
+    def measure(trees: dict[str, str]) -> tuple[int, int, int]:
+        opened: list[int] = []
+        statements: list[str] = []
+        steps = [0]
+
+        def step() -> int:
+            steps[0] += 1
+            return 0
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            db.set_progress_handler(step, 1)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            found = receipts.tree_verdicts(cfg, ws, trees)
+        assert {v.rejected_id != "" for v in found.values()} == {True}
+        assert len(found) == 3
+        return len(opened), len(statements), steps[0]
+
+    one = measure({fp.repo: fp.tree_sha})
+    # A thousand repositories in one item: the same connection and statements.
+    many = measure(
+        {fp.repo: fp.tree_sha, **{f"repo-{n}": "e" * 40 for n in range(1_000)}}
+    )
+    assert many[:2] == one[:2]
+    # A thousand more rejections and passes on the one tree: the same work inside the statements.
+    numbers = json.dumps(list(range(1, 1001)))
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            """INSERT INTO walkthrough_receipts(walkthrough_id,repo,tree_sha,targets_hash,
+                 policy_hash,review_verdict,created_at,updated_at,attempt_seq)
+               SELECT 'old-'||value,?,?,'t','p',
+                 CASE WHEN value%2 THEN 'fail' ELSE 'pass' END,1,1+value%50,value
+               FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+        db.execute(
+            """INSERT INTO visual_receipts(visual_id,repo,tree_sha,targets_hash,
+                 policy_hash,review_verdict,created_at,updated_at)
+               SELECT 'old-'||value,?,?,'t','p',
+                 CASE WHEN value%2 THEN 'fail' ELSE 'pass' END,1,1+value%50
+               FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+        db.execute(
+            """INSERT INTO review_receipts(review_id,repo,tree_sha,targets_hash,
+                 author_provider,reviewer_provider,verdict,created_at)
+               SELECT 'old-'||value,?,?,'t','codex','claudeAgent',
+                 CASE WHEN value%2 THEN 'fail' ELSE 'pass' END,1+value%50
+               FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+    grown = measure({fp.repo: fp.tree_sha})
+    assert grown[:2] == one[:2]
+    print(
+        "connections, statements, VM steps at 1 and at 1,001 verdicts per kind:",
+        one,
+        grown,
+    )
+    assert grown[2] <= one[2] * 2
+
+
+def _traced(
+    monkeypatch: pytest.MonkeyPatch, call: Any
+) -> tuple[Any, tuple[int, int], int]:
+    """The call's answer, its connections and statements, and the work inside them."""
+    connect = sqlite3.connect
+    opened: list[int] = []
+    statements: list[str] = []
+    steps = [0]
+
+    def step() -> int:
+        steps[0] += 1
+        return 0
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        opened.append(1)
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        db.set_progress_handler(step, 1)
+        return db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", trace)
+        answer = call()
+    return answer, (len(opened), len(statements)), steps[0]
+
+
+def test_the_decision_reads_the_same_however_many_ids_had_a_hand_in_the_item(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    wid = _test_item(cfg, ws, fp, 1000)
+    rejected = _judge(cfg, ws, "evaluate", fp, "fail", 1010)
+    counted = _judge(cfg, ws, "evaluate", fp, "pass", 1020)
+
+    def decide() -> dict[str, Any]:
+        return _decide(cfg, ws, wid, 1030)
+
+    few = _traced(monkeypatch, decide)
+    assert few[0]["ok"]
+    numbers = json.dumps(list(range(1, 1001)))
+    with work.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            """INSERT INTO work_producers(work_id,thread_id,provider,model,role)
+               SELECT ?,'alias-'||value,'codex','gpt-test-1','owner' FROM json_each(?)""",
+            (wid, numbers),
+        )
+    many = _traced(monkeypatch, decide)
+    assert many[0]["ok"] and many[1] == few[1]
+    # Any one of the thousand is a hand in the item: a pass it gave clears nothing.
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            "UPDATE review_dispatches SET reviewer_ids_json=? WHERE receipt_id=?",
+            (json.dumps(["evaluator", "alias-1000"]), counted["walkthrough_id"]),
+        )
+    blocked = decide()
+    assert [r for r in blocked["reasons"] if rejected["walkthrough_id"] in r]
+    print("decision connections and statements at 3 and at 1,003 IDs:", few[1], many[1])
+
+
+def test_only_the_passes_an_items_own_hands_gave_add_to_the_read(
+    cfg: paths.HarnessPaths, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fp = _live(ws, ["app.py"])
+    _judge(cfg, ws, "evaluate", fp, "fail", 100)
+    counted = _judge(cfg, ws, "evaluate", fp, "pass", 200)
+
+    def read() -> receipts.TreeVerdict:
+        return receipts.tree_verdicts(
+            cfg, ws, {fp.repo: fp.tree_sha}, excluding={"insider"}
+        )["evaluate", fp.repo]
+
+    none = _traced(monkeypatch, read)
+    # A thousand newer passes on this tree, every one given by a hand in the item.
+    numbers = json.dumps(list(range(1, 1001)))
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            """INSERT INTO review_dispatches(dispatch_id,kind,receipt_id,repo,tree_sha,
+                 manifest_sha,author_provider,target_provider,state,reviewer_thread,
+                 verdict,created_at,evaluator_identity_source,reviewer_ids_json)
+               SELECT 'own-'||value,'evaluate','own-'||value,?,?,'m','codex','claudeAgent',
+                 'completed','insider','pass',1,'self_declared','["insider"]'
+               FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+        db.execute(
+            """INSERT INTO walkthrough_receipts(walkthrough_id,repo,tree_sha,targets_hash,
+                 policy_hash,review_verdict,cross_provider,dispatch_id,manifest_sha,
+                 created_at,updated_at,attempt_seq)
+               SELECT 'own-'||value,?,?,'t','p','pass',1,'own-'||value,'m',1,5000+value,value
+               FROM json_each(?)""",
+            (fp.repo, fp.tree_sha, numbers),
+        )
+    thousand = _traced(monkeypatch, read)
+    # The newest pass that counts is still found, in the same connection and statements.
+    for seen in (none, thousand):
+        assert not seen[0].stands and seen[0].passed_id == counted["walkthrough_id"]
+    assert thousand[1] == none[1]
+    # The one thing that grows: the read steps over each pass the item's own hands gave.
+    print(
+        "VM steps with 0 and with 1,000 passes by the item's own hands:",
+        none[2],
+        thousand[2],
+    )
+    assert thousand[2] <= none[2] + 1_000 * 60

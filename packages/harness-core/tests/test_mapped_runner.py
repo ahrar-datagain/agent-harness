@@ -1,13 +1,14 @@
-"""Real Node test-runner progress, independent of user output."""
+"""Mapped runner progress and execution evidence, independent of user output."""
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harness_core import paths, radar, verify
+from harness_core import mapped_runner, paths, radar, receipts, verify, verify_plan
 
 
 def assert_ran_selected_node(step: dict[str, Any]) -> None:
@@ -79,16 +80,123 @@ def test_old_node_has_version_specific_reason(tmp_path: Path) -> None:
     assert "22.9.0" in result.output and "22.10.0" in result.output, result.output
 
 
+def _reporter_events(tmp_path: Path, stream: list[dict[str, Any]]) -> list[list[str]]:
+    import os
+    import subprocess
+
+    script = """const {default: run}=await import(process.argv[1]);
+    async function* replay() {
+      for (const event of JSON.parse(process.argv[2])) {
+        if (event.cut) throw new Error("cut stream");
+        yield event;
+      }
+    }
+    try { for await (const _ of run(replay())) {} }
+    catch (error) { if (error.message !== "cut stream") throw error; }"""
+    output = subprocess.check_output(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            mapped_runner.NODE_REPORTER.as_uri(),
+            json.dumps(stream),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "HARNESS_PROGRESS_FD": "1", "HARNESS_NODE_INLINE": "0"},
+        timeout=15,
+        text=True,
+    )
+    return [json.loads(line) for line in output.splitlines()]
+
+
+def test_interleaved_worker_summaries(tmp_path: Path) -> None:
+    # Native two-file order on 24.22.2: a reports before its wrapper finishes,
+    # z reports after both wrappers finish. The aggregate has no file.
+    def worker(phase: str, name: str) -> dict[str, Any]:
+        return {
+            "type": phase,
+            "data": {"name": name, "file": str(tmp_path / name), "nesting": 0},
+        }
+
+    def summary(name: str, success: bool = True) -> dict[str, Any]:
+        return {
+            "type": "test:summary",
+            "data": {
+                "file": str(tmp_path / name),
+                "entryFile": str(tmp_path / name),
+                "success": success,
+                "counts": {"tests": 1, "passed": int(success)},
+            },
+        }
+
+    a, z = "a.test.mjs", "z.test.mjs"
+    start = [worker("test:dequeue", a), worker("test:dequeue", z)]
+    end = [worker("test:complete", a), worker("test:complete", z)]
+    stream = [
+        *start,
+        summary(a),
+        *end,
+        summary(z),
+        summary("unknown.test.mjs"),
+        {
+            "type": "test:summary",
+            "data": {"success": True, "counts": {"passed": 2, "tests": 2}},
+        },
+    ]
+    events = _reporter_events(tmp_path, stream)
+    assert sorted(f for phase, f in events if phase == "executed") == [a, z], events
+    assert [f for phase, f in events if phase == "worker_done"] == [a, z]
+    assert events[-1] == ["finished", ""]
+    cut = _reporter_events(
+        tmp_path, [*start, summary(a), *end, {"cut": True}, summary(z)]
+    )
+    assert not any(phase in ("finished", "executed") for phase, _ in cut)
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"), [([True, True], 1), ([True, False], 0), ([False, True], 1)]
+)
+def test_latest_worker_summary_wins(
+    tmp_path: Path, results: list[bool], expected: int
+) -> None:
+    name = "retry.test.mjs"
+    worker = {"name": name, "file": str(tmp_path / name), "nesting": 0}
+    stream: list[dict[str, Any]] = [{"type": "test:dequeue", "data": worker}]
+    for success in results:
+        stream.append(
+            {
+                "type": "test:summary",
+                "data": {
+                    "file": str(tmp_path / name),
+                    "success": success,
+                    "counts": {"tests": 1, "passed": int(success)},
+                },
+            }
+        )
+    stream.append({"type": "test:complete", "data": worker})
+    events = _reporter_events(tmp_path, stream)
+    assert events.count(["executed", name]) == expected, events
+
+
+def test_two_passing_worker_files(tmp_path: Path) -> None:
+    files = ["a.test.mjs", "z.test.mjs"]
+    for name in files:
+        (tmp_path / name).write_text(
+            'import test from "node:test"; test("ok", () => {});'
+        )
+    step = mapped_runner.run_node(
+        tmp_path, "project", ["node", "--test", "--test-concurrency=2"], files, 15
+    )
+    assert step.ok and step.execution is not None, step
+    assert step.execution["attempts"][0]["complete"]
+
+
 @pytest.mark.parametrize("with_entry_file", [False, True], ids=["node22", "node24"])
 def test_worker_and_case_events_have_different_meanings(
     tmp_path: Path, with_entry_file: bool
 ) -> None:
     """Replay the relevant fields from the two native event streams on either runtime."""
-    import os
-    import subprocess
-
-    from harness_core import mapped_runner
-
     relative = "entry.test.mjs"
     file = str(tmp_path / relative)
     worker = {"file": file, "name": relative, "line": 1, "column": 1, "nesting": 0}
@@ -121,23 +229,7 @@ def test_worker_and_case_events_have_different_meanings(
         },
         {"type": "test:summary", "data": {"counts": {"passed": 1}}},
     ]
-    script = """const {default: run}=await import(process.argv[1]);
-    for await(const _ of run(JSON.parse(process.argv[2]))) {}"""
-    output = subprocess.check_output(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            script,
-            mapped_runner.NODE_REPORTER.as_uri(),
-            json.dumps(stream),
-        ],
-        cwd=tmp_path,
-        env={**os.environ, "HARNESS_PROGRESS_FD": "1"},
-        timeout=15,
-        text=True,
-    )
-    events = [json.loads(line) for line in output.splitlines()]
+    events = _reporter_events(tmp_path, stream)
     assert [file for phase, file in events if phase == "executed"] == [relative], events
     assert [file for phase, file in events if phase == "worker"] == [relative], events
 
@@ -180,9 +272,13 @@ for arg in "$@"; do
   case "$arg" in --test-reporter=file:*) reporter=${arg#--test-reporter=};; esac
 done
 exec node --input-type=module -e '
-  import {readFileSync} from "node:fs";
+  import {existsSync, readFileSync} from "node:fs";
   const {default: run}=await import(process.argv[1]);
-  for await (const _ of run(JSON.parse(readFileSync("stream.json")))) {}
+  async function* replay() {
+    yield* JSON.parse(readFileSync("stream.json"));
+    if (existsSync("cut")) throw new Error("cut stream");
+  }
+  for await (const _ of run(replay())) {}
 ' "$reporter"
 """)
     node.chmod(0o700)
@@ -226,13 +322,19 @@ exec node --input-type=module -e '
     }
     assert replay(case, inline=True).status == "unverified"
     assert replay({**case, "line": 2, "column": 1, "testNumber": 1}, inline=True).ok
+    # The same valid summary as the passing control is provisional until EOF.
+    (tmp_path / "cut").touch()
+    cut = replay(summary)
+    assert cut.status == "unverified" and cut.execution is not None
+    assert "cut stream" in cut.output
+    attempt = cut.execution["attempts"][0]
+    assert not attempt["stream_complete"] and not attempt["complete"]
+    assert attempt.get("observed_indexes") == []
 
 
 def test_node_receipt_requires_same_reporter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core import mapped_runner
-
     repo = _node_project(tmp_path, monkeypatch)
     test = repo / "case.test.mjs"
     test.write_text('import test from "node:test"; test("case", () => {});')
@@ -245,3 +347,142 @@ def test_node_receipt_requires_same_reporter(
     reporter.write_text("export default async function* quiet() { yield ''; }")
     result = verify.verify_changed(cfg, repo, actor, [test])
     assert not result["cached"] and result["status"] == "unverified"
+
+
+def test_pytest_skipped_file_is_not_credited(tmp_path: Path) -> None:
+    files = ["test_skipped.py", "test_real.py"]
+    (tmp_path / files[0]).write_text(
+        "import pytest\n\ndef test_skip(): pytest.skip()\n"
+    )
+    (tmp_path / files[1]).write_text("def test_ok(): pass\n")
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-m", "pytest"], files, 30
+    )
+    assert result.status == "unverified"
+    evidence = result.to_dict()["execution"]
+    assert evidence["schema"] == 1 and evidence["selected_count"] == 2
+    assert result.command[-2:] == files
+    attempt = evidence["attempts"][0]
+    assert attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [1]
+
+
+def test_failing_call_is_observed_but_later_files_are_unknown(tmp_path: Path) -> None:
+    files = ["test_fail.py", "test_never.py"]
+    (tmp_path / files[0]).write_text("def test_failure(): assert False\n")
+    (tmp_path / files[1]).write_text("def test_next(): pass\n")
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-m", "pytest", "-x"], files, 30
+    )
+    assert result.status == "failed"
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert not attempt["complete"] and attempt["observed_indexes"] == [0]
+
+
+def test_retry_retains_both_attempts_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "project"
+    repo.mkdir()
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (repo / "pytest.ini").write_text("[pytest]\naddopts = -x\n")
+    files = ["test_first.py", "test_second.py"]
+    (repo / files[0]).write_text(
+        "from pathlib import Path\n\n\ndef test_once():\n"
+        '    marker = Path("marker")\n    if not marker.exists():\n        marker.touch()\n        assert False\n'
+    )
+    (repo / files[1]).write_text("def test_ok():\n    pass\n")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    key = (repo.name, "pytest-mapped", receipts.targets_hash_for(files))
+
+    def known_flaky(*_: object) -> set[tuple[str, str, str]]:
+        return {key}
+
+    monkeypatch.setattr(receipts, "known_flaky_steps", known_flaky)
+    report = verify.verify_changed(cfg, repo, actor, files)
+    assert report["ok"] and report["flaky_warnings"], report["steps"]
+    step = report["steps"][-1]
+    first, last = step["execution"]["attempts"]
+    assert first["status"] == "failed" and first["observed_indexes"] == [0]
+    assert last["status"] == "passed" and last["complete"] and last["stream_complete"]
+    assert "observed_indexes" not in last
+    assert step["command"][-2:] == files
+    assert "selected" not in step["execution"]
+    cached = verify.verify_changed(cfg, repo, actor, files)
+    assert cached["cached"] and cached["steps"][-1]["execution"] == step["execution"]
+    assert cached["receipt_id"] == report["receipt_id"]
+    # Existing successful steps with no execution object retain their cache
+    # eligibility. Never invent file evidence when returning the older row.
+    with receipts.open_db(cfg, repo, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE receipts SET steps_json=json_remove(steps_json, '$[#-1].execution') WHERE receipt_id=?",
+            (report["receipt_id"],),
+        )
+    legacy = verify.verify_changed(cfg, repo, actor, files)
+    assert legacy["cached"] and "execution" not in legacy["steps"][-1]
+
+
+def test_node_without_positive_event_is_unknown(tmp_path: Path) -> None:
+    test = "negative.test.mjs"
+    (tmp_path / test).write_text(
+        'import test from "node:test"; test("failure", () => { throw Error(); });'
+    )
+    result = mapped_runner.run_node(tmp_path, "sample", ["node", "--test"], [test], 30)
+    assert result.status == "failed", result
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [] and "not_run" not in attempt
+
+
+def test_truncated_stream_keeps_only_complete_positive_frames(tmp_path: Path) -> None:
+    files = ["test_one.py", "test_two.py"]
+    script = """import os
+fd = int(os.environ["HARNESS_PROGRESS_FD"])
+os.write(fd, b'["executed","test_one.py"]\\n["executed","foreign.py"]\\n["executed","test_two')
+"""
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-c", script], files, 10
+    )
+    assert result.status == "unverified"
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert not attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [0]
+
+
+def test_missing_runner_and_version_probe_keep_selection(tmp_path: Path) -> None:
+    files = ["case.test.mjs"]
+    no_command = verify_plan.Plan("node-test", tmp_path, "sample", [], files, "", 5)
+    no_binary = mapped_runner.run_node(
+        tmp_path, "sample", ["./missing", "--test"], files, 5
+    )
+    for step in (no_command.execute(), no_binary):
+        assert not step.ok and step.execution is not None
+        assert step.execution.get("selected") == files
+        attempt = step.execution["attempts"][0]
+        assert not attempt["stream_complete"] and not attempt["complete"]
+        assert attempt.get("observed_indexes") == []
+
+
+def test_complete_batch_stores_paths_once(tmp_path: Path) -> None:
+    script = """import json, os, sys
+fd = int(os.environ["HARNESS_PROGRESS_FD"])
+for name in reversed(sys.argv[sys.argv.index("--") + 1:]):
+    os.write(fd, (json.dumps(["executed", name]) + chr(10)).encode())
+os.write(fd, b'["finished",""]' + bytes([10]))
+"""
+    for count in (1, 1000):
+        files = [f"tests/test_{i:04}.py" for i in range(count)]
+        step = mapped_runner.run_pytest(
+            tmp_path, "sample", [sys.executable, "-c", script], files, 10
+        )
+        assert step.ok and step.execution is not None
+        assert step.command[-count:] == files
+        assert (
+            step.execution["selected_count"] == count
+            and "selected" not in step.execution
+        )
+        assert step.execution["attempts"][0]["complete"]
+        assert "observed_indexes" not in step.execution["attempts"][0]
+        assert json.dumps(step.to_dict()).count("tests/test_") == count

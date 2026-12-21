@@ -3,9 +3,7 @@
 import hashlib
 import json
 import os
-import signal
 import stat
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -185,6 +183,9 @@ def guard_input(data: Object, acp: bool, cwd: Path) -> Object:
 
 
 def execute(entry: Object, event: Object, cwd: Path) -> Object:
+    import signal
+    import subprocess
+
     path = Path(entry["path"])
     if path != path.resolve(strict=True) or not path.is_file():
         raise ValueError
@@ -276,6 +277,8 @@ def handle(
             return {}
     elif owner(Path.cwd(), policy["roots"]) != folder:
         return {}
+    import subprocess
+
     check = event == "PreToolUse"
     try:
         if event in policy["native"].get(str(folder), {}).get(provider, []):

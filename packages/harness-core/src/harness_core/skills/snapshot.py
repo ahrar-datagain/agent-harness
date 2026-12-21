@@ -87,9 +87,18 @@ class Visit:
         self.clock = clock
         self.hashed_files = 0
 
-    def compare(self, path: Path, pin: str, expected: tuple[Entry, ...]) -> str | None:
+    def compare(
+        self,
+        path: Path,
+        pin: str,
+        expected: tuple[Entry, ...],
+        *,
+        bounded: bool = False,
+    ) -> str | None:
+        """``bounded`` stops reading a tree once it holds more than ``expected`` allows."""
         try:
-            actual = tree.inventory(path, checkout=self.checkout)
+            limit = tree.allowance(row.path for row in expected) if bounded else None
+            actual = tree.inventory(path, checkout=self.checkout, limit=limit)
             if any(row.path not in actual for row in expected):
                 return "skill_file_missing"
             if len(expected) != len(actual):

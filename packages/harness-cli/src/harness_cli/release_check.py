@@ -23,6 +23,7 @@ from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
 from harness_core.leak.repository import export as export
 from harness_core.leak.review import Review
+from harness_core.skills import bundle
 
 from . import private_list
 
@@ -50,6 +51,12 @@ def resources_match(source: Path, installed: Path) -> bool:
         return resources(source) == resources(installed)
     except OSError, ValueError:
         return False
+
+
+def carry_skills(tree: Path, work: Path, candidate: str, pin: str) -> dict[str, Any]:
+    """Publish the export's skills as an installation will, into the work folder only."""
+    store = bundle.Store(work / "skill-releases", work / "skill-revisions")
+    return bundle.emit(tree, store, revision=candidate, pin=pin).to_dict()
 
 
 def scan_outputs(
@@ -664,6 +671,16 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         holds.append(
             f"Run harness skills validate in the export and correct {exc.code}."
         )
+    if release is not None:
+        report["retry"] = (
+            "Check that the export's skills can be published with harness skills bundle."
+        )
+        try:
+            report["skills_bundle"] = carry_skills(tree, work, candidate, release)
+        except HarnessError as exc:
+            holds.append(
+                f"The export's skills could not be published as a bundle. Correct {exc.code} and rerun."
+            )
     stage("cases_and_skills")
 
     @contextmanager
@@ -825,6 +842,8 @@ def run(argv: Sequence[str]) -> int:
             )
         if report.get("accepted"):
             print("Caller accepted", report["digest"])
+        if "skills_bundle" in report:
+            print("Skills bundle", report["skills_bundle"]["release_id"])
         if "matrix" in report:
             print("Matrix", json.dumps(report["matrix"]))
         if "diagnostic" in report:

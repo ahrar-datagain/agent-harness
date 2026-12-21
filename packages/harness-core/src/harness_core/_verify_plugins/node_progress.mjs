@@ -12,6 +12,10 @@ function send(phase, file = "") {
 export default async function* progress(source) {
   send("collection");
   const workers = new Set();
+  // Node can close a worker before delivering its file summary. Retain the
+  // identity for this stream only, separately from live worker deadlines.
+  const registered = new Set();
+  const passing = new Set();
   for await (const { type, data } of source) {
     if (type !== "test:dequeue" && type !== "test:complete" && type !== "test:summary") continue;
     const origin = data?.entryFile ?? data?.file;
@@ -34,13 +38,18 @@ export default async function* progress(source) {
     } else if (type === "test:summary") {
       // Node 22 lacks entryFile on individual cases. The file summary
       // identifies their actual owner even when the file imports tests.
+      if (!registered.has(file)) continue;
       const { passed, tests } = data.counts ?? {};
-      if (workers.has(file) && data.success === true && Number.isSafeInteger(passed) &&
+      if (data.success === true && Number.isSafeInteger(passed) &&
           Number.isSafeInteger(tests) && passed > 0 && passed <= tests) {
-        send("executed", file);
+        passing.add(file);
+        if (workers.has(file)) send("teardown", file);
+      } else {
+        passing.delete(file);
       }
     } else if (!data.entryFile && data.nesting === 0 && data.name === file) {
       if (type === "test:dequeue") {
+        registered.add(file);
         workers.add(file);
         send("worker", file);
       } else {
@@ -52,6 +61,9 @@ export default async function* progress(source) {
       send(type === "test:dequeue" ? "call" : "teardown", owner);
     }
   }
+  // Only the last summary for a file is authoritative. A failed retry
+  // must be able to supersede a previous pass before we credit the file.
+  for (const file of passing) send("executed", file);
   send("finished");
   yield "";
 }

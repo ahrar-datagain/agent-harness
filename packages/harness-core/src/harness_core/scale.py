@@ -10,8 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import files, inbox, radar
-from harness_core.actor import native_markers
+from harness_core import files
 from harness_core.errors import HarnessError
 
 EVENTS = ("UserPromptSubmit", "PostToolUse", "SessionStart")
@@ -113,12 +112,16 @@ def _slot(state: Path, marker: str, session: str) -> Path:
 
 
 def location(state: Path, session: object = None) -> Path | None:
-    native = inbox.native_session(session)
+    from harness_core.inbox import native_session
+
+    native = native_session(session)
     return _slot(state, "session_id", native) if native else None
 
 
 def locations(state: Path) -> set[Path]:
     """CLI reads only directly observed native IDs and their legacy slots."""
+    from harness_core.actor import native_markers
+
     markers = native_markers()
     slots = {_slot(state, "session_id", value) for _, value in markers}
     slots.update(_slot(state, key, value) for key, value in markers)
@@ -160,6 +163,8 @@ def _update_advisory(
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
+        from harness_core import inbox
+
         inbox.record_hook("scale", payload, skipped_busy=True)
         return False
 
@@ -221,8 +226,7 @@ def _prompt_body(prompt: str) -> str:
 def context(
     event: str, data: dict[str, Any], state: Path, *, defer: bool = False
 ) -> str:
-    slot = location(state, data.get("session_id"))
-    if not slot or data.get("hook_event_name") != event:
+    if data.get("hook_event_name") != event:
         return ""
     if event == "UserPromptSubmit":
         raw_prompt = data.get("prompt")
@@ -245,11 +249,18 @@ def context(
             re.I,
         ):
             found.add("capacity")
-    elif event == "PostToolUse" and not radar.tool_failed(data):
+    elif event == "PostToolUse":
+        from harness_core import radar
+
+        if radar.tool_failed(data):
+            return ""
         found = risks(changed(data))
     else:
         return ""
     if not found:
+        return ""
+    slot = location(state, data.get("session_id"))
+    if not slot:
         return ""
     new: set[str] = set()
 
@@ -376,4 +387,6 @@ def hook() -> None:
         print("Scale Architect could not read this event or session.", file=sys.stderr)
         message = ""
     if message or acp:
+        from harness_core import inbox
+
         inbox.emit("scale", data, inbox.context(event, acp, message))

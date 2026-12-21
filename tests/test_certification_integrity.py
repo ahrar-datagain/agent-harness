@@ -260,7 +260,7 @@ def test_completion_batches_distinct_references(
 
 
 @pytest.mark.parametrize("walkthrough", [False, True])
-def test_capture_batches_preserve_scope_and_sticky_rejection(
+def test_capture_batches_preserve_scope(
     item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
     walkthrough: bool,
     monkeypatch: pytest.MonkeyPatch,
@@ -292,14 +292,14 @@ def test_capture_batches_preserve_scope_and_sticky_rejection(
                 cfg, ws, [f"id{i}" for i in range(n)], walkthrough=walkthrough
             )
         assert len(batch) == n
-        assert all(
-            entry.latest_id == "id999"
-            and entry.rejected
-            and entry.rejected[f"{kind}_id"] == "id0"
-            for entry in batch.values()
-        )
+        assert all(entry.latest_id == "id999" for entry in batch.values())
         counts.append((len(calls), len(statements)))
     assert counts[0] == counts[1]
+    # The rejection on that tree has one definition, read once for the whole decision.
+    verdict = receipts.tree_verdicts(cfg, ws, {"repo": "tree"})[
+        "evaluate" if walkthrough else "visual", "repo"
+    ]
+    assert verdict.stands and verdict.rejected_id == "id0"
 
 
 def test_contract_and_verification_only_exclude_threads_and_legacy_events_block(

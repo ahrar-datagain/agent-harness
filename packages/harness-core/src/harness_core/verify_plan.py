@@ -95,7 +95,7 @@ class Plan:
                 0,
                 [],
                 f"no test command known for {self.label}",
-            )
+            ).with_execution(self.tests)
         run = (
             mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node
         )

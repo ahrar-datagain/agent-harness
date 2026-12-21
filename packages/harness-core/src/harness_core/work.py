@@ -2718,25 +2718,67 @@ def _validate_reference_uri(kind: str, uri: str) -> tuple[str, str]:
 
 # What an approver's refusal says. Error text carries tokens only: a script reads the
 # token, and `approver_remedy` gives a person the sentence.
-_APPROVER_WAS: Final = {
-    "item_owner_now_or_earlier": "This caller is, or earlier was, the item's owner under one of its IDs.",
-    "contract_author_now_or_earlier": "This caller wrote a generation of the item's contract, now or earlier, under one of its IDs.",
-    "item_owner_and_contract_author_now_or_earlier": "This caller owned the item and wrote a generation of its contract, now or earlier, under one of its IDs.",
-    "a_caller_without_a_thread_id": "This caller has no thread ID.",
-}
+_NO_THREAD: Final = "a_caller_without_a_thread_id"
 _APPROVER_REMEDY: Final = {
-    "approver": "someone_who_never_owned_this_item_or_wrote_its_contract",
-    "qualifies": "a_fresh_independent_reviewer_always_does",
+    "approver": "a_thread_that_has_not_worked_on_this_item_in_any_role",
+    "qualifies": "a_reviewer_or_evaluator_that_only_judged_it_or_another_lead",
 }
 
 
 def approver_remedy(error: HarnessError) -> str:
-    """The sentence for a refused approver: what the caller was found to be, and who may approve."""
-    was = _APPROVER_WAS.get(str(error.detail.get("caller_was")), "")
+    """The sentence for a refused approver: what the caller is recorded as, and who may approve."""
+    roles = str(error.detail.get("caller_roles") or "")
+    if roles:
+        was = (
+            "This caller is recorded on this item, now or earlier, under one of its IDs,"
+            f" as: {roles.replace('.', ', ')}."
+        )
+    else:
+        was = (
+            "This caller has no thread ID."
+            if error.detail.get("caller_was") == _NO_THREAD
+            else ""
+        )
     return (
-        f"{was} A waiver or a weaker contract needs an approver that never owned this "
-        "item and never wrote its contract. A fresh independent reviewer always qualifies."
+        f"{was} A waiver or a weaker contract needs a thread that has not worked on this"
+        " item in any role: the group's reviewer, an evaluator that only judged it, or"
+        " another lead."
     ).strip()
+
+
+def _item_parties(conn: sqlite3.Connection, wid: str) -> set[tuple[str, str]]:
+    """Every ID ever recorded for anyone with a hand in the item, with the role it had.
+
+    A party is every ID recorded for it on this item. An item from before producer rows
+    has only its stored owner and contract authors, and they count too: a role that was
+    never recorded cannot be known. One read, inside the caller's transaction, however
+    many IDs there are.
+    """
+    produced = (
+        "SELECT thread_id, role FROM work_producers WHERE work_id=?1 UNION "
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_producers'"
+        ).fetchone()
+        else ""
+    )
+    return {
+        (str(thread), str(role))
+        for thread, role in conn.execute(
+            f"""{produced}SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
+                UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
+            (wid,),
+        )
+    }
+
+
+def item_hands(
+    config: paths.HarnessPaths, workspace: Path, work_id: str
+) -> frozenset[str]:
+    """Every ID recorded for anyone with a hand in the item, whatever the role."""
+    with open_db(config, workspace.resolve()) as conn:
+        if conn is None:
+            return frozenset()
+        return frozenset(thread for thread, _ in _item_parties(conn, work_id.strip()))
 
 
 def _approver_conflict(
@@ -2744,32 +2786,22 @@ def _approver_conflict(
 ) -> dict[str, str]:
     """Why this caller cannot approve a waiver or a weaker contract for the item. Empty when it can.
 
-    A party is every ID ever recorded for it on this item. The approver has had no hand
-    in the item: it never owned it and never wrote a generation of its contract, under
-    any ID. An item from before producer rows has only its stored owner and author
-    threads, and they count too. One read, inside the caller's transaction.
+    The approver has had no hand in the item under any ID, in any role
+    (`_item_parties`): the same set whose passes clear nothing for the item.
     """
     ids = radar.actor_ids(actor) if actor.thread_id.strip() else frozenset[str]()
     if not ids:
-        return {"caller_was": "a_caller_without_a_thread_id", **_APPROVER_REMEDY}
-    roles = {
-        str(role)
-        for thread, role in conn.execute(
-            """SELECT thread_id, role FROM work_producers
-                WHERE work_id=?1 AND role IN ('owner','contract')
-               UNION SELECT author_thread, 'contract' FROM work_contracts WHERE work_id=?1
-               UNION SELECT thread_id, 'owner' FROM work_items WHERE id=?1""",
-            (wid,),
-        )
-        if thread in ids
-    }
+        return {"caller_was": _NO_THREAD, **_APPROVER_REMEDY}
+    roles = sorted({role for thread, role in _item_parties(conn, wid) if thread in ids})
     if not roles:
         return {}
-    was = {
-        frozenset({"owner"}): "item_owner_now_or_earlier",
-        frozenset({"contract"}): "contract_author_now_or_earlier",
-    }.get(frozenset(roles), "item_owner_and_contract_author_now_or_earlier")
-    return {"caller_was": was, **_APPROVER_REMEDY}
+    said = ".".join(roles)
+    return {
+        "caller_was": "recorded_on_this_item",
+        # Error text carries tokens only. Roles are short names written by this module.
+        "caller_roles": said if len(said) <= 64 else "several_roles",
+        **_APPROVER_REMEDY,
+    }
 
 
 def define_contract(
@@ -2964,8 +2996,8 @@ def define_contract(
 
         # Anti-weakening guard (runtime-actor enforced!):
         # Whenever the previous generation has ANY required criteria or invariants, ONLY a distinct
-        # runtime actor (never an owner of the item or an author of any generation of its contract,
-        # under any ID, and never a free-text `--approved-by` string from the author's own thread!)
+        # runtime actor (never anyone with a hand in the item under any ID, in any role, and
+        # never a free-text `--approved-by` string from the author's own thread!)
         # may remove, make optional, rewrite text, downgrade `proof_class`, or remove/alter invariants.
         conflict = _approver_conflict(conn, actor, wid)
         is_distinct_approver_actor = not conflict
@@ -3735,8 +3767,8 @@ def grant_waiver(
 ) -> dict[str, Any]:
     """Record an expiring, revocable waiver executed by a DISTINCT runtime approver thread.
 
-    Free-text `--approved-by` NEVER authorizes a waiver from the item owner's or contract author's
-    own thread; waivers are also excluded from `certified=True` completion status.
+    Free-text `--approved-by` NEVER authorizes a waiver from a thread that has worked on the
+    item in any role; waivers are also excluded from `certified=True` completion status.
     """
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
@@ -4070,6 +4102,7 @@ def evaluate_completion_decision(
             else {}
         )
         latest_attempts, active_waivers = _current_proof(conn, wid, gen, ts)
+        hands = {thread for thread, _ in _item_parties(conn, wid)}
 
     req_criteria = [dict(r) for r in criteria_rows if int(r["required"]) == 1]
     reasons: list[str] = []
@@ -4147,6 +4180,10 @@ def evaluate_completion_decision(
         ):
             refs[kind].append(str(attempt["evidence_ref"]))
     verified = receipts.get_receipts(config, ws, refs["receipt"])
+    # A rejection is evidence about a tree: read for every affected repository and
+    # every kind of verdict, whatever this item's criteria or flags.
+    judged = {eff_repo: eff_tree, **(eff_repo_trees or {})}
+    verdicts = receipts.tree_verdicts(config, ws, judged, excluding=hands)
     walkthroughs = receipts.get_capture_snapshots(
         config, ws, refs["walkthrough"], walkthrough=True
     )
@@ -4274,6 +4311,7 @@ def evaluate_completion_decision(
                                 _snapshot=walkthroughs[ev_ref],
                                 _history=history,
                                 _runs=runs,
+                                _verdicts=verdicts,
                                 now=ts,
                             )
                         )
@@ -4360,6 +4398,7 @@ def evaluate_completion_decision(
                             require_cross_provider=eff_eval,
                             _snapshot=visuals[ev_ref],
                             _producers=vis_producers,
+                            _verdicts=verdicts,
                             now=ts,
                         )
                         if fresh_v is None:
@@ -4458,12 +4497,16 @@ def evaluate_completion_decision(
             if current and current["repo"] in eff_repo_trees:
                 gate_repo = current["repo"]
                 gate_tree = eff_repo_trees[gate_repo]
+        gate = (
+            gate_repo or str(item.get("repo", "")),
+            gate_tree or str(item.get("last_tree_sha", "")),
+        )
         wt_gate = ui_proof.evaluate_walkthrough_gate(
             config,
             ws,
-            repo_key=gate_repo or str(item.get("repo", "")),
+            repo_key=gate[0],
             expected_repo_commits=commits,
-            tree_sha=gate_tree or str(item.get("last_tree_sha", "")),
+            tree_sha=gate[1],
             work_id=wid,
             contract_gen=gen if gen > 0 else None,
             require_walkthrough=eff_wt,
@@ -4473,6 +4516,8 @@ def evaluate_completion_decision(
             expected_backend_sha=expected_backend_sha,
             expected_deployment_id=expected_deployment_id,
             now=ts,
+            # The gate reads for itself only a tree this decision did not ask about.
+            _verdicts=verdicts if judged.get(gate[0]) == gate[1] else None,
         )
         evaluator_receipt = cast(
             dict[str, Any] | None, wt_gate.get("walkthrough_receipt")
@@ -4480,6 +4525,12 @@ def evaluate_completion_decision(
         if not wt_gate["ok"]:
             reasons.extend(cast(list[str], wt_gate.get("reasons", [])))
 
+    reasons.extend(
+        f"evaluation_rejected: {v.reason()} To close the item as it is:"
+        " `harness work done --unverified-close --reason ...`."
+        for v in verdicts.values()
+        if v.stands
+    )
     ok = len(reasons) == 0
     certified_eligible = bool(
         ok

@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, NoReturn, cast
+from typing import Any, Final, NamedTuple, NoReturn, cast
 from urllib.parse import unquote, urlparse
 
 from harness_core import files, fs, paths, radar, sensors, t3_runs
@@ -118,6 +118,8 @@ CREATE TABLE IF NOT EXISTS review_receipts(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS review_receipts_lookup
   ON review_receipts(repo, tree_sha, created_at DESC);
+CREATE INDEX IF NOT EXISTS review_verdicts
+  ON review_receipts(repo, tree_sha, verdict, cross_provider);
 CREATE INDEX IF NOT EXISTS review_receipts_time
   ON review_receipts(created_at);
 
@@ -150,6 +152,8 @@ CREATE TABLE IF NOT EXISTS visual_receipts(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS visual_receipts_lookup
   ON visual_receipts(repo, tree_sha, created_at DESC);
+CREATE INDEX IF NOT EXISTS visual_verdicts
+  ON visual_receipts(repo, tree_sha, review_verdict, cross_provider, updated_at, created_at);
 CREATE INDEX IF NOT EXISTS visual_receipts_tree
   ON visual_receipts(tree_sha, created_at DESC);
 CREATE INDEX IF NOT EXISTS visual_receipts_time
@@ -229,6 +233,8 @@ CREATE INDEX IF NOT EXISTS walkthrough_scope
   ON walkthrough_receipts(repo, tree_sha, work_id, contract_gen, created_at, attempt_seq);
 CREATE INDEX IF NOT EXISTS walkthrough_rejected
   ON walkthrough_receipts(repo, tree_sha, created_at, attempt_seq) WHERE review_verdict='fail';
+CREATE INDEX IF NOT EXISTS walkthrough_verdicts
+  ON walkthrough_receipts(repo, tree_sha, review_verdict, cross_provider, updated_at, created_at, attempt_seq);
 CREATE INDEX IF NOT EXISTS visual_rejected
   ON visual_receipts(repo, tree_sha, created_at) WHERE review_verdict='fail';
 CREATE INDEX IF NOT EXISTS walkthrough_receipts_time
@@ -3620,89 +3626,248 @@ def is_authenticated_capture_pass(
         raise
 
 
-def latest_rejected_visual_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    repo: str,
-    tree_sha: str,
-) -> dict[str, Any] | None:
-    """Return the most recent rejected visual receipt on `(repo, tree_sha)` if any."""
-    return _has_sticky_visual_rejection(config, workspace, repo=repo, tree_sha=tree_sha)
+VERDICT_NAMES: Final = {
+    "evaluate": "walkthrough evaluation",
+    "visual": "visual review",
+    "review": "code review",
+}
 
 
-def latest_rejected_walkthrough_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    repo: str,
-    tree_sha: str,
-    work_id: str = "",
-    contract_gen: int | None = None,
-) -> dict[str, Any] | None:
-    """Return the most recent rejected walkthrough receipt in the same scope if any."""
-    return _has_sticky_walkthrough_rejection(
-        config,
-        workspace,
-        repo=repo,
-        tree_sha=tree_sha,
-        work_id=work_id,
-        contract_gen=contract_gen,
+@dataclass(frozen=True)
+class TreeVerdict:
+    """The newest rejection of one kind on one tree, and the newest assigned pass there."""
+
+    kind: str
+    repo: str
+    tree_sha: str
+    rejected_id: str
+    rejected_by: str
+    rejected_summary: str
+    passed_id: str
+    stands: bool
+
+    def reason(self) -> str:
+        """The rejection by kind, ID and repository, and the two ways it clears."""
+        said = VERDICT_NAMES[self.kind]
+        return (
+            f"{said} {self.rejected_id} on {self.repo} was rejected by"
+            f" {self.rejected_by or 'unknown'}. It stands until that tree changes or a"
+            f" newer independent {said} passes it."
+        )
+
+
+class _VerdictTable(NamedTuple):
+    table: str
+    key: str
+    verdict: str
+    summary: str
+    rejecting: tuple[str, ...]
+    # Oldest first: when the verdict was recorded, then the order of the captures.
+    order: tuple[str, ...]
+    # What ties a recorded pass to the assignment it was given under.
+    assigned: str
+
+
+_VERDICT_TABLES: Final = {
+    "evaluate": _VerdictTable(
+        "walkthrough_receipts",
+        "walkthrough_id",
+        "review_verdict",
+        "review_summary",
+        ("fail",),
+        ("updated_at", "created_at", "attempt_seq", "rowid"),
+        "d.kind='evaluate' AND d.receipt_id=w.walkthrough_id"
+        " AND d.manifest_sha=w.manifest_sha",
+    ),
+    "visual": _VerdictTable(
+        "visual_receipts",
+        "visual_id",
+        "review_verdict",
+        "review_summary",
+        ("fail",),
+        ("updated_at", "created_at", "rowid"),
+        "d.kind='visual' AND d.receipt_id=w.visual_id AND d.manifest_sha=w.manifest_sha",
+    ),
+    "review": _VerdictTable(
+        "review_receipts",
+        "review_id",
+        "verdict",
+        "summary",
+        ("changes_requested", "fail"),
+        # A review row is written when its verdict is recorded: its own order is exact.
+        ("rowid",),
+        "d.kind='review' AND d.repo=w.repo AND d.tree_sha=w.tree_sha AND w.authenticated=1",
+    ),
+}
+_ON_TREE: Final = (
+    "repo=json_extract(t.value,'$[0]') AND tree_sha=json_extract(t.value,'$[1]')"
+)
+# Named, because a store with no pass to offer never reads the second one.
+_TREES: Final = ":trees"
+_BARRED: Final = ":barred"
+
+
+def _tree_verdicts_sql(kind: str, passes: bool) -> str:
+    """One kind's newest rejection and newest assigned pass for every tree asked about.
+
+    Each is a seek on (repository, tree, verdict, assigned or not) in verdict order, so
+    neither grows with a tree's history. No index is named: a store an older build wrote
+    has none, and there the same statement scans.
+    """
+    v = _VERDICT_TABLES[kind]
+    newest = ", ".join(f"{column} DESC" for column in v.order)
+    # One seek per rejecting verdict, assigned and not, then the newest of those.
+    seeks = " UNION ALL ".join(
+        f"""SELECT * FROM (SELECT {", ".join(v.order)} FROM {v.table}
+              WHERE {_ON_TREE} AND {v.verdict}='{said}' AND cross_provider={flag}
+              ORDER BY {newest} LIMIT 1)"""
+        for said in v.rejecting
+        for flag in (0, 1)
+    )
+    passed = (
+        f"""SELECT w.rowid FROM {v.table} w
+              JOIN review_dispatches d ON d.dispatch_id=w.dispatch_id
+             WHERE w.{_ON_TREE.replace(" tree_sha=", " w.tree_sha=")} AND w.{v.verdict}='pass'
+               AND w.cross_provider=1 AND d.state='completed' AND d.verdict='pass'
+               AND d.evaluator_identity_source='self_declared' AND {v.assigned}
+               AND NOT EXISTS (
+                 SELECT 1 FROM json_each({_BARRED}) barred
+                  WHERE barred.value=d.reviewer_thread OR barred.value IN (
+                    SELECT value FROM json_each(d.reviewer_ids_json)))
+             ORDER BY {", ".join(f"w.{column} DESC" for column in v.order)} LIMIT 1"""
+        if passes
+        else "SELECT NULL"
     )
 
+    def order_of(row: str) -> str:
+        return ", ".join(f"{row}.{column}" for column in v.order)
 
-def _has_sticky_visual_rejection(
+    return f"""SELECT '{kind}' AS kind, json_extract(t.value,'$[0]') AS repo,
+                 json_extract(t.value,'$[1]') AS tree_sha,
+                 COALESCE(f.{v.key},'') AS rejected_id,
+                 COALESCE(f.reviewer_provider,'') AS rejected_by,
+                 COALESCE(f.{v.summary},'') AS rejected_summary,
+                 COALESCE(p.{v.key},'') AS passed_id,
+                 f.rowid IS NOT NULL
+                   AND (p.rowid IS NULL OR ({order_of("f")}) > ({order_of("p")})) AS stands
+            FROM json_each({_TREES}) t
+            LEFT JOIN {v.table} f ON f.rowid=(
+                 SELECT rowid FROM ({seeks}) ORDER BY {newest} LIMIT 1)
+            LEFT JOIN {v.table} p ON p.rowid=({passed})
+           WHERE f.rowid IS NOT NULL OR p.rowid IS NOT NULL"""
+
+
+def tree_verdicts(
     config: paths.HarnessPaths,
     workspace: Path,
+    repo_trees: Mapping[str, str],
     *,
-    repo: str,
-    tree_sha: str,
-) -> dict[str, Any] | None:
-    """Return the most recent rejected visual receipt on `(repo, tree_sha)` if any."""
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return None
-        try:
-            row = conn.execute(
-                """SELECT * FROM visual_receipts
-                   WHERE repo = ? AND tree_sha = ? AND review_verdict = 'fail'
-                   ORDER BY created_at DESC, rowid DESC LIMIT 1""",
-                (repo, tree_sha),
-            ).fetchone()
-        except sqlite3.Error:
-            return None
-        return None if row is None else _row_to_visual_receipt(row)
+    excluding: Iterable[str] = (),
+) -> dict[tuple[str, str], TreeVerdict]:
+    """By kind and repository: the newest rejection on each tree, and whether it stands.
 
+    A rejection stands until a newer pass of the same kind is recorded on the same tree
+    against a completed assignment under this build's checks. Verdicts are ordered by
+    when they were recorded and, within one second, by the order of their captures.
+    It is evidence about the tree: whose item it was recorded for plays no part.
 
-def _has_sticky_walkthrough_rejection(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    repo: str,
-    tree_sha: str,
-    work_id: str = "",
-    contract_gen: int | None = None,
-) -> dict[str, Any] | None:
-    """Return the most recent rejected walkthrough receipt on `(repo, tree_sha)`.
+    `excluding` names every ID recorded for a producer of the item being decided. A pass
+    one of them gave, for whatever item, clears nothing for that item.
 
-    Intentionally scoped to `(repo, tree_sha)` (independent of `work_id` and `contract_gen`)
-    so neither a contract bump nor opening a second work item on the exact same rejected code
-    tree can erase an evaluator's `fail` verdict.
+    One statement, however many repositories, verdicts or IDs.
     """
-    _ = (work_id, contract_gen)
-    with open_db(config, workspace, write=False) as conn:
+    pairs = sorted((repo, tree) for repo, tree in repo_trees.items() if repo and tree)
+    if not pairs:
+        return {}
+    with open_db(config, workspace) as conn:
         if conn is None:
-            return None
+            return {}
         try:
-            row = conn.execute(
-                """SELECT * FROM walkthrough_receipts
-                   WHERE repo = ? AND tree_sha = ? AND review_verdict = 'fail'
-                   ORDER BY created_at DESC, attempt_seq DESC, rowid DESC LIMIT 1""",
-                (repo, tree_sha),
-            ).fetchone()
-        except sqlite3.Error:
-            return None
-        return None if row is None else _row_to_walkthrough_receipt(row)
+            conn.execute("BEGIN")
+            # A store that an older build wrote does not say how a reviewer was
+            # identified. Its rejections are found. No pass of it can clear one.
+            identified = {"evaluator_identity_source", "reviewer_ids_json"} <= {
+                r["name"] for r in conn.execute("PRAGMA table_info(review_dispatches)")
+            }
+            assigned = {"dispatch_id", "authenticated"} <= {
+                r["name"] for r in conn.execute("PRAGMA table_info(review_receipts)")
+            }
+            # A store from before a kind of evidence existed holds no verdict of that kind.
+            tables = {
+                r["name"]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            kinds = [k for k, v in _VERDICT_TABLES.items() if v.table in tables]
+            if not kinds:
+                return {}
+            rows = conn.execute(
+                " UNION ALL ".join(
+                    _tree_verdicts_sql(
+                        kind, identified and (kind != "review" or assigned)
+                    )
+                    for kind in kinds
+                ),
+                {
+                    _TREES[1:]: json.dumps(pairs),
+                    _BARRED[1:]: json.dumps(sorted({i for i in excluding if i})),
+                },
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise HarnessError("receipt_read_failed") from exc
+    return {
+        (r["kind"], r["repo"]): TreeVerdict(
+            r["kind"],
+            r["repo"],
+            r["tree_sha"],
+            r["rejected_id"],
+            r["rejected_by"],
+            r["rejected_summary"],
+            r["passed_id"],
+            bool(r["stands"]),
+        )
+        for r in rows
+    }
+
+
+def standing_rejection(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    *,
+    kind: str,
+    repo: str,
+    tree_sha: str,
+    capture: Mapping[str, Any] | None = None,
+    holds: bool = False,
+    work_id: str = "",
+    _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
+) -> TreeVerdict | None:
+    """The rejection of this kind that stands on the tree, if one does.
+
+    `capture` is the caller's own evidence and `holds` says whether its pass satisfies
+    the full independence check. When that pass is the one that would clear the
+    rejection and it does not hold, the rejection stands: a pass that has stopped
+    counting clears nothing.
+
+    `work_id` names the item being decided: a pass given by anyone with a hand in it
+    clears nothing for it. A caller that already read the verdicts passes `_verdicts`.
+    """
+    if _verdicts is None:
+        from harness_core import work
+
+        hands = work.item_hands(config, workspace, work_id) if work_id.strip() else ()
+        verdicts: Mapping[tuple[str, str], TreeVerdict] = tree_verdicts(
+            config, workspace, {repo: tree_sha}, excluding=hands
+        )
+    else:
+        verdicts = _verdicts
+    verdict = verdicts.get((kind, repo))
+    if verdict is None or not verdict.rejected_id or verdict.tree_sha != tree_sha:
+        return None
+    key = _VERDICT_TABLES[kind].key
+    own = capture is not None and verdict.passed_id == capture.get(key)
+    return verdict if verdict.stands or (own and not holds) else None
 
 
 def invariant_spec_digest(
@@ -3731,7 +3896,6 @@ def invariant_spec_digest(
 class CaptureSnapshot:
     record: dict[str, Any]
     latest_id: str
-    rejected: dict[str, Any] | None
     dispatch: dict[str, Any] | None
 
 
@@ -3742,7 +3906,7 @@ def get_capture_snapshots(
     *,
     walkthrough: bool,
 ) -> dict[str, CaptureSnapshot]:
-    """Load referenced captures and their current scope/rejection/assignment in one read transaction."""
+    """Load referenced captures and their current scope and assignment in one read transaction."""
     if not ids:
         return {}
     kind = "walkthrough" if walkthrough else "visual"
@@ -3767,14 +3931,8 @@ def get_capture_snapshots(
                        SELECT {key} FROM {table}
                        WHERE repo=r.repo AND tree_sha=r.tree_sha {scope}
                        ORDER BY {order} LIMIT 1
-                   ) AS latest_id, rejected.{key} AS rejected_id,
-                   rejected.reviewer_provider AS rejected_provider
-                   FROM json_each(?) ids JOIN {table} r ON r.{key}=ids.value
-                   LEFT JOIN {table} rejected ON rejected.rowid=(
-                       SELECT rowid FROM {table}
-                       WHERE repo=r.repo AND tree_sha=r.tree_sha AND review_verdict='fail'
-                       ORDER BY {order} LIMIT 1
-                   )""",
+                   ) AS latest_id
+                   FROM json_each(?) ids JOIN {table} r ON r.{key}=ids.value""",
                 (json.dumps(list(dict.fromkeys(ids))),),
             ).fetchall()
             assignments = {
@@ -3791,12 +3949,7 @@ def get_capture_snapshots(
             }
             return {
                 r[key]: CaptureSnapshot(
-                    decode(r),
-                    r["latest_id"],
-                    {key: r["rejected_id"], "reviewer_provider": r["rejected_provider"]}
-                    if r["rejected_id"]
-                    else None,
-                    assignments.get(r["dispatch_id"]),
+                    decode(r), r["latest_id"], assignments.get(r["dispatch_id"])
                 )
                 for r in rows
             }
@@ -3820,12 +3973,13 @@ def lookup_fresh_visual_receipt(
     now: int | None = None,
     _snapshot: CaptureSnapshot | None = None,
     _producers: EvaluationProducers | None = None,
+    _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest visual receipt for `(repo, tree_sha)` satisfies all proof invariants.
 
     Returns `(receipt_if_valid, reasons)`. A newer failed capture or a `fail` visual review
     verdict always invalidates earlier passing visual proof, and a `fail` verdict on the same
-    `(repo, tree_sha)` stays sticky across re-captures until an authenticated independent pass.
+    `(repo, tree_sha)` stands across re-captures until a newer independent pass (`tree_verdicts`).
     """
     ts = int(time.time()) if now is None else now
     if _snapshot and _snapshot.latest_id != _snapshot.record["visual_id"]:
@@ -3866,20 +4020,19 @@ def lookup_fresh_visual_receipt(
             f"({rec['reviewer_provider'] or 'unknown'}): {rec['review_summary'] or 'VISUAL_CHANGES_REQUESTED'}."
         )
     else:
-        # Sticky rejection: re-capturing the exact same `(repo, tree_sha)` MUST NOT erase an earlier `fail`
-        # verdict until an authenticated independent pass clears it!
-        sticky_fail = (
-            _snapshot.rejected
-            if _snapshot
-            else _has_sticky_visual_rejection(
-                config, workspace, repo=repo, tree_sha=tree_sha
-            )
+        # Re-capturing the exact same `(repo, tree_sha)` MUST NOT erase an earlier `fail` verdict.
+        standing = standing_rejection(
+            config,
+            workspace,
+            kind="visual",
+            repo=repo,
+            tree_sha=tree_sha,
+            capture=rec,
+            holds=not problem,
+            _verdicts=_verdicts,
         )
-        if sticky_fail is not None and problem:
-            reasons.append(
-                f"Earlier visual capture {sticky_fail['visual_id']} on {repo} @ {tree_sha[:12]} was rejected by reviewer "
-                f"({sticky_fail['reviewer_provider'] or 'unknown'}); requires an authenticated independent pass."
-            )
+        if standing is not None:
+            reasons.append(f"Earlier {standing.reason()}")
     if require_review and rec["review_verdict"] != "pass":
         reasons.append(
             f"Visual receipt {rec['visual_id']} has review_verdict={rec['review_verdict']!r} "
@@ -4821,6 +4974,7 @@ def lookup_fresh_walkthrough_receipt(
     _history: Sequence[sqlite3.Row] | None = None,
     _snapshot: CaptureSnapshot | None = None,
     _runs: RunModels | None = None,
+    _verdicts: Mapping[tuple[str, str], TreeVerdict] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate whether the latest walkthrough receipt satisfies deployment, assertion, artifact, and evaluator invariants."""
     ts = int(time.time()) if now is None else now
@@ -4966,23 +5120,19 @@ def lookup_fresh_walkthrough_receipt(
             f"Walkthrough receipt {rec['walkthrough_id']} was rejected by evaluator ({rec['reviewer_provider']}): {rec['review_summary'] or 'CHANGES_REQUESTED'}."
         )
     else:
-        sticky_wt_fail = (
-            _snapshot.rejected
-            if _snapshot
-            else _has_sticky_walkthrough_rejection(
-                config,
-                workspace,
-                repo=rec["repo"],
-                tree_sha=rec["tree_sha"],
-                work_id=work_id or rec["work_id"],
-                contract_gen=contract_gen,
-            )
+        standing = standing_rejection(
+            config,
+            workspace,
+            kind="evaluate",
+            repo=rec["repo"],
+            tree_sha=rec["tree_sha"],
+            capture=rec,
+            holds=independent,
+            work_id=work_id.strip() or rec["work_id"],
+            _verdicts=_verdicts,
         )
-        if sticky_wt_fail is not None and not independent:
-            reasons.append(
-                f"Earlier walkthrough {sticky_wt_fail['walkthrough_id']} on this candidate was rejected by evaluator "
-                f"({sticky_wt_fail['reviewer_provider'] or 'unknown'}); requires an independent evaluator pass bound to a dispatch."
-            )
+        if standing is not None:
+            reasons.append(f"Earlier {standing.reason()}")
     if rec["review_verdict"] == "pass" and not rec["dispatch_id"]:
         reasons.append(
             "Advisory walkthrough verdict cannot establish evaluator approval."

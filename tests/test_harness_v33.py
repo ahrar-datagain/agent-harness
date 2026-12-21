@@ -1956,13 +1956,13 @@ def test_v33_cli_work_spec_prove_waive_context_handoff_and_ui_status(
     assert wf_cli.run_work(self_waiver) == 1
     refused = capsys.readouterr().out
     assert "code=self_waiver_rejected" in refused
-    assert "A fresh independent reviewer always qualifies." in refused
+    assert "a thread that has not worked on this item in any role" in refused
 
     # The owner under a new host ID is still the owner: its own ID is recorded on the item.
     monkeypatch.setenv("T3CODE_THREAD_ID", "t-cli-approver")
     assert wf_cli.run_work([*self_waiver, "--allow-cross-thread"]) == 1
-    assert "caller_was=item_owner" in capsys.readouterr().out
-    # The approver is another party: none of its IDs is recorded as owner or contract author.
+    assert "caller_was=recorded_on_this_item" in capsys.readouterr().out
+    # The approver is another party: none of its IDs is recorded on the item in any role.
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-cli-approver")
     rc_waive = wf_cli.run_work(
         [

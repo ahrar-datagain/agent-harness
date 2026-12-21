@@ -1213,7 +1213,11 @@ def _approver_refused(exc: HarnessError, as_json: bool) -> int:
         raise exc
     hint = work.approver_remedy(exc)
     if as_json:
-        tokens = {k: exc.detail.get(k) for k in ("caller_was", "approver", "qualifies")}
+        tokens = {
+            k: exc.detail.get(k)
+            for k in ("caller_was", "caller_roles", "approver", "qualifies")
+            if k in exc.detail
+        }
         print(json.dumps({"ok": False, "code": exc.code, **tokens, "hint": hint}))
     else:
         print(f"{exc}. {hint}")
@@ -1410,7 +1414,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     spec_p.add_argument(
         "--approved-by",
         default="",
-        help="Distinct approver identity (e.g. owner or lead thread).",
+        help="A label for the approver. A weaker contract needs a caller that has not worked on "
+        "this item in any role.",
     )
     spec_p.add_argument("--source-ref", default="")
     spec_p.add_argument(
@@ -1470,7 +1475,9 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     waive_p.add_argument(
         "--approved-by",
         default="",
-        help="Distinct approver identity (must not be the authoring actor).",
+        help="A label for the approver. The caller itself must not have worked on this item in "
+        "any role. On an item from before roles were recorded, only its stored owner and "
+        "contract authors are known.",
     )
     waive_p.add_argument(
         "--reason", default="", help="Concrete justification for waiver."

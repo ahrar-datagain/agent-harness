@@ -440,6 +440,37 @@ class Destination:
         return identity.target is not None and self.approved_link(identity.target)
 
 
+def records(state: Path, *, unread: set[str] | None = None) -> dict[str, Receipt]:
+    """Read every receipt in one pass over the state folder, by destination key.
+
+    A receipt that fails the usual checks has no trustworthy name and is left
+    out. ``unread`` collects the keys of those, so a caller that needs the
+    reason reads only them again. A folder that holds no receipt is in neither.
+    """
+    result: dict[str, Receipt] = {}
+    try:
+        with tree.directory(state, owned=True) as parent:
+            keys = os.listdir(parent)
+    except FileNotFoundError:
+        return result
+    for key in keys:
+        if not DIGEST.fullmatch(key):
+            continue
+        certain = False
+        try:
+            record = _stored(state / key)
+        except HarnessError:
+            record = None
+        else:
+            # A folder with only its lock holds no receipt, and that is certain.
+            certain = record is None or record.destination_key == key
+        if record and certain:
+            result[key] = record
+        elif not certain and unread is not None:
+            unread.add(key)
+    return result
+
+
 def retired(
     state: Path, root: Path, homes: set[Path], active: Mapping[str, object]
 ) -> dict[Path, set[str]]:
@@ -449,22 +480,7 @@ def retired(
     Old receipts had no checkout tag, so only this checkout can retire those.
     """
     result: dict[Path, set[str]] = {}
-    try:
-        with tree.directory(state, owned=True) as parent:
-            keys = os.listdir(parent)
-    except FileNotFoundError:
-        return result
-    for key in keys:
-        if not DIGEST.fullmatch(key):
-            continue
-        try:
-            record = _stored(state / key)
-        except HarnessError:
-            # No trustworthy name for retirement. Active destinations report
-            # their own failure when read under the destination lock.
-            continue
-        if not record:
-            continue
+    for key, record in records(state).items():
         name = record.skill
         if name in active or record.identity.mode != "link":
             continue
