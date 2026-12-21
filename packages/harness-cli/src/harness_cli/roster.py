@@ -18,9 +18,13 @@ def _age(seconds: int | None) -> str:
     return f"{seconds // 3600}h {(seconds // 60) % 60}m"
 
 
-def _problem(row: Report) -> str:
-    candidates = ", ".join(row["candidates"]) or "none"
-    return f"{row['code']} · candidates {candidates} · {row['hint']}"
+def _problem(row: Report, *, listing: bool = False) -> str:
+    parts = [row["code"]]
+    if row.get("conflicting_models"):
+        parts.append("conflicting models " + ", ".join(row["conflicting_models"]))
+    if not listing:
+        parts.append("candidates " + (", ".join(row["candidates"]) or "none"))
+    return " · ".join([*parts, row["hint"]])
 
 
 def _usage(usage: Report | None) -> str:
@@ -52,7 +56,7 @@ def _header(row: Report) -> str:
 
 def _line(row: Report) -> str:
     if not row["ok"]:
-        return f"{row['line']} · {_problem(row)}"
+        return f"{row['line']} · {_problem(row, listing=True)}"
     effort = "no effort control"
     if row["effort_option"]:
         effort = f"{row['effort_option']} [{', '.join(row['efforts'])}]"

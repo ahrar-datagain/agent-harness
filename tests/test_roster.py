@@ -165,7 +165,52 @@ def test_no_guessing(home: Path, capsys: Capture, line: str, models: list[Row]) 
         and result["hint"]
         and not result.get("target")
     )
-    assert set(result["candidates"]) == {m["slug"] for m in models}
+    for candidate in result["candidates"]:
+        assert cli(capsys, "resolve", f"north/{candidate}")["ok"]
+    if result["code"] == "line_ambiguous":
+        assert set(result["conflicting_models"]) == {m["slug"] for m in models}
+
+
+@pytest.mark.parametrize("selector", ["sky-2.1-pro", "sky-1-pro", "missing"])
+def test_suggest_lines_instead_of_exact_ids(
+    home: Path, capsys: Capture, selector: str
+) -> None:
+    snapshot(
+        home,
+        model("sky-1-pro", isLegacy=True),
+        model("sky-2.1-pro", aliases=["blue"], isDefault=True),
+        model("other-2"),
+        model("plain"),
+        model("retired-1", isLegacy=True),
+        model("tied-1"),
+        model("tied-1.0"),
+    )
+    result = cli(capsys, "resolve", f"north/{selector}", rc=1)
+    assert result["target"] is None
+    assert result["candidates"] == ["default", "other", "plain", "sky-pro"]
+    if selector == "missing":
+        assert result["code"] == "line_not_found"
+    else:
+        assert result["code"] == "version_id_not_line"
+        assert result["model_line"] == "sky-pro"
+        assert result["legacy"] is (selector == "sky-1-pro")
+        assert result["current_model"] == "sky-2.1-pro"
+        assert "north/sky-pro" in result["hint"]
+        assert harness_cli.main(["roster", "resolve", f"north/{selector}"]) == 1
+        text = capsys.readouterr().out
+        assert "north/sky-pro" in text
+        if result["legacy"]:
+            assert "legacy" in text and "sky-2.1-pro" in text
+    alias = cli(capsys, "resolve", "north/blue")
+    assert alias["matched_via"] == "alias"
+    assert alias["target"]["model"] == "sky-2.1-pro"
+
+
+def test_no_current_member_does_not_invent_one(home: Path, capsys: Capture) -> None:
+    snapshot(home, model("retired-1", isLegacy=True), model("active-2"))
+    result = cli(capsys, "resolve", "north/retired-1", rc=1)
+    assert result["model_line"] == "retired" and result["current_model"] is None
+    assert result["candidates"] == ["active"] and "north/retired" not in result["hint"]
 
 
 def test_usage_is_separate_and_instance_scoped(home: Path, capsys: Capture) -> None:
@@ -236,12 +281,10 @@ def test_stale_is_explicit_and_overridable(home: Path, capsys: Capture) -> None:
     )
     stale = cli(capsys, "resolve", "north/sky", rc=1)
     assert stale["code"] == "catalog_stale" and stale["age_seconds"] >= 90000
-    assert (
-        stale["candidates"] == ["sky-1"] and stale["hint"] and not stale.get("target")
-    )
+    assert stale["candidates"] == ["sky"] and stale["hint"] and not stale.get("target")
     assert harness_cli.main(["roster"]) == 1
     text = capsys.readouterr().out
-    assert "sky-1" in text and "stale" in text and "24" in text
+    assert "sky" in text and "sky-1" not in text and "stale" in text and "24" in text
     assert cli(capsys, "--max-age-hours", "26")["ok"]
     assert cli(capsys, "resolve", "north/sky", "--max-age-hours", "26")["ok"]
 
@@ -413,7 +456,10 @@ def test_legacy_settings_are_not_unchecked_implicit_defaults(
     snapshot(home, model("sky-1"), name="codex", driver="codex")
     settings = home / "userdata/settings.json"
     settings.write_text(json.dumps({"providers": {"codex": {"enabled": False}}}))
-    assert not cli(capsys, "resolve", "codex/sky", rc=1).get("target")
+    blocked = cli(capsys, "resolve", "codex/sky", rc=1)
+    assert not blocked.get("target") and blocked["code"] == "settings_legacy"
+    assert "Open T3 once" in blocked["hint"] and "migrat" in blocked["hint"]
+    assert cli(capsys, rc=1)["code"] == "settings_legacy"
     settings.write_text("{}")
     assert cli(capsys, "resolve", "codex/sky")["ok"]
 

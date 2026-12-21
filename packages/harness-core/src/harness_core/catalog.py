@@ -9,6 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,7 +26,7 @@ _VERSION = re.compile(r"([kv]?)([0-9]+(?:\.[0-9]+)*)")
 _EFFORT_IDS = {"effort", "reasoningEffort", "thought_level", "reasoning_effort"}
 _TIERS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _REFRESH = "Check the provider and refresh its models in T3, then retry."
-_CHOOSE = "Choose a current line from harness roster or explicitly request a provider default."
+_CHOOSE = "Choose a listed selector or check the provider in T3 if none are available."
 _SETTINGS = "Check T3CODE_HOME and the provider settings in T3."
 type Report = dict[str, Any]
 
@@ -229,7 +230,7 @@ class _Provider:
     lines: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     aliases: dict[str, list[_Model]] = field(default_factory=dict[str, list[_Model]])
     defaults: list[_Model] = field(default_factory=list[_Model])
-    slugs: tuple[str, ...] = ()
+    by_slug: dict[str, _Model] = field(default_factory=dict[str, _Model])
 
     def project(self, obj: dict[str, JSON], now: datetime) -> None:
         checked = _timestamp(obj.get("checkedAt"))
@@ -237,17 +238,9 @@ class _Provider:
         elapsed = (now - checked).total_seconds()
         self.age = int(elapsed)
         models = [_model(row) for row in _array(obj.get("models"))]
-        self.slugs = tuple(m.slug for m in models)
-        if len(set(self.slugs)) != len(models):
+        self.by_slug = {m.slug.lower(): m for m in models}
+        if len(self.by_slug) != len(models):
             raise ValueError
-        if elapsed < 0:
-            self.problem = _error(
-                "catalog_future", "Check the local clock and refresh T3.", self.slugs
-            )
-        elif elapsed > self.limit * 3600:
-            self.problem = _error("catalog_stale", _REFRESH, self.slugs)
-        elif not models:
-            self.problem = _error("catalog_empty", _REFRESH)
         for model in models:
             self.lines.setdefault(model.line, []).append(model)
             if model.legacy:
@@ -256,6 +249,16 @@ class _Provider:
                 self.defaults.append(model)
             for alias in model.aliases:
                 self.aliases.setdefault(alias, []).append(model)
+        if elapsed < 0:
+            self.problem = _error(
+                "catalog_future",
+                "Check the local clock and refresh T3.",
+                self.selectors,
+            )
+        elif elapsed > self.limit * 3600:
+            self.problem = _error("catalog_stale", _REFRESH, self.selectors)
+        elif not models:
+            self.problem = _error("catalog_empty", _REFRESH)
         try:
             self.usage = _usage(obj.get("usageLimits"), now)
         except ValueError, OverflowError:
@@ -269,38 +272,61 @@ class _Provider:
             "max_age_hours": self.limit,
         }
 
+    def _matches(self, line: str) -> tuple[list[_Model], str]:
+        if line == "default":
+            return self.defaults, "default"
+        current = [m for m in self.lines.get(line, []) if not m.legacy]
+        aliases = self.aliases.get(line, [])
+        if aliases:
+            return list(dict.fromkeys(aliases + current)), "alias"
+        if len(current) > 1 and all(m.version for m in current):
+            best = max(m.version for m in current)
+            return [m for m in current if m.version == best], "version"
+        return current, "line"
+
+    @cached_property
+    def selectors(self) -> tuple[str, ...]:
+        """Only offer canonical lines with an unambiguous current target."""
+        names = {m.line for m in self.by_slug.values() if not m.legacy}
+        return tuple(
+            sorted(
+                name for name in names | {"default"} if len(self._matches(name)[0]) == 1
+            )
+        )
+
     def choose(self, line: str, effort: str | None) -> Report:
         if self.problem:
             return self.problem
+        exact = self.by_slug.get(line)
+        if exact and exact.version:
+            members, _ = self._matches(exact.line)
+            current = (
+                members[0].slug
+                if len(members) == 1 and members[0].line == exact.line
+                else None
+            )
+            kind = "a legacy version" if exact.legacy else "a version"
+            hint = f"{exact.slug} is {kind} of {exact.line}. "
+            hint += (
+                f"Use {self.instance}/{exact.line} for the current model {current}."
+                if current
+                else "This line has no unique current model. " + _CHOOSE
+            )
+            return _error("version_id_not_line", hint) | {
+                "model_line": exact.line,
+                "legacy": exact.legacy,
+                "current_model": current,
+            }
+        matches, method = self._matches(line)
         group = self.lines.get(line, [])
-        current = [m for m in group if not m.legacy]
-        aliases = self.aliases.get(line, [])
-        if line == "default":
-            matches, method = self.defaults, "default"
-        elif aliases:
-            matches, method = list(dict.fromkeys(aliases + current)), "alias"
-        elif current:
-            matches, method = current, "line"
-            if len(current) > 1 and all(m.version for m in current):
-                best = max(m.version for m in current)
-                matches = [m for m in current if m.version == best]
-                method = "version"
-        else:
-            return _error(
-                "line_legacy" if group else "line_not_found",
-                _CHOOSE,
-                tuple(m.slug for m in group) or self.slugs,
-            )
         if not matches:
-            return _error(
-                "default_missing", "Choose a current line explicitly.", self.slugs
-            )
+            if line == "default":
+                return _error("default_missing", _CHOOSE)
+            return _error("line_legacy" if group else "line_not_found", _CHOOSE)
         if len(matches) > 1:
-            return _error(
-                "line_ambiguous",
-                "Check the competing models in T3 and choose an unambiguous selector.",
-                tuple(m.slug for m in matches),
-            )
+            return _error("line_ambiguous", _CHOOSE) | {
+                "conflicting_models": sorted(m.slug for m in matches)
+            }
         model = matches[0]
         target: Report = {"providerInstanceId": self.instance, "model": model.slug}
         warnings: list[str] = []
@@ -317,7 +343,6 @@ class _Provider:
                 return details | _error(
                     "effort_unsupported",
                     "Choose an offered effort or omit --effort.",
-                    (model.slug,),
                 )
             target["options"] = {model.option: applied}
             if applied != effort:
@@ -356,12 +381,16 @@ def _read(path: Path) -> dict[str, JSON]:
     return _object(value)
 
 
+class _LegacySettings(ValueError):
+    """Only T3 can migrate the previous per-driver provider table."""
+
+
 def _settings(home: Path) -> dict[str, str | None]:
     raw = _read(home / "userdata/settings.json")
     # T3 migrates legacy per-driver settings using private provider history.
     # Applying implicit defaults here could resurrect an explicitly disabled driver.
-    if raw.get("providers"):
-        raise ValueError
+    if _object(raw.get("providers", {})):
+        raise _LegacySettings
     instances: dict[str, str | None] = {key: key for key in _IMPLICIT}
     for key, entry in _object(raw.get("providerInstances", {})).items():
         if not _INSTANCE.fullmatch(key):
@@ -397,7 +426,7 @@ def _provider(
     except OSError, HarnessError:
         provider.problem = _error("catalog_unreadable", _REFRESH)
     except ValueError, OverflowError, RecursionError:
-        provider.problem = _error("catalog_invalid", _REFRESH, provider.slugs)
+        provider.problem = _error("catalog_invalid", _REFRESH)
     return provider
 
 
@@ -425,6 +454,11 @@ class Catalog:
             self.instances = _settings(self.home)
         except FileNotFoundError:
             self.problem = _error("settings_missing", _SETTINGS)
+        except _LegacySettings:
+            self.problem = _error(
+                "settings_legacy",
+                "Open T3 once to migrate the old provider settings, then retry.",
+            )
         except OSError, HarnessError, ValueError, OverflowError, RecursionError:
             self.problem = _error("settings_invalid", _SETTINGS)
 
@@ -453,11 +487,11 @@ class Catalog:
                 "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
             )
         provider = self._get(instance)
-        return (
-            provider.metadata()
-            | {"line": line, "requested_effort": effort}
-            | provider.choose(line.lower(), effort)
-        )
+        result = provider.choose(line.lower(), effort)
+        # Listing already shows the other lines. Avoid repeating them for each bad row.
+        if not result["ok"] and not provider.problem:
+            result["candidates"] = list(provider.selectors)
+        return provider.metadata() | {"line": line, "requested_effort": effort} | result
 
     def roster(self) -> Report:
         providers = [
