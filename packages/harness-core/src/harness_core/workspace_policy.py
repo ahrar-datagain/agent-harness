@@ -197,6 +197,83 @@ def _read(path: Path) -> dict[str, Any]:
     return doc
 
 
+def invalid(source: str, key: str, reason: str = "invalid_value") -> HarnessError:
+    return HarnessError(
+        "workspace_policy_invalid",
+        detail={"file": source, "key": key, "reason": reason},
+    )
+
+
+def validate(workspace: Path) -> str:
+    """Preflight every known section before a gate can act, including non-UI gates."""
+    if _invocation.get() is None:
+        with command_scope():
+            return validate(workspace)
+    loc = location(workspace)
+    if loc.path is None and not any(
+        _present(root / file) for root in loc.roots for file in _LEGACY.values()
+    ):
+        return ""
+    doc = _read(loc.path) if loc.path else {}
+    unknown: list[str] = []
+    for name, section in doc.items():
+        known = name in {
+            "review",
+            "consult",
+            "work",
+            "colophon",
+            "tickets",
+            "ui",
+            "leak",
+            "parity",
+            "handoff",
+        }
+        if not isinstance(section, dict) and (
+            known
+            or not isinstance(section, list)
+            or not section
+            or not all(isinstance(item, dict) for item in cast(list[object], section))
+        ):
+            raise invalid(_FILENAME, name, "expected_table")
+        if not known:
+            unknown.append(quote(name))
+    # Providers and ticket keys are also available through historical sidecars.
+    from harness_core import colophon_tickets, consult, ui_proof
+
+    consult.load_policy(workspace)
+    colophon_tickets.read_workspace_config(workspace)
+    ui_proof.load_ui_policy(workspace)
+    if "leak" in doc:
+        allow_private_names(workspace)
+    try:
+        if "parity" in doc:
+            from harness_core import parity
+
+            parity.validate_parity(doc["parity"])
+        if "handoff" in doc:
+            from harness_core import handoff_interval
+
+            handoff_interval.validate_handoff(doc["handoff"])
+    except HarnessError as exc:
+        raise HarnessError(exc.code, detail={"file": _FILENAME, **exc.detail}) from None
+    if unknown:
+        warning = f"workspace_policy_unknown_table file={_FILENAME} tables={','.join(sorted(unknown))}"
+        _warn(warning)
+        return warning
+    return ""
+
+
+def section_key(workspace: Path, table: str, option: str) -> str:
+    """Identify the original table spelling in an alias-aware error."""
+    path = discover_policy(workspace)
+    if path:
+        doc = _read(path)
+        for key in _ALIASES.get(table, (table,)):
+            if option in doc.get(key, {}):
+                return f"{key}.{option}"
+    return f"{table}.{option}"
+
+
 def section_with_source(
     workspace: Path, name: str
 ) -> tuple[dict[str, Any], Path | None]:
@@ -219,7 +296,10 @@ def section_with_source(
                             "reason": "expected_table",
                         },
                     )
-                result.update(cast(dict[str, Any], section))
+                values = cast(dict[str, Any], section)
+                for option in result.keys() & values.keys():
+                    raise invalid(loc.path.name, f"{key}.{option}", "duplicate_alias")
+                result.update(values)
             return result, loc.path
     if name in _LEGACY:
         for root in loc.roots:

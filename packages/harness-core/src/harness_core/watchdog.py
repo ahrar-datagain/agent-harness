@@ -208,7 +208,14 @@ def record_observation(
             )
         return line
     except (OSError, HarnessError, sqlite3.Error, ValueError) as exc:
-        _warning(exc)
+        # Radar reports damaged workspace policy once at SessionStart.
+        # A commit observation must stay advisory without repeating that warning.
+        if not (
+            kind == "commit"
+            and isinstance(exc, HarnessError)
+            and exc.code.startswith("workspace_policy_")
+        ):
+            _warning(exc)
         return ""
 
 

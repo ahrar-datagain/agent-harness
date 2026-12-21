@@ -205,7 +205,26 @@ def list_projects(
 
 def read_workspace_config(workspace: Path) -> dict[str, Any]:
     """Read optional workspace work/colophon config from `.harness.toml` or `.harness-work.json`."""
-    return workspace_policy.load_section(workspace, "work")
+    raw, path = workspace_policy.section_with_source(workspace, "work")
+    if path is not None:
+        for key, value in raw.items():
+            if key not in {"project", "project_key", "colophon_project"}:
+                raise workspace_policy.invalid(
+                    path.name,
+                    workspace_policy.section_key(workspace, "work", key),
+                    "unknown_key",
+                )
+            if not isinstance(value, str) or not PROJECT_KEY_RE.fullmatch(
+                value.strip().upper()
+            ):
+                raise workspace_policy.invalid(
+                    path.name,
+                    workspace_policy.section_key(workspace, "work", key),
+                    "expected_project_key",
+                )
+        if len(raw) > 1:
+            raise workspace_policy.invalid(path.name, "work.project", "duplicate_alias")
+    return raw
 
 
 def _name_tokens(text: str) -> set[str]:

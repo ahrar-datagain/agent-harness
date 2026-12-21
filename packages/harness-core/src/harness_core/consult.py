@@ -206,62 +206,97 @@ def _excluded_paths(raw: object, source: str) -> tuple[str, ...]:
     return tuple(result)
 
 
-def _parse_model_spec(raw: Mapping[str, Any], source: str) -> ModelSpec | None:
-    raw_prov = str(
-        raw.get("provider")
-        or raw.get("providerInstanceId")
-        or raw.get("driverKind")
-        or ""
-    ).strip()
-    model = str(raw.get("model") or "").strip()
-    if not raw_prov or not model:
-        return None
-    prov = normalize_provider(raw_prov)
-    inst = str(raw.get("providerInstanceId") or prov).strip()
-    driver = str(raw.get("driverKind") or "").strip()
-    opts_raw = raw.get("options")
-    opts = dict(cast(dict[str, Any], opts_raw)) if isinstance(opts_raw, dict) else {}
+def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
+    if not isinstance(raw, dict):
+        raise workspace_policy.invalid(source, key, "expected_table")
+    entry = cast(dict[str, Any], raw)
+    for name, value in entry.items():
+        if name in {"provider", "providerInstanceId", "model", "driverKind"}:
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or not value.isprintable()
+            ):
+                raise workspace_policy.invalid(
+                    source, f"{key}.{name}", "expected_nonempty_string"
+                )
+        elif name not in {"options", "exclude_paths"}:
+            raise workspace_policy.invalid(source, f"{key}.{name}", "unknown_key")
+    provider = (
+        entry.get("provider")
+        or entry.get("providerInstanceId")
+        or entry.get("driverKind")
+    )
+    if not provider or not entry.get("model"):
+        raise workspace_policy.invalid(
+            source, f"{key}.{'provider' if not provider else 'model'}", "missing_field"
+        )
+    options = entry.get("options", {})
+    if not isinstance(options, dict) or not all(
+        k.strip()
+        and k.isprintable()
+        and (isinstance(v, bool) or (isinstance(v, str) and v.strip()))
+        for k, v in cast(dict[str, object], options).items()
+    ):
+        raise workspace_policy.invalid(
+            source, f"{key}.options", "expected_string_or_bool_map"
+        )
+    prov = normalize_provider(provider)
     return ModelSpec(
         provider=prov,
-        providerInstanceId=inst,
-        model=model,
-        options=opts,
-        driverKind=driver,
-        exclude_paths=_excluded_paths(raw.get("exclude_paths", []), source),
+        providerInstanceId=entry.get("providerInstanceId", prov).strip(),
+        model=entry["model"].strip(),
+        options=dict(cast(dict[str, Any], options)),
+        driverKind=entry.get("driverKind", "").strip(),
+        exclude_paths=_excluded_paths(entry.get("exclude_paths", []), source),
     )
 
 
 def load_policy(workspace: Path) -> ReviewPolicy:
-    """Load workspace review/consult policy from `.harness.toml` (`[review]`/`[consult]`) or `.harness-review.json`."""
+    """Resolve and validate the roster, including legacy review policy files."""
     merged, path = workspace_policy.section_with_source(workspace, "review")
     source = path.name if path else "default"
-    cross = bool(merged.get("cross_provider_review", True))
-    raw_models = merged.get("allowed_models")
-    models: list[ModelSpec] = []
-    if isinstance(raw_models, list):
-        for entry in cast(list[Any], raw_models):
-            if isinstance(entry, dict):
-                spec = _parse_model_spec(cast(dict[str, Any], entry), source)
-                if spec is not None:
-                    models.append(spec)
-    allowed = tuple(models) if models else DEFAULT_ALLOWED_MODELS
 
-    raw_hr = merged.get("high_risk_paths")
-    if isinstance(raw_hr, list):
-        hr = tuple(
-            str(x).strip()
-            for x in cast(list[Any], raw_hr)
-            if isinstance(x, str) and x.strip()
+    def option(name: str) -> str:
+        return workspace_policy.section_key(workspace, "review", name)
+
+    for key in merged:
+        if key not in {"cross_provider_review", "allowed_models", "high_risk_paths"}:
+            raise workspace_policy.invalid(source, option(key), "unknown_key")
+    cross = merged.get("cross_provider_review", True)
+    if type(cross) is not bool:
+        raise workspace_policy.invalid(
+            source, option("cross_provider_review"), "expected_bool"
         )
-    else:
-        hr = DEFAULT_HIGH_RISK_PATHS
-
-    return ReviewPolicy(
-        cross_provider_review=cross,
-        allowed_models=allowed,
-        high_risk_paths=hr or DEFAULT_HIGH_RISK_PATHS,
-        source=source,
-    )
+    allowed = DEFAULT_ALLOWED_MODELS
+    if "allowed_models" in merged:
+        models_key = option("allowed_models")
+        raw = merged["allowed_models"]
+        if not isinstance(raw, list) or not raw:
+            raise workspace_policy.invalid(source, models_key, "expected_nonempty_list")
+        allowed = tuple(
+            _parse_model_spec(value, source, f"{models_key}.{i}")
+            for i, value in enumerate(cast(list[object], raw))
+        )
+        identities = {(m.providerInstanceId, m.model) for m in allowed}
+        if len(identities) != len(allowed):
+            raise workspace_policy.invalid(source, models_key, "duplicate_target")
+    hr = DEFAULT_HIGH_RISK_PATHS
+    if "high_risk_paths" in merged:
+        paths_list = merged["high_risk_paths"]
+        if (
+            not isinstance(paths_list, list)
+            or not paths_list
+            or not all(
+                isinstance(item, str) and item.strip()
+                for item in cast(list[object], paths_list)
+            )
+        ):
+            raise workspace_policy.invalid(
+                source, option("high_risk_paths"), "expected_nonempty_paths"
+            )
+        hr = tuple(item.strip() for item in cast(list[str], paths_list))
+    return ReviewPolicy(cross, allowed, hr, source)
 
 
 def match_high_risk_paths(

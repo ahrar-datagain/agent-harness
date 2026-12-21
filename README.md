@@ -93,6 +93,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 
 | What you get | Start here | Guide |
 | --- | --- | --- |
+| Check workspace policy, reviewer selection and walkthrough settings. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
 | Resume a private handoff across devices and check exact media versions. | `uv run harness records --help` | [Private work records](docs/work-records.md) |

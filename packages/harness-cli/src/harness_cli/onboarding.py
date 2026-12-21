@@ -956,6 +956,28 @@ def run(command: str, argv: Sequence[str]) -> int:
             print(usage, file=sys.stderr)
             return 2
     changes: list[str] = []
+    policy_check: Check | None = None
+    if command == "doctor":
+        try:
+            warning = workspace_policy.validate(workspace_path or Path.cwd())
+            if warning:
+                policy_check = Check(
+                    "agents",
+                    "workspace.policy_unknown_table",
+                    "you",
+                    warning,
+                    "Check the table name and installed harness version.",
+                    True,
+                )
+        except HarnessError as exc:
+            policy_check = Check(
+                "agents",
+                "workspace.policy",
+                "you",
+                str(exc),
+                "Correct the workspace policy before running doctor --fix.",
+            )
+            fix_mode = False
     result = inspect(checkout_path=checkout_path)
     effective_repair = command == "onboard" or fix_mode
     if effective_repair:
@@ -998,13 +1020,15 @@ def run(command: str, argv: Sequence[str]) -> int:
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
     if command == "doctor":
+        if policy_check:
+            result.checks.append(policy_check)
         result.checks.append(reviewer_check(workspace_path or Path.cwd()))
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )
         result.checks.extend(runtime_checks)
         changes.extend(runtime_changes)
-    if workspace_path is not None:
+    if workspace_path is not None and (not policy_check or policy_check.note):
         if fix_mode:
             gc_rep = gc.cleanup_worktrees_and_branches(
                 workspace_path, config=cfg, apply=True

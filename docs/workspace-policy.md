@@ -1,0 +1,58 @@
+# Workspace policy
+
+Put `.harness.toml` in the repository root or the plain folder that owns
+a group of repositories. Run `harness doctor --workspace .` to see the
+effective reviewer roster and UI requirements. New commands read changes
+immediately. A running command uses its original policy snapshot.
+
+The container file governs its members, including linked checkouts. An
+omitted section takes its default even if a member file defines it. The CLI
+warns when it finds a shadowed policy. A link to the same file is fine.
+Existing `.harness-review.json`, `.harness-work.json` and
+`.agent-harness/config.toml` files can supply missing sections at the
+owning location. Use one spelling of each setting.
+
+## Select the rules
+
+- `[work]` accepts a ticket project key in `project`. The explicit project
+  flag takes precedence. Saved project settings and unambiguous name
+  matching are fallbacks. Older `[colophon]`, `[tickets]`, `project_key`
+  and `colophon_project` spellings remain available.
+- `[review]` (also `[consult]`) accepts `cross_provider_review` (default
+  true), `high_risk_paths` and `[[review.allowed_models]]`. List the model
+  and provider, the provider instance if different, and any provider
+  options. Options accept strings or booleans. Check the effective IDs
+  against the provider catalog before starting the reviewer.
+- `[leak]` defaults to blocking private names. See
+  [private workspace checks](protect-a-repository.md#private-workspace-checks).
+- `[parity]` governs [checkout readiness and cleanup](parity.md).
+  `[handoff]` accepts positive integer thresholds in `observed_events`,
+  `boundary_events`, `age_minutes` and `interval_minutes`.
+
+## Check UI evidence before capture
+
+`[ui]` accepts `require_visual_proof`, `require_visual_review`,
+`require_walkthrough` and `require_evaluator`. Each defaults to false.
+Review requires proof. Evaluation requires a walkthrough. Set `base_url`
+to an absolute HTTP(S) URL. A relative `version_url` resolves under that
+base as a directory. A leading slash starts at the origin root. A
+scheme-relative URL is rejected. For separate repositories use
+`frontend_repo` and `backend_repo` to identify their workspace keys.
+
+```toml
+[[ui.assertions]]
+kind = "range"
+field = "totals.count"
+min = 0
+```
+
+The loader checks the kind, required fields and value types before capture.
+Supported kinds are `equals`, `range`, `sum`, `partition`, `dom_present`,
+`dom_absent`, `persisted_after_reload`, `permission_denied` and
+`independent_calc`. Actual observations are checked during the walkthrough.
+
+A malformed file, an unknown option in a recognized table or an invalid
+value stops submission, completion, landing, consultation and UI commands
+with exit 1. Correct the reported key or line and retry. A newer top-level
+table produces a warning so different harness versions can coexist.
+Radar reports policy problems at session start and remains advisory.

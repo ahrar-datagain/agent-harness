@@ -2421,18 +2421,25 @@ def context(
 
     if event == "SessionStart":
         from harness_core import watchdog as watchdog_mod
+        from harness_core import workspace_policy
 
-        if not data.get("agent_id"):
-            watchdog_mod.record_observation(cfg, ws, actor, kind="start")
-        brief_text, _ = build_brief(
-            cfg,
-            ws,
-            self_thread=actor.thread_id,
-            quiet_if_clean=True,
-            use_scratch_cache=True,
-            advisory=True,
-        )
-        return brief_text
+        with workspace_policy.command_scope():
+            try:
+                workspace_policy.validate(ws)
+            except HarnessError as exc:
+                print(f"warning {exc}", file=sys.stderr)
+                return ""
+            if not data.get("agent_id"):
+                watchdog_mod.record_observation(cfg, ws, actor, kind="start")
+            brief_text, _ = build_brief(
+                cfg,
+                ws,
+                self_thread=actor.thread_id,
+                quiet_if_clean=True,
+                use_scratch_cache=True,
+                advisory=True,
+            )
+            return brief_text
 
     if event != "PostToolUse":
         return ""

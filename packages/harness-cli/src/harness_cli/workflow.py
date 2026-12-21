@@ -27,6 +27,7 @@ from harness_core import (
     ui_proof,
     watchdog,
     work,
+    workspace_policy,
 )
 from harness_core.errors import HarnessError
 
@@ -1014,6 +1015,7 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         refusal = land.unsafe_result(exc)
         print(json.dumps(refusal) if opts.json else refusal["apply_error"])
         return 3
+    workspace_policy.validate(ws)
     if opts.ff_only:
         if (
             not opts.apply
@@ -1544,6 +1546,8 @@ def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     actor = radar.current_actor()
     action = opts.action or "status"
+    if action in ("submit", "land", "done"):
+        workspace_policy.validate(ws)
     ruleset = (
         scan.ruleset(ws)
         if action in ("start", "submit", "land", "done", "sync", "handoff")
@@ -2235,6 +2239,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
 
+    workspace_policy.validate(ws)
     if opts.record_verdict:
         if not opts.reviewer_provider:
             print("Provide --reviewer-provider when using --record-verdict.")
@@ -2679,6 +2684,7 @@ def run_ui(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    workspace_policy.validate(ws)
     repo_rel = str(getattr(opts, "sub_repo", "") or opts.repo or "")
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     actor = radar.current_actor()

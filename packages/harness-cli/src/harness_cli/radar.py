@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import gc, parity, paths, radar, sensors, verify
+from harness_core import gc, parity, paths, radar, sensors, verify, workspace_policy
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -382,6 +382,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
+    workspace_policy.validate(ws)
     ruleset = scan.ruleset(ws)
     report = radar.land_check(
         config,
