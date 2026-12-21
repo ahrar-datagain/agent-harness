@@ -338,6 +338,18 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
+def _print_comparison(report: dict[str, Any]) -> None:
+    print(f"  {report['older_count']} older finding(s)")
+    for error in report["comparison_errors"]:
+        print(f"  [unverified] {error}")
+    for item in report["format_findings"]:
+        print(f"  [ruff-format] {item['path']}:{item['line']}")
+    for item in report["older_findings"]:
+        print(
+            f"  [older] {item['path']}:{item['line']} ({item.get('rule') or item.get('pattern')})"
+        )
+
+
 def _quick_files(
     workspace: Path, values: list[str], as_json: bool, *, explicit: bool
 ) -> list[str]:
@@ -411,13 +423,12 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
     workspace_policy.validate(ws)
-    ruleset = scan.ruleset(ws)
     report = radar.land_check(
         config,
         ws,
         actor,
         _quick_files(ws, opts.paths, opts.json, explicit=opts.workspace is not None),
-        ruleset=ruleset,
+        scan=scan,
         include_sensors=not opts.skip_sensors,
         review_packet=opts.review_packet,
         strict=opts.strict,
@@ -430,7 +441,11 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 "No target paths provided and no active Radar claims for this thread.",
             )
             return 2
-        if report["leak_hits"]:
+        if (
+            report["leak_hits"]
+            or report["comparison_errors"]
+            or any(r["category"] == "leak" for r in report["older_findings"])
+        ):
             print(
                 "Refusing to emit review packet while leak hits are present. Fix leaks first."
             )
@@ -452,7 +467,13 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
                 "Pass paths explicitly: harness land-check <path> ..."
             )
             return 2
-        status = "OK" if report["ok"] else "BLOCKED"
+        status = (
+            "UNVERIFIED"
+            if report["comparison_errors"]
+            else "OK"
+            if report["ok"]
+            else "BLOCKED"
+        )
         rcpt_tag = (
             f", receipt={rcpt['receipt_id']}{'[cached]' if rcpt.get('cached') else ''}"
             if rcpt
@@ -464,6 +485,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             f"{len(arch_hits)} arch sensor hit(s), "
             f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
+        _print_comparison(report)
         for col in collisions:
             peers = ", ".join(p["thread_id"] for p in col["peers"])
             print(f"  [collision] {col['path']} is claimed by active peer: {peers}")
@@ -626,6 +648,11 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             f"verify: {status}{cache_tag} status={report['status']} ({len(report['targets'])} path(s), "
             f"{len(steps)} step(s), {len(arch_hits)} arch finding(s), {report['duration_ms']}ms{rcpt_tag})"
         )
+        _print_comparison(report)
+        for hit in report["leak_hits"]:
+            print(
+                f"  [leak] {hit['path']}:{hit['line']}:{hit['col']} ({hit['pattern']})"
+            )
         for path in report.get("untested", []):
             print(f"  [untested] {path}")
         for fw in cast(list[str], report.get("flaky_warnings", [])):

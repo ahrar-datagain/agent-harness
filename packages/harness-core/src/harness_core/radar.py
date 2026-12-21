@@ -1697,6 +1697,7 @@ def land_check(
     raw_paths: Sequence[str | Path] = (),
     *,
     ruleset: Any | None = None,
+    scan: Any | None = None,
     include_sensors: bool = True,
     include_reviewer_suggestion: bool = True,
     review_packet: bool = False,
@@ -1709,10 +1710,8 @@ def land_check(
     """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
-    from harness_core import sensors, telemetry
+    from harness_core import telemetry
     from harness_core import verify as verify_mod
-    from harness_core.leak.rules import Ruleset
-    from harness_core.leak.scan import scan_tree
 
     ws = workspace.resolve()
     claims, cfg = active_claims(config, ws, now=now)
@@ -1746,7 +1745,6 @@ def land_check(
                 }
             )
 
-    rs = Ruleset.local() if ruleset is None else ruleset
     missing: list[str] = []
     existing: list[str] = []
     for t in targets:
@@ -1754,27 +1752,25 @@ def land_check(
             existing.append(t)
         else:
             missing.append(t)
-    leak_hits: list[dict[str, Any]] = []
-    if existing:
-        scan_result = scan_tree(rs, ws, paths=existing)
-        leak_hits = [
-            {
-                "path": h.path,
-                "line": h.line,
-                "col": h.col,
-                "pattern": h.pattern_id,
-                "denylist": h.is_denylist,
-            }
-            for h in scan_result.hits
-        ]
-
+    comparison = verify_mod.compare_paths(
+        config,
+        ws,
+        verify_mod.group_by_repo(ws, existing),
+        include_sensors=include_sensors,
+        ruleset=ruleset,
+        scan=scan,
+    )
+    leak_hits = comparison.findings("leak")
+    sensor_findings = comparison.findings("sensor")
+    safe_comparison = not comparison.errors and not comparison.new
+    strict_ok = True
     # Check for a fresh passing verification receipt & review receipt for this exact tree SHA.
     receipt_info: dict[str, Any] | None = None
     review_receipt: dict[str, Any] | None = None
     verify_steps: list[dict[str, Any]] = []
     receipt_hit = False
-    if existing and use_receipt:
-        fp = receipts_mod.compute_tree_fingerprint(ws, existing)
+    if existing and use_receipt and safe_comparison:
+        fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         review_receipt = receipts_mod.latest_review_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
         )
@@ -1790,39 +1786,21 @@ def land_check(
                 "verified_at": cached["created_at"],
                 "cached": True,
             }
-            sensor_findings = list(cached["sensor_findings"]) if include_sensors else []
             verify_steps = list(cached["steps"])
-        else:
-            sensor_findings = (
-                [f.to_dict() for f in sensors.scan_paths(ws, existing)]
-                if include_sensors
-                else []
+        elif strict and not collisions:
+            vrep = verify_mod.verify_changed(
+                config, ws, actor, targets, run_tests=True, use_cache=False
             )
-            if strict and not collisions and not leak_hits and not sensor_findings:
-                vrep = verify_mod.verify_changed(
-                    config, ws, actor, existing, run_tests=True, use_cache=False
-                )
-                verify_steps = cast(list[dict[str, Any]], vrep.get("steps", []))
-                if vrep.get("receipt_id"):
-                    v_rcpt = cast(dict[str, Any], vrep.get("receipt") or {})
-                    receipt_info = {
-                        "receipt_id": vrep["receipt_id"],
-                        "tree_sha": vrep["tree_sha"],
-                        "run_tests": bool(v_rcpt.get("run_tests", False)),
-                        "verified_at": int(time.time()) if now is None else now,
-                        "cached": False,
-                    }
-                if not vrep["ok"]:
-                    sensor_findings = cast(
-                        list[dict[str, Any]],
-                        vrep.get("sensor_findings", sensor_findings),
-                    )
-    else:
-        sensor_findings = (
-            [f.to_dict() for f in sensors.scan_paths(ws, existing)]
-            if include_sensors and existing
-            else []
-        )
+            strict_ok = bool(vrep["ok"])
+            verify_steps = vrep["steps"]
+            if vrep.get("receipt_id"):
+                receipt_info = {
+                    "receipt_id": vrep["receipt_id"],
+                    "tree_sha": vrep["tree_sha"],
+                    "run_tests": vrep["receipt"]["run_tests"],
+                    "verified_at": vrep["receipt"]["created_at"],
+                    "cached": False,
+                }
 
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
@@ -1921,8 +1899,8 @@ def land_check(
     ok = (
         bool(targets)
         and not collisions
-        and not leak_hits
-        and not sensor_findings
+        and safe_comparison
+        and strict_ok
         and visual_ok
         and (not strict or (steps_ok and receipt_info is not None))
     )
@@ -1964,7 +1942,8 @@ def land_check(
         "targets": targets,
         "missing": missing,
         "collisions": collisions,
-        "leak_hits": leak_hits,
+        **comparison.report(),
+        "status": "unverified" if comparison.errors else "passed" if ok else "failed",
         "sensor_findings": sensor_findings,
         "actionable_failures": actionable_failures,
         "receipt": receipt_info,

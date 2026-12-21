@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_core import (
+    changed_findings,
     paths,
     radar,
     receipts,
@@ -25,6 +26,8 @@ from harness_core import (
     verify_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.review import WorkspaceScan
+from harness_core.leak.rules import Ruleset
 from harness_core.mapped_runner import StepResult
 
 
@@ -251,6 +254,27 @@ def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
     )
 
 
+def compare_paths(
+    config: paths.HarnessPaths,
+    ws: Path,
+    grouped: dict[Path, list[str]],
+    *,
+    include_sensors: bool = True,
+    ruleset: Ruleset | None = None,
+    scan: WorkspaceScan | None = None,
+) -> changed_findings.Comparison:
+    owner = scan or WorkspaceScan(config)
+    return changed_findings.compare(
+        ws,
+        grouped,
+        _find_tool,
+        owner.review,
+        include_sensors=include_sensors,
+        ruleset=ruleset,
+        local_rules=owner.ruleset,
+    )
+
+
 def verify_changed(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -258,6 +282,7 @@ def verify_changed(
     raw_paths: Sequence[str | Path] = (),
     *,
     run_tests: bool = True,
+    whole_tree: bool = False,
     fix_format: bool = False,
     use_cache: bool = True,
     retry_flaky: bool = True,
@@ -297,10 +322,23 @@ def verify_changed(
 
     policy = verify_policy.load(ws)
     grouped = group_by_repo(ws, targets)
+    steps: list[StepResult] = []
+    if fix_format:
+        for repo, files in grouped.items():
+            py = [f for f in files if f.endswith(".py")]
+            if py and (tool := _find_tool(repo, "ruff")):
+                steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
+    comparison = (
+        changed_findings.Comparison()
+        if whole_tree
+        else compare_paths(config, ws, grouped)
+    )
     plans, untested = plan_tests(ws, grouped, policy) if run_tests else ({}, targets)
     expected = [plan for batch in plans.values() for plan in batch]
     fingerprint = receipts.compute_tree_fingerprint(ws, targets)
-    if use_cache and not fix_format:
+    if not whole_tree:
+        fingerprint = comparison.fingerprint(fingerprint)
+    if use_cache and not fix_format and not comparison.errors and not comparison.new:
         cached = receipts.lookup_fresh_receipt(
             config,
             ws,
@@ -331,6 +369,7 @@ def verify_changed(
             return {
                 "ok": True,
                 "status": "passed" if expected else "untested",
+                **comparison.report(),
                 "untested": untested,
                 "workspace": str(ws),
                 "targets": targets,
@@ -346,8 +385,11 @@ def verify_changed(
             }
 
     # 1. Architectural AST sensors (<100ms, always runs first).
-    findings = sensors.scan_paths(ws, targets)
-    steps: list[StepResult] = []
+    findings = (
+        [f.to_dict() for f in sensors.scan_paths(ws, targets)]
+        if whole_tree
+        else comparison.findings("sensor")
+    )
     flaky_warnings: list[str] = []
     known_flaky: set[tuple[str, str, str]] = (
         receipts.known_flaky_steps(config, ws) if (run_tests and retry_flaky) else set()
@@ -405,11 +447,7 @@ def verify_changed(
         if py_files:
             ruff = _find_tool(repo, "ruff")
             if ruff:
-                if fix_format:
-                    steps.append(
-                        _run_step("ruff-format", repo, ws, [*ruff, "format", *py_files])
-                    )
-                else:
+                if whole_tree and not fix_format:
                     steps.append(
                         _run_step(
                             "ruff-format",
@@ -439,10 +477,14 @@ def verify_changed(
                     steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
                     break
 
-    if fix_format:
-        # Recompute tree fingerprint after formatting writes so the receipt matches disk.
-        fingerprint = receipts.compute_tree_fingerprint(ws, targets)
-
+    if (
+        not whole_tree
+        and receipts.compute_tree_fingerprint(ws, targets).files_digest
+        != fingerprint.files_digest
+    ):
+        comparison.errors.append(
+            "Selected files changed during verification. Verify again."
+        )
     if expected and all(s.ok for s in steps):
         current = [
             verify_plan.resolve(ws, p.repo, p.name, p.tests, policy) for p in expected
@@ -459,7 +501,12 @@ def verify_changed(
                 )
             )
 
-    all_ok = not findings and all(s.ok for s in steps)
+    all_ok = (
+        not findings
+        and not comparison.new
+        and not comparison.errors
+        and all(s.ok for s in steps)
+    )
     tests_executed = bool(expected) and all_ok
     outcomes = {s.status for s in steps}
     status = next(
@@ -470,8 +517,12 @@ def verify_changed(
         ),
         "failed" if findings else "passed" if tests_executed else "untested",
     )
+    if comparison.errors:
+        status = "unverified"
+    elif comparison.new and status == "untested":
+        status = "failed"
     duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
-    finding_dicts = [f.to_dict() for f in findings]
+    finding_dicts = findings
     step_dicts = [s.to_dict() for s in steps]
     saved_receipt = receipts.save_receipt(
         config,
@@ -487,6 +538,7 @@ def verify_changed(
     )
     actionable = receipts.format_actionable_failures(
         sensor_findings=finding_dicts,
+        leak_hits=comparison.findings("leak"),
         failed_steps=step_dicts,
     )
     telemetry.record(
@@ -510,6 +562,7 @@ def verify_changed(
     return {
         "ok": all_ok,
         "status": status,
+        **comparison.report(),
         "untested": untested,
         "workspace": str(ws),
         "targets": targets,

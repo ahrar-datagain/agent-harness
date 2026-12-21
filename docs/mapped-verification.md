@@ -118,3 +118,20 @@ An existing member file takes precedence over a same-named container file.
 Workspace-relative names still work when the member has no matching path.
 With `--workspace`, relative names start at that explicit root. A supplied
 path outside the workspace is a usage error, distinct from an empty selection.
+
+## New and older findings
+
+The quick commands compare the selected files with HEAD in a shared checkout
+or the merge base with the canonical checkout in a linked worktree. They
+run the same architectural rules, local leak policy and formatter on both
+sides. An occurrence already present in the base is listed under
+`older_findings` and counted in `older_count`. A copy that increases the
+count is new. Removing a finding does not grant credit for a different one.
+The commands use Git rename detection and match moved statements by rule
+and code instead of line number. An incomplete comparison is unverified.
+The review packet still refuses to emit private material.
+
+Check the older count even on a passing run. It describes remaining cleanup.
+A quick-check receipt is bound to the comparison. It cannot certify a
+whole-tree release check. Standalone scans and branch-landing ranges retain
+their existing behavior.

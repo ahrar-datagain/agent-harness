@@ -2037,7 +2037,9 @@ def test_codex_round2_regressions_atomic_workspace_receipts_and_js_routes(
     (ws_rc / "test_a.py").write_text("def test_a():\n    pass\n")
     with monkeypatch.context() as frozen:
         frozen.setattr("time.time", lambda: 2005)
-        verified = verify.verify_changed(cfg, ws_rc, actor, ["a.py"], use_cache=False)
+        verified = verify.verify_changed(
+            cfg, ws_rc, actor, ["a.py"], use_cache=False, whole_tree=True
+        )
         assert verified["status"] == "passed", verified
     assert (
         receipts.lookup_fresh_receipt(

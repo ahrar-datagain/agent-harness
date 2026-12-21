@@ -1023,7 +1023,13 @@ def land_branch(
             )
         if run_tests:
             verify_report = verify.verify_changed(
-                config, source_wt, actor, changed_files, run_tests=True, use_cache=True
+                config,
+                source_wt,
+                actor,
+                changed_files,
+                run_tests=True,
+                use_cache=True,
+                whole_tree=True,
             )
             cached_receipt = verify_report.get("receipt")
             if verify_report.get("ok") and not (
