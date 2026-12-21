@@ -1,6 +1,7 @@
 """Git and store fixtures only. No live model or service required."""
 
 import json
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -360,48 +361,91 @@ def test_preview_teardown(
 
 
 @pytest.mark.skipif(not Path("/dev/shm").is_dir(), reason="no swept scratch parent")
-def test_killed_caller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("interrupt", [signal.SIGKILL, signal.SIGTERM, signal.SIGINT])
+def test_killed_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: int
+) -> None:
+    import os
+    import shutil
     import sys
     import time
+    from contextlib import suppress
 
     from harness_core.processes import finish_group
 
     repo = init(tmp_path / "repo")
     git(repo, "branch", "branch")
-    marker = shim(repo, monkeypatch, "exec sleep 30")
+    # Hold a real merge-tree open on stdin until the supervisor stops it.
+    marker = shim(
+        repo,
+        monkeypatch,
+        'echo "$$ $PPID" > "$MARKER.pid"\n'
+        'GIT_TRACE="$MARKER.started" exec "$REAL_GIT" "$@" < "$MARKER.pipe"',
+    )
+    pid_file = marker.with_suffix(".pid")
+    started = marker.with_suffix(".started")
+    pipe = marker.with_suffix(".pipe")
+    os.mkfifo(pipe)
     # Allow for CLI startup and the Git inventory on a busy machine.
     # The cleanup deadline starts separately after killing the caller.
     deadline = time.monotonic() + 45
-    with subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "harness_cli",
-            "radar",
-            "units",
-            "--workspace",
-            str(repo),
-        ],
-        start_new_session=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ) as child:
+    with (
+        pipe.open("r+b", buffering=0),
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "harness_cli",
+                "radar",
+                "units",
+                "--workspace",
+                str(repo),
+            ],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as child,
+    ):
         try:
             while (
-                (not marker.exists() or not marker.stat().st_size)
+                (not started.exists() or not started.stat().st_size)
                 and child.poll() is None
                 and time.monotonic() < deadline
             ):
                 time.sleep(0.025)
-            assert child.poll() is None and marker.exists() and marker.stat().st_size
+            assert child.poll() is None and started.exists() and started.stat().st_size
             scratch = Path(marker.read_text().strip())
             assert scratch.parent == Path("/dev/shm") and scratch.is_dir()
+            git_pid, worker_pid = map(int, pid_file.read_text().split())
+            assert os.getpgid(git_pid) == git_pid
+            child.send_signal(interrupt)
+            code = child.wait(timeout=12)
+            assert code == (130 if interrupt == signal.SIGINT else -interrupt)
+            if interrupt == signal.SIGINT:
+                # The CLI must reap its cleanup owner before returning.
+                with pytest.raises(ProcessLookupError):
+                    os.kill(worker_pid, 0)
+            deadline = time.monotonic() + 8
+            while scratch.exists() and time.monotonic() < deadline:
+                time.sleep(0.025)
+            with pytest.raises(ProcessLookupError):
+                os.killpg(git_pid, 0)
+            assert not scratch.exists()
+        except BaseException:
+            # A failing teardown regression must not orphan the test Git.
+            if pid_file.exists() and pid_file.stat().st_size:
+                with suppress(ProcessLookupError):
+                    os.killpg(int(pid_file.read_text().split()[0]), signal.SIGKILL)
+                folder = Path(marker.read_text().strip())
+                if (
+                    folder.parent == Path("/dev/shm")
+                    and f"-preview-{child.pid}-" in folder.name
+                ):
+                    with suppress(FileNotFoundError):
+                        shutil.rmtree(folder)
+            raise
         finally:
             finish_group(child)
-    deadline = time.monotonic() + 8
-    while scratch.exists() and time.monotonic() < deadline:
-        time.sleep(0.025)
-    assert not scratch.exists()
 
 
 def test_no_scratch_keeps_inventory(

@@ -14,6 +14,7 @@ from harness_core.leak.repository import OID, git, oid
 from harness_core.processes import finish_group
 
 SCRATCH_ROOT = Path("/dev/shm")
+_CLEANUP_SECONDS = 10
 
 
 class GitControls:
@@ -78,6 +79,17 @@ def parse_previews(data: bytes, count: int) -> list[Preview]:
             )
         )
     return parsed
+
+
+def _finish_worker(child: subprocess.Popen[bytes]) -> None:
+    # This process owns both the private directory and a separate Git
+    # session. Give it the same cleanup margin as the preview deadline.
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=_CLEANUP_SECONDS)
+        except subprocess.TimeoutExpired:
+            finish_group(child)
 
 
 def previews(
@@ -175,10 +187,13 @@ def previews(
         ) as child:
             try:
                 output, _ = child.communicate(
-                    data, timeout=timeout + (10 if workspace else 0)
+                    data, timeout=timeout + (_CLEANUP_SECONDS if workspace else 0)
                 )
             finally:
-                finish_group(child)
+                if workspace is None:
+                    finish_group(child)
+                else:
+                    _finish_worker(child)
             if child.returncode == 124:
                 return unavailable("merge_timeout")
             if child.returncode == 3 and workspace is not None:

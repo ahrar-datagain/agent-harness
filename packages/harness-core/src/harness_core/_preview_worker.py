@@ -14,6 +14,15 @@ import time
 
 def main() -> int:
     parent, workspace_id, budget, scratch, *git_args = sys.argv[1:]
+    stopping = False
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        # A request can arrive while Popen is still acquiring the Git PID.
+        # Unwind only after its cleanup handler is in place.
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
     deadline = time.monotonic() + float(budget)
     prefix = f"harness-{workspace_id}-preview-{parent}-{time.time_ns()}-"
     try:
@@ -31,6 +40,8 @@ def main() -> int:
             ) as child:
                 try:
                     while child.poll() is None:
+                        if stopping:
+                            return 143
                         if os.getppid() != int(parent) or time.monotonic() >= deadline:
                             return 124
                         try:
