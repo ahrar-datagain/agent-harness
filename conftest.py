@@ -16,20 +16,7 @@ def isolate_agent_identity(
 ) -> None:
     if request.node.get_closest_marker("ambient_agent_identity") is not None:
         return
-    from harness_core.actor import native_markers
+    from harness_core.actor import AGENT_ENVIRONMENT
 
-    for key in (
-        "T3CODE_THREAD_ID",
-        "T3CODE_ENVIRONMENT_ID",
-        "T3CODE_PROVIDER_INSTANCE_ID",
-        "T3CODE_HOME",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "ANTIGRAVITY_HOME",
-        "CODEX_SUBAGENT_ID",
-        "CLAUDE_CODE_SUBAGENT_ID",
-        "CLAUDE_CODE_AGENT_ID",
-        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
-        *(key for key, _ in native_markers()),
-    ):
+    for key in AGENT_ENVIRONMENT:
         monkeypatch.delenv(key, raising=False)

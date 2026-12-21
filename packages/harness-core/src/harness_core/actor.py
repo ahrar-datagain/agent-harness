@@ -7,28 +7,45 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-_NATIVE = {
-    "CODEX_THREAD_ID": "codex",
-    "CODEX_SESSION_ID": "codex",
-    "CLAUDE_CODE_SESSION_ID": "claude",
-    "ANTIGRAVITY_CONVERSATION_ID": "antigravity",
+# Presence-only markers may identify a provider to an operator. Their values
+# are never session IDs or inputs to ownership and contact decisions.
+_MARKERS = {
+    "CODEX_THREAD_ID": ("codex", True),
+    "CODEX_SESSION_ID": ("codex", True),
+    "CLAUDE_CODE_SESSION_ID": ("claude", True),
+    "ANTIGRAVITY_CONVERSATION_ID": ("antigravity", True),
+    "CLAUDECODE": ("claude", False),
+    "ANTIGRAVITY_HARNESS_PATH": ("antigravity", False),
 }
+_NATIVE = {k: p for k, (p, identity) in _MARKERS.items() if identity}
 _PROFILES = {
     "codex": "CODEX_HOME",
     "claude": "CLAUDE_CONFIG_DIR",
     "antigravity": "ANTIGRAVITY_HOME",
 }
+_SCOPE = ("T3CODE_ENVIRONMENT_ID", "T3CODE_HOME", "T3CODE_PROVIDER_INSTANCE_ID")
+_CHILD = ("CLAUDE_CODE_AGENT_ID", "CLAUDE_CODE_SUBAGENT_ID", "CODEX_SUBAGENT_ID")
+AGENT_ENVIRONMENT = (
+    "T3CODE_THREAD_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    *_MARKERS,
+    *_SCOPE,
+    *_PROFILES.values(),
+    *_CHILD,
+)
+
+
+def provider_hint(env: Mapping[str, str] | None = None) -> str:
+    """Report a single detected provider, including presence-only signals."""
+    source = os.environ if env is None else env
+    active = {provider for key, (provider, _) in _MARKERS.items() if source.get(key)}
+    return next(iter(active)) if len(active) == 1 else "unknown"
 
 
 def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
     """Keep local routing hints separate across hosts and provider profiles."""
     source = os.environ if env is None else env
-    names = (
-        "T3CODE_ENVIRONMENT_ID",
-        "T3CODE_HOME",
-        "T3CODE_PROVIDER_INSTANCE_ID",
-        _PROFILES[provider],
-    )
+    names = (*_SCOPE, _PROFILES[provider])
     fields = [provider, *(source.get(name, "") for name in names)]
     return hashlib.sha256("\0".join(fields).encode()).hexdigest()
 
@@ -60,14 +77,7 @@ def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str
 
 def is_native_child() -> bool:
     conversation = os.getenv("ANTIGRAVITY_CONVERSATION_ID")
-    return any(
-        os.getenv(key)
-        for key in (
-            "CLAUDE_CODE_AGENT_ID",
-            "CLAUDE_CODE_SUBAGENT_ID",
-            "CODEX_SUBAGENT_ID",
-        )
-    ) or bool(
+    return any(os.getenv(key) for key in _CHILD) or bool(
         conversation and conversation != os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")
     )
 

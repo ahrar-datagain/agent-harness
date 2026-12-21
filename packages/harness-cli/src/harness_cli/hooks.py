@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from harness_core import files, inbox, paths
+from harness_core.actor import provider_hint as provider_hint
 from harness_core.guard import codex, settings
 
 from .discovery import locations
@@ -457,17 +458,6 @@ def inspect(
         checks.extend(extra)
         changes.extend(edits)
     return checks, changes
-
-
-def provider_hint() -> str:
-    """A session hint for the operator. Environment markers never confer authority."""
-    markers = {
-        "codex": ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
-        "claude": ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"),
-        "antigravity": ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_HARNESS_PATH"),
-    }
-    active = [p for p, keys in markers.items() if any(os.getenv(k) for k in keys)]
-    return active[0] if len(active) == 1 else "unknown"
 
 
 def run(argv: Sequence[str]) -> int:
