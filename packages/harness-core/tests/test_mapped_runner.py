@@ -1,13 +1,14 @@
-"""Real Node test-runner progress, independent of user output."""
+"""Mapped runner progress and execution evidence, independent of user output."""
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harness_core import paths, radar, verify
+from harness_core import mapped_runner, paths, radar, receipts, verify, verify_plan
 
 
 def assert_ran_selected_node(step: dict[str, Any]) -> None:
@@ -86,8 +87,6 @@ def test_worker_and_case_events_have_different_meanings(
     """Replay the relevant fields from the two native event streams on either runtime."""
     import os
     import subprocess
-
-    from harness_core import mapped_runner
 
     relative = "entry.test.mjs"
     file = str(tmp_path / relative)
@@ -231,8 +230,6 @@ exec node --input-type=module -e '
 def test_node_receipt_requires_same_reporter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from harness_core import mapped_runner
-
     repo = _node_project(tmp_path, monkeypatch)
     test = repo / "case.test.mjs"
     test.write_text('import test from "node:test"; test("case", () => {});')
@@ -245,3 +242,142 @@ def test_node_receipt_requires_same_reporter(
     reporter.write_text("export default async function* quiet() { yield ''; }")
     result = verify.verify_changed(cfg, repo, actor, [test])
     assert not result["cached"] and result["status"] == "unverified"
+
+
+def test_pytest_skipped_file_is_not_credited(tmp_path: Path) -> None:
+    files = ["test_skipped.py", "test_real.py"]
+    (tmp_path / files[0]).write_text(
+        "import pytest\n\ndef test_skip(): pytest.skip()\n"
+    )
+    (tmp_path / files[1]).write_text("def test_ok(): pass\n")
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-m", "pytest"], files, 30
+    )
+    assert result.status == "unverified"
+    evidence = result.to_dict()["execution"]
+    assert evidence["schema"] == 1 and evidence["selected_count"] == 2
+    assert result.command[-2:] == files
+    attempt = evidence["attempts"][0]
+    assert attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [1]
+
+
+def test_failing_call_is_observed_but_later_files_are_unknown(tmp_path: Path) -> None:
+    files = ["test_fail.py", "test_never.py"]
+    (tmp_path / files[0]).write_text("def test_failure(): assert False\n")
+    (tmp_path / files[1]).write_text("def test_next(): pass\n")
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-m", "pytest", "-x"], files, 30
+    )
+    assert result.status == "failed"
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert not attempt["complete"] and attempt["observed_indexes"] == [0]
+
+
+def test_retry_retains_both_attempts_and_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "project"
+    repo.mkdir()
+    (repo / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (repo / "pytest.ini").write_text("[pytest]\naddopts = -x\n")
+    files = ["test_first.py", "test_second.py"]
+    (repo / files[0]).write_text(
+        "from pathlib import Path\n\n\ndef test_once():\n"
+        '    marker = Path("marker")\n    if not marker.exists():\n        marker.touch()\n        assert False\n'
+    )
+    (repo / files[1]).write_text("def test_ok():\n    pass\n")
+    cfg, actor = paths.resolve(), radar.current_actor()
+    key = (repo.name, "pytest-mapped", receipts.targets_hash_for(files))
+
+    def known_flaky(*_: object) -> set[tuple[str, str, str]]:
+        return {key}
+
+    monkeypatch.setattr(receipts, "known_flaky_steps", known_flaky)
+    report = verify.verify_changed(cfg, repo, actor, files)
+    assert report["ok"] and report["flaky_warnings"], report["steps"]
+    step = report["steps"][-1]
+    first, last = step["execution"]["attempts"]
+    assert first["status"] == "failed" and first["observed_indexes"] == [0]
+    assert last["status"] == "passed" and last["complete"] and last["stream_complete"]
+    assert "observed_indexes" not in last
+    assert step["command"][-2:] == files
+    assert "selected" not in step["execution"]
+    cached = verify.verify_changed(cfg, repo, actor, files)
+    assert cached["cached"] and cached["steps"][-1]["execution"] == step["execution"]
+    assert cached["receipt_id"] == report["receipt_id"]
+    # Existing successful steps with no execution object retain their cache
+    # eligibility. Never invent file evidence when returning the older row.
+    with receipts.open_db(cfg, repo, write=True) as db:
+        assert db is not None
+        db.execute(
+            "UPDATE receipts SET steps_json=json_remove(steps_json, '$[#-1].execution') WHERE receipt_id=?",
+            (report["receipt_id"],),
+        )
+    legacy = verify.verify_changed(cfg, repo, actor, files)
+    assert legacy["cached"] and "execution" not in legacy["steps"][-1]
+
+
+def test_node_without_positive_event_is_unknown(tmp_path: Path) -> None:
+    test = "negative.test.mjs"
+    (tmp_path / test).write_text(
+        'import test from "node:test"; test("failure", () => { throw Error(); });'
+    )
+    result = mapped_runner.run_node(tmp_path, "sample", ["node", "--test"], [test], 30)
+    assert result.status == "failed", result
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [] and "not_run" not in attempt
+
+
+def test_truncated_stream_keeps_only_complete_positive_frames(tmp_path: Path) -> None:
+    files = ["test_one.py", "test_two.py"]
+    script = """import os
+fd = int(os.environ["HARNESS_PROGRESS_FD"])
+os.write(fd, b'["executed","test_one.py"]\\n["executed","foreign.py"]\\n["executed","test_two')
+"""
+    result = mapped_runner.run_pytest(
+        tmp_path, "sample", [sys.executable, "-c", script], files, 10
+    )
+    assert result.status == "unverified"
+    attempt = result.to_dict()["execution"]["attempts"][0]
+    assert not attempt["stream_complete"] and not attempt["complete"]
+    assert attempt["observed_indexes"] == [0]
+
+
+def test_missing_runner_and_version_probe_keep_selection(tmp_path: Path) -> None:
+    files = ["case.test.mjs"]
+    no_command = verify_plan.Plan("node-test", tmp_path, "sample", [], files, "", 5)
+    no_binary = mapped_runner.run_node(
+        tmp_path, "sample", ["./missing", "--test"], files, 5
+    )
+    for step in (no_command.execute(), no_binary):
+        assert not step.ok and step.execution is not None
+        assert step.execution.get("selected") == files
+        attempt = step.execution["attempts"][0]
+        assert not attempt["stream_complete"] and not attempt["complete"]
+        assert attempt.get("observed_indexes") == []
+
+
+def test_complete_batch_stores_paths_once(tmp_path: Path) -> None:
+    script = """import json, os, sys
+fd = int(os.environ["HARNESS_PROGRESS_FD"])
+for name in reversed(sys.argv[sys.argv.index("--") + 1:]):
+    os.write(fd, (json.dumps(["executed", name]) + chr(10)).encode())
+os.write(fd, b'["finished",""]' + bytes([10]))
+"""
+    for count in (1, 1000):
+        files = [f"tests/test_{i:04}.py" for i in range(count)]
+        step = mapped_runner.run_pytest(
+            tmp_path, "sample", [sys.executable, "-c", script], files, 10
+        )
+        assert step.ok and step.execution is not None
+        assert step.command[-count:] == files
+        assert (
+            step.execution["selected_count"] == count
+            and "selected" not in step.execution
+        )
+        assert step.execution["attempts"][0]["complete"]
+        assert "observed_indexes" not in step.execution["attempts"][0]
+        assert json.dumps(step.to_dict()).count("tests/test_") == count

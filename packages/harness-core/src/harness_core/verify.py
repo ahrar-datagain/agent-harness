@@ -429,7 +429,7 @@ def verify_changed(
                 ok=False,
                 duration_ms=res.duration_ms,
             )
-            retry_res = plan.execute()
+            retry_res = plan.execute().after_retry(res)
             telemetry.record(
                 config,
                 ws,

@@ -50,6 +50,28 @@ Usage errors return 2. A child process exiting with code 124 alone does not
 establish that the supervisor timed it out. A failed, incomplete or timed-out
 attempt invalidates an earlier successful receipt for the same selection.
 
+### Which test files ran
+
+Each new mapped step in the JSON report and receipt carries an `execution`
+object with `schema: 1`. Its `selected_count` gives the number of paths at
+the end of the step's `command`, immediately after `--`. When there was no
+test command or a Node version probe stopped the run, use the explicit
+`execution.selected` list instead. Paths are relative to the step's repository.
+
+`execution.attempts` is in run order, including a failed first attempt
+when the runner retried. Each entry has its own `status` and `duration_ms`.
+`complete: true` means every selected file produced a positive event.
+Otherwise `observed_indexes` lists the zero-based positions with positive
+events. A missing position means execution is unknown. Pytest reports
+non-skipped calls, including failures. Node supplies positive evidence
+only for passing cases. A failed Node file can therefore have no evidence.
+
+`stream_complete` says whether the reporter finished cleanly. Events
+received before an interruption remain visible. Neither completeness
+flag determines the verdict. The step's original status still describes
+the result. Older or cached steps without this object have unknown
+file-level execution evidence.
+
 ## Node test files
 
 Native Node tests run together in one invocation. The event reporter follows

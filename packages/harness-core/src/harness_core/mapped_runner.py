@@ -13,7 +13,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired, TypedDict
 
 from harness_core.processes import finish_group
 
@@ -24,6 +24,21 @@ NODE_REPORTER = Path(__file__).with_name("_verify_plugins") / "node_progress.mjs
 
 
 type Status = Literal["passed", "failed", "timeout", "unverified", "unavailable_runner"]
+
+
+class ExecutionAttempt(TypedDict):
+    status: Status
+    duration_ms: float
+    stream_complete: bool
+    complete: bool
+    observed_indexes: NotRequired[list[int]]
+
+
+class Execution(TypedDict):
+    schema: Literal[1]
+    selected_count: int
+    selected: NotRequired[list[str]]
+    attempts: list[ExecutionAttempt]
 
 
 @dataclass(frozen=True)
@@ -39,13 +54,56 @@ class StepResult:
     idle_seconds: float | None = None
     plan_hash: str = ""
     runtime: str = ""
+    execution: Execution | None = None
 
     @property
     def ok(self) -> bool:
         return self.status == "passed"
 
+    def with_execution(
+        self,
+        tests: list[str],
+        executed: set[str] | None = None,
+        *,
+        stream_complete: bool = False,
+    ) -> StepResult:
+        """Only positive events for this selection count, even on a failed run."""
+        observed = executed or set()
+        attempt: ExecutionAttempt = {
+            "status": self.status,
+            "duration_ms": self.duration_ms,
+            "stream_complete": stream_complete,
+            "complete": bool(tests) and all(path in observed for path in tests),
+        }
+        if not attempt["complete"]:
+            attempt["observed_indexes"] = [
+                i for i, path in enumerate(tests) if path in observed
+            ]
+        evidence: Execution = {
+            "schema": 1,
+            "selected_count": len(tests),
+            "attempts": [attempt],
+        }
+        # A mapped command already ends with -- and the complete selection.
+        # A missing command or failed Node version probe has no such tail.
+        if executed is None:
+            evidence["selected"] = tests
+        return replace(self, execution=evidence)
+
+    def after_retry(self, first: StepResult) -> StepResult:
+        """Both attempts use the same immutable plan and selection order."""
+        if first.execution is None or self.execution is None:
+            return self
+        execution: Execution = {
+            **self.execution,
+            "attempts": first.execution["attempts"] + self.execution["attempts"],
+        }
+        return replace(self, execution=execution)
+
     def to_dict(self) -> dict[str, Any]:
         row = {**asdict(self), "ok": self.ok}
+        if self.execution is None:
+            row.pop("execution")
         if self.name in {"pyright", "eslint", "oxlint"}:
             # Imports, project config and plugins are not captured by a pair of source files.
             row["comparison"] = "not compared"
@@ -256,7 +314,7 @@ def run_node(
     if not probe.ok:
         return replace(
             probe, name="node-test", runtime=f"Node unavailable at {command[0]}"
-        )
+        ).with_execution(tests)
     version = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", probe.output)
     found = probe.output if version else "unknown version"
     runtime = f"Node {found} at {command[0]}"
@@ -268,7 +326,7 @@ def run_node(
             status="unverified",
             runtime=runtime,
             output=f"Found {runtime}. Mapped tests need Node {'.'.join(map(str, NODE_SUMMARY_FLOOR))} or later.",
-        )
+        ).with_execution(tests)
     if numbers[0] not in NODE_CI_LINES:
         runtime += " (outside CI matrix)"
     inline_flags = {"--test-isolation=none", "--experimental-test-isolation=none"}
@@ -302,8 +360,10 @@ def _run(
     progress = _Progress()
     output = bytearray()
 
+    stream_complete = False
+
     def result(status: Status, message: str = "") -> StepResult:
-        return StepResult(
+        step = StepResult(
             name,
             label,
             status,
@@ -313,6 +373,11 @@ def _run(
             progress.phase,
             progress.file,
             idle,
+        )
+        if name == "node-version":
+            return step
+        return step.with_execution(
+            tests, progress.executed, stream_complete=stream_complete
         )
 
     reader, writer = os.pipe()
@@ -362,6 +427,7 @@ def _run(
             "unverified",
             "Runner did not report completion.\n" + output.decode(errors="replace"),
         )
+    stream_complete = True
     # Pytest exits 5 when the entire selection is empty after filtering.
     if child.returncode and not (name == "pytest-mapped" and child.returncode == 5):
         return result("failed")
