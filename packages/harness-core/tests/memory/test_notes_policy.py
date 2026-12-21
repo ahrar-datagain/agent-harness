@@ -170,6 +170,18 @@ BLOCK = [
         f"the deploy token was `{VALUE}`",
         f"Connect with {DSN}",
         "https://" + "admin:" + VALUE + "@host.test/x",
+        # The short forms, with a value beside them.
+        f"pwd: {VALUE}",
+        f"pass = {VALUE}",
+        f"the staging pass is {VALUE}",
+        f"run it with --pass={VALUE}",
+        f"curl -H 'X-Api: bearer {VALUE}'",
+        f"Bearer {VALUE}",
+        f"auth: {VALUE}",
+        f"basic_auth={VALUE}",
+        # A table row: the word in one cell, four characters or more in a later one.
+        f"| deploy token | {VALUE} | rotates monthly |",
+        f"staging password | {VALUE} | ops",
     ],
 )
 def test_a_line_with_a_credential_value_is_a_credential_line(line: str) -> None:
@@ -188,6 +200,22 @@ def test_a_line_with_a_credential_value_is_a_credential_line(line: str) -> None:
         "ssh://git@host.test/org/repo.git",
         "postgres://localhost:5432/app",
         "",
+        # The short forms as ordinary words.
+        "the tests pass on main",
+        "pass --quiet to hide the banner",
+        "pwd prints the folder you are in",
+        "a bypass: never",
+        "the auth flow uses cookies",
+        "OAuth: enabled later",
+        "it is sent as a bearer.",
+        "the bearer of it",
+        # Table rows with no value beside the word, and a row with no credential word at all.
+        "| token |",
+        "| token | ok |",
+        "| token | ------ | :----: |",
+        "grep -c token notes.md | sort",
+        "| step | owner | what happens next |",
+        "cut -d'|' -f2 file",
     ],
 )
 def test_a_credential_word_with_no_value_beside_it_is_not(line: str) -> None:
@@ -285,3 +313,41 @@ def test_policy_is_read_from_the_workspace_file(tmp_path: Path) -> None:
     (tmp_path / ".harness.toml").write_text("[memory]\nmap_bytes = 1\n")
     with pytest.raises(HarnessError):
         policy.load(tmp_path)
+
+
+def test_the_rows_under_a_heading_that_names_a_credential_are_credential_lines() -> (
+    None
+):
+    text = "\n".join(
+        [
+            "Where each service signs in:",  # 1
+            "",  # 2
+            "| Service | Token |",  # 3: the heading holds no value and stays
+            "|---|---|",  # 4
+            f"| billing | {VALUE} |",  # 5
+            "| search | abc |",  # 6: under the heading, whatever its length
+            "ledger | xyz",  # 7: still a row of that table
+            "",  # 8: the table ends here
+            "| after | the table |",  # 9
+        ]
+    )
+    assert notes.credential_lines(text) == {5, 6, 7}
+    # Without pipes at the edges, and with the word in the first column.
+    loose = "\n".join(["Key | Used by", "--- | ---", "abc | billing", "next paragraph"])
+    assert notes.credential_lines(loose) == {3}
+
+
+def test_a_table_whose_heading_names_no_credential_stays() -> None:
+    text = "\n".join(
+        [
+            "| Step | Owner |",
+            "|---|---|",
+            "| build | platform team |",
+            "| the token step | ok |",  # a body row that says the word, with no value after it
+            "",
+            "A line with a | pipe and the word token, then a rule:",
+            "---",
+            "| not | a body row of anything |",
+        ]
+    )
+    assert notes.credential_lines(text) == frozenset()

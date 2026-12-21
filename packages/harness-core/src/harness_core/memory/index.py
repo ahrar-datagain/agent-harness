@@ -3,7 +3,10 @@
 The Markdown files are the record. This file can be deleted at any time and the next question rebuilds it. Its
 format number is in its name, so two builds with different formats never open each other's file. A build removes
 the files of formats older than its own (format 1 held every line of every note; from format 2 a line that matches
-a credential pattern is never in the cache) and never touches a newer one.
+a credential pattern is never in the cache; format 3 came with a wider pattern) and never touches a newer one. The
+format is raised whenever `notes.credential_lines` changes, so no cache outlives the rule it was built under. The
+token shapes that rule takes from the leak engine are followed without a new format: the cache records which
+engine rules it was built under and reads every note again when they differ.
 
 Cost. An unchanged folder costs one ``stat`` per directory and no file read: Claude's own tools replace a file by
 rename, which changes its directory's time. A writer that appends in place is caught once ``refresh_seconds`` has
@@ -29,7 +32,8 @@ from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 from harness_core.memory import notes
 
-FORMAT: Final = 2
+FORMAT: Final = 3
+_ENGINE: Final = Path(__file__).resolve().parent.parent / "leak" / "builtins.py"
 MIN_SQLITE: Final = (3, 43, 0)
 """The first SQLite whose FTS5 can delete from a contentless table, which is how a changed note is replaced."""
 FILENAME: Final = f"index-v{FORMAT}.sqlite3"
@@ -178,6 +182,17 @@ class Answer:
     """Every word was common, so these are simply the newest notes."""
 
 
+def _engine_stamp() -> str:
+    """The size and time of the leak engine's rule file: one ``stat`` that says whether the token shapes may
+    have changed since a cache was built, without loading the engine. Empty when the file cannot be looked at;
+    the engine is then asked at every look."""
+    try:
+        info = os.stat(_ENGINE)
+    except OSError:
+        return ""
+    return f"{info.st_size}:{info.st_mtime_ns}"
+
+
 def read_upto(fd: int, size: int) -> bytes:
     parts: list[bytes] = []
     left = size
@@ -277,7 +292,12 @@ class Index:
             cast(list[tuple[str, str]], self._run("SELECT key, value FROM meta"))
         )
         now = self._clock.now_ns()
-        if not force and self._unchanged(meta, now, refresh_seconds):
+        engine = _engine_stamp()
+        if (
+            not force
+            and meta.get("engine") == engine
+            and self._unchanged(meta, now, refresh_seconds)
+        ):
             self._live = int(meta["live"])
             return self._freshness(meta, swept=False)
         try:
@@ -290,7 +310,7 @@ class Index:
             self._live = int(meta.get("live", "0"))
             return dataclasses.replace(self._freshness(meta, swept=False), busy=True)
         try:
-            result = self._sweep(now)
+            result = self._sweep(now, meta, engine)
             self._run("COMMIT")
         except BaseException:
             if self._db.in_transaction:
@@ -460,7 +480,13 @@ class Index:
         if batch:
             yield batch
 
-    def _sweep(self, now: int) -> Freshness:
+    def _sweep(self, now: int, was: Mapping[str, str], engine: str) -> Freshness:
+        # The leak engine is loaded to ask for its rules' digest only when its rule file is not the one this
+        # cache was built beside. A different digest means a line may now be a credential line: read all again.
+        shapes = was.get("token_shapes", "")
+        if not engine or was.get("engine") != engine:
+            shapes = notes.token_shapes_id()
+        again = shapes != was.get("token_shapes")
         seen, dirs, skipped = self._scan(now)
         known = {
             rel: (note_id, size, mtime_ns)
@@ -473,7 +499,9 @@ class Index:
         }
         gone = [known[rel][0] for rel in known.keys() - seen.keys()]
         todo = sorted(
-            r for r, sig in seen.items() if r not in known or known[r][1:] != sig
+            r
+            for r, sig in seen.items()
+            if again or r not in known or known[r][1:] != sig
         )
         if gone:
             ids = json.dumps(gone)
@@ -499,6 +527,8 @@ class Index:
             "checked_at": str(now // _NS),
             "live": str(live),
             "oversize": str(oversize),
+            "engine": engine,
+            "token_shapes": shapes,
             **{
                 key: str(skipped[key])
                 for key in ("unopened", "linked", "in_flight", "other", "unreadable")

@@ -1,16 +1,20 @@
 """The rebuildable cache: what it notices, what it answers, and what each costs. Every note is synthetic."""
 
+import ast
+import hashlib
+import inspect
 import os
 import sqlite3
+import textwrap
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from harness_core.clock import ManualClock
 from harness_core.errors import HarnessError
-from harness_core.memory import index
+from harness_core.memory import index, notes
 
 NS = 1_000_000_000
 T0 = 1_800_000_000
@@ -329,6 +333,132 @@ def test_while_another_process_updates_the_cache_the_last_look_answers(
         writer.close()
     after = other.refresh(refresh_seconds=300)
     assert after.swept and not after.busy and after.live == 2
+
+
+def test_every_shape_of_a_credential_line_is_kept_out_and_its_near_miss_stays(
+    folder: Path, tmp_path: Path, opened: Callable[..., tuple[index.Index, ManualClock]]
+) -> None:
+    # One value per shape, put together here so that no line of this file is shaped like a credential.
+    shapes = {
+        "pwd": ("pwd: {}", "pwd prints the quokka folder"),
+        "pass": ("the staging pass is {}", "the tests pass on the wombat branch"),
+        "bearer": ("curl -H 'X-Api: bearer {}'", "it is sent as a bearer. numbat"),
+        "auth": ("auth = {}", "the auth flow uses bilby cookies"),
+        "row": ("| deploy token | {} | rotated |", "| step | owner | dunnart |"),
+    }
+    values = {shape: "Zq" + shape.title() + "7" + "x9Kd" + "3Lm" for shape in shapes}
+    under = "Zq" + "Under" + "7x9Kd3Lm"
+    body = [line.format(values[shape]) for shape, (line, _) in shapes.items()]
+    body += [near for _, near in shapes.values()]
+    body += [
+        "",
+        "| Service | Secret |",
+        "|---|---|",
+        f"| billing | {under} |",
+        "",
+        "after the table: bandicoot",
+    ]
+    body += ["", "| Service | Region |", "|---|---|", "| billing | potoroo |"]
+    replace(
+        folder / "sign-in.md",
+        "---\nname: sign-in\ndescription: How services sign in\nmetadata:\n  type: reference\n---\n\n"
+        + "\n".join(body)
+        + "\n",
+    )
+    idx, _ = opened()
+    assert idx.refresh(refresh_seconds=300).live == 1
+    for hidden in (*values.values(), under, "rotated", "deploy"):
+        assert not idx.search(words=[hidden]).hits, hidden
+    for kept in (
+        "quokka",
+        "wombat",
+        "numbat",
+        "bilby",
+        "dunnart",
+        "bandicoot",
+        "potoroo",
+    ):
+        assert [hit.name for hit in idx.search(words=[kept]).hits] == ["sign-in"], kept
+    assert idx.summary()["lines_left_out"] == 6
+    for file in (tmp_path / "state").iterdir():
+        data = file.read_bytes()
+        for hidden in (*values.values(), under):
+            assert (
+                hidden.encode() not in data and hidden.lower().encode() not in data
+            ), (file.name, hidden)
+
+
+def test_notes_are_read_again_when_the_leak_engines_rules_change(
+    folder: Path,
+    opened: Callable[..., tuple[index.Index, ManualClock]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note(
+        folder,
+        "runbook",
+        "Restart the kookaburra pooler.\nKeep the wallaby queue short.",
+    )
+    idx, _ = opened()
+    assert idx.refresh(refresh_seconds=300).live == 1
+    assert idx.search(words=["kookaburra"]).hits
+    # The same engine file: the folder is not looked at again and the engine is not even loaded.
+    asked: list[int] = []
+
+    def other_rules() -> str:
+        asked.append(1)
+        return "the digest of other rules"
+
+    monkeypatch.setattr(notes, "token_shapes_id", other_rules)
+    assert not idx.refresh(refresh_seconds=300).swept and not asked
+    # The engine's rule file is another one now, and with it what counts as a token shape.
+    monkeypatch.setattr(index, "_engine_stamp", lambda: "another file")
+    real = notes.credential_lines
+
+    def wider(text: str) -> frozenset[int]:
+        new = {n for n, line in enumerate(text.split("\n"), 1) if "kookaburra" in line}
+        return real(text) | new
+
+    monkeypatch.setattr(notes, "credential_lines", wider)
+    again = idx.refresh(refresh_seconds=300)
+    assert again.swept and again.changed == 1 and asked == [1]
+    assert not idx.search(words=["kookaburra"]).hits
+    assert idx.search(words=["wallaby"]).hits
+    # Recorded: the next look is the cheap one again, and the engine is not asked again.
+    assert not idx.refresh(refresh_seconds=300).swept and asked == [1]
+    # A rule file with the same rules (a reinstall): asked once, nothing read again.
+    monkeypatch.setattr(index, "_engine_stamp", lambda: "a reinstalled file")
+    same = idx.refresh(refresh_seconds=300)
+    assert same.swept and same.changed == 0 and asked == [1, 1]
+
+
+def test_the_cache_format_is_raised_whenever_the_rule_is_edited() -> None:
+    def shape(function: Callable[..., object]) -> str:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+        body = cast(ast.FunctionDef, tree.body[0]).body
+        if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+            del body[0]  # wording is not the rule
+        return ast.unparse(tree)
+
+    rule = [
+        shape(notes.credential_lines),
+        shape(notes._table_lines),  # pyright: ignore[reportPrivateUsage]
+        shape(notes._cells),  # pyright: ignore[reportPrivateUsage]
+        *(
+            pattern.pattern
+            for pattern in (
+                notes._CREDENTIAL_VALUE,  # pyright: ignore[reportPrivateUsage]
+                notes._CREDENTIAL_WORD,  # pyright: ignore[reportPrivateUsage]
+                notes._RULE_CELL,  # pyright: ignore[reportPrivateUsage]
+                notes._VALUE,  # pyright: ignore[reportPrivateUsage]
+                notes._PIPE,  # pyright: ignore[reportPrivateUsage]
+                notes._BLOCK_END,  # pyright: ignore[reportPrivateUsage]
+            )
+        ),
+    ]
+    digest = hashlib.sha256("\n".join(rule).encode()).hexdigest()[:16]
+    # A cache holds what the rule let in when it was built. If this fails you edited the rule: raise
+    # `index.FORMAT`, so that every older cache is dropped when it is next opened, and record both here.
+    assert (index.FORMAT, digest) == (3, "ee57c0ee90dd7a82")
 
 
 def test_a_line_that_matches_a_credential_pattern_is_never_indexed(
