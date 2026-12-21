@@ -29,6 +29,7 @@ from harness_core import (
     paths,
     radar,
     skills,
+    t3_runs,
     ui_proof,
     workspace_policy,
 )
@@ -1024,6 +1025,19 @@ def run(command: str, argv: Sequence[str]) -> int:
         if policy_check:
             result.checks.append(policy_check)
         result.checks.append(reviewer_check(workspace_path or Path.cwd()))
+        source = t3_runs.status()
+        result.checks.append(
+            Check(
+                "t3",
+                "t3.runs",
+                "ok" if source == "ok" else "unknown",
+                f"Local run projection is {source}.",
+                ""
+                if source == "ok"
+                else "Check the local T3 installation and run harness roster sync.",
+                note=True,
+            )
+        )
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
             cfg, repair=fix_mode
         )

@@ -1,0 +1,147 @@
+"""Synchronize local run facts, record a decision or read a rolling report."""
+
+import argparse
+import json
+from collections.abc import Sequence
+from typing import Any, NoReturn
+
+from harness_core import selection, t3_runs
+from harness_core.errors import HarnessError
+from harness_core.roster_contract import KINDS, REASONS
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse embeds raw arguments in errors. Do not copy them into diagnostics.
+        self.print_usage()
+        self.exit(2, "Invalid run record arguments. See --help for accepted values.\n")
+
+
+def _parse(argv: Sequence[str]) -> argparse.Namespace:
+    parser = _Parser(prog="harness roster", description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("sync", "choice", "handback", "outcome", "report"):
+        sub = actions.add_parser(name, allow_abbrev=False)
+        sub.add_argument("--json", action="store_true")
+        if name == "report":
+            sub.add_argument("--days", type=int, default=7)
+        elif name != "sync":
+            sub.add_argument(
+                "key",
+                metavar="RUN-OR-THREAD",
+                help="An exact run ID, or the thread's latest finished run. Use the exact ID to correct a record.",
+            )
+        if name in ("choice", "handback"):
+            sub.add_argument("--kind", choices=KINDS, required=name == "choice")
+        if name == "choice":
+            sub.add_argument("--recommended", required=True, metavar="INSTANCE/LINE")
+            sub.add_argument("--reason", choices=REASONS)
+        if name == "handback":
+            sub.add_argument(
+                "--clean",
+                choices=("yes", "no"),
+                required=True,
+                help="Did the lead's first read and gate require no changes?",
+            )
+        if name == "outcome":
+            sub.add_argument("--verdict", required=True, choices=selection.VERDICTS)
+            sub.add_argument("--cause", required=True, choices=selection.CAUSES)
+            sub.add_argument(
+                "--rounds",
+                type=int,
+                help="Certify landing and record exact fix rounds since first hand-back.",
+            )
+            sub.add_argument(
+                "--confirmed",
+                metavar="C,H,M,L",
+                help="Confirmed findings charged to this model, in critical, high, medium, low order.",
+            )
+    return parser.parse_args(argv)
+
+
+def _act(args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "sync":
+        return selection.sync()
+    if args.action == "report":
+        return selection.report(days=args.days)
+    if args.action == "choice":
+        run_id = selection.choice(
+            args.key, kind=args.kind, recommended=args.recommended, reason=args.reason
+        )
+    elif args.action == "handback":
+        run_id = selection.handback(args.key, kind=args.kind, clean=args.clean == "yes")
+    else:
+        try:
+            confirmed = (
+                None
+                if args.confirmed is None
+                else tuple(int(n) for n in args.confirmed.split(","))
+            )
+        except ValueError:
+            raise HarnessError("selection_invalid_outcome") from None
+        run_id = selection.outcome(
+            args.key,
+            verdict=args.verdict,
+            cause=args.cause,
+            rounds=args.rounds,
+            confirmed=confirmed,
+        )
+    return {"run_id": run_id}
+
+
+def _show(result: dict[str, Any]) -> None:
+    if "run_id" in result:
+        print("Recorded for run", result["run_id"])
+        return
+    print(
+        f"Source {result['source']} · child threads with nothing recorded {result['unrecorded_children']}"
+    )
+    if "runs" in result:
+        print(
+            f"{result['runs']} retained · {result['unknown']} unknown status · {result['missing']} missing · {result['pruned']} retired"
+        )
+        if result["more"]:
+            print("More pages pending. Run harness roster sync again.")
+        if result["newer_host"]:
+            print("Newer T3 schema with compatible shape", result["migration"])
+        if result["capacity_warning"]:
+            print("Run detail at or above 80% of retention capacity.")
+        return
+    print(
+        f"First hand-backs in the last {result['days']} days · last sync {result['sync_age_seconds']}s ago"
+    )
+    if result["incomplete"]:
+        print("Partial history for the selected window.")
+    for row in result["lines"]:
+        rounds = (
+            f"{row['rounds']}/{row['landed']} (mean {row['rounds'] / row['landed']:.2f})"
+            if row["landed"]
+            else "— (n=0)"
+        )
+        counts = (
+            "/".join(str(row[k]) for k in ("critical", "high", "medium", "low"))
+            if row["assessed"]
+            else "—"
+        )
+        print(
+            f"{row['instance']}/{row['line'] or '?'} · {row['kind'] or '?'} ({row['kind_source']}) · "
+            f"first clean {row['clean']}/{row['handbacks']} · rounds/landed {rounds} · "
+            f"confirmed C/H/M/L {counts} (n={row['assessed']})"
+        )
+
+
+def run(argv: Sequence[str]) -> int:
+    args = _parse(argv)
+    try:
+        result = _act(args)
+    except HarnessError as exc:
+        result = {"error": exc.code}
+        if args.action in ("sync", "report"):
+            result["source"] = t3_runs.status()
+        print(json.dumps(result) if args.json else " · ".join(result.values()))
+        return 1
+    if args.json:
+        print(json.dumps(result))
+    else:
+        _show(result)
+    return 0

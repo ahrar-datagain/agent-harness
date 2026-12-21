@@ -94,11 +94,15 @@ def _render(result: Report) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
+    if argv and argv[0] in ("sync", "choice", "handback", "outcome", "report"):
+        from harness_cli import roster_runs
+
+        return roster_runs.run(argv)
     parser = argparse.ArgumentParser(
         prog="harness roster",
         description=__doc__,
         allow_abbrev=False,
-        epilog="T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog="Run records: sync, choice, handback, outcome, report (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve"])
     parser.add_argument("selector", nargs="?", metavar="INSTANCE/LINE")
