@@ -29,8 +29,10 @@ jobs:
 
       - name: Set up and validate the checkout
         run: |
-          uv sync --frozen
-          uv run harness skills validate
+          seed=$(mktemp -d /tmp/harness-wheels.XXXXXXXX)
+          UV_CACHE_DIR="$seed" uv sync --frozen
+          echo "SUITE_WHEELS=$seed" >> "$GITHUB_ENV"
+          .venv/bin/harness skills validate
 
       - name: Check for Git 2.54 or newer with configured hooks
         id: setup
@@ -59,8 +61,8 @@ jobs:
 
       - name: Run all skill and CLI tests
         run: |
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
-          TMPDIR="$temp" uv run --no-sync pytest \
+          trap 'rm -rf -- "$SUITE_WHEELS"' EXIT
+          .venv/bin/python -I -m harness_evidence.suite --wheel-cache "$SUITE_WHEELS" -- .venv/bin/python -m pytest \
             packages/harness-core/tests/skills \
             packages/evidence/tests \
             packages/harness-cli/tests \
@@ -74,8 +76,9 @@ jobs:
       - name: Check setup with no agent and with one simulated agent
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
+          .venv/bin/python -I -m harness_evidence.suite -- bash -s -- <<'END_PROBE'
           set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          temp="$TMPDIR"
           work=$(mktemp -d "$temp/setup.XXXXXXXX")
           trap 'rm -rf "$work"' EXIT
           export HOME="$work/home" TMPDIR="$temp"
@@ -146,12 +149,14 @@ jobs:
           probe onboard repeat 0
           snapshot > "$work/after"
           cmp "$work/before" "$work/after"
+          END_PROBE
 
       - name: Add and remove shared rules in an empty home
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
+          .venv/bin/python -I -m harness_evidence.suite -- bash -s -- <<'END_PROBE'
           set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          temp="$TMPDIR"
           work=$(mktemp -d "$temp/rules.XXXXXXXX")
           trap 'rm -rf "$work"' EXIT
           export HOME="$work/home" TMPDIR="$temp"
@@ -177,21 +182,23 @@ jobs:
           [[ "$before" == "$(stat -f '%i %m %p' "$file")" ]]
           "$bin/harness" rules remove
           cmp "$work/original" "$file"
+          END_PROBE
 
       - name: Write and install a skill in an empty home
         # Collect both results even if a platform-specific test fails.
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
+          .venv/bin/python -I -m harness_evidence.suite -- bash -s -- "$GITHUB_RUN_ID" <<'END_PROBE'
           set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          temp="$TMPDIR"
           home=$(mktemp -d "$temp/skills.XXXXXXXX")
           trap 'rm -rf "$home"' EXIT
           export HOME="$home" TMPDIR="$temp"
           unset CLAUDE_CONFIG_DIR CODEX_HOME T3CODE_HOME XDG_CONFIG_HOME XDG_STATE_HOME
           mkdir "$HOME/.claude" "$HOME/.codex"
 
-          name="release-notes-$GITHUB_RUN_ID"
-          uv run harness skills new "$name" --description "Use when asked to turn a list of changes into release notes."
+          name="release-notes-$1"
+          .venv/bin/harness skills new "$name" --description "Use when asked to turn a list of changes into release notes."
           [[ -s "skills/$name/SKILL.md" ]]
           # Use the worked example directly so edits to the guide get tested too.
           .venv/bin/python - "$name" <<'PY'
@@ -205,8 +212,8 @@ jobs:
           entry = Path("skills", name, "SKILL.md")
           entry.write_text(body.replace('name: "release-notes"', f'name: "{name}"') + "\n")
           PY
-          uv run harness skills update
-          uv run harness skills validate
+          .venv/bin/harness skills update
+          .venv/bin/harness skills validate
 
           entries=(skills/*/SKILL.md)
           check_install() {
@@ -234,11 +241,11 @@ jobs:
             done
           }
 
-          preview=$(uv run harness skills install --dry-run)
+          preview=$(.venv/bin/harness skills install --dry-run)
           check_install "would install" "$preview"
-          first=$(uv run harness skills install)
+          first=$(.venv/bin/harness skills install)
           check_install "installed" "$first"
-          second=$(uv run harness skills install)
+          second=$(.venv/bin/harness skills install)
           check_install "already installed" "$second"
 
           foreign="$HOME/other/$name"
@@ -249,17 +256,19 @@ jobs:
           }
           original=$(folder_id "$foreign")
           status=0
-          uv run harness skills install --home "claude=$HOME/other" || status=$?
+          .venv/bin/harness skills install --home "claude=$HOME/other" || status=$?
           [[ "$status" == 3 ]] || { echo "Expected conflict exit 3, got $status" >&2; exit 1; }
           current=$(folder_id "$foreign")
           [[ -d "$foreign" && ! -L "$foreign" && "$current" == "$original" ]]
           cmp "$foreign/SKILL.md" - <<< "Keep this skill"
+          END_PROBE
 
       - name: Check Git protection in an empty home
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
+          .venv/bin/python -I -m harness_evidence.suite -- bash -s -- <<'END_PROBE'
           set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
+          temp="$TMPDIR"
           work=$(mktemp -d "$temp/protect.XXXXXXXX")
           trap 'rm -rf "$work"' EXIT
           export HOME="$work/home" TMPDIR="$temp" PATH="$PWD/.venv/bin:$PATH"
@@ -294,17 +303,13 @@ jobs:
           git commit -qm example
           harness leak unprotect
           if git config --local --get-all include.path | grep -Fxq 'harness-leak/hooks.config'; then exit 1; fi
+          END_PROBE
 
       - name: Check Git guard decisions, shell and settings round trip
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
-          home=$(mktemp -d "$temp/guard.XXXXXXXX")
-          trap 'rm -rf "$home"' EXIT
-          export HOME="$home" TMPDIR="$temp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
-          .venv/bin/python -m pytest -q \
+          .venv/bin/python -I -m harness_evidence.suite -- .venv/bin/python -m pytest -q \
             packages/harness-core/tests/guard/test_decision.py \
             packages/harness-core/tests/guard/test_hook.py \
             packages/harness-core/tests/guard/test_settings.py

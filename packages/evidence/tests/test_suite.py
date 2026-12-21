@@ -66,6 +66,163 @@ def invoke(root: Path, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
                 finish_group(process)
 
 
+def test_explicit_disk_parent_owns_only_one_root(tmp_path: Path) -> None:
+    parent = tmp_path / "space in base"
+    parent.mkdir()
+    keep = parent / "keep"
+    keep.touch()
+    code = """from pathlib import Path
+import tempfile, os
+root = Path.home().parent
+assert root.parent == Path('space in base').resolve()
+assert root.stat().st_mode & 0o777 == 0o700
+assert Path(tempfile.gettempdir()).parent == root
+assert 'XDG_CACHE_HOME' not in os.environ
+"""
+    result = invoke(
+        tmp_path,
+        [*LAUNCH, "--temp-root", str(parent), "--", sys.executable, "-c", code],
+    )
+    assert result.returncode == 0, result.stdout
+    assert list(parent.iterdir()) == [keep]
+
+
+def test_refuse_memory_backed_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_evidence import suite
+
+    def memory(_: Path) -> str:
+        return "tmpfs"
+
+    monkeypatch.setattr("harness_core.suite_home.filesystem_type", memory)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["suite", "--temp-root", str(tmp_path), "--", sys.executable, "-c", "pass"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        suite.main()
+    assert exc.value.code == 2
+    assert "disk-backed" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_tmpdir_diagnostic_precedes_fixtures(tmp_path: Path) -> None:
+    shutil.copyfile(ROOT / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_local.py").write_text("def test_local(): pass\n")
+    code = """import os, pytest
+os.environ.pop("TMPDIR")
+raise SystemExit(pytest.main(["-q"]))
+"""
+    result = invoke(tmp_path, [*LAUNCH, "--", sys.executable, "-c", code])
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout
+    assert b"private TMPDIR" in result.stdout and b"KeyError" not in result.stdout
+
+
+def test_named_inputs_are_private_and_case_scoped(tmp_path: Path) -> None:
+    shutil.copyfile(ROOT / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --strict-markers\n")
+    cache = tmp_path / "seed"
+    cache.mkdir()
+    (cache / "CACHEDIR.TAG").touch()
+    (cache / "wheel").write_text("seed")
+    (cache / "relative").symlink_to("wheel")
+    (cache / "absolute").symlink_to(cache / "wheel")
+    module = tmp_path / "playwright"
+    module.mkdir()
+    (module / "package.json").write_text('{"name":"playwright-core"}')
+    binary = tmp_path / "chrome"
+    binary.touch(mode=0o700)
+    cli = tmp_path / "packages/harness-cli/tests"
+    cli.mkdir(parents=True)
+    (cli / "test_release_check.py").write_text("""
+import os
+from pathlib import Path
+
+def test_isolated_wheels_and_resource_shadow(request):
+    assert request.node.get_closest_marker("suite_resource").args == ("wheels",)
+    assert 'HARNESS_PLAYWRIGHT_MODULE' not in os.environ
+    source = Path(os.environ["UV_CACHE_DIR"]) / 'wheel'
+    assert source.read_text() == 'seed'
+    assert source.is_relative_to(Path.home())
+    assert source.with_name('relative').resolve() == source
+    assert source.with_name('absolute').resolve() == source
+    source.write_text('mutated')
+
+def test_innocent():
+    for key in ('UV_CACHE_DIR','HARNESS_PLAYWRIGHT_MODULE','HARNESS_CHROME_BIN'):
+        assert key not in os.environ
+""")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_walkthrough_origins.py").write_text("""
+import os
+import pytest
+from pathlib import Path
+
+@pytest.mark.parametrize('param', [False, True])
+def test_configured_absolute_version_url(request, param):
+    assert request.node.get_closest_marker("suite_resource").args == ("browser",)
+    assert 'UV_CACHE_DIR' not in os.environ
+    assert Path(os.environ['HARNESS_PLAYWRIGHT_MODULE']) == Path.cwd()/'playwright'
+    assert Path(os.environ['HARNESS_CHROME_BIN']) == Path.cwd()/'chrome'
+""")
+    result = invoke(
+        tmp_path,
+        [
+            *LAUNCH,
+            "--wheel-cache",
+            str(cache),
+            "--browser-module",
+            str(module),
+            "--chrome-bin",
+            str(binary),
+            "--",
+            *PYTEST,
+            "-q",
+        ],
+    )
+    assert result.returncode == 0 and b"4 passed" in result.stdout, result.stdout
+    assert (cache / "wheel").read_text() == "seed"
+
+
+def test_cache_link_cannot_write_back_to_the_seed(tmp_path: Path) -> None:
+    shutil.copyfile(ROOT / "conftest.py", tmp_path / "conftest.py")
+    cache = tmp_path / "seed"
+    cache.mkdir()
+    (cache / "CACHEDIR.TAG").touch()
+    canary = tmp_path / "canary"
+    canary.write_text("unchanged")
+    (cache / "wheel").symlink_to(canary)
+    cli = tmp_path / "packages/harness-cli/tests"
+    cli.mkdir(parents=True)
+    (cli / "test_release_check.py").write_text("""
+import os
+from pathlib import Path
+
+def test_isolated_wheels_and_resource_shadow():
+    (Path(os.environ["UV_CACHE_DIR"]) / 'wheel').write_text('modified')
+""")
+    result = invoke(
+        tmp_path, [*LAUNCH, "--wheel-cache", str(cache), "--", *PYTEST, "-q"]
+    )
+    assert canary.read_text() == "unchanged"
+    assert result.returncode and b"cache link" in result.stdout, result.stdout
+
+
+def test_unreviewed_input_fails_at_collection(tmp_path: Path) -> None:
+    shutil.copyfile(ROOT / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_local.py").write_text("""
+import pytest
+@pytest.mark.suite_resource('wheels')
+def test_unreviewed(): pass
+""")
+    result = invoke(tmp_path, [*LAUNCH, "--", *PYTEST, "--collect-only"])
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout
+    assert b"Unreviewed" in result.stdout
+
+
 @pytest.mark.parametrize("entry", ["launcher", "module", "console"])
 def test_private_before_collection(tmp_path: Path, entry: str) -> None:
     shutil.copyfile(ROOT / "conftest.py", tmp_path / "conftest.py")
@@ -132,8 +289,8 @@ def test_observed_run_keeps_its_event_pipe(tmp_path: Path) -> None:
 
 def test_pytest_startup_does_not_load_workspace_analysis(tmp_path: Path) -> None:
     script = """import sys
-from harness_evidence import suite
-assert not suite.entered()
+from harness_core import suite_home
+assert not suite_home.entered()
 assert 'harness_evidence.workspace' not in sys.modules
 assert 'harness_core.skills' not in sys.modules
 """

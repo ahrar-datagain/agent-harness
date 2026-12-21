@@ -83,7 +83,10 @@ jobs:
         run: uv lock --check
 
       - name: Install the locked workspace
-        run: uv sync --frozen
+        run: |
+          seed=$(mktemp -d /tmp/harness-wheels.XXXXXXXX)
+          UV_CACHE_DIR="$seed" uv sync --frozen
+          echo "SUITE_WHEELS=$seed" >> "$GITHUB_ENV"
 
       - name: Validate skills
         run: uv run --no-sync harness skills validate
@@ -113,35 +116,38 @@ jobs:
           {
             sed -n '1,4p' skills/video-walkthrough/scripts/frame_scan.py
             cat tests/check_video_frames.py
-          } | uv run --python 3.12 --script -
+          } | .venv/bin/python -I -m harness_evidence.suite -- uv run --python 3.12 --script -
 
       - name: Check delivery routing without a live agent
-        run: node --test integrations/t3-delivery/route.test.mjs
+        run: .venv/bin/python -I -m harness_evidence.suite -- node --test integrations/t3-delivery/route.test.mjs
 
       - name: Exercise browser journeys without live users
         run: |
           set -euo pipefail
-          npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
-          timeout -k 5 90 node --test integrations/playwright/ux.test.mjs
-          timeout -k 5 120 bash integrations/playwright/check.sh
-          timeout -k 5 120 node integrations/playwright/team.mjs
+          suite=(.venv/bin/python -I -m harness_evidence.suite)
+          "${suite[@]}" -- npm ci --prefix integrations/playwright --ignore-scripts --no-audit --no-fund
+          "${suite[@]}" --timeout 90 -- node --test integrations/playwright/ux.test.mjs
+          "${suite[@]}" --timeout 120 -- bash integrations/playwright/check.sh
+          "${suite[@]}" --timeout 120 -- node integrations/playwright/team.mjs
 
       - name: Tests
         run: |
           set -euo pipefail
-          work=$(mktemp -d "$RUNNER_TEMP/harness-pytest.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
+          work=$(mktemp -d /tmp/harness-pytest.XXXXXXXX)
+          trap 'rm -rf -- "$work" "$SUITE_WHEELS"' EXIT
           # Reuse the locked npm dependency outside the checkout under test.
-          export HARNESS_PLAYWRIGHT_MODULE="$work/playwright-core"
-          cp -R integrations/playwright/node_modules/playwright-core "$HARNESS_PLAYWRIGHT_MODULE"
+          cp -R integrations/playwright/node_modules/playwright-core "$work/playwright-core"
+          chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)
+          run=(.venv/bin/python -I -m harness_evidence.suite --timeout 2400
+               --browser-module "$work/playwright-core" --chrome-bin "$chrome")
 
           # Keep the two browser-heavy files in separate processes. Default
           # discovery still picks up new files without maintaining a test list.
           suite=tests/test_harness_v33.py
-          timeout -k 10 40m uv run --no-sync pytest -o cache_dir="$work/one" \
+          "${run[@]}" -- .venv/bin/python -m pytest \
             --junitxml="$work/one.xml" "$suite" >"$work/one.log" 2>&1 &
           one=$!
-          timeout -k 10 40m uv run --no-sync pytest -o cache_dir="$work/rest" \
+          "${run[@]}" --wheel-cache "$SUITE_WHEELS" -- .venv/bin/python -m pytest \
             --junitxml="$work/rest.xml" --ignore="$suite" >"$work/rest.log" 2>&1 &
           rest=$!
           trap 'jobs -pr | xargs -r kill -TERM || true; wait; exit 130' INT TERM
@@ -207,7 +213,7 @@ jobs:
           node --version
           EXPECTED_NODE_BIN="$(command -v node)"
           export EXPECTED_NODE_BIN
-          timeout -k 10 5m uv run --no-sync pytest -q \
+          .venv/bin/python -I -m harness_evidence.suite --timeout 300 -- .venv/bin/python -m pytest -q \
             packages/harness-core/tests/test_mapped_runner.py \
             packages/harness-core/tests/test_verify_plan.py \
             packages/harness-core/tests/test_runner_signals.py

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness_evidence.suite import filesystem_type
+from harness_core.suite_home import filesystem_type
 
 WORKER = Path(__file__).with_name("worker_procs.py")
 
