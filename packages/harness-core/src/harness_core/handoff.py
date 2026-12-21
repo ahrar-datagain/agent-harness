@@ -314,9 +314,10 @@ def _contracts(db: sqlite3.Connection, rows: list[Row], now: int) -> None:
           SELECT rowid FROM proof_attempts WHERE work_id=c.work_id AND generation=c.generation
           AND criterion_code=c.code ORDER BY created_at DESC,rowid DESC LIMIT 1)
         LEFT JOIN proof_waivers a ON a.rowid=(
-          SELECT rowid FROM proof_waivers WHERE work_id=c.work_id AND generation=c.generation
+          -- Read the first live timestamp group from proof_waivers_lookup, then break ties by rowid.
+          SELECT MAX(rowid) FROM proof_waivers WHERE work_id=c.work_id AND generation=c.generation
           AND criterion_code=c.code AND revoked_at=0 AND expires_at>?
-          ORDER BY created_at DESC,rowid DESC LIMIT 1)
+          GROUP BY created_at ORDER BY created_at DESC LIMIT 1)
         WHERE w.status NOT IN ('done','landed','closed_unverified') AND w.active_contract_gen>0
         ORDER BY w.id,c.code""",
         (now,),

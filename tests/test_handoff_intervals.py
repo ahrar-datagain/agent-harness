@@ -231,6 +231,50 @@ def seed_work(ws: Path, n: int) -> None:
         )
 
 
+@pytest.mark.parametrize(("items", "criteria"), [(1, 1), (1, 1000), (1000, 1000)])
+def test_latest_live_waiver_uses_criterion_index(
+    workspace: Path, items: int, criteria: int
+) -> None:
+    cfg = paths.resolve()
+    seed_work(workspace, items)
+    with work.open_db(cfg, workspace, write=True) as db:
+        db.execute(
+            """INSERT INTO work_criteria(work_id,generation,code,text,created_at)
+               SELECT 'W0',2,'A'||value,'Evidence',1 FROM json_each(?)""",
+            (json.dumps(list(range(criteria - items))),),
+        )
+        # Two live ties, then a later revoked waiver and an expired one.
+        db.execute("""INSERT INTO proof_waivers(waiver_id,work_id,generation,criterion_code,
+                         approved_by,reason,expires_at,revoked_at,created_at)
+                      SELECT c.work_id||':'||c.code||':'||j.value,c.work_id,c.generation,
+                         c.code,'peer','reason',CASE WHEN j.value=3 THEN 10 ELSE 42+j.value END,
+                         j.value=2,max(1,j.value)
+                      FROM work_criteria c CROSS JOIN json_each('[0,1,2,3]') j""")
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    with patch("sqlite3.connect", side_effect=trace):
+        rows = handoff._open_work(cfg, workspace, 10, True)  # pyright: ignore[reportPrivateUsage]
+    evidence = [c for row in rows for c in row["criteria"]]
+    assert len(rows) == items and len(evidence) == criteria
+    assert all(c["proof"] == "waived" and c["waived_until"] == 43 for c in evidence)
+    assert len(statements) == 6  # Includes connection setup and the read transaction.
+    query = next(q for q in statements if "AS contract_status" in q)
+    with work.open_db(cfg, workspace) as db:
+        plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + query)]
+    print(items, criteria, len(statements), plan)
+    assert not any("TEMP B-TREE" in detail for detail in plan)
+    assert any(
+        "proof_waivers_lookup" in detail and "criterion_code=?" in detail
+        for detail in plan
+    )
+
+
 def test_lifecycle_and_fixed_query_count(tmp_path: Path, workspace: Path) -> None:
     counts: list[int] = []
     cfg = paths.resolve()
