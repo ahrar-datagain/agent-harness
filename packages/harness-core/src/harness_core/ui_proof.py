@@ -124,6 +124,8 @@ class UiPolicy:
     max_console_errors: int = 0
     auth_path_patterns: tuple[str, ...] = _DEFAULT_AUTH_PATTERNS
     source: str = "default"
+    frontend_repo: str = ""
+    backend_repo: str = ""
 
     def route_specs_map(self) -> dict[str, str]:
         return dict(self.route_specs)
@@ -222,6 +224,22 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
         if not isinstance(ui_raw, dict):
             continue
         ui = cast(dict[str, Any], ui_raw)
+
+        def repo_key(key: str) -> str:
+            if key not in ui:
+                return ""
+            value = ui[key]
+            if not isinstance(value, str) or not value.strip():
+                raise HarnessError(
+                    "workspace_policy_invalid",
+                    detail={
+                        "file": cand.name,
+                        "key": f"ui.{key}",
+                        "reason": "expected_nonempty_string",
+                    },
+                )
+            return value.strip()
+
         vps: list[tuple[int, int]] = []
         raw_vps = ui.get("viewports")
         if isinstance(raw_vps, list):
@@ -287,6 +305,8 @@ def load_ui_policy(workspace: Path) -> UiPolicy:
             ignore_routes=tuple(ignore_list),
             allowed_origins=tuple(allowed_origins),
             version_url=str(ui.get("version_url") or "").strip(),
+            frontend_repo=repo_key("frontend_repo"),
+            backend_repo=repo_key("backend_repo"),
             frontend_sha_field=str(
                 ui.get("frontend_sha_field") or "frontend_sha"
             ).strip(),
