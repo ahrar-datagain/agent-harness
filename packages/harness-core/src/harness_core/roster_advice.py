@@ -307,6 +307,26 @@ class _Capacity:
         )
 
 
+def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
+    def sample(key: str, denominator: str) -> dict[str, int] | None:
+        size = counts[denominator]
+        return {"count": counts[key], "sample_size": size} if size else None
+
+    return {
+        "operations": {
+            "rate_limit": sample("rate_limit", "runs"),
+            "content_filter": sample("content_filter", "runs"),
+            "transport": sample("transport", "runs"),
+            "switched": sample("switched", "switch_total"),
+        },
+        "kind_sample_size": counts["kind_runs"] or None,
+        "quality": {
+            "verify_clean": sample("verify_clean", "verify_total"),
+            **{name: sample(name, "model_total") for name in verdicts},
+        },
+    }
+
+
 class Advice:
     """One read-only decision. Local evidence remains unavailable without the run store."""
 
@@ -362,7 +382,27 @@ class Advice:
         return roster
 
     def advise(self, kind: str) -> Report:
+        from harness_core import selection
+
         order = self.policy.orders[kind]
+        warnings: list[str] = []
+        try:
+            evidence = selection.read_evidence(kind, now=self.catalog.now)
+        except HarnessError as exc:
+            evidence = None
+            if exc.code == "selection_sync_pending":
+                warnings.append(
+                    "Local evidence unavailable (sync pending). Run harness roster sync."
+                )
+            else:
+                warnings.append(
+                    f"Local evidence unavailable ({exc.code}). Check the local store and retry."
+                )
+        else:
+            if evidence is None:
+                warnings.append(
+                    "Local evidence unavailable (no store). Run harness roster sync."
+                )
         candidates: list[Report] = []
         recommended = None
         target = None
@@ -383,6 +423,8 @@ class Advice:
                 continue
             slug = result["target"]["model"]
             actual_line = catalog.model_line(slug)
+            if evidence and (counts := evidence.get((instance, actual_line))):
+                entry["local_evidence"] = _samples(counts, selection.VERDICTS)
             entry["capacity"] = self._capacity(instance).for_model(slug)
             entry["facts"] = entry["facts"] + self.facts.get(
                 (instance, actual_line), []
@@ -402,7 +444,6 @@ class Advice:
                 recommended = selector
                 target = result["target"]
                 entry["reason"] = "first_eligible"
-        warnings: list[str] = []
         if order["review_due"]:
             warnings.append("Preference order is due for review.")
         if kind in {"review", "evaluate"}:
@@ -420,5 +461,9 @@ class Advice:
             "target": target,
             "warnings": warnings,
             "independence_verified": False,
-            "local_evidence": "not available",
+            "local_evidence": "available" if evidence is not None else "not available",
+            "evidence_windows_days": {
+                "operations": selection.STOP_DAYS,
+                "quality": selection.QUALITY_DAYS,
+            },
         }

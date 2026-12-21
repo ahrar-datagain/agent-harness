@@ -29,6 +29,14 @@ unresolved selectors are ineligible. A stale standing fact or a prior
 measured with a different version or effort is labelled for review and
 does not reorder candidates. Keep the decision details in the agent workflow.
 
+Advice reads the last completed local sync once. Run `harness roster sync`
+separately to populate or finish the store. Evidence is shown by provider
+instance and resolved line. It never changes the order. Stops cover all
+runs over 14 days. Switches use only runs with a known switch status.
+Verification and model-attributed verdicts cover the requested kind over
+90 days, each with its own observed sample size. A missing sample appears
+as unavailable (`null` in JSON). A measured zero appears as `0/n`.
+
 ## Local settings
 
 Optional overrides live in `roster-facts.toml` in the user's harness config

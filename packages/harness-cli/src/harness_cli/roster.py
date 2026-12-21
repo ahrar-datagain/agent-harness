@@ -78,6 +78,22 @@ def _facts(row: Report) -> None:
         )
 
 
+def _samples(entry: Report, result: Report) -> None:
+    evidence = entry["local_evidence"]
+    if not evidence:
+        print("    Local evidence unavailable for this line.")
+        return
+    for group, days in result["evidence_windows_days"].items():
+        scope = "all tasks" if group == "operations" else result["kind"]
+        if group == "quality" and evidence["kind_sample_size"]:
+            scope += f" n={evidence['kind_sample_size']}"
+        samples = [
+            f"{key} {s['count']}/{s['sample_size']}" if s else f"{key} unavailable"
+            for key, s in evidence[group].items()
+        ]
+        print(f"    {scope} · {days}d · " + ", ".join(samples))
+
+
 def _advice(result: Report) -> None:
     order = result["preference"]
     print(
@@ -103,6 +119,8 @@ def _advice(result: Report) -> None:
         )
         for warning in entry.get("warnings", []):
             print("  Warning:", warning)
+        if entry["ok"] and result["local_evidence"] == "available":
+            _samples(entry, result)
         _facts(entry)
         for prior in entry["priors"]:
             flags = ", ".join(prior["stale"]) or "current"

@@ -10,7 +10,8 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import catalog, files, roster_contract
+from harness_core import catalog, files, roster_contract, selection
+from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
 type Capture = pytest.CaptureFixture[str]
@@ -22,6 +23,7 @@ def local(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_catalog: Path
 ) -> Path:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     for file in (review_catalog / "caches").glob("*.json"):
         file.write_text(
             json.dumps(json.loads(file.read_text()) | {"checkedAt": NOW.isoformat()})
@@ -114,7 +116,7 @@ review_by=2027-01-01
     )
     assert not result["preference"]["owner_ruling"]
     assert "Synthetic plan example" in json.dumps(run(capsys))
-    assert not (local.parent / "selection.sqlite3").exists()
+    assert not selection.db_path().exists()
 
 
 def test_model_scoped_window_1118_synthetic_replay(
@@ -308,9 +310,115 @@ effort="high"
 observed_at=2026-12-21
 review_by=2027-01-20
 """)
-    with patch.object(files, "read_state", wraps=files.read_state) as read:
+    with (
+        patch.object(files, "read_state", wraps=files.read_state) as read,
+        patch.object(selection, "read_evidence", return_value={}) as evidence,
+    ):
         result = run(capsys, "advise", "--kind", "writer")
     assert len(result["candidates"]) == size and read.call_count == 2
+    evidence.assert_called_once_with("writer", now=NOW)
+    assert result["local_evidence"] == "available"
+    assert all(c["local_evidence"] is None for c in result["candidates"])
+
+
+def test_observations_follow_the_resolved_line_without_ranking(
+    review_catalog: Path, local: Path, capsys: Capture
+) -> None:
+    provider(review_catalog, "antigravity", ["gpt-test-2"], [])
+    local.write_text("""[[preferences]]
+kinds=["writer"]
+lines=["codex/default", "antigravity/gpt-test", "claudeAgent/default"]
+effort="high"
+observed_at=2026-12-01
+review_by=2027-01-20
+""")
+    counts = {
+        "runs": 40,
+        "rate_limit": 8,
+        "content_filter": 2,
+        "transport": 0,
+        "switched": 2,
+        "switch_total": 3,
+        "kind_runs": 12,
+        "verify_clean": 0,
+        "verify_total": 0,
+        "model_total": 4,
+        "helpful": 0,
+        "partial": 1,
+        "letdown": 1,
+        "rejected": 2,
+    }
+    data = {
+        ("codex", "gpt-test"): counts,
+        ("antigravity", "gpt-test"): counts
+        | {
+            "verify_clean": 6,
+            "verify_total": 7,
+            "model_total": 0,
+            "partial": 0,
+            "letdown": 0,
+            "rejected": 0,
+        },
+    }
+    args = ("advise", "--kind", "writer")
+    with (
+        patch.object(selection, "read_evidence", return_value=data) as read,
+        patch.object(selection, "sync", side_effect=AssertionError),
+    ):
+        run(capsys)
+        run(capsys, "resolve", "codex/default")
+        read.assert_not_called()
+        result = run(capsys, *args)
+        read.assert_called_once_with("writer", now=NOW)
+        assert result["recommended"] == "codex/default"
+        assert result["evidence_windows_days"] == {"operations": 14, "quality": 90}
+        first, second, absent = [c["local_evidence"] for c in result["candidates"]]
+        assert first["operations"]["rate_limit"] == {"count": 8, "sample_size": 40}
+        assert first["operations"]["switched"] == {"count": 2, "sample_size": 3}
+        assert first["quality"]["rejected"] == {"count": 2, "sample_size": 4}
+        assert first["quality"]["verify_clean"] is None
+        assert second["quality"]["verify_clean"] == {"count": 6, "sample_size": 7}
+        assert second["quality"]["rejected"] is None and absent is None
+        with patch.object(catalog, "Catalog", partial(catalog.Catalog, now=NOW)):
+            assert harness_cli.main(["roster", *args]) == 0
+        assert read.call_count == 2
+    text = capsys.readouterr().out
+    assert "14d" in text and "90d" in text
+    assert "transport 0/40" in text and "switched 2/3" in text
+    assert "verify_clean unavailable" in text and "rejected 2/4" in text
+    assert "0/0" not in text and "verify_clean 6/7" in text
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (None, "no store"),
+        ("selection_sync_pending", "sync pending"),
+        ("selection_locked", "selection_locked"),
+    ],
+)
+def test_advice_evidence_outage_is_actionable(
+    local: Path, capsys: Capture, error: str | None, reason: str
+) -> None:
+    args = ("advise", "--kind", "review")
+    with (
+        patch.object(
+            selection,
+            "read_evidence",
+            return_value=None,
+            side_effect=HarnessError(error) if error else None,
+        ),
+        patch.object(selection, "sync", side_effect=AssertionError),
+    ):
+        result = run(capsys, *args, rc=1)
+        assert result["local_evidence"] == "not available"
+        assert reason in " ".join(result["warnings"])
+        assert harness_cli.main(["roster", *args]) == 1
+    text = capsys.readouterr().out
+    assert reason in text
+    if error != "selection_locked":
+        assert "harness roster sync" in text
+    assert not selection.db_path().exists()
 
 
 @pytest.mark.parametrize("bad", ["[facts]", "[preferences]", "[priors]"])
