@@ -3631,8 +3631,8 @@ def evaluate_completion_decision(
 
     Derives criterion satisfaction strictly from the active contract generation, candidate repo/tree
     scope, latest attempts, contract invariants & routes, on-disk artifact integrity, deployment
-    binding, active waivers, and authenticated independent evaluator verdicts. Uses constant SQL
-    when criteria share receipts (bounded by distinct referenced receipts).
+    binding, active waivers, and authenticated independent evaluator verdicts. Uses a fixed number
+    of batched reads regardless of the number of criteria or evidence references.
     """
     from harness_core import ui_proof
 
@@ -3751,6 +3751,26 @@ def evaluate_completion_decision(
     machine_verified = 0
     manual_used = 0
 
+    refs: dict[str, list[str]] = {"receipt": [], "visual": [], "walkthrough": []}
+    for criterion in req_criteria:
+        code = str(criterion["code"])
+        attempt = latest_attempts.get(code)
+        if not attempt or not attempt["ok"] or code in active_waivers:
+            continue
+        kind = str(attempt["evidence_kind"])
+        if (
+            kind in refs
+            and kind in _PROOF_CLASS_ALLOWED_EVIDENCE[criterion["proof_class"]]
+        ):
+            refs[kind].append(str(attempt["evidence_ref"]))
+    verified = receipts.get_receipts(config, ws, refs["receipt"])
+    walkthroughs = receipts.get_capture_snapshots(
+        config, ws, refs["walkthrough"], walkthrough=True
+    )
+    visuals = receipts.get_capture_snapshots(
+        config, ws, refs["visual"], walkthrough=False
+    )
+
     for c in req_criteria:
         code = str(c["code"])
         pclass = str(c["proof_class"])
@@ -3799,9 +3819,7 @@ def evaluate_completion_decision(
         # contract invariants/routes, deployment expectations, and freshness DIRECTLY from the verified receipt!
         if ev_kind == "walkthrough":
             if ev_ref not in wt_cache:
-                wt = receipts.latest_walkthrough_receipt(
-                    config, ws, walkthrough_id=ev_ref
-                )
+                wt = walkthroughs[ev_ref].record if ev_ref in walkthroughs else None
                 if wt is None:
                     wt_cache[ev_ref] = (
                         False,
@@ -3843,6 +3861,7 @@ def evaluate_completion_decision(
                                 require_assertions=True,
                                 require_certified_sandbox=True,
                                 require_evaluator=eff_eval,
+                                _snapshot=walkthroughs[ev_ref],
                                 now=ts,
                             )
                         )
@@ -3878,7 +3897,7 @@ def evaluate_completion_decision(
             machine_verified += 1
         elif ev_kind == "visual":
             if ev_ref not in vis_cache:
-                vis = receipts.latest_visual_receipt(config, ws, visual_id=ev_ref)
+                vis = visuals[ev_ref].record if ev_ref in visuals else None
                 if vis is None:
                     vis_cache[ev_ref] = (
                         False,
@@ -3904,6 +3923,7 @@ def evaluate_completion_decision(
                             tree_sha=str(vis["tree_sha"]),
                             require_review=eff_eval,
                             require_cross_provider=eff_eval,
+                            _snapshot=visuals[ev_ref],
                             now=ts,
                         )
                         if fresh_v is None:
@@ -3940,7 +3960,7 @@ def evaluate_completion_decision(
             needs_tests = pclass in ("test", "api_calc")
             rkey = f"{ev_ref}:{'test' if needs_tests else 'any'}"
             if rkey not in rcpt_cache:
-                rc = receipts.get_receipt(config, ws, ev_ref)
+                rc = verified.get(ev_ref)
                 err_r = ""
                 if rc is None or not rc["ok"]:
                     err_r = f"verification receipt {ev_ref} missing or failed."

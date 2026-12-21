@@ -1,12 +1,15 @@
 """Public contract and certification regressions."""
 
 import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import harness_cli
-from harness_core import paths, radar, work
+from harness_core import paths, radar, receipts, work
 
 
 @pytest.fixture
@@ -116,8 +119,6 @@ def test_spec_seeks_latest_with_fixed_output_and_more_history(
         work_id=wid,
         criteria=[{"code": "AC-1", "text": "Checks run", "proof_class": "test"}],
     )
-    import sqlite3
-    from typing import Any
 
     connect = sqlite3.connect
     steps = 0
@@ -162,3 +163,139 @@ def test_spec_seeks_latest_with_fixed_output_and_more_history(
             (wid, json.dumps(list(range(1000)))),
         )
     assert read() < baseline * 2
+
+
+def test_simultaneous_verifications_preserve_both_producers(
+    item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
+) -> None:
+    cfg, ws, actor, _ = item
+    fp = receipts.TreeFingerprint("repo", "a" * 40, "targets", "digest", "policy", {})
+
+    def save(who: radar.Actor, ok: bool = True) -> str:
+        return receipts.save_receipt(
+            cfg,
+            ws,
+            who,
+            fingerprint=fp,
+            targets=[],
+            sensor_findings=[],
+            steps=[{"name": "tests", "ok": ok}],
+            ok=ok,
+            duration_ms=1,
+            now=100,
+        )["receipt_id"]
+
+    # Initialize WAL before racing the writes.
+    save(actor, False)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ids = list(pool.map(save, (actor, radar.Actor("second", "claude", True))))
+    assert len(set(ids)) == 2
+    assert [
+        r["thread_id"] for rid in ids if (r := receipts.get_receipt(cfg, ws, rid))
+    ] == ["writer", "second"]
+    hit = receipts.lookup_fresh_receipt(cfg, ws, fingerprint=fp, now=101)
+    assert hit and hit["receipt_id"] in ids
+    save(actor, False)
+    assert receipts.lookup_fresh_receipt(cfg, ws, fingerprint=fp, now=101) is None
+    with receipts.open_db(cfg, ws) as db:
+        assert db.execute("SELECT COUNT(*) FROM step_history").fetchone()[0] == 4
+
+
+def test_completion_batches_distinct_references(
+    item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg, ws, actor, wid = item
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            """INSERT INTO receipts (receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,ok,steps_json,thread_id,provider,created_at)
+          SELECT 'r'||value,'repo','tree','targets','files','policy',1,'[{"name":"tests","ok":true}]','writer','codex',100 FROM json_each(?)""",
+            (json.dumps(list(range(1000))),),
+        )
+    connect = sqlite3.connect
+
+    def measure(n: int, distinct: bool) -> tuple[int, int]:
+        with work.open_db(cfg, ws, write=True) as db:
+            db.execute("UPDATE work_items SET active_contract_gen=1")
+            db.execute("DELETE FROM proof_attempts")
+            db.execute("DELETE FROM work_criteria")
+            ids = json.dumps(list(range(n)))
+            db.execute(
+                """INSERT INTO work_criteria(work_id,generation,code,text,created_at)
+              SELECT ?,1,value,'Run tests',100 FROM json_each(?)""",
+                (wid, ids),
+            )
+            db.execute(
+                """INSERT INTO proof_attempts(attempt_id,work_id,generation,criterion_code,evidence_kind,evidence_ref,ok,created_at)
+              SELECT value,?,1,value,'receipt','r'||(value * ?),1,100 FROM json_each(?)""",
+                (wid, int(distinct), ids),
+            )
+        calls = 0
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            nonlocal calls
+            calls += 1
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            result = work.evaluate_completion_decision(
+                cfg,
+                ws,
+                actor,
+                work_id=wid,
+                expected_repo="repo",
+                expected_tree_sha="tree",
+                now=101,
+            )
+        assert result["ok"] and result["satisfied_count"] == n
+        print(n, distinct, calls, len(statements))
+        return calls, len(statements)
+
+    assert measure(1, True) == measure(1000, False) == measure(1000, True)
+
+
+@pytest.mark.parametrize("walkthrough", [False, True])
+def test_capture_batches_preserve_scope_and_sticky_rejection(
+    item: tuple[paths.HarnessPaths, Path, radar.Actor, str],
+    walkthrough: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg, ws, _, _ = item
+    kind = "walkthrough" if walkthrough else "visual"
+    with receipts.open_db(cfg, ws, write=True) as db:
+        db.execute(
+            f"""INSERT INTO {kind}_receipts({kind}_id,repo,tree_sha,targets_hash,policy_hash,review_verdict,created_at,updated_at)
+            SELECT 'id'||value,'repo','tree','targets','policy',CASE WHEN value=0 THEN 'fail' ELSE 'pending' END,10,10
+            FROM json_each(?)""",
+            (json.dumps(list(range(1000))),),
+        )
+    connect = sqlite3.connect
+    counts: list[tuple[int, int]] = []
+    for n in (1, 1000):
+        calls: list[str] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            calls.append("db")
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            batch = receipts.get_capture_snapshots(
+                cfg, ws, [f"id{i}" for i in range(n)], walkthrough=walkthrough
+            )
+        assert len(batch) == n
+        assert all(
+            entry.latest_id == "id999"
+            and entry.rejected
+            and entry.rejected[f"{kind}_id"] == "id0"
+            for entry in batch.values()
+        )
+        counts.append((len(calls), len(statements)))
+    assert counts[0] == counts[1]
