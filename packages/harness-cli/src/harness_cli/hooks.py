@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import shlex
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -109,6 +108,10 @@ def native(folder: Path, provider: str, reader: str, guard: str) -> Object:
     return events
 
 
+def _adapter(library: str) -> bytes:
+    return inbox.read_source(Path(library) / "harness_core/inbox.py")
+
+
 def policy(
     config: paths.HarnessPaths, root: Path, extra: list[Path], reader: Path, guard: Path
 ) -> Object:
@@ -134,9 +137,9 @@ def policy(
         "v": 1,
         "roots": list(map(str, roots)),
         **sources,
-        "python": str(Path(sys.executable).resolve(strict=True)),
+        "python": python,
         "library": library,
-        "runtime": sha(inbox.read_source(Path(inbox.__file__).resolve())),
+        "runtime": sha(_adapter(library)),
         "targets": [[p.provider, str(p.path)] for p in profiles],
         "native": {
             str(p): {
@@ -354,7 +357,7 @@ def reconcile(
     if write and not remove:
         config.ensure_state_dir(home / "seen")
         config.ensure_config_dir(path.parent)
-        runtime = inbox.read_source(Path(inbox.__file__).resolve())
+        runtime = _adapter(doc["library"])
         if sha(runtime) != doc["runtime"]:
             raise ValueError
         for dest, data in (

@@ -62,10 +62,10 @@ uv run harness hooks add --workspace /work/app \
   --inbox /work/app/hooks/inbox.py --guard /work/app/hooks/guard.py
 ```
 
-The preview binds the adapter's telemetry library to the installed Harness
-runtime under the user data directory. A launcher into a checkout virtual
-environment fails this check. The approved reader and guard each run in
-their own isolated interpreter. See [hook counts](scale.md#reminders-and-privacy)
+The preview takes the interpreter, adapter and library from the same
+installed Harness runtime under the user data directory. A launcher into a
+checkout virtual environment fails this check. The approved reader and
+guard run in separate isolated processes. See [hook counts](scale.md#reminders-and-privacy)
 for the text measurements recorded after a response.
 
 Review the code and compare the two digests. Repeat the command with

@@ -120,15 +120,32 @@ def invoke(provider: str, event: str, cwd: Path, **data: Any) -> Obj:
     return json.loads(output or b"{}")
 
 
-def test_inbox_counts_load_only_the_managed_library(
+def test_inbox_uses_one_managed_build(
     root: Path, hook_install: Callable[[Path, str], Path]
 ) -> None:
     config = paths.resolve()
-    doc = hooks.policy(config, root, [], root / "reader.py", root / "gate.py")
-    assert Path(doc["library"]).is_relative_to(config.data / "runtime/fixture")
+    prefix = config.data / "runtime/fixture"
+    python = str(prefix / "bin/python")
+    library = next((prefix / "lib").glob("python*/site-packages"))
+    adapter = library / "harness_core/inbox.py"
+    # Distinguish the installed adapter from the checkout copy and check the real child.
+    adapter.write_bytes(adapter.read_bytes() + b"\n# installed fixture\n")
+    (root / "reader.py").write_text(READER + f"\nassert sys.executable == {python!r}\n")
+    assert hooks.run(add(root)) == 0
+    doc = hooks.load(hooks.approved(config, root))
+    assert doc["python"] == python
+    assert doc["library"] == str(library)
+    assert doc["runtime"] == hooks.sha(adapter.read_bytes())
+    assert invoke("claude", "SessionStart", root) == inbox.context(
+        "SessionStart", False, "Arrived"
+    )
+    assert hooks.run(["sync"]) == 0
+    adapter.write_bytes(adapter.read_bytes() + b"\n# changed after approval\n")
+    assert hooks.run(["sync"]) == 3
     hook_install(root.parent, "checkout/.venv")
     with pytest.raises(ValueError):
         hooks.policy(config, root, [], root / "reader.py", root / "gate.py")
+    assert hooks.run(["remove", "--workspace", str(root), "--apply"]) == 0
 
 
 def test_preview_install_repair_and_remove(
