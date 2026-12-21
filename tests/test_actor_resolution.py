@@ -310,7 +310,7 @@ def test_contact_requires_one_live_direct_pairing(
         "native": "host",
         "session": "host",
         "sibling": "host",
-        "host": "",
+        "host": "host",
     }
     assert contacts(10 + radar.DEFAULT_LEASE_MINUTES * 60)["native"] == ""
     other = tmp_path / "other"
@@ -348,7 +348,7 @@ def test_contact_requires_one_live_direct_pairing(
     assert not watchdog.thread_slot(isolated, "host").exists()
 
 
-@pytest.mark.parametrize("kind", ["child", "mixed", "unclassified", "anonymous"])
+@pytest.mark.parametrize("kind", ["child", "mixed", "anonymous"])
 def test_untrusted_or_child_pairing_is_ignored(
     isolated: paths.HarnessPaths,
     tmp_path: Path,
@@ -364,13 +364,114 @@ def test_untrusted_or_child_pairing_is_ignored(
             "CODEX_SUBAGENT_ID" if kind == "child" else "CLAUDE_CODE_SESSION_ID",
             "child",
         )
-    elif kind == "unclassified":
-        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "native")
     radar.remember_message_target(
         isolated, ws, radar.current_actor(session_id="native")
     )
     with radar.open_db(isolated, ws) as conn:
         assert conn is None
+
+
+@pytest.mark.parametrize(
+    ("root", "child"),
+    [("session", False), ("parent", True), (None, False), ("", False)],
+)
+def test_antigravity_root_and_native_child(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    root: str | None,
+    child: bool,
+) -> None:
+    from harness_core import actor
+
+    ws = tmp_path / "project"
+    ws.mkdir()
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "session")
+    if root is not None:
+        monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", root)
+    assert actor.is_native_child() is child
+    radar.remember_message_target(isolated, ws, radar.current_actor(), now=10)
+    with radar.open_db(isolated, ws) as db:
+        result = radar.shadow_links(db, {"session"}, now=11)
+    assert result == ({} if child else {"session": ("matched", "host")})
+    # ACP may pass both IDs only in the payload. A child must not record a root probe.
+    from harness_core import watchdog
+
+    for key in (
+        "T3CODE_THREAD_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    radar.acp_context(
+        "PostToolUse",
+        {
+            "hookEventName": "PostToolUse",
+            "conversationId": "session",
+            "rootConversationId": root,
+            "cwd": str(ws),
+            "toolCall": {
+                "name": "edit_file",
+                "args": {"file_path": str(ws / "note.md")},
+            },
+        },
+        isolated.state / "radar",
+        config=isolated,
+    )
+    slot = files.read_state(watchdog.thread_slot(isolated, "session"))
+    assert isinstance(slot, dict)
+    assert ("identity_shadow" in slot) is not child
+
+
+@pytest.mark.parametrize("explicit_writer", [False, True])
+def test_default_home_matches_between_cli_and_hook(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit_writer: bool,
+) -> None:
+    ws = tmp_path / "project"
+    ws.mkdir()
+    home = str(isolated.home / ".t3")
+    with monkeypatch.context() as cli:
+        cli.setenv("T3CODE_THREAD_ID", "host")
+        cli.setenv("CODEX_THREAD_ID", "native")
+        if explicit_writer:
+            cli.setenv("T3CODE_HOME", home)
+        radar.remember_message_target(isolated, ws, radar.current_actor(), now=10)
+    if not explicit_writer:
+        monkeypatch.setenv("T3CODE_HOME", home)
+    with radar.open_db(isolated, ws) as db:
+        assert radar.shadow_links(db, {"native"}, now=11) == {
+            "native": ("matched", "host")
+        }
+        monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "other"))
+        assert not radar.shadow_links(db, {"native"}, now=11)
+
+
+def test_direct_and_legacy_host_contacts(
+    isolated: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = tmp_path / "project"
+    ws.mkdir()
+    typed = ("mcp:origin", "thread:work", "node:leader")
+    for tid in (*typed, "host", "native"):
+        # Legacy claims predate contact metadata. Only the plain host needs a marker.
+        radar.claim_paths(
+            isolated, ws, radar.Actor(tid, "codex", tid == "host"), [tid + ".md"]
+        )
+    snapshot = radar.snapshot(isolated, ws, include_scratch=False)
+    contacts = {t["thread_id"]: t["message_thread_id"] for t in snapshot["threads"]}
+    assert contacts == {**{t: t for t in typed}, "host": "host", "native": None}
+    assert radar.format_radar_text(snapshot).count("[no known contact]") == 1
+    assert radar.actor_ids(radar.current_actor(session_id="native")) == {"native"}
+    assert radar.release_paths(isolated, ws, "host") == 1
+    with radar.open_db(isolated, ws) as db:
+        assert (
+            db.execute("SELECT value FROM meta WHERE key='contact:host'").fetchone()
+            is None
+        )
 
 
 @pytest.mark.parametrize("expiry", ["claim", "prune", "gc"])

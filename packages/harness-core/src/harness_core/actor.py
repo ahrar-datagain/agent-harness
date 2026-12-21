@@ -44,9 +44,16 @@ def provider_hint(env: Mapping[str, str] | None = None) -> str:
 
 def link_scope(provider: str, env: Mapping[str, str] | None = None) -> str:
     """Keep local routing hints separate across hosts and provider profiles."""
+    from harness_core.paths import t3_home
+
     source = os.environ if env is None else env
-    names = (*_SCOPE, _PROFILES[provider])
-    fields = [provider, *(source.get(name, "") for name in names)]
+    fields = [
+        provider,
+        source.get("T3CODE_ENVIRONMENT_ID", ""),
+        str(t3_home(source)),
+        source.get("T3CODE_PROVIDER_INSTANCE_ID", ""),
+        source.get(_PROFILES[provider], ""),
+    ]
     return hashlib.sha256("\0".join(fields).encode()).hexdigest()
 
 
@@ -75,10 +82,12 @@ def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str
     )
 
 
-def is_native_child() -> bool:
-    conversation = os.getenv("ANTIGRAVITY_CONVERSATION_ID")
+def is_native_child(*, conversation: object = None, root: object = None) -> bool:
+    """A missing root ID alone says nothing about whether a session is a child."""
+    conversation = conversation or os.getenv("ANTIGRAVITY_CONVERSATION_ID")
+    root = root or os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")
     return any(os.getenv(key) for key in _CHILD) or bool(
-        conversation and conversation != os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+        conversation and root and conversation != root
     )
 
 

@@ -137,9 +137,13 @@ def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[s
     return sorted({c.path for c in claims if c.thread_id in owners})
 
 
+def _typed_host(thread_id: str) -> bool:
+    return thread_id.startswith(("mcp:", "thread:", "node:"))
+
+
 def actor_ref(thread_id: str) -> str:
     """A stable local lookup key for a typed host ID in a screened handoff."""
-    if thread_id.startswith(("mcp:", "thread:", "node:")):
+    if _typed_host(thread_id):
         from harness_core.coordination.store import actor_for_thread
 
         return "actor-" + actor_for_thread(thread_id)
@@ -725,8 +729,7 @@ def claim_paths(
             os.environ.get("T3CODE_THREAD_ID")
             and checkout_label(ws) != "root"
             and ws.name.startswith("t3-")
-            and ws.parent.parent
-            == Path(os.environ.get("T3CODE_HOME") or config.home / ".t3") / "worktrees"
+            and ws.parent.parent == paths.t3_home(home=config.home) / "worktrees"
         ):
             conn.execute(
                 "INSERT OR REPLACE INTO meta(key,value) VALUES('linked_observation',?)",
@@ -745,6 +748,11 @@ def claim_paths(
         payload = json.dumps(normalized)
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         prune_claim_rows(conn, cutoff=cutoff)
+        if source == "manual" and actor.steerable:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                ("contact:" + actor.thread_id, actor.thread_id),
+            )
         conn.execute(
             """INSERT INTO threads(thread_id, provider, goal, updated_at)
                VALUES(?, ?, ?, ?)
@@ -880,7 +888,7 @@ def active_claims(
     now: int | None = None,
     include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
-    """Read claims, then look up visible contact hints in one batch per workspace."""
+    """Read claims with display contacts only. A contact never grants ownership."""
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -889,14 +897,20 @@ def active_claims(
             return [], cfg
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal
+            """SELECT c.*, t.provider, t.goal, m.value AS direct_contact
                FROM claims c
                JOIN threads t ON t.thread_id = c.thread_id
+               LEFT JOIN meta m ON m.key='contact:'||c.thread_id AND m.value=c.thread_id
                WHERE c.updated_at >= ?
                ORDER BY c.updated_at DESC, c.path, c.thread_id""",
             (0 if include_expired else cutoff,),
         ).fetchall()
-        hints = shadow_links(conn, {r["thread_id"] for r in rows}, now=ts)
+        native = {
+            r["thread_id"]
+            for r in rows
+            if not r["direct_contact"] and not _typed_host(r["thread_id"])
+        }
+        hints = shadow_links(conn, native, now=ts)
     return [
         ClaimRecord(
             path=str(r["path"]),
@@ -907,7 +921,11 @@ def active_claims(
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
             checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
-            message_thread_id=hints.get(r["thread_id"], ("", ""))[1],
+            message_thread_id=(
+                hints.get(r["thread_id"], ("", ""))[1]
+                if r["thread_id"] in native
+                else r["thread_id"]
+            ),
         )
         for r in rows
     ], cfg
@@ -2493,7 +2511,9 @@ def context(
         and not actor.steerable
         and actor.provider != "shell"
         and not data.get("agent_id")
-        and not is_native_child()
+        and not is_native_child(
+            conversation=data.get("conversationId"), root=data.get("rootConversationId")
+        )
     )
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
@@ -2645,6 +2665,8 @@ def acp_context(
             {
                 "hook_event_name": event,
                 "session_id": sid,
+                "conversationId": sid,
+                "rootConversationId": payload.get("rootConversationId"),
                 "cwd": cwd,
                 "tool_name": str(name or ""),
                 "tool_input": args,

@@ -41,6 +41,7 @@ __all__ = [
     "resolve",
     "root_tier",
     "safe_name",
+    "t3_home",
 ]
 
 APP: Final = "agent-harness"
@@ -99,6 +100,15 @@ def _home(env: Mapping[str, str]) -> Path:
     if not entry or not os.path.isabs(entry):
         raise HarnessError("paths_home_unset")
     return Path(os.path.normpath(entry))
+
+
+def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -> Path:
+    """Resolve the same T3 directory for explicit hook environments and CLI defaults."""
+    source = os.environ if env is None else env
+    configured = source.get("T3CODE_HOME")
+    if configured:
+        return Path(configured)
+    return (home if home is not None else _home(source)) / ".t3"
 
 
 def _xdg(env: Mapping[str, str], var: str, default: Path | None) -> Path | None:
