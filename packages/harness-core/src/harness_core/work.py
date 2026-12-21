@@ -886,7 +886,8 @@ def _set_create_fields(
 
     A create with only a type and a priority keeps the format every build reads, so any of them can send it.
     One with more becomes `create_v2`: a build that does not know the extra members stops at it instead of
-    creating the ticket without them. A `create_v2` never goes back.
+    creating the ticket without them. So does one that records the key of its online attempt: an older
+    build would replay it under a key of its own making. A `create_v2` never goes back.
     """
     op["issue_type"] = create.issue_type
     op["priority"] = create.priority
@@ -898,7 +899,7 @@ def _set_create_fields(
         if name not in ("issue_type", "priority")
     }
     op.update(extra)
-    if extra or op.get("created_in"):
+    if extra or op.get("created_in") or op.get("idempotency_key"):
         op["op"] = "create_v2"
 
 
@@ -947,9 +948,10 @@ def _send_create(
 ) -> dict[str, Any]:
     """Send one create to Colophon.
 
-    The online attempt of `work start` and every replay by `work sync` come through here. The key is derived
-    from the work item's id and the operation's id, which never change, so Colophon sees one request however
-    often it is sent. The project's saved defaults fill what the operation leaves empty.
+    The online attempt of `work start` and every replay by `work sync` come through here. The key is the one
+    the operation recorded at its online attempt; a create that was queued without one is sent under a key
+    derived from the work item's id and the operation's id. Neither changes, so Colophon sees one request
+    however often it is sent. The project's saved defaults fill what the operation leaves empty.
     """
     project = str(op.get("project_key") or default_project).upper()
     create = _op_create_fields(op).over(_create_defaults(meta, project))
@@ -971,9 +973,8 @@ def _send_create(
         issue_type=create.issue_type,
         priority=create.priority,
         description=str(op.get("description", "")),
-        idempotency_key=_idempotency_key(
-            f"sync-create:{item_id}:{_op_identity(dict(op))}"
-        ),
+        idempotency_key=str(op.get("idempotency_key") or "")
+        or _idempotency_key(f"sync-create:{item_id}:{_op_identity(dict(op))}"),
         ruleset=ruleset,
         binary=colophon_bin,
         **extra,
@@ -1060,6 +1061,9 @@ def _create_failure_hints(
             "An earlier attempt probably created this ticket: Colophon already answered this key "
             "for a different request.",
             f"Find the ticket and bind it: {resume} --ticket <KEY>",
+            # A start of the same title in the same project and minute shares its key, whoever made it.
+            "If that ticket is other work that only shares this title, confirm a ticket of its own: "
+            f"{resume} --new-ticket",
         ]
     names = colophon_tickets.required_names(reason)
     if names:
@@ -1538,6 +1542,15 @@ def start_work(
         if created_in:
             # Kept with the operation so a replay sends the same request the online attempt sent.
             op["created_in"] = created_in
+        if sending:
+            # Nothing is saved until Colophon has answered, so a start whose process ends first leaves no
+            # item and no operation to resume. Its key is therefore one a repeated start arrives at again:
+            # the project, the title and the minute, which is the key the installed build sends. Within
+            # the minute Colophon answers the repeat with the first ticket. Kept with the operation, so
+            # every replay sends under it too.
+            op["idempotency_key"] = _idempotency_key(
+                f"create:{resolved_proj}:{clean_title}:{ts // 60}"
+            )
         _set_create_fields(op, create)
         if saved_item is not None:
             # Nothing is sent from here: the saved create has its own key, and only `work sync` replays it.
@@ -1612,6 +1625,23 @@ def start_work(
             except HarnessError as exc:
                 if _create_never_sent(exc.code):
                     raise
+                refused = _ticket_failure("create", exc, ruleset)["reason"]
+                if colophon_tickets.key_was_reused(refused):
+                    # Another start of this title in this project and minute reached Colophon first, and
+                    # this one is a different request (another owner, or other flags). Colophon stores
+                    # nothing for a refused write, so this start made no ticket and there is nothing to
+                    # keep: it ends as it does on the installed build, and says what the other one made.
+                    raise colophon_tickets.TicketCallError(
+                        exc.code,
+                        refused,
+                        [
+                            "Nothing was created or saved by this start. Another start of this title in "
+                            f"{resolved_proj} within the same minute reached Colophon first and has "
+                            "the ticket.",
+                            "If it is the same work, bind that ticket: harness work start --ticket <KEY>",
+                            "If it is separate work, run this start again in a minute.",
+                        ],
+                    ) from None
                 # The request may have reached Colophon. Keep the item with its key, so the only way to
                 # try again is a replay of the same request, never a second create under a new key.
                 op["attempted_at"] = ts
@@ -1973,6 +2003,7 @@ def complete_pending_create(
                 )
                 op["ts"] = ts
                 op.pop("attempted_at", None)
+                op.pop("idempotency_key", None)
             conn.execute(
                 "UPDATE work_items SET pending_sync_json=?, synced=0, version=version + 1, updated_at=? WHERE id=?",
                 (_ops_json(pending), ts, clean_id),

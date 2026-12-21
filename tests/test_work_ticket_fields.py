@@ -8,7 +8,9 @@ returns the first answer, and the same key with a changed request is refused.
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -208,6 +210,10 @@ elif name == "issue create":
     if key:
         db["keys"][key] = {{"request": request, "answer": answer}}
     save()
+    if db.get("answer_delay"):
+        # The ticket is made and recorded; the answer comes late.
+        import time
+        time.sleep(db["answer_delay"])
     if not db["lose_answer"]:
         print(json.dumps(answer))
 else:
@@ -298,7 +304,9 @@ def _old_build_pending(
 
 
 def _sync_key(work_id: str, op: dict[str, Any]) -> str:
-    return work._idempotency_key(f"sync-create:{work_id}:{op['op_id']}")  # pyright: ignore[reportPrivateUsage]
+    """The key a create is sent under: the one recorded at its online attempt, else the one its ids give."""
+    recorded = str(op.get("idempotency_key") or "")
+    return recorded or work._idempotency_key(f"sync-create:{work_id}:{op['op_id']}")  # pyright: ignore[reportPrivateUsage]
 
 
 # ---------------------------------------------------------------- input checks
@@ -1653,6 +1661,8 @@ def test_changing_a_create_that_already_went_through_is_refused_and_bound_by_han
         "An earlier attempt probably created this ticket: Colophon already answered this key "
         "for a different request.",
         f"Find the ticket and bind it: harness work start --work {work_id} --ticket <KEY>",
+        "If that ticket is other work that only shares this title, confirm a ticket of its own: "
+        f"harness work start --work {work_id} --new-ticket",
     ]
     assert list(_state(state_file)["issues"]) == ["OTHER-1"]
 
@@ -2489,3 +2499,228 @@ def test_the_completion_flags_are_refused_when_they_do_not_fit(
     capsys.readouterr()
     assert harness_cli.main([*base, "Bad field", "--offline", "--field", "9=x"]) == 1
     assert "error code=work_field_invalid reason=bad_id" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ a start repeated within the minute
+
+# Run in a process of its own, because the case needs a process that ends: nothing after the send runs.
+_A_START = """
+import os, sys
+from pathlib import Path
+from harness_core import colophon_tickets, paths, radar, work
+
+real = colophon_tickets.create_issue
+
+def then_end(*args, **kwargs):
+    real(*args, **kwargs)
+    os._exit(73)  # the ticket exists, and this process saves nothing after it
+
+if sys.argv[3] == "after_the_answer":
+    colophon_tickets.create_issue = then_end
+work.start_work(paths.resolve(), Path(sys.argv[1]), radar.current_actor(), title="Fix the login form",
+                project_key="OTHER", now=int(sys.argv[2]))
+"""
+# Second 40 of a minute, so that fifteen seconds later is the same minute and two minutes later is not.
+MINUTE_START = 60_000
+FIRST_ATTEMPT = MINUTE_START + 40
+
+
+def _made(state_file: Path) -> list[str]:
+    """The tickets the stand-in holds. It rewrites its state in place, so a read can land inside a write."""
+    for _ in range(100):
+        try:
+            return sorted(_state(state_file)["issues"])
+        except ValueError:
+            time.sleep(0.02)
+    return sorted(_state(state_file)["issues"])
+
+
+def _first_attempt_that_never_returns(env: Env, how: str) -> None:
+    _cfg, ws, _actor, _fake_bin, state_file = env
+    argv = [sys.executable, "-c", _A_START, str(ws), str(FIRST_ATTEMPT), how]
+    if how == "after_the_answer":
+        ended = subprocess.run(argv, capture_output=True, timeout=120)
+        assert ended.returncode == 73, ended.stderr
+    else:
+        # A caller's time limit: the server has made the ticket, the ticket program has not answered yet.
+        _set(state_file, answer_delay=120)
+        waiting = subprocess.Popen(
+            argv,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and not _made(state_file):
+                time.sleep(0.05)
+        finally:
+            os.killpg(
+                waiting.pid, signal.SIGKILL
+            )  # the waiting ticket program goes with it
+            waiting.wait(timeout=30)
+        _set(state_file, answer_delay=0)
+    assert _made(state_file) == ["OTHER-1"]
+    assert not work.db_path(env[0], ws).exists()  # nothing was saved
+
+
+def _items(cfg: paths.HarnessPaths, ws: Path) -> list[tuple[str, int]]:
+    with work.open_db(cfg, ws, write=False) as conn:
+        assert conn is not None
+        rows = conn.execute(
+            "SELECT colophon_key, synced FROM work_items ORDER BY created_at, id"
+        ).fetchall()
+    return [(str(r["colophon_key"]), int(r["synced"])) for r in rows]
+
+
+@pytest.mark.parametrize("how", ["after_the_answer", "while_waiting"])
+@pytest.mark.parametrize(
+    "later", [0, 15], ids=["the_same_second", "fifteen_seconds_later"]
+)
+def test_a_start_repeated_within_the_minute_gets_the_first_ticket(
+    env: Env, how: str, later: int
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _first_attempt_that_never_returns(env, how)
+
+    again = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Fix the login form",
+        project_key="OTHER",
+        now=FIRST_ATTEMPT + later,
+    )
+    assert again["ok"] is True and again["item"]["colophon_key"] == "OTHER-1"
+    state = _state(state_file)
+    assert sorted(state["issues"]) == ["OTHER-1"]
+    # One key, the one the installed build gives the same start: project, title and the minute.
+    minute_key = work._idempotency_key(  # pyright: ignore[reportPrivateUsage]
+        f"create:OTHER:Fix the login form:{FIRST_ATTEMPT // 60}"
+    )
+    assert {c["key"] for c in state["creates"]} == {minute_key}
+    assert _items(cfg, ws) == [("OTHER-1", 1)]
+
+
+def test_two_starts_of_the_same_work_at_once_make_one_ticket(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    real = colophon_tickets.create_issue
+    other: list[Any] = []
+
+    def another_session_starts_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        # The first start has looked for a saved item, found none, and is about to send.
+        if not other:
+            other.append(None)
+            other[0] = work.start_work(
+                cfg,
+                ws,
+                actor,
+                title="Fix the login form",
+                project_key="OTHER",
+                now=FIRST_ATTEMPT + 1,
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(
+        colophon_tickets, "create_issue", another_session_starts_meanwhile
+    )
+    mine = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Fix the login form",
+        project_key="OTHER",
+        now=FIRST_ATTEMPT,
+    )
+    assert mine["item"]["colophon_key"] == other[0]["item"]["colophon_key"] == "OTHER-1"
+    assert _made(state_file) == ["OTHER-1"]
+    assert _items(cfg, ws) == [("OTHER-1", 1)]
+
+
+def test_two_owners_starting_one_title_in_one_minute_make_one_ticket(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    someone_else = radar.current_actor({"T3CODE_THREAD_ID": "someone-else"})
+    real = colophon_tickets.create_issue
+    other: list[Any] = []
+
+    def another_owner_starts_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        if not other:
+            other.append(None)
+            other[0] = work.start_work(
+                cfg,
+                ws,
+                someone_else,
+                title="Fix the login form",
+                project_key="OTHER",
+                now=FIRST_ATTEMPT + 1,
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(
+        colophon_tickets, "create_issue", another_owner_starts_meanwhile
+    )
+    # As on the installed build: the second request under the minute's key is another request, Colophon
+    # refuses it, and the refused start ends with nothing made and nothing saved.
+    with pytest.raises(colophon_tickets.TicketCallError) as caught:
+        work.start_work(
+            cfg,
+            ws,
+            actor,
+            title="Fix the login form",
+            project_key="OTHER",
+            now=FIRST_ATTEMPT,
+        )
+    assert caught.value.code == "colophon_create_failed"
+    assert "used for a different request" in caught.value.reason
+    assert any("--ticket <KEY>" in hint for hint in caught.value.hints)
+    assert other[0]["item"]["colophon_key"] == "OTHER-1"
+    assert _made(state_file) == ["OTHER-1"]
+    assert _items(cfg, ws) == [("OTHER-1", 1)]
+
+
+def test_a_confirmed_new_ticket_leaves_the_key_of_the_first_attempt(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    _set(state_file, lose_answer=True)
+    started = work.start_work(
+        cfg,
+        ws,
+        actor,
+        title="Fix the login form",
+        project_key="OTHER",
+        now=FIRST_ATTEMPT,
+    )
+    _set(state_file, lose_answer=False)
+    work_id = str(started["item"]["id"])
+    (op,) = _pending_ops(cfg, ws, work_id)
+    first_key = _state(state_file)["creates"][0]["key"]
+    assert op["idempotency_key"] == first_key and op["op"] == "create_v2"
+
+    work.complete_pending_create(
+        cfg, ws, actor, work_id=work_id, new_ticket=True, now=FIRST_ATTEMPT + 30
+    )
+    (again,) = _pending_ops(cfg, ws, work_id)
+    assert "idempotency_key" not in again
+    work.sync_work(cfg, ws, actor, refresh_remote=False, now=FIRST_ATTEMPT + 31)
+    keys = [c["key"] for c in _state(state_file)["creates"]]
+    # Asked for by name, so it is a second ticket under a key of its own.
+    assert keys == [first_key, _sync_key(work_id, again)] and keys[0] != keys[1]
+    assert _made(state_file) == ["OTHER-1", "OTHER-2"]
+
+
+def test_a_start_in_the_next_minute_is_sent_under_its_own_key(env: Env) -> None:
+    cfg, ws, actor, _fake_bin, state_file = env
+    for now in (FIRST_ATTEMPT, FIRST_ATTEMPT + 15, MINUTE_START + 60):
+        _set(state_file, lose_answer=True)
+        # Each is a different title, so none resumes another; only the minute and the title make the key.
+        work.start_work(
+            cfg, ws, actor, title=f"Started at {now}", project_key="OTHER", now=now
+        )
+    keys = [c["key"] for c in _state(state_file)["creates"]]
+    assert len(set(keys)) == 3
+    assert keys[2] == work._idempotency_key(  # pyright: ignore[reportPrivateUsage]
+        f"create:OTHER:Started at {MINUTE_START + 60}:{(MINUTE_START + 60) // 60}"
+    )

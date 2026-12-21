@@ -110,6 +110,17 @@ answer in time, the work item is saved as pending with a warning that the ticket
 `harness work sync` then repeats the same request under the same key and Colophon answers with the ticket
 it made the first time.
 
+The key of an online start is made from the project, the title and the minute, and it is recorded with
+the create. Nothing is saved before Colophon has answered, so a start whose process ends first (a crash,
+or a caller's time limit while Colophon is still answering) leaves no work item behind. Run again within
+the same minute of the clock, it is the same request, and Colophon answers it with the first ticket. Two starts of one
+title in one project in one minute are therefore one ticket. If they are not the same request (another
+owner, or other flags), Colophon refuses the second: that start ends with `colophon_create_failed`,
+nothing created and nothing saved, and says to bind the ticket the other start made
+(`harness work start --ticket <KEY>`) or, for separate work, to start again in a minute. After the minute,
+a repeated start whose first attempt saved nothing is a new request and can make a second ticket. A
+create that was queued while offline has no recorded key; it is sent under a key made from its work item.
+
 Once a create has been sent, the work item is saved whatever the answer, because only its key makes a
 retry safe. That includes a command interrupted while the create is out, or one that ends with an error
 of another kind. Such a command has no result to print, so before it stops it writes one line to standard
@@ -129,9 +140,11 @@ Facts about the Colophon server, read on 2026-12-21:
 So two cases need a decision from a person or agent, and `harness work sync` reports them instead of
 guessing:
 
-1. **The pending create was changed after an attempt that Colophon accepted.** Colophon refuses the key.
-   The message says an earlier attempt probably created the ticket. Find it and bind it:
-   `harness work start --work LOCAL-… --ticket DEMO-41`.
+1. **The pending create was changed after an attempt that Colophon accepted**, or another start of the
+   same title in the same project and minute came first. Colophon refuses the key. The message says an
+   earlier attempt probably created the ticket. Find it and bind it:
+   `harness work start --work LOCAL-… --ticket DEMO-41`. If that ticket is other work that only shares
+   the title, confirm a ticket of its own: `harness work start --work LOCAL-… --new-ticket`.
 2. **The create may have been sent more than 6 days ago** (7 days less a day's margin). It is not sent,
    and the rest of the page is still synced. Either bind the ticket that exists, as above, or confirm that
    a new one should be made: `harness work start --work LOCAL-… --new-ticket`, which gives the create a
