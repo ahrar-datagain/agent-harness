@@ -67,7 +67,7 @@ def _run_git(
 
 
 def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
-    ws = workspace.resolve()
+    ws = parity.checked_workspace(workspace)
     repos = radar.discover_repos(ws)
     if repo_rel:
         for r in repos:
@@ -75,8 +75,8 @@ def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
             canon = receipts.canonical_repo_key(r, ws)
             if repo_rel in (r.name, rel, canon):
                 return r, canon
-        cand = (ws / repo_rel).resolve()
-        if cand.is_dir() and (cand / ".git").exists():
+        cand = parity.checked_path(ws / repo_rel, allow_missing=True)
+        if cand in repos:
             return cand, receipts.canonical_repo_key(cand, ws)
         raise HarnessError(
             "repo_not_found", detail={"repo": repo_rel, "workspace": str(ws)}
@@ -92,14 +92,19 @@ def _resolve_target_repo(workspace: Path, repo_rel: str) -> tuple[Path, str]:
 
 def _resolve_source(repo: Path, source: str) -> tuple[str, str, Path | None]:
     """Resolve source (branch, ref, SHA, or worktree path) to (sha, label, worktree_path)."""
-    cand = Path(source)
-    if cand.is_dir() and (cand / ".git").exists():
+    cand = parity.checked_path(Path(source), allow_missing=True)
+    if cand.is_dir() and not os.path.lexists(cand / ".git"):
+        member = parity.checked_path(cand / repo.name, allow_missing=True)
+        if os.path.lexists(member / ".git"):
+            cand = member
+    if cand.is_dir() and os.path.lexists(cand / ".git"):
+        parity.checked_checkout(cand, main=repo)
         sha_p = _run_git(cand, ["rev-parse", "HEAD"])
         br_p = _run_git(cand, ["branch", "--show-current"])
         if sha_p.returncode != 0:
             raise HarnessError("invalid_source", detail={"worktree": str(cand)})
         label = br_p.stdout.strip() or sha_p.stdout.strip()[:10]
-        return sha_p.stdout.strip(), label, cand.resolve()
+        return sha_p.stdout.strip(), label, cand
     sha_p = _run_git(
         repo, ["rev-parse", "--verify", "--end-of-options", source + "^{commit}"]
     )
@@ -346,6 +351,9 @@ def _scan_commit_sensors(
 
 def _state(config: paths.HarnessPaths, ws: Path, repo: Path) -> dict[str, Any]:
     snap = parity.leftovers_snapshot(config, ws)
+    for issue in snap["issues"]:
+        if issue["code"] == "parity_unsafe_checkout":
+            raise parity.UnsafeCheckout(Path(issue["paths"][0]), issue["message"])
     state = next((r for r in snap["repos"] if r["path"] == str(repo)), None)
     if state is None:
         raise HarnessError("parity_scope_unknown")
@@ -375,6 +383,24 @@ def _result(state: dict[str, Any], verdict: str, error: str = "") -> dict[str, A
         "apply_error": error,
         "cleanup": None,
     }
+
+
+def unsafe_result(exc: parity.UnsafeCheckout) -> dict[str, Any]:
+    issue = exc.issue()
+    report = _result(
+        {
+            "repo": issue["repo"],
+            "line": None,
+            "line_oid": None,
+            "ahead": None,
+            "behind": None,
+            "issues": [issue],
+        },
+        "BLOCKED",
+        parity.describe(issue),
+    )
+    report["issues"] = [issue]
+    return report
 
 
 def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -431,6 +457,10 @@ def _overlap(
 
 
 def _root_error(repo: Path, state: dict[str, Any]) -> str:
+    try:
+        parity.checked_checkout(repo, main=repo)
+    except parity.UnsafeCheckout as exc:
+        return parity.describe(exc.issue())
     if state["config_errors"]:
         return ", ".join(state["config_errors"])
     if (
@@ -500,8 +530,11 @@ def _catch_up(repo: Path, state: dict[str, Any]) -> str:
 def fast_forward(
     config: paths.HarnessPaths, workspace: Path, *, repo_rel: str = ""
 ) -> dict[str, Any]:
-    repo, _ = _resolve_target_repo(workspace, repo_rel)
-    state = _state(config, workspace, repo)
+    try:
+        repo, _ = _resolve_target_repo(workspace, repo_rel)
+        state = _state(config, workspace, repo)
+    except parity.UnsafeCheckout as exc:
+        return unsafe_result(exc)
     error = _root_error(repo, state) or (
         "Root ahead. Fast-forward is unavailable."
         if state["line_oid"] and state["ahead"]
@@ -577,9 +610,12 @@ def land_branch(
     range_check: Callable[[Repository, str], list[leak.Hit]] | None = None,
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional clean cherry-pick apply) for a branch/worktree."""
-    ws = workspace.resolve()
-    repo, repo_key = _resolve_target_repo(ws, repo_rel)
-    state = _state(config, ws, repo)
+    try:
+        ws = parity.checked_workspace(workspace)
+        repo, repo_key = _resolve_target_repo(ws, repo_rel)
+        state = _state(config, ws, repo)
+    except parity.UnsafeCheckout as exc:
+        return unsafe_result(exc)
     if not state["head_oid"]:
         return _result(
             state, "BLOCKED", "Root inventory incomplete. Run harness radar."
@@ -598,17 +634,10 @@ def land_branch(
         target_sha = integration_tip
         if target_sha == state["head_oid"] and state["ahead"]:
             target_ref = "HEAD"
-    candidate = Path(source)
-    if (
-        candidate.is_dir()
-        and not (candidate / ".git").exists()
-        and (candidate / repo.name / ".git").is_file()
-    ):
-        candidate = candidate / repo.name
     try:
-        source_sha, source_label, source_wt = _resolve_source(
-            repo, str(candidate) if candidate.is_dir() else source
-        )
+        source_sha, source_label, source_wt = _resolve_source(repo, source)
+    except parity.UnsafeCheckout as exc:
+        return unsafe_result(exc)
     except HarnessError:
         if (
             apply
@@ -629,11 +658,11 @@ def land_branch(
     cleanup_wt = (
         Path(local_source["path"]) if local_source and local_source["path"] else None
     )
-    if source_wt and (not cleanup_wt or source_wt != cleanup_wt.resolve()):
+    if source_wt and (not cleanup_wt or source_wt != cleanup_wt):
         return _result(
             state,
             "BLOCKED",
-            "Source checkout must be registered in the target repository on its own branch.",
+            f"Source checkout registration mismatch at {str(source_wt)!r}.",
         )
     if apply:
         if _last_apply(
@@ -993,6 +1022,11 @@ def land_branch(
         and verdict in ("READY", "UP_TO_DATE", "NEEDS_RECHAIN")
         and (verdict != "NEEDS_RECHAIN" or rechain_migrations)
     ):
+        try:
+            if cleanup_wt:
+                parity.checked_checkout(cleanup_wt, main=repo)
+        except parity.UnsafeCheckout as exc:
+            return unsafe_result(exc)
         if error := _catch_up(repo, state):
             return _result(state, "BLOCKED", error)
     applied = False
@@ -1014,6 +1048,12 @@ def land_branch(
             ):
                 apply_error = "Root changed during preflight. Retry."
             else:
+                try:
+                    parity.checked_checkout(repo, main=repo)
+                    if cleanup_wt:
+                        parity.checked_checkout(cleanup_wt, main=repo)
+                except parity.UnsafeCheckout as exc:
+                    return unsafe_result(exc)
                 cp = _run_git(repo, ["cherry-pick", *commits], timeout=60)
                 if cp.returncode != 0:
                     _run_git(repo, ["cherry-pick", "--abort"])
@@ -1022,7 +1062,14 @@ def land_branch(
                     rechain_ok = True
                     if rechain_migrations and migrations["rechain_needed"]:
                         for item in migrations["rechain_needed"]:
-                            fpath = repo / item["path"]
+                            try:
+                                fpath = parity.checked_path(repo / item["path"])
+                                if not fpath.is_relative_to(repo):
+                                    raise parity.UnsafeCheckout(fpath)
+                            except parity.UnsafeCheckout as exc:
+                                rechain_ok = False
+                                apply_error = parity.describe(exc.issue())
+                                break
                             if not fpath.is_file() or not _rewrite_down_revision(
                                 fpath, item["current_down"], item["target_down"]
                             ):
@@ -1141,6 +1188,7 @@ def land_branch(
                         "skipped_branches",
                         "skipped_worktrees",
                         "skipped_folders",
+                        "issues",
                     )
                 )
                 or (cleanup_wt and cleanup_wt.exists())

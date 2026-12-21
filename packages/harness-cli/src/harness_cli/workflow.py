@@ -16,6 +16,7 @@ from harness_core import (
     evals_api,
     land,
     locks,
+    parity,
     paths,
     radar,
     receipts,
@@ -1007,7 +1008,12 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
     opts = cli.parse_args(args_list)
     config = paths.resolve()
-    ws = _resolve_ws(opts.workspace, config)
+    try:
+        ws = parity.checked_workspace(opts.workspace or _resolve_ws(None, config))
+    except parity.UnsafeCheckout as exc:
+        refusal = land.unsafe_result(exc)
+        print(json.dumps(refusal) if opts.json else refusal["apply_error"])
+        return 3
     if opts.ff_only:
         if (
             not opts.apply

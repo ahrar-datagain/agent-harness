@@ -333,7 +333,19 @@ def _worktree_check(
 
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
-    ws = workspace.resolve()
+    try:
+        ws = parity.checked_workspace(workspace)
+    except parity.UnsafeCheckout as exc:
+        issue = exc.issue()
+        return [
+            Check(
+                "workspace",
+                "workspace.leftovers",
+                "you",
+                parity.describe(issue),
+                issue["next_command"],
+            )
+        ]
     checks: list[Check] = []
     repos = radar.discover_repos(ws)
     has_root_git = (ws / ".git").exists()
@@ -897,6 +909,16 @@ def run(command: str, argv: Sequence[str]) -> int:
             gc_rep = gc.cleanup_worktrees_and_branches(
                 workspace_path, config=cfg, apply=True
             )
+            for refusal in gc_rep.get("issues", []):
+                result.checks.append(
+                    Check(
+                        "workspace",
+                        "workspace.cleanup",
+                        "you",
+                        parity.describe(refusal),
+                        refusal["next_command"],
+                    )
+                )
             for name in ("removed_worktrees", "deleted_branches", "removed_folders"):
                 if gc_rep[name]:
                     changes.append(f"Workspace {name}={len(gc_rep[name])}.")

@@ -644,7 +644,7 @@ def run_gc(argv: Sequence[str]) -> int:
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(opts.workspace, config)
+    ws = opts.workspace or _resolve_ws(None, config)
     report = gc.run_gc(
         config,
         ws,

@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from harness_core import gc, parity, paths, radar
+import harness_cli
+from harness_core import gc, land, parity, paths, radar
 from harness_core.leak.repository import git
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -213,3 +214,113 @@ def test_link_lock_and_real_lock(
     assert not report["ok"] and not real.exists()
     assert alias.is_symlink() and outside.read_text() == "external"
     assert_refused(report, alias)
+
+
+@pytest.mark.parametrize("kind", ["task", "child", "parent", "dangling"])
+def test_land_rejects_source_alias(
+    roots: tuple[paths.HarnessPaths, Path, Path], tmp_path: Path, kind: str
+) -> None:
+    cfg, ws, task = roots
+    repo = ws / "api"
+    moved = tmp_path / "external"
+    git(repo, "worktree", "add", "-qb", "external", str(moved))
+    (moved / "new").write_text("external")
+    git(moved, "add", "--", "new")
+    git(moved, "commit", "-qm", "external")
+    git(repo, "worktree", "remove", str(task / "api"))
+    if kind == "parent":
+        target = moved.parent
+        source = task / "mirror" / moved.name
+        changed = task / "mirror"
+    else:
+        target = moved if kind != "dangling" else tmp_path / "absent"
+        changed = task / "api"
+        source = task if kind == "task" else changed
+    changed.symlink_to(target)
+    head = git(repo, "rev-parse", "HEAD")
+    result = land.land_branch(
+        cfg, ws, radar.current_actor(), str(source), repo_rel="api", apply=True
+    )
+    assert (moved / "new").read_text() == "external" and git(
+        repo, "rev-parse", "HEAD"
+    ) == head
+    assert git(repo, "branch", "--list", "external")
+    assert not result["ok"] and not result["applied"]
+    assert_refused(result, changed)
+
+
+def test_cli_keeps_workspace_spelling(
+    roots: tuple[paths.HarnessPaths, Path, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, ws, task = roots
+    alias = tmp_path / "alias"
+    alias.symlink_to(ws)
+    assert (
+        harness_cli.main(
+            [
+                "gc",
+                "--workspace",
+                str(alias),
+                "--worktrees",
+                "--branches",
+                "--fix",
+                "--json",
+            ]
+        )
+        == 3
+    )
+    assert (task / "api/sentinel").is_file()
+    assert str(alias) in capsys.readouterr().out
+
+
+def test_doctor_refuses_redirected_workspace(
+    roots: tuple[paths.HarnessPaths, Path, Path], tmp_path: Path
+) -> None:
+    from harness_cli import onboarding
+
+    cfg, ws, task = roots
+    alias = tmp_path / "alias"
+    alias.symlink_to(ws)
+    checks = onboarding.workspace_checks(alias, cfg)
+    assert any(
+        c.state != "ok" and str(alias) in c.message and "symlink" in c.message
+        for c in checks
+    )
+    assert (task / "api/sentinel").is_file()
+
+
+@pytest.mark.parametrize("what", ["source", "workspace", "repo", "ff"])
+def test_land_cli_checks_before_resolution(
+    roots: tuple[paths.HarnessPaths, Path, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    what: str,
+) -> None:
+    _, ws, task = roots
+    git(task / "api", "commit", "-qm", "next", "--allow-empty")
+    alias = tmp_path / "alias"
+    alias.symlink_to(
+        task / "api" if what == "source" else ws / "api" if what == "repo" else ws
+    )
+    head = git(ws / "api", "rev-parse", "HEAD")
+    command = [
+        "land",
+        "--workspace",
+        str(alias if what in ("workspace", "ff") else ws),
+        "--repo",
+        str(alias) if what == "repo" else "api",
+        "--apply",
+        "--json",
+    ]
+    command.append(
+        "--ff-only"
+        if what == "ff"
+        else str(alias if what == "source" else task / "api")
+    )
+    assert harness_cli.main(command) == 3
+    assert str(alias) in capsys.readouterr().out
+    assert (task / "api/sentinel").is_file() and git(
+        ws / "api", "rev-parse", "HEAD"
+    ) == head
