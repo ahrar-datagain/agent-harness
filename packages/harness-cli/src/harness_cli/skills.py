@@ -328,23 +328,28 @@ _MESSAGES = {
 }
 # The one command that changes where an existing placement comes from.
 MOVE = "harness skills move"
+# A move that writes is told where. A line about one placement gives the command
+# with that agent's folder (`_ways`). A line about several says this instead, so
+# that no line names a form of the command that the command refuses.
+WHERE = "Add --home PROVIDER=DIR for one folder or --all for every folder."
 # Where a placement stands in a move that is not closed. One wording wherever it is shown.
+# What stands in braces is a command of `_ways`.
 _MOVING: dict[str, tuple[str, str]] = {
     "stopped": (
         "left as it is. Its move to the installed release stopped before the exchange.",
-        f"Go on with {MOVE} or go back with {MOVE} --undo.",
+        "Go on with {move} or go back with {undo}.",
     ),
     "open": (
         "moved to the installed release and not closed yet.",
-        f"Close it with {MOVE} --close or go back with {MOVE} --undo.",
+        "Close it with {close} or go back with {undo}.",
     ),
     "closing": (
         "left as it is. Closing its move stopped half-way.",
-        f"Run {MOVE} --close again.",
+        "Run {close} again.",
     ),
     "undoing": (
         "left as it is. Taking its move back stopped half-way.",
-        f"Run {MOVE} --undo again.",
+        "Run {undo} again.",
     ),
     "conflict": (
         "left as it is. Something else took its place during its move.",
@@ -359,7 +364,7 @@ _UNMOVED: dict[str, tuple[str, str]] = {
     ),
     "skill_move_link": (
         "left as it is. It equals its record, but a link's record cannot prove it is the same link.",
-        f"To move it, run {MOVE} with --accept-links.",
+        "To move it, run {move}.",
     ),
     "skill_pending": (
         "left as it is. An installation from the release was interrupted here.",
@@ -375,11 +380,11 @@ _UNMOVED: dict[str, tuple[str, str]] = {
     ),
     "skill_move_closed": (
         "left as it is. Its move is closed or being closed, so there is no way back.",
-        f"Finish with {MOVE} --close.",
+        "Finish with {close}.",
     ),
     "skill_generation_conflict": (
         "left as it is. Its move began with an earlier release.",
-        f"Go back with {MOVE} --undo, then run {MOVE} again.",
+        "Go back with {undo}, then run {move}.",
     ),
     **{f"skill_move_{phase}": words for phase, words in _MOVING.items()},
 }
@@ -460,6 +465,12 @@ class Parser(argparse.ArgumentParser):
             self.exit(
                 2,
                 "Use harness skills inventory [--json] [--home PROVIDER=DIR] [--release-root DIR --pin SHA256]. [skill_usage]\n",
+            )
+        if self.prog == "harness skills move":
+            self.exit(
+                2,
+                "Use harness skills move [--undo | --close] [--home PROVIDER=DIR | --all] [--skill NAME] "
+                "[--accept-links] [--dry-run] [--json]. A run that writes needs --home or --all, never both. [skill_usage]\n",
             )
         if self.prog == "harness skills new":
             self.exit(
@@ -551,12 +562,18 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
             "1 for a failure."
         ),
     )
-    mover.add_argument(
+    where = mover.add_mutually_exclusive_group()
+    where.add_argument(
         "--home",
         type=_home,
         action="append",
         metavar="PROVIDER=DIR",
-        help="only this skills folder (repeatable)",
+        help="this skills folder (repeatable)",
+    )
+    where.add_argument(
+        "--all",
+        action="store_true",
+        help="every discovered agent skills folder. A run that writes needs this or --home",
     )
     mover.add_argument(
         "--skill", action="append", metavar="NAME", help="only this skill (repeatable)"
@@ -959,6 +976,29 @@ class ReleaseRows:
     open: tuple[int, float | None] = (0, None)
 
 
+def _ways(home: skills.Home) -> dict[str, str]:
+    """The forms of the move for one agent's folder, ready to type.
+
+    The folder is shown from ``$HOME``, in double quotes, so a shell reads it.
+    One that is elsewhere, or holds a sign a shell would read as its own, is
+    left for the reader to fill in.
+    """
+    shown = relativise(home.skills_dir, paths.resolve().roots())
+    name = re.sub(r"[^a-z0-9._-]+", "-", home.provider.lower()).strip("-._")
+    inner = shown.removeprefix("$HOME/")
+    where = (
+        f'--home "{name}={shown}"'
+        if name and inner != shown and not re.search(r"[\"$`\\!\x00-\x1f]", inner)
+        else "--home PROVIDER=DIR"
+    )
+    return {
+        "move": f"{MOVE} --accept-links {where}",
+        "copy": f"{MOVE} {where}",
+        "undo": f"{MOVE} --undo {where}",
+        "close": f"{MOVE} --close {where}",
+    }
+
+
 def open_words(count: int, oldest: float | None, what: str = "placement") -> str:
     """The one sentence for moves that are not closed, without its full stop."""
     since = (
@@ -1021,7 +1061,7 @@ def release_blocked(found: bundle.Reference) -> Refusal:
     )
 
 
-def _left_alone(row: placements.Placement) -> Refusal | None:
+def _left_alone(row: placements.Placement, ways: Mapping[str, str]) -> Refusal | None:
     """Name what an existing placement is when it was not made from a release.
 
     Only the move changes where such a placement comes from. The three
@@ -1029,7 +1069,7 @@ def _left_alone(row: placements.Placement) -> Refusal | None:
     """
     if row.move in placements.UNFINISHED:
         what, fix = _MOVING[row.move]
-        return Refusal(what, fix, f"skill_move_{row.move}", always=True)
+        return Refusal(what, fix.format(**ways), f"skill_move_{row.move}", always=True)
     if (
         row.kind == "missing"
         or row.release_record in placements.EQUAL
@@ -1051,7 +1091,7 @@ def _left_alone(row: placements.Placement) -> Refusal | None:
                     if gone
                     else ", so saved edits there reach agents at once."
                 ),
-                f"Move it to the installed release with {MOVE}.",
+                f"Move it to the installed release with {ways['move']}.",
                 "skill_checkout_link",
             )
         compared = {
@@ -1060,7 +1100,7 @@ def _left_alone(row: placements.Placement) -> Refusal | None:
         }.get(row.match, "")
         return Refusal(
             f"left as it is. It is a copy made from a checkout{compared}.",
-            f"Move it to the installed release with {MOVE}.",
+            f"Move it to the installed release with {ways['copy']}.",
             "skill_checkout_copy",
         )
     return Refusal(
@@ -1141,6 +1181,7 @@ def _release_rows(
     retired: list[tuple[int, str]] = []
     earlier: dict[int, set[str]] = {}
     gone: dict[int, set[str]] = {}
+    ways = [_ways(home) for home in homes]
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
@@ -1154,7 +1195,7 @@ def _release_rows(
                 earlier.setdefault(row.home, set()).add(held.release_id)
             elif row.kind == "missing":
                 gone.setdefault(row.home, set()).add(held.release_id)
-        note = _left_alone(row)
+        note = _left_alone(row, ways[row.home])
         if note is not None:
             notes[row.home, position[row.skill]] = note
     # Counted over every listed placement, a skill the release dropped included.
@@ -1189,7 +1230,7 @@ def _release_rows(
                 (row.home, row.skill),
                 Refusal(
                     "left as it is. Another placement in this agent's folder is in a move that is not closed.",
-                    f"Close it or take it back with {MOVE} first.",
+                    f"Close it with {ways[row.home]['close']} or take it back with {ways[row.home]['undo']} first.",
                     "skill_move_unfinished",
                 ),
             )
@@ -1928,7 +1969,18 @@ def _move(args: argparse.Namespace) -> int:
         refusal = release_blocked(found)
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
+    if not (args.dry_run or args.home or args.all):
+        # A forgotten option must not change every agent's folder in one run.
+        # Refused here, before anything is listed, locked or made.
+        print(
+            "A move that writes must be told where. Pass --home PROVIDER=DIR for one agent's "
+            "skills folder, or --all for every discovered folder. Nothing was changed. "
+            "[skill_move_unchosen]",
+            file=sys.stderr,
+        )
+        return 3
     try:
+        # Without --home: every discovered folder, for --all and for a preview.
         homes = args.home or discover(config.home)
     except InvalidAgentHome as exc:
         print(exc.hint, file=sys.stderr)
@@ -2016,7 +2068,8 @@ def _move(args: argparse.Namespace) -> int:
             )
         for step in outcome.steps:
             print(
-                f"{labels[step.home]} / {scanner.display(step.skill)}  {_step_words(step, direction)}"
+                f"{labels[step.home]} / {scanner.display(step.skill)}  "
+                + _step_words(step, direction, _ways(homes[step.home]))
             )
         if not outcome.steps and not unread:
             print(_NOTHING[direction])
@@ -2024,20 +2077,28 @@ def _move(args: argparse.Namespace) -> int:
             print("Nothing was changed.")
         elif count:
             print(open_words(count, oldest) + ".")
-            print(
-                f"Look at the agent, then close with {MOVE} --close or go back with {MOVE} --undo."
-            )
+            if len(homes) == 1:
+                ways = _ways(homes[0])
+                print(
+                    f"Look at the agent, then close with {ways['close']} or go back with {ways['undo']}."
+                )
+            else:
+                print(
+                    f"Look at the agents, then close with {MOVE} --close or go back with {MOVE} --undo. {WHERE}"
+                )
     if any(step.action == "failed" for step in outcome.steps):
         return 1
     refused = any(step.action == "refused" for step in outcome.steps)
     return 3 if refused or unread else 0
 
 
-def _step_words(step: move.Step, direction: move.Direction) -> str:
+def _step_words(
+    step: move.Step, direction: move.Direction, ways: Mapping[str, str]
+) -> str:
     """What a move did or would do to one placement, and for one it left, the step that settles it."""
     if step.action in ("refused", "failed") and step.reason in _UNMOVED:
         what, fix = _UNMOVED[step.reason]
-        return f"{what} {fix} [{step.reason}]"
+        return f"{what} {fix.format(**ways)} [{step.reason}]"
     if step.action in ("refused", "failed"):
         what, fix, code = link_refusal(
             step.reason,

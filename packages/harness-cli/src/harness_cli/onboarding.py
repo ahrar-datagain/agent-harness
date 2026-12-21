@@ -1053,7 +1053,8 @@ def inspect(
                         "skills.move_open",
                         "you",
                         authoring.open_words(*links.open, "skill placement") + ".",
-                        f"Close with {authoring.MOVE} --close or go back with {authoring.MOVE} --undo.",
+                        f"Close with {authoring.MOVE} --close or go back with {authoring.MOVE} --undo. "
+                        + authoring.WHERE,
                     ),
                 )
             for label in links.retired:

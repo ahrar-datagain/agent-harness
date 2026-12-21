@@ -37,6 +37,11 @@ needs_copy = pytest.mark.skipif(
 )
 REV_A, REV_B = "a" * 40, "b" * 40
 MOVE = "harness skills move"
+WHERE = "Add --home PROVIDER=DIR for one folder or --all for every folder."
+# The forms of the move as a line about one of Claude Code's placements gives them.
+CLAUDE = '--home "claude-code=$HOME/.claude/skills"'
+GO_ON = f"{MOVE} --accept-links {CLAUDE}"
+UNDO, CLOSE = f"{MOVE} --undo {CLAUDE}", f"{MOVE} --close {CLAUDE}"
 WRITERS = [["skills", "install"], ["onboard"], ["doctor", "--fix"]]
 
 
@@ -325,7 +330,7 @@ def test_a_placement_made_from_a_checkout_is_reported_and_left_as_it_is(
         "Claude Code / second  left as it is. It links into a checkout, "
         "so saved edits there reach agents at once."
     )
-    assert link["next"] == f"Move it to the installed release with {MOVE}."
+    assert link["next"] == f"Move it to the installed release with {GO_ON}."
     if sys.platform == "linux":
         copy = row(rows, "Antigravity / second")
         assert copy["state"] == "you" and copy["message"] == (
@@ -338,7 +343,7 @@ def test_a_placement_made_from_a_checkout_is_reported_and_left_as_it_is(
     assert code == 3
     if writer == ["skills", "install"]:
         assert (
-            f"Move it to the installed release with {MOVE}. [skill_checkout_link]"
+            f"Move it to the installed release with {GO_ON}. [skill_checkout_link]"
             in out
         )
         assert "Codex / second  installed" in out
@@ -435,7 +440,10 @@ def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
     with monkeypatch.context() as patch:
         patch.setattr(placing, "publish", stopped_early)
         assert (
-            run(capsys, "skills", "move", "--accept-links", "--skill", "second")[0] == 1
+            run(
+                capsys, "skills", "move", "--accept-links", "--all", "--skill", "second"
+            )[0]
+            == 1
         )
     held = new.read({})
     assert held is not None and held.pending is not None
@@ -450,7 +458,7 @@ def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
         "Claude Code / second  left as it is. Its move to the installed release "
         "stopped before the exchange."
     )
-    assert stopped["next"] == f"Go on with {MOVE} or go back with {MOVE} --undo."
+    assert stopped["next"] == (f"Go on with {GO_ON} or go back with {UNDO}.")
     assert (
         "is in a move that is not closed"
         in row(rows, "Claude Code / example")["message"]
@@ -464,10 +472,7 @@ def test_a_move_that_stopped_half_way_blocks_every_write_in_that_home(
     code, out, _ = run(capsys, *writer)
     assert code == 3
     if writer == ["skills", "install"]:
-        assert (
-            f"Go on with {MOVE} or go back with {MOVE} --undo. [skill_move_stopped]"
-            in out
-        )
+        assert f"Go on with {GO_ON} or go back with {UNDO}. [skill_move_stopped]" in out
     # Nothing in that home or about it changed: the exchange was not finished.
     assert surface(homes["claude"], old_records, new.private) == before
     assert (homes["claude"] / "second").resolve() == Path.cwd() / "skills/second"
