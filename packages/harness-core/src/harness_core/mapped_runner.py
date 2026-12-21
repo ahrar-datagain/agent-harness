@@ -43,6 +43,7 @@ class _Progress:
     warned: bool = False
     executed: set[str] = field(default_factory=set[str])
     pending: bytes = b""
+    workers: dict[str, float] = field(default_factory=dict[str, float])
 
     def consume(self, block: bytes) -> None:
         *frames, self.pending = (self.pending + block).split(b"\n")
@@ -54,6 +55,8 @@ class _Progress:
                 "collection",
                 "collect",
                 "scan",
+                "worker",
+                "worker_done",
                 "setup",
                 "call",
                 "executed",
@@ -63,7 +66,20 @@ class _Progress:
                 raise ValueError("Invalid progress event")
             if phase == "executed":
                 self.executed.add(path)
-            if phase == "scan" or (phase, path) != (self.phase, self.file):
+            if phase == "worker_done":
+                self.workers.pop(path, None)
+            elif phase == "worker" or path in self.workers:
+                # The oldest worker owns the deadline. Progress on another
+                # file cannot keep a stalled worker alive.
+                self.workers.pop(path, None)
+                self.workers[path] = time.monotonic()
+            if self.workers:
+                oldest = next(iter(self.workers))
+                if self.last != self.workers[oldest]:
+                    self.phase, self.file = "worker", oldest
+                    self.last = self.workers[oldest]
+                    self.warned = False
+            elif phase == "scan" or (phase, path) != (self.phase, self.file):
                 self.phase, self.file = phase, path
                 self.last = time.monotonic()
                 self.warned = False
@@ -123,10 +139,6 @@ def run_pytest(
     tests: list[str],
     idle: float,
 ) -> StepResult:
-    """Run one batch in a private process group with an inherited event pipe."""
-    started = time.monotonic()
-    progress = _Progress()
-    output = bytearray()
     env = os.environ.copy()
     plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
     env["PYTHONPATH"] = os.pathsep.join(
@@ -134,9 +146,42 @@ def run_pytest(
     )
     cmd = [*command, "-p", "harness_mapped_pytest", "-q", "--", *tests]
 
+    return _run("pytest-mapped", repo, label, cmd, tests, idle, env)
+
+
+def run_node(
+    repo: Path, label: str, command: list[str], tests: list[str], idle: float
+) -> StepResult:
+    reporter = Path(__file__).with_name("_verify_plugins") / "node_progress.mjs"
+    cmd = [
+        *command,
+        "--test-reporter=spec",
+        "--test-reporter-destination=stdout",
+        f"--test-reporter={reporter.as_uri()}",
+        "--test-reporter-destination=stderr",
+        "--",
+        *tests,
+    ]
+    return _run("node-test", repo, label, cmd, tests, idle, os.environ.copy())
+
+
+def _run(
+    name: str,
+    repo: Path,
+    label: str,
+    cmd: list[str],
+    tests: list[str],
+    idle: float,
+    env: dict[str, str],
+) -> StepResult:
+    """Run one batch in a private process group with an inherited event pipe."""
+    started = time.monotonic()
+    progress = _Progress()
+    output = bytearray()
+
     def result(status: Status, message: str = "") -> StepResult:
         return StepResult(
-            "pytest-mapped",
+            name,
             label,
             status,
             round((time.monotonic() - started) * 1000, 1),
@@ -187,7 +232,7 @@ def run_pytest(
             "Runner did not report completion.\n" + output.decode(errors="replace"),
         )
     # Pytest exits 5 when the entire selection is empty after filtering.
-    if child.returncode not in (0, 5):
+    if child.returncode and not (name == "pytest-mapped" and child.returncode == 5):
         return result("failed")
     missing = set(tests) - progress.executed
     if missing or child.returncode == 5:

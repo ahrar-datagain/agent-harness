@@ -236,7 +236,7 @@ def verify_changed(
         if cached is not None and all(
             step.get("idle_seconds") == policy.test_idle_seconds
             for step in cached["steps"]
-            if step.get("name") == "pytest-mapped"
+            if step.get("name") in ("pytest-mapped", "node-test")
         ):
             duration_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             telemetry.record(
@@ -283,12 +283,13 @@ def verify_changed(
         name: str, repo: Path, cmd: list[str], tests: list[str]
     ) -> StepResult:
         def run() -> StepResult:
-            if name == "pytest-mapped":
-                label = repo.name if repo == ws else repo.relative_to(ws).as_posix()
-                return mapped_runner.run_pytest(
-                    repo, label, cmd, tests, policy.test_idle_seconds
-                )
-            return _run_step(name, repo, ws, [*cmd, *tests])
+            label = repo.name if repo == ws else repo.relative_to(ws).as_posix()
+            run_tests = (
+                mapped_runner.run_pytest
+                if name == "pytest-mapped"
+                else mapped_runner.run_node
+            )
+            return run_tests(repo, label, cmd, tests, policy.test_idle_seconds)
 
         res = run()
         if (

@@ -48,3 +48,12 @@ the outcome. The process exit code describes the whole invocation.
 Usage errors return 2. A child process exiting with code 124 alone does not
 establish that the supervisor timed it out. A failed, incomplete or timed-out
 attempt invalidates an earlier successful receipt for the same selection.
+
+## Node test files
+
+Native Node tests run together in one invocation. The event reporter follows
+each active file worker independently. A busy file cannot keep a stalled
+sibling alive. Only an executed test supplies evidence. Skipped and todo
+cases do not. Unsupported runtimes that never report completion or per-file
+execution leave the selection unverified. The ordinary spec reporter still
+supplies test diagnostics.
