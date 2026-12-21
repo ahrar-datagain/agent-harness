@@ -166,6 +166,9 @@ def test_one_agent(
     assert len(done["changes"]) == 1
     assert check(done, "skills.link")["state"] == "ok"
     target = home / folder / "example"
+    assert (
+        "immediately live" in check(done, "skills.link")["message"]
+    ) == target.is_symlink()
     if sys.platform == "linux" and binary in ("agy", "antigravity"):
         assert not target.is_symlink() and target.is_dir()
         assert (target / "SKILL.md").read_bytes() == (

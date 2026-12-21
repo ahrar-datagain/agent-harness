@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
 
@@ -25,7 +26,11 @@ def _init_git(repo: Path) -> None:
 
 
 @pytest.fixture
-def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def isolated_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_install: Callable[[Path, str], Path],
+) -> Path:
     base = tmp_path / "home"
     base.mkdir()
     for key in list(os.environ):
@@ -35,6 +40,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             monkeypatch.delenv(key)
     monkeypatch.setenv("HOME", str(base))
     monkeypatch.setenv("T3CODE_THREAD_ID", "cli-thread-1")
+    hook_install(base, "runtime")
     return base
 
 

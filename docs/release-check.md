@@ -38,3 +38,26 @@ unchecked. Built-in checks still run.
 Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
+## Refresh installed hooks
+
+After installing verified wheels in their durable environment and switching the
+stable launcher, run these checks as the owner of the provider settings.
+
+```sh
+"$HOME/.local/bin/harness" doctor --fix
+"$HOME/.local/bin/harness" doctor --json
+```
+
+Check the output for each provider where you previously enabled Radar, scale
+or compaction. Doctor uses ownership receipts to re-register those families.
+An absent family stays off. A changed or unowned entry requires inspection.
+Run the matching status command for each opted-in provider, for example
+`harness radar hooks status --agent codex`, `harness scale status --agent codex`
+or `harness compact status --agent claude`. Confirm that current Codex commands
+and their positions are unchanged. Only the provider can confirm trust.
+Open a fresh session to load changed settings.
+
+Keep the temporary build and test installation separate from this step.
+When doctor reports skill links into the development checkout, saved changes
+to those skills can reach running agents immediately. Hook repair leaves the
+skill installation method alone.

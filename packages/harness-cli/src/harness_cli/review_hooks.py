@@ -1,18 +1,23 @@
 """Install owned workflow hooks while preserving unrelated handlers and provider trust."""
 
 import argparse
+import io
 import os
 import shlex
 import sys
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
+from harness_core import compact as compact_core
 from harness_core import paths, radar, scale
 from harness_core.guard import codex, settings
 
+from . import hooks
 from .discovery import agent_home, locations
 from .guard import AGENTS, PROBLEMS, recovery_order
+from .probes import Check
 
 Feature = Literal["scale", "ux", "radar"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
@@ -71,6 +76,55 @@ def entry(
     )
 
 
+def installed_runtime(home: Path, family: str) -> tuple[str, str]:
+    """The stable user launcher selects the venv. Keep its lexical Python path."""
+    launcher = (home / ".local/bin/harness").resolve(strict=True)
+    python = launcher.with_name("python")
+    if (
+        not launcher.is_file()
+        or not os.access(launcher, os.X_OK)
+        or not python.is_file()
+        or not os.access(python, os.X_OK)
+    ):
+        raise ValueError("interpreter_missing")
+    prefix = launcher.parent.parent
+    libraries = list((prefix / "lib").glob("python*/site-packages"))
+    if len(libraries) != 1:
+        raise ValueError("runtime_unavailable")
+    library = libraries[0]
+    module = library / "harness_core" / (family + ".py")
+    if (
+        not module.is_file()
+        or module.resolve() != module
+        or not os.access(module, os.R_OK)
+    ):
+        raise ValueError("module_missing")
+    return str(python), str(library)
+
+
+def bind(
+    spec: settings.Registration, runtime: tuple[str, str] | None
+) -> settings.Registration:
+    """Bind the installer's freshly built template. Never interpret a stored command."""
+    if runtime:
+        group = spec.entry
+        handler = group["hooks"][0] if "hooks" in group else group
+        header, body = handler["command"].split("\nexec ", 1)
+        argv = shlex.split(body)
+        argv[0], argv[6] = runtime
+        if not all(arg.isprintable() for arg in argv):
+            raise ValueError
+        handler["command"] = header + "\nexec " + shlex.join(argv)
+    return spec
+
+
+def events_for(feature: Feature, acp: bool) -> tuple[str, ...]:
+    if feature == "radar":
+        return radar.ACP_EVENTS if acp else radar.EVENTS
+    events = scale.ACP_EVENTS if acp else scale.EVENTS
+    return (*events, "PreToolUse") if feature == "ux" else events
+
+
 def for_home(
     feature: Feature,
     build: Builder,
@@ -85,17 +139,14 @@ def for_home(
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
     preview = action == "show" or dry
-    events = (
-        (radar.ACP_EVENTS if acp else radar.EVENTS)
-        if feature == "radar"
-        else (scale.ACP_EVENTS if acp else scale.EVENTS)
+    events = events_for(feature, acp)
+    runtime = (
+        None if remove or feature == "ux" else installed_runtime(config.home, feature)
     )
-    if feature == "ux":
-        events = (*events, "PreToolUse")
     order = tuple(reversed(events)) if remove else events
 
     def plan(event: str) -> settings.Change:
-        spec = build(event, root, is_codex, acp)
+        spec = bind(build(event, root, is_codex, acp), runtime)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
     # Refuse a foreign edit in any group before making the first change.
@@ -115,7 +166,7 @@ def for_home(
                 label = "would refresh ownership receipt only"
             print(ev, label)
             if not remove:
-                spec = build(ev, root, is_codex, acp)
+                spec = bind(build(ev, root, is_codex, acp), runtime)
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
     if action in ("add", "remove"):
@@ -153,7 +204,7 @@ def for_home(
     ]
     ready = len(rows) == len(order)
     for ev in order:
-        spec = build(ev, root, True, False).entry
+        spec = bind(build(ev, root, True, False), runtime).entry
         matches = [
             row for row in rows if row.get("command") == spec["hooks"][0]["command"]
         ]
@@ -242,3 +293,167 @@ def manage(
             )
             good = False
     return 0 if good and visited else 3
+
+
+def _runtime_check(
+    config: paths.HarnessPaths,
+    target: hooks.Destination,
+    family: Literal["radar", "scale", "compact"],
+    repair: bool,
+) -> tuple[Check, bool]:
+    from . import compact
+
+    binary, path, label = target
+    acp = binary == "antigravity"
+    root = config.state / family
+    code = f"hooks.{family}.{binary}.runtime"
+    name = f"{label} {family}"
+    cli = '"$HOME/.local/bin/harness" '
+    command = cli + ("radar hooks" if family == "radar" else family)
+    fix = cli + "doctor --fix" if acp else command + " add --agent " + binary
+    show = command + " show --agent " + binary
+    changed = False
+    try:
+        runtime = installed_runtime(config.home, family)
+    except (OSError, ValueError) as error:
+        reason = str(error) if isinstance(error, ValueError) else "launcher_missing"
+        return Check(
+            "agents",
+            code,
+            "unknown",
+            f"{name} {reason}.",
+            "Restore the installed runtime, then run " + fix,
+        ), False
+    try:
+        conf = compact.load(root) if family == "compact" else {}
+        events = compact_core.EVENTS if family == "compact" else events_for(family, acp)
+
+        def plan(event: str) -> settings.Change:
+            if family == "compact":
+                spec = compact.entry(
+                    event, root, conf, (path.parent / "projects").resolve()
+                )
+            else:
+                spec = entry(family, event, root, binary == "codex", acp)
+            return settings.plan(path, root / event, registration=bind(spec, runtime))
+
+        plans = {ev: plan(ev) for ev in events}
+        if not any(c.existing or c.planned_stage for c in plans.values()):
+            return Check(
+                "agents", code, "you", f"{name} unexpected registration location.", show
+            ), False
+        if any(c.disabled or c.status == "moved" for c in plans.values()) or (
+            family == "compact" and (root / "disabled").exists()
+        ):
+            return Check(
+                "agents", code, "you", f"{name} disabled or moved.", show
+            ), False
+        problems = [
+            ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
+        ]
+        if problems and repair:
+            with redirect_stdout(io.StringIO()):
+                if family == "compact":
+                    good = compact.for_home(config, path, "add", False, conf)
+                else:
+
+                    def build(
+                        ev: str, state: Path, is_codex: bool, acp: bool
+                    ) -> settings.Registration:
+                        return entry(cast(Feature, family), ev, state, is_codex, acp)
+
+                    good = for_home(family, build, config, path, "add", False, acp=acp)
+            plans = {ev: plan(ev) for ev in events}
+            changed = any(plans[ev].status == "current" for ev in problems)
+            if not good or runtime != installed_runtime(config.home, family):
+                return Check(
+                    "agents",
+                    code,
+                    "you",
+                    f"{name} re-registration or provider verification incomplete.",
+                    command + " status --agent " + binary,
+                ), changed
+            problems = [
+                ev
+                for ev, c in plans.items()
+                if c.status != "current" or c.planned_stage
+            ]
+        if problems:
+            return Check(
+                "agents",
+                code,
+                "fix",
+                f"{name} missing, interrupted or wrong installed interpreter/module for {', '.join(problems)}.",
+                fix,
+            ), changed
+        return Check(
+            "agents",
+            code,
+            "ok",
+            f"{name} {len(events)} installed runtime entries verified.",
+        ), changed
+    except PROBLEMS:
+        return Check(
+            "agents",
+            code,
+            "you",
+            f"{name} edited, duplicated or ownership unverified.",
+            show,
+        ), changed
+
+
+def inspect_runtime_hooks(
+    config: paths.HarnessPaths, *, repair: bool = False
+) -> tuple[list[Check], list[str]]:
+    """Inspect opted-in homes only. Registration verification does not grant provider trust."""
+    checks: list[Check] = []
+    changes: list[str] = []
+    try:
+        homes = hooks.destinations(config)
+    except PROBLEMS:
+        return [
+            Check(
+                "agents",
+                "hooks.discovery",
+                "unknown",
+                "Cannot inspect hook homes.",
+                "Check the configured provider directories.",
+            )
+        ], []
+    for target in homes:
+        if target.provider == "antigravity" and not target.name.startswith(
+            "T3 Antigravity "
+        ):
+            continue
+        if not os.path.lexists(target.path):
+            continue
+        try:
+            if target.path.is_symlink() or not target.path.is_file():
+                raise ValueError
+            text = target.path.read_text(encoding="utf-8-sig")
+        except PROBLEMS:
+            checks.append(
+                Check(
+                    "agents",
+                    "hooks.settings",
+                    "unknown",
+                    f"{target.name} settings unreadable.",
+                    "Review the provider settings file.",
+                )
+            )
+            continue
+        for family in ("radar", "scale", "compact"):
+            if family == "compact" and target.provider != "claude":
+                continue
+            if (
+                f"agent-harness-{family}-" not in text
+                and f"from harness_core.{family} import hook" not in text
+            ):
+                continue
+            check, changed = _runtime_check(config, target, family, repair)
+            checks.append(check)
+            if changed:
+                changes.append(
+                    f"Re-registered {target.name} {family} hooks with the installed runtime."
+                )
+    return checks, changes

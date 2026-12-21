@@ -27,7 +27,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.scan import Scanner
 from harness_core.skills import manifest, tree, validation
 
-from . import guard, hooks, rules, t3_sync, ticket_hooks
+from . import guard, hooks, review_hooks, rules, t3_sync, ticket_hooks
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import Check, agent_checks, git_checks, t3_check
@@ -732,6 +732,16 @@ def inspect(
                 # installer diagnosis only while the same link still needs work.
                 if failures and item.state == "fix":
                     item = failures.get(path, item)
+                if (
+                    item.state == "ok"
+                    and path.is_symlink()
+                    and path.resolve().is_relative_to(root / "skills")
+                ):
+                    item = replace(
+                        item,
+                        message=item.message
+                        + " This link points into the checkout. Saved edits are immediately live.",
+                    )
                 result.checks.append(item)
         except OSError, HarnessError:
             result.failed = True
@@ -876,6 +886,12 @@ def run(command: str, argv: Sequence[str]) -> int:
     changes.extend(ticket_repairs)
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
+    if command == "doctor":
+        runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(
+            cfg, repair=fix_mode
+        )
+        result.checks.extend(runtime_checks)
+        changes.extend(runtime_changes)
     if workspace_path is not None:
         if fix_mode:
             gc_rep = gc.cleanup_worktrees_and_branches(

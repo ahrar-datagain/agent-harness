@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,11 @@ SESSION = "sample-session-secret"
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hook_install: Callable[[Path, str], Path],
+) -> Path:
     for key in list(os.environ):
         if key.startswith(("XDG_", "CODEX_", "CLAUDE_", "T3CODE_", "ANTIGRAVITY_")):
             monkeypatch.delenv(key)
@@ -30,6 +35,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     for name in (".claude", ".codex"):
         (tmp_path / name).mkdir()
+    hook_install(tmp_path, "runtime")
     return tmp_path
 
 
@@ -234,7 +240,7 @@ def test_managed_hooks_cycle_and_recovery(
     assert (
         not config.exists()
         and claude.read_bytes() == old
-        and not (home / ".local").exists()
+        and not (home / ".local/state").exists()
     )
     assert "requires trust review" in call(capsys, "add", 3)
     installed = claude.read_bytes(), config.read_bytes()

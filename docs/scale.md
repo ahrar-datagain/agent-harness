@@ -26,21 +26,20 @@ A new edit still invalidates the previous acknowledgement ticket.
 
 ## Set up the optional reminders
 
-Use the [harness environment](../CONTRIBUTING.md#set-up). Open each agent
-once to create its settings directory. Run in the harness checkout.
+Use the [installed runtime](release-check.md#refresh-installed-hooks). Open each agent once to create its settings directory.
 
 ```sh
-uv run harness scale show
-uv run harness scale add --dry-run
+"$HOME/.local/bin/harness" scale show
+"$HOME/.local/bin/harness" scale add --dry-run
 ```
 
 Read the commands and approve the destinations before installation. They
 run the harness interpreter in isolated mode with site packages disabled.
-Keep the checkout and interpreter in place. Only use a trusted installation.
+Keep the installed wheel environment in place. The stable launcher selects the interpreter and module directory.
 
 ```sh
-uv run harness scale add
-uv run harness scale status
+"$HOME/.local/bin/harness" scale add
+"$HOME/.local/bin/harness" scale status
 ```
 
 Use `--agent claude`, `--agent codex` or `--agent antigravity` to select a
@@ -108,8 +107,8 @@ unavailable, incomplete or unverified. Read all provider results.
 To remove only the managed entries run
 
 ```sh
-uv run harness scale remove --dry-run
-uv run harness scale remove
+"$HOME/.local/bin/harness" scale remove --dry-run
+"$HOME/.local/bin/harness" scale remove
 ```
 
 Existing neighboring commands are preserved. A Codex group may be left

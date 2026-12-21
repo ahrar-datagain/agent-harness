@@ -13,6 +13,7 @@ from typing import Any, cast
 from harness_core import compact, files, paths
 from harness_core.guard import settings
 
+from . import review_hooks
 from .discovery import agent_home
 from .guard import PROBLEMS, recovery_order
 
@@ -103,11 +104,12 @@ def for_home(
     root = config.state / "compact"
     projects = Path(os.path.realpath(path.parent / "projects"))
     remove = action == "remove"
+    runtime = None if remove else review_hooks.installed_runtime(config.home, "compact")
     preview = action == "show" or dry
     order = tuple(reversed(compact.EVENTS)) if remove else compact.EVENTS
 
     def plan(event: str) -> settings.Change:
-        spec = entry(event, root, conf, projects)
+        spec = review_hooks.bind(entry(event, root, conf, projects), runtime)
         return settings.plan(path, root / event, remove=remove, registration=spec)
 
     # Refuse a foreign edit in any group before making the first change.
@@ -127,7 +129,7 @@ def for_home(
                 label = "would refresh ownership receipt only"
             print(ev, label)
             if not remove:
-                spec = entry(ev, root, conf, projects)
+                spec = review_hooks.bind(entry(ev, root, conf, projects), runtime)
                 print(settings.compact({spec.container: {ev: [spec.entry]}}))
         return True
     if action in ("add", "remove"):

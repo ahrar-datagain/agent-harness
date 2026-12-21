@@ -88,7 +88,7 @@ from notice to application and independent verification.
 The optional workspace hooks restore context and can pause edits on stale work.
 Lead terms default to 24 hours. An accepted handover keeps existing job identities.
 
-Choose each separately. Run `uv run` commands in the harness folder.
+Choose each separately. Run `uv run` commands in the harness folder. After a wheel installation, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks) through the installed launcher.
 For project commands, [put the command on your path](docs/protect-a-repository.md) and open your project.
 
 | What you get | Start here | Guide |
@@ -100,9 +100,9 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
-| Get local scale reminders after relevant prompts, edits and session recovery. | `uv run harness scale show` | [Scale checks and hooks](docs/scale.md) |
+| Get local scale reminders after relevant prompts, edits and session recovery. | `"$HOME/.local/bin/harness" scale show` | [Scale checks and hooks](docs/scale.md) |
 | Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Workflow UX and evidence](docs/ux.md) |
-| Keep working state across compactions and get advice at logical points. | `uv run harness compact show` | [Compaction checkpoints](docs/compact.md) |
+| Keep working state across compactions and get advice at logical points. | `"$HOME/.local/bin/harness" compact show` | [Compaction checkpoints](docs/compact.md) |
 | Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Approve and record local tests on committed files. | `harness project propose` | [Project setup](docs/project.md) and [checks and status](docs/checks.md) |
