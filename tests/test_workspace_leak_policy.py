@@ -1,0 +1,352 @@
+"""Private names are a workspace decision. Secret rules remain mandatory."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import harness_cli
+from harness_core import paths
+
+NAME = "Quasarpetal"
+ALLOW = '[leak]\nprivate_names = "allow"\n'
+SUMMARY = "leak private_names=allow allowed_matches="
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=test@example.com",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for key in (
+        "HOME",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    monkeypatch.setenv("CODEX_THREAD_ID", "test-policy")
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    deny = paths.resolve().leak_denylist
+    deny.parent.mkdir(parents=True)
+    deny.write_text(f"{NAME}\nre:protected[0-9]+\n")
+    root = tmp_path / "workspace" / "api"
+    root.mkdir(parents=True)
+    git(root, "init", "-q", "-b", "main")
+    (root / "note.txt").write_text("ordinary\n")
+    git(root, "add", "--", "note.txt")
+    git(root, "commit", "-qm", "base")
+    (root / "note.txt").write_text(NAME + "\n")
+    return root
+
+
+def test_private_names_are_scoped(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["land-check", "--workspace", str(repo), "note.txt", "--json"]
+    assert harness_cli.main(args) == 3
+    assert (
+        json.loads(capsys.readouterr().out)["leak_hits"][0]["pattern"] == "denylist:L1"
+    )
+    config = repo / ".harness.toml"
+    config.write_text(ALLOW)
+    assert harness_cli.main(args) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["leak_hits"] == []
+    assert out.err == SUMMARY + "1\n"
+    config.unlink()
+    assert harness_cli.main(args) == 3
+
+
+@pytest.mark.parametrize(
+    "config", ["", "[leak]", '[leak]\nprivate_names="block"', "[review]"]
+)
+def test_missing_or_block(
+    repo: Path, capsys: pytest.CaptureFixture[str], config: str
+) -> None:
+    (repo / ".harness.toml").write_text(config)
+    assert (
+        harness_cli.main(["land", "check", "--workspace", str(repo), "note.txt"]) == 3
+    )
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("config", "field"),
+    [
+        ('[leak]\nprivate_names = "hidden-unsafe"', "key=leak.private_names"),
+        ("[leak]\nprivate_names = true", "key=leak.private_names"),
+        ("[leak]\nprivate_names = []", "key=leak.private_names"),
+        ("leak = 1", "key=leak"),
+        (ALLOW + "secrets = false", "key=leak.secrets"),
+        (ALLOW + "[hidden-unsafe", "line=3"),
+    ],
+)
+def test_bad_policy_is_value_free(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config: str,
+    field: str,
+) -> None:
+    monkeypatch.chdir(repo)
+    (repo / ".harness.toml").write_text(config)
+    for args in (
+        ["land-check", "--workspace", str(repo), "note.txt"],
+        ["leak", "scan", "--tree"],
+    ):
+        assert harness_cli.main(args) == 1
+        out = capsys.readouterr()
+        assert "file=.harness.toml" in out.err and field in out.err
+        assert "hidden-unsafe" not in out.err and not out.out
+
+
+def test_unreadable_or_linked_policy_is_not_absent(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = repo / ".harness.toml"
+    config.symlink_to("missing")
+    assert harness_cli.main(["land-check", "--workspace", str(repo), "note.txt"]) == 1
+    assert "workspace_policy_unreadable" in capsys.readouterr().err
+    config.unlink()
+    config.write_bytes(b"[leak]\n\xff")
+    assert harness_cli.main(["land-check", "--workspace", str(repo), "note.txt"]) == 1
+    assert "line=2" in capsys.readouterr().err
+
+
+def test_only_literal_hits_are_allowed(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / ".harness.toml").write_text(ALLOW)
+    token = "gh" + "p_" + "abcXYZ123" * 4
+    paths.resolve().leak_denylist.write_text(f"{NAME}\nre:protected[0-9]+\n{token}\n")
+    args = ["land", "check", "--workspace", str(repo), "note.txt", "--json"]
+    (repo / "note.txt").write_text(f"{NAME}\nprotected12\n{token}\n")
+    assert harness_cli.main(args) == 3
+    out = capsys.readouterr()
+    assert out.err == SUMMARY + "2\n"
+    assert {hit["pattern"] for hit in json.loads(out.out)["leak_hits"]} == {
+        "denylist:L2",
+        "token.github",
+    }
+    assert NAME not in out.out and token not in out.out
+    (repo / "note.txt").write_text("ordinary")
+    assert harness_cli.main(args) == 0
+    assert capsys.readouterr().err == SUMMARY + "0\n"
+
+
+def test_linked_folder_and_child(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core import workspace_policy
+
+    policy = repo.parent / ".harness.toml"
+    policy.write_text(ALLOW)
+    sibling = repo.parent / "ui"
+    sibling.mkdir()
+    git(sibling, "init", "-q", "-b", "main")
+    git(sibling, "commit", "-qm", "base", "--allow-empty")
+    task = tmp_path / "linked" / "task"
+    task.mkdir(parents=True)
+    for root in (repo, sibling):
+        git(root, "worktree", "add", "--detach", str(task / root.name))
+    child = task / repo.name
+    (child / "src" / "nested").mkdir(parents=True)
+    (child / "note.txt").write_text(NAME)
+    (sibling / ".harness.toml").write_text("[leak]\nprivate_names='block'")
+    for ws in (task, child, child / "src" / "nested", repo):
+        assert workspace_policy.discover_policy(ws) == policy
+        assert workspace_policy.load_section(ws, "leak") == {"private_names": "allow"}
+    for ws, rel in ((task, "api/note.txt"), (child, "note.txt")):
+        assert harness_cli.main(["land-check", "--workspace", str(ws), rel]) == 0
+        assert capsys.readouterr().err == SUMMARY + "1\n"
+
+
+def test_landing_uses_destination_policy(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "switch", "-qc", "candidate")
+    config = repo / ".harness.toml"
+    config.write_text(ALLOW)
+    git(repo, "add", "--", "note.txt", ".harness.toml")
+    git(repo, "commit", "-qm", "candidate")
+    git(repo, "switch", "-q", "main")
+    args = ["land", "candidate", "--into", "main", "--workspace", str(repo), "--json"]
+    assert harness_cli.main(args) == 3
+    assert json.loads(capsys.readouterr().out)["leak_hits"]
+    config.write_text(ALLOW)
+    assert harness_cli.main(args) == 0
+    out = capsys.readouterr()
+    assert out.err == SUMMARY + "1\n"
+    assert not json.loads(out.out)["applied"]
+
+
+def test_consult_and_work(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / ".harness.toml").write_text(ALLOW)
+    scope = ["--workspace", str(repo), "--json"]
+    assert harness_cli.main(["consult", *scope, "note.txt", "--context", NAME]) == 0
+    out = capsys.readouterr()
+    packet = json.loads(out.out)
+    assert packet["delegate_task"]["task"] and packet["dispatch_id"]
+    assert len(out.err.splitlines()) == 1 and int(out.err.removeprefix(SUMMARY)) >= 2
+    assert (
+        harness_cli.main(
+            ["work", "start", *scope, "--offline", "--files", "note.txt", NAME]
+        )
+        == 0
+    )
+    out = capsys.readouterr()
+    wid = json.loads(out.out)["item"]["id"]
+    assert out.err == SUMMARY + "1\n"
+    for action, opts in (("submit", ["--no-comment"]), ("handoff", [])):
+        assert harness_cli.main(["work", action, *scope, wid, *opts]) == 0
+        out = capsys.readouterr()
+        assert json.loads(out.out)["ok"]
+        assert int(out.err.removeprefix(SUMMARY)) > 0
+
+
+def test_product_scan_and_protected_boundaries(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_core.leak import registration
+    from harness_core.leak.repository import Repository
+
+    monkeypatch.chdir(repo)
+    config = repo / ".harness.toml"
+    config.write_text(ALLOW)
+    git(repo, "add", "--", "note.txt")
+    args = ["leak", "scan", "--staged"]
+    for _ in range(2):  # Cold and warm cache both count name-bearing blobs.
+        assert harness_cli.main(args) == 0
+        assert capsys.readouterr().err == SUMMARY + "1\n"
+    config.unlink()
+    assert harness_cli.main(args) == 3
+    assert "denylist:L1" in capsys.readouterr().out
+    config.write_text(ALLOW)
+    for path in (
+        "packages/harness-cli/pyproject.toml",
+        "packages/harness-core/pyproject.toml",
+        "skills/manifest.json",
+    ):
+        (repo / path).parent.mkdir(parents=True)
+        (repo / path).touch()
+    assert harness_cli.main(args) == 3
+    assert not capsys.readouterr().err
+    (repo / "skills/manifest.json").unlink()
+    registered = Repository.current()
+    registration.private(registered).mkdir(mode=0o700, exist_ok=True)
+    registration.save(registered, registration.State())
+    assert harness_cli.main(args) == 3
+    assert not capsys.readouterr().err
+    assert harness_cli.main(["leak", "_hook", "commit-msg", "note.txt"]) == 3
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", [1, 1000])
+def test_constant_policy_reads(repo: Path, size: int) -> None:
+    import sqlite3
+    import tomllib
+    from unittest.mock import patch
+
+    from harness_cli import private_list
+    from harness_core import leak
+
+    (repo / ".harness.toml").write_text(ALLOW)
+    inputs = [f"file-{i}" for i in range(size)]
+    for rel in inputs:
+        (repo / rel).write_text(NAME)
+    with (
+        patch.object(tomllib, "load", wraps=tomllib.load) as policy,
+        patch.object(leak.Denylist, "load", wraps=leak.Denylist.load) as private,
+        patch.object(sqlite3, "connect", side_effect=AssertionError) as sql,
+        patch.object(subprocess, "Popen", side_effect=AssertionError) as external,
+    ):
+        scan = private_list.WorkspaceScan()
+        rules = scan.ruleset(repo)
+        assert leak.scan_tree(rules, repo, paths=inputs).ok
+        assert scan.allowed_matches == size
+        assert leak.scan_text(rules, (NAME + "\n") * size).ok
+        assert scan.allowed_matches == size * 2
+        assert policy.call_count == private.call_count == 1
+        assert sql.call_count == external.call_count == 0
+
+
+def test_sibling_isolation_and_cache_key(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from harness_cli import private_list
+    from harness_core import leak
+
+    other = repo.parent / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    (repo / ".harness.toml").write_text(ALLOW)
+    monkeypatch.chdir(repo)
+    baseline = leak.Ruleset.local(leak.Denylist.load(paths.resolve().leak_denylist))
+
+    def check(root: Path) -> tuple[bool, int | None, bool]:
+        scan = private_list.WorkspaceScan()
+        rules = scan.ruleset(root)
+        result = leak.scan_text(rules, NAME)
+        return result.ok, scan.allowed_matches, rules.hash == baseline.hash
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(check, [repo, other])) == [
+            (True, 1, False),
+            (False, None, True),
+        ]
+
+
+def test_queued_work_rechecks_policy(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import patch
+
+    from harness_core import colophon_tickets as tickets
+
+    policy = repo / ".harness.toml"
+    policy.write_text(ALLOW)
+    args = ["work", "--workspace", str(repo), "--json", "--project", "DEMO"]
+    assert harness_cli.main([*args, "start", "--offline", NAME]) == 0
+    assert capsys.readouterr().err == SUMMARY + "1\n"
+    online = tickets.ColophonStatus(True, True, True, workspace_id="demo")
+    with (
+        patch.object(tickets, "whoami", return_value=online),
+        patch.object(tickets, "list_projects", return_value=[]),
+        patch.object(tickets, "list_issues", return_value=[]),
+        patch.object(
+            tickets,
+            "_run_colophon",
+            return_value=subprocess.CompletedProcess(["colophon"], 0, stdout="DEMO-1"),
+        ) as send,
+    ):
+        policy.unlink()
+        assert harness_cli.main([*args, "sync"]) == 3
+        assert "leak" in capsys.readouterr().out
+        send.assert_not_called()
+        policy.write_text(ALLOW)
+        assert harness_cli.main([*args, "sync"]) == 0
+        assert capsys.readouterr().err == SUMMARY + "1\n"
+        assert harness_cli.main([*args, "sync"]) == 0
+        assert capsys.readouterr().err == SUMMARY + "0\n"
+        send.assert_called_once()

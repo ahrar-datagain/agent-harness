@@ -54,6 +54,32 @@ This lets you use your own project's name inside the project. Read the
 preview first. Run `protect` again after changing the list.
 An uncommitted edit cannot grant itself that allowance.
 
+### Private workspace checks
+
+Workspace checks block names on the local list by default. When a private
+workspace is allowed to share those names in reviews, handoffs and tickets,
+its maintainer can set this in the workspace's `.harness.toml`.
+
+```toml
+[leak]
+private_names = "allow"
+```
+
+To allow a name in a private workspace, list it as a literal. Regular
+expressions (`re:`), secret and credential checks still apply. Set
+`private_names = "block"` or remove the key to restore the default.
+
+The setting applies to `land-check`, `land`, `consult`, `work start`,
+`submit`, `land`, `done`, `sync`, `handoff` and an explicit `leak scan`
+in an unprotected product repository. A landing reads the destination
+workspace's policy. Linked checkouts can inherit their original container's
+policy. An invalid setting stops the check.
+
+In allow mode, stderr includes `leak private_names=allow allowed_matches=N`,
+even with `--json`. The count includes all scanning passes, so a name in a
+file and the resulting review brief can count more than once. Installed Git
+protection, strict repository scans, CI and release checks are unchanged.
+
 ## Try it in a disposable repository
 
 After putting `harness` on your path, run this whole block in a shell.

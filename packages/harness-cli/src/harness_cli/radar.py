@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import gc, leak, paths, radar, sensors, verify
+from harness_core import gc, paths, radar, sensors, verify
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -326,7 +326,8 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
-def run_land_check(argv: Sequence[str]) -> int:
+@private_list.with_report
+def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness land-check",
         description="Pre-landing safety check for path-scoped commits with Tree-SHA receipt reuse.",
@@ -369,8 +370,7 @@ def run_land_check(argv: Sequence[str]) -> int:
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     actor = radar.current_actor()
-    private, _notice = private_list.read(None, required=False)
-    ruleset = leak.Ruleset.local(private)
+    ruleset = scan.ruleset(ws)
     report = radar.land_check(
         config,
         ws,

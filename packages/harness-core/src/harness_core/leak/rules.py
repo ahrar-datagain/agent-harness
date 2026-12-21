@@ -16,6 +16,7 @@ import hashlib
 import os
 import pwd
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Literal, Self, final
 
@@ -64,6 +65,8 @@ class Ruleset:
     """Build with `Ruleset.local` or `Ruleset.ci`. ``hash`` keys the scan cache; it is private state, never printed."""
 
     __slots__ = (
+        "_allowed_literals",
+        "_on_allowed_literal",
         "_allow",
         "_automaton",
         "_ci_lengths",
@@ -90,6 +93,7 @@ class Ruleset:
         denylist: Denylist | None,
         sealed: SealedDenylist | None,
         salt: Salt | None,
+        on_allowed_literal: Callable[[], None] | None = None,
     ) -> None:
         unknown = classes - ALL_CLASSES
         if unknown:
@@ -101,6 +105,8 @@ class Ruleset:
         ) and DENYLIST_CLASS not in classes:
             raise LeakError("leak_denylist_class_off", rule="G.1")
         self.mode: Mode = mode
+        self._on_allowed_literal = on_allowed_literal
+        self._allowed_literals: frozenset[str] = frozenset()
         self._has_denylist = denylist is not None or (
             sealed is not None and salt is not None
         )
@@ -159,6 +165,13 @@ class Ruleset:
             self._regexes = tuple(
                 (f"denylist:L{line}", rx) for line, rx in denylist.regexes()
             )
+            if on_allowed_literal is not None:
+                # Literal and regex line IDs share the same prefix. Only the
+                # former are private names, even if both match the same span.
+                self._allowed_literals = frozenset(
+                    pid for profiles in self._local_profiles for pid, _ in profiles
+                )
+                parts.append("private_names=allow")
             parts.append(
                 "literals="
                 + repr(
@@ -207,10 +220,19 @@ class Ruleset:
         *,
         allow_binary: AllowBinary | None = None,
         classes: frozenset[str] = STRICT,
+        on_allowed_literal: Callable[[], None] | None = None,
     ) -> Self:
         """The local ruleset: built-ins of ``classes`` plus the plaintext deny-list (sub-tokens, n-grams, substrings and
         ``re:`` entries)."""
-        return cls("local", classes, allow_binary, denylist, None, None)
+        return cls(
+            "local", classes, allow_binary, denylist, None, None, on_allowed_literal
+        )
+
+    def allow_literal(self, pattern_id: str) -> bool:
+        if self._on_allowed_literal is None or pattern_id not in self._allowed_literals:
+            return False
+        self._on_allowed_literal()
+        return True
 
     @classmethod
     def ci(

@@ -14,7 +14,6 @@ from harness_core import (
     context_pack,
     evals_api,
     land,
-    leak,
     locks,
     paths,
     radar,
@@ -879,7 +878,8 @@ def run_migration(argv: Sequence[str]) -> int:
     return 0
 
 
-def run_land(argv: Sequence[str]) -> int:
+@private_list.with_report
+def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     # Support `harness land check [paths...]` as a clean alias for `harness land-check`.
     args_list = list(argv)
     if args_list and args_list[0] == "check":
@@ -1030,8 +1030,7 @@ def run_land(argv: Sequence[str]) -> int:
     if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
         cli.error("--keep and --cleanup require --apply")
     actor = radar.current_actor()
-    private, _notice = private_list.read(None, required=False)
-    ruleset = leak.Ruleset.local(private)
+    ruleset = scan.ruleset(ws)
 
     report = land.land_branch(
         config,
@@ -1187,7 +1186,8 @@ def run_land(argv: Sequence[str]) -> int:
     return 0 if report["ok"] else 3
 
 
-def run_work(argv: Sequence[str]) -> int:
+@private_list.with_report
+def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace", dest="sub_workspace", type=Path, default=None
@@ -1501,8 +1501,11 @@ def run_work(argv: Sequence[str]) -> int:
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     actor = radar.current_actor()
     action = opts.action or "status"
-    private, _notice = private_list.read(None, required=False)
-    ruleset = leak.Ruleset.local(private)
+    ruleset = (
+        scan.ruleset(ws)
+        if action in ("start", "submit", "land", "done", "sync", "handoff")
+        else None
+    )
 
     if action == "config":
         saved = work.configure(
@@ -2044,7 +2047,8 @@ def run_routes(argv: Sequence[str]) -> int:
     return 0
 
 
-def run_consult(argv: Sequence[str]) -> int:
+@private_list.with_report
+def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness consult",
         description="Pick an opposite-provider reviewer target (`delegate_task` JSON) and emit an architecture-grounded, context-rich review or second-opinion brief.",
@@ -2188,8 +2192,7 @@ def run_consult(argv: Sequence[str]) -> int:
         )
     extra_context = "\n\n".join(p for p in extra_context_parts if p)
 
-    private, _notice = private_list.read(None, required=False)
-    ruleset = leak.Ruleset.local(private)
+    ruleset = scan.ruleset(ws)
     packet = consult.build_consult_packet(
         config,
         ws,

@@ -130,7 +130,12 @@ def _client_report(rules: leak.Ruleset) -> bool:
 
 
 def _review(
-    repo: Repository, state: hooks.State, *, record: bool = False, notice: bool = False
+    repo: Repository,
+    state: hooks.State,
+    *,
+    record: bool = False,
+    notice: bool = False,
+    scan: private_list.WorkspaceScan | None = None,
 ) -> Review:
     private, note = private_list.read()
     if notice and note:
@@ -139,11 +144,14 @@ def _review(
     allowed = None
     if state.strict:
         allowed = leak.AllowBinary.parse(repo.committed_policy())
-    rs = leak.Ruleset.local(
-        private,
-        classes=leak.STRICT if state.strict else leak.PRODUCT,
-        allow_binary=allowed,
-    )
+    if scan is not None and not state.strict:
+        rs = scan.ruleset(repo.root, private=private, classes=leak.PRODUCT)
+    else:
+        rs = leak.Ruleset.local(
+            private,
+            classes=leak.STRICT if state.strict else leak.PRODUCT,
+            allow_binary=allowed,
+        )
     current = repo.identity()
     token = state.identity_token(current)
     if record:
@@ -491,10 +499,17 @@ def _show(
     return 3 if blocking else 0
 
 
-def _check(repo: Repository, args: argparse.Namespace) -> int:
-    state = hooks.load(repo) or hooks.State()
-    check = _review(repo, state)
-    records = state.evidence()
+@private_list.with_report
+def _check(
+    scan: private_list.WorkspaceScan, repo: Repository, args: argparse.Namespace
+) -> int:
+    state = hooks.load(repo)
+    check = _review(
+        repo,
+        state or hooks.State(),
+        scan=None if state or hooks.included(repo) else scan,
+    )
+    records = check.state.evidence()
     if args.tree:
         leak.scan_tree(
             check.rules, repo.root, paths=repo.tree_paths(), evidence=records
@@ -587,6 +602,10 @@ def run(argv: Sequence[str]) -> int:
             return 0
         return _decision(repo, args.ids, approve=args.action == "approve")
     except (HarnessError, OSError, UnicodeError) as error:
+        if isinstance(error, HarnessError) and error.code.startswith(
+            "workspace_policy_"
+        ):
+            raise
         if (
             isinstance(error, leak.LeakError)
             and error.code == "leak_allow_binary_bad_line"

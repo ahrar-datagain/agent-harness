@@ -1,7 +1,11 @@
 """The optional local list shared by authoring and repository checks."""
 
 import os
+import sys
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
+from typing import Concatenate
 
 from harness_core import leak, paths
 
@@ -29,3 +33,52 @@ def read(
             leak.Denylist.empty(),
             f"Add one term per line to {location()}. Built-in secret checks still run.",
         )
+
+
+class WorkspaceScan:
+    """One local policy decision and match counter per CLI invocation."""
+
+    def __init__(self) -> None:
+        self.allowed_matches: int | None = None
+
+    def _count(self) -> None:
+        assert self.allowed_matches is not None
+        self.allowed_matches += 1
+
+    def ruleset(
+        self,
+        workspace: Path,
+        *,
+        private: leak.Denylist | None = None,
+        classes: frozenset[str] = leak.STRICT,
+    ) -> leak.Ruleset:
+        from harness_core import workspace_policy
+
+        allow = workspace_policy.allow_private_names(workspace)
+        if private is None:
+            private, _ = read()
+        if allow:
+            self.allowed_matches = 0
+        return leak.Ruleset.local(
+            private, classes=classes, on_allowed_literal=self._count if allow else None
+        )
+
+
+def with_report[**P](
+    command: Callable[Concatenate[WorkspaceScan, P], int],
+) -> Callable[P, int]:
+    """Report even on early returns and failures, without changing JSON stdout."""
+
+    @wraps(command)
+    def run(*args: P.args, **kwargs: P.kwargs) -> int:
+        scan = WorkspaceScan()
+        try:
+            return command(scan, *args, **kwargs)
+        finally:
+            if scan.allowed_matches is not None:
+                print(
+                    f"leak private_names=allow allowed_matches={scan.allowed_matches}",
+                    file=sys.stderr,
+                )
+
+    return run

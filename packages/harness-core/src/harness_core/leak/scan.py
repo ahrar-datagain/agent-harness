@@ -383,6 +383,10 @@ class Scanner:
             suffix, line, col, pid = item
             if covered and pid.startswith("scan."):
                 continue
+            # Keep matches in the sink for path redaction and clean-blob
+            # cache eligibility. Count them only once per emitted finding.
+            if self.rs.allow_literal(pid):
+                continue
             hit = Hit(self.display(prefix + suffix), line, col, pid)
             self._hits.add(hit)
             if self.evidence is not None:
