@@ -235,3 +235,25 @@ def test_verify_policy_preflight(tmp_path: Path) -> None:
     with pytest.raises(HarnessError) as error:
         workspace_policy.validate(tmp_path)
     assert error.value.detail["key"] == "verify.unknown"
+
+
+def test_skipped_cli_explains_how_to_continue_without_test_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import harness_cli
+
+    repo = _project(tmp_path, monkeypatch)
+    (repo / "worker.py").write_text("value = 1\n")
+    (repo / "test_worker.py").write_text(
+        "import pytest\n\n\ndef test_contract():\n    pytest.skip()\n"
+    )
+    args = ["verify", "--workspace", str(repo), "worker.py"]
+    assert harness_cli.main(args) == 3
+    message = capsys.readouterr().out
+    assert "test_worker.py" in message and "skipped or deselected" in message
+    assert "rerun where the test is enabled" in message
+    assert "--no-tests for checks without test proof" in message
+    assert harness_cli.main([*args, "--no-tests", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "untested" and not report["receipt"]["run_tests"]
+    assert not receipts.receipt_has_executed_tests(report["receipt"])

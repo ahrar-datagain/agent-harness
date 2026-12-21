@@ -437,6 +437,8 @@ def _run(
         return result(
             "unverified",
             f"No test ran for {min(missing) if missing else tests[0]}: "
-            "no cases collected or all cases skipped or deselected.",
+            "no cases collected or all cases skipped or deselected. "
+            "Check collection and filters, or rerun where the test is enabled. "
+            "Use --no-tests for checks without test proof.",
         )
     return result("passed")
