@@ -58,6 +58,39 @@ def native_markers(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str
     )
 
 
+def is_native_child() -> bool:
+    conversation = os.getenv("ANTIGRAVITY_CONVERSATION_ID")
+    return any(
+        os.getenv(key)
+        for key in (
+            "CLAUDE_CODE_AGENT_ID",
+            "CLAUDE_CODE_SUBAGENT_ID",
+            "CODEX_SUBAGENT_ID",
+        )
+    ) or bool(
+        conversation and conversation != os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+    )
+
+
+def direct_pairings(actor: Actor) -> dict[str, str]:
+    """Only direct CLI observations made by one known root provider can pair."""
+    if (
+        not actor.steerable
+        or actor.thread_id != os.getenv("T3CODE_THREAD_ID")
+        or is_native_child()
+    ):
+        return {}
+    markers = native_markers()
+    if {_NATIVE[key] for key, _ in markers} != {actor.provider}:
+        return {}
+    observed = actor_ids(actor)
+    return {
+        value: key
+        for key, value in markers
+        if value in observed and value != actor.thread_id
+    }
+
+
 def current_actor(
     env: Mapping[str, str] | None = None, *, session_id: object = None
 ) -> Actor:

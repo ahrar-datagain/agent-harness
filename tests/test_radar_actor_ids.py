@@ -222,6 +222,7 @@ def test_alias_release_constant_statements(
     actor = radar.current_actor()
     native = radar.Actor("session", "codex", False)
     radar.claim_paths(aliases, repo, native, ["warmup"])
+    radar.remember_message_target(aliases, repo, actor)
     radar.release_paths(aliases, repo, "session")
     connect = sqlite3.connect
     totals: list[tuple[int, int, int]] = []

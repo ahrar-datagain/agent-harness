@@ -276,3 +276,156 @@ def test_shadow_lookup_is_scoped_indexed_and_read_only(
         monkeypatch.delenv("T3CODE_ENVIRONMENT_ID")
         monkeypatch.setenv("CODEX_HOME", "other")
         assert not radar.shadow_links(db, {"native"}, now=10)
+
+
+def test_contact_requires_one_live_direct_pairing(
+    isolated: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import watchdog
+
+    ws = tmp_path / "project"
+    ws.mkdir()
+    with monkeypatch.context() as cli:
+        cli.setenv("T3CODE_THREAD_ID", "host")
+        cli.setenv("CODEX_THREAD_ID", "native")
+        cli.setenv("CODEX_SESSION_ID", "session")
+        radar.remember_message_target(isolated, ws, radar.current_actor(), now=10)
+        cli.setenv("CODEX_THREAD_ID", "sibling")
+        cli.delenv("CODEX_SESSION_ID")
+        radar.remember_message_target(isolated, ws, radar.current_actor(), now=10)
+        radar.claim_paths(isolated, ws, radar.current_actor(), ["host.txt"], now=10)
+
+    for tid in ("native", "session", "sibling"):
+        radar.claim_paths(
+            isolated, ws, radar.current_actor(session_id=tid), ["note.md"], now=11
+        )
+
+    def contacts(now: int) -> dict[str, str]:
+        return {
+            r.thread_id: r.message_thread_id
+            for r in radar.active_claims(isolated, ws, now=now)[0]
+        }
+
+    assert contacts(12) == {
+        "native": "host",
+        "session": "host",
+        "sibling": "host",
+        "host": "",
+    }
+    assert contacts(10 + radar.DEFAULT_LEASE_MINUTES * 60)["native"] == ""
+    other = tmp_path / "other"
+    other.mkdir()
+    with radar.open_db(isolated, other) as conn:
+        assert not radar.shadow_links(conn, {"native"}, now=12)
+    native = radar.current_actor(session_id="native")
+    assert radar.actor_ids(native) == {"native"}
+    assert radar.release_thread_everywhere(isolated, native) == 1
+    assert set(contacts(12)) == {"session", "sibling", "host"}
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "other-host")
+    monkeypatch.setenv("CODEX_THREAD_ID", "sibling")
+    radar.remember_message_target(isolated, ws, radar.current_actor(), now=13)
+    assert contacts(14)["sibling"] == ""
+    snapshot = radar.snapshot(isolated, ws, now=14, include_scratch=False)
+    assert "no known contact" in radar.format_radar_text(snapshot)
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    monkeypatch.delenv("CODEX_THREAD_ID")
+    with radar.open_db(isolated, ws, write=True) as db:
+        db.execute("UPDATE actor_links SET expires_at=4102444800")
+    radar.context(
+        "PostToolUse",
+        {
+            "hook_event_name": "PostToolUse",
+            "session_id": "session",
+            "cwd": str(ws),
+            "tool_name": "Read",
+        },
+        isolated.state / "radar",
+        config=isolated,
+    )
+    slot = files.read_state(watchdog.thread_slot(isolated, "session"))
+    assert isinstance(slot, dict) and slot["identity_shadow"] == {"matched": 1}
+    assert not watchdog.thread_slot(isolated, "host").exists()
+
+
+@pytest.mark.parametrize("kind", ["child", "mixed", "unclassified", "anonymous"])
+def test_untrusted_or_child_pairing_is_ignored(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    ws = tmp_path / "project"
+    ws.mkdir()
+    monkeypatch.setenv("T3CODE_THREAD_ID", "host")
+    if kind in {"child", "mixed"}:
+        monkeypatch.setenv("CODEX_THREAD_ID", "native")
+        monkeypatch.setenv(
+            "CODEX_SUBAGENT_ID" if kind == "child" else "CLAUDE_CODE_SESSION_ID",
+            "child",
+        )
+    elif kind == "unclassified":
+        monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "native")
+    radar.remember_message_target(
+        isolated, ws, radar.current_actor(session_id="native")
+    )
+    with radar.open_db(isolated, ws) as conn:
+        assert conn is None
+
+
+@pytest.mark.parametrize("expiry", ["claim", "prune", "gc"])
+def test_claim_expiry_removes_legacy_contact(
+    isolated: paths.HarnessPaths, tmp_path: Path, expiry: str
+) -> None:
+    from harness_core.gc import _prune_one_radar_db  # pyright: ignore[reportPrivateUsage]
+    from harness_core.radar import _db_path  # pyright: ignore[reportPrivateUsage]
+
+    ws = tmp_path / "project"
+    ws.mkdir()
+    radar.claim_paths(
+        isolated, ws, radar.current_actor(session_id="old"), ["old.md"], now=1
+    )
+    with radar.open_db(isolated, ws, write=True) as db:
+        db.execute("INSERT INTO meta VALUES('contact:old','host')")
+    if expiry == "claim":
+        radar.claim_paths(
+            isolated, ws, radar.current_actor(session_id="new"), ["new.md"], now=99999
+        )
+    elif expiry == "prune":
+        assert radar.prune_expired(isolated, ws, now=99999) == 1
+    else:
+        assert _prune_one_radar_db(_db_path(isolated, ws), now=99999, apply=True) == 1
+    with radar.open_db(isolated, ws) as db:
+        assert not db.execute(
+            "SELECT key FROM meta WHERE key GLOB 'contact:*'"
+        ).fetchall()
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"],
+)
+def test_scoped_pairing_expires_and_cannot_grant_host_authority(
+    isolated: paths.HarnessPaths,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    marker: str,
+) -> None:
+    ws = tmp_path / "project"
+    ws.mkdir()
+    with monkeypatch.context() as cli:
+        cli.setenv("T3CODE_THREAD_ID", "host")
+        cli.setenv(marker, "hook")
+        if marker == "ANTIGRAVITY_CONVERSATION_ID":
+            cli.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "hook")
+        radar.remember_message_target(isolated, ws, radar.current_actor(), now=2)
+    with radar.open_db(isolated, ws, write=True) as db:
+        assert radar.shadow_links(db, {"hook"}, now=3) == {"hook": ("matched", "host")}
+        db.execute("UPDATE actor_links SET source='legacy'")
+        assert radar.shadow_links(db, {"hook"}, now=3) == {"hook": ("conflict", "")}
+        db.execute("UPDATE actor_links SET source='cli'")
+    assert radar.actor_ids(radar.current_actor(session_id="hook")) == {"hook"}
+    assert radar.owner_ids("host") == {"host"}
+    radar.prune_expired(isolated, ws, now=2 + radar.DEFAULT_LEASE_MINUTES * 60)
+    with radar.open_db(isolated, ws) as db:
+        assert not db.execute("SELECT native_id FROM actor_links").fetchall()

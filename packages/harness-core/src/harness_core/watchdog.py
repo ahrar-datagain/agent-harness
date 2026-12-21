@@ -285,6 +285,7 @@ def record_tool_event(
     target: str,
     failed: bool,
     now: int | None = None,
+    shadow: str = "",
 ) -> str:
     """Update per-thread watchdog state (<2ms) and return a 2-line advisory nudge if triggered."""
     if not tool_name:
@@ -295,6 +296,16 @@ def record_tool_event(
     clean_target = " ".join(target.split()).strip()[:120]
     try:
         with locked_slot(config, actor, ts) as (slot, cur):
+            if shadow:
+                raw_counts = cur.setdefault("identity_shadow", {})
+                counts = cast(dict[str, int], raw_counts)
+                if (
+                    not isinstance(raw_counts, dict)
+                    or type(counts.get(shadow, 0)) is not int
+                ):
+                    _warning(HarnessError("radar_shadow_invalid"))
+                else:
+                    counts[shadow] = counts.get(shadow, 0) + 1
             echo = (
                 observe(cur, kind="edit", ts=ts, workspace_id=ws_id)
                 if tool_name in _EDIT_TOOLS and actor.provider != "shell"

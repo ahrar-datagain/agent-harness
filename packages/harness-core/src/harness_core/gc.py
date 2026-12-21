@@ -190,21 +190,19 @@ def _prune_one_radar_db(db_path: Path, *, now: int, apply: bool) -> int:
             cutoff = now - int(cfg["lease_minutes"]) * 60
             if apply:
                 conn.execute("BEGIN IMMEDIATE")
-                cur = conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,))
-                conn.execute(
-                    "DELETE FROM threads WHERE updated_at < ? "
-                    "AND thread_id NOT IN (SELECT DISTINCT thread_id FROM claims)",
-                    (cutoff,),
-                )
+                removed = radar.prune_claim_rows(conn, cutoff=cutoff, gc_at=now)
                 conn.execute("COMMIT")
-                return cur.rowcount
+                return removed
             row = conn.execute(
                 "SELECT COUNT(*) FROM claims WHERE updated_at < ?", (cutoff,)
             ).fetchone()
             return int(row[0]) if row else 0
         finally:
             conn.close()
-    except sqlite3.Error, OSError:
+    except (sqlite3.Error, OSError) as exc:
+        from harness_core.errors import render
+
+        print("warning radar GC " + render(exc), file=sys.stderr)
         return 0
 
 

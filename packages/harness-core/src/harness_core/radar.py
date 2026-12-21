@@ -29,7 +29,7 @@ from harness_core import files, paths
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
-from harness_core.actor import link_scopes
+from harness_core.actor import direct_pairings, is_native_child, link_scope, link_scopes
 from harness_core.actor import owner_ids as owner_ids
 from harness_core.actor import owns_thread as owns_thread
 from harness_core.errors import HarnessError
@@ -195,20 +195,53 @@ def shadow_links(
     return results
 
 
-def remember_message_target(
-    config: paths.HarnessPaths, workspace: Path, actor: Actor
+def _observe_pairings(
+    db: sqlite3.Connection,
+    actor: Actor,
+    native: dict[str, str],
+    now: int,
+    lease_minutes: int,
 ) -> None:
-    """Attach the CLI's observed host ID to existing native claims for peer contact only."""
-    native = actor_ids(actor) - {actor.thread_id}
-    if not actor.steerable or not native or not _db_path(config, workspace).is_file():
-        return
-    with open_db(config, workspace, write=True) as db:
-        db.execute(
-            """INSERT OR REPLACE INTO meta(key,value)
-            SELECT 'contact:' || value, ? FROM json_each(?) j
-            WHERE EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value)""",
-            (actor.thread_id, json.dumps(sorted(native))),
-        )
+    ensure_actor_links(db)
+    # A conflict stays unresolved for the whole lease. Recency alone cannot
+    # choose a host. Never consume a previously learned link as fresh evidence.
+    db.execute(
+        """INSERT INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
+           SELECT key,?,?,value,?,?,?,'cli' FROM json_each(?) WHERE true
+           ON CONFLICT(native_id,scope) DO UPDATE SET
+           conflict=actor_links.expires_at>excluded.observed_at AND
+                    (actor_links.conflict OR actor_links.host_id!=excluded.host_id),
+           generation=actor_links.generation+(actor_links.expires_at<=excluded.observed_at),
+           host_id=excluded.host_id,kind=excluded.kind,observed_at=excluded.observed_at,
+           expires_at=excluded.expires_at,source=excluded.source""",
+        (
+            link_scope(actor.provider),
+            actor.provider,
+            actor.thread_id,
+            now,
+            now + lease_minutes * 60,
+            json.dumps(native),
+        ),
+    )
+    db.execute("DELETE FROM actor_links WHERE expires_at<=?", (now,))
+
+
+def remember_message_target(
+    config: paths.HarnessPaths, workspace: Path, actor: Actor, *, now: int | None = None
+) -> None:
+    """Observe a routing hint on a mutating command, even before the first claim."""
+    native = direct_pairings(actor)
+    if native:
+        with open_db(config, workspace, write=True) as db:
+            cfg = effective_settings(db)
+            if cfg["enabled"]:
+                _observe_pairings(
+                    db,
+                    actor,
+                    native,
+                    int(time.time()) if now is None else now,
+                    cfg["lease_minutes"],
+                )
 
 
 def _main_repo_from_gitdir(repo: Path) -> Path | None:
@@ -707,14 +740,11 @@ def claim_paths(
                     ),
                 ),
             )
-        cutoff = ts - int(cfg["lease_minutes"]) * 60
+        if source == "manual" and cfg["enabled"] and (native := direct_pairings(actor)):
+            _observe_pairings(conn, actor, native, ts, cfg["lease_minutes"])
         payload = json.dumps(normalized)
-        conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,))
-        conn.execute(
-            "DELETE FROM threads WHERE updated_at < ? "
-            "AND thread_id NOT IN (SELECT DISTINCT thread_id FROM claims)",
-            (cutoff,),
-        )
+        cutoff = ts - int(cfg["lease_minutes"]) * 60
+        prune_claim_rows(conn, cutoff=cutoff)
         conn.execute(
             """INSERT INTO threads(thread_id, provider, goal, updated_at)
                VALUES(?, ?, ?, ?)
@@ -806,6 +836,26 @@ def _release_claims(
         return cur.rowcount
 
 
+def prune_claim_rows(
+    conn: sqlite3.Connection, *, cutoff: int, gc_at: int | None = None
+) -> int:
+    """Expire claims and legacy contacts together. Only maintenance scans orphans."""
+    removed = conn.execute(
+        "DELETE FROM claims WHERE updated_at < ?", (cutoff,)
+    ).rowcount
+    if removed or gc_at is not None:
+        conn.execute("""DELETE FROM meta WHERE key GLOB 'contact:*'
+            AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=substr(meta.key,9))""")
+    conn.execute(
+        "DELETE FROM threads WHERE updated_at < ? "
+        "AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=threads.thread_id)",
+        (cutoff,),
+    )
+    if gc_at is not None and conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
+        conn.execute("DELETE FROM actor_links WHERE expires_at<=?", (gc_at,))
+    return removed
+
+
 def prune_expired(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -820,15 +870,7 @@ def prune_expired(
         assert conn is not None
         cfg = effective_settings(conn)
         cutoff = ts - int(cfg["lease_minutes"]) * 60
-        cur = conn.execute("DELETE FROM claims WHERE updated_at < ?", (cutoff,))
-        conn.execute("""DELETE FROM meta WHERE key GLOB 'contact:*'
-            AND NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=substr(meta.key,9))""")
-        conn.execute(
-            "DELETE FROM threads WHERE updated_at < ? "
-            "AND thread_id NOT IN (SELECT DISTINCT thread_id FROM claims)",
-            (cutoff,),
-        )
-        return cur.rowcount
+        return prune_claim_rows(conn, cutoff=cutoff, gc_at=ts)
 
 
 def active_claims(
@@ -838,7 +880,7 @@ def active_claims(
     now: int | None = None,
     include_expired: bool = False,
 ) -> tuple[list[ClaimRecord], dict[str, Any]]:
-    """Read all unexpired claims for workspace in a single SQL statement."""
+    """Read claims, then look up visible contact hints in one batch per workspace."""
     ws = workspace.resolve()
     ts = int(time.time()) if now is None else now
     with open_db(config, ws, write=False) as conn:
@@ -847,14 +889,14 @@ def active_claims(
             return [], cfg
         cutoff = ts - int(cfg["lease_minutes"]) * 60
         rows = conn.execute(
-            """SELECT c.*, t.provider, t.goal, m.value AS message_thread_id
+            """SELECT c.*, t.provider, t.goal
                FROM claims c
                JOIN threads t ON t.thread_id = c.thread_id
-               LEFT JOIN meta m ON m.key='contact:' || c.thread_id
                WHERE c.updated_at >= ?
                ORDER BY c.updated_at DESC, c.path, c.thread_id""",
             (0 if include_expired else cutoff,),
         ).fetchall()
+        hints = shadow_links(conn, {r["thread_id"] for r in rows}, now=ts)
     return [
         ClaimRecord(
             path=str(r["path"]),
@@ -865,7 +907,7 @@ def active_claims(
             claimed_at=int(r["claimed_at"]),
             updated_at=int(r["updated_at"]),
             checkout=str(r["checkout"]) if "checkout" in r.keys() else "",
-            message_thread_id=str(r["message_thread_id"] or ""),
+            message_thread_id=hints.get(r["thread_id"], ("", ""))[1],
         )
         for r in rows
     ], cfg
@@ -1247,7 +1289,7 @@ def snapshot(
             {
                 "thread_id": tid,
                 "actor_ref": actor_ref(tid),
-                "message_thread_id": latest.message_thread_id or tid,
+                "message_thread_id": latest.message_thread_id or None,
                 "is_self": self_thread is not None and tid in own_ids,
                 "provider": latest.provider,
                 "goal": latest.goal,
@@ -1424,6 +1466,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
             tag = " [you]" if t["is_self"] else ""
             if t.get("message_thread_id") and t["message_thread_id"] != t["thread_id"]:
                 tag += f" [message {t['message_thread_id']}]"
+            elif not t.get("message_thread_id"):
+                tag += " [no known contact]"
             goal = f" — {t['goal']}" if t["goal"] else ""
             preview = ", ".join(t["paths"][:4])
             extra = f" (+{len(t['paths']) - 4} more)" if len(t["paths"]) > 4 else ""
@@ -2406,6 +2450,18 @@ def _session_end_hygiene(config: paths.HarnessPaths, workspace: Path) -> None:
         pass
 
 
+def _shadow_status(conn: sqlite3.Connection | None, actor: Actor) -> str:
+    """Compare without changing hook routing or passing contact IDs to the watchdog."""
+    from harness_core.errors import render
+
+    try:
+        found = shadow_links(conn, {actor.thread_id}, now=int(time.time()))
+        return found.get(actor.thread_id, ("missing", ""))[0]
+    except sqlite3.Error as exc:
+        print("warning radar shadow " + render(exc), file=sys.stderr)
+        return "unavailable"
+
+
 def context(
     event: str,
     data: dict[str, Any],
@@ -2433,10 +2489,30 @@ def context(
         _session_end_hygiene(cfg, ws)
         return ""
 
+    paths_list = edited_paths(data) if event == "PostToolUse" else []
+    target_ws = ws
+    if paths_list and (first := Path(paths_list[0])).is_absolute():
+        target_ws = resolve_workspace(first.parent, config=cfg)
+    probe = (
+        event == "PostToolUse"
+        and not actor.steerable
+        and actor.provider != "shell"
+        and not data.get("agent_id")
+        and not is_native_child()
+    )
     with open_db(cfg, ws, write=False) as conn:
         ws_settings = effective_settings(conn)
         if not ws_settings["enabled"]:
             return ""
+        shadow = _shadow_status(conn, actor) if probe and target_ws == ws else ""
+    target_settings = ws_settings
+    if target_ws != ws:
+        with open_db(cfg, target_ws, write=False) as target_conn:
+            target_settings = effective_settings(target_conn)
+            if not target_settings["enabled"]:
+                return ""
+            if probe:
+                shadow = _shadow_status(target_conn, actor)
 
     if event == "SessionStart":
         from harness_core import watchdog as watchdog_mod
@@ -2468,16 +2544,8 @@ def context(
 
     from harness_core import watchdog as watchdog_mod
 
-    paths_list = edited_paths(data)
     tool_name = str(data.get("tool_name") or "")
     failed = _tool_failed(data)
-
-    # Resolve target workspace early when an explicit absolute path was edited.
-    target_ws = ws
-    if paths_list:
-        first = Path(paths_list[0])
-        if first.is_absolute():
-            target_ws = resolve_workspace(first.parent, config=cfg)
 
     watchdog_text = watchdog_mod.record_tool_event(
         cfg,
@@ -2486,6 +2554,7 @@ def context(
         tool_name=tool_name,
         target=_watchdog_target(target_ws, data, paths_list),
         failed=failed,
+        shadow=shadow,
     )
 
     if failed:
@@ -2530,12 +2599,6 @@ def context(
             return watchdog_text
     # Explicit edits already resolved their own workspace before the watchdog.
     # The shell fallback returns only paths relative to ws.
-    target_settings = ws_settings
-    if target_ws != ws:
-        with open_db(cfg, target_ws, write=False) as target_conn:
-            target_settings = effective_settings(target_conn)
-            if not target_settings["enabled"]:
-                return ""
     claimed, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
     collision_text = _format_collision_hint(collisions) if collisions else ""
 
