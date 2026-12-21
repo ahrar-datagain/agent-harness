@@ -16,6 +16,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import sys
 import time
 from pathlib import Path
 from typing import Any, Final, cast
@@ -23,6 +24,7 @@ from typing import Any, Final, cast
 from harness_core import files, parity, paths, radar, telemetry, watchdog
 from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
+from harness_core.skills import tree
 
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
 _RULE_MAX_LINES: Final = 250
@@ -75,52 +77,70 @@ def _scan_stale_git_locks(
     workspace: Path, *, now: float, min_age_s: int = _SAFE_LOCK_AGE_S
 ) -> list[dict[str, Any]]:
     locks: list[dict[str, Any]] = []
-    for repo in radar.discover_repos(workspace):
+    for repo in radar.discover_repos(parity.checked_workspace(workspace)):
         git_dir = repo / ".git"
         if not git_dir.is_dir():
             continue
-        try:
-            entries = sorted(os.scandir(git_dir), key=lambda e: e.name)
-        except OSError:
-            continue
-        for entry in entries:
-            m = _T3_LOCK_RE.match(entry.name)
-            if not m:
-                continue
-            try:
-                st = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            pid = int(m.group(1))
-            age_h = max(0.0, (now - st.st_mtime) / 3600.0)
-            alive = _pid_alive(pid)
-            locks.append(
-                {
-                    "path": entry.path,
-                    "repo": repo.name,
-                    "pid": pid,
-                    "pid_alive": alive,
-                    "age_hours": round(age_h, 1),
-                    "safe_to_remove": (not alive) and (now - st.st_mtime) >= min_age_s,
-                }
-            )
+        with tree.directory(git_dir) as fd:
+            for name in sorted(os.listdir(fd)):
+                match = _T3_LOCK_RE.fullmatch(name)
+                if not match:
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                pid = int(match.group(1))
+                alive = _pid_alive(pid)
+                regular = stat.S_ISREG(info.st_mode)
+                locks.append(
+                    {
+                        "path": str(git_dir / name),
+                        "repo": repo.name,
+                        "pid": pid,
+                        "pid_alive": alive,
+                        "age_hours": round(max(0.0, (now - info.st_mtime) / 3600.0), 1),
+                        "identity": tree.key(info),
+                        "safe_to_remove": regular
+                        and not alive
+                        and now - info.st_mtime >= min_age_s,
+                        "reason": "" if regular else "symlink or non-regular lock",
+                    }
+                )
     return locks
+
+
+def _remove_lock(lock: dict[str, Any]) -> bool:
+    path = parity.checked_path(Path(lock["path"]))
+    with tree.directory(path.parent) as fd:
+        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or tree.key(info) != lock["identity"]
+            or _pid_alive(lock["pid"])
+        ):
+            return False
+        os.unlink(path.name, dir_fd=fd)
+    return True
 
 
 def clean_dead_git_locks(
     workspace: Path, *, min_age_s: int = 3600, now: float | None = None
 ) -> int:
-    """Safely remove dead-PID `.git/index.t3-refresh-*.lock` files older than min_age_s."""
+    """Session-end cleanup never follows an alias or removes a replaced lock."""
     ts = time.time() if now is None else now
     removed = 0
-    for item in _scan_stale_git_locks(workspace, now=ts, min_age_s=min_age_s):
-        if not item["safe_to_remove"]:
-            continue
-        try:
-            Path(str(item["path"])).unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            continue
+    try:
+        for item in _scan_stale_git_locks(workspace, now=ts, min_age_s=min_age_s):
+            if item["safe_to_remove"] and _remove_lock(item):
+                removed += 1
+    except parity.UnsafeCheckout as exc:
+        print(parity.describe(exc.issue()), file=sys.stderr)
+    except (OSError, HarnessError) as exc:
+        print(
+            f"Skipped unsafe Git lock cleanup ({type(exc).__name__}). Run harness gc for details.",
+            file=sys.stderr,
+        )
     return removed
 
 
@@ -136,7 +156,7 @@ def _scan_rule_bloat(workspace: Path) -> list[dict[str, Any]]:
     for folder in [ws, *radar.discover_repos(ws)]:
         for name in ("AGENTS.md", "CLAUDE.md"):
             cand = folder / name
-            if cand.is_file() and cand not in candidates:
+            if not cand.is_symlink() and cand.is_file() and cand not in candidates:
                 candidates.append(cand)
     for path in candidates:
         try:
@@ -215,23 +235,25 @@ def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
 
 def _remove_task_folder(folder: Path) -> bool:
     """Only unlink symlinks in a verified task container. Never recurse."""
-    with os.scandir(folder) as entries:
-        names: list[str] = []
-        for entry in entries:
-            if not entry.is_symlink():
-                return False
-            names.append(entry.name)
-    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    parity.checked_path(folder)
+    with tree.directory(folder.parent) as parent, tree.directory(folder) as fd:
+        names = os.listdir(fd)
+        if any(
+            not stat.S_ISLNK(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode)
+            for n in names
+        ):
+            return False
         for name in names:
             if not stat.S_ISLNK(
                 os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
             ):
                 return False
             os.unlink(name, dir_fd=fd)
-    finally:
-        os.close(fd)
-    folder.rmdir()
+        if not os.path.samestat(
+            os.fstat(fd), os.stat(folder.name, dir_fd=parent, follow_symlinks=False)
+        ):
+            return False
+        os.rmdir(folder.name, dir_fd=parent)
     return True
 
 
@@ -251,8 +273,7 @@ def cleanup_worktrees_and_branches(
 ) -> dict[str, Any]:
     """General repairs require line ancestry. Apply can also prove one exact integrated source."""
     cfg = config or paths.resolve()
-    ws = radar.canonical_workspace(workspace)
-    snap = snapshot or parity.leftovers_snapshot(cfg, ws)
+    snap = snapshot or parity.leftovers_snapshot(cfg, workspace)
     report: dict[str, Any] = {
         "applied": apply,
         "stale_worktrees": [],
@@ -265,7 +286,28 @@ def cleanup_worktrees_and_branches(
         "skipped_folders": [],
     }
     folders: set[Path] = set()
-    target = only_repo.resolve() if only_repo else None
+    report["issues"] = [
+        i for i in snap["issues"] if i["code"] == "parity_unsafe_checkout"
+    ]
+    if report["issues"]:
+        return report
+    try:
+        ws = radar.canonical_workspace(parity.checked_workspace(workspace))
+        target = parity.checked_path(only_repo) if only_repo else None
+        if only_worktree:
+            parity.checked_path(only_worktree)
+        if apply:
+            # A caller may hold an old snapshot. Check the original spelling again.
+            for repo in snap["repos"]:
+                root = Path(repo["path"])
+                if root != ws and root.parent != ws:
+                    raise parity.UnsafeCheckout(root)
+                parity.checked_checkout(root, main=root)
+                for wt in repo["worktrees"]:
+                    parity.checked_checkout(Path(wt["path"]), main=root)
+    except parity.UnsafeCheckout as exc:
+        report["issues"].append(exc.issue())
+        return report
     task = (
         only_worktree.parent
         if only_worktree
@@ -372,6 +414,7 @@ def cleanup_worktrees_and_branches(
                     ):
                         reason = "base_advanced"
                     else:
+                        parity.checked_checkout(path, main=root)
                         parity.read(root, "worktree", "remove", "--", str(path))
                         report["removed_worktrees"].append(
                             {**wt, "removed_ignored_dirs": contents[0]}
@@ -382,6 +425,9 @@ def cleanup_worktrees_and_branches(
                             and parity.task_folder(path.parent, cfg)
                         ):
                             folders.add(path.parent)
+                except parity.UnsafeCheckout as exc:
+                    report["issues"].append(exc.issue())
+                    reason = exc.reason
                 except (HarnessError, OSError) as exc:
                     reason = (
                         exc.code
@@ -425,18 +471,34 @@ def cleanup_worktrees_and_branches(
                 f"delete refs/heads/{b['branch']} {b['oid']}\n" for b in deletions
             )
             try:
+                parity.checked_checkout(root, main=root)
+                for item in deletions:
+                    for part in ("refs/heads", "logs/refs/heads"):
+                        parity.checked_path(
+                            root / ".git" / part / item["branch"], allow_missing=True
+                        )
                 parity.read(root, "update-ref", "--stdin", data=os.fsencode(payload))
-                report["deleted_branches"].extend(deletions)
+            except parity.UnsafeCheckout as exc:
+                report["issues"].append(exc.issue())
+                report["skipped_branches"].extend(
+                    {**b, "skip_reason": exc.reason} for b in deletions
+                )
+                continue
             except HarnessError as exc:
                 report["skipped_branches"].extend(
                     {**b, "skip_reason": exc.code} for b in deletions
                 )
+            else:
+                report["deleted_branches"].extend(deletions)
     for folder in folders:
         try:
             if _remove_task_folder(folder):
                 report["removed_folders"].append(str(folder))
             else:
                 report["skipped_folders"].append(str(folder))
+        except parity.UnsafeCheckout as exc:
+            report["issues"].append(exc.issue())
+            report["skipped_folders"].append(str(folder))
         except OSError:
             report["skipped_folders"].append(str(folder))
     return report
@@ -454,12 +516,24 @@ def run_gc(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Run workspace hygiene audit (and optional safe cleanup when apply=True)."""
-    ws = workspace.resolve()
+    try:
+        ws = parity.checked_workspace(workspace)
+    except parity.UnsafeCheckout as exc:
+        return {
+            "ok": False,
+            "workspace": str(workspace),
+            "applied": False,
+            "cleaned": [],
+            "issues": [exc.issue()],
+            "leftovers": parity.leftovers_snapshot(config, workspace),
+        }
     ts = time.time() if now is None else now
     snap = radar.snapshot(
         config, ws, include_scratch=True, shm_root=shm_root, now=int(ts)
     )
 
+    if any(i["code"] == "parity_unsafe_checkout" for i in snap["leftovers"]["issues"]):
+        apply = False
     expired_slots = watchdog.prune_slots(config, now=int(ts), apply=apply)
     expired_claims = _prune_all_radar_dbs(config, now=int(ts), apply=apply)
     stale_locks = _scan_stale_git_locks(ws, now=ts)
@@ -470,10 +544,16 @@ def run_gc(
         for lock in stale_locks:
             if lock["safe_to_remove"]:
                 try:
-                    Path(str(lock["path"])).unlink(missing_ok=True)
-                    cleaned.append(f"removed stale lock {lock['path']}")
-                except OSError:
-                    continue
+                    if _remove_lock(lock):
+                        cleaned.append(f"removed stale lock {lock['path']}")
+                    else:
+                        lock["reason"] = "lock changed during cleanup"
+                except (OSError, HarnessError) as exc:
+                    lock["reason"] = (
+                        exc.code
+                        if isinstance(exc, HarnessError)
+                        else "lock removal failed"
+                    )
 
     # Evaluate stale /dev/shm directories; remove only verified open=0 dirs >12h old under --fix.
     shm_items: list[dict[str, Any]] = []
@@ -490,9 +570,16 @@ def run_gc(
         }
         if apply and safe:
             try:
-                shutil.rmtree(wpath)
+                parity.checked_path(wpath)
+                if wpath.parent != shm_root:
+                    raise parity.UnsafeCheckout(wpath, "outside scratch registration")
+                with tree.directory(wpath.parent) as parent:
+                    shutil.rmtree(wpath.name, dir_fd=parent)
                 cleaned.append(f"removed stale scratch dir {wpath} ({w['size_mb']} MB)")
                 item["removed"] = True
+            except parity.UnsafeCheckout as exc:
+                item["removed"] = False
+                item["reason"] = exc.reason
             except OSError:
                 item["removed"] = False
         shm_items.append(item)
@@ -566,10 +653,13 @@ def run_gc(
         + (1 if int(snap["unclaimed_dirty_count"]) >= 20 else 0)
     )
     return {
-        "ok": (not check_parity or inventory["ready"])
+        "ok": not any(lock.get("reason") for lock in stale_locks)
+        and not (wt_branch_report and wt_branch_report["issues"])
+        and (not check_parity or inventory["ready"])
         and not any(
             i["code"]
             in (
+                "parity_unsafe_checkout",
                 "parity_scan_failed",
                 "parity_config_invalid",
                 "parity_changed_during_scan",
@@ -609,7 +699,7 @@ def run_gc(
 
 def cleanup_details(wb: dict[str, Any]) -> list[str]:
     """Explain exactly what build output was removed and what was preserved."""
-    lines: list[str] = []
+    lines: list[str] = [parity.describe(i) for i in wb.get("issues", [])]
     for removed in wb.get("removed_worktrees", []):
         if removed.get("removed_ignored_dirs"):
             lines.append(
@@ -630,6 +720,8 @@ def cleanup_details(wb: dict[str, Any]) -> list[str]:
 
 
 def format_gc_text(report: dict[str, Any]) -> str:
+    if report.get("issues"):
+        return "\n".join(parity.describe(i) for i in report["issues"])
     lines: list[str] = [f"Harness GC ({Path(str(report['workspace'])).name}):"]
     lines.append(
         f"  Dirty checkout: {report['unclaimed_dirty_count']} unclaimed dirty file(s)"
@@ -643,6 +735,9 @@ def format_gc_text(report: dict[str, Any]) -> str:
         lines.append(f"  Radar claims: {report['expired_radar_claims']} {verb}")
     locks = report["stale_git_locks"]
     if locks:
+        for lock in locks:
+            if lock.get("reason"):
+                lines.append(f"  Retained {lock['path']!r} ({lock['reason']})")
         dead = sum(1 for item in locks if not item["pid_alive"])
         removable = sum(1 for item in locks if item["safe_to_remove"])
         lines.append(

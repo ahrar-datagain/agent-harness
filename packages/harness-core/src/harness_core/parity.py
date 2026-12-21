@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import stat
 import subprocess
 import time
 import tomllib
@@ -18,6 +19,7 @@ from harness_core import paths, radar
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines, oid
 from harness_core.processes import finish_group
+from harness_core.skills import tree
 
 type Row = dict[str, Any]
 PROTECTED_BRANCHES = frozenset(
@@ -101,6 +103,118 @@ def policy(ws: Path) -> Row:
     return validate_parity(cast(Row, table))
 
 
+class UnsafeCheckout(HarnessError):
+    """Report the original path without resolving or following the offending component."""
+
+    def __init__(self, path: Path, reason: str = "registration mismatch") -> None:
+        super().__init__("parity_unsafe_checkout", paths=[path])
+        self.path = path
+        self.reason = reason
+
+    def issue(self) -> Row:
+        return {
+            "code": self.code,
+            "paths": [str(self.path)],
+            "repo": self.path.name,
+            "count": 1,
+            "message": self.reason,
+            "next_command": shlex.join(["ls", "-ld", "--", str(self.path)]),
+        }
+
+
+def checked_path(path: Path, *, allow_missing: bool = False) -> Path:
+    """Check each original component *before* folding '..' or consulting Git."""
+    absolute = path.absolute()
+    current = Path(absolute.anchor)
+    for part in absolute.parts[1:]:
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except FileNotFoundError as exc:
+            if allow_missing:
+                continue
+            raise UnsafeCheckout(current, "registration path missing") from exc
+        except OSError as exc:
+            raise UnsafeCheckout(current, "registration path unreadable") from exc
+        if stat.S_ISLNK(mode):
+            raise UnsafeCheckout(current, "symlink in checkout path")
+    return current
+
+
+def _pointer(path: Path, *, prefix: str = "") -> Path:
+    checked_path(path)
+    try:
+        value = os.fsdecode(tree.read(path)).removesuffix("\n")
+    except (OSError, HarnessError) as exc:
+        raise UnsafeCheckout(path) from exc
+    if (
+        not value.startswith(prefix)
+        or not value.removeprefix(prefix)
+        or any(c in value for c in "\0\n\r")
+    ):
+        raise UnsafeCheckout(path)
+    return checked_path(path.parent / value.removeprefix(prefix))
+
+
+def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
+    """Prove both directions of the linked worktree registration and its common store."""
+    root = checked_path(path)
+    dot = checked_path(root / ".git")
+    if dot.is_dir():
+        if main is not None and root != main:
+            raise UnsafeCheckout(dot)
+        for part in (
+            "HEAD",
+            "config",
+            "index",
+            "objects",
+            "packed-refs",
+            "refs",
+            "refs/heads",
+            "logs",
+            "logs/refs/heads",
+            "worktrees",
+        ):
+            checked_path(dot / part, allow_missing=True)
+        if os.path.lexists(dot / "commondir"):
+            raise UnsafeCheckout(
+                dot / "commondir", "registration redirects the main Git store"
+            )
+        slots = dot / "worktrees"
+        if slots.is_dir():
+            for slot in slots.iterdir():
+                checked_path(slot)
+                for key in ("HEAD", "commondir", "gitdir"):
+                    checked_path(slot / key, allow_missing=True)
+        return root
+    slot = _pointer(dot, prefix="gitdir: ")
+    store = slot.parent.parent
+    if (
+        slot.parent.name != "worktrees"
+        or store.name != ".git"
+        or (main is not None and store != main / ".git")
+        or _pointer(slot / "commondir") != store
+        or _pointer(slot / "gitdir") != dot
+    ):
+        raise UnsafeCheckout(dot)
+    for part in ("HEAD", "index", "config.worktree", "logs"):
+        checked_path(slot / part, allow_missing=True)
+    return root
+
+
+def checked_workspace(workspace: Path) -> Path:
+    """A plain task folder can contain unrelated mirrors. Only inspect real Git children."""
+    ws = checked_path(workspace)
+    if os.path.lexists(ws / ".git"):
+        return checked_checkout(ws)
+    for child in radar.discover_repos(ws):
+        checked_checkout(child)
+    return ws
+
+
 def read(repo: Path, *args: str, data: bytes = b"") -> bytes:
     if any(
         key in os.environ
@@ -144,7 +258,7 @@ def worktrees(repo: Path) -> list[dict[str, str]]:
         if "worktree" not in fields:
             raise HarnessError("parity_scan_failed")
         result.append(fields)
-    if not result or Path(result[0]["worktree"]).resolve() != repo:
+    if not result or checked_path(Path(result[0]["worktree"])) != repo:
         raise HarnessError("parity_scan_failed")
     return result
 
@@ -371,6 +485,7 @@ def _scan(
     cmd = "git -C " + shlex.quote(str(repo)) + " "
     status = cmd + "status --short --untracked-files=all"
     try:
+        checked_checkout(repo, main=repo)
         inventory = _refs(repo)
         refs: dict[str, str] = {}
         upstreams: dict[str, str] = {}
@@ -556,7 +671,18 @@ def _scan(
         for idx, t in enumerate(trees):
             path = Path(t["worktree"])
             b = t.get("branch", "").removeprefix("refs/heads/")
-            missing = "prunable" in t or not path.is_dir() or path.is_symlink()
+            missing = "prunable" in t or not os.path.lexists(path)
+            if idx and not advisory:
+                try:
+                    checked_checkout(path, main=repo)
+                except UnsafeCheckout as exc:
+                    issue(
+                        "unsafe_checkout",
+                        exc.issue()["next_command"],
+                        [str(exc.path)],
+                        message=exc.reason,
+                    )
+                    missing = True
             checkout = str(path if not prefix else path.parent)
             if idx and advisory:
                 continue
@@ -678,6 +804,8 @@ def _scan(
                 )
         if not advisory and (_refs(repo) != inventory or worktrees(repo) != trees):
             issue("changed_during_scan", status)
+    except UnsafeCheckout as exc:
+        result["issues"].append(exc.issue())
     except (HarnessError, OSError, ValueError, KeyError) as exc:
         issue(
             "scan_failed",
@@ -696,7 +824,21 @@ def leftovers_snapshot(
     lease_minutes: int | None = None,
     advisory: bool = False,
 ) -> Row:
-    ws = radar.canonical_workspace(workspace)
+    try:
+        ws = radar.canonical_workspace(checked_workspace(workspace))
+    except UnsafeCheckout as exc:
+        return {
+            "workspace": str(workspace),
+            "canonical_workspace": str(workspace),
+            "enforce": True,
+            "regenerable_dirs": [],
+            "display_limit": DEFAULT_DISPLAY_LIMIT,
+            "compact_directories": advisory,
+            "ready": False,
+            "complete": False,
+            "issues": [exc.issue()],
+            "repos": [],
+        }
     ts = int(time.time()) if now is None else now
     repos = radar.discover_repos(ws)
     issues: list[Row] = []
@@ -749,6 +891,7 @@ def leftovers_snapshot(
             }
         )
     incomplete = {
+        "parity_unsafe_checkout",
         "parity_line_missing",
         "parity_config_invalid",
         "parity_head_unknown",
