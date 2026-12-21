@@ -386,24 +386,28 @@ def _root_dirty(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _overlap(repo: Path, state: dict[str, Any], commits: list[str]) -> str:
-    # Net diffs omit paths changed by one cherry-pick and reverted by the next.
-    touched = {
-        os.fsdecode(p)
-        for p in parity.read(
-            repo,
-            "diff-tree",
-            "--stdin",
-            "--root",
-            "--no-commit-id",
-            "--no-renames",
-            "--name-only",
-            "-r",
-            "-z",
-            data=lines(commits),
-        ).split(b"\0")
-        if p
-    }
+def _overlap(
+    repo: Path, state: dict[str, Any], commits: list[str] | None = None
+) -> str:
+    # Cherry-pick writes intermediate versions, even when later reverted.
+    # A fast-forward checks out the two endpoints directly.
+    flags = ["--stdin", "--root"] if commits is not None else []
+    endpoints = (
+        [] if commits is not None else [state["head_oid"], state["line_oid"], "--"]
+    )
+    raw = parity.read(
+        repo,
+        "diff-tree",
+        "--no-commit-id",
+        "--no-renames",
+        "--name-only",
+        "-r",
+        "-z",
+        *flags,
+        *endpoints,
+        data=lines(commits or []),
+    )
+    touched = {os.fsdecode(p) for p in raw.split(b"\0") if p}
     parents = {parent.as_posix() for p in touched for parent in Path(p).parents}
     dirty = _root_dirty(state)
     hits: list[str] = []
@@ -455,8 +459,6 @@ def _root_error(repo: Path, state: dict[str, Any]) -> str:
         return "Root index has staged changes. Retry after they are committed."
     if state["behind"] and state["ahead"]:
         return "Root diverged from its cached line. Resolve the divergence and retry."
-    if state["behind"] and dirty:
-        return "Dirty root cannot fast-forward. Review with checkout-audit and retry."
     return ""
 
 
@@ -474,17 +476,24 @@ def _catch_up(repo: Path, state: dict[str, Any]) -> str:
         return "Cached line changed before apply. Retry."
     if not state["behind"]:
         return ""
-    if state["behind"]:
-        proc = _run_git(
-            repo,
-            ["merge", "--ff-only", "--no-overwrite-ignore", state["line_oid"]],
-            timeout=60,
-        )
-        if proc.returncode:
-            return "Fast-forward refused. Inspect with checkout-audit."
+    if error := _overlap(repo, state):
+        return error
+    proc = _run_git(
+        repo,
+        ["merge", "--ff-only", "--no-overwrite-ignore", state["line_oid"]],
+        timeout=60,
+    )
+    if proc.returncode:
+        return "Fast-forward refused. Inspect with checkout-audit."
     heads = parity.read(repo, "rev-parse", "HEAD", state["line"]).decode().splitlines()
-    if heads != [state["line_oid"]] * 2 or not parity.safe_checkout(repo):
-        return "Root or cached line changed during fast-forward."
+    current = dict(parity.dirty_entries(repo))
+    previous = {p: d["code"] for p, d in _root_dirty(state).items()}
+    if (
+        heads != [state["line_oid"]] * 2
+        or not parity.checkout_idle(repo)
+        or previous != current
+    ):
+        return "Root edits or cached line changed during fast-forward. Inspect with checkout-audit."
     return ""
 
 
@@ -496,8 +505,6 @@ def fast_forward(
     error = _root_error(repo, state) or (
         "Root ahead. Fast-forward is unavailable."
         if state["line_oid"] and state["ahead"]
-        else "Dirty root cannot fast-forward."
-        if state["line_oid"] and _root_dirty(state)
         else _catch_up(repo, state)
     )
     return _result(

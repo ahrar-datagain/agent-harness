@@ -55,7 +55,7 @@ local branch or its linked checkout. Cleanup is the default. `--cleanup`
 remains accepted. Use `--keep` to land the committed work while its author
 continues in the source checkout.
 
-A clean behind root catches up by fast-forward. Use
+A behind root catches up by fast-forward if the update leaves local edits intact. Use
 `harness land --ff-only --apply` to catch up without a source. Resolve
 divergence, staged edits and operations in progress before applying. Other
 writers can retain unrelated unstaged edits during integration. The entire

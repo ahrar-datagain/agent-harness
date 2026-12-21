@@ -263,13 +263,12 @@ def test_ff_keep_and_replay(cfg: paths.HarnessPaths, tmp_path: Path) -> None:
     new = git(repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next")
     git(repo, "update-ref", LINE, new)
     (repo / "dirty").write_text("x")
-    assert not land.fast_forward(cfg, repo)["ok"]
-    (repo / "dirty").unlink()
     assert (
         harness_cli.main(["land", "--ff-only", "--workspace", str(repo), "--apply"])
         == 0
     )
     assert git(repo, "rev-parse", "HEAD") == new
+    assert (repo / "dirty").read_text() == "x"
     assert (
         harness_cli.main(
             ["land", "topic", "--workspace", str(repo), "--keep", "--apply"]
@@ -527,3 +526,29 @@ def test_cleanup_directory_policy_is_literal(
     ):
         path.write_text("[parity]\n" + entry)
         assert not snapshot(cfg, repo)["complete"]
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_fast_forward_respects_claimed_edits(
+    cfg: paths.HarnessPaths, tmp_path: Path, overlap: bool
+) -> None:
+    repo = init(tmp_path / "repo")
+    old = git(repo, "rev-parse", "HEAD")
+    source = tmp_path / "upstream"
+    git(repo, "worktree", "add", "-qb", "next", str(source))
+    new = commit(source, "a" if overlap else "b", "published")
+    git(repo, "update-ref", LINE, new)
+    (repo / "a").write_text("active draft")
+    radar.claim_paths(cfg, repo, ACTOR, ["a"])
+    report = land.fast_forward(cfg, repo)
+    assert report["ok"] is not overlap, report
+    assert (repo / "a").read_text() == "active draft"
+    if overlap:
+        assert (
+            "writer" in report["apply_error"] and git(repo, "rev-parse", "HEAD") == old
+        )
+    else:
+        assert (
+            git(repo, "rev-parse", "HEAD") == new
+            and (repo / "b").read_text() == "published\n"
+        )
