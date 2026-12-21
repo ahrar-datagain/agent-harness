@@ -743,7 +743,7 @@ def build_consult_packet(
         )
     else:
         claims, _ = radar.active_claims(config, ws)
-        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+        targets = radar.owned_paths(claims, radar.actor_ids(actor))
 
     high_risk = match_high_risk_paths(targets, policy)
     review_ctx = gather_review_context(config, ws, actor, targets, ruleset=ruleset)
@@ -1593,7 +1593,7 @@ def record_review_outcome(
         )
     else:
         claims, _ = radar.active_claims(config, ws)
-        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+        targets = radar.owned_paths(claims, radar.actor_ids(actor))
     fp = receipts.compute_tree_fingerprint(ws, targets)
     # A dispatched review runs in the reviewer's environment; the author's
     # identity is pinned in the assignment. Without a dispatch, never fabricate

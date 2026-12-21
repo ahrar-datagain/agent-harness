@@ -389,7 +389,7 @@ def _streak(
         ):
             from harness_core import receipts
 
-            last_pass = receipts.latest_passing_ts(config, ws, actor.thread_id)
+            last_pass = receipts.latest_passing_ts(config, ws, actor)
             if last_pass < edit_started:
                 nudge = (
                     f"Watchdog edit-churn notice (advisory): {edit_streak} repeated edits to {clean_target} without a passing verify.\n"

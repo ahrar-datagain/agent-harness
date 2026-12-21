@@ -631,6 +631,31 @@ def _conversation_ref(actor: radar.Actor) -> dict[str, str] | None:
     return None
 
 
+def _latest_active_row(
+    conn: sqlite3.Connection,
+    owners: frozenset[str] | None,
+    *,
+    contract_only: bool = False,
+) -> sqlite3.Row | None:
+    """Take one indexed candidate per alias before sorting the bounded set."""
+    columns = "id, colophon_key, title, active_contract_gen" if contract_only else "*"
+    active = "status NOT IN ('done', 'landed', 'closed_unverified')"
+    if contract_only:
+        active += " AND active_contract_gen > 0"
+    order = "ORDER BY updated_at DESC, id DESC LIMIT 1"
+    if owners is None:
+        return conn.execute(
+            f"SELECT {columns} FROM work_items WHERE {active} {order}"
+        ).fetchone()
+    return conn.execute(
+        f"""SELECT {columns} FROM work_items WHERE id IN (
+              SELECT (SELECT id FROM work_items WHERE thread_id=j.value AND {active} {order})
+              FROM json_each(?) j
+            ) {order}""",
+        (json.dumps(sorted(owners)),),
+    ).fetchone()
+
+
 def _resolve_active_item(
     conn: sqlite3.Connection,
     actor: radar.Actor,
@@ -649,7 +674,7 @@ def _resolve_active_item(
             if (
                 owner_thread
                 and actor.thread_id
-                and owner_thread != actor.thread_id
+                and not radar.owns_thread(actor, owner_thread)
                 and str(row["status"]) not in _TERMINAL_STATUSES
             ):
                 raise HarnessError(
@@ -663,12 +688,7 @@ def _resolve_active_item(
                 )
     else:
         # Never silently hijack another thread's work item; require explicit `work_id` cross-thread!
-        row = conn.execute(
-            "SELECT * FROM work_items "
-            "WHERE thread_id = ? AND status NOT IN ('done', 'landed', 'closed_unverified') "
-            "ORDER BY updated_at DESC, id DESC LIMIT 1",
-            (actor.thread_id,),
-        ).fetchone()
+        row = _latest_active_row(conn, radar.actor_ids(actor))
     if row is None:
         raise HarnessError(
             "work_item_not_found",
@@ -1619,6 +1639,8 @@ def _release_thread_resources(
     owner_t = owner_thread_id.strip()
     if not owner_t:
         return {"radar_claims": 0, "locks": 0, "migrations": 0}
+    # Both release APIs expand the stored owner through radar.owner_ids. A
+    # cross-thread closer must never release the closer's own unrelated state.
     released_claims = radar.release_paths(
         config, workspace, owner_t, item_files or None
     )
@@ -2477,19 +2499,9 @@ def read_active_for_thread(
     except sqlite3.Error:
         return None
     try:
-        if thread_id:
-            row = conn.execute(
-                "SELECT * FROM work_items "
-                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
-                "AND thread_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
-                (thread_id,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT * FROM work_items "
-                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
-                "ORDER BY updated_at DESC, id DESC LIMIT 1"
-            ).fetchone()
+        row = _latest_active_row(
+            conn, radar.owner_ids(thread_id) if thread_id else None
+        )
         if row is None:
             return None
         return _row_to_item(row)
@@ -4274,21 +4286,9 @@ def read_recovery_pointer(
         }
         if "work_criteria" not in tables:
             return None
-        if thread_id:
-            row = conn.execute(
-                "SELECT id, colophon_key, title, active_contract_gen FROM work_items "
-                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
-                "AND thread_id = ? AND active_contract_gen > 0 "
-                "ORDER BY updated_at DESC, id DESC LIMIT 1",
-                (thread_id,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT id, colophon_key, title, active_contract_gen FROM work_items "
-                "WHERE status NOT IN ('done', 'landed', 'closed_unverified') "
-                "AND active_contract_gen > 0 "
-                "ORDER BY updated_at DESC, id DESC LIMIT 1"
-            ).fetchone()
+        row = _latest_active_row(
+            conn, radar.owner_ids(thread_id) if thread_id else None, contract_only=True
+        )
         if row is None:
             return None
         wid = str(row["id"])

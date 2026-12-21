@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -392,3 +393,172 @@ def test_scoped_cleanup_cost_by_alias(
         ]
     assert counts[0] == counts[1] > 0
     print("Resource cleanup statements", counts)
+
+
+@pytest.fixture
+def project(tmp_path: Path, aliases: paths.HarnessPaths) -> Path:
+    repo = tmp_path / "project"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Dev",
+                "-c",
+                "user.email=dev@example.com",
+                *args,
+            ],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+
+    git("init", "-q", "-b", "main")
+    (repo / "note.md").write_text("ok")
+    git("add", "--", "note.md")
+    git("commit", "-qm", "init")
+    return repo
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_work_close_under_other_id(
+    aliases: paths.HarnessPaths, project: Path, explicit: bool
+) -> None:
+    from harness_core import work
+    from harness_core.errors import HarnessError
+
+    host = radar.current_actor()
+    native = radar.Actor("native", "agent", False)
+    peer = radar.Actor("peer", "agent", False)
+    owner, closer = (native, host) if explicit else (host, native)
+    wid = work.start_work(
+        aliases,
+        project,
+        owner,
+        title="Review note",
+        raw_files=["note.md"],
+        offline=True,
+        now=100,
+    )["item"]["id"]
+    radar.claim_paths(aliases, project, closer, ["note.md", "keep.md"], now=101)
+    radar.claim_paths(aliases, project, peer, ["note.md"], now=101)
+    locks.acquire_lock(aliases, project, closer, "deploy", now=101)
+    locks.acquire_lock(aliases, project, peer, "another", now=101)
+    with locks.open_db(aliases, project, write=True) as db:
+        db.execute("""INSERT INTO migration_slots(repo,revision,parent_revision,owner_thread,provider,created_at,updated_at)
+                    VALUES('project','001','base','session','codex',100,100),('other','001','base','native','codex',100,100)""")
+    with pytest.raises(HarnessError) as err:
+        work.done_work(aliases, project, peer, work_id=wid, now=102)
+    assert err.value.code == "work_item_thread_mismatch"
+    result = work.done_work(
+        aliases, project, closer, work_id=wid if explicit else "", now=103
+    )
+    assert result["ok"] and result["status"] == "done", result
+    assert result["released"] == {"radar_claims": 2, "locks": 1, "migrations": 1}
+    remaining = radar.active_claims(aliases, project, now=104)[0]
+    assert {(c.path, c.thread_id) for c in remaining} == {
+        ("note.md", "peer"),
+        ("keep.md", closer.thread_id),
+    }
+    assert [lk["name"] for lk in locks.list_locks(aliases, project, now=104)] == [
+        "another"
+    ]
+    assert [slot["repo"] for slot in locks.list_migrations(aliases, project)] == [
+        "other"
+    ]
+
+
+def test_recover_newest_aliased_item(
+    aliases: paths.HarnessPaths, project: Path
+) -> None:
+    from harness_core import work
+
+    with work.open_db(aliases, project, write=True) as db:
+        db.execute("""INSERT INTO work_items(id,thread_id,title,status,active_contract_gen,created_at,updated_at)
+                    VALUES ('a','host','A','in_progress',1,1,1),
+                           ('b','session','B','submitted',2,1,2),
+                           ('c','native','C','in_progress',0,1,3),
+                           ('d','session','D','done',3,1,4),
+                           ('e','peer','E','in_progress',1,1,5)""")
+    active = work.read_active_for_thread(aliases, project, "host")
+    assert active and active["id"] == "c"
+    assert (
+        work.get_contract_spec(aliases, project, radar.current_actor())["item"]["id"]
+        == "c"
+    )
+    ptr = work.read_recovery_pointer(aliases, project, "host")
+    assert ptr and ptr["work_id"] == "b"
+    assert work.read_active_for_thread(aliases, project, "stranger") is None
+    assert work.read_recovery_pointer(aliases, project, "stranger") is None
+
+
+def test_watchdog_uses_latest_aliased_pass(
+    aliases: paths.HarnessPaths, project: Path
+) -> None:
+    from harness_core import receipts
+
+    actor = radar.current_actor()
+    with receipts.open_db(aliases, project, write=True) as db:
+        db.execute("""INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,policy_hash,thread_id,ok,created_at)
+                    VALUES ('1','project','a','b','c','d','host',1,5),
+                           ('2','project','a','b','c','d','session',1,11),
+                           ('3','project','a','b','c','d','native',0,20),
+                           ('4','project','a','b','c','d','peer',1,30)""")
+    assert receipts.latest_passing_ts(aliases, project, "host") == 11
+    assert receipts.latest_passing_ts(aliases, project, "peer") == 30
+    assert receipts.latest_passing_ts(aliases, project, "unrelated") == 0
+    notices = [
+        watchdog.record_tool_event(
+            aliases,
+            project,
+            actor,
+            tool_name="Edit",
+            target="note.md",
+            failed=False,
+            now=t,
+        )
+        for t in range(10, 21)
+    ]
+    assert not any(notices[:-1]) and "edit-churn" in notices[-1]
+
+
+def test_consult_implicit_paths_from_native(
+    aliases: paths.HarnessPaths, project: Path
+) -> None:
+    from harness_core import consult, receipts
+
+    actor = radar.current_actor()
+    radar.claim_paths(
+        aliases, project, radar.Actor("native", "agent", False), ["note.md"]
+    )
+    radar.claim_paths(
+        aliases, project, radar.Actor("peer", "agent", False), ["peer.md"]
+    )
+    packet = consult.build_consult_packet(
+        aliases,
+        project,
+        actor,
+        author_provider="codex",
+        mode="second-opinion",
+        include_visual=False,
+    )
+    assert packet["targets"] == ["note.md"]
+    # Stop at the existing review recorder. This test exercises path selection only.
+    with (
+        patch.object(
+            receipts,
+            "save_review_receipt",
+            side_effect=RuntimeError("recorder reached"),
+        ) as save,
+        pytest.raises(RuntimeError, match="recorder reached"),
+    ):
+        consult.record_review_outcome(
+            aliases, project, actor, author_provider="codex", reviewer_provider="claude"
+        )
+    assert save.call_args.kwargs[
+        "fingerprint"
+    ].targets_hash == receipts.targets_hash_for(["note.md"])

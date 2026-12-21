@@ -1139,16 +1139,24 @@ def get_receipt(
 def latest_passing_ts(
     config: paths.HarnessPaths,
     workspace: Path,
-    thread_id: str,
+    thread_id: str | radar.Actor,
 ) -> int:
-    """Return the most recent passing receipt timestamp for this thread (or 0 if none)."""
+    """Latest passing timestamp across co-present IDs. Accept legacy string callers."""
+    owners = (
+        radar.actor_ids(thread_id)
+        if isinstance(thread_id, radar.Actor)
+        else radar.owner_ids(thread_id)
+    )
     with open_db(config, workspace, write=False) as conn:
         if conn is None:
             return 0
         try:
             row = conn.execute(
-                "SELECT MAX(created_at) AS ts FROM receipts WHERE thread_id = ? AND ok = 1",
-                (thread_id,),
+                """SELECT MAX((SELECT created_at FROM receipts
+                               WHERE thread_id=j.value AND ok=1
+                               ORDER BY created_at DESC LIMIT 1)) AS ts
+                   FROM json_each(?) j""",
+                (json.dumps(sorted(owners)),),
             ).fetchone()
         except sqlite3.Error:
             return 0
