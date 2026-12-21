@@ -334,8 +334,11 @@ def ready_tasks(
 
     claims, _ = radar.active_claims(config, ws, now=now)
     peer_by_path: dict[str, list[str]] = {}
+    own_ids = (
+        radar.owner_ids(self_thread) if self_thread is not None else frozenset[str]()
+    )
     for c in claims:
-        if self_thread is not None and c.thread_id == self_thread:
+        if c.thread_id in own_ids:
             continue
         peer_by_path.setdefault(c.path, []).append(c.thread_id)
 

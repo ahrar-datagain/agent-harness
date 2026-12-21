@@ -1,5 +1,6 @@
 """An invocation and the native hook that preceded it may report different IDs."""
 
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -281,3 +282,113 @@ def test_claim_release_never_expands_a_contact_hint(
             db.execute("SELECT value FROM meta WHERE key='contact:peer'").fetchone()
             is None
         )
+
+
+def test_alias_claim_consumers(
+    aliases: paths.HarnessPaths, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from harness_cli import main
+    from harness_core import context_pack, tasks, verify
+
+    repo = tmp_path / "project"
+    repo.mkdir()
+    actor = radar.current_actor()
+    files = ["one.md", "two.md"]
+    for path in files:
+        (repo / path).write_text("ok")
+    radar.claim_paths(aliases, repo, radar.Actor("native", "agent", False), files)
+    radar.claim_paths(aliases, repo, actor, files[:1])
+    radar.claim_paths(aliases, repo, radar.Actor("peer", "codex", False), ["third.md"])
+    tasks.add_task(aliases, repo, actor, title="Docs", raw_files=[*files, "third.md"])
+    ready = tasks.ready_tasks(aliases, repo, self_thread=actor.thread_id)
+    assert ready[0]["radar_overlaps"] == [{"path": "third.md", "peers": ["peer"]}]
+    assert (
+        verify.verify_changed(aliases, repo, actor, run_tests=False)["targets"] == files
+    )
+    assert context_pack.build_work_context(aliases, repo, actor)["targets"] == files
+    assert main(["sensors", "--workspace", str(repo), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["targets"] == files
+    assert main(["sensors", "--workspace", str(repo), "--json", "one.md"]) == 0
+    assert json.loads(capsys.readouterr().out)["targets"] == ["one.md"]
+
+
+def test_aliased_locks_and_mixed_revisions(
+    aliases: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    actor = radar.current_actor()
+    native = radar.Actor("native", "codex", False)
+    stranger = radar.Actor("peer", "codex", False)
+    assert locks.acquire_lock(aliases, tmp_path, native, "deploy")["ok"]
+    assert locks.acquire_lock(aliases, tmp_path, actor, "deploy")["renewed"]
+    assert not locks.acquire_lock(aliases, tmp_path, stranger, "deploy")["ok"]
+    assert not locks.release_lock(aliases, tmp_path, stranger, "deploy")["ok"]
+    assert locks.release_lock(aliases, tmp_path, actor, "deploy")["released"]
+    assert locks.acquire_lock(aliases, tmp_path, actor, "deploy")["ok"]
+    assert locks.release_lock(aliases, tmp_path, native, "deploy")["released"]
+    with locks.open_db(aliases, tmp_path, write=True) as db:
+        db.execute("""INSERT INTO migration_slots(repo, revision, parent_revision, owner_thread, provider, created_at, updated_at)
+                    VALUES('one','001','base','native','agent',1,1),
+                          ('two','001','base','peer','agent',1,1)""")
+    denied = locks.close_migration_slot(aliases, tmp_path, actor, "001")
+    assert not denied["ok"] and denied["owner_thread"] == "peer"
+    assert (
+        locks.close_migration_slot(aliases, tmp_path, actor, "001", repo_rel="one")[
+            "updated"
+        ]
+        == 1
+    )
+    assert [r["repo"] for r in locks.list_migrations(aliases, tmp_path)] == ["two"]
+
+
+def test_scoped_cleanup_cost_by_alias(
+    aliases: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    connect = sqlite3.connect
+    counts: list[int] = []
+    for n in (1, 1000):
+        ws = tmp_path / f"repo{n}"
+        ws.mkdir()
+        with locks.open_db(aliases, ws, write=True) as db:
+            db.execute(
+                """INSERT INTO resource_locks(name,owner_thread,provider,acquired_at,expires_at)
+                       SELECT value, CASE key%3 WHEN 0 THEN 'native' WHEN 1 THEN 'host' ELSE 'session' END,
+                       'agent',1,4000000000 FROM json_each(?)""",
+                (json.dumps([f"L{i}" for i in range(n)]),),
+            )
+            db.execute("""INSERT INTO migration_slots(repo,revision,parent_revision,owner_thread,provider,created_at,updated_at)
+                       SELECT 'one',name,'base',owner_thread,provider,1,1 FROM resource_locks""")
+            db.execute("""INSERT INTO migration_slots(repo,revision,parent_revision,owner_thread,provider,created_at,updated_at,status)
+                        VALUES ('two','same','base','native','agent',1,1,'reserved'),
+                               ('three','same','base','host','agent',1,1,'reserved'),
+                               ('one','peer','base','peer','agent',1,1,'reserved'),
+                               ('one','past','base','session','agent',1,1,'released')""")
+        locks.acquire_lock(aliases, ws, radar.Actor("peer", "agent", False), "other")
+        seen: list[str] = []
+
+        def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(seen.append)
+            return db
+
+        with patch("sqlite3.connect", side_effect=traced):
+            result = locks.release_thread_resources_batch(
+                aliases, ws, "host", repo="one"
+            )
+        counts.append(len(seen))
+        assert result == {"locks": n, "migrations": n}
+        assert [r["owner_thread"] for r in locks.list_locks(aliases, ws)] == ["peer"]
+        assert locks.release_thread_resources_batch(
+            aliases, ws, "native", repos=["two", "three"], release_migrations=False
+        ) == {"locks": 0, "migrations": 0}
+        assert locks.release_thread_resources_batch(
+            aliases, ws, "native", repos=["two", "three"], migration_status="released"
+        ) == {"locks": 0, "migrations": 2}
+        assert locks.release_thread_resources_batch(aliases, ws, "host") == {
+            "locks": 0,
+            "migrations": 0,
+        }
+        assert [r["owner_thread"] for r in locks.list_migrations(aliases, ws)] == [
+            "peer"
+        ]
+    assert counts[0] == counts[1] > 0
+    print("Resource cleanup statements", counts)

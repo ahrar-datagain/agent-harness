@@ -287,9 +287,7 @@ def build_work_context(
                 norm_targets.append(f)
     if not norm_targets:
         claims, _ = radar.active_claims(config, ws)
-        norm_targets = sorted(
-            {c.path for c in claims if c.thread_id == actor.thread_id}
-        )
+        norm_targets = radar.owned_paths(claims, radar.actor_ids(actor))
 
     # 3. Shared repository source snapshot reused across route, schema, and caller analyses.
     snapshot = routes.load_workspace_source_snapshot(ws, include_schemas=True)

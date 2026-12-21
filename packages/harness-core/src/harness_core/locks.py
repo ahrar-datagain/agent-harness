@@ -156,7 +156,9 @@ def acquire_lock(
         existing = conn.execute(
             "SELECT * FROM resource_locks WHERE name = ?", (clean_name,)
         ).fetchone()
-        if existing is not None and str(existing["owner_thread"]) != actor.thread_id:
+        if existing is not None and not radar.owns_thread(
+            actor, str(existing["owner_thread"])
+        ):
             holder = _lock_row(existing, ts)
             return {
                 "ok": False,
@@ -216,7 +218,7 @@ def release_lock(
         ).fetchone()
         if existing is None:
             return {"ok": True, "released": False, "name": clean_name}
-        if not force and str(existing["owner_thread"]) != actor.thread_id:
+        if not force and not radar.owns_thread(actor, str(existing["owner_thread"])):
             return {
                 "ok": False,
                 "released": False,
@@ -568,8 +570,12 @@ def close_migration_slot(
         ).fetchall()
         if not rows:
             return {"ok": True, "updated": 0, "revision": revision}
-        if not force and any(str(r["owner_thread"]) != actor.thread_id for r in rows):
-            holder = str(rows[0]["owner_thread"])
+        own_ids = radar.actor_ids(actor)
+        holder = next(
+            (str(r["owner_thread"]) for r in rows if r["owner_thread"] not in own_ids),
+            None,
+        )
+        if not force and holder is not None:
             return {
                 "ok": False,
                 "updated": 0,
@@ -616,43 +622,30 @@ def release_thread_resources_batch(
     if not thread_id.strip() or not db_path(config, workspace).is_file():
         return {"locks": 0, "migrations": 0}
     ts = int(time.time()) if now is None else now
-    target_repos: list[str] = []
-    for raw_r in ([repo] if repo.strip() else []) + list(repos):
-        for part in str(raw_r).split(","):
-            p = part.strip()
-            if p and p not in target_repos:
-                target_repos.append(p)
+    target_repos = sorted(
+        {
+            part.strip()
+            for raw in (repo, *repos)
+            for part in raw.split(",")
+            if part.strip()
+        }
+    )
+    owners = json.dumps(sorted(radar.owner_ids(thread_id)))
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
         lock_cur = conn.execute(
-            "DELETE FROM resource_locks WHERE owner_thread = ?",
-            (thread_id,),
+            "DELETE FROM resource_locks WHERE owner_thread IN (SELECT value FROM json_each(?))",
+            (owners,),
         )
         migs_updated = 0
         if release_migrations:
-            if len(target_repos) == 1:
-                mig_cur = conn.execute(
-                    "UPDATE migration_slots SET status = ?, updated_at = ? "
-                    "WHERE owner_thread = ? AND repo = ? AND status = 'reserved'",
-                    (migration_status, ts, thread_id, target_repos[0]),
-                )
-            elif len(target_repos) > 1:
-                mig_cur = conn.execute(
-                    "UPDATE migration_slots SET status = ?, updated_at = ? "
-                    "WHERE owner_thread = ? AND status = 'reserved' "
-                    "AND repo IN (SELECT value FROM json_each(?))",
-                    (
-                        migration_status,
-                        ts,
-                        thread_id,
-                        json.dumps(target_repos, separators=(",", ":")),
-                    ),
-                )
-            else:
-                mig_cur = conn.execute(
-                    "UPDATE migration_slots SET status = ?, updated_at = ? "
-                    "WHERE owner_thread = ? AND status = 'reserved'",
-                    (migration_status, ts, thread_id),
-                )
-            migs_updated = mig_cur.rowcount
+            query = (
+                "UPDATE migration_slots SET status = ?, updated_at = ? "
+                "WHERE owner_thread IN (SELECT value FROM json_each(?)) AND status = 'reserved'"
+            )
+            params: list[str | int] = [migration_status, ts, owners]
+            if target_repos:
+                query += " AND repo IN (SELECT value FROM json_each(?))"
+                params.append(json.dumps(target_repos))
+            migs_updated = conn.execute(query, params).rowcount
         return {"locks": lock_cur.rowcount, "migrations": migs_updated}

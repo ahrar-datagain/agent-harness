@@ -502,7 +502,7 @@ def run_sensors(argv: Sequence[str]) -> int:
         )
     else:
         claims, _ = radar.active_claims(config, ws)
-        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+        targets = radar.owned_paths(claims, radar.actor_ids(actor))
     if not targets:
         print("No target paths provided and no active Radar claims for this thread.")
         return 2

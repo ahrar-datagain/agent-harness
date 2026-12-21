@@ -198,7 +198,7 @@ def verify_changed(
         )
     else:
         claims, _ = radar.active_claims(config, ws)
-        targets = sorted(c.path for c in claims if c.thread_id == actor.thread_id)
+        targets = radar.owned_paths(claims, radar.actor_ids(actor))
 
     if not targets:
         return {
