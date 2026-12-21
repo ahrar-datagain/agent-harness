@@ -1027,14 +1027,23 @@ def receipt_has_executed_tests(rec: dict[str, Any]) -> bool:
     return tested
 
 
-def _reusable(workspace: Path, rec: dict[str, Any], require_tests: bool) -> bool:
+def receipt_refusal(
+    workspace: Path, rec: dict[str, Any], *, require_tests: bool
+) -> str:
+    """Why a passing verification receipt does not count under today's settings. Empty when it counts.
+
+    A run with tests must have executed them, and the tests and the runner that today's
+    settings require for its paths must be the ones it ran. A run without tests counts
+    only where tests are not asked for. The strict lookups and the completion decision
+    both ask here, so a receipt is never proof in one place and stale in the other.
+    """
     if not rec["run_tests"]:
-        return not require_tests
+        return "no_executed_tests" if require_tests else ""
     if not receipt_has_executed_tests(rec):
-        return False
+        return "no_executed_tests"
     from harness_core import verify
 
-    return verify.matches_receipt(workspace, rec)
+    return "" if verify.matches_receipt(workspace, rec) else "test_plan_changed"
 
 
 def lookup_fresh_receipt(
@@ -1080,7 +1089,8 @@ def lookup_fresh_receipt(
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
-    return rec if _reusable(workspace, rec, require_tests) else None
+    refused = receipt_refusal(workspace, rec, require_tests=require_tests)
+    return None if refused else rec
 
 
 def lookup_latest_receipt_by_tree(
@@ -1130,13 +1140,19 @@ def lookup_latest_receipt_by_tree(
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
-    return rec if _reusable(workspace, rec, require_tests) else None
+    refused = receipt_refusal(workspace, rec, require_tests=require_tests)
+    return None if refused else rec
 
 
 def get_receipts(
     config: paths.HarnessPaths, workspace: Path, receipt_ids: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """One indexed lookup batch. Missing references are absent from the result."""
+    """One indexed lookup batch. Missing references are absent from the result.
+
+    `failed_later` names a later failed run of the same check on the same paths and tree
+    (the receipt's own fingerprint), if there is one. From then on the receipt is no
+    proof, whatever was recorded after the failure: only a newer run can be.
+    """
     if not receipt_ids:
         return {}
     with open_db(config, workspace) as conn:
@@ -1144,11 +1160,25 @@ def get_receipts(
             return {}
         try:
             rows = conn.execute(
-                """SELECT r.* FROM json_each(?) ids JOIN receipts r
+                """SELECT r.*, (
+                     SELECT f.receipt_id FROM receipts f
+                      WHERE f.repo=r.repo AND f.tree_sha=r.tree_sha
+                        AND f.targets_hash=r.targets_hash
+                        AND f.files_digest=r.files_digest
+                        AND f.policy_hash=r.policy_hash AND f.ok=0
+                        AND (f.created_at, f.rowid) > (r.created_at, r.rowid)
+                      ORDER BY f.created_at DESC, f.rowid DESC LIMIT 1) AS failed_later
+                   FROM json_each(?) ids JOIN receipts r
                    ON r.receipt_id = ids.value""",
                 (json.dumps(list(dict.fromkeys(receipt_ids))),),
             )
-            return {r["receipt_id"]: _row_to_receipt(r) for r in rows}
+            return {
+                r["receipt_id"]: {
+                    **_row_to_receipt(r),
+                    "failed_later": r["failed_later"] or "",
+                }
+                for r in rows
+            }
         except sqlite3.Error as exc:
             raise HarnessError("receipt_read_failed") from exc
 

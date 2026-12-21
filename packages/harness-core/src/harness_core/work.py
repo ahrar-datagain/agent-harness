@@ -4559,11 +4559,20 @@ def record_proof_attempt(
                     "proof_binding_mismatch",
                     detail={"receipt_id": clean_ref, "reason": scope_err},
                 )
-            if not rc["ok"] or (
-                requires_executed_tests and not receipts.receipt_has_executed_tests(rc)
-            ):
+            # A receipt that would not count at the close is refused here, not later.
+            reason = (
+                _receipt_refusal(ws, rc, requires_executed_tests)
+                if rc["ok"]
+                else "failed"
+            )
+            if reason:
                 raise HarnessError(
-                    "verification_receipt_invalid", detail={"receipt_id": clean_ref}
+                    "verification_receipt_invalid",
+                    detail={
+                        "receipt_id": clean_ref,
+                        "reason": reason,
+                        "hint": "run_harness_work_verify_again",
+                    },
                 )
         proof_source = rc
         eff_cand_sha = str(rc["tree_sha"])
@@ -4793,6 +4802,50 @@ def revoke_waiver(
         "waiver_id": waiver_id.strip(),
         "revoked": cur.rowcount > 0,
     }
+
+
+def _receipt_refusal(ws: Path, rc: dict[str, Any], needs_tests: bool) -> str:
+    """Why a passing, in-scope verification receipt is no proof today, as a token. Empty when it is.
+
+    One answer for attaching it and for counting it. A later failed run of the same
+    check cancels it. Otherwise the strict lookup's own judgement decides.
+    """
+    if rc.get("failed_later"):
+        return "failed_later"
+    return receipts.receipt_refusal(ws, rc, require_tests=needs_tests)
+
+
+_RERUN: Final = "Run `harness work verify` again."
+_RECEIPT_REFUSALS: Final = {
+    "no_executed_tests": "lacks executed tests.",
+    "test_plan_changed": (
+        "no longer counts: the tests or the runner that today's settings require for"
+        f" its paths are not the ones it ran. {_RERUN}"
+    ),
+}
+
+
+def _receipt_shortfall(ws: Path, rc: dict[str, Any], needs_tests: bool) -> str:
+    """The sentence for a receipt that is no proof today, with the command that restores it."""
+    said = f"verification receipt {rc['receipt_id']}"
+    try:
+        refusal = _receipt_refusal(ws, rc, needs_tests)
+    except HarnessError as exc:
+        # Settings that cannot be planned refuse the close. They never break a reader.
+        return (
+            f"{said} cannot be checked against today's settings ({exc.code})."
+            " Fix the settings, then run `harness work verify`."
+        )
+    if refusal == "failed_later":
+        return (
+            f"{said} no longer counts: a later run of the same check on the same paths"
+            f" and tree failed ({rc['failed_later']}). {_RERUN}"
+        )
+    if not refusal:
+        return ""
+    # A reason this build has no sentence for still refuses, by its token.
+    why = _RECEIPT_REFUSALS.get(refusal, f"no longer counts ({refusal}). {_RERUN}")
+    return f"{said} {why}"
 
 
 def _current_proof(
@@ -5370,8 +5423,8 @@ def evaluate_completion_decision(
                     )
                     if not sc_ok:
                         err_r = f"verification receipt {ev_ref}: {sc_err}"
-                    elif needs_tests and not receipts.receipt_has_executed_tests(rc):
-                        err_r = f"verification receipt {ev_ref} lacks executed tests."
+                    else:
+                        err_r = _receipt_shortfall(ws, rc, needs_tests)
                 rcpt_cache[rkey] = (not err_r, err_r)
             ok_r, err_r = rcpt_cache[rkey]
             if not ok_r:
