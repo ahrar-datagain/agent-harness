@@ -80,6 +80,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
 - Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
 - What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
+- Notes found by asking, retirement and the start map: [docs/memory.md](docs/memory.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 
