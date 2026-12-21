@@ -361,10 +361,11 @@ def reviewer_check(workspace: Path) -> Check:
     )
     labels: list[str] = []
     for model in policy.allowed_models:
-        label = f"{model.providerInstanceId}/{model.model}"
+        label = f"{model.providerInstanceId}/{model.line or model.model}"
+        options = {"effort": model.effort.lower()} if model.effort else model.options
         for key in ("reasoningEffort", "thought_level", "effort"):
-            if key in model.options:
-                level = model.options[key]
+            if key in options:
+                level = options[key]
                 if level not in (
                     "none",
                     "minimal",

@@ -735,7 +735,7 @@ def test_watchdog_stale_worktrees_and_brief_bloat(tmp_path: Path) -> None:
     assert len(brief_txt.splitlines()) <= 10
 
 
-@pytest.mark.usefixtures("isolated_agent_environment")
+@pytest.mark.usefixtures("isolated_agent_environment", "review_catalog")
 def test_cross_provider_consult_allowlist_high_risk_and_same_provider_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1369,6 +1369,7 @@ def test_flaky_test_detection_quarantine_retry_and_stats_flaky(
     assert len(j["flaky_steps"]) == 1
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_consult_architecture_context_callers_work_and_docs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1465,6 +1466,7 @@ def test_consult_architecture_context_callers_work_and_docs(
     assert "idempotent writes per tenant_id" in brief
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_codex_review_regressions_p0_p1_safety_and_invariants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

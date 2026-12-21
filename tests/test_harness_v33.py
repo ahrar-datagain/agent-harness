@@ -909,6 +909,7 @@ def test_receipt_finalization_state_machine_dynamic_ui_and_descriptor_toctou(
     assert ok_hard is False and "hard-link" in err_hard.lower()
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_real_sandboxed_chrome_walkthrough_calibrated_red_and_green_e2e(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1966,6 +1967,7 @@ def test_v33_cli_work_spec_prove_waive_context_handoff_and_ui_status(
     assert "Harness Scoreboard" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_claude_fable_r1_security_and_gate_regressions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2576,6 +2578,7 @@ def test_claude_fable_r1_security_and_gate_regressions(
     assert _git(ws, "rev-parse", "HEAD") == head_before
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_claude_fable_r2_all_nine_findings_regressions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

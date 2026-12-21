@@ -547,6 +547,7 @@ def test_real_browser_capture_side_by_side_auth_redirect_console_err_and_tamper_
         server.server_close()
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_attach_visual_proof_multimodal_consult_leak_gate_and_land_require_visual(
     tmp_path: Path,
 ) -> None:
@@ -940,6 +941,7 @@ def test_ui_cli_flags_and_doctor_visual_check(
     assert st_out["receipt"]["visual_id"] == vid
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_consult_allows_local_users_home_workspace_and_blocks_foreign_home_path(
     tmp_path: Path,
 ) -> None:
@@ -1048,6 +1050,7 @@ def test_consult_allows_local_users_home_workspace_and_blocks_foreign_home_path(
     assert non_png_pkt["visual_proof"]["artifact_errors"]
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_codex_round1_p1_and_p2_regressions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

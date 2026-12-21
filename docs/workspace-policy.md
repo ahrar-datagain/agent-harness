@@ -26,10 +26,14 @@ owner has none.
   matching are fallbacks. Older `[colophon]`, `[tickets]`, `project_key`
   and `colophon_project` spellings remain available.
 - `[review]` (also `[consult]`) accepts `cross_provider_review` (default
-  true), `high_risk_paths` and `[[review.allowed_models]]`. List the model
-  and provider, the provider instance if different, and any provider
-  options. Options accept strings or booleans. Check the effective IDs
-  against the provider catalog before starting the reviewer. On an individual
+  true), `high_risk_paths` and `[[review.allowed_models]]`. Use a T3 instance
+  and a `line` from `harness roster`, optionally with `effort`. Use
+  `line = "default"` to follow the provider's current default. Each consult
+  resolves the model and its effort option from the local catalog. It warns
+  after 24 hours or when lowering a shared effort tier to the available maximum.
+  An exact `model` with optional string or boolean `options` stays pinned,
+  even for the legacy value `model = "default"`. Keep raw options on pins only.
+  On an individual
   model entry, `exclude_paths = ["restricted/", "src/private.py"]` excludes
   those workspace-relative files or subtrees from that model. Use literal
   prefixes only. One matching path excludes the model for the entire packet,
@@ -41,6 +45,21 @@ owner has none.
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
   `[handoff]` accepts positive integer thresholds in `observed_events`,
   `boundary_events`, `age_minutes` and `interval_minutes`.
+
+For example, to follow the provider default while keeping a fixed effort request,
+add this table to the owning workspace policy.
+
+```toml
+[[review.allowed_models]]
+providerInstanceId = "codex"
+line = "default"
+effort = "high"
+```
+
+Provide eligible alternatives for the authors who use this workspace. An
+explicitly requested instance that cannot resolve reports an error. For ordinary
+selection, a failed lookup is reported and the remaining eligible entries can
+still be used. A missing reviewer suggestion does not prevent a landing.
 
 ## Check UI evidence before capture
 

@@ -155,7 +155,8 @@ def test_doctor_roster_source_and_option_privacy(
     default = doctor()
     assert "source=default" in default
     for model in consult.DEFAULT_ALLOWED_MODELS:
-        assert f"{model.providerInstanceId}/{model.model}" in default
+        assert model.line == "default" and not model.model
+        assert f"{model.providerInstanceId}/default effort=high" in default
     config = tmp_path / ".harness.toml"
     config.write_text('[review]\nhigh_risk_paths=["special"]\n')
     assert doctor() == default
@@ -170,6 +171,13 @@ options={reasoningEffort="high", other="private value"}
         doctor()
         == "Reviewers source=.harness.toml custom/custom-reviewer reasoningEffort=high"
     )
+    config.write_text("""
+[[review.allowed_models]]
+provider="codex"
+line="default"
+effort="unrecognized-private-value"
+""")
+    assert doctor() == "Reviewers source=.harness.toml codex/default effort=configured"
 
 
 @pytest.mark.parametrize("provider", ["", "unknown", "unlisted-host"])

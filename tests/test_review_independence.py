@@ -238,6 +238,7 @@ def test_dispatch_cannot_be_substituted_or_replayed(
 
 
 @pytest.mark.parametrize("kind", ["review", "visual", "evaluate"])
+@pytest.mark.usefixtures("review_catalog")
 def test_consult_command_round_trip(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -305,6 +306,7 @@ def test_consult_command_round_trip(
     assert result and not reasons
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_suppressed_brief_has_no_dispatch(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -335,6 +337,7 @@ def test_suppressed_brief_has_no_dispatch(
         )
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_stale_walkthrough_cannot_enter_evaluator_brief(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -473,6 +476,7 @@ def test_code_dispatch_cannot_change_paths_or_cross_capture_kinds(
 
 
 @pytest.mark.parametrize("issuer", [WRITER, replace(WRITER, thread_id="lead")])
+@pytest.mark.usefixtures("review_catalog")
 def test_evaluator_issuance_and_run(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -529,6 +533,7 @@ def test_evaluator_issuance_and_run(
     assert replay.value.code == "review_dispatch_already_used"
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_original_writer_cannot_approve_lead_capture(
     cfg: paths.HarnessPaths,
     tmp_path: Path,
@@ -703,6 +708,7 @@ def test_alias_review_requires_the_actual_caller(aliased_actor: radar.Actor) -> 
     assert not independent("another", "outsider", "host")
 
 
+@pytest.mark.usefixtures("aliased_actor", "review_catalog")
 def test_alias_visual_dispatch_preserves_original_author(
     cfg: paths.HarnessPaths,
     tmp_path: Path,

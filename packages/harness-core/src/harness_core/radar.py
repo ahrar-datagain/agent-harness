@@ -1698,6 +1698,7 @@ def land_check(
     *,
     ruleset: Any | None = None,
     include_sensors: bool = True,
+    include_reviewer_suggestion: bool = True,
     review_packet: bool = False,
     strict: bool = False,
     use_receipt: bool = True,
@@ -1825,15 +1826,17 @@ def land_check(
 
     policy = consult_mod.load_policy(ws)
     high_risk = consult_mod.match_high_risk_paths(targets, policy)
-    consult_target, consult_suggestion = consult_mod.reviewer_suggestion(
-        ws, actor, targets
+    consult_target, consult_suggestion = (
+        consult_mod.reviewer_suggestion(ws, actor, targets)
+        if include_reviewer_suggestion
+        else (None, "")
     )
     if high_risk and consult_target:
         consult_suggestion = (
             f"High-risk path(s) touched ({', '.join(high_risk[:3])}): "
             f"run `harness consult` for a read-only {consult_target['reviewer_provider']} "
             f"({consult_target['reviewer_model']}) architecture-aware review via `delegate_task`."
-        )
+        ) + (f" {consult_suggestion}" if consult_suggestion else "")
     same_provider_warning = ""
     if review_receipt is not None and not review_receipt.get("cross_provider", True):
         same_provider_warning = (

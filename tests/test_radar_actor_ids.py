@@ -527,6 +527,7 @@ def test_watchdog_uses_latest_aliased_pass(
     assert not any(notices[:-1]) and "edit-churn" in notices[-1]
 
 
+@pytest.mark.usefixtures("aliases", "review_catalog")
 def test_consult_implicit_paths_from_native(
     aliases: paths.HarnessPaths, project: Path
 ) -> None:

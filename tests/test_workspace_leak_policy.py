@@ -210,6 +210,7 @@ def test_landing_uses_destination_policy(
     assert not json.loads(out.out)["applied"]
 
 
+@pytest.mark.usefixtures("review_catalog")
 def test_consult_and_work(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (repo / ".harness.toml").write_text(ALLOW)
     scope = ["--workspace", str(repo), "--json"]

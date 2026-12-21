@@ -20,11 +20,12 @@ import os
 import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
 
 from harness_core import (
+    catalog,
     leak,
     paths,
     radar,
@@ -77,12 +78,16 @@ _OPPOSITE_PREFERENCE: Final[dict[str, tuple[str, ...]]] = {
 class ModelSpec:
     provider: str
     providerInstanceId: str
-    model: str
-    options: dict[str, Any]
+    model: str = ""
+    options: dict[str, Any] = field(default_factory=dict[str, Any])
     driverKind: str = ""
     exclude_paths: tuple[str, ...] = ()
+    line: str = ""
+    effort: str | None = None
 
     def delegate_target(self) -> dict[str, Any]:
+        if not self.model:
+            raise HarnessError("consult_target_unresolved")
         out: dict[str, Any] = {
             "providerInstanceId": self.providerInstanceId,
             "model": self.model,
@@ -97,25 +102,9 @@ class ModelSpec:
         return asdict(self)
 
 
-DEFAULT_ALLOWED_MODELS: Final[tuple[ModelSpec, ...]] = (
-    ModelSpec(
-        provider="codex",
-        providerInstanceId="codex",
-        model="gpt-5.4",
-        options={"reasoningEffort": "high"},
-    ),
-    ModelSpec(
-        provider="claudeAgent",
-        providerInstanceId="claudeAgent",
-        model="claude-opus-4-6",
-        options={"effort": "high"},
-    ),
-    ModelSpec(
-        provider="antigravity",
-        providerInstanceId="antigravity",
-        model="gemini-3.1-pro",
-        options={"effort": "high"},
-    ),
+DEFAULT_ALLOWED_MODELS: Final[tuple[ModelSpec, ...]] = tuple(
+    ModelSpec(provider, provider, line="default", effort="high")
+    for provider in ("codex", "claudeAgent", "antigravity")
 )
 
 
@@ -212,7 +201,14 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
         raise workspace_policy.invalid(source, key, "expected_table")
     entry = cast(dict[str, Any], raw)
     for name, value in entry.items():
-        if name in {"provider", "providerInstanceId", "model", "driverKind"}:
+        if name in {
+            "provider",
+            "providerInstanceId",
+            "model",
+            "driverKind",
+            "line",
+            "effort",
+        }:
             if (
                 not isinstance(value, str)
                 or not value.strip()
@@ -228,10 +224,23 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
         or entry.get("providerInstanceId")
         or entry.get("driverKind")
     )
-    if not provider or not entry.get("model"):
+    if not provider or not ("model" in entry or "line" in entry):
         raise workspace_policy.invalid(
             source, f"{key}.{'provider' if not provider else 'model'}", "missing_field"
         )
+    prov = normalize_provider(provider)
+    instance = entry.get("providerInstanceId", prov).strip()
+    line = entry.get("line", "").strip()
+    effort = entry.get("effort")
+    if line:
+        if "model" in entry or "options" in entry:
+            raise workspace_policy.invalid(
+                source, key, "line_conflicts_with_model_or_options"
+            )
+        if not catalog.valid_selector(instance, line, effort):
+            raise workspace_policy.invalid(source, key, "invalid_selector")
+    elif effort is not None:
+        raise workspace_policy.invalid(source, f"{key}.effort", "requires_line")
     options = entry.get("options", {})
     if not isinstance(options, dict) or not all(
         k.strip()
@@ -242,11 +251,12 @@ def _parse_model_spec(raw: object, source: str, key: str) -> ModelSpec:
         raise workspace_policy.invalid(
             source, f"{key}.options", "expected_string_or_bool_map"
         )
-    prov = normalize_provider(provider)
     return ModelSpec(
         provider=prov,
-        providerInstanceId=entry.get("providerInstanceId", prov).strip(),
-        model=entry["model"].strip(),
+        providerInstanceId=instance,
+        model=entry.get("model", "").strip(),
+        line=line,
+        effort=effort,
         options=dict(cast(dict[str, Any], options)),
         driverKind=entry.get("driverKind", "").strip(),
         exclude_paths=_excluded_paths(entry.get("exclude_paths", []), source),
@@ -279,7 +289,7 @@ def load_policy(workspace: Path) -> ReviewPolicy:
             _parse_model_spec(value, source, f"{models_key}.{i}")
             for i, value in enumerate(cast(list[object], raw))
         )
-        identities = {(m.providerInstanceId, m.model) for m in allowed}
+        identities = {(m.providerInstanceId, m.model, m.line.lower()) for m in allowed}
         if len(identities) != len(allowed):
             raise workspace_policy.invalid(source, models_key, "duplicate_target")
     hr = DEFAULT_HIGH_RISK_PATHS
@@ -324,6 +334,38 @@ def match_high_risk_paths(
     return matched
 
 
+class ReviewerUnavailable(HarnessError):
+    """Keep projected catalog guidance separate from the value-free error."""
+
+    def __init__(
+        self, code: str, hint: str, *, exclusions: Mapping[str, str] | None = None
+    ):
+        super().__init__(code, detail=exclusions)
+        self.hint = hint
+
+
+def _resolve_line(
+    spec: ModelSpec, snapshot: catalog.Catalog
+) -> tuple[ModelSpec | None, catalog.Report]:
+    result = snapshot.resolve(spec.providerInstanceId, spec.line, spec.effort)
+    if not result["ok"]:
+        return None, result
+    driver = snapshot.instances[spec.providerInstanceId]
+    assert driver is not None
+    host = normalize_provider(driver)
+    if (spec.driverKind and spec.driverKind != driver) or (
+        spec.provider != host and spec.provider != spec.providerInstanceId
+    ):
+        return None, {
+            "code": "provider_mismatch",
+            "hint": "Check the configured instance and driver.",
+        }
+    target = result.pop("target")
+    return replace(
+        spec, provider=host, model=target["model"], options=target.get("options", {})
+    ), result
+
+
 def pick_reviewer_target(
     workspace: Path,
     *,
@@ -363,7 +405,7 @@ def pick_reviewer_target(
                 selected.add(str(candidate))
                 covered.update(str(parent) for parent in candidate.parents)
 
-    def eligible(model: ModelSpec) -> bool:
+    def path_allowed(model: ModelSpec) -> bool:
         for excluded in model.exclude_paths:
             if (
                 excluded in selected
@@ -374,14 +416,51 @@ def pick_reviewer_target(
                 )
             ):
                 return False
+        return True
+
+    # One snapshot per decision. Exact pins do not depend on a T3 installation.
+    snapshot = None
+    candidates: list[ModelSpec] = []
+    seen: set[tuple[str, str]] = set()
+    traces: dict[tuple[str, str], catalog.Report] = {}
+    issues: list[str] = []
+    requested = prefer_provider.strip()
+    preferred_failed = False
+    for spec in policy.allowed_models:
+        allowed = path_allowed(spec)
+        model = spec
+        if spec.line:
+            if snapshot is None:
+                snapshot = catalog.Catalog()
+            resolved, trace = _resolve_line(spec, snapshot)
+            if resolved is None:
+                if allowed:
+                    issues.append(
+                        f"{spec.providerInstanceId}/{spec.line} ({trace['code']}). {trace['hint']}"
+                    )
+                    if requested == spec.providerInstanceId:
+                        preferred_failed = True
+                continue
+            model = resolved
+            traces[model.providerInstanceId, model.model] = trace
+        # A pin and a floating line can converge after an upgrade. Never let
+        # a second entry bypass the first one's path or option restrictions.
+        identity = (model.providerInstanceId, model.model)
+        if identity in seen:
+            raise ReviewerUnavailable(
+                "consult_duplicate_target",
+                "Two review entries resolved to the same target. Check review.allowed_models.",
+            )
+        seen.add(identity)
+        if not allowed:
+            continue
         if excluded_families:
             families = receipts.resolve_model_families(
                 model.provider, model=model.model
             )
-            return bool(families and families.isdisjoint(excluded_families))
-        return True
-
-    candidates = [m for m in policy.allowed_models if eligible(m)]
+            if not families or not families.isdisjoint(excluded_families):
+                continue
+        candidates.append(model)
     verified_opposite = [
         m
         for m in candidates
@@ -392,6 +471,9 @@ def pick_reviewer_target(
             reviewer_model=m.model,
         )
     ]
+    pool = verified_opposite if policy.cross_provider_review else candidates
+    if preferred_failed and not any(m.providerInstanceId == requested for m in pool):
+        raise ReviewerUnavailable("consult_target_unresolved", " ".join(issues))
     # Preserve the advisory-only result for a known host with ambiguous model
     # provenance, but never substitute an excluded or same-family reviewer.
     if not candidates or (
@@ -402,6 +484,8 @@ def pick_reviewer_target(
             or receipts.resolve_model_families(author, model=eff_author_model)
         )
     ):
+        if issues:
+            raise ReviewerUnavailable("consult_no_eligible_target", " ".join(issues))
         raise HarnessError("consult_no_eligible_target")
     opposite = verified_opposite or [m for m in candidates if m.provider != author]
     chosen: ModelSpec | None = None
@@ -410,10 +494,9 @@ def pick_reviewer_target(
     if prefer and prefer != "unknown":
         # Honor explicit preference only if it is allowed and (when cross_provider_review is on) differs from author.
         pool = opposite if (policy.cross_provider_review and opposite) else candidates
-        for m in pool:
-            if m.provider == prefer:
-                chosen = m
-                break
+        chosen = next((m for m in pool if m.providerInstanceId == requested), None)
+        if chosen is None:
+            chosen = next((m for m in pool if m.provider == prefer), None)
 
     if chosen is None and opposite:
         pref_order = _OPPOSITE_PREFERENCE.get(author, ())
@@ -451,6 +534,9 @@ def pick_reviewer_target(
             "until verified disjoint provenance is established."
         )
 
+    resolution = traces.get((chosen.providerInstanceId, chosen.model))
+    if resolution:
+        issues.extend(resolution["warnings"])
     return {
         "author_provider": author,
         "author_model": eff_author_model,
@@ -459,9 +545,10 @@ def pick_reviewer_target(
         "cross_provider": cross_ok,
         "same_provider_fallback": same_provider_fallback,
         "policy_source": policy.source,
+        "resolution": resolution,
         "target": chosen.delegate_target(),
         "alternates": [m.delegate_target() for m in opposite if m != chosen],
-        "warning": warning,
+        "warning": " ".join(filter(None, [warning, *issues])),
     }
 
 
@@ -470,9 +557,12 @@ def reviewer_suggestion(
 ) -> tuple[dict[str, Any] | None, str]:
     """A missing suggestion must not block a landing. Policy errors still do."""
     try:
-        return pick_reviewer_target(
+        pick = pick_reviewer_target(
             workspace, author_provider=actor.provider, target_paths=targets
-        ), ""
+        )
+        return pick, pick["warning"]
+    except ReviewerUnavailable as exc:
+        return None, f"No reviewer suggested. {exc.hint}"
     except HarnessError as exc:
         if exc.code == "consult_unknown_author":
             return (
@@ -898,6 +988,10 @@ def build_consult_packet(
         )
     except HarnessError as exc:
         if producers and exc.code == "consult_no_eligible_target":
+            if isinstance(exc, ReviewerUnavailable):
+                raise ReviewerUnavailable(
+                    exc.code, exc.hint, exclusions=producers.exclusions
+                ) from exc
             raise HarnessError(exc.code, detail=producers.exclusions) from exc
         raise
 
@@ -927,6 +1021,7 @@ def build_consult_packet(
             ruleset=ruleset,
             include_sensors=True,
             review_packet=True,
+            include_reviewer_suggestion=False,
         )
         lc_leaks = cast(list[dict[str, Any]], lc.get("leak_hits", []))
         leak_hits.extend(lc_leaks)

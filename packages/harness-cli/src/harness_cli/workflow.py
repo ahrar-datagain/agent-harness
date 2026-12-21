@@ -2323,6 +2323,21 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             ruleset=ruleset,
         )
     except HarnessError as exc:
+        if isinstance(exc, consult.ReviewerUnavailable):
+            if opts.json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "code": exc.code,
+                            "hint": exc.hint,
+                            "excluded_families": exc.detail,
+                        }
+                    )
+                )
+            else:
+                print(f"{exc}. {exc.hint}")
+            return 1
         if opts.mode == "evaluate" and exc.code in (
             "work_provenance_incomplete",
             "consult_no_eligible_target",
@@ -2357,6 +2372,10 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             f"author={sel['author_provider']} -> reviewer={sel['reviewer_provider']} "
             f"({sel['reviewer_model']}, policy={sel['policy_source']})"
         )
+        if resolution := sel.get("resolution"):
+            print(
+                f"  {resolution['providerInstanceId']}/{resolution['line']} via {resolution['matched_via']} · catalog age {resolution['age_seconds']}s"
+            )
         if packet.get("dispatch_id"):
             print(f"  Dispatch ID: {packet['dispatch_id']}")
         if packet.get("walkthrough_receipt_id"):
