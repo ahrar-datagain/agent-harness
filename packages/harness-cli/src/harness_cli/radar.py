@@ -338,19 +338,32 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
-def _quick_files(workspace: Path, values: list[str], as_json: bool) -> list[str]:
-    """Reject the entire invocation before a partial check can issue a receipt."""
-    if any((workspace / value).is_dir() for value in values):
-        hint = (
-            "Pass individual changed file paths. A folder may include unrelated edits."
-        )
+def _quick_files(
+    workspace: Path, values: list[str], as_json: bool, *, explicit: bool
+) -> list[str]:
+    """Resolve shell paths from the invoking member before workspace normalization."""
+    here = Path.cwd()
+    resolved: list[str] = []
+    for value in values:
+        candidate = workspace / value
+        if not explicit and here.is_relative_to(workspace) and here != workspace:
+            local = here / value
+            if local.exists() or not candidate.exists():
+                candidate = local
+        if candidate.is_dir():
+            hint = "Pass individual changed file paths. A folder may include unrelated edits."
+        elif path := radar.normalize_claim_path(workspace, candidate):
+            resolved.append(path)
+            continue
+        else:
+            hint = "A supplied file path is invalid or outside the selected workspace."
         print(
             json.dumps({"ok": False, "status": "usage_error", "hint": hint})
             if as_json
             else hint
         )
         raise SystemExit(2)
-    return values
+    return resolved
 
 
 @private_list.with_report
@@ -403,7 +416,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
         config,
         ws,
         actor,
-        _quick_files(ws, opts.paths, opts.json),
+        _quick_files(ws, opts.paths, opts.json, explicit=opts.workspace is not None),
         ruleset=ruleset,
         include_sensors=not opts.skip_sensors,
         review_packet=opts.review_packet,
@@ -587,7 +600,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         config,
         ws,
         actor,
-        _quick_files(ws, opts.paths, opts.json),
+        _quick_files(ws, opts.paths, opts.json, explicit=opts.workspace is not None),
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
         use_cache=not opts.no_cache,

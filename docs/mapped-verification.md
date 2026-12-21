@@ -112,3 +112,9 @@ Pass individual files to `verify-changed` and `land-check`. Both commands
 reject folder arguments, including a folder mixed with named files, with
 exit 2. This keeps unrelated edits out of path-scoped receipts. No partial
 receipt or staging suggestion is produced for that invocation.
+
+From a member checkout, use the same relative file names as in the shell.
+An existing member file takes precedence over a same-named container file.
+Workspace-relative names still work when the member has no matching path.
+With `--workspace`, relative names start at that explicit root. A supplied
+path outside the workspace is a usage error, distinct from an empty selection.
