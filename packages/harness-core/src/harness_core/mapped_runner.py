@@ -287,6 +287,7 @@ def run_pytest(
     idle: float,
 ) -> StepResult:
     env = project_env(repo, command[0])
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     plugin_dir = str(Path(__file__).with_name("_verify_plugins"))
     env["PYTHONPATH"] = plugin_dir
     cmd = [*command, "-p", "harness_mapped_pytest", "-q", "--", *tests]
