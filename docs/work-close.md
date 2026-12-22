@@ -90,7 +90,9 @@ A line that names a command names one the item takes as the person finds it, and
 which item it is for, so it does not act on another open item of the same caller:
 
 - An open item is verified in place (`harness work verify <ID> --no-cache`). One that names no files
-  is given them in the same command (`--files=<paths>`), which records them on the item.
+  is given them in the same command (`--files=<paths>`), which records them on the item. That command
+  attaches its run to `test` criteria. A `manual` or `api_calc` criterion that rests on a run is given
+  the new one by a second command (`harness work prove <ID> --ac <CODES> --receipt <its receipt>`).
 - A closed item takes no `work verify`: its paths are verified on their own and that receipt is
   attached (`harness verify --no-cache -- <paths>`, then `harness work prove <ID> --ac <CODES>
   --receipt <its receipt>`).

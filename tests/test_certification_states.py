@@ -2638,6 +2638,28 @@ def test_a_landed_commit_is_never_placed_in_one_repository_because_another_did_n
     assert refused["reasons"] == [GIT_SILENT.format(repo="docs")]
 
 
+def test_a_landed_commit_whose_tree_is_gone_is_refused_with_the_items_id(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    here = _at_the_command_line(monkeypatch, group)
+    wid = _by_hand(cfg, group, TARGET, int(time.time()))
+    commit = _head(group)
+
+    # Git names the commit, and a moment later has no tree for it.
+    def gone(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(receipts, "git_tree_sha_for_commit", gone)
+    capsys.readouterr()
+    assert harness_cli.main(["work", "land", wid, "--sha", commit, *here]) == 1
+    said = capsys.readouterr()
+    assert "error code=invalid_landed_sha" in said.err and f"work_id={wid}" in said.err
+    assert f"close the item as it lies: `harness work done {wid}`." in said.out
+
+
 def _by_hand(cfg: paths.HarnessPaths, root: Path, files: list[str], now: int) -> str:
     """An item whose one criterion is met by an entry made by hand."""
     wid = work.start_work(
@@ -3019,7 +3041,8 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
         " tree. To have the work certified, run `harness verify --no-cache -- api/a.txt`,"
         f" then `harness work prove {wid} --ac AC-1 --receipt <its receipt>`."
     )
-    # Asked while the item is open, the line names the command an open item takes.
+    # Asked while the item is open, the line names the command an open item takes. That
+    # command attaches its run to a `test` criterion; any other is attached by hand.
     asked = work.start_work(
         cfg, group, WRITER, title="Still open", offline=True, raw_files=TARGET
     )["item"]["id"]
@@ -3040,8 +3063,10 @@ def test_a_run_the_installed_build_made_and_attached_still_closes_the_item(
         evidence_ref=ran["receipt_id"],
         ok=True,
     )
+    attach = f", then `harness work prove {asked} --ac AC-1 --receipt <its receipt>`"
     assert _why(_decide(cfg, group, asked, int(time.time())))[0].endswith(
-        f"To have the work certified, run `harness work verify {asked} --no-cache`."
+        f"To have the work certified, run `harness work verify {asked} --no-cache`"
+        f"{'' if proof_class == 'test' else attach}."
     )
     # Attached under this build, the same row is taken the same way.
     other = _open_item(cfg, group, "In flight too")
@@ -3915,6 +3940,32 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.follow(_one(said, "    AC-1: ", "Run harness"), wid)
 
 
+def _follow_what_is_said_about_a_run_under_other_criteria(me: _Person) -> None:
+    """`harness work verify` attaches its run to `test` criteria. Another class of
+    criterion can rest on a run too, and its line says to attach the new one."""
+    classes = {"AC-1": "test", "AC-2": "manual", "AC-3": "api_calc"}
+    wid = me.item(
+        ["a.txt"],
+        criteria=[
+            {"code": code, "text": f"Checked as {name}", "proof_class": name}
+            for code, name in classes.items()
+        ],
+    )
+    run = me.ran(["a.txt"])
+    me.prove(wid, run, list(classes))
+    me.fails_later(run)
+    done = ["work", "done", wid, "--keep-resources"]
+    # Each line is enough for its own criterion, and each is needed.
+    for left in (["AC-1", "AC-2", "AC-3"], ["AC-2", "AC-3"], ["AC-3"]):
+        said = me.types(3, *done)
+        told = [line[4:8] for line in said if "no longer counts" in line]
+        assert told == left
+        line = _one(said, f"  - {left[0]}:", "no longer counts")
+        assert ("work prove" in line) == (classes[left[0]] != "test")
+        me.follow(line, wid)
+    me.types(0, *done)
+
+
 def _follow_what_is_said_about_an_item_without_files(me: _Person) -> None:
     run = me.ran(["a.txt"])
     # Open: a new run is given the files, and they are recorded.
@@ -4159,6 +4210,7 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
     _own_workspace(alone)
     me = _Person(cfg, alone, monkeypatch, capsys, followed)
     _follow_what_is_said_about_a_run(me)
+    _follow_what_is_said_about_a_run_under_other_criteria(me)
     _follow_what_is_said_about_an_item_without_files(me)
     _follow_what_is_said_about_the_contract(me)
     me = _Person(cfg, group, monkeypatch, capsys, followed)
