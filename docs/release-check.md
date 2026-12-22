@@ -195,7 +195,10 @@ bundle. They repair a placement that already comes from a release. They leave
 every other placement exactly as it is and print its row. Only
 `harness skills move` changes where an existing placement comes from. Without a
 usable bundle all three place nothing and exit 3. `harness skills install`
-refuses `--release-root` there (`skill_release_only`).
+refuses `--release-root` there (`skill_release_only`). The low-level
+`harness skills repair` and `harness skills check --repair` are refused there
+with any options (`skill_repair_managed`): they know nothing of a move.
+`harness skills check` still reads.
 
 What a release placed is told by its record and by nothing else. A link that
 leads into the harness data folder and has no record is somebody's own, and all
@@ -338,9 +341,10 @@ that is reached through a link stops the command before anything is made.
 Exit 0 means every chosen placement ended as asked. That is read back from the
 folders after the run. Exit 3 means at least one was left as it is, or a folder
 could not be read. Exit 1 means a step failed, or another move or repair was
-running (`state_lock_busy`). One move runs at a time. A repair waits five
-seconds for a running move and then stops without writing. Commands that only
-read never wait.
+running (`state_lock_busy`). One move or repair runs at a time. Another waits
+five seconds for it and then stops without writing. Which release is installed
+is read after that wait, so a run that waited never puts an earlier release
+back. Commands that only read never wait.
 
 ### When the next release is installed
 

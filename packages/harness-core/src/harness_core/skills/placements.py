@@ -76,6 +76,7 @@ type HomeState = Literal["ok", "absent", "unreadable"]
 type Phase = Literal[
     "none", "stopped", "open", "closing", "undoing", "conflict", "leftover"
 ]
+type Writer = Literal["repair", "move", "person", "nobody"]
 type Show = Callable[[Path], str]
 type Label = Callable[[str], str]
 # A link's text and the place it names, made fit to show.
@@ -138,6 +139,30 @@ def phase(
     return "conflict"
 
 
+def whose(now: Phase, there: bool, record: Record, release_record: Record) -> Writer:
+    """Who alone may write in a place in an agent's folder. Every writer asks this and nothing else.
+
+    ``there`` is whether anything stands in the place. The two words are what
+    the checkout's record and the release's record say about it.
+
+    move     it is in a move that is not closed, or its record says that it
+             was made from a checkout
+    repair   its record says that it was made from a release, also where that
+             was interrupted, or nothing stands there
+    nobody   the record that would say it cannot be read
+    person   something stands there that no record proves is the harness's own
+    """
+    if now in UNFINISHED:
+        return "move"
+    if release_record == "invalid":
+        return "nobody"
+    if not there or release_record in EQUAL or release_record == "pending":
+        return "repair"
+    if record == "invalid":
+        return "nobody"
+    return "move" if record in EQUAL else "person"
+
+
 def stamp(seconds: float | None) -> str | None:
     """A time for a document: UTC to the second."""
     if seconds is None:
@@ -185,6 +210,12 @@ class Placement:
     # When the release receipt of an unfinished move was written. A receipt
     # carries no time of its own, so this is the time of its file.
     moved_at: float | None = None
+
+    @property
+    def writer(self) -> Writer:
+        return whose(
+            self.move, self.kind != "missing", self.record, self.release_record
+        )
 
     def to_dict(
         self, pin: str | None, show: Show, label: Label, written: Written | None = None

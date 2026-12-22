@@ -80,6 +80,8 @@ class Links:
                 repair=repair,
                 display=self.scanner.display,
             )
+            if report.found.manifest is None:
+                raise HarnessError(report.found.reason or "skill_source_invalid")
             names, rows, notes = report.names, report.rows, report.notes
             self.open = report.open
             self.retired = [

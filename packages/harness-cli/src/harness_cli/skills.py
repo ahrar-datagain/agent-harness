@@ -9,7 +9,6 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -308,6 +307,11 @@ _MESSAGES = {
     "skill_release_only": (
         "This machine has an installed release, so skills come from it and never from a checkout.",
         "Remove --release-root. To try an unreleased skill, use a scratch home (docs/adding-a-skill.md).",
+    ),
+    "skill_repair_managed": (
+        "This machine has an installed release, so this command repairs nothing here. Nothing was changed.",
+        "Run harness doctor --fix to repair what comes from the release, or harness skills move "
+        "for a placement that comes from elsewhere. Without --repair, harness skills check still reads.",
     ),
     "skill_records_unreadable": (
         "The folders of installation records in the harness state folder could not be read whole.",
@@ -1039,6 +1043,8 @@ class Refusal:
 
 @dataclass(frozen=True)
 class ReleaseRows:
+    # The release the rows were judged by. Without a usable bundle there are none.
+    found: bundle.Reference
     names: tuple[str, ...]
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
@@ -1144,23 +1150,20 @@ def _left_alone(row: placements.Placement, ways: Mapping[str, str]) -> Refusal |
     """Name what an existing placement is when it was not made from a release.
 
     Only the move changes where such a placement comes from. The three
-    commands report it and name the step that settles it.
+    commands report it and name the step that settles it. None: a repair may
+    write there, or the row names the record that cannot be read.
     """
-    if row.move in placements.UNFINISHED:
-        what, fix = _MOVING[row.move]
-        return Refusal(what, fix.format(**ways), f"skill_move_{row.move}", always=True)
-    if (
-        row.kind == "missing"
-        or row.release_record in placements.EQUAL
-        or row.release_record in ("pending", "invalid")
-    ):
+    if row.writer == "repair" or row.release_record == "invalid":
         return None
-    if row.record == "invalid":
+    if row.writer == "nobody":
         what, fix, code = link_refusal(
             row.record_reason, row.key, release=True, records="skills"
         )
         return Refusal(what, fix, code)
-    if row.record in placements.EQUAL and row.release_record == "none":
+    if row.move in _MOVING:
+        what, fix = _MOVING[row.move]
+        return Refusal(what, fix.format(**ways), f"skill_move_{row.move}", always=True)
+    if row.writer == "move":
         if row.text is not None:
             gone = row.match == "target_missing"
             return Refusal(
@@ -1302,13 +1305,18 @@ def release_homes(
     link leads into the store proves nothing, so the older rule for an approved
     releases root is not used and the store is not handed on.
 
-    A repair holds the move's lock around its read and its check, so a move can
-    neither start nor stop between the two. A check that may not write takes no
-    lock and never waits.
+    A repair comes in by the move's door and reads there which release is
+    installed: ``found`` is what its caller saw before, and only a check that
+    may not write goes by it. That takes no lock and never waits.
     """
-    records = paths.resolve().skill_release_records_dir
-    with move.lock(records) if repair else nullcontext():
-        return _release_rows(found, store, homes, records, repair, display)
+    config = paths.resolve()
+
+    def installed() -> bundle.Reference:
+        return bundle.source(config)[0] if repair else found
+
+    records = config.skill_release_records_dir
+    with move.door(records, installed, write=repair) as current:
+        return _release_rows(current, store, homes, records, repair, display)
 
 
 def _release_rows(
@@ -1321,7 +1329,7 @@ def _release_rows(
 ) -> ReleaseRows:
     spec, root, pin = found.manifest, found.root, found.release_id
     if spec is None or root is None or pin is None:
-        raise HarnessError("skill_source_invalid")
+        return ReleaseRows(found, (), [], {}, [])
     config = paths.resolve()
     seen = placements.inventory(
         homes,
@@ -1340,6 +1348,16 @@ def _release_rows(
     earlier: set[str] = set()
     listed: dict[tuple[int, int], placements.Placement] = {}
     ways = [_ways(home, display) for home in homes]
+    # Counted over every listed placement, a skill the release dropped included.
+    stopped = {row.home for row in seen.placements if row.move in placements.UNFINISHED}
+    inside = [home.skills_dir.resolve() for home in homes]
+    # A repair writes where the rule says so, and nowhere in a home with an unfinished move.
+    left = {
+        inside[row.home] / row.skill
+        for row in seen.placements
+        if row.writer != "repair"
+    }
+    left |= {inside[home] / name for home in stopped for name in names}
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
@@ -1358,31 +1376,22 @@ def _release_rows(
         note = _left_alone(row, _ways(homes[row.home], display, row.skill))
         if note is not None:
             notes[row.home, position[row.skill]] = note
-    # Counted over every listed placement, a skill the release dropped included.
-    stopped = {row.home for row in seen.placements if row.move in placements.UNFINISHED}
     # What a release placed follows to this one by its own record, whatever
-    # release its neighbours came from. Only a home with an unfinished move waits.
-    groups: dict[bool, list[int]] = {}
-    for index in range(len(homes)):
-        groups.setdefault(index not in stopped and repair, []).append(index)
-    merged: list[skills.Row] = []
-    agents = agent_folders(config.home)
-    for write, members in groups.items():
-        report = skills.check(
-            root,
-            [homes[index] for index in members],
-            pin=pin,
-            earlier=earlier - {pin},
-            state_dir=records,
-            repair=write,
-            agents=agents,
-        )
-        if report.issue:
-            # Verified a moment ago and no longer what the digest names.
-            raise HarnessError("skill_bundle_damaged")
-        merged.extend(replace(row, home=members[row.home]) for row in report.rows)
-    merged.sort(key=lambda row: (row.home, row.skill))
-    for row in merged:
+    # release its neighbours came from.
+    report = skills.check(
+        root,
+        homes,
+        pin=pin,
+        earlier=earlier - {pin},
+        state_dir=records,
+        repair=repair,
+        agents=agent_folders(config.home),
+        left=left,
+    )
+    if report.issue:
+        # Verified a moment ago and no longer what the digest names.
+        raise HarnessError("skill_bundle_damaged")
+    for row in report.rows:
         if row.state == "ok":
             continue
         if row.home in stopped:
@@ -1403,7 +1412,7 @@ def _release_rows(
             )
             if note is not None:
                 notes[row.home, row.skill] = note
-    return ReleaseRows(names, merged, notes, retired, seen.open_moves)
+    return ReleaseRows(found, names, list(report.rows), notes, retired, seen.open_moves)
 
 
 def row_words(
@@ -1454,6 +1463,10 @@ def _install_release(
     report = release_homes(
         found, store, homes, repair=not args.dry_run, display=scanner.display
     )
+    if report.found.manifest is None:
+        refusal = release_blocked(report.found)
+        print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
+        return 3
     blocked = False
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
@@ -1475,7 +1488,7 @@ def _install_release(
     if report.open[0]:
         print(open_words(*report.open) + ".")
     print(
-        f"Skills come from the installed release {(found.revision or '')[:12]}. "
+        f"Skills come from the installed release {(report.found.revision or '')[:12]}. "
         "Installing a new release updates them."
     )
     if blocked:
@@ -2199,7 +2212,7 @@ def _move(args: argparse.Namespace) -> int:
             state_dir=state,
             release_state_dir=records,
             store=store,
-            reference=found,
+            installed=lambda: bundle.source(config)[0],
             direction=direction,
             names=set(args.skill) if args.skill else None,
             accept_links=args.accept_links,
@@ -2389,6 +2402,12 @@ def run(argv: Sequence[str]) -> int:
         return _move(args)
     if args.action not in ("check", "repair"):
         return _author(args)
+    repair = args.action == "repair" or args.repair
+    if repair and bundle.source(paths.resolve())[0].state != "unmanaged":
+        # Whatever folders the options name. It knows neither moves nor their lock,
+        # and it tells whose a link is by where that leads.
+        print(message(validation.Problem("", "skill_repair_managed")), file=sys.stderr)
+        return 3
     try:
         homes: list[skills.Home] = []
         for item in args.home:
@@ -2405,7 +2424,7 @@ def run(argv: Sequence[str]) -> int:
             ownership=args.ownership,
             state_dir=args.state_dir
             or bundle.records_dir(paths.resolve(), args.release_root),
-            repair=args.action == "repair" or args.repair,
+            repair=repair,
             agents=agent_folders(paths.resolve().home),
         )
         kept = [[kept_place(at, str) for at in row.backups] for row in report.rows]

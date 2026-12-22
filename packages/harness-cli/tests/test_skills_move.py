@@ -775,7 +775,7 @@ def test_every_way_to_the_moves_lock_starts_at_a_command_a_person_types() -> Non
 
     cli = "harness-cli/src/harness_cli"
     # The move itself, and a repair around its read and its check.
-    assert users("lock(records)") == [
+    assert users("door(records") == [
         f"{cli}/skills.py",
         "harness-core/src/harness_core/skills/move.py",
     ]

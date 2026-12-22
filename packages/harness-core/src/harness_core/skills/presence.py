@@ -449,6 +449,7 @@ def check(
     repair: bool = False,
     checkout: bool = False,
     agents: Collection[Path] = (),
+    left: Collection[Path] = (),
     clock: Clock = SYSTEM,
 ) -> Report:
     """Check all shipped names, using only the supplied release and caller's pin.
@@ -460,7 +461,8 @@ def check(
 
     Homes are actual discovery directories. ``agents`` names the others: every
     folder an agent reads skills from, whether this run looks there or not.
-    Nothing is staged or kept in one of them. Discovery inputs belong to this
+    Nothing is staged or kept in one of them. ``left`` names the places that a
+    repair may only look at. Discovery inputs belong to this
     caller's current run. An omitted or uncalibrated snapshot costs a cold read.
     Repair always verifies the entire source with fresh hashes.
     """
@@ -532,7 +534,7 @@ def check(
                     earlier,
                     clock,
                     discovery,
-                    repair,
+                    repair and dest.path not in left,
                     checkout,
                 )
             change = changes[dest.path]

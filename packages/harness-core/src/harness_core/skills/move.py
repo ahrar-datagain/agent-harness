@@ -150,12 +150,29 @@ class Outcome:
 def lock(release_state: Path) -> Generator[None]:
     """One move at a time, and no repair of release placements while one runs.
 
-    The move holds it for its whole run. A repair takes it around its read and
-    its check. A read takes nothing, and no hook does.
+    A read takes nothing, and no hook does.
     """
     files.ensure_private_dir(release_state)
     with files.exclusive_lock(release_state / LOCK, timeout_s=LOCK_WAIT_S):
         yield
+
+
+@contextmanager
+def door(
+    release_state: Path, installed: Callable[[], bundle.Reference], *, write: bool
+) -> Generator[bundle.Reference]:
+    """The one way in for whoever writes in an agent's folder on a machine with a release.
+
+    First the lock, then which release is installed, then the records, which
+    the caller reads inside, and only then a decision. A run that waited for
+    the lock would else put back the release it had seen before. Who only
+    reads takes no lock.
+    """
+    if not write:
+        yield installed()
+        return
+    with lock(release_state):
+        yield installed()
 
 
 # How the move of a placement that was replaced meanwhile can end. "back": the
@@ -180,6 +197,12 @@ class _Facts:
     out: Out | None
     # Why what stands there could not be kept for a way back, so nobody can take it here.
     odd: str | None
+
+    @property
+    def writer(self) -> placements.Writer:
+        return placements.whose(
+            self.now, self.present, self.record, self.release_record
+        )
 
     @classmethod
     def of(
@@ -246,15 +269,15 @@ def _decide(
             )
         if now != "none":
             return False, f"skill_move_{now}"
-        if not facts.present or facts.release_record in EQUAL:
-            return None
-        if facts.release_record == "pending":
-            # An ordinary placement from the release was interrupted. A repair finishes it.
-            return False, "skill_pending"
-        if facts.record == "current":
-            return True, None
-        if facts.record == "equal_unproven" and not take:
-            return (True, None) if accept_links else (False, "skill_move_link")
+        if facts.writer == "repair":
+            # Nothing to move. One that was interrupted is a repair's to finish.
+            interrupted = facts.release_record == "pending"
+            return (False, "skill_pending") if interrupted else None
+        if facts.writer == "nobody":
+            return False, "skill_receipt_invalid"
+        if facts.writer == "move":
+            proven = facts.record == "current" or accept_links or take
+            return (True, None) if proven else (False, "skill_move_link")
         if facts.odd is not None:
             return False, facts.odd
         return (True, None) if take else (False, "skill_move_unproven")
@@ -564,7 +587,7 @@ def run(
     state_dir: Path,
     release_state_dir: Path,
     store: bundle.Store,
-    reference: bundle.Reference,
+    installed: Callable[[], bundle.Reference],
     direction: Direction,
     names: Collection[str] | None = None,
     accept_links: bool = False,
@@ -575,8 +598,10 @@ def run(
 ) -> Outcome:
     """Move, undo or close every selected placement in the given homes.
 
-    Each placement is one transaction under its own locks, so a run that stops
-    anywhere leaves every placement in a state the next run continues from.
+    ``installed`` says which release is installed. It is asked once the run is
+    alone, through the `door`. Each placement is one transaction under its own
+    locks, so a run that stops anywhere leaves every placement in a state the
+    next run continues from.
     Without ``write`` nothing is locked, created or changed.
 
     ``take`` is for one named skill in one home, and for nothing wider.
@@ -588,8 +613,6 @@ def run(
     ):
         raise HarnessError("skill_take_unchosen")
     state, records = state_dir.absolute(), release_state_dir.absolute()
-    if direction == "move" and reference.manifest is None:
-        raise HarnessError(reference.reason or "skill_source_invalid")
     presence.separate(homes, (store.releases, state, records))
     for folder in (state, records):
         # Before anything is made there: the writers' rule, that no link leads to the records.
@@ -600,19 +623,20 @@ def run(
         if linked:
             raise HarnessError("skill_records_linked")
 
-    def listed() -> placements.Inventory:
-        return placements.inventory(
-            homes,
-            state_dir=state,
-            release_state_dir=records,
-            store=store,
-            reference=reference,
-        )
-
     steps: list[Step] = []
-    with ExitStack() as stack:
-        if write:
-            stack.enter_context(lock(records))
+    with door(records, installed, write=write) as reference:
+        if direction == "move" and reference.manifest is None:
+            raise HarnessError(reference.reason or "skill_source_invalid")
+
+        def listed() -> placements.Inventory:
+            return placements.inventory(
+                homes,
+                state_dir=state,
+                release_state_dir=records,
+                store=store,
+                reference=reference,
+            )
+
         seen = listed()
         for reason in (seen.records_reason, seen.release_records_reason):
             if reason is not None:
@@ -646,12 +670,7 @@ def run(
             if row.release_reason is not None:
                 steps.append(_step(row, "refused", row.release_reason))
                 continue
-            if (
-                direction == "move"
-                and row.record_reason is not None
-                and row.release_record == "none"
-            ):
-                # A checkout receipt decides only about a placement that is not in a move yet.
+            if direction == "move" and row.writer == "nobody":
                 step = _step(row, "refused", row.record_reason)
                 steps.append(replace(step, of_checkout=True))
                 continue

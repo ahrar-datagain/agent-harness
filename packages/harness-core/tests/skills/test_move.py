@@ -49,7 +49,7 @@ def run(
         state_dir=world.state,
         release_state_dir=records(world),
         store=world.store,
-        reference=reference or world.reference,
+        installed=lambda: reference or world.reference,
         direction=direction,
         names=names,
         accept_links=accept_links,
@@ -1428,7 +1428,7 @@ def measured(
                 state_dir=state,
                 release_state_dir=release_state,
                 store=store,
-                reference=reference,
+                installed=lambda: reference,
                 direction=cast(move.Direction, direction),
                 accept_links=True,
             )
