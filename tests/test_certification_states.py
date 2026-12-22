@@ -5636,8 +5636,8 @@ def test_a_run_made_among_other_uncommitted_files_counts_once_they_are_gone(
         " read was in no commit or could not be read (another file of the checkout, or"
         " the settings that choose its tests), so no run on the exact tree proves it."
         " To have the work certified, run `harness verify --no-cache -- api/a.txt`, then"
-        f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>` once that is"
-        " committed or gone."
+        f" `harness work prove {wid} --ac AC-1 --receipt <its receipt>`, then `harness"
+        f" work done {wid}` once that is committed or gone."
     )
     # A later close has the original count, even after the files are gone.
     said = decided["verification_proof"]["AC-1"]
@@ -6594,7 +6594,8 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     me.prove(wid, run, ["AC-1", "AC 2"])
     said = me.types(0, "work", "done", wid, "--keep-resources")
     line = _one(said, "  - proof_surroundings_local:")
-    assert "--ac 'AC-1,AC 2' --receipt" in line
+    # The criteria are named in the order the contract keeps them, by their codes.
+    assert "--ac 'AC 2,AC-1' --receipt" in line
     # The last command closes it again, and what the line was about is then gone.
     assert f", then `harness work done {wid}` once that is committed" in line
     me.follow(line, wid, **UNDER)
