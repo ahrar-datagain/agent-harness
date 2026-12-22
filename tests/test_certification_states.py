@@ -959,6 +959,38 @@ def test_an_item_that_waits_for_its_deployment_can_be_closed_with_a_reason(
 
 # What the settings ask of an item in two repositories, and what a walkthrough that saw
 # only the first one's commit is then worth.
+def test_a_closed_item_is_not_opened_again_by_a_landing_that_waits_for_its_deployment(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    def rows() -> list[tuple[Any, ...]]:
+        """The item, what happened to it and who acted on it, as stored."""
+        with work.open_db(cfg, group) as db:
+            return [
+                tuple(row)
+                for table in ("work_items", "work_events", "work_producers")
+                for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+            ]
+
+    wid = _proved(cfg, group, 1000)
+    assert work.done_work(
+        cfg, group, WRITER, work_id=wid, release_resources=False, now=1001
+    )["ok"]
+    closed = rows()
+    with pytest.raises(HarnessError) as refused:
+        work.await_deployment(
+            cfg,
+            group,
+            LEAD,
+            work_id=wid,
+            landed_sha=_head(group),
+            environment="stage",
+            now=1002,
+        )
+    assert refused.value.code == "work_item_closed"
+    assert refused.value.detail["status"] == "done"
+    assert rows() == closed
+
+
 ROLES = f'[ui]\nbase_url = "{APP}"\nfrontend_repo = "api"\nbackend_repo = "web"\n'
 ONLY = "[land.environments.stage.repos]\n"
 ASKED = {

@@ -3316,6 +3316,9 @@ def await_deployment(
     with open_db(config, workspace.resolve(), write=True) as conn:
         assert conn is not None
         item = _resolve_active_item(conn, actor, work_id, allow_cross_thread=True)
+        # An item is named by its ID here, so a closed one is found too, and somebody can
+        # have closed it since the landing was judged. It stays closed.
+        _refuse_closed(item)
         _record_other_thread(conn, item["id"], actor, "land", True, ts)
         conn.execute(
             "UPDATE work_items SET status='awaiting_deployment', certified=0,"
