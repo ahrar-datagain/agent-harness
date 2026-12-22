@@ -8,7 +8,8 @@ prefix can be restored from a backup while placements still point here.
 
 import json
 import os
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Self
 
@@ -88,6 +89,8 @@ class Emitted:
     recorded: bool
     skills: int
     files: int
+    # True where the bundle was there and could still be written in until now.
+    closed: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -97,6 +100,7 @@ class Emitted:
             "recorded": self.recorded,
             "skills": self.skills,
             "files": self.files,
+            "closed": self.closed,
         }
 
 
@@ -111,6 +115,8 @@ class Reference:
     release_id: str | None = None
     root: Path | None = None
     manifest: Manifest | None = None
+    # True where the bundle could still be written in until this run closed it.
+    closed: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -196,6 +202,58 @@ def _clear(
     parent.remove_tree(name, expected, stage=True)
 
 
+def _open_to_writes(info: os.stat_result) -> int:
+    """The write permissions that matter: what another owner may do to their own files does not."""
+    return info.st_mode & (0o222 if info.st_uid == os.geteuid() else 0o022)
+
+
+def _shut(fd: int) -> bool:
+    shut = False
+    for name, info in tree.children(fd, checkout=False):
+        if stat.S_ISDIR(info.st_mode):
+            with tree.below(fd, (name,), owned=True) as inner:
+                shut |= _shut(inner)
+        elif stat.S_ISREG(info.st_mode) and _open_to_writes(info):
+            file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            try:
+                shut |= _take(file)
+            finally:
+                os.close(file)
+    # Last, so that a run that stops here is one the next can finish.
+    return _take(fd) or shut
+
+
+def _take(fd: int) -> bool:
+    info = os.fstat(fd)
+    if not _open_to_writes(info):
+        return False
+    os.fchmod(fd, stat.S_IMODE(info.st_mode) & ~0o222)
+    if _open_to_writes(os.fstat(fd)):
+        raise HarnessError("skill_bundle_writable")
+    return True
+
+
+def close(root: Path) -> bool:
+    """Take the write permission from every file and folder of a bundle. True if anything had it.
+
+    Agents that link to it all read the same files, so a save through one
+    agent's folder would change the text for every one of them. This keeps out
+    a mistake, and not an owner who gives the permission back.
+    """
+    try:
+        with tree.directory(root, owned=True) as fd:
+            return _shut(fd)
+    except OSError, tree.Refused:
+        raise HarnessError("skill_bundle_writable") from None
+
+
+def closed(found: Reference) -> Reference:
+    """The installed release as it may be linked to. Only a run that writes asks for this."""
+    if found.manifest is None or found.root is None:
+        return found
+    return replace(found, closed=close(found.root))
+
+
 def _existing(final: Path, pin: str) -> Manifest:
     try:
         return verified(final, pin)
@@ -239,6 +297,7 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
                 try:
                     (stage / "skills").mkdir(mode=0o700)
                     install.copy_tree(root / "skills", stage / "skills")
+                    close(stage)
                     verified(stage, pin)
                     files.ensure_private_dir(store.revisions)
                     try:
@@ -250,6 +309,8 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
                     _clear(parent, stage.name, created)
                     raise
         _existing(final, pin)
+        # One that an earlier build published can still be open.
+        shut = close(final)
         new_record = _record(store, revision, spec.release_id)
     return Emitted(
         revision,
@@ -258,6 +319,7 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
         new_record,
         len(spec.skills),
         sum(len(rows) for rows in spec.skills.values()),
+        shut,
     )
 
 

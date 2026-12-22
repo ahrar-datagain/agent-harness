@@ -177,6 +177,21 @@ def store_root(pin: str) -> Path:
     return bundle.Store.of(paths.resolve()).root(pin)
 
 
+def deleted(pin: str) -> None:
+    """Delete a published bundle as the page says: with the permission first."""
+    root = store_root(pin)
+    for path in (root, *root.rglob("*")):
+        path.chmod(path.stat().st_mode | stat.S_IWUSR)
+    shutil.rmtree(root)
+
+
+def damaged(pin: str) -> None:
+    """Change one file of a published bundle, the way only its owner can: with the permission first."""
+    path = store_root(pin) / "skills/second/SKILL.md"
+    path.chmod(0o644)
+    path.write_bytes(path.read_bytes()[::-1])
+
+
 def from_checkout(capsys: pytest.CaptureFixture[str]) -> None:
     """Place every skill the way an unmanaged machine does: from the checkout."""
     assert run(capsys, "skills", "install")[0] == 0
@@ -266,8 +281,7 @@ def test_an_installed_release_without_a_usable_bundle_is_read_but_never_written_
     else:
         pin = release(tmp_path, REV_A)
         if state == "damaged":
-            path = store_root(pin) / "skills/second/SKILL.md"
-            path.write_bytes(path.read_bytes()[::-1])
+            damaged(pin)
         elif state == "runtime_gone":
             # What an upgrade passes through: the launcher still points into the runtime.
             shutil.rmtree(paths.resolve().data / "runtime" / ("1" * 40))
@@ -519,7 +533,7 @@ def test_a_release_link_whose_bundle_is_gone_is_linked_to_the_installed_one(
     first = release(tmp_path, REV_A)
     assert run(capsys, "skills", "install")[0] == 0
     second = release(tmp_path, REV_B, "Text of the next release.")
-    shutil.rmtree(store_root(first))
+    deleted(first)
     link = folders(home)["claude"] / "second"
 
     code, rows = doctor(capsys)
@@ -812,7 +826,7 @@ def test_the_line_for_an_interrupted_placement_whose_kept_object_changed_settles
 
 
 @needs_copy
-def test_the_line_for_a_copy_the_system_does_not_let_go_settles_it(
+def test_a_copy_its_owner_may_not_write_in_follows_the_release_like_any_other(
     home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent(home, "agy")
@@ -820,15 +834,36 @@ def test_the_line_for_a_copy_the_system_does_not_let_go_settles_it(
     assert run(capsys, "skills", "install")[0] == 0
     copy = folders(home)["antigravity"] / "second"
     copy.chmod(0o555)
+    release(tmp_path, REV_B, "Second.", THREE)
+    assert {item["state"] for item in doctor(capsys, "doctor", "--fix")[1]} == {"ok"}
+    assert "Second." in (copy / "SKILL.md").read_text()
+    # The new one is its owner's to change. The old one is kept as it was.
+    assert stat.S_IMODE(copy.stat().st_mode) & stat.S_IWUSR
+    (kept,) = state_folders()[1].glob("*/backups/*")
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o555
+    assert "First." in (kept / "SKILL.md").read_text()
+    kept.chmod(0o755)
+
+
+@needs_copy
+def test_the_line_for_a_folder_the_system_lets_nobody_change_settles_it(
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent(home, "agy")
+    release(tmp_path, REV_A, "First.", THREE)
+    assert run(capsys, "skills", "install")[0] == 0
+    folder = folders(home)["antigravity"]
+    copy = folder / "second"
+    folder.chmod(0o555)
     try:
         for revision, note in ((REV_B, "Second."), ("c" * 40, "Third.")):
             release(tmp_path, revision, note, THREE)
             line = left(capsys)
             assert "The system refused a step here." in line["message"]
-            assert "of this skill's own folder" in line["next"]
+            assert "permissions of the agent's skills folder" in line["next"]
             assert "First." in (copy / "SKILL.md").read_text()
     finally:
-        copy.chmod(0o755)
+        folder.chmod(0o755)
     assert {item["state"] for item in doctor(capsys, "doctor", "--fix")[1]} == {"ok"}
     assert "Third." in (copy / "SKILL.md").read_text()
 
@@ -975,8 +1010,7 @@ def test_a_bundle_that_changes_under_the_check_is_a_failure_named_as_the_bundle(
 
     def check(root: Path, *args: Any, **kwargs: Any) -> skills.Report:
         # Verified a moment ago, then damaged before the placements are checked.
-        path = store_root(pin) / "skills/second/SKILL.md"
-        path.write_bytes(path.read_bytes()[::-1])
+        damaged(pin)
         return real_check(root, *args, **kwargs)
 
     monkeypatch.setattr(skills, "check", check)

@@ -155,6 +155,7 @@ def test_bundle_publishes_reports_and_refuses(
         "recorded": False,
         "skills": 2,
         "files": 4,
+        "closed": False,
     }
     assert harness_cli.main([*args, "--pin", pin]) == 0
     out, _ = capsys.readouterr()

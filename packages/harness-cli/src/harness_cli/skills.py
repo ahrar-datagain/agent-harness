@@ -313,6 +313,11 @@ _MESSAGES = {
         "Run harness doctor --fix to repair what comes from the release, or harness skills move "
         "for a placement that comes from elsewhere. Without --repair, harness skills check still reads.",
     ),
+    "skill_bundle_writable": (
+        "The write permission could not be taken from the installed release's bundle, so nothing was placed. "
+        "An agent could change a skill for every agent through it.",
+        "Check who owns skill-releases in the harness data folder and what is in it, then run the command again.",
+    ),
     "skill_records_unreadable": (
         "The folders of installation records in the harness state folder could not be read whole.",
         "Look at them with harness skills inventory. Nothing was changed.",
@@ -434,6 +439,11 @@ def _hint(rule: str) -> str:
         return "Remove the private term matching this sealed list entry."
     hint = leak.fix_hint(rule)
     return hint[:1].upper() + hint[1:]
+
+
+def said(code: str) -> tuple[str, str]:
+    """What happened and the next step, for a code that needs nothing filled in."""
+    return _MESSAGES[code]
 
 
 def message(problem: validation.Problem, scanner: Scanner | None = None) -> str:
@@ -990,6 +1000,13 @@ def check_homes(
     return issue, tuple(names), merged_rows
 
 
+# Said once, by the run that did it.
+SHUT = (
+    "Took the write permission from the installed release's bundle. "
+    "A save through one agent's link would change the skill for every agent."
+)
+
+
 def kept_place(path: Path, display: Callable[[str], str]) -> str:
     """Where a folder is that was taken out of its place, so that its owner finds it.
 
@@ -1316,6 +1333,8 @@ def release_homes(
 
     records = config.skill_release_records_dir
     with move.door(records, installed, write=repair) as current:
+        if repair:
+            current = bundle.closed(current)
         return _release_rows(current, store, homes, records, repair, display)
 
 
@@ -1487,6 +1506,8 @@ def _install_release(
         )
     if report.open[0]:
         print(open_words(*report.open) + ".")
+    if report.found.closed:
+        print(SHUT)
     print(
         f"Skills come from the installed release {(report.found.revision or '')[:12]}. "
         "Installing a new release updates them."
@@ -1629,6 +1650,8 @@ def _emit(args: argparse.Namespace) -> int:
         if result.published
         else f"The bundle {result.release_id[:12]} ({count}) was already published and passes its check."
     )
+    if result.closed:
+        print(SHUT.replace("the installed release's", "that"))
     print(
         f"Recorded that revision {result.revision[:12]} ships it."
         if result.recorded
@@ -2259,6 +2282,7 @@ def _move(args: argparse.Namespace) -> int:
                 for home, reason in unread
             ],
             "open": {"count": count, "oldest": placements.stamp(oldest)},
+            "bundle_closed": outcome.after.reference.closed,
         }
         print(json.dumps(document, sort_keys=True))
     else:
@@ -2284,6 +2308,8 @@ def _move(args: argparse.Namespace) -> int:
             )
         if not outcome.steps and not unread:
             print(_NOTHING[direction])
+        if outcome.after.reference.closed:
+            print(SHUT)
         if args.dry_run:
             print("Nothing was changed.")
         elif count:

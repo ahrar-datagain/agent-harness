@@ -3,8 +3,11 @@
 import ctypes
 import errno
 import os
+import stat
 import sys
 import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -41,11 +44,45 @@ def _rename(src: int, name: bytes, dst: int, target: bytes, exchange: bool) -> N
         raise OSError(ctypes.get_errno(), "rename")
 
 
+@contextmanager
+def _movable(parent: int, name: str) -> Generator[None]:
+    """Let the system move a folder that its owner may not write in, and leave its permissions as they were.
+
+    A folder that goes from one folder to another has its own entry for the
+    one above it rewritten, and the system asks for the write permission for
+    that. A skill copied by hand out of a closed bundle has none.
+    """
+    try:
+        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        yield
+        return
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & stat.S_IWUSR
+    ):
+        yield
+        return
+    fd = os.open(name, tree.DIR, dir_fd=parent)
+    mode = stat.S_IMODE(info.st_mode)
+    try:
+        os.fchmod(fd, mode | stat.S_IWUSR)
+        yield
+    finally:
+        os.fchmod(fd, mode)
+        os.close(fd)
+
+
 def move_at(
     src: int, name: str, dst: int, target: str, *, exchange: bool = False
 ) -> None:
     """Keep both directories pinned through the rename and durability barriers."""
-    _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
+    if os.path.sameopenfile(src, dst):
+        _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
+    else:
+        with _movable(src, name), _movable(dst, target):
+            _rename(src, os.fsencode(name), dst, os.fsencode(target), exchange)
     os.fsync(dst)
     os.fsync(src)
 

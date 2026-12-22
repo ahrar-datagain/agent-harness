@@ -66,6 +66,8 @@ class Links:
     retired: list[str] = field(default_factory=list[str])
     # Placements in a move that is not closed, and since when the oldest.
     open: tuple[int, float | None] = (0, None)
+    # True where this repair took the write permission from the release's bundle.
+    shut: bool = False
 
     def rows(
         self, *, repair: bool
@@ -83,7 +85,7 @@ class Links:
             if report.found.manifest is None:
                 raise HarnessError(report.found.reason or "skill_source_invalid")
             names, rows, notes = report.names, report.rows, report.notes
-            self.open = report.open
+            self.open, self.shut = report.open, report.found.closed
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
                 for home, name in report.retired
@@ -1234,27 +1236,27 @@ def onboard(
                 kept = ""
             if kept:
                 changes.append(f"{label} {kept}")
+        if links.shut:
+            changes.append(authoring.SHUT)
     except (OSError, HarnessError) as failure:
-        busy = isinstance(failure, HarnessError) and failure.code == "state_lock_busy"
-        result = inspect(checkout_path=checkout_path)
-        result.failed = True
-        result.checks.append(
-            Check(
-                "skills",
-                "skills.busy",
-                "unknown",
+        code = failure.code if isinstance(failure, HarnessError) else ""
+        what, step = {
+            "state_lock_busy": (
                 "Another skills move or repair is running.",
                 "Wait for it to finish and run harness doctor --fix again.",
-            )
-            if busy
-            else Check(
-                "skills",
-                "skills.failed",
-                "unknown",
+            ),
+            "skill_bundle_writable": authoring.said("skill_bundle_writable"),
+        }.get(
+            code,
+            (
                 "The installer could not finish.",
                 "Run uv run harness skills install --dry-run.",
-            )
+            ),
         )
+        name = "skills.busy" if code == "state_lock_busy" else "skills.failed"
+        result = inspect(checkout_path=checkout_path)
+        result.failed = True
+        result.checks.append(Check("skills", name, "unknown", what, step))
         return result
     return inspect(failures, checkout_path=checkout_path)
 

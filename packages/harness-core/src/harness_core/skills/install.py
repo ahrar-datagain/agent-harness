@@ -37,8 +37,9 @@ class PutBack(HarnessError):
 def copy_tree(source: Path, destination: Path, *, writable: bool = False) -> None:
     """Populate an exclusively created root. Only the owner may retire the root.
 
-    ``writable`` keeps every folder open to its owner, whatever the source's
-    are: a folder that is not can neither be exchanged nor removed again.
+    ``writable`` keeps everything open to its owner, whatever the source's
+    permissions are. A placed copy is its owner's to change, and a folder that
+    is not open can neither be exchanged nor removed again.
     """
     for path in source.iterdir():
         target = destination / path.name
@@ -47,7 +48,8 @@ def copy_tree(source: Path, destination: Path, *, writable: bool = False) -> Non
             target.mkdir(mode=0o700)
             copy_tree(path, target, writable=writable)
         elif stat.S_ISREG(info.st_mode):
-            files.atomic_write(target, tree.read(path, info), mode=info.st_mode & 0o777)
+            mode = info.st_mode & 0o777 | (stat.S_IWUSR if writable else 0)
+            files.atomic_write(target, tree.read(path, info), mode=mode)
         else:
             raise HarnessError("skill_tree_type")
     with tree.directory(destination) as fd:

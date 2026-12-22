@@ -17,7 +17,7 @@ from harness_core.skills import bundle, ownership
 
 from .test_move import world
 from .test_move_stops import Calls, Died, read, unwaited, watching
-from .test_placements import World, needs_copy, seal
+from .test_placements import World, copied, needs_copy, seal
 
 __all__ = ["world"]
 
@@ -36,7 +36,7 @@ class Folder:
         self.pins: list[str] = []
         for number in (1, 2, 3):
             tree = world.base / f"tree-{number}"
-            shutil.copytree(world.root / "skills", tree / "skills")
+            copied(world.root / "skills", tree / "skills")
             for name in NAMES:
                 text = tree / "skills" / name / "SKILL.md"
                 text.write_text(f"{text.read_text()}\nRelease {number}.\n")

@@ -86,6 +86,20 @@ def watched() -> Generator[list[str]]:
         _active.pop()
 
 
+def writable(root: Path) -> Path:
+    """A published bundle cannot be written in. This gives the permission back, for a test that damages one."""
+    for path in (root, *root.rglob("*")):
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
+    return root
+
+
+def copied(source: Path, target: Path) -> Path:
+    """A copy of a bundle's skills that its owner can edit."""
+    shutil.copytree(source, target)
+    return writable(target)
+
+
 def seal(root: Path) -> str:
     data = skills.build_manifest(root, harness_version="1.0.0")
     (root / "skills/manifest.json").write_bytes(data)
@@ -199,7 +213,7 @@ def test_every_kind_of_link_and_folder_is_told_apart(world: World) -> None:
     world.from_checkout(linked)
 
     plain.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    copied(world.root / "skills/example", plain.skills_dir / "example")
 
     unrelated = world.base / "unrelated/second"
     unrelated.mkdir(parents=True)
@@ -380,7 +394,7 @@ def test_what_a_link_leads_to_is_identified_before_it_is_opened(world: World) ->
         ),
     }
     wrong = world.store.releases / ("d" * 64)
-    shutil.copytree(world.root, wrong)
+    copied(world.root, wrong)
     cases["a digest-named folder whose manifest hashes to another digest"] = (
         wrong / "skills/example",
         "skill_manifest_pin",
@@ -417,8 +431,8 @@ def test_a_link_into_another_listed_folder_is_compared_only_under_the_same_name(
 ) -> None:
     home, other = world.home("mine"), world.home("other")
     home.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", other.skills_dir / "example")
-    shutil.copytree(world.root / "skills/example", other.skills_dir / "kept-aside")
+    copied(world.root / "skills/example", other.skills_dir / "example")
+    copied(world.root / "skills/example", other.skills_dir / "kept-aside")
     (home.skills_dir / "example").symlink_to(other.skills_dir / "example")
     (home.skills_dir / "second").symlink_to(other.skills_dir / "kept-aside")
     result, read = reads(world, home, other)
@@ -512,12 +526,12 @@ def test_a_folder_a_bundle_does_not_list_is_not_part_of_that_bundle(
     home = world.home("mine")
     home.skills_dir.mkdir(parents=True)
     older = world.base / "older"
-    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    copied(world.root / "skills/example", older / "skills/example")
     earlier = seal(older)
     bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
-    inside = world.store.root(earlier) / "skills"
+    inside = writable(world.store.root(earlier)) / "skills"
     for name in ("second", "extra"):
-        shutil.copytree(world.root / "skills/second", inside / name)
+        copied(world.root / "skills/second", inside / name)
         (home.skills_dir / name).symlink_to(inside / name)
     (home.skills_dir / "example").symlink_to(inside / "example")
 
@@ -644,10 +658,10 @@ def test_a_broken_link_into_a_bundle_that_does_not_list_the_skill_is_no_release_
     home = world.home("mine")
     home.skills_dir.mkdir(parents=True)
     older = world.base / "older"
-    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    copied(world.root / "skills/example", older / "skills/example")
     earlier = seal(older)
     bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
-    inside = world.store.root(earlier) / "skills"
+    inside = writable(world.store.root(earlier)) / "skills"
     # The bundle is there and verified. It lists neither name, and neither folder exists.
     (home.skills_dir / "second").symlink_to(inside / "second")
     (home.skills_dir / "ghost").symlink_to(inside / "ghost")
@@ -995,7 +1009,7 @@ def test_a_placement_known_only_by_an_unreadable_record_is_still_named(
 ) -> None:
     home = world.home("copies")
     home.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", home.skills_dir / "retired")
+    copied(world.root / "skills/example", home.skills_dir / "retired")
     (home.skills_dir / "private-folder").mkdir()
     dest = world.dest(home, "retired")
     dest.private.mkdir(parents=True, mode=0o700)
@@ -1031,7 +1045,7 @@ def test_only_known_skills_are_named_and_the_rest_are_counted(world: World) -> N
     # A link into a verified bundle is listed under its name, also when no record
     # names it and the reference release does not ship that skill.
     older = world.base / "older"
-    shutil.copytree(world.root / "skills", older / "skills")
+    copied(world.root / "skills", older / "skills")
     shutil.copytree(older / "skills/example", older / "skills/dropped")
     earlier = seal(older)
     bundle.emit(older, world.store, revision="b" * 40, pin=earlier)
@@ -1083,7 +1097,7 @@ def test_without_a_reference_every_row_says_so_and_records_supply_the_names(
     )
     world.from_checkout(linked)
     plain.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    copied(world.root / "skills/example", plain.skills_dir / "example")
     (plain.skills_dir / "unknown-to-anyone").mkdir()
     empty.skills_dir.mkdir(parents=True)
     old = bundle.Reference(
@@ -1142,7 +1156,7 @@ def test_a_searchable_ancestor_still_has_to_be_owned(
 ) -> None:
     home = world.home("plain")
     home.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", home.skills_dir / "example")
+    copied(world.root / "skills/example", home.skills_dir / "example")
     parent = home.skills_dir.parent
     expected = parent.stat()
     real = os.fstat
@@ -1252,7 +1266,7 @@ def test_the_inventory_opens_nothing_for_writing_and_starts_no_process(
     world.from_release(released)
     world.from_checkout(linked)
     plain.skills_dir.mkdir(parents=True)
-    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    copied(world.root / "skills/example", plain.skills_dir / "example")
     (plain.skills_dir / "second").symlink_to(world.base / "gone")
     broken.skills_dir.mkdir(parents=True)
     (broken.skills_dir / "example").write_text("a file")
@@ -1543,11 +1557,11 @@ def test_a_folder_larger_than_the_release_stops_the_walk_where_that_is_certain(
     home = world.home("plain")
     home.skills_dir.mkdir(parents=True)
     big = home.skills_dir / "example"
-    shutil.copytree(world.root / "skills/example", big)
+    copied(world.root / "skills/example", big)
     for number in range(5_000):
         (big / "references" / f"extra-{number:05d}.md").write_bytes(b"")
     heavy = home.skills_dir / "second"
-    shutil.copytree(world.root / "skills/second", heavy)
+    copied(world.root / "skills/second", heavy)
     (heavy / "references/note.md").write_bytes(b"x" * 1_000_000)
 
     looked: list[str] = []
@@ -1599,7 +1613,7 @@ def test_a_bounded_comparison_agrees_with_a_full_one_inside_the_allowance(
     world: World, damage: str
 ) -> None:
     folder = world.base / "copy"
-    shutil.copytree(world.root / "skills/example", folder)
+    copied(world.root / "skills/example", folder)
     note = folder / "references/note.md"
     if damage == "missing":
         note.unlink()
@@ -1707,7 +1721,7 @@ def link(
 
 def tree_of(world: World, root: Path, text: str | None = None) -> Path:
     """A tree with the release's ``example`` skill, or with other text in it."""
-    shutil.copytree(world.root / "skills/example", root / "skills/example")
+    copied(world.root / "skills/example", root / "skills/example")
     if text is not None:
         (root / "skills/example/SKILL.md").write_text(text)
     return root
@@ -1901,10 +1915,10 @@ def test_a_release_link_needs_the_stores_own_folder_for_that_release(
     folder = world.store.root(digest)
     outside = world.base / "outside"
     if state == "no manifest":
-        shutil.copytree(world.root / "skills/example", folder / "skills/example")
+        copied(world.root / "skills/example", folder / "skills/example")
     elif state == "skill folder removed":
         older = world.base / "older"
-        shutil.copytree(world.root / "skills/example", older / "skills/example")
+        copied(world.root / "skills/example", older / "skills/example")
         digest = seal(older)
         bundle.emit(older, world.store, revision="b" * 40, pin=digest)
         folder = world.store.root(digest)
@@ -1914,7 +1928,7 @@ def test_a_release_link_needs_the_stores_own_folder_for_that_release(
                     file.unlink()
             inner.rmdir()
     elif state == "a link to a folder outside":
-        shutil.copytree(world.root, outside)
+        copied(world.root, outside)
         folder.symlink_to(outside)
     elif state == "a link to nothing":
         folder.symlink_to(world.base / "nothing")
@@ -1962,7 +1976,7 @@ def test_a_link_inside_the_store_is_not_followed_to_a_skill(world: World) -> Non
     home = world.home("mine")
     private = tree_of(world, world.base / "private")
     older = world.base / "older"
-    shutil.copytree(world.root / "skills/example", older / "skills/example")
+    copied(world.root / "skills/example", older / "skills/example")
     digest = seal(older)
     bundle.emit(older, world.store, revision="b" * 40, pin=digest)
     held = world.store.root(digest)
@@ -2381,7 +2395,7 @@ def test_a_recorded_link_into_another_listed_folder_is_compared_after_that_folde
     """One folder is reached twice: as a listed home, and as the `skills` of the tree a text names."""
     first = skills.Home("first", world.base / "one/skills")
     second = world.home("second")
-    shutil.copytree(world.root / "skills/example", first.skills_dir / "example")
+    copied(world.root / "skills/example", first.skills_dir / "example")
     link(world, second, "example", first.skills_dir / "example")
     found = rows(world.list(first, second))
     assert facts(found["first", "example"])[:2] == ("directory", "match")
@@ -2434,7 +2448,7 @@ def test_no_failing_system_call_ends_the_listing(
     )
     world.from_release(released)
     world.from_checkout(linked)
-    shutil.copytree(world.root / "skills/example", plain.skills_dir / "example")
+    copied(world.root / "skills/example", plain.skills_dir / "example")
     (plain.skills_dir / "second").symlink_to(world.base / "gone/skills/second")
     (plain.skills_dir / "stray").symlink_to(world.root / "skills/example")
     repo = tree_of(world, world.base / "repo")

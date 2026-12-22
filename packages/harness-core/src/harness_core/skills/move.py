@@ -627,6 +627,8 @@ def run(
     with door(records, installed, write=write) as reference:
         if direction == "move" and reference.manifest is None:
             raise HarnessError(reference.reason or "skill_source_invalid")
+        if direction == "move" and write:
+            reference = bundle.closed(reference)
 
         def listed() -> placements.Inventory:
             return placements.inventory(

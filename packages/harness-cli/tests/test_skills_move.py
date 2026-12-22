@@ -1048,7 +1048,7 @@ def test_a_take_that_was_undone_stays_a_persons_own_through_the_next_release(
     code, out, _ = run(capsys, "skills", "move", "--undo", *only)
     assert code == 0 and "put back as it was." in out
     assert live.stat().st_ino == first
-    assert not receipts(folder, "second")[1].receipt.exists()
+    assert receipts(folder, "second")[1].read({}) is None
 
     release(tmp_path, REV_B, "Text of the next release.")
     code, rows = doctor(capsys, "doctor", "--fix")

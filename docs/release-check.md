@@ -69,6 +69,15 @@ that digest, publishes the bundle in the harness data folder in one step and
 records which revision shipped it. The bundle's folder is named by the digest,
 so a release that changes no skill reuses the one already there.
 
+A published bundle cannot be written in. All agents that link to it read the
+same files, so a save through one agent's folder would change the skill for
+every agent. The command takes the write permission from every file and folder
+of the bundle. A bundle that an earlier version published is closed the same
+way by the first command that places or moves something, before anything links
+to it, and that command says so in one line. If the permission cannot be taken,
+nothing is placed (`skill_bundle_writable`). A copied skill stays its owner's to
+change. To delete a bundle by hand, run `chmod -R u+w` on its folder first.
+
 Nothing published is ever replaced. Run the command again after an
 interruption and it finishes the work. Exit 3 means it refused: the tree holds
 something the commit does not, or the digest is not the approved one. Publishing

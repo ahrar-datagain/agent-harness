@@ -19,7 +19,7 @@ from harness_core.errors import HarnessError
 from harness_core.skills import bundle, install, move, ownership, placements, swap
 from harness_core.skills.ownership import Destination
 
-from .test_placements import World, needs_copy, seal, watched
+from .test_placements import World, copied, needs_copy, seal, watched
 
 OTHER = "b" * 40
 
@@ -532,7 +532,7 @@ def test_only_what_a_receipt_proves_is_moved(world: World) -> None:
     (home.skills_dir / "second").symlink_to(world.checkout / "skills/example")
     bare.skills_dir.mkdir(parents=True)
     (bare.skills_dir / "example").symlink_to(world.checkout / "skills/example")
-    shutil.copytree(world.root / "skills/second", bare.skills_dir / "second")
+    copied(world.root / "skills/second", bare.skills_dir / "second")
     before = shape(home.skills_dir, bare.skills_dir, world.state)
 
     result = run(world, home, bare)
@@ -899,7 +899,7 @@ def test_a_moved_copy_that_was_replaced_is_left_until_its_place_is_free(
 def test_a_copy_from_a_bundle_with_read_only_folders_can_be_moved_taken_back_and_closed(
     world: World,
 ) -> None:
-    """A folder its owner cannot write to can neither be exchanged nor removed. The copy never is one."""
+    """A placed copy is its owner's to change, whatever the bundle's permissions are."""
     home = world.home("copies", "copy")
     text = world.checkout / "skills/example/SKILL.md"
     text.write_text(text.read_text() + "\nEdited in the checkout.\n")
@@ -931,27 +931,44 @@ def test_a_copy_from_a_bundle_with_read_only_folders_can_be_moved_taken_back_and
 
 
 @pytest.mark.parametrize("kind", ["link", pytest.param("copy", marks=needs_copy)])
-def test_a_folder_its_owner_cannot_write_to_is_not_taken_and_the_move_can_be_undone(
+def test_a_folder_its_owner_may_not_write_in_is_taken_and_comes_back_like_any_other(
     world: World, kind: Literal["link", "copy"]
 ) -> None:
-    """The system refuses to exchange it. It stays whole in its place, and nothing is left to settle."""
+    """A copy made by hand of a closed bundle's skill is one. It keeps its permissions wherever it goes."""
     home = world.home("mine", kind)
-    mine = home.skills_dir / "example"
+    mine, only = home.skills_dir / "example", {"example"}
     mine.mkdir(parents=True)
     (mine / "SKILL.md").write_text("my own\n")
     mine.chmod(0o555)
-    before = shape(home.skills_dir)
+    before, original = shape(home.skills_dir), mine.lstat().st_ino
+    kept = mine
     try:
-        (step,) = run(world, home, names={"example"}, take=True).steps
-        assert (step.action, step.reason) == ("failed", "skill_io_error")
-        assert shape(home.skills_dir) == before
-        assert stands(world, home, "example")[0] == "stopped"
-        (step,) = run(world, home, names={"example"}, direction="undo").steps
-        assert step.action == "undone" and shape(home.skills_dir) == before
-        assert stands(world, home, "example")[0] == "none"
-        assert parked(pair(world, home, "example")[1]) == []
+        for direction, action in (
+            ("move", "moved"),
+            ("undo", "undone"),
+            ("move", "moved"),
+            ("close", "closed"),
+        ):
+            taking = direction == "move"
+            (step,) = run(
+                world,
+                home,
+                names=only,
+                direction=cast(move.Direction, direction),
+                take=taking,
+            ).steps
+            assert (step.action, step.reason) == (action, None)
+            if direction == "undo":
+                assert shape(home.skills_dir) == before
+                assert stat.S_IMODE(mine.lstat().st_mode) == 0o555
+            if direction == "close":
+                assert step.backup is not None
+                kept = step.backup
+        assert kept.lstat().st_ino == original
+        assert stat.S_IMODE(kept.lstat().st_mode) == 0o555
+        assert (kept / "SKILL.md").read_text() == "my own\n"
     finally:
-        mine.chmod(0o755)
+        kept.chmod(0o755)
 
 
 @pytest.mark.parametrize("same", [True, False])
@@ -964,7 +981,7 @@ def test_a_folder_in_a_link_home_is_taken_kept_whole_and_can_come_back(
     old, new = pair(world, home, "example")
     placed.unlink()
     old.forget()
-    shutil.copytree(world.root / "skills/example", placed)
+    copied(world.root / "skills/example", placed)
     if not same:
         (placed / "references/note.md").write_text("edited and copied in by hand\n")
         (placed / "mine.md").write_text("a note of my own\n")
@@ -1134,7 +1151,7 @@ def test_a_huge_folder_is_named_as_such_and_not_read_whole(world: World) -> None
 def next_release(world: World, tmp_path: Path) -> bundle.Reference:
     """A second bundle whose example differs, as the reference a later run is given."""
     export = tmp_path / "next"
-    shutil.copytree(world.root / "skills", export / "skills")
+    copied(world.root / "skills", export / "skills")
     (export / "skills/manifest.json").unlink()
     (export / "skills/example/references/note.md").write_text(
         "Text of the next release.\n"

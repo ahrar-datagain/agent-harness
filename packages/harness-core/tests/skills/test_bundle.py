@@ -14,6 +14,8 @@ from harness_core import files, installation, paths, skills
 from harness_core.errors import HarnessError
 from harness_core.skills import bundle, swap
 
+from .test_placements import writable
+
 REVISION = "a" * 40
 OTHER = "b" * 40
 
@@ -68,7 +70,10 @@ def test_emit_publishes_one_verified_bundle_named_by_its_digest(
         assert (root / "skills" / rel).read_bytes() == (
             release / "skills" / rel
         ).read_bytes()
-    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    # Every agent that links to it reads these files, so nobody writes in them.
+    for path in (root, *root.rglob("*")):
+        assert stat.S_IMODE(path.stat().st_mode) & 0o222 == 0
+    assert stat.S_IMODE(root.stat().st_mode) == 0o500
     record = store.record(REVISION)
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     assert json.loads(record.read_bytes()) == {
@@ -172,7 +177,7 @@ def test_a_published_bundle_is_never_repaired_or_replaced(
 ) -> None:
     pin = seal(release)
     bundle.emit(release, store, revision=REVISION, pin=pin)
-    published = store.root(pin) / "skills/example/SKILL.md"
+    published = writable(store.root(pin)) / "skills/example/SKILL.md"
     published.write_text("edited in place\n")
     with pytest.raises(HarnessError) as caught:
         bundle.emit(release, store, revision=OTHER, pin=pin)
@@ -318,10 +323,10 @@ def test_a_stage_copied_from_read_only_folders_is_cleared_after_a_failure(
         placed = bundle.emit(release, store, revision=REVISION, pin=pin)
         assert (placed.published, placed.recorded) == (True, True)
         assert not os.path.lexists(stage)
-        # The bundle is the tree as it was: its folders keep the modes of the source.
+        # The bundle is the tree as it was, but for the permission to write.
         inside = store.root(pin) / "skills/example"
         assert stat.S_IMODE(inside.stat().st_mode) == 0o555
-        assert stat.S_IMODE(store.root(pin).stat().st_mode) == 0o700
+        assert stat.S_IMODE(store.root(pin).stat().st_mode) == 0o500
         bundle.verified(store.root(pin), pin)
     finally:
         for folder in (*reversed(folders), stage / "skills", stage):
@@ -413,7 +418,7 @@ def test_the_records_folder_is_made_sure_of_again_under_the_lock(
     # Removed: it is made again, the bundle is published and its record is written.
     pin = seal(release)
     bundle.emit(release, store, revision=OTHER, pin=pin)
-    shutil.rmtree(store.root(pin))
+    shutil.rmtree(writable(store.root(pin)))
     stage = store.releases / f".{pin}.stage"
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -873,7 +878,7 @@ def test_a_damaged_installed_bundle_is_not_a_reference(
     config = install(REVISION)
     store = bundle.Store.of(config)
     bundle.emit(release, store, revision=REVISION, pin=pin)
-    root = store.root(pin)
+    root = writable(store.root(pin))
     note = root / "skills/example/references/note.md"
     if damage == "folder_gone":
         shutil.rmtree(root)
