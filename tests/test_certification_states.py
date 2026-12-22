@@ -733,7 +733,8 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
     unproven = (
         "deployment_unproven: api: a deployment is required and no walkthrough of this"
         " item shows its landed commit running there. Capture one against the"
-        " deployment: `harness ui walkthrough --url <url> --flow <flow.json>`."
+        f" deployment: `harness ui walkthrough --work {wid} --url <url> --flow"
+        " <flow.json>`."
     )
     # The caller says the line requires a deployment. The close reads which commit the
     # repository is on. Nothing shows that commit deployed.
@@ -761,7 +762,7 @@ def test_a_deployment_the_caller_requires_is_proved_or_the_close_is_refused(
     assert unnamed["reasons"][:2] == [
         "deployment_commit_missing: no commit was named for api, so no deployment can"
         " be shown to run the tree being closed. Close by commit: `harness work land"
-        " --sha <commit>`.",
+        f" {wid} --sha <commit>`.",
         unproven,
     ]
     # A commit named for a repository the close does not judge is refused by name.
@@ -2216,7 +2217,7 @@ def test_a_commit_bound_by_hand_stands_whole_beside_what_the_trees_commits_say(
     assert refused["reasons"][0] == (
         "deployment_commit_missing: no commit was named for web, so no deployment can"
         " be shown to run the tree being closed. Close by commit: `harness work land"
-        " --sha <commit>`."
+        f" {wid} --sha <commit>`."
     )
     # Without a binding by hand both commits come from the trees and none is missing.
     read = _decide(cfg, group, wid, 1005, require_deployed=True)
