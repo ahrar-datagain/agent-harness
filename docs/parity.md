@@ -107,6 +107,14 @@ divergence, staged edits and operations in progress before applying. Other
 writers can retain unrelated unstaged edits during integration. The entire
 incoming range must avoid their paths, even paths reverted later in the range.
 
+Landing counts and scans commits reachable from the source that the
+target does not already contain. Unrelated histories cannot land.
+If the target has advanced and the source would require replaying a
+merge commit, preview and apply both block. In the source checkout,
+merge the target commit shown in the refusal, resolve any conflicts,
+verify again and retry the landing. The target can then fast-forward
+if it has not moved again.
+
 `APPLIED_PUSH_REQUIRED` means the commits are in local HEAD. The lead reviews
 the reported push command and pushes after authorization. With `--work`,
 the command exits 3 while publication is pending. Do not apply twice. Run

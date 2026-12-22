@@ -267,3 +267,33 @@ def test_removing_the_use_introduces_a_lint_finding_on_an_unchanged_line(
     for result in _checks(repo, target):
         assert not result["ok"] and result["older_count"] == 0
         assert result["lint_findings"][0]["rule"] == "F401"
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "invalid"])
+def test_failed_linked_base_read_cannot_turn_into_a_pass(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    from harness_core import changed_findings
+    from harness_core.leak.repository import git as read
+
+    _base(repo, "value = 1\n")
+    linked = repo.parent / "task"
+    _git(repo, "worktree", "add", "-qb", "topic", str(linked))
+
+    def broken(root: Path, *args: str, **kwargs: Any) -> bytes:
+        if args[0] == "merge-base":
+            if failure == "invalid":
+                return b"not-an-oid\n"
+            return read(root, "rev-parse", "--verify", "refs/heads/absent")
+        return read(root, *args, **kwargs)
+
+    monkeypatch.setattr(changed_findings, "git", broken)
+    assert (
+        harness_cli.main(["verify", "sample.py", "--workspace", str(linked), "--json"])
+        == 3
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["comparison_errors"] and not report["ok"]

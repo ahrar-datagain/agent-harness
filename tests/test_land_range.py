@@ -1,6 +1,8 @@
 """The landing decision must scan Git objects using the same baseline as the range CLI."""
 
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -169,3 +171,110 @@ def test_landing_reuses_deployment_preflight_for_range_and_gate(tmp_path: Path) 
         assert check.call_count == 1
         assert harness_cli.main(["land", "candidate", "--workspace", str(repo)]) == 0
         assert check.call_count == 2
+
+
+def _divergent_checkouts(
+    tmp_path: Path, *, unrelated: bool = False
+) -> tuple[Path, Path]:
+    root, task = tmp_path / "root", tmp_path / "task"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "Fixture")
+    git(root, "config", "user.email", "test@example.org")
+    (root / ".git/info/exclude").write_text(".venv\n")
+    git(root, "commit", "-qm", "root", "--allow-empty")
+    if unrelated:
+        git(root, "worktree", "add", "-q", "--orphan", "-b", "feature", str(task))
+    else:
+        git(root, "worktree", "add", "-qb", "feature", str(task))
+        (root / "left").touch()
+        git(root, "add", "--", "left")
+        git(root, "commit", "-qm", "left")
+        (task / "right").touch()
+        git(task, "add", "--", "right")
+        git(task, "commit", "-qm", "right")
+        right = git(task, "rev-parse", "HEAD")
+        git(task, "merge", "--no-edit", "-q", "main")
+        git(root, "merge", "--no-edit", "-q", right)
+        assert (
+            len(git(root, "merge-base", "--all", "main", "feature").splitlines()) == 2
+        )
+    (task / "sample.py").write_text("value = 1\n")
+    (task / "test_sample.py").write_text(
+        "import sample\n\n\ndef test_contract():\n    assert sample.value == 1\n"
+    )
+    (task / "pytest.ini").touch()
+    (task / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    git(task, "add", "--", "sample.py", "test_sample.py", "pytest.ini")
+    git(task, "commit", "-qm", "feature")
+    return root, task
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_linked_check_and_submit_use_a_valid_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    unrelated: bool,
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "writer")
+    root, task = _divergent_checkouts(tmp_path, unrelated=unrelated)
+    monkeypatch.chdir(task)
+    here = ["--workspace", str(task), "--json"]
+    check = ["verify", "sample.py", *here]
+    assert harness_cli.main(check) == 0
+    assert json.loads(capsys.readouterr().out)["receipt"]["run_tests"]
+    assert (
+        harness_cli.main(
+            ["work", "start", "Example", "--offline", "--files", "sample.py", *here]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert harness_cli.main(["work", "submit", "--strict", "--no-comment", *here]) == 0
+    assert json.loads(capsys.readouterr().out)["land_check"]["ok"]
+    if unrelated:
+        assert (
+            harness_cli.main(
+                ["land", "feature", "--workspace", str(root), "--into", "main"]
+            )
+            == 1
+        )
+        assert "no_merge_base" in capsys.readouterr().err
+    (task / "sample.py").write_text("value=1\n")
+    assert harness_cli.main(check) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["format_findings"] and not report["comparison_errors"]
+
+
+def test_crossed_merges_preview_the_actual_incoming_range_and_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import patch
+
+    from harness_cli import leak as leak_cli
+
+    root, task = _divergent_checkouts(tmp_path)
+    monkeypatch.chdir(root)
+    target = git(root, "rev-parse", "main")
+    source = git(root, "rev-parse", "feature")
+    span = f"{target}..{source}"
+    incoming = git(root, "rev-list", "--reverse", span).splitlines()
+    args = ["land", "feature", "--workspace", str(root), "--into", "main", "--json"]
+    for mode in ([], ["--apply", "--keep"]):
+        with patch.object(leak_cli, "range_hits", wraps=leak_cli.range_hits) as scan:
+            assert harness_cli.main([*args, *mode]) == 3
+            report = json.loads(capsys.readouterr().out)
+            assert report["verdict"] == "BLOCKED" and not report["applied"]
+            assert "merge" in " ".join(report["reasons"]).lower()
+            assert report["ahead"] == len(incoming) == 2
+            assert report["commits"] == [commit[:12] for commit in incoming]
+            assert scan.call_count == 1 and scan.call_args.args[-1] == span
+        assert git(root, "rev-parse", "HEAD") == target
+        assert git(task, "rev-parse", "HEAD") == source
+    git(task, "merge", "-q", "--no-edit", target)
+    assert harness_cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "READY"
+    assert harness_cli.main([*args, "--apply", "--keep"]) == 0
+    assert json.loads(capsys.readouterr().out)["applied"]
+    assert git(root, "rev-parse", "HEAD") == git(task, "rev-parse", "HEAD")

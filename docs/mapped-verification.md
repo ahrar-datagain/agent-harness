@@ -362,8 +362,11 @@ path outside the workspace is a usage error, distinct from an empty selection.
 ## New and older findings
 
 The quick commands compare the selected files with HEAD in a shared checkout
-or the merge base with the canonical checkout in a linked worktree. They
-run the same architectural rules, local leak policy and formatter on both
+or a merge base with the canonical checkout in a linked worktree. With
+several best common ancestors, Git chooses one. With no common ancestor,
+every finding in the selection counts as new. A failed Git read still
+leaves the comparison unverified. The commands run the same architectural
+rules, local leak policy and formatter on both
 sides. An occurrence already present in the base is listed under
 `older_findings` and counted in `older_count`. A copy that increases the
 count is new. Removing a finding does not grant credit for a different one.

@@ -233,7 +233,7 @@ def _replay(
         "--reverse",
         "-z",
         "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B",
-        f"{base}..{source}",
+        f"{target}..{source}",
         "--",
     ).split(b"\0")
     if len(history) != 6 * len(commits) + 1 or history[-1]:
@@ -992,8 +992,19 @@ def land_branch(
 
     if counts_p.returncode or len(counts_p.stdout.split()) != 2:
         return _result(state, "BLOCKED", "Cannot measure source divergence.")
-    commits_p = _run_git(repo, ["rev-list", "--reverse", f"{merge_base}..{source_sha}"])
-    commits = [c.strip() for c in commits_p.stdout.splitlines() if c.strip()]
+    # A single best base can leave other shared commits in the range.
+    # Ask for parents in the same walk so preview can enforce replay's rule.
+    incoming = f"{target_sha}..{source_sha}"
+    commits_p = _run_git(repo, ["rev-list", "--reverse", "--parents", incoming])
+    commits: list[str] = []
+    previous = merge_base
+    linear = True
+    for row in commits_p.stdout.splitlines():
+        commit, _, parents = row.partition(" ")
+        if parents != previous:
+            linear = False
+        commits.append(commit)
+        previous = commit
 
     files_p = _run_git(
         repo,
@@ -1024,12 +1035,11 @@ def land_branch(
     if ahead:
         try:
             repository = Repository.at(repo)
-            span = f"{merge_base}..{source_sha}"
             if range_check:
-                hits = range_check(repository, span)
+                hits = range_check(repository, incoming)
             else:
                 hits = WorkspaceScan(config).range_hits(
-                    repository, span, ruleset=ruleset
+                    repository, incoming, ruleset=ruleset
                 )
         except HarnessError as exc:
             return _result(state, "BLOCKED", f"Leak scan incomplete ({exc.code}).")
@@ -1280,6 +1290,13 @@ def land_branch(
     if ahead == 0:
         verdict = "UP_TO_DATE"
         reasons.append(f"{source_label} has 0 commits ahead of {target_ref}.")
+    elif target_sha != merge_base and not linear:
+        verdict = "BLOCKED"
+        reasons.append(
+            "The incoming commits cannot be replayed as a linear history. "
+            f"In the source checkout, run git merge --no-edit {target_sha}, "
+            "resolve any conflicts, verify again and retry the landing."
+        )
     if conflicts:
         verdict = "CONFLICT"
         reasons.append(f"{len(conflicts)} merge conflict(s) against {target_ref}.")

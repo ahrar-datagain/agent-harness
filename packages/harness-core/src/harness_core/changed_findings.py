@@ -88,7 +88,12 @@ def _base(repo: Path) -> str:
         target = oid(
             git(canonical, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
         )
-        head = git(repo, "merge-base", "--all", head.decode(), target).strip()
+        # Match landing's choice of one best ancestor. Unrelated histories
+        # have no old findings to subtract. Other Git failures still raise.
+        base = git(repo, "merge-base", target, head.decode(), missing=True)
+        if not base:
+            return ""
+        head = base.strip()
     return oid(head.decode())
 
 
