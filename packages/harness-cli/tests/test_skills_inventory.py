@@ -721,7 +721,7 @@ def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_
     (home / "links").mkdir()
     (home / "links/second").symlink_to(outside / "other-folder/skills/second")
     shutil.copytree(export / "skills/example", home / "tree/skills/example")
-    (home / "deep/dir").mkdir(parents=True)
+    shutil.copytree(export / "skills/example", home / "deep/dir/skills/example")
     (home / "inner-link").symlink_to(home / "deep/dir")
     texts = {
         # Through the link and on, to a folder that is there.
@@ -743,6 +743,7 @@ def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_
         # Nothing outside: a missing step, and a link that stays inside.
         "broken-inside": f"{home}/tree/missing/skills/second",
         "inside": f"{home}/inner-link/../tree/skills/second",
+        "inside-and-there": f"{home}/inner-link/../dir/skills/example",
         # A text that comes in by another way names only folders of the home.
         "another-way-in": f"{tmp_path}/byway/tree/skills/example",
         # Every name is the home's own, and the place the system finds is outside.
@@ -793,7 +794,11 @@ def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_
             hidden,
             "$HOME/tree/skills/example",
         ),
-        "by-two-links": (hidden, hidden, "$HOME/tree/skills/example"),
+        "by-two-links": (
+            "$HOME/tree/skills/example",
+            hidden,
+            "$HOME/tree/skills/example",
+        ),
         "up-by-a-link": (hidden, hidden, "$HOME/tree/skills/example"),
         "broken-then-out": (hidden, hidden, None),
         "relative": (hidden, hidden, hidden),
@@ -802,10 +807,17 @@ def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_
             "$HOME/tree/missing/skills/second",
             None,
         ),
+        # Up from where the link led, not from where it lies: the place the system
+        # stops at, and the one it finds.
         "inside": (
-            "$HOME/tree/skills/second",
+            "$HOME/deep/tree/skills/second",
             "$HOME/inner-link/../tree/skills/second",
             None,
+        ),
+        "inside-and-there": (
+            "$HOME/deep/dir/skills/example",
+            "$HOME/inner-link/../dir/skills/example",
+            "$HOME/deep/dir/skills/example",
         ),
         "another-way-in": (
             "$HOME/tree/skills/example",
@@ -820,12 +832,13 @@ def test_a_text_that_leads_outside_the_named_folders_is_not_shown_nor_the_place_
         hidden,
         hidden,
         f"$HOME/tree/skills/example  (link text: {hidden})",
-        f"{hidden} = $HOME/tree/skills/example",
+        f"$HOME/tree/skills/example  (link text: {hidden})",
         f"{hidden} = $HOME/tree/skills/example",
         hidden,
         hidden,
         "$HOME/tree/missing/skills/second",
-        "$HOME/tree/skills/second  (link text: $HOME/inner-link/../tree/skills/second)",
+        "$HOME/deep/tree/skills/second  (link text: $HOME/inner-link/../tree/skills/second)",
+        "$HOME/deep/dir/skills/example  (link text: $HOME/inner-link/../dir/skills/example)",
         "$HOME/tree/skills/example",
         hidden,
     ]

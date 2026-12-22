@@ -1770,8 +1770,14 @@ class _Shown:
         if shown == self.hidden or not path.is_absolute():
             return None
         names, stages = self._walk(os.fspath(path))
-        if not stages[-1].reach:
+        end = stages[-1]
+        if not end.reach:
             return None
+        if ".." in names and os.path.realpath(os.path.normpath(path)) != end.at:
+            # Past a link, ``..`` goes up from where the link led. The letters
+            # name another place then, so the one the system comes to is shown.
+            shown = relativise(end.at, self.roots)
+            return shown if end.inside and shown != self.hidden else None
         # The names left when each ``..`` has taken back the name before it:
         # the place a reader works out from the letters.
         left: list[int] = []
@@ -1785,7 +1791,7 @@ class _Shown:
             # By its letters it is in no named folder, so it is shown from
             # where the system finds it. That has to be where this path leads.
             real = os.path.realpath(os.path.normpath(path))
-            return shown if real == stages[-1].at else None
+            return shown if real == end.at else None
         # A named folder's own name stands for the names that spell it. Each
         # name after them was looked up in the place the path had led to.
         return shown if all(stages[index].inside for index in left[own:]) else None
