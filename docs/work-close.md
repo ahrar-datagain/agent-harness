@@ -46,6 +46,13 @@ A pass is recorded for a tree, not for an item, so one pass can count for one it
 another on the same tree. A reviewer on another thread of the owner's own model family is not an
 independent judge of that owner's item.
 
+`harness consult <paths>` asks the same question before it sends a code review out. From a thread
+with an open item, or with `--work-id`, the review goes to a reviewer of a model family outside every
+family that produced the item, so that its pass can count. Where the workspace allows no such
+reviewer, where a producer's family is unknown, or where `--prefer-provider` names a reviewer of a
+producer's family, the review is still sent, and the command says that it will not count as the
+item's evaluation and why. `--json` carries the same under `item_evaluation`.
+
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside
 the new owner's. An item started by a thread of one family and taken over by a thread of a second

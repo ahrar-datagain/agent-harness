@@ -1348,6 +1348,212 @@ def test_an_owner_that_gave_the_item_up_is_still_one_of_its_parties(
     assert _evaluation(certified)["id"] == third["review_id"]
 
 
+def _routed(
+    cfg: paths.HarnessPaths, group: Path, wid: str = "", **more: Any
+) -> dict[str, Any]:
+    """What `harness consult api/a.txt` gives the writer, and what it says about the item."""
+    packet = consult.build_consult_packet(
+        cfg,
+        group,
+        WRITER,
+        raw_paths=TARGET,
+        author_provider="codex",
+        author_model=GPT,
+        work_id=wid,
+        **more,
+    )
+    assert packet["ok"] and packet["dispatch_id"], packet
+    said = packet["item_evaluation"]
+    picked = receipts.resolve_model_families(
+        packet["selection"]["reviewer_provider"],
+        model=packet["selection"]["reviewer_model"],
+    )
+    # Never a reviewer of a family that was to be left out without saying so.
+    if said["can_count"]:
+        assert picked and picked.isdisjoint(said["excluded_families"])
+        assert (said["code"], said["note"]) == ("", "")
+    else:
+        assert said["code"] and said["note"].startswith(
+            f"This review will not count as the evaluation of work item {wid}: "
+        )
+    return packet
+
+
+def _taken_over(cfg: paths.HarnessPaths, group: Path) -> str:
+    """An item the lead started and a writer of another family took over and proved."""
+    work.start_work(
+        cfg, group, LEAD, ticket_key="DEMO-1", offline=True, raw_files=TARGET, now=999
+    )
+    return _proved(cfg, group, 1000, ticket="DEMO-1")
+
+
+def test_a_review_is_routed_to_a_reviewer_whose_pass_can_evaluate_the_callers_item(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path
+) -> None:
+    assert review_catalog.is_dir()
+    wid = _taken_over(cfg, group)
+    # With no item in sight the writer's review goes to the first other family.
+    assert consult.pick_reviewer_target(
+        group, author_provider="codex", author_model=GPT
+    )["reviewer_provider"] == ("claudeAgent")
+    # For the item, a reviewer of the lead's family would evaluate nothing: the
+    # router asks who produced the item and goes to a family outside all of them.
+    packet = _routed(cfg, group, wid)
+    assert packet["selection"]["target"]["providerInstanceId"] == "antigravity"
+    assert packet["selection"]["reviewer_model"] == GEMINI
+    assert packet["item_evaluation"] == {
+        "work_id": wid,
+        "can_count": True,
+        "code": "",
+        "excluded_families": ["anthropic", "openai"],
+        "family_unknown": "",
+        "note": "",
+    }
+    assert packet["dispatch"]["target_provider"] == "antigravity"
+    # The item is found without being named, as the caller's open one.
+    assert _routed(cfg, group)["item_evaluation"] == packet["item_evaluation"]
+    # A second opinion evaluates no item and is routed as before.
+    second = consult.build_consult_packet(
+        cfg,
+        group,
+        WRITER,
+        raw_paths=TARGET,
+        author_provider="codex",
+        author_model=GPT,
+        work_id=wid,
+        mode="second-opinion",
+        topic="Is this the right shape?",
+    )
+    assert second["item_evaluation"] is None
+    assert second["selection"]["reviewer_provider"] == "claudeAgent"
+
+
+ONLY_TWO = (
+    '[[review.allowed_models]]\nproviderInstanceId = "claudeAgent"\nline = "default"\n'
+    '[[review.allowed_models]]\nproviderInstanceId = "codex"\nline = "default"\n'
+)
+
+
+def test_a_review_that_cannot_count_for_the_item_is_still_sent_and_says_so(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert review_catalog.is_dir()
+    wid = _taken_over(cfg, group)
+    lead = "This review will not count as the evaluation of work item DEMO-1: "
+    # The reviewer the caller asks for by name is of a family that produced the item.
+    asked = _routed(cfg, group, wid, prefer_provider="claudeAgent")
+    assert asked["selection"]["reviewer_provider"] == "claudeAgent"
+    assert asked["item_evaluation"] == {
+        "work_id": wid,
+        "can_count": False,
+        "code": "preferred_reviewer_in_producer_family",
+        "excluded_families": ["anthropic", "openai"],
+        "family_unknown": "",
+        "note": lead + "the reviewer asked for with --prefer-provider is of a model"
+        " family that produced the item (anthropic, openai). It is still a review of"
+        " the code. Without --prefer-provider the router picks a reviewer whose pass"
+        " can count.",
+    }
+    # A reviewer asked for by name that is outside those families is simply taken.
+    assert _routed(cfg, group, wid, prefer_provider="antigravity")["item_evaluation"][
+        "can_count"
+    ]
+    # The workspace allows no reviewer outside the families that produced the item.
+    _settings(group, ONLY_TWO)
+    none = _routed(cfg, group, wid)
+    assert none["selection"]["reviewer_provider"] == "claudeAgent"
+    assert none["item_evaluation"] == {
+        "work_id": wid,
+        "can_count": False,
+        "code": "no_reviewer_outside_producer_families",
+        "excluded_families": ["anthropic", "openai"],
+        "family_unknown": "",
+        "note": lead + "the item was produced by the anthropic and openai model"
+        " families, and the workspace allows no reviewer outside them for these paths."
+        " It is still a review of the code. To get one that counts, allow a reviewer"
+        " of another family in `[[review.allowed_models]]`.",
+    }
+    # The command prints the line, and gives the same as data.
+    monkeypatch.setenv("HOME", str(group.parent))
+    monkeypatch.setenv("XDG_STATE_HOME", str(group.parent / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(group.parent / "config"))
+    monkeypatch.setenv("T3CODE_THREAD_ID", WRITER.thread_id)
+    typed = ["consult", *TARGET, "--workspace", str(group), "--work-id", wid]
+    typed += ["--author-provider", "codex", "--author-model", GPT]
+    capsys.readouterr()
+    assert harness_cli.main(typed) == 0
+    assert (
+        f"  [evaluation] {none['item_evaluation']['note']}" in capsys.readouterr().out
+    )
+    assert harness_cli.main([*typed, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)["item_evaluation"]
+    assert shown == none["item_evaluation"]
+
+
+def test_a_review_for_an_item_whose_producers_family_is_unknown_says_nobody_can_count(
+    cfg: paths.HarnessPaths, group: Path, review_catalog: Path
+) -> None:
+    assert review_catalog.is_dir()
+    # The owner is on a host that offers two vendors' models and saved none.
+    wid = _proved(cfg, group, 1000, owner=MIXED)
+    packet = _routed(cfg, group, wid)
+    assert packet["item_evaluation"] == {
+        "work_id": wid,
+        "can_count": False,
+        "code": "producer_family_unknown",
+        "excluded_families": [],
+        "family_unknown": "owner",
+        "note": f"This review will not count as the evaluation of work item {wid}:"
+        f" {UNKNOWN_OWNER}, so no review can be shown to be independent of that item."
+        " It is still a review of the code.",
+    }
+    assert packet["selection"]["reviewer_provider"] == "claudeAgent"
+
+
+def test_the_router_reads_the_items_producers_once_however_many_there_are(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    review_catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert review_catalog.is_dir()
+    wid = _taken_over(cfg, group)
+    connect = sqlite3.connect
+
+    def measure() -> tuple[dict[str, Any], tuple[int, int, int]]:
+        opened: list[int] = []
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            opened.append(1)
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            packet = _routed(cfg, group, wid)
+        asked = [text for text in statements if "FROM work_producers" in text]
+        return packet["item_evaluation"], (len(opened), len(statements), len(asked))
+
+    one = measure()
+    # A thousand more parties: threads that verified the item and never owned it.
+    with work.open_db(cfg, group, write=True) as db:
+        db.execute(
+            """INSERT INTO work_producers(work_id,thread_id,provider,model,role)
+               SELECT ?, 'verifier-' || n.value, 'codex', ?, 'verifier'
+               FROM json_each(?) n""",
+            (wid, GPT, json.dumps(list(range(1000)))),
+        )
+    many = measure()
+    assert many == one and one[0]["can_count"]
+    print("router connections, statements and party reads at 3 and 1,003:", one[1])
+
+
 UNKNOWN_OWNER = (
     "this item's owner saved no model that shows its model family, and the host has no"
     " run record for it"

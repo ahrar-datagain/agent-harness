@@ -21,7 +21,7 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, cast
@@ -914,6 +914,75 @@ def gather_review_context(
     }
 
 
+def _route_for_item(
+    route: Callable[[frozenset[str]], dict[str, Any]],
+    producers: receipts.EvaluationProducers,
+    work_id: str,
+    prefer_provider: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Pick the reviewer of a code review for an item, and say whether its pass can count for the item.
+
+    A pass counts as the item's evaluation only from a model family outside every
+    family that produced the item (`receipts.EvaluationProducers`). Such a reviewer is
+    picked where the workspace allows one. Where none can count the review is still
+    sent, to the reviewer it would have gone to, and the answer says so: never a
+    reviewer of a producer's family without that word. `can_count` is about the
+    reviewer only: the pass must still cover the item's files on the tree being closed.
+    """
+    excluded = frozenset[str]() if producers.unknown else producers.families
+    code = "producer_family_unknown" if producers.unknown else ""
+    pick: dict[str, Any] | None = None
+    if not code:
+        try:
+            pick = route(excluded)
+        except HarnessError as exc:
+            if exc.code != "consult_no_eligible_target":
+                raise
+            code = "no_reviewer_outside_producer_families"
+    asked = prefer_provider.strip()
+
+    def is_the_one_asked_for(picked: Mapping[str, Any]) -> bool:
+        return asked in (
+            picked["target"].get("providerInstanceId"),
+            picked["reviewer_provider"],
+        ) or picked["reviewer_provider"] == normalize_provider(asked)
+
+    if pick is None:
+        pick = route(frozenset())
+    elif asked and not is_the_one_asked_for(pick):
+        # A reviewer asked for by name is not swapped for another without a word.
+        named = route(frozenset())
+        if is_the_one_asked_for(named):
+            pick, code = named, "preferred_reviewer_in_producer_family"
+    families = sorted(excluded)
+    said = " and ".join(families) if len(families) < 3 else ", ".join(families)
+    why = {
+        "": "",
+        "producer_family_unknown": f"{receipts.unknown_producer(producers.unknown)}, so"
+        " no review can be shown to be independent of that item. It is still a review"
+        " of the code.",
+        "no_reviewer_outside_producer_families": f"the item was produced by the {said}"
+        f" model famil{'y' if len(families) == 1 else 'ies'}, and the workspace allows"
+        f" no reviewer outside {'it' if len(families) == 1 else 'them'} for these"
+        " paths. It is still a review of the code. To get one that counts, allow a"
+        " reviewer of another family in `[[review.allowed_models]]`.",
+        "preferred_reviewer_in_producer_family": "the reviewer asked for with"
+        " --prefer-provider is of a model family that produced the item"
+        f" ({', '.join(families)}). It is still a review of the code. Without"
+        " --prefer-provider the router picks a reviewer whose pass can count.",
+    }[code]
+    return pick, {
+        "work_id": work_id,
+        "can_count": not code,
+        "code": code,
+        "excluded_families": families,
+        "family_unknown": producers.unknown,
+        "note": f"This review will not count as the evaluation of work item {work_id}: {why}"
+        if code
+        else "",
+    }
+
+
 def build_consult_packet(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1066,24 +1135,42 @@ def build_consult_packet(
     if producers is not None and wt_rec is not None:
         pick_author = str(wt_rec["author_provider"])
         pick_model = producers.capture_model or "unknown"
-    try:
-        pick = pick_reviewer_target(
+
+    def route(excluded: frozenset[str]) -> dict[str, Any]:
+        return pick_reviewer_target(
             ws,
             author_provider=pick_author,
             author_model=pick_model,
             prefer_provider=prefer_provider,
             env=env,
             target_paths=sorted(routing_paths),
-            excluded_families=producers.families if producers else frozenset(),
+            excluded_families=excluded,
         )
-    except HarnessError as exc:
-        if producers and exc.code == "consult_no_eligible_target":
-            if isinstance(exc, ReviewerUnavailable):
-                raise ReviewerUnavailable(
-                    exc.code, exc.hint, exclusions=producers.exclusions
-                ) from exc
-            raise HarnessError(exc.code, detail=producers.exclusions) from exc
-        raise
+
+    # A code review counts as an item's evaluation only when its reviewer is an
+    # independent judge of that item. The close asks the item's producers; so does
+    # the router, so that a review is not sent to a reviewer whose pass cannot count.
+    item_judges = (
+        work.item_producers(config, ws, eff_work_id)
+        if mode == "review" and eff_work_id
+        else None
+    )
+    item_evaluation: dict[str, Any] | None = None
+    if item_judges is not None:
+        pick, item_evaluation = _route_for_item(
+            route, item_judges, eff_work_id, prefer_provider
+        )
+    else:
+        try:
+            pick = route(producers.families if producers else frozenset())
+        except HarnessError as exc:
+            if producers and exc.code == "consult_no_eligible_target":
+                if isinstance(exc, ReviewerUnavailable):
+                    raise ReviewerUnavailable(
+                        exc.code, exc.hint, exclusions=producers.exclusions
+                    ) from exc
+                raise HarnessError(exc.code, detail=producers.exclusions) from exc
+            raise
 
     clean_context = context.strip()
     leak_hits: list[dict[str, Any]] = []
@@ -1796,6 +1883,7 @@ def build_consult_packet(
         "dispatch": dispatch_record,
         "dispatch_id": dispatch_record["dispatch_id"] if dispatch_record else "",
         "walkthrough_receipt_id": wt_rec["walkthrough_id"] if wt_rec else "",
+        "item_evaluation": item_evaluation,
         "delegate_task": delegate_payload,
         "brief": brief,
     }

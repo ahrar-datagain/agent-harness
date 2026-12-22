@@ -2762,6 +2762,9 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(f"  Walkthrough: {packet['walkthrough_receipt_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
+        for_item = cast(dict[str, Any] | None, packet.get("item_evaluation"))
+        if for_item and for_item["note"]:
+            print(f"  [evaluation] {for_item['note']}")
         if packet["high_risk_paths"]:
             print(f"  High-risk paths: {', '.join(packet['high_risk_paths'][:6])}")
         if ctx.get("active_work"):
