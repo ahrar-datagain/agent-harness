@@ -595,7 +595,7 @@ def test_source_proof_seeks_latest_attempt_without_sorting(
             targets_hash=row["targets_hash"],
         )
     assert hit and hit["receipt_id"] == row["receipt_id"]
-    sql = next(q for q in traced if "SELECT * FROM receipts" in q)
+    sql = next(q for q in traced if "* FROM receipts" in q and "targets_hash=" in q)
     with receipts.open_db(cfg, repo) as db:
         assert db is not None
         plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql)]

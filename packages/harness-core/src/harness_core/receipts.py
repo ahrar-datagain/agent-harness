@@ -12,6 +12,7 @@ files_digest, policy_hash)` in SQLite WAL so `harness verify`, `harness land-che
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -86,8 +87,6 @@ CREATE INDEX IF NOT EXISTS receipts_latest_attempt
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_source_attempt
   ON receipts(repo, tree_sha, targets_hash) WHERE ok=0 OR run_tests=1;
-CREATE INDEX IF NOT EXISTS receipts_failed
-  ON receipts(repo, tree_sha, targets_hash) WHERE ok=0;
 CREATE INDEX IF NOT EXISTS receipts_by_thread
   ON receipts(thread_id, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_time
@@ -345,6 +344,10 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 )
             if "proof_plan_json" not in verification_cols:
                 conn.execute("ALTER TABLE receipts ADD COLUMN proof_plan_json TEXT")
+            if "trees_json" not in verification_cols:
+                # The tree of each repository, for a run of several. `tree_sha` is then
+                # one name for all of them, which is all an older build writes.
+                conn.execute("ALTER TABLE receipts ADD COLUMN trees_json TEXT")
             for table, columns in (
                 ("receipts", verification_cols),
                 ("visual_receipts", vis_cols),
@@ -1133,8 +1136,9 @@ def save_receipt(
                 """INSERT INTO receipts(author_model, author_ids_json,
                      receipt_id, repo, tree_sha, targets_hash, files_digest, policy_hash,
                      run_tests, ok, targets_json, sensor_findings_json, steps_json,
-                     duration_ms, thread_id, provider, created_at, unselected_importers, proof_plan_json
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     duration_ms, thread_id, provider, created_at, unselected_importers, proof_plan_json,
+                     trees_json
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     model,
                     author_ids,
@@ -1155,6 +1159,9 @@ def save_receipt(
                     ts,
                     unselected_importers,
                     plan_json,
+                    json.dumps(fingerprint.repo_trees)
+                    if len(fingerprint.repo_trees) > 1
+                    else None,
                 ),
             )
         except sqlite3.IntegrityError as exc:
@@ -1267,7 +1274,7 @@ def lookup_fresh_receipt(
             return None
         try:
             row = conn.execute(
-                """SELECT * FROM receipts
+                """SELECT rowid AS n, * FROM receipts
                    WHERE repo = ?
                      AND tree_sha = ?
                      AND targets_hash = ?
@@ -1283,9 +1290,11 @@ def lookup_fresh_receipt(
                     fingerprint.policy_hash,
                 ),
             ).fetchone()
+            if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
+                return None
+            if _failed_later(conn, workspace, [row]):
+                return None
         except sqlite3.Error:
-            return None
-        if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
@@ -1317,7 +1326,7 @@ def lookup_latest_receipt_by_tree(
         try:
             if targets_hash:
                 row = conn.execute(
-                    """SELECT * FROM receipts
+                    """SELECT rowid AS n, * FROM receipts
                        WHERE repo = ?
                          AND tree_sha = ?
                          AND targets_hash = ?
@@ -1328,7 +1337,7 @@ def lookup_latest_receipt_by_tree(
                 ).fetchone()
             else:
                 row = conn.execute(
-                    """SELECT * FROM receipts
+                    """SELECT rowid AS n, * FROM receipts
                        WHERE repo = ?
                          AND tree_sha = ?
                          AND policy_hash = ?
@@ -1336,9 +1345,11 @@ def lookup_latest_receipt_by_tree(
                        LIMIT 1""",
                     (repo, tree_sha, phash),
                 ).fetchone()
+            if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
+                return None
+            if _failed_later(conn, workspace, [row]):
+                return None
         except sqlite3.Error:
-            return None
-        if row is None or int(row["ok"]) != 1 or int(row["created_at"]) < cutoff:
             return None
         rec = _row_to_receipt(row)
     # Do not keep a SQLite snapshot open while resolving the current tools and files.
@@ -1363,20 +1374,24 @@ def source_proof(
     """Evidence for a branch, never permission to cache a run in this checkout."""
     from harness_core import proof_plan, verify
 
-    record = None
+    record: dict[str, Any] | None = None
     reason = "proof_missing"
     with open_db(config, workspace) as conn:
         if conn is not None:
             # A later failure under any policy supersedes a passing attempt.
             row = conn.execute(
-                """SELECT * FROM receipts
+                """SELECT rowid AS n, * FROM receipts
                    WHERE repo=? AND tree_sha=? AND targets_hash=?
                      AND (ok=0 OR run_tests=1)
                    ORDER BY rowid DESC LIMIT 1""",
                 (repo, tree_sha, targets_hash),
             ).fetchone()
             if row is not None:
-                record = _row_to_receipt(row)
+                failed = _failed_later(conn, workspace, [row] if row["ok"] else [])
+                record = {
+                    **_row_to_receipt(row),
+                    "failed_later": failed.get(row["receipt_id"], ""),
+                }
             elif (
                 diagnostic is not None
                 and conn.execute(
@@ -1389,7 +1404,7 @@ def source_proof(
 
     if record:
         ts = int(time.time()) if now is None else now
-        if not record["ok"]:
+        if not record["ok"] or record["failed_later"]:
             reason = "failed_later"
         elif not 0 <= ts - record["created_at"] <= DEFAULT_RECEIPT_MAX_AGE_S:
             reason = "proof_stale"
@@ -1413,16 +1428,119 @@ def source_proof(
     }
 
 
+def _above(path: str) -> list[str]:
+    """Every folder above this path, in the workspace's own form for a path."""
+    parts = path.split("/")
+    return ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+
+
+def _stored(row: sqlite3.Row, column: str, kind: type[Any]) -> Any:
+    """What a run's row holds as JSON of this kind. None where it is absent or cannot be read."""
+    try:
+        found = json.loads(row[column] or "null") if column in row.keys() else None
+    except ValueError, RecursionError:
+        return None
+    return found if isinstance(found, kind) else None
+
+
+def _trees_of(row: sqlite3.Row) -> dict[str, str]:
+    """The tree of each repository a run was given files of, and the one name for all of them."""
+    return {row["repo"]: row["tree_sha"], **(_stored(row, "trees_json", dict) or {})}
+
+
+def _failed_later(
+    conn: sqlite3.Connection, workspace: Path, rows: Sequence[sqlite3.Row]
+) -> dict[str, str]:
+    """For each of these runs, the newest failed run that cancels it. A run that none cancels is absent.
+
+    A failure cancels every run recorded before it on the same tree of a repository
+    that was given one of the same files there, whatever the settings were when it ran.
+    A folder is every file under it. From then on the earlier run is no proof, whatever
+    was recorded after the failure: only a newer run can be. "Before" is the order the
+    store recorded the runs in, never the clock. A failure whose paths cannot be read
+    can have been given any of them, so it cancels every earlier run on its tree.
+
+    `rows` are whole rows with their `rowid` as `n`. One statement, however many runs,
+    failures or files there are.
+    """
+    if not rows:
+        return {}
+    # A store that no build with this column has written to is read as it is.
+    trees = "f.trees_json" if "trees_json" in rows[0].keys() else "NULL"
+    ours: list[tuple[int, str, dict[str, str], list[str]]] = [
+        (r["n"], r["receipt_id"], _trees_of(r), _stored(r, "targets_json", list) or [])
+        for r in rows
+    ]
+    asked = {pair for _, _, held, _ in ours for pair in held.items()}
+    failures = conn.execute(
+        f"""SELECT f.rowid AS n, f.receipt_id, f.repo, f.tree_sha, f.targets_json,
+                   {trees} AS trees_json
+              FROM receipts f
+             WHERE f.ok=0 AND f.rowid > ?
+               AND (f.tree_sha IN (SELECT value FROM json_each(?)) OR {trees} IS NOT NULL)
+             ORDER BY f.rowid""",
+        (min(n for n, *_ in ours), json.dumps(sorted({tree for _, tree in asked}))),
+    )
+    named = {path for *_, given in ours for path in given}
+    below: dict[str, list[str]] = {}
+    for path in named:
+        for folder in _above(path):
+            below.setdefault(folder, []).append(path)
+
+    @functools.cache
+    def shared(path: str) -> list[str]:
+        """Our paths that are this one, lie under it, or are a folder above it."""
+        return [*named.intersection((path, *_above(path))), *below.get(path, ())]
+
+    # The newest failure at each of our paths, by the tree it failed on.
+    newest: dict[tuple[str, str, str], tuple[int, str]] = {}
+    for failed in failures:
+        said = (int(failed["n"]), str(failed["receipt_id"]))
+        pairs = asked & _trees_of(failed).items()
+        if not pairs:
+            continue
+        paths_given = _stored(failed, "targets_json", list)
+        for mine in (
+            named
+            if paths_given is None
+            else {mine for path in paths_given for mine in shared(path)}
+        ):
+            newest.update(((repo, tree, mine), said) for repo, tree in pairs)
+    if not newest:
+        return {}
+    lies_in = (
+        files_by_repository(workspace, sorted(named))
+        if any(len(held) > 1 for _, _, held, _ in ours)
+        else {}
+    )
+    cancelled: dict[str, str] = {}
+    for n, receipt_id, held, given in ours:
+        # Under the one name for all of its repositories every file counts.
+        whole = next(iter(held))
+        last, failed_id = max(
+            (
+                newest.get((repo, tree, path), (0, ""))
+                for repo, tree in held.items()
+                for path in (
+                    given
+                    if repo == whole
+                    else set(given).intersection(lies_in.get(repo, ()))
+                )
+            ),
+            default=(0, ""),
+        )
+        if last > n:
+            cancelled[receipt_id] = failed_id
+    return cancelled
+
+
 def get_receipts(
     config: paths.HarnessPaths, workspace: Path, receipt_ids: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """One indexed lookup batch. Missing references are absent from the result.
 
-    `failed_later` names the latest failed run on the same repository, tree and paths
-    that was recorded after the receipt, if there is one, whatever the settings were
-    when it ran. From then on the receipt is no proof, whatever was recorded after the
-    failure: only a newer run can be. "After" is the order the store handed the rows
-    out in, never the clock.
+    `failed_later` names the later failed run that cancels the receipt (`_failed_later`),
+    if there is one.
     """
     if not receipt_ids:
         return {}
@@ -1431,20 +1549,15 @@ def get_receipts(
             return {}
         try:
             rows = conn.execute(
-                """SELECT r.*, (
-                     SELECT f.receipt_id FROM receipts f
-                      WHERE f.repo=r.repo AND f.tree_sha=r.tree_sha
-                        AND f.targets_hash=r.targets_hash AND f.ok=0
-                        AND f.rowid > r.rowid
-                      ORDER BY f.rowid DESC LIMIT 1) AS failed_later
-                   FROM json_each(?) ids JOIN receipts r
+                """SELECT r.rowid AS n, r.* FROM json_each(?) ids JOIN receipts r
                    ON r.receipt_id = ids.value""",
                 (json.dumps(list(dict.fromkeys(receipt_ids))),),
-            )
+            ).fetchall()
+            failed = _failed_later(conn, workspace, rows)
             return {
                 r["receipt_id"]: {
                     **_row_to_receipt(r),
-                    "failed_later": r["failed_later"] or "",
+                    "failed_later": failed.get(r["receipt_id"], ""),
                 }
                 for r in rows
             }

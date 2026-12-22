@@ -106,10 +106,12 @@ the time of the close is not compared with what lay there during the run.
 | ran while something it could read was in no commit or could not be read: another file of the checkout, or the settings that choose its tests (`proof_surroundings_local`) | counts toward the close; the close is verified at most |
 | was recorded by a build from before runs said which tree and tests they read (`proof_identity_missing`) | counts toward the close; the close is verified at most |
 | ran no test | meets a criterion that asks for none, as an entry made by hand does (`proof_by_hand`): verified at most. It never meets a `test` criterion |
-| failed later on the same tree and paths, whatever the settings were then | no proof; only a newer run is |
+| was followed by a failed run on the same tree that was given one of the same files, whatever the settings were then | no proof; only a newer run is |
 | anything else the proof check refuses (the codes are in [mapped-verification.md](mapped-verification.md)) | no proof |
 
-"Later" is the order in which the store recorded the runs, never the clock.
+"Followed" is the order in which the store recorded the runs, never the clock. A folder counts as
+every file under it. For runs over several repositories each is compared by its own tree: a failure
+in one that has changed since cancels nothing.
 
 **The runs of an item cover its files together.** The runs that its `test` and `api_calc` criteria
 rest on have to have been given every file of the item between them. A close is refused while one is

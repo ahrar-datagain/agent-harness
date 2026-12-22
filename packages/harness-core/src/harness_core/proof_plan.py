@@ -394,7 +394,7 @@ def explain(
         return f"{detail or 'The proof identity is missing or incomplete.'} Check {names}. {rerun}"
     if reason == "failed_later":
         failed = row.get("failed_later") or row.get("receipt_id")
-        return f"The latest check of the same paths and tree failed ({failed}). Fix the failure. {rerun}"
+        return f"The newest check of one of these files failed on this tree ({failed}). Fix the failure. {rerun}"
     if reason == CHANGED:
         return (
             f"The required tests or runner changed for {names}. "

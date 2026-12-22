@@ -285,8 +285,8 @@ def test_a_later_failed_run_of_the_same_check_cancels_a_receipt(
     assert not refused["ok"] and refused["satisfied_count"] == 0
     assert refused["reasons"] == [
         f"AC-1: verification receipt {passed['receipt_id']} no longer counts: a later"
-        f" run on the same paths and tree failed ({failed['receipt_id']})."
-        + _rerun(wid)
+        " run that was given one of its files failed on the same tree"
+        f" ({failed['receipt_id']})." + _rerun(wid)
     ]
     # A pass without tests recorded after the failure clears nothing.
     _run(cfg, group, tests=False)
@@ -296,6 +296,204 @@ def test_a_later_failed_run_of_the_same_check_cancels_a_receipt(
     assert again["receipt_id"] != passed["receipt_id"]
     _attach(cfg, group, wid, again["receipt_id"])
     assert _counts(_decide(cfg, group, wid))
+
+
+def _with_web(group: Path) -> Path:
+    """A second repository beside the first, with two files of its own."""
+    web = group / "web"
+    web.mkdir()
+    _git(web, "init", "-q", "-b", "main")
+    for name in ("b.txt", "c.txt"):
+        (web / name).write_text("content")
+    _git(web, "add", ".")
+    _git(web, "commit", "-qm", "base")
+    return web
+
+
+def _cancelled_by(cfg: paths.HarnessPaths, group: Path, run: dict[str, Any]) -> str:
+    return receipts.get_receipts(cfg, group, [run["receipt_id"]])[run["receipt_id"]][
+        "failed_later"
+    ]
+
+
+@pytest.mark.parametrize(
+    "passed, failed, cancels",
+    [
+        (["api/a.txt"], ["api/a.txt", "api/other.py"], True),
+        (["api/a.txt", "api/other.py"], ["api/other.py"], True),
+        (["api/a.txt"], ["api/a.txt", "web/b.txt"], True),
+        (["api/a.txt", "web/b.txt"], ["web/b.txt"], True),
+        (["api/a.txt", "web/b.txt"], ["web/b.txt", "web/c.txt"], True),
+        (["api/a.txt"], ["api"], True),
+        (["api"], ["api/a.txt"], True),
+        (["api/a.txt"], ["api/other.py"], False),
+        # A name that only begins like the other.
+        (["api/a.txt"], ["api/a"], False),
+        (["api/a.txt", "web/b.txt"], ["web/c.txt", "api/other.py"], False),
+    ],
+)
+def test_a_later_failure_that_was_given_one_of_its_files_cancels_a_run(
+    cfg: paths.HarnessPaths,
+    group: Path,
+    passed: list[str],
+    failed: list[str],
+    cancels: bool,
+) -> None:
+    _with_web(group)
+    before = _run(cfg, group, ok=False, tests=False, targets=failed)
+    ran = _run(cfg, group, tests=False, targets=passed)
+    # A failure recorded before the run says nothing about it.
+    assert _cancelled_by(cfg, group, ran) == ""
+    after = _run(cfg, group, ok=False, tests=False, targets=failed)
+    assert _cancelled_by(cfg, group, ran) == (after["receipt_id"] if cancels else "")
+    # The newest failure is the one that is named, and a newer run is not cancelled.
+    last = _run(cfg, group, ok=False, tests=False, targets=failed)
+    assert _cancelled_by(cfg, group, ran) == (last["receipt_id"] if cancels else "")
+    assert (
+        _cancelled_by(cfg, group, _run(cfg, group, tests=False, targets=passed)) == ""
+    )
+    assert before["receipt_id"] != after["receipt_id"]
+
+
+def test_a_failure_cancels_only_where_the_tree_is_still_the_one_it_failed_on(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    web = _with_web(group)
+    ran = _run(cfg, group, tests=False, targets=["api/a.txt", "web/b.txt"])
+    # The second repository moves on. Its file fails there, in another tree.
+    (web / "c.txt").write_text("changed")
+    _git(web, "commit", "-qam", "next")
+    _run(cfg, group, ok=False, tests=False, targets=["web/b.txt"])
+    _run(cfg, group, ok=False, tests=False, targets=["api/other.py", "web/b.txt"])
+    assert _cancelled_by(cfg, group, ran) == ""
+    # The first repository is as it was, and its file is among the ones that failed.
+    failed = _run(cfg, group, ok=False, tests=False, targets=["api/a.txt", "web/b.txt"])
+    assert failed["tree_sha"] != ran["tree_sha"]
+    assert _cancelled_by(cfg, group, ran) == failed["receipt_id"]
+
+
+def test_a_cancelled_run_is_reused_by_nobody(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passed = _run(cfg, group)
+    # A run in place stores its settings together with what it compared. The lookups are
+    # asked under that same name.
+
+    def stored(_ws: Path) -> str:
+        return str(passed["policy_hash"])
+
+    monkeypatch.setattr(receipts, "_policy_hash", stored)
+    wid = _open(cfg, group)
+    _attach(cfg, group, wid, passed["receipt_id"])
+    seen = receipts.compute_tree_fingerprint(group, TARGET)
+    where: dict[str, Any] = dict(
+        repo=seen.repo, tree_sha=seen.tree_sha, targets_hash=seen.targets_hash
+    )
+
+    def reused() -> list[bool]:
+        """By a check in place, by a lookup of the tree, and as proof of a branch."""
+        found = (
+            receipts.lookup_fresh_receipt(cfg, group, fingerprint=seen),
+            receipts.lookup_latest_receipt_by_tree(cfg, group, **where),
+            receipts.source_proof(cfg, group, **where),
+        )
+        return [record is not None for record in found]
+
+    assert reused() == [True, True, True]
+    failed = _run(cfg, group, ok=False, targets=["api/a.txt", "api/other.py"])
+    assert reused() == [False, False, False]
+    why: dict[str, Any] = {}
+    receipts.source_proof(cfg, group, **where, diagnostic=why)
+    assert why["code"] == "failed_later" and failed["receipt_id"] in why["message"]
+    assert _decide(cfg, group, wid)["reasons"] == [
+        f"AC-1: verification receipt {passed['receipt_id']} no longer counts: a later"
+        " run that was given one of its files failed on the same tree"
+        f" ({failed['receipt_id']})." + _rerun(wid)
+    ]
+    # So a plain check runs again instead of repeating the old answer. That run is reused.
+    assert not _again(cfg, group)["cached"]
+    assert _again(cfg, group)["cached"]
+
+
+def test_a_store_from_before_a_run_kept_each_tree_is_read_as_it_is(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _with_web(group)
+    both = ["api/a.txt", "web/b.txt"]
+    ran = _run(cfg, group, tests=False, targets=both)
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute("ALTER TABLE receipts DROP COLUMN trees_json")
+    older = sqlite3.connect(receipts.db_path(cfg, group))
+    older.execute(
+        """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
+             policy_hash,ok,targets_json,created_at)
+           SELECT 'older',repo,tree_sha,'other',files_digest,policy_hash,0,'["api/a.txt"]',
+                  created_at FROM receipts"""
+    )
+    older.commit()
+    older.close()
+    # An older build names the trees of several repositories together. That name is
+    # compared as it is, and read without being changed first.
+    assert _cancelled_by(cfg, group, ran) == "older"
+    # The first write of this build adds what is missing, and the row keeps its meaning.
+    _run(cfg, group, tests=False)
+    assert _cancelled_by(cfg, group, ran) == "older"
+
+
+@pytest.mark.parametrize("damaged", ["", "not json", '{"a": 1}', "[" * 100_000])
+def test_a_failure_whose_paths_cannot_be_read_cancels_every_run_before_it_on_that_tree(
+    cfg: paths.HarnessPaths, group: Path, damaged: str
+) -> None:
+    ran = _run(cfg, group, tests=False)
+    failed = _run(cfg, group, ok=False, tests=False, targets=["api/other.py"])
+    assert _cancelled_by(cfg, group, ran) == ""
+    with receipts.open_db(cfg, group, write=True) as db:
+        db.execute(
+            "UPDATE receipts SET targets_json=? WHERE receipt_id=?",
+            (damaged, failed["receipt_id"]),
+        )
+    assert _cancelled_by(cfg, group, ran) == failed["receipt_id"]
+    # A newer run is not held by it.
+    assert _cancelled_by(cfg, group, _run(cfg, group, tests=False)) == ""
+
+
+def test_later_failures_cost_one_statement_however_many_there_are(
+    cfg: paths.HarnessPaths, group: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_web(group)
+    both = ["api/a.txt", "web/b.txt"]
+    ran = _run(cfg, group, tests=False, targets=both)
+    failed = _run(cfg, group, ok=False, tests=False, targets=both)
+    connect = sqlite3.connect
+
+    def measure(ids: list[str]) -> tuple[set[str], int]:
+        statements: list[str] = []
+
+        def trace(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", trace)
+            found = receipts.get_receipts(cfg, group, ids)
+        return {r["failed_later"] for r in found.values()}, len(statements)
+
+    one = measure([ran["receipt_id"]])
+    with receipts.open_db(cfg, group, write=True) as db:
+        for name, copied in (("run-", ran), ("bad-", failed)):
+            db.execute(
+                """INSERT INTO receipts(receipt_id,repo,tree_sha,targets_hash,files_digest,
+                     policy_hash,ok,targets_json,trees_json,created_at)
+                   SELECT ?||value,repo,tree_sha,targets_hash,files_digest,policy_hash,ok,
+                          targets_json,trees_json,created_at
+                     FROM receipts, json_each(?) WHERE receipt_id=?""",
+                (name, json.dumps(list(range(1000))), copied["receipt_id"]),
+            )
+    many = measure([ran["receipt_id"], *(f"run-{n}" for n in range(1000))])
+    assert one == ({failed["receipt_id"]}, one[1])
+    assert many == ({"bad-999"}, one[1])
+    print("statements at 1 and at 1,000 runs and failures:", one[1], many[1])
 
 
 def test_within_one_second_the_run_recorded_later_is_the_later_one(

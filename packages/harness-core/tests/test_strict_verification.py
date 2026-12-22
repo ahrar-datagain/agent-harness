@@ -450,7 +450,10 @@ def test_strict_process_count_and_isolation(
         assert "python" not in commands and "pytest" not in commands
         return commands.copy(), len(statements)
 
+    # A check that finds a stored pass asks once whether a later failure cancels it. Both
+    # sizes find one: each has been run before it is counted.
     run(1)
+    run(1000)
     one, many = run(1), run(1000)
     print("strict costs", one, many)
     assert one == many

@@ -2381,7 +2381,6 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
         (
             receipts.db_path(cfg, group),
             (
-                "receipts_failed",
                 "receipts_source_attempt",
                 "review_verdicts",
                 "visual_rejected",
@@ -2396,6 +2395,7 @@ def _as_the_installed_build_left_it(cfg: paths.HarnessPaths, group: Path) -> Non
                     "author_model",
                     "author_ids_json",
                     "proof_plan_json",
+                    "trees_json",
                 ),
                 "review_dispatches": (
                     "issuer_thread",
@@ -5001,7 +5001,8 @@ def test_what_a_closed_item_is_told_to_run_for_new_proof_works_on_it(
     out = capsys.readouterr().out
     assert (
         f"  - AC-1: verification receipt {ran['receipt_id']} no longer counts: a later"
-        f" run on the same paths and tree failed ({failed['receipt_id']}). Run `harness"
+        " run that was given one of its files failed on the same tree"
+        f" ({failed['receipt_id']}). Run `harness"
         f" verify --no-cache -- api/a.txt`, then `harness work prove {wid} --ac AC-1"
         " --receipt <its receipt>`."
     ) in out
@@ -5685,7 +5686,7 @@ def _follow_what_is_said_about_a_run(me: _Person) -> None:
     typed = ["work", "done", wid, "--unverified-close", "--reason", "known"]
     said = me.types(0, *typed, "--keep-resources")
     assert f"work done ({wid}): OK [CLOSED-UNVERIFIED]" in said[0]
-    line = _one(said, "  - AC-1:", "no longer counts: a later run on the same paths")
+    line = _one(said, "  - AC-1:", "no longer counts: a later run that was given")
     assert "harness work verify" not in "\n".join(said)
     me.follow(line, wid)
     me.follow(_one(said, "    AC-1: ", "Run harness"), wid)
@@ -5987,27 +5988,6 @@ def test_every_command_a_line_names_works_on_the_item_as_the_person_finds_it(
         if not any(pattern.search(line) for line in followed)
     ]
     assert unread == []
-
-
-def test_the_later_failure_of_a_tree_is_found_through_its_own_index(
-    cfg: paths.HarnessPaths, group: Path
-) -> None:
-    wid = _open_item(cfg, group, "Hot")
-    ran = _checked(cfg, group, wid)
-    with receipts.open_db(cfg, group) as db:
-        plan = [
-            str(row[3])
-            for row in db.execute(
-                """EXPLAIN QUERY PLAN SELECT f.receipt_id FROM receipts f
-                   WHERE f.repo=? AND f.tree_sha=? AND f.targets_hash=? AND f.ok=0
-                     AND f.rowid > ? ORDER BY f.rowid DESC LIMIT 1""",
-                (ran["repo"], ran["tree_sha"], ran["targets_hash"], 0),
-            )
-        ]
-    assert plan == [
-        "SEARCH f USING INDEX receipts_failed (repo=? AND tree_sha=? AND"
-        " targets_hash=? AND rowid>?)"
-    ], plan
 
 
 def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_the_deployment(

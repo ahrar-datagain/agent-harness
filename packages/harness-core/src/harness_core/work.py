@@ -5696,8 +5696,8 @@ def _proof_answers(
 
     The answer is the proof matcher's (`verify.proof_refusals`): it judges the tree the
     run recorded against today's settings and reads nothing of what lies in the
-    checkout now. A later failed run on the same tree and paths cancels a pass before
-    the matcher is asked.
+    checkout now. A later failure (`receipts.get_receipts`) cancels a pass before the
+    matcher is asked.
     """
     open_asks = [(rc, need) for rc, need in asks if not rc.get("failed_later")]
     matched = verify.proof_refusals(ws, open_asks) if open_asks else {}
@@ -5759,8 +5759,8 @@ def _no_proof(again: str, answer: str, rc: Mapping[str, Any]) -> str:
     if answer == proof_plan.NO_TESTS:
         return f"{said} lacks executed tests. Run {again}."
     why = {
-        _FAILED_LATER: "a later run on the same paths and tree failed"
-        f" ({rc.get('failed_later', '')})",
+        _FAILED_LATER: "a later run that was given one of its files failed on the same"
+        f" tree ({rc.get('failed_later', '')})",
         proof_plan.CHANGED: "the tests or the runner that today's settings require"
         " for its paths are not the ones it ran",
         proof_plan.POLICY_DIRTY: "the settings that say which tests its paths need"

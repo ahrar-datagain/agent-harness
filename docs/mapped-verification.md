@@ -105,7 +105,7 @@ there is no tested result to describe.
 | `proof_identity_missing` | A historical tested run predates portable identities. | `legacy` |
 | `test_plan_changed` | Today's settings require different tests or a different runner. | null |
 | `no_executed_tests` | The receipt lacks evidence of the required test run. | null |
-| `failed_later` | A later check of the same paths and tree failed. | null |
+| `failed_later` | A later check that was given one of the same files failed on the same tree. | null |
 | `proof_stale` | The proof expired or its timestamp is in the future. | null |
 | `proof_other_targets` | The recorded check covered a different set of paths. | null |
 | `proof_missing` | No tested receipt was found for this tree and selection. | null |
