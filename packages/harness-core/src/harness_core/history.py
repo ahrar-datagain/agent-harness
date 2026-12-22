@@ -31,7 +31,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from compression import zstd
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -68,6 +68,7 @@ from harness_core.history_text import (
 
 __all__ = [
     "ATTACHMENT_ONLY",
+    "BUSY",
     "CONTENT_NOTE",
     "OWNER_FILE",
     "Hit",
@@ -75,8 +76,10 @@ __all__ = [
     "Page",
     "Report",
     "Settings",
+    "at_work",
     "find",
     "forget",
+    "record",
     "settings",
     "source",
     "status",
@@ -84,6 +87,8 @@ __all__ = [
 ]
 
 OWNER_FILE: Final = "_owner.md"
+# T3 or another run is at work. The same command succeeds a little later.
+BUSY: Final = ("history_source_busy", "state_lock_busy")
 CONTENT_NOTE: Final = (
     "This text may hold client data, and passwords somebody typed in a sentence. "
     "Use it here. Do not copy it into tickets, commits, pages or messages."
@@ -247,11 +252,14 @@ _UNKNOWN: Final = f"""
 class Settings:
     root: Path
     zone: ZoneInfo
+    # The project whose lead hears of a failed night, and the hour of the nightly run in the owner's zone.
+    report_to: Path | None = None
+    nightly: time = time(6)
 
 
 def settings() -> Settings:
     """`history.toml` in the harness's configuration folder. `time_zone` is required, because it decides where a day
-    ends and cannot change once text exists. `dir` is optional."""
+    ends and cannot change once text exists. `dir`, `report_to` and `nightly` are optional."""
     where = paths.resolve()
     file = where.history_toml
     try:
@@ -262,6 +270,7 @@ def settings() -> Settings:
         raise HarnessError("history_config_invalid", paths=[file]) from None
     name = doc.pop("time_zone", None)
     folder = doc.pop("dir", None)
+    project, hour = doc.pop("report_to", None), doc.pop("nightly", "06:00")
     if name is None:
         raise HarnessError("history_zone_unset", paths=[file])
     root = where.state / "history"
@@ -273,9 +282,15 @@ def settings() -> Settings:
             root = Path(folder).expanduser()
             if not root.is_absolute():
                 raise ValueError
+        report_to = None if project is None else Path(project).expanduser()
+        if report_to is not None and not report_to.is_absolute():
+            raise ValueError
+        if not re.fullmatch(r"\d\d:\d\d", hour):
+            raise ValueError
+        nightly = time.fromisoformat(hour)
     except OSError, TypeError, ValueError, KeyError, RuntimeError:
         raise HarnessError("history_config_invalid", paths=[file]) from None
-    return Settings(root, zone)
+    return Settings(root, zone, report_to, nightly)
 
 
 # --- reading T3 ----------------------------------------------------------------------------------------------------
@@ -613,6 +628,8 @@ class Report:
     days: int = 0
     days_left: int = 0
     files_left: int = 0
+    # Older days of which T3 still holds more, counted anew after the run.
+    missing: int = 0
     stopped: bool = False
     pieces: int = 0
     written: int = 0
@@ -629,7 +646,12 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        return not (self.unreadable or self.broken_rows or self.unknown)
+        return not (self.unreadable or self.broken_rows or self.unknown or self.missing)
+
+    @property
+    def whole(self) -> bool:
+        """The text has everything the sources hold, apart from what is named as unreadable or unknown."""
+        return not (self.stopped or self.missing)
 
 
 def _slug(text: str, width: int) -> str:
@@ -1027,6 +1049,22 @@ class _Outside:
         return found, same
 
 
+def record(config: Settings) -> dict[str, Any]:
+    """What the runs wrote down about themselves, or nothing before the first one."""
+    return _state(config.root) if config.root.is_dir() else {}
+
+
+def at_work(config: Settings) -> bool:
+    """Whether a run holds the folder at this moment."""
+    try:
+        with exclusive_lock(config.root / ".lock", timeout_s=0):
+            return False
+    except HarnessError as exc:
+        if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
+            raise
+        return True
+
+
 def write(
     *,
     now: datetime | None = None,
@@ -1039,58 +1077,90 @@ def write(
     two days and between two sessions. The next run does what is left."""
     config = settings()
     now = datetime.now(UTC) if now is None else now
-    today = now.astimezone(config.zone).date()
-    if since is not None and since > today:
+    if since is not None and since > now.astimezone(config.zone).date():
         raise HarnessError("history_since_invalid")
-    redact, report, unknown = Redactor(), Report(), Counter[str]()
     _claim(config)
-    with exclusive_lock(config.root / ".lock", timeout_s=0):
-        state = _state(config.root)
-        forgotten = set(cast(list[str], state.get("forgotten", [])))
-        asked = [date.fromisoformat(state["next"])] if "next" in state else []
-        asked += [since] if since is not None else []
-        first = min([today - _LOOK_BACK, *asked])
-        # From here on, days are read for the first time, or were left open.
-        fresh = min([today - timedelta(1), *asked])
-        missing = _missing(config, fresh, forgotten)
-        recent = [first + timedelta(n) for n in range((today - first).days + 1)]
-        days = [*recent, *sorted((d for d in missing if d < first), reverse=True)]
-        open_days: list[date] = []
-        for day in days:
-            if stop():
-                report.stopped = True
-                break
-            new = day >= fresh or day in missing
-            found = _read_day(day, config, now, forgotten, redact, new=new)
-            writer = _Writer(day, config, report)
-            writer.write(found)
-            report.days += 1
-            report.unfinished += found.unfinished
-            report.broken_rows += found.broken
-            unknown |= found.unknown
-            if day >= first and (not writer.whole or found.unfinished):
-                open_days.append(day)
-        report.days_left = len(days) - report.days
-        if homes is not None and not report.stopped:
-            _Outside(config, report, redact, forgotten).write(homes, stop, unknown)
-        report.secrets, report.unknown = dict(redact.counts), dict(unknown)
-        _update(
-            config.root,
-            next=str(min([*open_days, *recent[report.days :], today])),
-            last={
-                "at": now.astimezone(UTC).isoformat(timespec="seconds"),
-                "days": report.days,
-                "days_left": report.days_left,
-                "files_left": report.files_left,
-                "sessions": dict(report.sessions),
-                "pieces": report.pieces,
-                "kept": len(report.kept),
-                "unreadable": len(report.unreadable),
-                "broken_rows": report.broken_rows,
-                "unknown": sum(report.unknown.values()),
-                "unfinished": report.unfinished,
-            },
-        )
+    # A look at whether a run is at work holds the lock for an instant.
+    with exclusive_lock(config.root / ".lock", timeout_s=2):
+        stamp = now.astimezone(UTC).isoformat(timespec="seconds")
+        _update(config.root, started=stamp)
+        try:
+            return _run(config, now, since, homes, stop)
+        except Exception as exc:
+            _failed(config.root, stamp, exc)
+            raise
+
+
+def _failed(root: Path, stamp: str, exc: Exception) -> None:
+    """Keep the reason. If even that cannot be written, the start without an end tells of it."""
+    code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+    with suppress(OSError, HarnessError):
+        _update(root, failed={"at": stamp, "code": code})
+
+
+def _run(
+    config: Settings,
+    now: datetime,
+    since: date | None,
+    homes: Homes | None,
+    stop: Callable[[], bool],
+) -> Report:
+    redact, report, unknown = Redactor(), Report(), Counter[str]()
+    today = now.astimezone(config.zone).date()
+    state = _state(config.root)
+    forgotten = set(cast(list[str], state.get("forgotten", [])))
+    asked = [date.fromisoformat(state["next"])] if "next" in state else []
+    asked += [since] if since is not None else []
+    first = min([today - _LOOK_BACK, *asked])
+    # From here on, days are read for the first time, or were left open.
+    fresh = min([today - timedelta(1), *asked])
+    missing = _missing(config, fresh, forgotten)
+    recent = [first + timedelta(n) for n in range((today - first).days + 1)]
+    days = [*recent, *sorted((d for d in missing if d < first), reverse=True)]
+    open_days: list[date] = []
+    for day in days:
+        if stop():
+            report.stopped = True
+            break
+        new = day >= fresh or day in missing
+        found = _read_day(day, config, now, forgotten, redact, new=new)
+        writer = _Writer(day, config, report)
+        writer.write(found)
+        report.days += 1
+        report.unfinished += found.unfinished
+        report.broken_rows += found.broken
+        unknown |= found.unknown
+        if day >= first and (not writer.whole or found.unfinished):
+            open_days.append(day)
+    report.days_left = len(days) - report.days
+    if homes is not None and not report.stopped:
+        _Outside(config, report, redact, forgotten).write(homes, stop, unknown)
+    report.secrets, report.unknown = dict(redact.counts), dict(unknown)
+    if not report.stopped:
+        # The run's own word is no proof. Count once more what T3 holds of all days before yesterday.
+        report.missing = len(_missing(config, today - timedelta(1), forgotten))
+    _update(
+        config.root,
+        next=str(min([*open_days, *recent[report.days :], today])),
+        last={
+            "at": now.astimezone(UTC).isoformat(timespec="seconds"),
+            "whole": report.whole,
+            "stopped": report.stopped,
+            "missing": report.missing,
+            "days": report.days,
+            "days_left": report.days_left,
+            "files_left": report.files_left,
+            "sessions": dict(report.sessions),
+            "pieces": report.pieces,
+            "kept": len(report.kept),
+            "unreadable": len(report.unreadable),
+            "broken_rows": report.broken_rows,
+            "unknown": sum(report.unknown.values()),
+            "unfinished": report.unfinished,
+        },
+    )
+    if report.whole:
+        _update(config.root, good=now.astimezone(UTC).isoformat(timespec="seconds"))
     return report
 
 
@@ -1109,7 +1179,7 @@ def forget(thread: str, *, apply: bool) -> list[Path]:
         _claim(config)
     elif not config.root.is_dir():
         return []
-    with exclusive_lock(config.root / ".lock", timeout_s=0):
+    with exclusive_lock(config.root / ".lock", timeout_s=2):
         threads = {thread} | _sessions_of(config, thread)
         keys = sorted(map(key_of, threads))
         found = [p for k in keys for p in config.root.glob(f"[0-9]*/*/*/*-{k}.md")]
@@ -1289,7 +1359,7 @@ def status() -> dict[str, Any]:
     before the next run's start of which T3 holds more than the lists account for."""
     config = settings()
     days = _days(config.root)
-    state = _state(config.root) if config.root.is_dir() else {}
+    state = record(config)
     forgotten = set(cast(list[str], state.get("forgotten", [])))
     today = datetime.now(config.zone).date()
     before = date.fromisoformat(state["next"]) if "next" in state else today

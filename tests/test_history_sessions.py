@@ -706,8 +706,8 @@ def test_statements_do_not_grow_with_sessions(
 
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     assert desk.run().sessions == {"written": sessions}
-    # One to count, four for each of eight days, three more for the last two, and one for all sessions.
-    assert len(asked) == 1 + 8 * 4 + 2 * 3 + 1
+    # Two to count, four for each of eight days, three more for the last two, and one for all sessions.
+    assert len(asked) == 2 + 8 * 4 + 2 * 3 + 1
 
 
 def test_a_stop_between_two_files_loses_nothing(desk: Desk) -> None:

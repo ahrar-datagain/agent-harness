@@ -11,14 +11,19 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from harness_cli.discovery import agent_home
-from harness_core import history
+from harness_core import history, history_night
 from harness_core.errors import HarnessError
 from harness_core.history_sessions import Homes
 
 _HINTS = {
     "history_zone_unset": 'Set the time zone that ends your day, for example time_zone = "Europe/Berlin", in history.toml '
     "in the harness's configuration folder. See docs/history.md.",
-    "history_config_invalid": "history.toml accepts time_zone (an IANA name) and dir (an absolute path). See docs/history.md.",
+    "history_config_invalid": "history.toml accepts time_zone (an IANA name), dir and report_to (absolute paths) and "
+    'nightly (a time such as "06:00"). See docs/history.md.',
+    "history_no_scheduler": "The nightly run needs systemd for this user, and it did not answer. With another scheduler call "
+    "`harness history write` once a night and `harness history report --send` a few times a day.",
+    "history_not_installed": "Timers call the installed harness, so set them up with it: ~/.local/bin/harness history nightly --apply",
+    "history_unit_foreign": "A file with the name of one of our timers was not written by this command. Look at it first.",
     "history_zone_changed": "The text already written ends its days in another time zone. Set time_zone back, or choose a "
     "new dir and write it again.",
     "history_dir_not_empty": "The folder named by dir in history.toml holds other things. Choose a new or an empty one.",
@@ -29,6 +34,8 @@ _HINTS = {
     "t3_run_schema": "This T3 version stores messages in another shape. Nothing was written, and the text so far is untouched.",
     "state_lock_busy": "Another history run is at work.",
 }
+# The usual exit status for "try again later".
+_AGAIN = 75
 _SNIPPET = 220
 
 
@@ -81,7 +88,19 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     forget.add_argument(
         "--apply", action="store_true", help="remove it; without this, only list"
     )
-    for sub in (write, find, status):
+    report = actions.add_parser(
+        "report", help="is the text kept up, and does the lead know", allow_abbrev=False
+    )
+    how = report.add_mutually_exclusive_group()
+    how.add_argument("--send", action="store_true", help="tell the lead if it is due")
+    how.add_argument("--drill", action="store_true", help="send a message marked DRILL")
+    nightly = actions.add_parser(
+        "nightly", help="show the timers of the nightly run", allow_abbrev=False
+    )
+    how = nightly.add_mutually_exclusive_group()
+    how.add_argument("--apply", action="store_true", help="write them and switch on")
+    how.add_argument("--remove", action="store_true", help="switch off and remove")
+    for sub in (write, find, status, report):
         sub.add_argument("--json", action="store_true")
     return parser.parse_args(argv)
 
@@ -145,6 +164,7 @@ def _write(args: argparse.Namespace) -> int:
                     "sessions": report.sessions,
                     "prompts": report.prompts,
                     "stopped": report.stopped,
+                    "missing_days": report.missing,
                     "days_left": report.days_left,
                     "files_left": report.files_left,
                 }
@@ -179,6 +199,11 @@ def _write(args: argparse.Namespace) -> int:
     if report.broken_rows:
         print(
             f"{report.broken_rows} rows of T3 or lines of session files cannot be read.",
+            file=sys.stderr,
+        )
+    if report.missing:
+        print(
+            f"T3 still holds more than the text on {report.missing} earlier days.",
             file=sys.stderr,
         )
     for kind, n in sorted(report.unknown.items()):
@@ -254,14 +279,56 @@ def _forget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report(args: argparse.Namespace) -> int:
+    if args.drill:
+        why = history_night.drill()
+        print(f"Not sent: {why}." if why else "The lead has the drill message.")
+        return 1 if why else 0
+    told = history_night.report(send=args.send)
+    found = told.health
+    if args.json:
+        good = found.good and found.good.isoformat()
+        shown = {"state": found.state, "what": found.what, "last_whole_run": good}
+        print(json.dumps({**shown, "told": told.sent, "why_not": told.why}))
+    else:
+        still = {"good": "is up to date", "running": "is being written now"}
+        print(
+            found.what or f"The daily text {still.get(found.state, 'is not set up')}."
+        )
+        if args.send and found.state in ("look", "late", "died", "failed", "partly"):
+            print("The lead is told." if told.sent else f"Nobody was told: {told.why}.")
+    return 1 if (found.bad and not told.sent) else 0
+
+
+def _nightly(args: argparse.Namespace) -> int:
+    if args.remove:
+        history_night.remove()
+        print("The timers are off and removed. The text stays.")
+    elif args.apply:
+        history_night.apply()
+        print("The nightly run is set. See it with: systemctl --user list-timers")
+    else:
+        print(history_night.shown())
+        print("Nothing was changed. Add --apply to write these files and switch on.")
+    return 0
+
+
+_ACTIONS = {
+    "write": _write,
+    "find": _find,
+    "status": _status,
+    "forget": _forget,
+    "report": _report,
+    "nightly": _nightly,
+}
+
+
 def run(argv: Sequence[str]) -> int:
     args = _parse(argv)
     try:
-        return {"write": _write, "find": _find, "status": _status, "forget": _forget}[
-            args.action
-        ](args)
+        return _ACTIONS[args.action](args)
     except HarnessError as exc:
         if exc.code not in _HINTS:
             raise
         print(f"{exc.code}: {_HINTS[exc.code]}", file=sys.stderr)
-        return 1
+        return _AGAIN if exc.code in history.BUSY else 1

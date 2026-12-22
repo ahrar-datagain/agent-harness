@@ -18,30 +18,6 @@ import harness_cli
 from harness_core import files, history, history_rules, t3_runs
 from harness_core.errors import HarnessError
 
-DDL = """
-CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
-CREATE TABLE orchestration_v2_projection_threads(
- thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
-CREATE TABLE orchestration_v2_projection_messages(
- message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, streaming INTEGER,
- created_at TEXT, updated_at TEXT, payload_json TEXT);
-CREATE INDEX orchestration_v2_projection_messages_thread_created_idx
- ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
-CREATE TABLE orchestration_v2_projection_turn_items(
- turn_item_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
- updated_at TEXT, payload_json TEXT);
-CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx
- ON orchestration_v2_projection_turn_items(node_id, ordinal);
-CREATE TABLE orchestration_v2_projection_subagents(
- subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT);
-CREATE TABLE orchestration_v2_projection_runtime_requests(
- runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
- created_at TEXT, resolved_at TEXT, payload_json TEXT);
-CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
- ON orchestration_v2_projection_turn_items(thread_id, type, status);
-CREATE TABLE orchestration_v2_projection_provider_threads(
- provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
-"""
 NOW = datetime(2026, 3, 11, 1, 0, tzinfo=UTC)
 YESTERDAY = "2026-03-10"
 
@@ -155,7 +131,7 @@ class Host:
 
 
 @pytest.fixture
-def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
+def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, t3_tables: str) -> Host:
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -169,7 +145,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
     monkeypatch.setattr(history, "atomic_write", quick)
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(DDL)
+        db.executescript(t3_tables)
         db.execute("INSERT INTO projection_projects VALUES('p1','Allotment','/x')")
         db.execute("INSERT INTO projection_projects VALUES('p2','Boat shed','/y')")
         db.commit()
@@ -819,8 +795,8 @@ def test_statements_do_not_grow_with_threads(
     monkeypatch.setattr(t3_runs, "table_reader", traced)
     report = host.run()
     assert report.pieces == threads
-    # One to count what T3 holds, four for each day, and three more for yesterday and today.
-    assert len(seen) == 1 + 8 * 4 + 2 * 3
+    # Four for each day, three more for yesterday and today, and one before and after to count what T3 holds.
+    assert len(seen) == 1 + 8 * 4 + 2 * 3 + 1
     with closing(sqlite3.connect(host.path)) as db:
         db.execute(
             "UPDATE orchestration_v2_projection_messages SET created_at='2026-01-05T10:00:00.000Z', message_id='x'||message_id"
@@ -830,7 +806,7 @@ def test_statements_do_not_grow_with_threads(
     report = host.run()
     # One more to find the days where T3 has more, and seven for the one it finds.
     assert report.pieces == threads
-    assert len(seen) == 2 + 8 * 4 + 2 * 3 + 7
+    assert len(seen) == 2 + 8 * 4 + 2 * 3 + 7 + 1
 
 
 # --- secrets -------------------------------------------------------------------------------------------------------

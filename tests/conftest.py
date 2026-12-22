@@ -62,3 +62,35 @@ def review_catalog(
         )
     monkeypatch.setenv("T3CODE_HOME", str(root))
     return root
+
+
+# The tables of T3 that the daily text reads, with the columns and indexes of a real file.
+_T3_TABLES = """
+CREATE TABLE projection_projects(project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+CREATE TABLE orchestration_v2_projection_threads(
+ thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_messages(
+ message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, streaming INTEGER,
+ created_at TEXT, updated_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_messages_thread_created_idx
+ ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
+CREATE TABLE orchestration_v2_projection_turn_items(
+ turn_item_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
+ updated_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx
+ ON orchestration_v2_projection_turn_items(node_id, ordinal);
+CREATE TABLE orchestration_v2_projection_subagents(
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT, completed_at TEXT, payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_runtime_requests(
+ runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
+ created_at TEXT, resolved_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
+ ON orchestration_v2_projection_turn_items(thread_id, type, status);
+CREATE TABLE orchestration_v2_projection_provider_threads(
+ provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
+"""
+
+
+@pytest.fixture
+def t3_tables() -> str:
+    return _T3_TABLES

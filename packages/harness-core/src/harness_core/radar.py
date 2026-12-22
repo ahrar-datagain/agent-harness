@@ -1616,6 +1616,14 @@ def build_brief(
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
+    from harness_core import history_night
+
+    try:
+        if kept_up := history_night.line(workspace, self_thread):
+            reminders.append(kept_up)
+    except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
+        reminders.append("History warning · " + render(exc))
+
     if (
         quiet_if_clean
         and not reminders

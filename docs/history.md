@@ -12,6 +12,8 @@ harness history find "whole phrase" word    # messages that hold all of it, newe
 harness history find word --owner --since 30d --project NAME
 harness history status
 harness history forget THREAD               # lists the files; --apply removes them for good
+harness history nightly                     # shows the timers; --apply writes them, --remove ends them
+harness history report                      # is the text kept up, and does the lead know
 ```
 
 ## Set it up
@@ -21,14 +23,52 @@ Create `history.toml` in the harness's configuration folder (`~/.config/agent-ha
 ```toml
 time_zone = "Europe/Berlin"     # required: it decides where a day ends
 dir = "~/notes/history"         # optional: the default is history/ in the harness's state folder
+nightly = "06:00"               # optional: when the nightly run starts, in time_zone
+report_to = "~/work/project"    # optional: the project whose lead hears of a failed night
 ```
 
 `time_zone` cannot change once text exists, because every day would be cut in another place. To
-change it, choose a new `dir` and write it again. Nothing runs by itself yet: call
-`harness history write` once a night. A run takes a lock, so two never work at the same time.
+change it, choose a new `dir` and write it again. A run takes a lock, so two never work at the
+same time.
 
 The first run writes everything the sources hold and can take an hour. It can be stopped at any
 time: after Ctrl+C or a `SIGTERM` it finishes the day or session at hand, and the next run goes on.
+
+## Every night, and who hears of a failed one
+
+`harness history nightly --apply` writes two timers for the systemd of this user and switches them
+on. Run it with the installed harness. An update of the harness needs no new step. `harness doctor`
+says when the timers are missing, off or not as this version writes them. With another scheduler,
+call `harness history write` once a night and `harness history report --send` a few times a day.
+
+The run has the lowest priority and a limit of two hours. If T3 is busy it ends with status 75 and
+is tried again after 20 minutes, three times. After a run the days are counted once more, so the
+proof is not the run's own word.
+
+One answer says whether the text is kept up: `harness history report`. It compares what the last
+runs wrote down with the clock, so it also notices a timer that is off or a machine that was.
+
+| Answer | Meaning |
+| --- | --- |
+| late | no whole run in the last 26 hours |
+| died | a run started and never finished |
+| failed | a run ended with a named reason |
+| partly | a run ended, and T3 still holds more than the text |
+| look | the text is kept up, but something could not be read or is of an unknown kind |
+
+Two ways carry it, and neither needs the other:
+
+- **A message to the lead** of the project in `report_to`, as `harness team` has it on record. It
+  comes at once for something new, then once a day while it lasts, and once when it is over. The
+  check runs after every run and four times a day. A thread that is settled, archived or deleted
+  gets nothing, because a message would wake it. A thread that waits for an answer gets nothing
+  either, because T3 would take the message as the answer.
+- **A line at the start of every session** in that project. It says whether the lead knows. If
+  nobody could be told it says why, and to tell the owner. Without `report_to` every session gets the
+  line.
+
+`harness history report --drill` sends a message marked DRILL. Use it once after the set-up: a
+report that was never seen to arrive is not proven.
 
 ## What the text may hold
 
@@ -113,6 +153,6 @@ A thread deleted in T3 stays in the text it already has, and gets none if it was
 
 ## Cost
 
-A run uses four statements for each day it reads again, seven for each new day and at most three
-more to count, for one thread or for thousands. With [ripgrep](https://github.com/BurntSushi/ripgrep) installed, `find` reads 2.5 GB
+A run uses four statements for each day it reads again, seven for each new day and at most five
+more to count and compare, for one thread or for thousands. With [ripgrep](https://github.com/BurntSushi/ripgrep) installed, `find` reads 2.5 GB
 in about a second. Without it the results are the same and take longer.
