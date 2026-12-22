@@ -75,40 +75,33 @@ repositories has one store per repository; results say which.
 
 ## Credential lines
 
-One rule, in one place (`notes.credential_lines`). A line of a note is left out of the search cache, and is
-therefore in no result, when it holds any of:
+One rule says what a credential is, for notes and for the [daily text of what was said](history.md):
+`credential_text.py`. It names
 
-1. a token shape the leak engine knows: an API key, a connection string with a user and a password before the
-   host, a private key block (through its last line);
-2. a credential word with a value beside it: `password is ...`, `token: ...`, `API_KEY=...`
-   (secret, token, password, passphrase, credential, api key, private key, key; then a colon, an equals sign
-   or is/was/are; then four or more characters);
-3. `pwd` or `pass` as a whole word with a value beside it, in the same way;
-4. `bearer` followed by a token;
-5. `auth` followed by a colon or an equals sign and a token;
-6. a table row with a credential word in one cell and four or more characters in a later cell;
-7. any body row of a table whose heading row names a credential word, to the end of that table.
+- everything the shared leak rules know as a token, such as an API key or a connection string with a
+  password;
+- a private key, also one of which the note holds only a part;
+- a value beside its name: `password is ...`, `token: ...`, `API_KEY=...`, `pwd: ...`, `bearer ...`, `auth: ...`;
+- what looks like a password near a word such as "login", and a code or PIN;
+- a table row with a credential's name in one cell and a value in a later one, and every row under a heading that
+  names a credential.
 
-The word alone hides nothing: "rotate the token monthly", "the tests pass", "the auth flow" stay searchable.
-Where a note's description would have come from such a line, a marker naming the note and the line number
-stands in its place. `find` says how many lines of a note were left out; `status` gives the total per store.
-`add` refuses a note that holds a token shape (1), and accepts the others while telling you which lines will
-not be searchable.
+The daily text replaces a value only if the value itself is clearly a secret. A note's line is left out of the
+search cache in the doubtful cases too, such as "the token is expired", and is then in no result. A line left out
+costs one line in a search, and the note itself still has it. The name alone hides nothing: "rotate the token
+monthly", "the tests pass" and "the auth flow" stay searchable.
 
-**Known cost, measured on one working machine on 21 December 2026 (counts only): 243 of 74,423 lines in 1,581
-notes are left out (0.33%), in 163 notes; 6 notes show the marker instead of a description.** Of those, 92 are
-left out only by the is/was/are form of rule 2, most of them ordinary sentences ("the token is expired"). That
-is deliberate: a tighter form would bring 85 of them back and would index a dictionary-word password written
-as "password is swordfish", which would then be served to every provider. Leaving a harmless line out costs
-nothing that could be measured (0 of 213 pointers lost their description in a trial of 95 neutral questions).
-Do not narrow it without those two numbers in front of you.
+Where a note's description would have come from such a line, a marker naming the note and the line number stands in
+its place. `find` says how many lines of a note were left out. `status` gives the total per store. `add` refuses a
+note that holds a token the leak rules know, and accepts the others while telling you which lines will not be
+searchable.
 
-Two shapes were looked at and **not** taken: `-p` followed by a token (71 lines, nearly all a port or a
-prompt), and a value alone on the line after the word (0 lines).
+**Known cost, counted on one working machine on 22 December 2026:** 353 of 78,146 lines in 1,623 notes are left out
+(0.45%), in 211 notes. 10 notes show the marker instead of a description. Of those lines about 90 are ordinary
+sentences of the form "the token is expired". That is deliberate: a tighter form would bring most of them back, and
+would index a password that is an ordinary word, which would then be served to every provider.
 
-The cache's format number is raised whenever this rule changes, and a test fails if the rule's code changes
-without it, so an older cache is dropped the next time it is opened. Token shapes come from the leak engine:
-the cache records which engine rules it was built under and reads every note again when they change.
+A cache records the version of the rule it was built under and reads every note again when the rule changes.
 
 ## Recording a note
 

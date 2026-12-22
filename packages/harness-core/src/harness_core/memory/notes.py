@@ -9,6 +9,7 @@ import functools
 import json
 import re
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -37,23 +38,6 @@ NOT_SHOWN: Final = (
 _CREDENTIAL_WORDS: Final = re.compile(
     r"(secret|token|passw|credential|apikey|api_key|\.env|private_key|\bkey\b)", re.I
 )
-_WORDS: Final = r"(?:secrets?|tokens?|passw\w*|passphrases?|credentials?|api[_-]?keys?|private[_-]?keys?|\bkeys?)\b"
-_AFTER: Final = r"[\"'`*_)\]]*\s*(?:[:=]|\b(?:is|was|are)\b)[\"'`*_(\[\s]*\S{4,}"
-_CREDENTIAL_VALUE: Final = re.compile(
-    "(?:" + _WORDS + r"|(?<!\w)(?:pwd|pass)\b)" + _AFTER + r"|\bbearer\s+[\"'`]?\S{4,}"
-    r"|(?<![A-Za-z0-9])auth\b[\"'`*_)\]]*\s*[:=][\"'`*_(\[\s]*\S{4,}",
-    re.I,
-)
-"""A credential named in words with a value beside it: ``password is …``, ``token: …``, ``API_KEY=…``,
-``pwd: …``, ``pass = …``, ``bearer …``, ``auth: …``. The word alone ("the key point", "token budget", "the
-tests pass", "the auth flow") is not a value and is not matched."""
-_CREDENTIAL_WORD: Final = re.compile(_WORDS, re.I)
-"""The words that make a table cell or a table heading a credential's. The short forms are left out here on
-purpose: a column headed "Pass" is a test result far more often than a password."""
-_PIPE: Final = re.compile(r"(?<!\\)\|")
-_RULE_CELL: Final = re.compile(r"\s*:?-+:?\s*")
-_VALUE: Final = re.compile(r"\S{4,}")
-_BLOCK_END: Final = re.compile(r"-----END [A-Z0-9 ]+-----")
 _FIELD: Final = re.compile(r"^([ \t]*)([A-Za-z_][\w-]*):[ \t]*(.*)$")
 _CLOSE: Final = re.compile(r"^---[ \t]*$", re.M)
 _HEADING: Final = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*$", re.M)
@@ -93,12 +77,11 @@ def _token_shapes() -> leak.Ruleset:
     )
 
 
-def token_shapes_id() -> str:
-    """What identifies the token shapes `credential_lines` goes by: the leak engine's own digest of its rules,
-    which changes with any edit to them. A search cache built under another one is read again."""
-    from harness_core.leak import builtins
+def rule_id() -> str:
+    """Names the rule `credential_lines` goes by. A search cache built under another one is read again."""
+    from harness_core import credential_text
 
-    return builtins.BUILTIN_DIGEST
+    return credential_text.VERSION
 
 
 def token_shape_hits(text: str) -> list[leak.Hit]:
@@ -111,82 +94,22 @@ def token_shape_hits(text: str) -> list[leak.Hit]:
 def credential_lines(text: str) -> frozenset[int]:
     """The 1-based numbers of the lines of a note that are never indexed and never printed, for any reader.
 
-    A line is one when it holds
-    - a token shape the leak engine knows: an API key, a connection string with a user and a password before
-      the host, a private key block through its last line;
-    - a credential named in words with a value beside it (`_CREDENTIAL_VALUE`);
-    - a table row with a credential word in one cell and four or more characters in a later cell;
-    - a row of a table whose heading row names a credential word, through the end of that table.
+    `credential_text` says what a credential is. A note's line goes for every place it names, also a doubtful one such as
+    "the token is expired": a harmless line left out costs one line in a search, and the note itself still has it."""
+    from harness_core import credential_text
 
-    ``text`` has no BOM and no CR. This is the one definition of the rule. Changing it changes what a search
-    cache may hold, so `index.FORMAT` changes with it."""
-    from harness_core import leak
-
-    lines = text.split("\n")
-    marked = {n for n, line in enumerate(lines, 1) if _CREDENTIAL_VALUE.search(line)}
-    marked |= _table_lines(lines)
-    for hit in leak.scan_text(_token_shapes(), text, path="note").hits:
-        if not 1 <= hit.line <= len(lines):
-            continue
-        last = hit.line
-        if hit.pattern_id == "token.pem":
-            # The engine marks the first line of a key block; its body is the secret.
-            closing = (
-                n
-                for n in range(hit.line, len(lines) + 1)
-                if _BLOCK_END.search(lines[n - 1])
-            )
-            last = next(closing, len(lines))
-        marked.update(range(hit.line, last + 1))
-    return frozenset(marked)
-
-
-def _cells(line: str) -> list[str] | None:
-    """The cells of a line that has a pipe in it, without the empty piece before a leading pipe or after a
-    trailing one. ``None`` for a line with no pipe."""
-    if "|" not in line:
-        return None
-    parts = _PIPE.split(line.strip())
-    if len(parts) < 2:
-        return None
-    if not parts[0].strip():
-        parts.pop(0)
-    if parts and not parts[-1].strip():
-        parts.pop()
-    return parts
-
-
-def _table_lines(lines: list[str]) -> set[int]:
-    """The 1-based numbers of table rows that hold, or sit under, a credential.
-
-    A table is read only as far as this needs: a row is a line that starts with a pipe or has two; a heading is
-    a line with a pipe whose next line is the rule of dashes; its body runs to the first line with no pipe."""
-    marked: set[int] = set()
-    at = 0
-    while at < len(lines):
-        cells = _cells(lines[at])
-        if cells is None:
-            at += 1
-            continue
-        named = next(
-            (n for n, cell in enumerate(cells) if _CREDENTIAL_WORD.search(cell)), None
+    found = credential_text.find(text)
+    if not found:
+        return frozenset()
+    starts = [0, *(m.end() for m in re.finditer("\n", text))]
+    return frozenset(
+        number
+        for place in found
+        for number in range(
+            bisect_right(starts, place.start),
+            bisect_right(starts, max(place.start, place.end - 1)) + 1,
         )
-        if named is not None:
-            text = lines[at].strip()
-            if (text.startswith("|") or text.count("|") >= 2) and any(
-                _VALUE.search(cell) and not _RULE_CELL.fullmatch(cell)
-                for cell in cells[named + 1 :]
-            ):
-                marked.add(at + 1)
-            rule = _cells(lines[at + 1]) if at + 1 < len(lines) else None
-            if rule and all(_RULE_CELL.fullmatch(cell) for cell in rule):
-                at += 2
-                while at < len(lines) and _cells(lines[at]) is not None:
-                    marked.add(at + 1)
-                    at += 1
-                continue
-        at += 1
-    return marked
+    )
 
 
 def credential_named(rel: str) -> bool:

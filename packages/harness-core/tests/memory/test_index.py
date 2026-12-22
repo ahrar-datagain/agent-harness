@@ -1,17 +1,14 @@
 """The rebuildable cache: what it notices, what it answers, and what each costs. Every note is synthetic."""
 
-import ast
-import hashlib
-import inspect
 import os
 import sqlite3
-import textwrap
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
+from harness_core import credential_text
 from harness_core.clock import ManualClock
 from harness_core.errors import HarnessError
 from harness_core.memory import index, notes
@@ -388,7 +385,7 @@ def test_every_shape_of_a_credential_line_is_kept_out_and_its_near_miss_stays(
             ), (file.name, hidden)
 
 
-def test_notes_are_read_again_when_the_leak_engines_rules_change(
+def test_notes_are_read_again_when_the_credential_rule_changes(
     folder: Path,
     opened: Callable[..., tuple[index.Index, ManualClock]],
     monkeypatch: pytest.MonkeyPatch,
@@ -401,17 +398,17 @@ def test_notes_are_read_again_when_the_leak_engines_rules_change(
     idx, _ = opened()
     assert idx.refresh(refresh_seconds=300).live == 1
     assert idx.search(words=["kookaburra"]).hits
-    # The same engine file: the folder is not looked at again and the engine is not even loaded.
+    # The same files: the folder is not looked at again and the rule is not even loaded.
     asked: list[int] = []
 
     def other_rules() -> str:
         asked.append(1)
-        return "the digest of other rules"
+        return "another version"
 
-    monkeypatch.setattr(notes, "token_shapes_id", other_rules)
+    monkeypatch.setattr(notes, "rule_id", other_rules)
     assert not idx.refresh(refresh_seconds=300).swept and not asked
-    # The engine's rule file is another one now, and with it what counts as a token shape.
-    monkeypatch.setattr(index, "_engine_stamp", lambda: "another file")
+    # The rule's files are others now, and with them what counts as a credential.
+    monkeypatch.setattr(index, "_rule_stamp", lambda: "another file")
     real = notes.credential_lines
 
     def wider(text: str) -> frozenset[int]:
@@ -423,42 +420,32 @@ def test_notes_are_read_again_when_the_leak_engines_rules_change(
     assert again.swept and again.changed == 1 and asked == [1]
     assert not idx.search(words=["kookaburra"]).hits
     assert idx.search(words=["wallaby"]).hits
-    # Recorded: the next look is the cheap one again, and the engine is not asked again.
+    # Recorded: the next look is the cheap one again, and the rule is not asked again.
     assert not idx.refresh(refresh_seconds=300).swept and asked == [1]
     # A rule file with the same rules (a reinstall): asked once, nothing read again.
-    monkeypatch.setattr(index, "_engine_stamp", lambda: "a reinstalled file")
+    monkeypatch.setattr(index, "_rule_stamp", lambda: "a reinstalled file")
     same = idx.refresh(refresh_seconds=300)
     assert same.swept and same.changed == 0 and asked == [1, 1]
 
 
-def test_the_cache_format_is_raised_whenever_the_rule_is_edited() -> None:
-    def shape(function: Callable[..., object]) -> str:
-        tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
-        body = cast(ast.FunctionDef, tree.body[0]).body
-        if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
-            del body[0]  # wording is not the rule
-        return ast.unparse(tree)
-
-    rule = [
-        shape(notes.credential_lines),
-        shape(notes._table_lines),  # pyright: ignore[reportPrivateUsage]
-        shape(notes._cells),  # pyright: ignore[reportPrivateUsage]
-        *(
-            pattern.pattern
-            for pattern in (
-                notes._CREDENTIAL_VALUE,  # pyright: ignore[reportPrivateUsage]
-                notes._CREDENTIAL_WORD,  # pyright: ignore[reportPrivateUsage]
-                notes._RULE_CELL,  # pyright: ignore[reportPrivateUsage]
-                notes._VALUE,  # pyright: ignore[reportPrivateUsage]
-                notes._PIPE,  # pyright: ignore[reportPrivateUsage]
-                notes._BLOCK_END,  # pyright: ignore[reportPrivateUsage]
-            )
-        ),
-    ]
-    digest = hashlib.sha256("\n".join(rule).encode()).hexdigest()[:16]
-    # A cache holds what the rule let in when it was built. If this fails you edited the rule: raise
-    # `index.FORMAT`, so that every older cache is dropped when it is next opened, and record both here.
-    assert (index.FORMAT, digest) == (3, "ee57c0ee90dd7a82")
+def test_the_cache_notices_a_change_in_each_file_of_the_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = index._RULE_FILES  # pyright: ignore[reportPrivateUsage]
+    assert [file.name for file in real] == ["credential_text.py", "builtins.py"]
+    copies = tuple(tmp_path / file.name for file in real)
+    for file, copy in zip(real, copies, strict=True):
+        copy.write_bytes(file.read_bytes())
+    monkeypatch.setattr(index, "_RULE_FILES", copies)
+    seen = {index._rule_stamp()}  # pyright: ignore[reportPrivateUsage]
+    for copy in copies:
+        copy.write_bytes(copy.read_bytes() + b"\n")
+        seen.add(index._rule_stamp())  # pyright: ignore[reportPrivateUsage]
+    assert len(seen) == 3
+    # A file that cannot be looked at never passes for an unchanged one.
+    copies[1].unlink()
+    assert index._rule_stamp() == ""  # pyright: ignore[reportPrivateUsage]
+    assert notes.rule_id() == credential_text.VERSION
 
 
 def test_a_line_that_matches_a_credential_pattern_is_never_indexed(
@@ -638,23 +625,6 @@ def test_an_sqlite_that_cannot_run_the_search_is_named_not_mistaken_for_damage(
         index.Index(folder, state, max_note_bytes=4096).__enter__()
     assert caught.value.code == "memory_search_unsupported"
     assert (state / index.FILENAME).read_bytes() == before
-
-
-def test_caches_of_older_formats_are_removed_and_a_newer_one_is_left_alone(
-    folder: Path, tmp_path: Path
-) -> None:
-    note(folder, "one", "word")
-    state = tmp_path / "state"
-    state.mkdir(mode=0o700)
-    older = [state / f"index-v{index.FORMAT - 1}.sqlite3{s}" for s in ("", "-wal")]
-    newer = state / f"index-v{index.FORMAT + 1}.sqlite3"
-    for file in (*older, newer):
-        file.write_bytes(b"every word of every note")
-    with index.Index(folder, state, max_note_bytes=4096) as idx:
-        assert idx.refresh(refresh_seconds=300).live == 1 and not idx.rebuilt
-    assert not any(file.exists() for file in older)
-    assert newer.read_bytes() == b"every word of every note"
-    assert (state / index.FILENAME).name == f"index-v{index.FORMAT}.sqlite3"
 
 
 def test_a_file_from_another_format_is_refused_and_an_unreadable_cache_is_rebuilt(

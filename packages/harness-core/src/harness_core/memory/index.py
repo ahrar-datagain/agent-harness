@@ -1,12 +1,9 @@
 """A rebuildable cache over one store's notes: what changed in the folder, and which notes answer a question.
 
 The Markdown files are the record. This file can be deleted at any time and the next question rebuilds it. Its
-format number is in its name, so two builds with different formats never open each other's file. A build removes
-the files of formats older than its own (format 1 held every line of every note; from format 2 a line that matches
-a credential pattern is never in the cache; format 3 came with a wider pattern) and never touches a newer one. The
-format is raised whenever `notes.credential_lines` changes, so no cache outlives the rule it was built under. The
-token shapes that rule takes from the leak engine are followed without a new format: the cache records which
-engine rules it was built under and reads every note again when they differ.
+format number is in its name, so two builds with different formats never open each other's file. A credential line
+(`notes.credential_lines`) is never in it. It records the rule it was built under and reads every note again when that
+rule is another one, so no cache outlives its rule.
 
 Cost. An unchanged folder costs one ``stat`` per directory and no file read: Claude's own tools replace a file by
 rename, which changes its directory's time. A writer that appends in place is caught once ``refresh_seconds`` has
@@ -32,8 +29,11 @@ from harness_core.clock import SYSTEM, Clock
 from harness_core.errors import HarnessError
 from harness_core.memory import notes
 
-FORMAT: Final = 3
-_ENGINE: Final = Path(__file__).resolve().parent.parent / "leak" / "builtins.py"
+FORMAT: Final = 1
+_RULE_FILES: Final = tuple(
+    Path(__file__).resolve().parent.parent / name
+    for name in ("credential_text.py", "leak/builtins.py")
+)
 MIN_SQLITE: Final = (3, 43, 0)
 """The first SQLite whose FTS5 can delete from a contentless table, which is how a changed note is replaced."""
 FILENAME: Final = f"index-v{FORMAT}.sqlite3"
@@ -182,15 +182,15 @@ class Answer:
     """Every word was common, so these are simply the newest notes."""
 
 
-def _engine_stamp() -> str:
-    """The size and time of the leak engine's rule file: one ``stat`` that says whether the token shapes may
-    have changed since a cache was built, without loading the engine. Empty when the file cannot be looked at;
-    the engine is then asked at every look."""
+def _rule_stamp() -> str:
+    """The size and time of the files that hold the credential rule: two ``stat`` that say whether it may have changed
+    since a cache was built, without loading it. Empty when one cannot be looked at. The rule is then asked for its
+    version at every look."""
     try:
-        info = os.stat(_ENGINE)
+        seen = [os.stat(file) for file in _RULE_FILES]
     except OSError:
         return ""
-    return f"{info.st_size}:{info.st_mtime_ns}"
+    return " ".join(f"{info.st_size}:{info.st_mtime_ns}" for info in seen)
 
 
 def read_upto(fd: int, size: int) -> bytes:
@@ -233,10 +233,6 @@ class Index:
         self._db: sqlite3.Connection
 
     def __enter__(self) -> Self:
-        for older in range(1, FORMAT):
-            for suffix in ("", "-wal", "-shm"):
-                stale = self.path.with_name(f"index-v{older}.sqlite3{suffix}")
-                stale.unlink(missing_ok=True)
         try:
             self._db = self._open()
         except sqlite3.DatabaseError as exc:
@@ -301,10 +297,10 @@ class Index:
             cast(list[tuple[str, str]], self._run("SELECT key, value FROM meta"))
         )
         now = self._clock.now_ns()
-        engine = _engine_stamp()
+        stamp = _rule_stamp()
         if (
             not force
-            and meta.get("engine") == engine
+            and meta.get("rule_files") == stamp
             and self._unchanged(meta, now, refresh_seconds)
         ):
             self._live = int(meta["live"])
@@ -319,7 +315,7 @@ class Index:
             self._live = int(meta.get("live", "0"))
             return dataclasses.replace(self._freshness(meta, swept=False), busy=True)
         try:
-            result = self._sweep(now, meta, engine)
+            result = self._sweep(now, meta, stamp)
             self._run("COMMIT")
         except BaseException:
             if self._db.in_transaction:
@@ -493,13 +489,13 @@ class Index:
         if batch:
             yield batch
 
-    def _sweep(self, now: int, was: Mapping[str, str], engine: str) -> Freshness:
-        # The leak engine is loaded to ask for its rules' digest only when its rule file is not the one this
-        # cache was built beside. A different digest means a line may now be a credential line: read all again.
-        shapes = was.get("token_shapes", "")
-        if not engine or was.get("engine") != engine:
-            shapes = notes.token_shapes_id()
-        again = shapes != was.get("token_shapes")
+    def _sweep(self, now: int, was: Mapping[str, str], stamp: str) -> Freshness:
+        # The rule is loaded to ask for its version only when its files are not the ones this cache was built beside.
+        # Under another version a line may now be a credential line: read all again.
+        rule = was.get("rule", "")
+        if not stamp or was.get("rule_files") != stamp:
+            rule = notes.rule_id()
+        again = rule != was.get("rule")
         seen, dirs, skipped = self._scan(now)
         known = {
             rel: (note_id, size, mtime_ns)
@@ -540,8 +536,8 @@ class Index:
             "checked_at": str(now // _NS),
             "live": str(live),
             "oversize": str(oversize),
-            "engine": engine,
-            "token_shapes": shapes,
+            "rule_files": stamp,
+            "rule": rule,
             **{
                 key: str(skipped[key])
                 for key in ("unopened", "linked", "in_flight", "other", "unreadable")
