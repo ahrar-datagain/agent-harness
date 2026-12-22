@@ -890,10 +890,11 @@ def test_the_close_prints_the_state_and_what_is_missing(
     scripted = _proved(cfg, group, 1000, owner=caller)
     wid = _proved(cfg, group, 1001, owner=caller)
     extra: list[str] = ["--workspace", str(group)]
+    rejected: dict[str, Any] = {}
     if state == "certified":
         _review(cfg, group, TARGET, 1005)
     if state == "unverified":
-        _review(cfg, group, TARGET, 1005, verdict="changes_requested")
+        rejected = _review(cfg, group, TARGET, 1005, verdict="changes_requested")
         assert harness_cli.main(["work", "done", wid, *extra]) == 3
         assert f"work done ({wid}): BLOCKED" in capsys.readouterr().out
         extra += ["--unverified-close", "--reason", "Superseded by the next item"]
@@ -918,7 +919,11 @@ def test_the_close_prints_the_state_and_what_is_missing(
     else:
         assert said == [
             f"work done ({wid}): OK [CLOSED-UNVERIFIED]"
-            f" evaluator_identity_source=none {released}"
+            f" evaluator_identity_source=none {released}",
+            # What stands against it is said, and not to close it once more.
+            f"  - evaluation_rejected: code review {rejected['review_id']} on api was"
+            " rejected by claudeAgent. It stands until that tree changes or a newer"
+            " independent code review passes it.",
         ]
 
 
@@ -2446,7 +2451,11 @@ def test_a_landing_whose_item_cannot_be_closed_afterwards_says_first_that_the_co
     def unclear(*_: object, **__: object) -> dict[str, Any]:
         raise HarnessError(
             "ambiguous_landed_sha",
-            detail={"landed_sha": "f" * 40, "repositories": "api:docs"},
+            detail={
+                "landed_sha": "f" * 40,
+                "repositories": "api:docs",
+                "work_id": wid,
+            },
         )
 
     monkeypatch.setattr(work, "land_work", unclear)
