@@ -5551,14 +5551,10 @@ def lookup_fresh_walkthrough_receipt(
         reasons.append(
             f"Walkthrough environment mismatch: got {rec['environment']!r}, expected {expected_environment!r}."
         )
-    if (
-        expected_repo_commits is not None
-        or expected_frontend_sha
-        or expected_backend_sha
-        or expected_deployment_id
-    ):
-        reasons.extend(_deployment_base_reasons(policy_base_url, rec["base_url"]))
+    # The address refuses only where these commits must be shown deployed. A revision or
+    # a deployment ID the caller names is compared, below, with what was recorded.
     if expected_repo_commits is not None:
+        reasons.extend(_deployment_base_reasons(policy_base_url, rec["base_url"]))
         matches, errors = deployment_matches(
             rec,
             expected_repo_commits,

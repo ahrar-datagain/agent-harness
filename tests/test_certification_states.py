@@ -585,9 +585,17 @@ def test_the_commands_an_item_without_files_is_told_are_ones_it_can_run(
 
 
 def _walked(
-    cfg: paths.HarnessPaths, group: Path, wid: str, commit: str, now: int
+    cfg: paths.HarnessPaths,
+    group: Path,
+    wid: str,
+    commit: str,
+    now: int,
+    **reported: str,
 ) -> dict[str, Any]:
-    """A passing walkthrough of the item against the deployment of this commit."""
+    """A passing walkthrough of the item against the deployment of this commit.
+
+    `reported` is what else that deployment says of itself.
+    """
     # A two-pixel-square RGB screenshot, so the on-disk check has a real file.
     png = group.parent / "shot.png"
     png.write_bytes(
@@ -614,6 +622,7 @@ def _walked(
         environment="test",
         deployed_frontend_sha=commit,
         now=now,
+        **reported,
     )
     return receipts.finalize_walkthrough_receipt(
         cfg,
@@ -1794,9 +1803,14 @@ def _walked_item(
 
 
 def _attached(
-    cfg: paths.HarnessPaths, group: Path, wid: str, commit: str, now: int
+    cfg: paths.HarnessPaths,
+    group: Path,
+    wid: str,
+    commit: str,
+    now: int,
+    **reported: str,
 ) -> dict[str, Any]:
-    walked = _walked(cfg, group, wid, commit, now)
+    walked = _walked(cfg, group, wid, commit, now, **reported)
     work.record_proof_attempt(
         cfg,
         group,
@@ -4155,6 +4169,77 @@ def test_a_close_that_rests_on_a_walkthrough_is_certified_only_where_it_shows_th
     assert shown["deployment_matches"] == matched
 
 
+@pytest.mark.parametrize(
+    "address, said",
+    [
+        ("", "deployment_base_missing: set [ui].base_url to the"),
+        ("https://staging.example.org", "deployment_base_mismatch: capture the"),
+    ],
+)
+@pytest.mark.parametrize(
+    "option",
+    ["expected_frontend_sha", "expected_backend_sha", "expected_deployment_id"],
+)
+def test_what_a_caller_names_is_compared_and_the_address_decides_only_the_grade(
+    cfg: paths.HarnessPaths, group: Path, option: str, address: str, said: str
+) -> None:
+    _settings(group, f'[ui]\nbase_url = "{address}"\n' if address else "")
+    commit = _head(group)
+    wid = work.start_work(
+        cfg, group, WRITER, title="Named", offline=True, raw_files=TARGET, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    walked = _attached(
+        cfg,
+        group,
+        wid,
+        commit,
+        1001,
+        deployed_backend_sha=commit,
+        deployment_id="build-42",
+    )
+    _evaluated(cfg, group, walked, 1002)
+    recorded = "build-42" if option == "expected_deployment_id" else commit
+    required: dict[str, Any] = {"require_walkthrough": True, option: recorded}
+    # The walkthrough recorded what the caller names: the address refuses nothing.
+    passed = _decide(cfg, group, wid, 1003, **required)
+    assert passed["ok"], passed["reasons"]
+    assert _state(passed) == "verified"
+    lines = _why(passed)
+    assert len(lines) == 1 and lines[0].startswith(f"deployment_not_shown: {said}")
+    # Anything else than it recorded is refused, and that is the only reason.
+    other = "build-43" if option == "expected_deployment_id" else "f" * 40
+    refused = _decide(cfg, group, wid, 1003, **{**required, option: other})
+    assert not refused["ok"]
+    assert all("mismatch: got" in reason for reason in refused["reasons"])
+    # Where the caller requires a deployment of what is judged, the address refuses.
+    strict = _decide(cfg, group, wid, 1003, **required, require_deployed=True)
+    assert not strict["ok"]
+    assert [reason for reason in strict["reasons"] if reason.startswith(said)]
+
+
+def test_a_walkthrough_recorded_for_one_repository_can_show_the_deployment_of_two(
+    cfg: paths.HarnessPaths, group: Path
+) -> None:
+    _second_member(group)
+    _settings(
+        group,
+        f'[ui]\nbase_url = "{APP}"\nfrontend_repo = "web"\nbackend_repo = "api"\n',
+    )
+    api, web = _head(group), _head(group, "web")
+    wid = work.start_work(
+        cfg, group, WRITER, title="Both", offline=True, raw_files=BOTH, now=1000
+    )["item"]["id"]
+    work.define_contract(cfg, group, WRITER, work_id=wid, criteria=WALKED, now=1000)
+    # Recorded for the files of one repository, it reports what both services run.
+    walked = _attached(cfg, group, wid, web, 1001, deployed_backend_sha=api)
+    assert walked["repo"] == "api"
+    _evaluated(cfg, group, walked, 1002)
+    shown = _decide(cfg, group, wid, 1003, require_walkthrough=True)
+    assert shown["ok"], shown["reasons"]
+    assert _state(shown) == "certified" and _why(shown) == []
+
+
 def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     api, web, docs = "a" * 40, "b" * 40, "c" * 40
     trees = {"api": "t1", "web": "t2", "docs": "t3"}
@@ -4176,8 +4261,9 @@ def test_every_reason_a_deployment_is_not_shown_ends_with_what_to_do() -> None:
     # One walkthrough for the files of two repositories carries their joined name.
     assert lines({"repo": "api,web", **both}, {"api": api, "web": web}, **mapped) == [
         "deployment_commit_missing: no commit names the tree of api,web being closed,"
-        " so its walkthrough cannot be shown to run it. A walkthrough shows the"
-        " deployment of one repository: capture it for an item whose files lie in one."
+        " so its walkthrough cannot be shown to run it. A walkthrough recorded for files"
+        " of two repositories has no commit named for it: record it for the files of one"
+        " of them."
     ]
     # Two repositories and no service named for either.
     assert lines({"repo": "api", **both}, {"api": api, "web": web}) == [

@@ -6004,8 +6004,8 @@ _TO_SHOW_IT: Final = {
     " reports the revision it runs.",
     "deployment_revision_mismatch": " Run the walkthrough against a deployment of that"
     " commit.",
-    "deployment_commit_missing": " A walkthrough shows the deployment of one"
-    " repository: capture it for an item whose files lie in one.",
+    "deployment_commit_missing": " A walkthrough recorded for files of two"
+    " repositories has no commit named for it: record it for the files of one of them.",
     "deployment_repo_mapping_required: no service": " Name it as `[ui].frontend_repo`"
     " or `[ui].backend_repo`. No setting says yet that a repository is never deployed.",
 }
