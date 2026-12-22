@@ -1196,3 +1196,10 @@ def test_usage_errors_and_help(capsys: pytest.CaptureFixture[str]) -> None:
     capsys.readouterr()
     assert harness_cli.main(["--help"]) == 0
     assert "  memory " in capsys.readouterr().out
+    # Each of the two places to search says which question belongs to the other.
+    for argv, other in (
+        (["memory", "find", "--help"], "harness history find"),
+        (["history", "find", "--help"], "harness memory find"),
+    ):
+        assert harness_cli.main(argv) == 0
+        assert other in " ".join(capsys.readouterr().out.split())

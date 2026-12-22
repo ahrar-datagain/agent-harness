@@ -46,6 +46,9 @@ owner has none.
   without a suggested reviewer unless another gate explicitly requires review.
 - `[leak]` defaults to blocking private names. See
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
+- `[memory]` says who gets a project's notes, when they are retired and whether a generated start map takes the place
+  of a hand-kept index. In a folder of repositories without a policy file, each repository's own table holds for its
+  notes. See [notes found by asking](memory.md#policy).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
   `[handoff]` accepts positive integer thresholds in `observed_events`,
   `boundary_events`, `age_minutes` and `interval_minutes`.

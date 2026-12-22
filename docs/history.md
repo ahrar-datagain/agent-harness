@@ -223,6 +223,11 @@ another is named, gives one hit per thread, and leaves out subagent, archived an
 and the answers to questions. The text has all of these up to the last run, every hit, and dates.
 A thread deleted in T3 stays in the text it already has, and gets none if it was deleted before.
 
+## This or notes
+
+The text answers what was said, word for word, and when. What a project knows or has decided belongs into
+[notes](memory.md), which `harness memory find` searches. They are short, dated and kept on purpose.
+
 ## Cost
 
 A run asks T3 once for all revisions, and reads changed threads in groups of at most 100 with a fixed

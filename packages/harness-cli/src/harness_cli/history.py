@@ -84,7 +84,11 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         allow_abbrev=False,
     )
     find = actions.add_parser(
-        "find", help="find messages that hold every given word", allow_abbrev=False
+        "find",
+        help="find messages that hold every given word",
+        description="What was said, word for word, by whom and when. What a project knows or has decided is in its "
+        "notes: harness memory find.",
+        allow_abbrev=False,
     )
     find.add_argument("words", nargs="+", metavar="WORD", help='quote a "whole phrase"')
     find.add_argument("--owner", action="store_true", help="only what the owner typed")
@@ -271,7 +275,8 @@ def _find(args: argparse.Namespace) -> int:
     elif not page.hits:
         span = f"{page.days[0]} to {page.days[-1]}" if page.days else "no days yet"
         print(
-            f"\nNothing found in the text ({span}). For the last hours ask T3 itself: t3_thread_search."
+            f"\nNothing found in the text ({span}). For the last hours ask T3 itself: t3_thread_search. "
+            "What a project knows or has decided: harness memory find."
         )
     return 0
 

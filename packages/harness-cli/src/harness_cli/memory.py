@@ -510,6 +510,10 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
         remarks.append("more notes match: use rarer words or raise --limit")
     if args.archived and not archive.root(config).is_dir():
         remarks.append("nothing has been archived on this machine")
+    if not (results or kept or waiting):
+        remarks.append(
+            "what was said about it, word for word, may be in the daily text: harness history find WORDS"
+        )
     if waiting:
         remarks.append("not all notes are in this answer: " + _FIRST_READING)
     if args.json:
@@ -1251,11 +1255,15 @@ def _retire(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
 def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness memory",
-        description="Find dated notes by asking. Nobody keeps the list of notes by hand.",
+        description="What we know or have decided, as dated notes. Nobody keeps the list of notes by hand. For what was "
+        "said, word for word and when, use harness history find.",
     )
     sub = cli.add_subparsers(dest="action", required=True)
     find = sub.add_parser(
-        "find", help="a few dated pointers for words, a file or a topic"
+        "find",
+        help="a few dated pointers for words, a file or a topic",
+        description="What do we know about this, or have we decided? A few dated pointers to notes. What was said, "
+        "word for word and when, is in harness history find.",
     )
     find.add_argument("words", nargs="*", help="words to look for anywhere in a note")
     find.add_argument("--path", default="", help="notes that cite this file")

@@ -8,6 +8,16 @@ record in one call, a way to retire what is no longer current without deleting a
 start map. Everything the harness keeps for itself can be rebuilt from the notes or is an archive it never
 deletes from.
 
+## Notes, or the daily text of what was said
+
+| The question | Ask |
+|---|---|
+| What do we know about this? What did we decide? How is it done here? | `harness memory find`: a note is kept on purpose, short and dated |
+| What was said, word for word, by whom and when? | [`harness history find`](history.md): the text of every conversation, one file per thread and day |
+
+A decision that is only in the daily text is found by whoever knows that it was made. If others need it, record a
+note.
+
 ## The commands
 
 ```
@@ -160,13 +170,19 @@ generated one: how to ask and record, how many notes there are, and as many one-
 `map_bytes` (default 2,048): notes of type `user` first, then lists by how many notes they lead to, then the
 newest `feedback` and `reference` notes.
 
-It replaces a hand-written `MEMORY.md` only when the workspace opts in:
+It replaces a hand-written `MEMORY.md` only when the workspace opts in. In steps:
 
-```toml
-[memory]
-generated_map = true
-map_bytes = 2048        # 512 to 20000
-```
+1. **Look.** `harness memory map` prints it and changes nothing.
+2. **Switch it on.** Add this to the project's `.harness.toml`, in the main checkout or in the folder that holds the
+   repositories:
+
+   ```toml
+   [memory]
+   generated_map = true
+   map_bytes = 2048        # 512 to 20000
+   ```
+
+3. **Write it.** `harness memory map --write` puts it in place. The old index is kept, byte for byte.
 
 Then `add`, `retire` (and its undo) and `map --write` keep it current: written in one step under the store's
 lock, only when its text differs, with one line on standard error saying so. `find` and `status` never write it. If
@@ -194,6 +210,16 @@ the link upkeep of `add --replaces` and `retire` leaves it to be written again.
 
 Without the opt-in nothing writes `MEMORY.md` except the upkeep of links described above, and `status` shows
 each index file's size against Claude Code's limits (20,000 bytes, 150 lines) with a warning from 80%.
+
+## What other commands say
+
+Only where a `[memory]` table is set, for the workspace or for one of its repositories. Everywhere else these commands
+print what they always printed.
+
+- `harness brief` and a handoff: one line on how to ask and record.
+- `harness gc`: how many notes could be retired, and a file that a stopped command left beside the notes. This is
+  advice. It changes no exit status, and `--fix` does nothing about it.
+- `harness doctor`: one row with the number of notes, and what the index file needs, if anything.
 
 ## What it costs
 
@@ -257,7 +283,9 @@ max_note_bytes = 4194304      # a larger note is found by name and description o
 # dir = "~/somewhere"         # only when the notes folder is not Claude Code's
 ```
 
-An unknown key is refused. In a worktree the policy is the main checkout's.
+An unknown key or a wrong value stops every command that reads the policy, as for any other table: landing, `consult`,
+the UI commands and the end of a work item. The error names the key. In a worktree the policy is the main checkout's. A
+build older than this table only warns about it.
 
 ## Not built, on purpose
 
