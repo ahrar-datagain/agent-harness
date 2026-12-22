@@ -80,9 +80,9 @@ def below(root: Path, shape: str) -> Path:
 
 
 def topic(repo: Path, name: str = "topic") -> Path:
-    """A branch with one commit, in a checkout beside the root."""
+    """A branch with one commit, in a checkout outside the workspace."""
     checkout = repo.parent / f"task-{repo.name}-{name}"
-    if repo.parent.name == "root":
+    if repo.parent.name in ("root", "group"):
         checkout = repo.parent.parent / checkout.name
     git(repo, "worktree", "add", "-qb", name, str(checkout))
     commit(checkout, f"{name}.py", "X = 1")
@@ -254,3 +254,106 @@ def test_the_list_of_members_costs_one_call_and_a_choice_one_for_each_store(
     print("Git processes: members, no choice, a choice", counts)
     # One list of the index. Where there is a choice, one question to the root and each.
     assert counts == [(1, 1, 1 + 2), (1, 1, 1 + 51)]
+
+
+def group(folder: Path, *names: str) -> Path:
+    folder.mkdir()
+    for name in names:
+        init(folder / name)
+    return folder
+
+
+@pytest.mark.parametrize("workspace", ["repository", "folder"])
+@pytest.mark.parametrize(
+    "wrong", ["separate store", "unreadable", "line missing", "linked checkout"]
+)
+def test_what_is_wrong_in_a_neighbour_stops_no_landing_and_is_not_in_it(
+    cfg: paths.HarnessPaths,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    workspace: str,
+    wrong: str,
+) -> None:
+    if workspace == "folder":
+        ws = group(root.parent / "group", "api")
+        repo = ws / "api"
+    else:
+        ws = repo = root
+        (root / ".git/info/exclude").write_text("/neighbour\n/.harness.toml\n")
+    neighbour = ws / "neighbour"
+    store = root.parent / "store"
+    if wrong == "separate store":
+        git(
+            root,
+            "clone",
+            "-q",
+            f"--separate-git-dir={store}",
+            str(root),
+            str(neighbour),
+        )
+    elif wrong == "linked checkout":
+        # Of a repository that is somewhere else.
+        elsewhere = init(root.parent / "elsewhere")
+        git(elsewhere, "worktree", "add", "-qb", "other", str(neighbour))
+    else:
+        init(neighbour)
+    if wrong == "unreadable":
+        (neighbour / ".git/HEAD").write_text("damaged\n")
+    if wrong == "line missing":
+        (ws / ".harness.toml").write_text('[parity.repos]\nneighbour = "origin/qa"\n')
+    task = topic(repo)
+    # Whoever looks after the workspace is still told.
+    issues = parity.leftovers_snapshot(cfg, ws)["issues"]
+    assert [i for i in issues if "neighbour" in str(i)], issues
+    monkeypatch.chdir(root.parent)
+    typed = ["land", "topic", f"--repo={repo.name}", "--workspace", str(ws), "--json"]
+    for more in ([], ["--apply"]):
+        capsys.readouterr()
+        assert harness_cli.main([*typed, *more]) == 0, capsys.readouterr()
+        out = capsys.readouterr().out
+        assert "neighbour" not in out and str(store) not in out
+    assert json.loads(out)["applied"]
+    assert (repo / "topic.py").exists() and not task.exists()
+
+
+def test_a_damaged_sibling_in_the_task_folder_keeps_its_checkout_alone(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    ws = group(tmp_path / "group", "api", "web")
+    folder = cfg.home / ".t3/worktrees/project/t3-one"
+    folder.mkdir(parents=True)
+    for name in ("api", "web"):
+        git(ws / name, "worktree", "add", "-qb", "t3/topic", str(folder / name))
+        commit(folder / name, "topic.py", "X = 1")
+    (ws / "web/.git/HEAD").write_text("damaged\n")
+    report = land.land_branch(cfg, ws, ACTOR, str(folder), repo_rel="api", apply=True)
+    assert report["ok"] and report["applied"], report
+    assert not (folder / "api").exists() and (folder / "web/topic.py").exists()
+    kept = report["cleanup"]["pending_siblings"]
+    assert kept == [{"repo": "web", "path": str(folder / "web")}]
+    assert not git(ws / "api", "branch", "--list", "t3/topic")
+
+
+def test_a_landing_asks_git_no_more_beside_fifty_repositories(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    empty = init(tmp_path / "empty")
+    counts: list[list[int]] = []
+    for size in (1, 50):
+        ws = init(tmp_path / f"root-{size}")
+        (ws / ".git/info/exclude").write_text("/clone-*\n")
+        for n in range(size):
+            shutil.copytree(empty, ws / f"clone-{n}")
+        topic(ws)
+        counts.append([])
+        for name, apply in ((ws.name, False), ("", False), (ws.name, True)):
+            with patch("subprocess.Popen", wraps=subprocess.Popen) as started:
+                report = land.land_branch(
+                    cfg, ws, ACTOR, "topic", repo_rel=name, apply=apply
+                )
+            assert report["ok"], report
+            # Without a name each of them is asked for the source, once.
+            counts[-1].append(started.call_count - (0 if name else size))
+    print("Git processes: named, without a name less one each, applied", counts)
+    assert counts[0] == counts[1]

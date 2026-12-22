@@ -262,6 +262,46 @@ def _remove_task_folder(
         )
 
 
+def _task(
+    ws: Path, target: Path | None, checkout: Path | None, config: paths.HarnessPaths
+) -> Path | None:
+    """The task folder of a source, where checkouts of several repositories can be."""
+    if (
+        checkout
+        and target
+        and target != ws
+        and checkout.name == target.name
+        and parity.task_folder(checkout.parent, config)
+    ):
+        return checkout.parent
+    return None
+
+
+def _sharing(
+    workspace: Path, target: Path, checkout: Path | None, config: paths.HarnessPaths
+) -> list[Path]:
+    """The repository of a source, and those with a checkout in the same task folder."""
+    ws = radar.canonical_workspace(workspace)
+    task = _task(ws, target, checkout, config)
+    return [target] + [
+        repo
+        for repo in (radar.discover_repos(ws) if task else ())
+        if repo != target and task and os.path.lexists(task / repo.name)
+    ]
+
+
+def _recheck_registrations(ws: Path, repo: dict[str, Any]) -> None:
+    root = Path(repo["path"])
+    if root != ws and root.parent != ws:
+        raise parity.UnsafeCheckout(root)
+    parity.checked_checkout(root, main=root)
+    for wt in repo["worktrees"]:
+        if wt["merge_kind"] == "prunable" and not os.path.lexists(wt["path"]):
+            parity.checked_path(Path(wt["path"]), allow_missing=True)
+        else:
+            parity.checked_checkout(Path(wt["path"]), main=root)
+
+
 def cleanup_worktrees_and_branches(
     workspace: Path,
     *,
@@ -276,7 +316,12 @@ def cleanup_worktrees_and_branches(
     config: paths.HarnessPaths | None = None,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """General repairs require line ancestry. Apply can also prove one exact integrated source."""
+    """General repairs require line ancestry. Apply can also prove one exact integrated source.
+
+    An exact source is the business of its own repository. Another one has a part in it
+    only where it has a checkout in the same task folder, and nothing that is wrong there
+    stops the removal: the checkout stays, and the folder with it.
+    """
     cfg = config or paths.resolve()
     exact = bool(only_repo and only_branch and landed_branch_oid and landed_head_oid)
     if snapshot is not None:
@@ -289,6 +334,7 @@ def cleanup_worktrees_and_branches(
             unit=parity.UnitRefs(
                 source="refs/heads/" + only_branch, checkout=only_worktree
             ),
+            only=_sharing(workspace, cast(Path, only_repo), only_worktree, cfg),
         )
     else:
         snap = parity.leftovers_snapshot(cfg, workspace)
@@ -306,9 +352,10 @@ def cleanup_worktrees_and_branches(
         "pending_siblings": [],
     }
     folders: dict[Path, tuple[Path, fs.LinkFolder]] = {}
+    own = next((r for r in snap["repos"] if r["path"] == str(only_repo)), None)
     report["issues"] = [
         i
-        for i in snap["issues"]
+        for i in (parity.of_one(snap, own) if exact and own else snap)["issues"]
         if i["code"] == "parity_unsafe_checkout"
         or (exact and i["code"] == "parity_changed_during_scan")
     ]
@@ -316,8 +363,11 @@ def cleanup_worktrees_and_branches(
         if include_worktrees:
             report["stale_worktrees"] = parity.stale(snap)
         return report
+    unproven: set[Path] = set()
     try:
-        ws = radar.canonical_workspace(parity.checked_workspace(workspace))
+        ws = radar.canonical_workspace(
+            parity.checked_workspace(workspace, children=not exact)
+        )
         target = parity.checked_path(only_repo) if only_repo else None
         if only_worktree:
             parity.checked_path(only_worktree)
@@ -325,31 +375,20 @@ def cleanup_worktrees_and_branches(
             # A caller may hold an old snapshot. Check the original spelling again.
             for repo in snap["repos"]:
                 root = Path(repo["path"])
-                if root != ws and root.parent != ws:
-                    raise parity.UnsafeCheckout(root)
-                parity.checked_checkout(root, main=root)
-                for wt in repo["worktrees"]:
-                    if wt["merge_kind"] == "prunable" and not os.path.lexists(
-                        wt["path"]
-                    ):
-                        parity.checked_path(Path(wt["path"]), allow_missing=True)
-                    else:
-                        parity.checked_checkout(Path(wt["path"]), main=root)
+                try:
+                    _recheck_registrations(ws, repo)
+                except parity.UnsafeCheckout:
+                    if not exact or root == target:
+                        raise
+                    unproven.add(root)
     except parity.UnsafeCheckout as exc:
         report["issues"].append(exc.issue())
         return report
-    task = (
-        only_worktree.parent
-        if only_worktree
-        and target
-        and target != ws
-        and only_worktree.name == target.name
-        and parity.task_folder(only_worktree.parent, cfg)
-        else None
-    )
-    sufficient = parity.full_inventory(snap, require_patches=not exact)
+    task = _task(ws, target, only_worktree, cfg)
     for repo in snap["repos"]:
         root = Path(repo["path"])
+        # General repairs need all of the workspace, and an exact one its repository.
+        known = parity.of_one(snap, repo) if exact else snap
         sibling = target is not None and root != target
         if sibling and not task:
             continue
@@ -367,6 +406,13 @@ def cleanup_worktrees_and_branches(
             member = next(
                 (t for t in repo["worktrees"] if t["path"] == str(wt_path)), None
             )
+            if root in unproven or exact and not known["complete"]:
+                # Nobody can say what is in its checkout. A link to it is no checkout.
+                place = cast(Path, wt_path)
+                if place.is_dir() and not place.is_symlink():
+                    pending = {"repo": root.name, "path": str(place)}
+                    report["pending_siblings"].append(pending)
+                continue
             if member is None:
                 continue
             if (
@@ -406,9 +452,9 @@ def cleanup_worktrees_and_branches(
         unknown = any(not c.checkout for c in claims)
         claimed = {c.checkout for c in claims}
         hold = ""
-        if not snap["complete"]:
+        if not known["complete"]:
             hold = "inventory_incomplete"
-        elif not sufficient:
+        elif not parity.full_inventory(known, require_patches=not exact):
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"

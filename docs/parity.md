@@ -133,6 +133,14 @@ lands it there, and one that is in several is refused with all their names. Each
 repository below the workspace is asked once for this. `--ff-only --apply` without
 `--repo` means the workspace.
 
+A landing looks only at its own repository. What is wrong in another repository of the
+workspace neither stops it nor is reported by it: damage, a store in an unusual place,
+or a configured line that is missing there. `gc`, `doctor` and `radar --check` go on
+looking at all of them. The settings of the workspace, its claims, locks and migration
+numbers count for every landing. The workspace folder itself has to be sound where it is
+a repository. After a landing from a task folder the checkouts of other repositories in
+that folder are looked at too. One that cannot be judged stays, and the folder with it.
+
 A behind root catches up by fast-forward if the update leaves local edits intact. Use
 `harness land --ff-only --apply` to catch up without a source. Resolve
 divergence, staged edits and operations in progress before applying. Other

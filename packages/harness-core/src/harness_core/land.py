@@ -88,7 +88,7 @@ def _resolve_target_repo(
     A workspace that is a repository itself is meant where the source is there and in no
     repository below it. One piece of work often has the same branch name in several.
     """
-    ws = parity.checked_workspace(workspace)
+    ws = parity.checked_workspace(workspace, children=False)
     repos = parity.members(ws)
     if repo_rel:
         for r in repos:
@@ -133,7 +133,7 @@ def _having(
     for repo in repos:
         try:
             _resolve_source(repo, source)
-        except HarnessError:
+        except HarnessError, OSError, subprocess.SubprocessError:
             continue
         held.append(repo)
     if held:
@@ -655,7 +655,7 @@ def _state(
     repo: Path,
     unit: parity.UnitRefs = parity.UnitRefs(),
 ) -> dict[str, Any]:
-    snap = parity.unit_snapshot(config, ws, unit=unit)
+    snap = parity.unit_snapshot(config, ws, unit=unit, only=[repo])
     for issue in snap["issues"]:
         if issue["code"] == "parity_unsafe_checkout":
             raise parity.UnsafeCheckout(Path(issue["paths"][0]), issue["message"])
@@ -1223,7 +1223,7 @@ def interrupted(
     said: dict[str, Any] = {"ok": False, "code": "interrupted"}
     said |= {"applied": None, "landed_sha": ""}
     try:
-        ws = parity.checked_workspace(workspace)
+        ws = parity.checked_workspace(workspace, children=False)
         repo, said["repo"] = _resolve_target_repo(config, ws, repo_rel, source)
         head = parity.read(repo, "rev-parse", "--verify", "HEAD^{commit}")
         landed, damaged = _landed(config, ws, repo, head.decode().strip(), {source})
@@ -1465,7 +1465,7 @@ def land_branch(
 ) -> dict[str, Any]:
     """Run deterministic pre-landing checks (and optional fast-forward of the prepared integration) for a branch/worktree."""
     try:
-        ws = parity.checked_workspace(workspace)
+        ws = parity.checked_workspace(workspace, children=False)
         repo, repo_key = _resolve_target_repo(config, ws, repo_rel, source)
         unit = parity.UnitRefs(source=source, into=into_ref)
         state = _state(config, ws, repo, unit)

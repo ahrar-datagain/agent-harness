@@ -1306,7 +1306,9 @@ def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     opts = cli.parse_args(args_list)
     config = paths.resolve()
     try:
-        ws = parity.checked_workspace(opts.workspace or _resolve_ws(None, config))
+        ws = parity.checked_workspace(
+            opts.workspace or _resolve_ws(None, config), children=False
+        )
     except parity.UnsafeCheckout as exc:
         refusal = land.unsafe_result(exc)
         print(json.dumps(refusal) if opts.json else refusal["apply_error"])

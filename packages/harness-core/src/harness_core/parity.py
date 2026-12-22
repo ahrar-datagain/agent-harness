@@ -9,7 +9,7 @@ import stat
 import subprocess
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -274,12 +274,15 @@ def checked_checkout(path: Path, *, main: Path | None = None) -> Path:
     return root
 
 
-def checked_workspace(workspace: Path) -> Path:
-    """A plain task folder can contain unrelated mirrors. Only inspect real Git children."""
+def checked_workspace(workspace: Path, *, children: bool = True) -> Path:
+    """A plain task folder can contain unrelated mirrors. Only inspect real Git children.
+
+    Without `children` the caller checks the one it works in. The others are not its own.
+    """
     ws = checked_path(workspace)
     if os.path.lexists(ws / ".git"):
         return checked_checkout(ws)
-    for child in radar.discover_repos(ws):
+    for child in radar.discover_repos(ws) if children else ():
         checked_checkout(child)
     return ws
 
@@ -1166,7 +1169,12 @@ def leftovers_snapshot(
     advisory: bool = False,
     topics: TopicComparison = "requested",
     unit: UnitRefs | None = None,
+    only: Collection[Path] | None = None,
 ) -> Row:
+    """What is open in the repositories of a workspace, or in `only` some of them.
+
+    The settings and the claims are always those of the whole workspace.
+    """
     if unit is not None and (topics != "ancestry" or advisory):
         raise HarnessError("parity_invalid_unit_scope")
     if topics not in ("not_requested", "ancestry", "requested"):
@@ -1174,7 +1182,7 @@ def leftovers_snapshot(
     # Hooks never walk topic history, even if a caller requests comparisons.
     comparison = "not_requested" if advisory else topics
     try:
-        asked = checked_workspace(workspace)
+        asked = checked_workspace(workspace, children=only is None)
         ws = radar.canonical_workspace(asked)
     except UnsafeCheckout as exc:
         return {
@@ -1191,11 +1199,14 @@ def leftovers_snapshot(
             "repos": [],
         }
     ts = int(time.time()) if now is None else now
-    try:
-        repos = members(ws)
-    except HarnessError:
-        # The scan of the workspace itself says what Git cannot read there.
-        repos = radar.discover_repos(ws)
+    if only is not None:
+        repos = [repo for repo in radar.discover_repos(ws) if repo in only]
+    else:
+        try:
+            repos = members(ws)
+        except HarnessError:
+            # The scan of the workspace itself says what Git cannot read there.
+            repos = radar.discover_repos(ws)
     issues: list[Row] = []
     try:
         settings: Row = policy(ws)
@@ -1251,14 +1262,6 @@ def leftovers_snapshot(
                 "next_command": shlex.join(["git", "-C", str(ws), "status"]),
             }
         )
-    incomplete = {
-        "parity_unsafe_checkout",
-        "parity_line_missing",
-        "parity_head_unknown",
-        "parity_scan_failed",
-        "parity_changed_during_scan",
-        "parity_no_repositories",
-    }
     return {
         "workspace": str(workspace),
         "canonical_workspace": str(ws),
@@ -1268,12 +1271,43 @@ def leftovers_snapshot(
         "compact_directories": advisory,
         "topic_comparison": comparison,
         "ready": not issues and not advisory,
-        "complete": not advisory
-        and not any(
-            is_config_error(i["code"]) or i["code"] in incomplete for i in issues
-        ),
+        "complete": not advisory and not _incomplete(issues),
         "issues": issues,
         "repos": result,
+    }
+
+
+def _incomplete(issues: Sequence[Row]) -> bool:
+    return any(
+        is_config_error(i["code"])
+        or i["code"]
+        in {
+            "parity_unsafe_checkout",
+            "parity_line_missing",
+            "parity_head_unknown",
+            "parity_scan_failed",
+            "parity_changed_during_scan",
+            "parity_no_repositories",
+        }
+        for i in issues
+    )
+
+
+def of_one(snapshot: Row, repo: Row) -> Row:
+    """The snapshot as if this repository alone had been asked for.
+
+    What is wrong in the settings of the workspace stays. What is wrong in a neighbour
+    is not in it.
+    """
+    others = [i for r in snapshot["repos"] if r is not repo for i in r["issues"]]
+    issues = [i for i in snapshot["issues"] if i in repo["issues"] or i not in others]
+    advisory = snapshot["compact_directories"]
+    return {
+        **snapshot,
+        "ready": not issues and not advisory,
+        "complete": not advisory and not _incomplete(issues),
+        "issues": issues,
+        "repos": [repo],
     }
 
 
@@ -1309,9 +1343,12 @@ def unit_snapshot(
     *,
     now: int | None = None,
     unit: UnitRefs = UnitRefs(),
+    only: Collection[Path] | None = None,
 ) -> Row:
     """Verify the level here. Callers handle physical issues for the affected members."""
-    snap = leftovers_snapshot(config, workspace, now=now, topics="ancestry", unit=unit)
+    snap = leftovers_snapshot(
+        config, workspace, now=now, topics="ancestry", unit=unit, only=only
+    )
     if not _supports_topics(snap, require_patches=False):
         raise HarnessError("parity_topic_evidence_required")
     return snap
