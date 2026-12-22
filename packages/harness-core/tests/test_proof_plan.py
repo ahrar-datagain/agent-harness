@@ -2038,3 +2038,25 @@ def test_uncommitted_test_cannot_hide_a_required_test(
     )
     assert not submitted["ok"] and not submitted["comment_posted"]
     assert "other.py" in str(submitted["land_check"]["actionable_failures"])
+
+
+def test_the_sole_remote_default_can_have_a_nonstandard_name(repo: Path) -> None:
+    from harness_core import proof_plan
+
+    git(repo, "remote", "add", "upstream", str(repo.parent / "unused"))
+    git(repo, "update-ref", "refs/remotes/upstream/develop", "HEAD")
+    git(
+        repo,
+        "symbolic-ref",
+        "refs/remotes/upstream/HEAD",
+        "refs/remotes/upstream/develop",
+    )
+    git(repo, "switch", "-qc", "feature")
+    _commit_settings(repo, "[verify]\n")
+    git(repo, "update-ref", "refs/remotes/upstream/feature", "HEAD")
+    git(repo, "branch", "--set-upstream-to=upstream/feature", "feature")
+    chosen = proof_plan.approved_settings(repo, [repo])[repo]
+    assert chosen.line == "upstream/develop" and not chosen.issue
+    assert (
+        chosen.revision == git(repo, "rev-parse", "upstream/develop").decode().strip()
+    )

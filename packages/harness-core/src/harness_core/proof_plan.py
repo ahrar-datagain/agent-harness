@@ -196,6 +196,10 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
     line = fallback or defaults.get(parity.REMOTE + "origin")
     if upstream and upstream in defaults.values():
         line = upstream
+    if not line and defaults:
+        remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
+        if len(remotes) == 1:
+            line = defaults.get(parity.REMOTE + remotes[0])
     if line:
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in refs):
