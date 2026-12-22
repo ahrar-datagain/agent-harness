@@ -105,7 +105,8 @@ One rule says what a credential is, for notes and for the [daily text of what wa
 - everything the shared leak rules know as a token, such as an API key or a connection string with a
   password;
 - a private key, also one of which the note holds only a part;
-- a value beside its name: `password is ...`, `token: ...`, `API_KEY=...`, `pwd: ...`, `bearer ...`, `auth: ...`;
+- a value beside its name, or on the line below its name: `password is ...`, `token: ...`, `API_KEY=...`, `pwd: ...`,
+  `bearer ...`, `auth: ...`;
 - what looks like a password near a word such as "login", and a code or PIN;
 - a table row with a credential's name in one cell and a value in a later one, and every row under a heading that
   names a credential.
