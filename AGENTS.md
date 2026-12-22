@@ -28,6 +28,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `harness ui [routes|specs|capture|attach|walkthrough|record|record-walkthrough|status]` — Default-route visual proof, sandboxed live QA walkthroughs with typed unit-aware assertions, and independent evaluator receipts
 - `harness consult [PATH ...] [--mode review|second-opinion|evaluate] [--visual] [--walkthrough-receipt ID] [--context TEXT]` — Opposite-provider reviewer/evaluator target (`delegate_task` JSON), persisted dispatch ID, & architecture/visual-grounded brief
 - `harness roster [resolve INSTANCE/LINE --effort TIER | advise --kind KIND] [--max-age-hours N] [--json]` — List T3 models, resolve a line or inspect [task preferences and evidence](docs/roster.md). Warn after 24 hours or enforce an explicit age limit.
+- `harness run --limit TIME [--cores N --memory GB --disk GB --for release|hand-in|check] -- COMMAND` / `harness machines` — Start a heavy command once this machine has [room for it](docs/room.md), and show who has room now
 - `harness stats [--all] [--days N] [--flaky]` — Local scoreboard (per-rule AST self-heal, verify p50/p95 + receipts, flaky quarantine, watchdog nudges, Colophon & cross-provider review coverage)
 - `harness eval [run|list|add-case --from-git-fix PATH [--commit REV]]` — Calibrate sensor/rubric evals and turn real fixes into permanent regression cases
 - `harness gc [--worktrees] [--branches] [--check] [--fix [--scratch]]` — Continuous hygiene audit (expired claims, dead git locks, `/dev/shm`, rule bloat, merged worktrees & branches)
@@ -53,6 +54,7 @@ invariants mechanically in `sensors.py`, `verify-changed`, and `evals/`.
 - `packages/harness-core/src/harness_core/land.py` — Deterministic Lead landing pipeline for worktree branches
 - `packages/harness-core/src/harness_core/locks.py` — Atomic cross-worktree singleton locks & Alembic migration slots
 - `packages/harness-core/src/harness_core/history.py` — Daily text of T3 messages, questions and answers, its per-thread lists of digests, and search (`history_rules.py`: what stays out, secrets)
+- `packages/harness-core/src/harness_core/room.py` — Who may start heavy work here; `run_service.py` holds and ends each run
 - `packages/harness-core/src/harness_core/gc.py` — Workspace & state garbage collection
 - `packages/harness-core/src/harness_core/coordination/` — Team ledger (`work.sqlite3`), outbox, delivery
 - `packages/harness-core/src/harness_core/leak/` — Secret & denylist scanner (`scan_tree`, `git`)

@@ -1,0 +1,206 @@
+"""Run a command once this machine has room for it, and show who has room now."""
+
+import argparse
+import json
+import os
+import re
+import signal
+import sys
+import threading
+from collections.abc import Sequence
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+from harness_core import files, paths, room
+from harness_core.errors import HarnessError, render
+from harness_core.run_service import GIB, Outcome, Size
+
+_WHY = {
+    "in_line": "others are before this one",
+    "paused": "another project holds the pause file of this machine",
+    "cores_taken": "the cores for runs are taken",
+    "memory_taken": "the memory for runs is taken",
+    "disk_taken": "the disk space for runs is taken",
+    "cores_in_use": "too few cores are idle",
+    "memory_in_use": "too little memory is free",
+    "disk_in_use": "too little disk space is free",
+    "load_limit": "the load limit of this machine is reached",
+}
+_SAID = {
+    "no_room": "not run: no room in the time given",
+    "timed_out": "ended at its time limit",
+    "cancelled": "cancelled",
+    "out_of_memory": "ended: it needed more memory than --memory allows",
+    "lost": "lost: it may have run in part, and there is no result",
+    "not_started": "not started",
+}
+_EXIT = {
+    "no_room": 75,
+    "timed_out": 124,
+    "cancelled": 130,
+    "out_of_memory": 137,
+    "lost": 70,
+    "not_started": 70,
+}
+REFUSED = 70
+
+
+def _seconds(text: str) -> float:
+    match = re.fullmatch(r"(\d{1,6})(s|m|h)", text)
+    if not match:
+        raise argparse.ArgumentTypeError("write a time as 90s, 5m or 1h")
+    return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+
+
+def _limit(text: str) -> float:
+    if not (value := _seconds(text)):
+        raise argparse.ArgumentTypeError("a run needs some time")
+    return value
+
+
+def _bytes(text: str) -> int:
+    if not re.fullmatch(r"\d{1,6}(\.\d{1,3})?", text):
+        raise argparse.ArgumentTypeError("write a size in GB as 2 or 0.5")
+    return int(float(text) * GIB)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="harness run",
+        description="Wait for room on this machine, then run one command in a service that ends everything it starts.",
+        epilog="Exit: the command's own code. 75 no room, 124 time limit, 130 cancelled, 137 out of memory, "
+        "70 anything else. A command can return these too, so read --report to be sure.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--limit", type=_limit, required=True, metavar="TIME")
+    parser.add_argument("--cores", type=int, default=1)
+    parser.add_argument("--memory", type=_bytes, default=2 * GIB, metavar="GB")
+    parser.add_argument("--disk", type=_bytes, default=GIB, metavar="GB")
+    parser.add_argument("--for", dest="purpose", choices=room.PURPOSES, default="check")
+    parser.add_argument(
+        "--wait", type=_seconds, default=3600.0, metavar="TIME", help="default 1h"
+    )
+    parser.add_argument("--label", default="", help="shown by `harness machines`")
+    parser.add_argument(
+        "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
+    )
+    parser.add_argument("command", nargs=argparse.REMAINDER, metavar="-- COMMAND")
+    return parser
+
+
+def _say(text: str) -> None:
+    print(f"harness run: {text}", file=sys.stderr, flush=True)
+
+
+def _report(path: Path | None, row: dict[str, Any]) -> None:
+    if path is not None:
+        files.atomic_write(path, (json.dumps(row, sort_keys=True) + "\n").encode())
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    command: list[str] = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        parser.error("name a command after --")
+    if args.report is not None:
+        # Claimed before the wait. An empty report afterwards means that nobody knows the outcome.
+        try:
+            args.report.touch(mode=0o600, exist_ok=False)
+        except OSError as error:
+            parser.error(f"--report needs a new file ({type(error).__name__})")
+    stop = threading.Event()
+
+    def cancel(_number: int, _frame: FrameType | None) -> None:
+        # Setting it here could wait for a lock that the interrupted code itself holds.
+        threading.Thread(target=stop.set).start()
+
+    before = {
+        number: signal.signal(number, cancel)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    }
+    last = ""
+
+    def tell(reason: str) -> None:
+        nonlocal last
+        if reason != last and reason in _WHY:
+            _say(f"waiting: {_WHY[reason]}")
+            last = reason
+
+    try:
+        done = room.Room(paths.resolve()).run(
+            command,
+            size=Size(args.cores, args.memory, args.disk),
+            purpose=args.purpose,
+            limit=args.limit,
+            wait=args.wait,
+            label=args.label,
+            cwd=Path.cwd(),
+            env=dict(os.environ),
+            cancelled=stop,
+            tell=tell,
+        )
+    except HarnessError as error:
+        _report(args.report, {"outcome": "refused", "reason": error.code})
+        _say(f"refused: {render(error)}")
+        return REFUSED
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    _report(args.report, done.to_dict())
+    return _finish(done)
+
+
+def _finish(done: Outcome) -> int:
+    if not done.ended:
+        _say("something of this run is still alive, so its room stays taken")
+    if done.outcome == "finished":
+        code = done.exit_code or 0
+        return 128 - code if code < 0 else code
+    detail = f" ({_WHY.get(done.reason, done.reason)})" if done.reason else ""
+    _say(_SAID[done.outcome] + detail)
+    return _EXIT[done.outcome]
+
+
+def machines(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="harness machines",
+        description="Show who has room on this machine, who waits, and what is idle.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    view = room.Room(paths.resolve()).view()
+    if args.json:
+        print(json.dumps({"schema": 1, "machines": [{"name": "here", **view}]}))
+        return 0
+    most, taken, now = view["ceiling"], view["taken"], view["machine"]
+    origin = "" if view["configured"] else " (default, no [room] in host.toml)"
+    print(
+        f"Room for runs: {taken['cores']} of {most['cores']} cores, "
+        f"{taken['memory_gb']:g} of {most['memory_gb']:g} GB memory, "
+        f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken{origin}"
+    )
+    print(
+        f"The machine: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
+        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free"
+    )
+    if view["paused"]:
+        print("Paused: another project holds the pause file. No run starts.")
+    for row in view["runs"]:
+        label = f" {row['label']}" if row["label"] else ""
+        print(
+            f"  {row['for']:<8} {row['cores']} cores, {row['memory_gb']:g} GB, "
+            f"{row['since_s']} s, {row['state']}{label}"
+        )
+    waiting = view["waiting"]
+    print(f"Waiting: {', '.join(waiting) if waiting else 'nobody'}")
+    if view["leftovers"]:
+        print(
+            f"Left behind in {len(view['leftovers'])} folder(s). They hold no room. "
+            "The next run clears those it can identify."
+        )
+    return 0
